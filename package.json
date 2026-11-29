@@ -1,0 +1,33 @@
+{
+  "name": "just-a-illustration",
+  "version": "0.1.0",
+  "private": true,
+  "description": "just a... ILLUSTRATION — a clean-room vector illustration application",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc -b --pretty",
+    "test": "vitest run",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test",
+    "build:spec": "node tools/build-ui-spec.mjs && node tools/build-icons.mjs",
+    "build": "pnpm --filter @jai/renderer run build && pnpm --filter @jai/desktop run build",
+    "start": "pnpm run build && pnpm --filter @jai/desktop run start",
+    "dev": "pnpm --filter @jai/desktop run dev",
+    "package": "pnpm run build && pnpm --filter @jai/desktop run package"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.37.0",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.18.0",
+    "eslint": "^9.37.0",
+    "globals": "^15.15.0",
+    "jsdom": "^31.0.1",
+    "typescript": "^5.9.2",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^3.2.4"
+  }
+}

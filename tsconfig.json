@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/geom" },
+    { "path": "./packages/doc" },
+    { "path": "./packages/render" },
+    { "path": "./packages/io" },
+    { "path": "./apps/renderer" },
+    { "path": "./apps/desktop" }
+  ]
+}

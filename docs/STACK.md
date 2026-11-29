@@ -17,6 +17,30 @@ start-up cost, the memory floor, the font rendering and the input latency that
 come with it. That is not what was asked for, and for this application it is
 also the weaker engineering choice.
 
+## Current repository state: both trees are present, on purpose
+
+Asked on 2026-11-29 what should happen to the Electron work, Jan answered
+**"leave both for now, decide later."** So the repository holds two front-ends
+over the same `spec/ui-spec.json`, and **neither is to be deleted** until that
+decision is made:
+
+| | `app/` | `apps/` + `packages/` |
+| --- | --- | --- |
+| Stack | C++17, Qt 6 Widgets, CMake | TypeScript, Electron, Vite |
+| Ships as | one 8.9 MB binary, 46 shared libs | Chromium runtime + bundle |
+| Source | ~3.2k lines | ~13.4k lines |
+| Chrome | complete | complete |
+| Draws | no | yes — 4 shape tools, select/move/scale/rotate |
+| Document model, undo | no | yes |
+| File I/O | no | `.jai`, SVG in/out, PNG out |
+| Packaging | not yet | AppImage + `.deb` built |
+| Tests | 15 GUI cases, `tools/run-app.sh --check` | 89 unit tests, `vitest run` |
+
+The deletion/restore churn in commits `5b443a3`…`385749c` is that decision
+being made and unmade; do not repeat it. `docs/ARCHITECTURE.md` describes the
+Electron tree only. `docs/FEATURE-PARITY.md` ticks stay off while two
+implementations exist — a tick has to mean *the* application does it.
+
 ## Why Qt specifically
 
 This program is a dense, tool-driven illustration application. What it needs is

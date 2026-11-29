@@ -1,0 +1,20 @@
+{
+  "name": "@jai/io",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -b"
+  },
+  "dependencies": {
+    "@jai/doc": "workspace:*",
+    "@jai/geom": "workspace:*",
+    "@jai/render": "workspace:*",
+    "fflate": "^0.8.2"
+  }
+}
