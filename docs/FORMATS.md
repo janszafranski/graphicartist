@@ -392,3 +392,44 @@ bit yet; all of them will.
 - **Groups hit-test by descendant.** Correct, but O(n) in the group's size on
   every pointer move. A cached bounds check in front of it is the obvious fix
   when it starts to matter.
+
+---
+
+## 11. "Porting the four packages" — what that means
+
+The dropped implementation was four libraries under `packages/`, none of
+which touched Electron, the DOM or a browser API. They are the engine; the
+deleted `apps/` tree was only a shell around them. Porting them means
+**writing the same algorithms in C++17 against Qt types, inside `app/`** —
+not translating TypeScript line by line, and not bringing any TypeScript
+back into the tree.
+
+The source is recoverable for reading only:
+`git show 5b443a3:packages/geom/src/mat.ts`, or
+`git checkout 5b443a3 -- packages` in a scratch clone. **It must not be
+restored into this tree** (`docs/STACK.md`).
+
+| Package | Src | Tests | What it holds | Where it lands |
+| --- | --- | --- | --- | --- |
+| `geom` | 497 | 173 | Vec2, 2×3 matrices, decompose/recompose, rects, unit conversion, point-to-segment and point-in-polygon distances | Mostly **already in Qt** — `QPointF`, `QRectF`, `QTransform`. Only decompose/recompose, the unit table and the hit distances are ours: `app/src/geom/`, ~250 lines |
+| `doc` | 1,640 | 275 | Node types, the scene graph, id allocation, world bounds, the store, and 50-odd commands (create, delete, z-order, group, transform, fill, align, layers, guides, page setup) | New `app/src/doc/` — the largest piece, and the one with no Qt equivalent. Commands become a `Command` base plus `QUndoStack`, which replaces the hand-rolled snapshot stack |
+| `render` | 1,195 | 357 | Viewport and `zoomAt`, the scene walk, hit-testing, selection frame and handles, grid/guide furniture, snapping, ruler ticks | Folds into `app/src/CanvasView.cpp` and a `app/src/render/` scene painter, drawing with `QPainter`. The frame order in §9 ports as-is |
+| `io` | 1,245 | 354 | `.jai` reader/writer (schema v1, zip), SVG export and import, PNG export | New `app/src/io/`. Qt gives us the PNG encoder (`QImage::save`) and XML (`QXmlStreamReader/Writer`); the zip container needs `QuaZip` or ~150 lines over zlib |
+
+Order: `geom` → `doc` → `render` → `io`. Each is usable by the one below it,
+and the first tool that draws needs `geom` + `doc` + `render` only.
+
+Three things to port carefully, because the old tests were what caught them:
+
+- **Multiplication order.** Our `mul(m, n)` means "n first, then m" (§2).
+  Qt's `t1 * t2` means **t1 first, then t2** — the opposite. Wrap it once and
+  test it; §2 already says getting this backwards is silent and ruinous.
+- **`zoomAt` holds a screen point still** across a zoom change (§8). It had a
+  test pinning it, and it is what makes wheel-zoom feel right.
+- **Zip entry mtimes must be the 1980-01-01 epoch**, not 0 (§4). ZIP cannot
+  represent anything earlier, and a 0 produces a file some readers reject.
+
+What does *not* carry over: the 89 Vitest cases. The rules they pinned are
+written down in §§1–10; they get rewritten as `QTest` cases alongside the
+code they test, so the ported engine is held to the same behaviour by the
+test suite that already runs in `tools/run-app.sh --check`.
