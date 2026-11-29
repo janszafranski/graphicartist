@@ -317,3 +317,78 @@ direction, and a 9px crosshair for a movable rotation centre.
 A scale drag pivots about the **opposite** handle. Compute the scale factors
 in the frame's local space from the pointer's distance to that fixed point,
 and apply the whole thing as one world transform against the drag baseline.
+
+---
+
+## 8. Coordinate spaces
+
+Exactly three, and confusing them is the classic way a drawing application
+goes wrong, so name them consistently everywhere:
+
+| Space | Unit | Origin | Where it is used |
+| --- | --- | --- | --- |
+| **Local** | document px | the node's own origin | shape geometry: `rect.w/h`, `line.x1/y1` |
+| **Document** (page) | document px | the page's top-left | guides, snapping, the scene graph after transforms |
+| **Screen** | logical px | the canvas widget's top-left | pointer events, handle sizes, the rulers |
+
+Device pixels are a fourth space, but they must never escape the renderer:
+the surface is sized by the device-pixel ratio and the ratio is applied once,
+at the point of drawing. No application code above the canvas thinks about
+DPR.
+
+The **viewport** is the document↔screen mapping, and it is only two numbers:
+a zoom, and the document point shown at the canvas top-left. Everything else
+derives from it — the view matrix, `screenToDoc`, `zoomAt`, `fitRect`.
+
+`zoomAt` is the one with a trap in it: **it must hold a chosen screen point
+still while the zoom changes.** That is what makes scroll-wheel zoom feel
+right, and the TypeScript build had a test pinning exactly that. Whatever
+replaces it should have one too.
+
+---
+
+## 9. Order of a frame
+
+The canvas is redrawn from scratch each frame. No retained display list and
+no dirty-rect bookkeeping: at the object counts Phase 1 targets, a full
+redraw is cheaper than the machinery to avoid one, and the canvas then cannot
+drift out of step with the document.
+
+1. clip to the viewport;
+2. pasteboard fill;
+3. page rectangle, its 2px shadow, the margin guides;
+4. grid, if visible, with minor lines promoted to major as the zoom falls;
+5. **artwork** — walk layers and nodes, concatenating transforms;
+6. ruler guides;
+7. selection frame, member outlines, handles;
+8. dynamic guides from the current snap;
+9. whatever the active tool wants to draw (marquee, rotation pivot);
+10. the rulers.
+
+Steps 1–6 run under the document→device transform. **Steps 7–9 run in screen
+space** — that is why a handle is 7px at every zoom and a hairline is one
+pixel.
+
+Redraws are coalesced: a render request sets a flag and one frame does the
+work, so a burst of pointer events costs a single repaint.
+
+The scene walk takes a **base matrix** rather than reading the viewport, so
+the same code draws the screen, the PNG export at 300 dpi and the page
+thumbnails. What you export is what you saw.
+
+---
+
+## 10. Known soft spots
+
+Carried forward from the implementation these rules came out of. None of them
+bit yet; all of them will.
+
+- **Full redraw every frame** is fine now. A 5,000-object document (parity
+  §K) will want layer caching — keep the frame order above split so a cache
+  slots in at step 5 without touching anything else.
+- **Snapshot undo** costs memory proportional to edits × what each touched.
+  A 200-step limit bounds it. If a later phase edits large embedded bitmaps,
+  those want to live outside the snapshot.
+- **Groups hit-test by descendant.** Correct, but O(n) in the group's size on
+  every pointer move. A cached bounds check in front of it is the obvious fix
+  when it starts to matter.

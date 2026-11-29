@@ -17,36 +17,49 @@ start-up cost, the memory floor, the font rendering and the input latency that
 come with it. That is not what was asked for, and for this application it is
 also the weaker engineering choice.
 
-## Current repository state: both trees are present, on purpose
+## Current repository state: one application, and it is `app/`
 
-Asked on 2026-11-29 what should happen to the Electron work, Jan answered
-**"leave both for now, decide later."** So the repository holds two front-ends
-over the same `spec/ui-spec.json`, and **neither is to be deleted** until that
-decision is made:
+**Settled 2026-11-29 16:44.** Asked directly whether the Electron tree was an
+HTML application, and told that if so it should go:
 
-| | `app/` | `apps/` + `packages/` |
-| --- | --- | --- |
-| Stack | C++17, Qt 6 Widgets, CMake | TypeScript, Electron, Vite |
-| Ships as | one 8.9 MB binary, 46 shared libs | Chromium runtime + bundle |
-| Source | ~3.2k lines | ~13.4k lines |
-| Chrome | complete | complete |
-| Draws | no | yes — 4 shape tools, select/move/scale/rotate |
-| Document model, undo | no | yes |
-| File I/O | no | `.jai`, SVG in/out, PNG out |
-| Packaging | not yet | AppImage + `.deb` built |
-| Tests | 15 GUI cases, `tools/run-app.sh --check` | 89 unit tests, `vitest run` |
+> "Better still... is the electron one an html app? if so...please delete it,
+> Stick with the QT" — Jan, JAN-127
+
+It was: `apps/renderer/index.html`, a Vite bundle and `src/styles/shell.css`
+drawing the whole UI inside Chromium. So it is deleted. `apps/`, `packages/`
+and the whole TypeScript/pnpm toolchain are gone from the working tree, and
+**the repository now contains exactly one application**: `app/`, C++17 and
+Qt 6 Widgets, built with CMake.
+
+There was an earlier, briefly-held answer of "leave both for now" (and a
+delete/restore churn in `5b443a3`…`ac5f0d5` while that was being settled).
+That is superseded by the instruction above. **Do not restore the Electron
+tree.** If some part of it is ever wanted it is in history, not in a branch:
+
+| Want | Where |
+| --- | --- |
+| The Electron application, complete | `git show 5b443a3` / `git checkout 5b443a3 -- apps packages` |
+| The TypeScript model packages (`geom`, `doc`, `render`, `io`) and their 89 tests | same ref, `packages/` |
+| What those packages *knew*, stack-independently | **`docs/FORMATS.md`** — kept deliberately |
+
+`docs/FORMATS.md` is the surviving value: the `.jai` schema v1, the SVG
+mapping both ways, the unit decision, the undo and world-transform rules, the
+coordinate spaces, hit-testing and the handle geometry. Those were worked out
+and unit-tested in TypeScript; they are arithmetic, not JavaScript, and the Qt
+build needs every one of them. Port from that document, not from the deleted
+source.
+
+`docs/FEATURE-PARITY.md` ticks are all off: the application that could draw a
+rectangle is the one that was deleted, and a tick has to mean *this*
+application does it.
 
 **Provenance, since the thread history misstates it:** both trees were written
 by the same agent (Coding Colin), in two concurrent runs — the Qt tree on
 JAN-127 (`c78f1ee`, `0686767`), the Electron tree on JAN-128 (`2fc77f9`,
 `5b443a3`). Neither run could see the other's task thread, so each reported the
-other as "another agent working in this workspace". They are not two teams with
-a stack preference between them; they are one implementer who started twice.
-
-The deletion/restore churn in commits `5b443a3`…`385749c` is that decision
-being made and unmade; do not repeat it. `docs/ARCHITECTURE.md` describes the
-Electron tree only. `docs/FEATURE-PARITY.md` ticks stay off while two
-implementations exist — a tick has to mean *the* application does it.
+other as "another agent working in this workspace". They were not two teams
+with a stack preference between them; they were one implementer who started
+twice.
 
 ## Why Qt specifically
 

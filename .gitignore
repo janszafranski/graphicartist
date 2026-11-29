@@ -1,7 +1,3 @@
-node_modules/
-dist/
-dist-types/
-*.tsbuildinfo
 out/
 mockups/standalone/
 *.log
