@@ -31,6 +31,17 @@ public:
      *  Takes the row's own spec id, since a tool can have more than one. */
     QMap<QString, int> contextZoneWidths(const QString &rowId);
 
+    // Read-only handles on the window's own state. The smoke test in
+    // app/tests drives the window through real input and then asks it what
+    // happened; without these it would have to guess at child widgets.
+    QString currentTool() const { return m_tool; }
+    QToolButton *toolButton(const QString &slotId) const { return m_toolButtons.value(slotId); }
+    QWidget *contextToolbar() const { return m_contextToolbar; }
+    CanvasView *canvas() const { return m_canvas; }
+    QString hintText() const;
+    QString statusToolName() const;
+    QString pointerReadout() const;
+
 private:
     void buildMenus();
     QWidget *buildStandardToolbar();

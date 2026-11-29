@@ -465,6 +465,21 @@ void MainWindow::setHint(const QString &text)
         m_hint->setText(text);
 }
 
+QString MainWindow::hintText() const
+{
+    return m_hint ? m_hint->text() : QString();
+}
+
+QString MainWindow::statusToolName() const
+{
+    return m_toolName ? m_toolName->text() : QString();
+}
+
+QString MainWindow::pointerReadout() const
+{
+    return m_pointer ? m_pointer->text() : QString();
+}
+
 // -------------------------------------------------------- context toolbar ---
 
 namespace {

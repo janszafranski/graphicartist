@@ -94,7 +94,16 @@ pictures of the chrome, not the application.
 
 ## Building and running the application
 
-Needs CMake, Ninja and Qt 6.5 or newer (Widgets and Svg).
+Needs CMake, Ninja and Qt 6.5 or newer (Widgets, Svg and Test).
+
+```
+tools/run-app.sh                    # build the spec, build the app, open the window
+tools/run-app.sh --theme dark       # arguments after the first are passed to the binary
+tools/run-app.sh --check            # build, then run the GUI smoke test; no window needed
+tools/run-app.sh --shots out/       # drive the app headless and photograph each state
+```
+
+Or by hand:
 
 ```
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
@@ -120,6 +129,25 @@ QT_QPA_PLATFORM=offscreen ./app/build/illustration --screenshot shot.png
 
 `--screenshot` works with no display, which is how the chrome is checked
 without a human looking at it.
+
+## The GUI smoke test
+
+`app/tests/tst_shell.cpp` builds the real window and drives it through real
+input — mouse clicks on tool buttons, key presses for shortcuts, press-and-hold
+on flyouts, menus popped open — then asks the window what happened. It links
+the same sources the application does, so it cannot drift onto a different copy
+of the code.
+
+```
+ctest --test-dir app/build --output-on-failure   # or tools/run-app.sh --check
+```
+
+Set `ILLUSTRATION_SHOT_DIR` and it photographs each state it drives the window
+through, popups composited in, so the assertions can be looked at as well as
+read. Without the variable it writes nothing.
+
+It runs under `QT_QPA_PLATFORM=offscreen` and takes about two seconds, so there
+is no reason not to run it on every change.
 
 **What the application does today:** it opens, and the chrome is real and
 driven by the spec — menus, both toolbars, the Drawing toolbar with working
