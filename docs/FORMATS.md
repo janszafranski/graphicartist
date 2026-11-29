@@ -1,0 +1,319 @@
+# File formats and the document model
+
+The native `.jai` format, the SVG mapping, and the model decisions those
+depend on. Nothing here is tied to a UI toolkit — it is the shape of the data
+and the rules the reader and writer follow.
+
+> This was worked out and tested during a Phase 1 implementation that was
+> later dropped for stack reasons (see `docs/STACK.md`). The schema, the
+> mapping and the rules survive; the code does not. Where a rule below reads
+> like it was learned the hard way, it was.
+
+---
+
+## 1. Units: one document pixel is 1/96 inch
+
+All geometry is stored in **CSS pixels** — 96 to the inch. Millimetres,
+points, inches and the rest are a *display* concern; the document never
+stores them.
+
+That choice buys two things. SVG becomes a 1:1 mapping in both directions,
+because an SVG user unit is the same 1/96 inch. And PNG export at a given DPI
+becomes a single multiply, `scale = dpi / 96`.
+
+| Unit | Document px |
+| --- | --- |
+| mm | 96 / 25.4 ≈ 3.7795 |
+| cm | 96 / 2.54 ≈ 37.795 |
+| in | 96 |
+| pt | 96 / 72 ≈ 1.3333 |
+| pc | 16 |
+| px | 1 |
+
+A4 portrait is therefore 793.701 × 1122.52 document pixels.
+
+**Drawing scale** (`{doc, real}`) is applied only when a length is shown to
+the user — the status bar, the ruler numerals, the numeric fields. It never
+touches stored geometry.
+
+---
+
+## 2. Scene graph
+
+```
+Doc
+└── Page[]            width, height, margins, guides
+    └── Layer[]       visible, locked
+        └── Node[]    back to front: children[0] is the bottom of the stack
+```
+
+Node types: `rect`, `ellipse`, `line`, `path`, `group`.
+
+Every node carries a `transform` (a 2×3 affine, **local to its parent**),
+`visible`, `locked`, `opacity`, and an `id` unique for the life of the
+document.
+
+**Geometry lives in local space and nothing is ever baked into it.** Moving,
+scaling, rotating and shearing all edit the transform. A rotated rectangle
+still reports a clean 120 × 80 in the Transform fields; local bounds stay
+trivial; and hit-testing can push the pointer through the inverse transform
+rather than transform the geometry.
+
+### Matrix convention
+
+The same six numbers as SVG's `matrix(…)`, `QTransform`'s `(m11 m12 m21 m22
+dx dy)` and `CanvasRenderingContext2D.setTransform`:
+
+```
+x' = a·x + c·y + e
+y' = b·x + d·y + f
+```
+
+Define multiplication once and test it: `mul(m, n)` should mean "apply n
+first, then m". Getting this backwards is silent and ruinous.
+
+A decompose/recompose pair into translate · rotate · skewX · scale is what
+the Rotation and Shear fields read and write. It must round-trip losslessly
+over reflections (negative scale) and shears, not just the easy cases.
+
+### Ids
+
+Ids come from a `nextId` counter that is **part of the document**, not a
+global. Three consequences, all wanted:
+
+- allocating inside a command means **undo rolls the counter back** with the
+  object;
+- a file reloaded from disk continues past every id already in it — the
+  reader raises `nextId` above the highest id it finds, whatever the file
+  claimed;
+- an id can therefore never be issued twice for two live objects.
+
+---
+
+## 3. Undo
+
+Worth writing down because the phase brief is emphatic about it and the
+approach is not the obvious one.
+
+**Snapshot the whole editor state, and rely on structural sharing.** Each
+undo entry keeps the state before and after; undo assigns the "before" back.
+With persistent/shared data structures a snapshot costs only the nodes the
+edit actually touched, not a copy of the document.
+
+The alternative — an inverse operation per command — is where this kind of
+application usually starts leaking undo coverage, one forgotten panel at a
+time. Snapshots make "every mutation is undoable" a property of the single
+entry point rather than a rule people have to remember.
+
+Three details make it usable:
+
+- **Merge keys.** Consecutive commits sharing a key collapse into one undo
+  entry, so a drag that fires sixty commits is one undo. An explicit "end
+  merge" on pointer-up stops the next gesture joining the last.
+- **Drags recompute from a baseline.** Snapshot the selection's transforms at
+  pointer-down and apply the gesture's *total* transform to that, every
+  frame. The result then depends only on where the pointer is now: no
+  accumulated drift, and returning the pointer to a position returns the
+  object to where it was.
+- **Selection rides along.** Selecting is not an edit and should not create
+  an undo entry — but selection belongs in the snapshot, so undoing a delete
+  brings the objects back *and* reselects them.
+
+A dirty flag is exact if states are immutable: compare the current state
+against the last saved state by identity. "Undone back to how it was saved"
+then correctly reads as clean.
+
+**Opening a file must clear the dirty flag and the history.** Easy to miss.
+
+### World-space edits
+
+A node's transform is local to its parent, so a world-space nudge has to be
+conjugated by the parent chain:
+
+```
+local' = P⁻¹ · M · P · local
+```
+
+Without this, dragging a child of a scaled group moves it by the wrong
+amount. It is easy to ship and hard to notice, so it wants a test: group two
+objects, scale the group, move one child, assert the child moved by exactly
+the distance asked for in page space.
+
+---
+
+## 4. `.jai`, schema v1
+
+A ZIP container:
+
+```
+document.json      the document (below)
+meta.json          format version, schema version, application, timestamps
+selection.json     the selection at save time
+assets/index.json  id, name and mime for each embedded binary
+assets/<id>        the binaries themselves
+```
+
+ZIP rather than one JSON file so an embedded picture does not have to be
+base64-inflated into the document, and so a later version can add parts an
+older reader simply ignores.
+
+**Fix the entry timestamps** (to the ZIP epoch, 1980-01-01) so saving the
+same document twice produces the same bytes. Note that ZIP cannot represent
+anything before 1980 — a "zero" mtime is not a valid choice and will be
+rejected by a conforming writer.
+
+```jsonc
+{
+  "schema": 1,
+  "title": "untitled-1",
+  "units": "mm",                       // display unit only
+  "drawingScale": { "doc": 1, "real": 1 },
+  "activePage": 0,
+  "grid":  { "spacing": 18.9, "divisions": 5, "visible": false },
+  "snap":  { "enabled": true, "toGrid": true, "toGuides": true,
+             "toObjects": true, "toPage": true, "radius": 7 },
+  "guidesVisible": true,
+  "nextId": 7,
+  "pages": [{
+    "id": "p1", "name": "Page 1",
+    "width": 793.701, "height": 1122.52,              // document px
+    "margins": { "left": 37.8, "top": 37.8, "right": 37.8, "bottom": 37.8 },
+    "guides": [{ "id": "gd4", "axis": "x", "at": 100 }],
+    "activeLayer": 0,
+    "layers": [{
+      "id": "p1-l1", "name": "Layer 1", "visible": true, "locked": false,
+      "children": [{
+        "id": "r1", "name": "Rectangle", "type": "rect",
+        "t": [1, 0, 0, 1, 40, 50],                     // a,b,c,d,e,f
+        "w": 120, "h": 80, "rx": 6,
+        "fill":   { "kind": "solid", "colour": "#3f8ef0", "alpha": 0.8 },
+        "stroke": { "paint": { "kind": "solid", "colour": "#1b2026", "alpha": 1 },
+                    "width": 2, "cap": "round", "join": "bevel", "dash": [4, 2] }
+      }]
+    }]
+  }]
+}
+```
+
+Node shapes by `type`:
+
+| `type` | Adds |
+| --- | --- |
+| `rect` | `w`, `h`, `rx`, `fill`, `stroke` |
+| `ellipse` | `w`, `h`, `fill`, `stroke` |
+| `line` | `x1`, `y1`, `x2`, `y2`, `stroke` |
+| `path` | `commands`, `fill`, `stroke`, `fillRule` |
+| `group` | `children` |
+
+A path command is `{k:"M"|"L", x, y}`, `{k:"C", x1, y1, x2, y2, x, y}` or
+`{k:"Z"}` — the SVG subset, so import and export are both direct.
+
+A paint is `{kind:"none"}` or `{kind:"solid", colour:"#rrggbb", alpha}`.
+"None" is distinct from a transparent colour: it also means *do not hit-test
+the interior*.
+
+### Rules the reader follows
+
+- **Matrices are six-element arrays** (`t`), not objects. Roughly halves the
+  file on a drawing with many objects.
+- **Defaults are omitted on write and restored on read** — `visible: true`,
+  `locked: false`, `opacity: 1` never appear.
+- **A newer `schema` is refused**, with a message naming both versions,
+  rather than read partially.
+- **An unknown node type is dropped**, not fatal: the user keeps the rest of
+  their drawing.
+- **`nextId` is raised** above the highest id found, whatever the file said.
+
+### Round-trip test
+
+Build a document with one of every node type, each transformed differently,
+plus guides, a non-default grid, a drawing scale and a non-default unit.
+Write it, read it, and assert the result **equals the original** — not field
+by field, which drifts out of date, but the whole structure at once. Then do
+it again through a group with a transform on it, asserting the child's world
+transform is unchanged.
+
+---
+
+## 5. SVG
+
+### Export
+
+- `width`/`height` in a real unit, `viewBox` in document pixels. The file
+  then opens at the right physical size in a browser *and* re-imports with no
+  scale factor.
+- One `<g>` per layer, carrying the layer's id and name.
+- Ids round-trip, so export → import keeps object identity.
+- `x`/`y` fold into the element's `transform`, keeping local geometry at the
+  origin — the same convention the scene graph uses.
+
+### Import
+
+Handle `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `path`,
+`g`. Read `style` ahead of presentation attributes; inherit fill and stroke
+down the tree.
+
+- **Transform lists apply left to right**, outermost first:
+  `translate(10 0) scale(2)` scales, then translates by an unscaled 10.
+- `rotate(a cx cy)` is translate · rotate · translate back.
+- Quadratics convert to cubics exactly: the control points are
+  `p0 + ⅔(q − p0)` and `p1 + ⅔(q − p1)`.
+- `S`/`T` reflect the previous control point — and only when the previous
+  command was of the matching kind.
+- A bare moveto followed by more coordinate pairs means **implicit linetos**.
+- Elliptical arcs: approximate, and **say so** in the result rather than
+  silently straightening them.
+- Anything unsupported is **skipped and named** in a warnings list, not
+  guessed at.
+
+Colours: `#rgb`, `#rrggbb`, `rgb()`/`rgba()` with number or percentage
+channels, the common named colours, and `none`. A `url(#…)` paint is `none`
+until gradients land — honest rather than wrong.
+
+### Verifying it
+
+Export, then render the file in a browser and compare against the
+application's own PNG export of the same page. They should be
+indistinguishable. This catches unit errors, transform-order errors and
+y-axis errors in one shot, and it is quick.
+
+---
+
+## 6. Hit-testing
+
+Analytic, not pixel-based. Push the pointer through the node's inverse
+transform and test the geometry in local space:
+
+| Node | Test |
+| --- | --- |
+| rect | inside the box, inflated by the tolerance and half the stroke |
+| ellipse | normalised radius ≤ 1, plus distance to the outline |
+| line | distance to the segment |
+| path | even-odd containment of the flattened outline, plus distance to it |
+| group | any descendant hits |
+
+The grab tolerance is specified in **screen** pixels, then divided by the
+zoom *and* the node's own scale before use. A hairline is then as easy to
+grab at 25% as at 400%, and correspondingly precise when you zoom in. An
+unfilled shape is hit on its outline only, unless a preference says
+otherwise.
+
+Pixel hit-testing was the alternative: it needs a second surface, a read-back
+per click, and it has no answer at all for an object parked off-screen.
+
+---
+
+## 7. Selection frame and handles
+
+- **One object selected** → the frame is that object's own box, mapped
+  through its transform, so it follows rotation and shear as a quad.
+- **Several selected** → the frame is the axis-aligned union box, with each
+  member additionally outlined.
+
+Handles are drawn in **screen space**: 7px squares whatever the zoom, a 9px
+rotation grip a fixed 22px beyond the top edge along the frame's own "up"
+direction, and a 9px crosshair for a movable rotation centre.
+
+A scale drag pivots about the **opposite** handle. Compute the scale factors
+in the frame's local space from the pointer's distance to that fixed point,
+and apply the whole thing as one world transform against the drag baseline.
