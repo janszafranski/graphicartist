@@ -167,6 +167,1076 @@
       "notes": null
     }
   ],
+  "menus": [
+    {
+      "label": "File",
+      "id": "file",
+      "items": [
+        {
+          "kind": "submenu",
+          "label": "New",
+          "id": "new",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Drawing",
+              "id": "drawing"
+            },
+            {
+              "kind": "item",
+              "label": "Stopframe Animation",
+              "id": "stopframe-animation"
+            },
+            {
+              "kind": "item",
+              "label": "Keyframe Animation",
+              "id": "keyframe-animation"
+            },
+            {
+              "kind": "item",
+              "label": "Presentation",
+              "id": "presentation"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Open…",
+          "id": "open",
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Open Recent",
+          "id": "open-recent",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Restore Last Session",
+          "id": "restore-last-session",
+          "ref": "g. 16"
+        },
+        {
+          "kind": "item",
+          "label": "Close",
+          "id": "close",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Save",
+          "id": "save",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Save As…",
+          "id": "save-as",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Save As Template…",
+          "id": "save-as-template",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Start Screen…",
+          "id": "start-screen",
+          "ref": "g. 10"
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Import",
+          "id": "import",
+          "items": [
+            {
+              "kind": "item",
+              "label": "SVG",
+              "id": "svg"
+            },
+            {
+              "kind": "item",
+              "label": "PDF",
+              "id": "pdf"
+            },
+            {
+              "kind": "item",
+              "label": "EPS",
+              "id": "eps"
+            },
+            {
+              "kind": "item",
+              "label": "Picture…",
+              "id": "picture"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Export",
+          "id": "export",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Picture…",
+              "id": "picture"
+            },
+            {
+              "kind": "item",
+              "label": "Animated GIF…",
+              "id": "animated-gif"
+            },
+            {
+              "kind": "item",
+              "label": "Video…",
+              "id": "video"
+            },
+            {
+              "kind": "item",
+              "label": "Image Sequence…",
+              "id": "image-sequence"
+            },
+            {
+              "kind": "item",
+              "label": "Sprite Sheet…",
+              "id": "sprite-sheet"
+            },
+            {
+              "kind": "item",
+              "label": "Flash SWF…",
+              "id": "flash-swf"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Publish PDF…",
+          "id": "publish-pdf",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Print/PDF Preview…",
+          "id": "print-pdf-preview",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Print…",
+          "id": "print",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Page Setup…",
+          "id": "page-setup",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Preview in Browser",
+          "id": "preview-in-browser",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Exit",
+          "id": "exit",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Edit",
+      "id": "edit",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Undo",
+          "id": "undo",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Redo",
+          "id": "redo",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Cut",
+          "id": "cut",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Copy",
+          "id": "copy",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Paste",
+          "id": "paste",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Paste in Place",
+          "id": "paste-in-place",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Paste Format",
+          "id": "paste-format",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Paste Special…",
+          "id": "paste-special",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Delete",
+          "id": "delete",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Select All",
+          "id": "select-all",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Deselect",
+          "id": "deselect",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Invert Selection",
+          "id": "invert-selection",
+          "ref": "g. 26"
+        },
+        {
+          "kind": "submenu",
+          "label": "Select by Type",
+          "id": "select-by-type",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Find Object…",
+          "id": "find-object",
+          "ref": "g. 87"
+        }
+      ]
+    },
+    {
+      "label": "View",
+      "id": "view",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Zoom In",
+          "id": "zoom-in",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Zoom Out",
+          "id": "zoom-out",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Zoom to Selection",
+          "id": "zoom-to-selection",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Fit Page",
+          "id": "fit-page",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Fit Width",
+          "id": "fit-width",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Actual Size",
+          "id": "actual-size",
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Zoom",
+          "id": "zoom",
+          "items": [
+            {
+              "kind": "item",
+              "label": "25–4000%",
+              "id": "25-4000"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Rulers",
+          "id": "rulers",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Guides",
+          "id": "guides",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Dynamic Guides",
+          "id": "dynamic-guides",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Grid",
+          "id": "grid",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Margins",
+          "id": "margins",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Pasteboard",
+          "id": "pasteboard",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Snap to Grid",
+          "id": "snap-to-grid",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Snap to Guides",
+          "id": "snap-to-guides",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Snap to Objects",
+          "id": "snap-to-objects",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Toolbars",
+          "id": "toolbars",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Studio",
+          "id": "studio",
+          "items": [
+            {
+              "kind": "item",
+              "label": "one item per panel",
+              "id": "one-item-per-panel"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Bottom Dock",
+          "id": "bottom-dock",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Hint Bar",
+          "id": "hint-bar",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Workspace",
+          "id": "workspace",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Default",
+              "id": "default"
+            },
+            {
+              "kind": "item",
+              "label": "Drawing",
+              "id": "drawing"
+            },
+            {
+              "kind": "item",
+              "label": "Animation",
+              "id": "animation"
+            },
+            {
+              "kind": "item",
+              "label": "Presentation",
+              "id": "presentation"
+            },
+            {
+              "kind": "item",
+              "label": "Save Current…",
+              "id": "save-current"
+            },
+            {
+              "kind": "item",
+              "label": "Manage…",
+              "id": "manage"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Full Screen",
+          "id": "full-screen",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Insert",
+      "id": "insert",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Picture…",
+          "id": "picture",
+          "ref": "g. 114"
+        },
+        {
+          "kind": "item",
+          "label": "Picture from Scanner…",
+          "id": "picture-from-scanner",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Artistic Text",
+          "id": "artistic-text",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Frame Text",
+          "id": "frame-text",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Page",
+          "id": "page",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Insert Before",
+              "id": "insert-before"
+            },
+            {
+              "kind": "item",
+              "label": "Insert After",
+              "id": "insert-after"
+            },
+            {
+              "kind": "item",
+              "label": "Duplicate",
+              "id": "duplicate"
+            },
+            {
+              "kind": "item",
+              "label": "Delete",
+              "id": "delete"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Master Page",
+          "id": "master-page",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Layer",
+          "id": "layer",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Frame (Stopframe)",
+          "id": "frame-stopframe",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Keyframe (Keyframe)",
+          "id": "keyframe-keyframe",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Slide (Presentation)",
+          "id": "slide-presentation",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Format",
+      "id": "format",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Character…",
+          "id": "character",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Paragraph…",
+          "id": "paragraph",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Bullets and Numbering…",
+          "id": "bullets-and-numbering",
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Text Style",
+          "id": "text-style",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Fill…",
+          "id": "fill",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Line…",
+          "id": "line",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Transparency…",
+          "id": "transparency",
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Graphic Style",
+          "id": "graphic-style",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Filter Effects…",
+          "id": "filter-effects",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Convert to Curves",
+          "id": "convert-to-curves",
+          "ref": "g. 48"
+        },
+        {
+          "kind": "item",
+          "label": "Convert to Picture",
+          "id": "convert-to-picture",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Default Properties",
+          "id": "default-properties",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Update from Selection",
+              "id": "update-from-selection"
+            },
+            {
+              "kind": "item",
+              "label": "Reset",
+              "id": "reset"
+            }
+          ],
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Tools",
+      "id": "tools",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Create Contour…",
+          "id": "create-contour",
+          "ref": "g. 78"
+        },
+        {
+          "kind": "item",
+          "label": "Transform…",
+          "id": "transform",
+          "ref": "g. 73"
+        },
+        {
+          "kind": "item",
+          "label": "Fit Blend to Curve",
+          "id": "fit-blend-to-curve",
+          "ref": "g. 135"
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Cutout…",
+          "id": "cutout",
+          "ref": "g. 115"
+        },
+        {
+          "kind": "item",
+          "label": "Photo Filters…",
+          "id": "photo-filters",
+          "ref": "g. 118"
+        },
+        {
+          "kind": "submenu",
+          "label": "AutoTrace",
+          "id": "autotrace",
+          "items": [
+            {
+              "kind": "item",
+              "label": "B/W",
+              "id": "b-w"
+            },
+            {
+              "kind": "item",
+              "label": "Logo",
+              "id": "logo"
+            },
+            {
+              "kind": "item",
+              "label": "Photo",
+              "id": "photo"
+            }
+          ],
+          "ref": "g. 121"
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Drawing Scale…",
+          "id": "drawing-scale",
+          "ref": "g. 20"
+        },
+        {
+          "kind": "submenu",
+          "label": "Measurement Units",
+          "id": "measurement-units",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Options…",
+          "id": "options",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Arrange",
+      "id": "arrange",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Bring to Front",
+          "id": "bring-to-front",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Forward One",
+          "id": "forward-one",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Back One",
+          "id": "back-one",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Send to Back",
+          "id": "send-to-back",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Align Objects",
+          "id": "align-objects",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Distribute",
+          "id": "distribute",
+          "items": [],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Group",
+          "id": "group",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Ungroup",
+          "id": "ungroup",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Enter Group",
+          "id": "enter-group",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Join",
+          "id": "join",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Add",
+              "id": "add"
+            },
+            {
+              "kind": "item",
+              "label": "Subtract",
+              "id": "subtract"
+            },
+            {
+              "kind": "item",
+              "label": "Intersect",
+              "id": "intersect"
+            },
+            {
+              "kind": "item",
+              "label": "Exclude",
+              "id": "exclude"
+            },
+            {
+              "kind": "item",
+              "label": "Divide",
+              "id": "divide"
+            }
+          ],
+          "ref": "g. 75"
+        },
+        {
+          "kind": "item",
+          "label": "Combine",
+          "id": "combine",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Split",
+          "id": "split",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Rotate",
+          "id": "rotate",
+          "items": [
+            {
+              "kind": "item",
+              "label": "90° left",
+              "id": "90-left"
+            },
+            {
+              "kind": "item",
+              "label": "90° right",
+              "id": "90-right"
+            },
+            {
+              "kind": "item",
+              "label": "180°",
+              "id": "180"
+            },
+            {
+              "kind": "item",
+              "label": "30°",
+              "id": "30"
+            },
+            {
+              "kind": "item",
+              "label": "45°",
+              "id": "45"
+            },
+            {
+              "kind": "item",
+              "label": "60°",
+              "id": "60"
+            },
+            {
+              "kind": "item",
+              "label": "Custom…",
+              "id": "custom"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "submenu",
+          "label": "Flip",
+          "id": "flip",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Horizontal",
+              "id": "horizontal"
+            },
+            {
+              "kind": "item",
+              "label": "Vertical",
+              "id": "vertical"
+            }
+          ],
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Move to Layer…",
+          "id": "move-to-layer",
+          "ref": "g. 87"
+        },
+        {
+          "kind": "item",
+          "label": "Lock",
+          "id": "lock",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Unlock All",
+          "id": "unlock-all",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Window",
+      "id": "window",
+      "items": [
+        {
+          "kind": "item",
+          "label": "New Window",
+          "id": "new-window",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Cascade",
+          "id": "cascade",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Tile Horizontally",
+          "id": "tile-horizontally",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Tile Vertically",
+          "id": "tile-vertically",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "(list of open drawings)",
+          "id": "list-of-open-drawings",
+          "ref": null
+        }
+      ]
+    },
+    {
+      "label": "Help",
+      "id": "help",
+      "items": [
+        {
+          "kind": "item",
+          "label": "Help…",
+          "id": "help",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Keyboard Shortcuts…",
+          "id": "keyboard-shortcuts",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Tutorials",
+          "id": "tutorials",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Release Notes",
+          "id": "release-notes",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "About",
+          "id": "about",
+          "ref": null
+        }
+      ]
+    }
+  ],
   "standardToolbar": [
     {
       "kind": "control",
@@ -3694,7 +4764,7 @@
       "state": null,
       "coversMembers": false,
       "extendsPrevious": null,
-      "intro": "The on-canvas node set is Shear X/Scale Y, Shear Y/Scale X, Reposition, Opacity, Lock Point and Blur (g. 132); each has a numeric equivalent here.",
+      "intro": "The on-canvas node set is Shear X/Scale Y, Shear Y/Scale X, Reposition, Opacity, Lock Point and Blur (g. 132); each has a numeric equivalent here. The shear and scale pair sit in zone B2, the first cluster to collapse: they are what the Advanced toggle governs, and keeping them in B put the row's non-collapsing zones over the A+B floor once the native shell measured it with real font metrics.",
       "controls": [
         {
           "kind": "control",
@@ -3780,7 +4850,7 @@
           "label": "Shear X",
           "type": "spin",
           "count": 1,
-          "zone": "B",
+          "zone": "B2",
           "values": "−89.0…89.0°",
           "default": "0",
           "defaultStated": true,
@@ -3793,7 +4863,7 @@
           "label": "Shear Y",
           "type": "spin",
           "count": 1,
-          "zone": "B",
+          "zone": "B2",
           "values": "−89.0…89.0°",
           "default": "0",
           "defaultStated": true,
@@ -3806,7 +4876,7 @@
           "label": "Scale X",
           "type": "spin",
           "count": 1,
-          "zone": "B",
+          "zone": "B2",
           "values": "1–400%",
           "default": "100",
           "defaultStated": true,
@@ -3819,7 +4889,7 @@
           "label": "Scale Y",
           "type": "spin",
           "count": 1,
-          "zone": "B",
+          "zone": "B2",
           "values": "1–400%",
           "default": "100",
           "defaultStated": true,
@@ -6603,6 +7673,8 @@
     ]
   },
   "counts": {
+    "menus": 9,
+    "menuItems": 156,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,

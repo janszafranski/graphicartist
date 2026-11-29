@@ -1,0 +1,243 @@
+// just a... ILLUSTRATION — native application entry point.
+//
+//   illustration                              open the window
+//   illustration --theme dark                 dark theme
+//   illustration --tool pencil                start with a tool selected
+//   illustration --size 1440x900              window size
+//   illustration --screenshot out.png         render, save, exit (works headless
+//                                             under QT_QPA_PLATFORM=offscreen)
+//   illustration --measure                    print context-toolbar widths as JSON
+//   illustration --report                     spec and icon coverage
+//
+// --screenshot and --measure exist so the chrome can be checked in a build
+// without a human looking at it.
+
+#include "Controls.h"
+#include "IconLoader.h"
+#include "MainWindow.h"
+#include "Tokens.h"
+#include "UiSpec.h"
+
+#include <QApplication>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTextStream>
+#include <QTimer>
+
+namespace {
+
+QTextStream &out()
+{
+    static QTextStream s(stdout);
+    return s;
+}
+
+QTextStream &err()
+{
+    static QTextStream s(stderr);
+    return s;
+}
+
+QSize parseSize(const QString &text, QSize fallback)
+{
+    const QStringList parts = text.split(QLatin1Char('x'), Qt::SkipEmptyParts);
+    if (parts.size() != 2)
+        return fallback;
+    const QSize size(parts.at(0).toInt(), parts.at(1).toInt());
+    return size.isValid() ? size : fallback;
+}
+
+void printMeasurements(MainWindow &w)
+{
+    // §6.2's A+B rule: the non-collapsing zones must fit the canvas width that
+    // the minimum 1024px window leaves for the row.
+    constexpr int kAvailableAt1024 = 974;
+    QJsonObject rows;
+    int worst = 0;
+    QString worstTool;
+
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        const QMap<QString, int> zones = w.contextZoneWidths(t.id);
+        QJsonObject row;
+        int total = 0;
+        for (auto it = zones.cbegin(); it != zones.cend(); ++it) {
+            row.insert(it.key(), it.value());
+            total += it.value();
+        }
+        const int ab = zones.value(QStringLiteral("A")) + zones.value(QStringLiteral("B"))
+                       + zones.value(QStringLiteral("sep"));
+        row.insert(QStringLiteral("total"), total);
+        row.insert(QStringLiteral("A+B"), ab);
+        row.insert(QStringLiteral("fitsAt1024"), ab <= kAvailableAt1024);
+        rows.insert(t.id, row);
+        if (ab > worst) {
+            worst = ab;
+            worstTool = t.id;
+        }
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("$note"),
+                QStringLiteral("Laid out by Qt with real font metrics; widths are "
+                               "device-independent pixels at 100%."));
+    root.insert(QStringLiteral("availableAt1024"), kAvailableAt1024);
+    root.insert(QStringLiteral("worstTool"), worstTool);
+    root.insert(QStringLiteral("worstAB"), worst);
+    root.insert(QStringLiteral("rows"), rows);
+    out() << QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented)) << Qt::flush;
+}
+
+void printReport()
+{
+    int tools = 0;
+    int controls = 0;
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        ++tools;
+        for (const UiSpec::Control &c : t.controls)
+            if (!c.isSeparator)
+                ++controls;
+    }
+    out() << QStringLiteral("menus            %1\n").arg(UiSpec::menus().size());
+    out() << QStringLiteral("standard toolbar %1 entries\n").arg(UiSpec::standardToolbar().size());
+    out() << QStringLiteral("drawing toolbar  %1 slots\n").arg(UiSpec::drawingToolbar().size());
+    out() << QStringLiteral("context toolbars %1 tools, %2 controls\n").arg(tools).arg(controls);
+    out() << QStringLiteral("studio panels    %1\n").arg(UiSpec::panels().size());
+
+    const QStringList unmapped = Controls::unmappedLabels();
+    out() << QStringLiteral("\ncontrols with no icon: %1\n").arg(unmapped.size());
+    for (const QString &label : unmapped)
+        out() << QStringLiteral("  %1\n").arg(label);
+
+    const QStringList missing = Icons::missing();
+    if (!missing.isEmpty()) {
+        out() << QStringLiteral("\nicons named but absent: %1\n").arg(missing.size());
+        for (const QString &id : missing)
+            out() << QStringLiteral("  %1\n").arg(id);
+    }
+    const QStringList badTokens = Tokens::unknownTokens();
+    if (!badTokens.isEmpty())
+        out() << QStringLiteral("\nunknown tokens: %1\n").arg(badTokens.join(QStringLiteral(", ")));
+    out() << Qt::flush;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("just a... ILLUSTRATION"));
+    QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QApplication::setOrganizationName(QStringLiteral("just a... ILLUSTRATION"));
+    QApplication::setDesktopFileName(QStringLiteral("illustration"));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QStringLiteral("just a... ILLUSTRATION — a native vector drawing application.\n"
+                       "This build is the application shell: the chrome is real and driven "
+                       "by spec/ui-spec.json, but nothing draws yet."));
+    parser.addHelpOption();
+    parser.addVersionOption();
+
+    const QCommandLineOption themeOpt({QStringLiteral("theme")},
+                                      QStringLiteral("light or dark."), QStringLiteral("name"),
+                                      QStringLiteral("light"));
+    const QCommandLineOption toolOpt({QStringLiteral("tool")},
+                                     QStringLiteral("Tool to start with, e.g. pencil."),
+                                     QStringLiteral("id"));
+    const QCommandLineOption sizeOpt({QStringLiteral("size")},
+                                     QStringLiteral("Window size, e.g. 1440x900."),
+                                     QStringLiteral("WxH"), QStringLiteral("1440x900"));
+    const QCommandLineOption shotOpt({QStringLiteral("screenshot")},
+                                     QStringLiteral("Render the window to a PNG and exit."),
+                                     QStringLiteral("path"));
+    const QCommandLineOption measureOpt({QStringLiteral("measure")},
+                                        QStringLiteral("Print context-toolbar widths as JSON."));
+    const QCommandLineOption reportOpt({QStringLiteral("report")},
+                                       QStringLiteral("Print spec and icon coverage."));
+    const QCommandLineOption listOpt({QStringLiteral("list-tools")},
+                                     QStringLiteral("Print every selectable tool id."));
+    parser.addOption(themeOpt);
+    parser.addOption(toolOpt);
+    parser.addOption(sizeOpt);
+    parser.addOption(shotOpt);
+    parser.addOption(measureOpt);
+    parser.addOption(reportOpt);
+    parser.addOption(listOpt);
+    parser.process(app);
+
+    QString error;
+    if (!Tokens::load(&error) || !UiSpec::load(&error) || !Controls::loadIconMap(&error)) {
+        err() << QStringLiteral("fatal: %1\n").arg(error) << Qt::flush;
+        return 2;
+    }
+
+    if (parser.value(themeOpt).compare(QStringLiteral("dark"), Qt::CaseInsensitive) == 0)
+        Tokens::setTheme(Tokens::Theme::Dark);
+    Icons::themeChanged();
+
+    QApplication::setFont(Tokens::uiFont());
+    app.setStyleSheet(Tokens::styleSheet());
+
+    if (parser.isSet(listOpt)) {
+        for (const UiSpec::ToolSlot &s : UiSpec::drawingToolbar()) {
+            if (s.isSeparator)
+                continue;
+            out() << QStringLiteral("%1\t%2\n").arg(s.id, s.key);
+            for (const UiSpec::ToolMember &m : s.members)
+                out() << QStringLiteral("  %1\n").arg(m.id);
+        }
+        out() << Qt::flush;
+        return 0;
+    }
+
+    MainWindow window;
+    window.resize(parseSize(parser.value(sizeOpt), QSize(1440, 900)));
+
+    if (parser.isSet(toolOpt) && !window.selectTool(parser.value(toolOpt))) {
+        err() << QStringLiteral("unknown tool \"%1\"; try --list-tools\n")
+                     .arg(parser.value(toolOpt))
+              << Qt::flush;
+        return 2;
+    }
+
+    if (parser.isSet(measureOpt)) {
+        window.ensurePolished();
+        printMeasurements(window);
+        return 0;
+    }
+
+    window.show();
+
+    if (parser.isSet(reportOpt)) {
+        // Build every context toolbar once so the icon coverage is complete.
+        for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars())
+            window.selectTool(t.tool);
+        window.selectTool(QStringLiteral("pointer"));
+        printReport();
+        return 0;
+    }
+
+    if (parser.isSet(shotOpt)) {
+        const QString path = parser.value(shotOpt);
+        // One turn of the event loop so layouts settle and the first paint runs.
+        QTimer::singleShot(200, &app, [&app, &window, path] {
+            const QPixmap shot = window.grab();
+            if (!shot.save(path)) {
+                err() << QStringLiteral("could not write %1\n").arg(path) << Qt::flush;
+                app.exit(3);
+                return;
+            }
+            out() << QStringLiteral("wrote %1 (%2x%3)\n")
+                         .arg(QFileInfo(path).fileName())
+                         .arg(shot.width())
+                         .arg(shot.height())
+                  << Qt::flush;
+            app.quit();
+        });
+    }
+
+    return app.exec();
+}

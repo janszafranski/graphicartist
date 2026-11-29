@@ -1,0 +1,581 @@
+#include "Controls.h"
+
+#include "IconLoader.h"
+#include "Tokens.h"
+
+#include <QButtonGroup>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QFile>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPainter>
+#include <QRegularExpression>
+#include <QSet>
+#include <QSlider>
+#include <QSpinBox>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+namespace {
+
+QJsonObject g_byLabel;
+QJsonObject g_radioRuns;
+QStringList g_textAlign;
+QSet<QString> g_unmapped;
+
+int tk(const char *name)
+{
+    return Tokens::px(QLatin1String(name));
+}
+
+// ------------------------------------------------------------- value cells ---
+
+/** Strip the guide references the spec carries in prose cells. */
+QString clean(const QString &s)
+{
+    static const QRegularExpression guide(QStringLiteral("\\(g\\.[^)]*\\)"));
+    QString out = s;
+    out.remove(guide);
+    out.remove(QLatin1Char('`'));
+    return out.trimmed();
+}
+
+/** §6.2 field widths, mirroring tools/build-context-toolbars.mjs. */
+int fieldWidth(const QString &values, const QString &type)
+{
+    const QString v = values;
+    if (v.contains(QLatin1Char('%')))
+        return 56;
+    if (v.contains(QStringLiteral("°")))
+        return 62;
+    if (v.contains(QRegularExpression(QStringLiteral("\\bpt\\b"))))
+        return 66;
+    if (v.contains(QRegularExpression(QStringLiteral("\\bms\\b"))))
+        return 68;
+    if (v.contains(QRegularExpression(QStringLiteral("\\bpx\\b"))))
+        return 62;
+    if (v.contains(QRegularExpression(QStringLiteral("\\blength\\b"))))
+        return 76;
+    if (v.contains(QRegularExpression(QStringLiteral("decimal|em\\b"))))
+        return 56;
+    return type == QLatin1String("slide") ? 62 : 52;
+}
+
+QString unitOf(const QString &values)
+{
+    if (values.contains(QLatin1Char('%')))
+        return QStringLiteral("%");
+    if (values.contains(QStringLiteral("°")))
+        return QStringLiteral("°");
+    if (values.contains(QRegularExpression(QStringLiteral("\\bpt\\b"))))
+        return QStringLiteral("pt");
+    if (values.contains(QRegularExpression(QStringLiteral("\\bms\\b"))))
+        return QStringLiteral("ms");
+    if (values.contains(QRegularExpression(QStringLiteral("\\bpx\\b"))))
+        return QStringLiteral("px");
+    if (values.contains(QRegularExpression(QStringLiteral("\\blength\\b"))))
+        return QStringLiteral("mm");
+    return {};
+}
+
+/** The numeric range behind a `spin`/`slide` Values cell, e.g. "0–200 pt". */
+bool parseRange(const QString &values, int *lo, int *hi)
+{
+    static const QRegularExpression range(
+        QStringLiteral("(-?\\d+(?:\\.\\d+)?)\\s*[–-]\\s*(-?\\d+(?:\\.\\d+)?)"));
+    const QRegularExpressionMatch m = range.match(values);
+    if (!m.hasMatch())
+        return false;
+    *lo = qRound(m.captured(1).toDouble());
+    *hi = qRound(m.captured(2).toDouble());
+    return *hi > *lo;
+}
+
+/** A short display-ready value for a field. */
+QString sampleValue(const UiSpec::Control &c)
+{
+    const QString d = clean(c.defaultValue);
+    if (c.type == QLatin1String("spin") || c.type == QLatin1String("slide")) {
+        static const QRegularExpression num(QStringLiteral("-?\\d+(\\.\\d+)?"));
+        const QRegularExpressionMatch m = num.match(d);
+        return m.hasMatch() ? m.captured(0) : QStringLiteral("0");
+    }
+    if (!d.isEmpty()
+        && !d.contains(QRegularExpression(QStringLiteral("^(current|none set|per |the )"),
+                                          QRegularExpression::CaseInsensitiveOption)))
+        return d;
+
+    const QStringList parts = clean(c.values).split(QLatin1Char(','));
+    const QString first = parts.value(0).trimmed();
+    if (!first.isEmpty() && first.size() <= 16
+        && !first.contains(QRegularExpression(QStringLiteral("^\\d+[–-]")))
+        && !first.contains(QRegularExpression(QStringLiteral("^(length|colour|fill|profile)"),
+                                              QRegularExpression::CaseInsensitiveOption)))
+        return first;
+    return QStringLiteral("—");
+}
+
+/** Fields get a text label unless the control is self-describing. */
+bool needsLabel(const UiSpec::Control &c)
+{
+    static const QStringList selfDescribing = {QStringLiteral("Fill Type"),
+                                               QStringLiteral("Transparency Type"),
+                                               QStringLiteral("Mode"),
+                                               QStringLiteral("Shape"),
+                                               QStringLiteral("Sub-tool")};
+    if (selfDescribing.contains(c.label))
+        return false;
+    return !c.label.contains(QRegularExpression(QStringLiteral("colour|fill$"),
+                                                QRegularExpression::CaseInsensitiveOption));
+}
+
+QString initials(const QString &label)
+{
+    static const QRegularExpression junk(QStringLiteral("[^A-Za-z0-9 ]"));
+    QString s = label;
+    s.remove(junk);
+    QString out;
+    for (const QString &word : s.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+        out += word.at(0).toUpper();
+        if (out.size() == 2)
+            break;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- widgets ---
+
+QLabel *fieldLabel(const QString &text, QWidget *parent)
+{
+    auto *l = new QLabel(text, parent);
+    l->setObjectName(QStringLiteral("ctlLabel"));
+    return l;
+}
+
+/** A 26×26 icon button; falls back to initials when the set has no icon. */
+QToolButton *glyphButton(const QString &label, const QString &iconId, bool checkable,
+                         QWidget *parent)
+{
+    auto *b = new QToolButton(parent);
+    const int side = tk("btn");
+    b->setFixedSize(side, side);
+    b->setCheckable(checkable);
+    b->setToolTip(label);
+    b->setFocusPolicy(Qt::TabFocus);
+
+    if (!iconId.isEmpty() && Icons::exists(iconId)) {
+        b->setIcon(Icons::icon(iconId));
+        b->setIconSize(QSize(tk("icon"), tk("icon")));
+    } else {
+        g_unmapped.insert(label);
+        b->setText(initials(label));
+        b->setProperty("initials", true);
+    }
+    return b;
+}
+
+/** A row container with the context toolbar's own gap and no margins. */
+QWidget *row(QWidget *parent, int spacing)
+{
+    auto *w = new QWidget(parent);
+    w->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    auto *l = new QHBoxLayout(w);
+    l->setContentsMargins(0, 0, 0, 0);
+    l->setSpacing(spacing);
+    return w;
+}
+
+/** `slide`: a numeric field with an 11px arrow revealing a slider popup. */
+QWidget *makeSlide(const UiSpec::Control &c, QWidget *parent, bool withLabel)
+{
+    auto *w = row(parent, 0);
+    auto *l = qobject_cast<QHBoxLayout *>(w->layout());
+
+    auto *edit = new QLineEdit(sampleValue(c), w);
+    edit->setFixedSize(fieldWidth(c.values, c.type), tk("ctl-h"));
+    edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    edit->setObjectName(QStringLiteral("field"));
+
+    const QString unit = unitOf(c.values);
+    if (!unit.isEmpty()) {
+        auto *u = new QLabel(unit, edit);
+        u->setObjectName(QStringLiteral("unit"));
+        auto *el = new QHBoxLayout(edit);
+        el->setContentsMargins(0, 0, 4, 0);
+        el->addStretch();
+        el->addWidget(u);
+        edit->setTextMargins(0, 0, u->sizeHint().width() + 2, 0);
+    }
+
+    auto *arrow = new QToolButton(w);
+    arrow->setObjectName(QStringLiteral("slideArrow"));
+    arrow->setFixedSize(tk("btn-split"), tk("ctl-h"));
+    arrow->setArrowType(Qt::DownArrow);
+    arrow->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+
+    int lo = 0;
+    int hi = 100;
+    parseRange(c.values, &lo, &hi);
+
+    QObject::connect(arrow, &QToolButton::clicked, arrow, [arrow, edit, lo, hi] {
+        auto *popup = new QFrame(arrow, Qt::Popup);
+        popup->setObjectName(QStringLiteral("slidePopup"));
+        popup->setFrameShape(QFrame::StyledPanel);
+        popup->setAttribute(Qt::WA_DeleteOnClose);
+        auto *pl = new QHBoxLayout(popup);
+        pl->setContentsMargins(8, 6, 8, 6);
+        auto *slider = new QSlider(Qt::Horizontal, popup);
+        slider->setRange(lo, hi);
+        slider->setValue(qBound(lo, qRound(edit->text().toDouble()), hi));
+        slider->setFixedWidth(140);
+        pl->addWidget(slider);
+        QObject::connect(slider, &QSlider::valueChanged, edit, [edit](int v) {
+            edit->setText(QString::number(v));
+        });
+        popup->move(arrow->mapToGlobal(QPoint(0, arrow->height())));
+        popup->show();
+    });
+
+    if (withLabel && needsLabel(c))
+        l->addWidget(fieldLabel(c.label, w));
+    l->addWidget(edit);
+    l->addWidget(arrow);
+    return w;
+}
+
+/** `swatch`: a colour button that opens the colour dialog. */
+QToolButton *makeSwatch(const QString &tip, const QColor &initial, QWidget *parent)
+{
+    auto *b = new QToolButton(parent);
+    const int side = tk("swatch");
+    b->setFixedSize(side, side);
+    b->setObjectName(QStringLiteral("swatch"));
+    b->setToolTip(tip);
+    b->setProperty("colour", initial);
+
+    const auto paint = [b] {
+        const QColor c = b->property("colour").value<QColor>();
+        QPixmap pm(b->size());
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.fillRect(pm.rect().adjusted(1, 1, -1, -1), c);
+        p.setPen(Tokens::colour(QStringLiteral("border-strong")));
+        p.drawRect(pm.rect().adjusted(0, 0, -1, -1));
+        p.end();
+        b->setIcon(pm);
+        b->setIconSize(pm.size());
+    };
+    paint();
+
+    QObject::connect(b, &QToolButton::clicked, b, [b, paint] {
+        const QColor picked = QColorDialog::getColor(b->property("colour").value<QColor>(), b,
+                                                     QStringLiteral("Colour"));
+        if (picked.isValid()) {
+            b->setProperty("colour", picked);
+            paint();
+        }
+    });
+    return b;
+}
+
+} // namespace
+
+namespace Controls {
+
+bool loadIconMap(QString *error)
+{
+    QFile f(QStringLiteral(":/data/control-icons.json"));
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("data/control-icons.json is not embedded in this binary");
+        return false;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    g_byLabel = root.value(QStringLiteral("byLabel")).toObject();
+    g_radioRuns = root.value(QStringLiteral("radioRuns")).toObject();
+    for (const QJsonValue &v : root.value(QStringLiteral("textAlign")).toArray())
+        g_textAlign << v.toString();
+
+    if (g_byLabel.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("data/control-icons.json has no byLabel map");
+        return false;
+    }
+    return true;
+}
+
+QString iconForLabel(const QString &label)
+{
+    return g_byLabel.value(label.toLower()).toString();
+}
+
+QStringList radioIcons(const QString &label, const QStringList &members)
+{
+    const QJsonValue run = g_radioRuns.value(label.toLower());
+    QStringList out;
+
+    if (run.isArray()) {
+        const QJsonArray a = run.toArray();
+        for (int i = 0; i < members.size(); ++i)
+            out << a.at(i).toString();
+        return out;
+    }
+    if (run.isObject()) {
+        const QJsonObject o = run.toObject();
+        for (const QString &m : members)
+            out << o.value(m.toLower()).toString();
+        return out;
+    }
+    if (label.compare(QStringLiteral("Align"), Qt::CaseInsensitive) == 0)
+        return g_textAlign;
+
+    for (int i = 0; i < members.size(); ++i)
+        out << iconForLabel(members.at(i));
+    return out;
+}
+
+QStringList valueItems(const UiSpec::Control &c)
+{
+    QStringList out;
+    for (const QString &part : clean(c.values).split(QLatin1Char(','))) {
+        const QString item = part.trimmed();
+        if (!item.isEmpty())
+            out << item;
+    }
+    if (out.size() == 1 && out.first().contains(QRegularExpression(QStringLiteral("\\d[–-]\\d"))))
+        out.clear(); // a range, not a list
+    return out;
+}
+
+QFrame *separator(Qt::Orientation o, QWidget *parent)
+{
+    auto *f = new QFrame(parent);
+    f->setObjectName(QStringLiteral("sep"));
+    f->setFrameShape(o == Qt::Vertical ? QFrame::VLine : QFrame::HLine);
+    if (o == Qt::Vertical)
+        f->setFixedWidth(tk("hairline"));
+    else
+        f->setFixedHeight(tk("hairline"));
+    return f;
+}
+
+QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
+{
+    const QString t = c.type;
+    const int n = qMax(1, c.count);
+    const QString tip = [&c] {
+        QStringList bits{c.label};
+        if (!c.values.isEmpty())
+            bits << QStringLiteral("— %1").arg(clean(c.values));
+        if (!c.defaultValue.isEmpty())
+            bits << QStringLiteral("· default %1").arg(clean(c.defaultValue));
+        if (!c.notes.isEmpty())
+            bits << QStringLiteral("· %1").arg(clean(c.notes));
+        return bits.join(QLatin1Char(' '));
+    }();
+
+    if (t == QLatin1String("label")) {
+        auto *l = fieldLabel(c.label, parent);
+        l->setToolTip(tip);
+        return l;
+    }
+
+    if (t == QLatin1String("btn") || t == QLatin1String("tgl")) {
+        auto *w = row(parent, 0);
+        const QString iconId = c.icon.isEmpty() ? iconForLabel(c.label) : c.icon;
+        for (int i = 0; i < n; ++i) {
+            auto *b = glyphButton(c.label, iconId, t == QLatin1String("tgl"), w);
+            b->setToolTip(tip);
+            if (t == QLatin1String("tgl")
+                && clean(c.defaultValue).compare(QStringLiteral("on"), Qt::CaseInsensitive) == 0)
+                b->setChecked(true);
+            w->layout()->addWidget(b);
+        }
+        return w;
+    }
+
+    if (t == QLatin1String("radio")) {
+        auto *w = row(parent, 0);
+        QStringList members = valueItems(c);
+        while (members.size() < n)
+            members << QStringLiteral("%1 %2").arg(c.label).arg(members.size() + 1);
+        members = members.mid(0, n);
+
+        const QStringList icons = radioIcons(c.label, members);
+        auto *grp = new QButtonGroup(w);
+        grp->setExclusive(true);
+        const QString def = clean(c.defaultValue);
+        for (int i = 0; i < n; ++i) {
+            auto *b = glyphButton(QStringLiteral("%1 — %2").arg(c.label, members.at(i)),
+                                  icons.value(i), true, w);
+            b->setToolTip(tip);
+            if (!def.isEmpty() && def.startsWith(members.at(i), Qt::CaseInsensitive))
+                b->setChecked(true);
+            grp->addButton(b, i);
+            w->layout()->addWidget(b);
+        }
+        if (!grp->checkedButton() && !grp->buttons().isEmpty())
+            grp->buttons().first()->setChecked(true);
+        return w;
+    }
+
+    if (t == QLatin1String("split")) {
+        auto *w = row(parent, 0);
+        for (int i = 0; i < n; ++i) {
+            auto *b = glyphButton(c.label, c.icon.isEmpty() ? iconForLabel(c.label) : c.icon,
+                                  false, w);
+            b->setToolTip(tip);
+            auto *arrow = new QToolButton(w);
+            arrow->setObjectName(QStringLiteral("splitArrow"));
+            arrow->setFixedSize(tk("btn-split"), tk("btn"));
+            arrow->setArrowType(Qt::DownArrow);
+            arrow->setToolTip(tip);
+            auto *menu = new QMenu(arrow);
+            const QStringList items = valueItems(c);
+            for (const QString &item : items.isEmpty() ? QStringList{c.label} : items)
+                menu->addAction(item);
+            arrow->setMenu(menu);
+            arrow->setPopupMode(QToolButton::InstantPopup);
+            w->layout()->addWidget(b);
+            w->layout()->addWidget(arrow);
+        }
+        return w;
+    }
+
+    if (t == QLatin1String("drop") || t == QLatin1String("combo")) {
+        auto *w = row(parent, tk("sp-2"));
+        if (withLabel && needsLabel(c))
+            w->layout()->addWidget(fieldLabel(c.label, w));
+        auto *box = new QComboBox(w);
+        box->setEditable(t == QLatin1String("combo"));
+        box->setFixedHeight(tk("ctl-h"));
+        box->setToolTip(tip);
+        const QStringList items = valueItems(c);
+        box->addItems(items.isEmpty() ? QStringList{sampleValue(c)} : items);
+        // The Values cell is sometimes prose ("profile list from the Pressure
+        // panel") rather than a list; show the default instead of the prose.
+        const QString sample = sampleValue(c);
+        if (box->findText(sample) < 0)
+            box->insertItem(0, sample);
+        box->setCurrentIndex(box->findText(sample));
+        const int textWidth = box->fontMetrics().horizontalAdvance(box->currentText());
+        box->setFixedWidth(qBound(64, textWidth + 34, 160));
+        w->layout()->addWidget(box);
+        return w;
+    }
+
+    if (t == QLatin1String("spin")) {
+        auto *w = row(parent, tk("sp-2"));
+        if (withLabel && needsLabel(c))
+            w->layout()->addWidget(fieldLabel(c.label, w));
+        auto *spin = new QSpinBox(w);
+        int lo = 0;
+        int hi = 100;
+        if (parseRange(c.values, &lo, &hi))
+            spin->setRange(lo, hi);
+        else
+            spin->setRange(-9999, 9999);
+        spin->setValue(qBound(spin->minimum(), sampleValue(c).toInt(), spin->maximum()));
+        spin->setSuffix(unitOf(c.values).isEmpty() ? QString()
+                                                   : QStringLiteral(" %1").arg(unitOf(c.values)));
+        spin->setFixedSize(fieldWidth(c.values, c.type) + 8, tk("ctl-h"));
+        spin->setToolTip(tip);
+        spin->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        w->layout()->addWidget(spin);
+        return w;
+    }
+
+    if (t == QLatin1String("slide"))
+        return makeSlide(c, parent, withLabel);
+
+    if (t == QLatin1String("swatch")) {
+        static const QColor palette[4] = {QColor(QStringLiteral("#2f4858")),
+                                          QColor(QStringLiteral("#d8453c")),
+                                          QColor(QStringLiteral("#2f7d4f")),
+                                          QColor(QStringLiteral("#e8c33a"))};
+        auto *w = row(parent, 2);
+        for (int i = 0; i < n; ++i)
+            w->layout()->addWidget(makeSwatch(tip, palette[i % 4], w));
+        return w;
+    }
+
+    if (t == QLatin1String("text")) {
+        auto *w = row(parent, tk("sp-2"));
+        if (withLabel)
+            w->layout()->addWidget(fieldLabel(c.label, w));
+        auto *edit = new QLineEdit(w);
+        edit->setObjectName(QStringLiteral("field"));
+        edit->setFixedSize(84, tk("ctl-h"));
+        edit->setPlaceholderText(QStringLiteral("text"));
+        edit->setToolTip(tip);
+        w->layout()->addWidget(edit);
+        return w;
+    }
+
+    if (t == QLatin1String("gallery")) {
+        auto *b = new QToolButton(parent);
+        b->setObjectName(QStringLiteral("gallery"));
+        b->setFixedSize(74, tk("ctl-h"));
+        b->setToolTip(tip);
+        b->setText(sampleValue(c));
+        b->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(b);
+        menu->addAction(QStringLiteral("%1 gallery").arg(c.label))->setEnabled(false);
+        b->setMenu(menu);
+        return b;
+    }
+
+    // Unknown type: show it rather than silently dropping a control.
+    auto *l = fieldLabel(QStringLiteral("%1 [%2?]").arg(c.label, t), parent);
+    l->setToolTip(tip);
+    return l;
+}
+
+QWidget *makePanel(const UiSpec::Control &c, QWidget *parent)
+{
+    const QString t = c.type;
+
+    // The composite panel types from §1.1; drawn as their real shape, with no
+    // content behind them yet.
+    if (t == QLatin1String("grid") || t == QLatin1String("strip")
+        || t == QLatin1String("curve") || t == QLatin1String("tree")
+        || t == QLatin1String("anchor") || t == QLatin1String("compound")) {
+        auto *w = new QLabel(QStringLiteral("%1 · %2").arg(c.label, t), parent);
+        w->setObjectName(QStringLiteral("placeholder"));
+        w->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        w->setAlignment(Qt::AlignCenter);
+        const int h = t == QLatin1String("curve")      ? 96
+                      : t == QLatin1String("strip")    ? 64
+                      : t == QLatin1String("tree")     ? 80
+                      : t == QLatin1String("anchor")   ? 48
+                                                       : 56;
+        w->setMinimumHeight(h);
+        return w;
+    }
+
+    auto *w = new QWidget(parent);
+    auto *l = new QHBoxLayout(w);
+    l->setContentsMargins(0, 0, 0, 0);
+    l->setSpacing(tk("sp-2"));
+    auto *label = fieldLabel(c.label, w);
+    label->setMinimumWidth(72);
+    l->addWidget(label);
+    l->addWidget(makeContext(c, w, false));
+    l->addStretch();
+    return w;
+}
+
+QStringList unmappedLabels()
+{
+    QStringList out(g_unmapped.cbegin(), g_unmapped.cend());
+    out.sort();
+    return out;
+}
+
+} // namespace Controls

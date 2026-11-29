@@ -192,8 +192,12 @@
 
   --guide: #ff6a60;
   --guide-dynamic: #3fd0b5;
-  --grid: #2b3239;
-  --grid-major: #39424a;
+  /* the grid sits on the page, and the page is white in both themes */
+  --grid: #dfe4e9;
+  --grid-major: var(--grey-200);
+  --selection: var(--accent);
+  --handle-fill: var(--grey-000);
+  --handle-stroke: var(--accent);
   --node-sharp: #ff6a60;
   --node-smooth: #5a9bf6;
   --node-symmetric: #56b97c;

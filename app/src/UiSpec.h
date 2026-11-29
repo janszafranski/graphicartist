@@ -1,0 +1,116 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+// spec/ui-spec.json, compiled into the binary.
+//
+// docs/UI-SPEC.md is the source of truth and tools/build-ui-spec.mjs generates
+// the JSON from it. The app reads the JSON and never hard-codes a control, a
+// tool order or a menu: if the spec changes, the window changes on the next
+// build with no C++ edit.
+namespace UiSpec {
+
+struct Control
+{
+    bool isSeparator = false;
+    int n = 0;
+    QString label;
+    QString type;
+    QString zone;
+    QString values;
+    QString defaultValue;
+    QString notes;
+    QString icon;
+    QString shortcut;
+    int count = 1;
+    bool selectionOnly = false;
+};
+
+struct ToolMember
+{
+    QString id;
+    QString label;
+};
+
+struct ToolSlot
+{
+    bool isSeparator = false;
+    int n = 0;
+    QString id;
+    QString label;
+    QString key;
+    bool flyout = false;
+    QVector<ToolMember> members;
+};
+
+struct ContextToolbar
+{
+    QString id;
+    QString tool;
+    QString title;
+    QString section;
+    QString state;
+    QString extendsPrevious;
+    QVector<Control> controls;
+};
+
+struct MenuItem
+{
+    QString kind; // "item" | "submenu" | "sep"
+    QString label;
+    QString id;
+    QString ref;
+    QVector<MenuItem> items;
+};
+
+struct Menu
+{
+    QString label;
+    QString id;
+    QVector<MenuItem> items;
+};
+
+struct Panel
+{
+    QString name;
+    QString id;
+    QString placement;
+    QString group;
+    int defaultHeight = 0;
+    QVector<Control> controls;
+};
+
+struct DockGroup
+{
+    QString title;
+    QString defaultHeight;
+    QStringList tabs;
+};
+
+struct Region
+{
+    QString name;
+    QString size;
+    QString notes;
+};
+
+bool load(QString *error);
+
+const QVector<Region> &regions();
+const QVector<Menu> &menus();
+const QVector<Control> &standardToolbar();
+const QVector<ToolSlot> &drawingToolbar();
+const QVector<ContextToolbar> &contextToolbars();
+const QVector<DockGroup> &dockGroups();
+const QVector<Panel> &panels();
+
+/** The context toolbar for a tool id, preferring the stateless variant. */
+const ContextToolbar *contextToolbarFor(const QString &toolId);
+
+/** One exact row by its own id — "pointer" has two, one per selection state. */
+const ContextToolbar *contextToolbarById(const QString &id);
+const Panel *panel(const QString &name);
+
+} // namespace UiSpec

@@ -153,6 +153,54 @@ function readRegions() {
     }));
 }
 
+// --------------------------------------------------------------- menu bar ---
+
+// "Open Recent ▸"                  -> submenu, members unstated
+// "New ▸ (Drawing, Presentation)"  -> submenu with two members
+// "Restore Last Session (g. 16)"   -> item carrying a guide reference
+// "—"                              -> separator
+function parseMenuItem(raw) {
+  let s = raw.trim();
+  let ref = null;
+  s = s
+    .replace(/\(g\.\s*([^)]+)\)\s*$/, (_, r) => {
+      ref = `g. ${r.trim()}`;
+      return '';
+    })
+    .trim();
+  if (s === '—' || s === '') return { kind: 'sep' };
+
+  const sub = /^(.*?)\s*▸\s*(?:\((.*)\))?$/.exec(s);
+  if (sub) {
+    const members = (sub[2] ?? '')
+      .split(',')
+      .map((m) => m.trim())
+      .filter(Boolean);
+    return {
+      kind: 'submenu',
+      label: sub[1].trim(),
+      id: slug(sub[1]),
+      items: members.map((label) => ({ kind: 'item', label, id: slug(label) })),
+      ref,
+    };
+  }
+  return { kind: 'item', label: s, id: slug(s), ref };
+}
+
+function readMenus() {
+  const t = tableOf('3');
+  return t.rows
+    .filter((r) => r[0])
+    .map((r) => {
+      const label = r[0].replace(/\*\*/g, '').trim();
+      return {
+        label,
+        id: slug(label),
+        items: r[1].split('·').map(parseMenuItem),
+      };
+    });
+}
+
 // ------------------------------------------------------- standard toolbar ---
 
 function readStandardToolbar() {
@@ -392,6 +440,7 @@ const spec = {
   scale: '100%',
   controlVocabulary: readVocabulary(),
   regions: readRegions(),
+  menus: readMenus(),
   standardToolbar: readStandardToolbar(),
   drawingToolbar: readDrawingToolbar(),
   contextToolbars: readContextToolbars(),
@@ -568,7 +617,12 @@ for (const t of spec.contextToolbars) {
 
 // ----------------------------------------------------------------- report ---
 
+const countMenuItems = (items) =>
+  items.reduce((n, i) => n + (i.kind === 'sep' ? 0 : 1) + countMenuItems(i.items ?? []), 0);
+
 const counts = {
+  menus: spec.menus.length,
+  menuItems: countMenuItems(spec.menus.flatMap((m) => m.items)),
   tools: spec.contextToolbars.length,
   controls: spec.contextToolbars.reduce(
     (n, t) => n + t.controls.filter((c) => c.kind === 'control').length,
@@ -588,7 +642,8 @@ for (const p of problems) {
   console.log(`${p.level === 'error' ? 'FAIL' : 'warn'}  ${p.where}: ${p.msg}`);
 }
 console.log(
-  `\n${counts.tools} context toolbars · ${counts.controls} controls · ` +
+  `\n${counts.menus} menus (${counts.menuItems} items) · ` +
+    `${counts.tools} context toolbars · ${counts.controls} controls · ` +
     `${counts.drawingToolbarSlots} toolbar slots (${counts.flyoutMembers} flyout members) · ` +
     `${counts.panels} panels · ${counts.panelControls} panel controls · ${counts.overlays} overlays`,
 );

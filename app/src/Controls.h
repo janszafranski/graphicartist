@@ -1,0 +1,43 @@
+#pragma once
+
+#include "UiSpec.h"
+
+#include <QFrame>
+#include <QString>
+#include <QStringList>
+#include <QWidget>
+
+// Builds a real widget for one spec control.
+//
+// Every metric comes from the tokens and every control type from the spec's
+// closed vocabulary (§1.1), so adding a control to docs/UI-SPEC.md is enough to
+// make it appear in the window. Label -> icon resolution is shared with the
+// HTML mockup through data/control-icons.json; a control with no icon renders
+// as two-letter initials rather than borrowing an unrelated glyph, which keeps
+// the gap in the icon set visible instead of hidden.
+namespace Controls {
+
+bool loadIconMap(QString *error);
+
+/** Icon id for a control label, or empty if the set has no icon for it. */
+QString iconForLabel(const QString &label);
+
+/** Per-member icon ids for a radio run; entries may be empty. */
+QStringList radioIcons(const QString &label, const QStringList &members);
+
+/** Member labels for a radio/drop control, parsed from its Values cell. */
+QStringList valueItems(const UiSpec::Control &c);
+
+/** A context-toolbar control, laid out horizontally and sized to its content.
+ *  Panels supply their own label column, so they pass withLabel = false. */
+QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel = true);
+
+/** A Studio-panel control: label above or beside its widget. */
+QWidget *makePanel(const UiSpec::Control &c, QWidget *parent);
+
+QFrame *separator(Qt::Orientation o, QWidget *parent);
+
+/** Labels that got no icon, for the coverage report. */
+QStringList unmappedLabels();
+
+} // namespace Controls

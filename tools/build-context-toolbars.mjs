@@ -26,88 +26,25 @@ const WIDTHS = { 1024: 1024 - 12 - CHEVRON, 1280: 1280 - 12 - CHEVRON };
 
 // --------------------------------------------------------------- measuring ---
 
+const ZONES = ['A', 'B', 'B2', 'C', 'D'];
 const CHAR = 5.7; // 11px Inter, average advance for UI labels
 const textW = (s) => Math.round(s.length * CHAR);
 const GAP = 4; // --sp-2, the context row's gap
 
 // ------------------------------------------------------------------- icons ---
 
-// Label -> icon. Only exact-ish matches; anything unmapped renders as initials,
-// which keeps the page honest about where the icon set still has gaps.
-const ICONS = {
-  'page setup': 'std-page-setup', 'drawing scale': 'std-drawing-scale',
-  grid: 'act-grid', guides: 'act-guides', 'dynamic guides': 'act-guides',
-  snapping: 'act-snap', options: 'std-options', overlays: 'std-overlays',
-  'lock aspect': 'act-locked', lock: 'act-locked', 'smart sizing': 'obj-smart-sizing',
-  group: 'std-group', ungroup: 'std-ungroup', 'enter group': 'act-expand',
-  'convert to curves': 'curve-convert', 'create contour': 'obj-contour',
-  'add node': 'node-add', 'delete node': 'node-delete', 'join curves': 'curve-join',
-  'break curve': 'curve-break', 'close curve': 'curve-close', 'close shape': 'curve-close',
-  'reverse curve': 'curve-reverse', 'clean curves': 'curve-clean', clamp: 'curve-clamp',
-  unclamp: 'curve-unclamp', 'convert to bézier': 'curve-convert',
-  'select all nodes': 'act-select-on-create', 'average nodes': 'align-centre-h',
-  'node type': 'node-smooth', 'fill on create': 'act-fill-on-create',
-  'select on create': 'act-select-on-create', 'fit page': 'std-fit-page',
-  'fit width': 'std-fit-page', 'actual size': 'std-zoom-in',
-  'zoom to selection': 'std-zoom-in', 'zoom out / in': 'std-zoom-out',
-  flip: 'std-flip-h', distribute: 'distribute-h', align: 'align-left',
-  order: 'std-bring-front', 'preset angles': 'std-rotate-right',
-  'reset transform': 'act-reset', 'reset centre': 'act-reset', 'reset path': 'act-reset',
-  'copy on transform': 'std-copy', 'copy fill': 'std-copy', 'paste fill': 'std-paste',
-  release: 'act-remove', 'release crop': 'act-remove', 'remove': 'act-remove',
-  'remove shadow': 'act-remove', 'clear all': 'act-remove', reverse: 'curve-reverse',
-  'fit to curve': 'text-path', 'preset text paths': 'text-path',
-  'edit text window': 'text-edit-window', 'text fitting': 'text-fit',
-  bold: 'text-bold', italic: 'text-italic', underline: 'text-underline',
-  script: 'text-superscript', 'bullets / numbering': 'text-bullets',
-  level: 'act-expand', 'opentype features': 'text-fit',
-  'link frames': 'act-link', unlink: 'act-unlink', apply: 'act-add',
-  'add to document palette': 'act-add', 'browse…': 'act-folder',
-  'edit…': 'act-menu', 'mid stops': 'act-slider-flyout', 'move up / down': 'act-expand',
-  enable: 'act-visible', advanced: 'act-advanced', 'lock point': 'act-locked',
-  'select cropped object': 'tool-pointer', preview: 'act-play', 'export…': 'std-export',
-  'insert slide': 'act-insert-frame', 'delete slide': 'act-remove',
-  'show connection points': 'act-visible', 'route around objects': 'tool-connector',
-  'show control polygon': 'act-visible', 'apply line style': 'panel-line',
-  'blend line': 'panel-line', 'group result': 'std-group', 'keep originals': 'act-duplicate',
-  'clean result': 'curve-clean', 'close result': 'curve-close',
-  'close fragments': 'curve-close', 'keep both sides': 'act-duplicate',
-  'scale line weights': 'panel-line', 'scale effects': 'panel-styles',
-  'draw from centre': 'obj-smart-sizing', 'wrap around objects': 'tool-frame-text',
-  loop: 'act-onion-skin', 'show units': 'act-ruler-units', 'tablet input': 'panel-pressure',
-  mode: 'bool-add', 'sub-tool': 'dim-auto', shape: 'tool-smart-shape',
-  'picked colour': 'tool-colour-picker', fill: 'tool-fill', 'cutout…': 'act-cutout',
-  'line style': 'line-style',
-  'photo filters…': 'act-photo-filters', autotrace: 'act-autotrace',
-  'lift stencil': 'act-lift-stencil', export: 'std-export', join: 'bool-add',
-  'make bitmap fill': 'tool-fill', 'make vector fill': 'tool-fill',
-  'replace…': 'act-duplicate', 'reset crop': 'act-reset', replicate: 'tool-replicate',
-  spacing: 'act-spacing', objects: 'panel-layers',
-};
+// Label -> icon, loaded from data/control-icons.json so the mockup and the
+// native app resolve control icons identically. Anything unmapped renders as
+// initials, which keeps the page honest about where the icon set still has gaps.
+const CONTROL_ICONS = JSON.parse(
+  readFileSync(resolve(ROOT, 'data/control-icons.json'), 'utf8'),
+);
+const ICONS = CONTROL_ICONS.byLabel;
 // Radio runs whose members map onto icons. An array is positional; an object
 // is keyed by the member's own label, for runs that share a label with a
 // differently ordered run elsewhere ("Apply to" on Fill vs. Colour Picker).
-const RADIO_ICONS = {
-  direction: ['std-zoom-in', 'std-zoom-out'],
-  'creation mode': { smooth: 'mode-pen-smooth', smart: 'mode-pen-smart', line: 'mode-pen-line' },
-  nib: ['nib-circle', 'nib-square', 'nib-diamond'],
-  'connector type': ['conn-straight', 'conn-right-angle', 'conn-curved'],
-  'vertical align': ['valign-top', 'valign-middle', 'valign-bottom'],
-  'link / embed': ['pic-linked', 'pic-embedded'],
-  'apply to': { fill: 'tool-fill', line: 'panel-line', both: 'apply-both' },
-  'node type': ['node-sharp', 'node-smooth', 'node-symmetric', 'node-smart'],
-  align: ['align-left', 'align-centre-h', 'align-right', 'align-top', 'align-centre-v', 'align-bottom'],
-  'sub-tool': ['dim-auto', 'dim-horizontal', 'dim-vertical', 'dim-slanted', 'dim-angular'],
-  order: ['std-bring-front', 'std-forward-one', 'std-back-one', 'std-send-back'],
-  flip: ['std-flip-h', 'std-flip-v'],
-  distribute: ['distribute-h', 'distribute-v'],
-  'move up / down': ['act-expand', 'act-collapse'],
-  'zoom out / in': ['std-zoom-out', 'std-zoom-in'],
-  level: ['act-chev-right', 'act-chev-left'],
-  'bullets / numbering': ['text-bullets', 'text-numbering'],
-  script: ['text-superscript', 'text-subscript'],
-};
-const TEXT_ALIGN = ['text-align-left', 'text-align-centre', 'text-align-right', 'text-align-justify'];
+const RADIO_ICONS = CONTROL_ICONS.radioRuns;
+const TEXT_ALIGN = CONTROL_ICONS.textAlign;
 
 const esc = (s) =>
   String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -308,7 +245,9 @@ function renderRow(tool) {
     ? [...(spec.contextToolbars.find((t) => t.id === tool.extendsPrevious)?.controls ?? []), { kind: 'sep' }]
     : [];
   const controls = [...inherited, ...tool.controls].filter((c) => c.kind === 'control' || c.kind === 'sep');
-  const byZone = { A: 0, B: 0, C: 0, D: 0, sep: 0 };
+  // Every zone the spec uses, not a hand-written list: a zone added to
+  // UI-SPEC §6.2 and missed here accumulated NaN and published as null.
+  const byZone = Object.fromEntries([...ZONES, 'sep'].map((z) => [z, 0]));
   controls.forEach((c, i) => {
     const ctl = c.kind === 'sep' ? { type: 'sep', label: 'sep' } : c;
     // Zone D is right-aligned (§6.2): drop a spacer before the first D control.

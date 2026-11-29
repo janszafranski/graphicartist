@@ -167,8 +167,8 @@ relies on silhouette alone — which is why no two icons in the set may differ
 | --- | --- | --- | --- |
 | `--guide` | `#d8453c` | `#ff6a60` | user guides |
 | `--guide-dynamic` | `#1f9e8a` | `#3fd0b5` | dynamic guides / snap indicators |
-| `--grid` | `#dfe4e9` | `#2b3239` | grid lines |
-| `--grid-major` | `--grey-200` | `#39424a` | every 5th grid line |
+| `--grid` | `#dfe4e9` | `#dfe4e9` | grid lines |
+| `--grid-major` | `--grey-200` | `--grey-200` | every 5th grid line |
 | `--selection` | `--accent` | `--accent` | selection bounding box |
 | `--handle-fill` | `--grey-000` | `--grey-000` | resize handles |
 | `--handle-stroke` | `--accent` | `--accent` | |
@@ -179,6 +179,12 @@ relies on silhouette alone — which is why no two icons in the set may differ
 | `--fill-path` | `#1b2026` | `#ffffff` | gradient fill-path line |
 | `--page-shadow` | `rgba(0,0,0,.28)` | `rgba(0,0,0,.55)` | |
 | `--margin-line` | `#9db7e0` | `#4b6d9c` | page margin indicator |
+
+The grid is the one piece of furniture that does **not** darken: it is drawn on
+the page, and `--page` is white in both themes because paper is white. A dark
+grid value reads as near-black ruled lines on white — the native shell made
+this obvious the first time it was run in the dark theme. Furniture drawn on
+the *pasteboard* rather than the page does follow the theme.
 
 ---
 

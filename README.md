@@ -9,17 +9,23 @@ Linux, macOS and Windows, with a codebase we own.
 
 ## Status
 
-Phase 0 (reference capture and UI spec). See the umbrella task JAN-126 and the
-`docs/` folder.
+Phase 0 is done: reference capture, the UI spec, design tokens and the icon
+set. The native application shell now builds and runs from that spec — it
+opens a real window with the real chrome, and nothing draws yet. See the
+umbrella task JAN-126 and the `docs/` folder.
 
 ## Stack decision
 
+**A native program: C++17 + Qt 6 Widgets.** One compiled binary, no web
+runtime. The reasoning, and why the original Electron plan was dropped, is in
+`docs/STACK.md`.
+
 | Area | Choice | Why |
 | --- | --- | --- |
-| Shell | Electron + TypeScript (Vite) | Native file dialogs, printing, tablet input, multi-window floating panels; builds for Linux/Win/macOS from one codebase. |
-| UI | React + CSS modules, custom dense-desktop widget set | DrawPlus chrome is dense and non-standard; we need our own dockable panel/toolbar system anyway. |
-| Canvas | Own scene graph rendered to HTML `<canvas>` (2D, with an OffscreenCanvas worker for effects) | SVG DOM does not survive thousands of nodes, live gradients, brush strokes or effect stacks. |
-| Geometry | Own `packages/geom` core (paths, Béziers, B-splines, booleans, offsets, hit-testing) | This is the heart of the app; permissively licensed helpers may be vendored where the licence is recorded in `docs/THIRD-PARTY.md`. |
+| Shell | C++17 + Qt 6 Widgets | Native widgets at exact metrics, real docking, tablet pressure via `QTabletEvent`, native dialogs and printing; one codebase for Linux/Windows/macOS. |
+| UI | Widgets styled from our design tokens | The tokens generate the stylesheet, so the app and the mockups cannot drift. |
+| Canvas | Own scene graph painted with `QPainter` | No DOM between us and the pixels; thousands of nodes, live gradients, brush strokes and effect stacks. |
+| Geometry | Own `geom` core (paths, Béziers, B-splines, booleans, offsets, hit-testing) | This is the heart of the app; permissively licensed helpers may be vendored where the licence is recorded in `docs/THIRD-PARTY.md`. |
 | Document format | `.jai` — zipped JSON document + embedded assets, versioned schema | Human-diffable, forward-compatible. |
 | Interchange | Import/export SVG, PNG, JPG, PDF, EPS; export GIF/video for animation | Matches DrawPlus X8's published import/export list. |
 | Packaging | AppImage + `.deb` first (Jan runs CachyOS), then Windows/macOS | Primary user is on Linux. |
@@ -27,22 +33,26 @@ Phase 0 (reference capture and UI spec). See the umbrella task JAN-126 and the
 ## Layout
 
 ```
-apps/desktop      Electron main + preload
-apps/renderer     UI shell, panels, toolbars, canvas host
-packages/geom     path/Bézier/B-spline/boolean geometry core
-packages/doc      document model, scene graph, undo/redo, .jai read/write
-packages/render   rasteriser, fills, strokes, effect pipeline
-packages/io       SVG / PDF / EPS / raster import+export
+app/              the application: CMake + Qt 6 Widgets, C++17
+  src/              Tokens, IconLoader, UiSpec, Controls, CanvasView,
+                    StudioDock, MainWindow
+  resources/        app.qss, the token-driven stylesheet
 assets/icons      our 16px two-tone SVG icon set (generated)
-spec/             the UI spec as data (generated from docs/UI-SPEC.md)
-mockups/          static HTML mockups of the chrome
-tools/            build scripts
-docs/             clean-room rules, parity checklist, UI spec, reference
+data/             hand-authored build data (control -> icon map)
+spec/             the UI spec as data (generated from docs/)
+mockups/          static HTML mockups of the chrome — pictures, not the app
+tools/            build scripts and checks
+docs/             clean-room rules, parity checklist, UI spec, stack, reference
 ```
+
+Still to come, as Phase 1 lands: `geom` (path/Bézier/B-spline/boolean core),
+`doc` (scene graph, undo/redo, `.jai`), `render` (fills, strokes, effects) and
+`io` (SVG/PDF/EPS import and export).
 
 ## Documents
 
 - `docs/CLEAN-ROOM.md` — the rules every contributor follows. Read first.
+- `docs/STACK.md` — why the app is native Qt and not a web application.
 - `docs/FEATURE-PARITY.md` — the full parity checklist we are building against.
 - `docs/UI-SPEC.md` — what the app looks like, region by region and control by
   control, including the context-toolbar contents for every tool.
@@ -63,6 +73,8 @@ node tools/icon-sheet.mjs             # assets/icons/contact-sheet.html
 node tools/build-ui-spec.mjs          # docs/UI-SPEC.md -> spec/ui-spec.json, and lint it
 node tools/build-context-toolbars.mjs # spec -> mockups/context-toolbars.html, measure every row
 node tools/build-standalone.mjs       # mockups -> mockups/standalone/, one self-contained file each
+node tools/build-tokens.mjs           # mockups/tokens.css -> spec/tokens.json, flattened per theme
+node tools/check-native-layout.mjs    # hold the spec to the app's real layout (needs the app built)
 ```
 
 Run them in that order; each later step reads what the earlier one wrote, and
@@ -79,3 +91,39 @@ renders unstyled. `mockups/standalone/` holds self-contained copies with every
 stylesheet inlined and a theme button instead of the `#dark` hash — start at
 `mockups/standalone/index.html`. Nothing in the mockups draws; they are
 pictures of the chrome, not the application.
+
+## Building and running the application
+
+Needs CMake, Ninja and Qt 6.5 or newer (Widgets and Svg).
+
+```
+node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
+cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build app/build
+./app/build/illustration
+```
+
+The spec and the whole icon set are compiled into the binary, so it runs from
+anywhere once built. Re-run the two spec builds and rebuild whenever
+`docs/UI-SPEC.md` or `docs/DESIGN-TOKENS.md` changes.
+
+Useful flags:
+
+```
+./app/build/illustration --theme dark
+./app/build/illustration --tool pencil
+./app/build/illustration --list-tools
+./app/build/illustration --report                 # spec and icon coverage
+./app/build/illustration --measure                # context-toolbar widths, as JSON
+QT_QPA_PLATFORM=offscreen ./app/build/illustration --screenshot shot.png
+```
+
+`--screenshot` works with no display, which is how the chrome is checked
+without a human looking at it.
+
+**What the application does today:** it opens, and the chrome is real and
+driven by the spec — menus, both toolbars, the Drawing toolbar with working
+flyouts and shortcuts, a context toolbar that rebuilds itself per tool from the
+spec's own control tables, the Studio dock, rulers that track the pointer, and
+the status and hint bars. **Nothing draws yet.** There is no document, no
+scene graph and no tool behaviour; that is Phase 1 M2.

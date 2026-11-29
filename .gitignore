@@ -4,3 +4,6 @@ out/
 mockups/standalone/
 *.log
 .claude/
+
+# CMake build tree for the native app
+app/build/

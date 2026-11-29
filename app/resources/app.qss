@@ -1,0 +1,335 @@
+/* just a... ILLUSTRATION — application stylesheet.
+ *
+ * Every token reference is substituted at load time by Tokens.cpp from
+ * spec/tokens.json. No colour or metric is written here literally: if a value
+ * looks wrong, fix docs/DESIGN-TOKENS.md and rebuild, not this file.
+ */
+
+QWidget {
+  color: %{text};
+  font-size: %{type-body-size}px;
+}
+
+#chrome,
+#standardToolbar,
+#contextToolbar,
+#toolColumn,
+#statusBar,
+#hintBar,
+#rulerCorner,
+#panelHeader,
+#dockGroup,
+#studioDock {
+  background: %{surface-chrome};
+}
+
+#panelBody,
+#panelStack,
+QScrollArea > QWidget > QWidget {
+  background: %{surface-panel};
+}
+
+QFrame#sep {
+  color: %{border};
+  background: %{border};
+  border: none;
+}
+
+/* ------------------------------------------------------------- menu bar --- */
+
+QMenuBar {
+  background: %{surface-chrome};
+  border-bottom: 1px solid %{border-subtle};
+}
+
+QMenuBar::item {
+  padding: 4px %{sp-4}px;
+  background: transparent;
+}
+
+QMenuBar::item:selected,
+QMenuBar::item:pressed {
+  background: %{surface-active};
+  color: %{text};
+}
+
+QMenu {
+  background: %{surface-raised};
+  border: 1px solid %{border};
+  padding: %{sp-1}px;
+}
+
+QMenu::item {
+  padding: 3px 24px 3px 24px;
+  background: transparent;
+}
+
+QMenu::item:selected {
+  background: %{accent};
+  color: %{text-on-accent};
+}
+
+QMenu::item:disabled {
+  color: %{text-faint};
+}
+
+QMenu::separator {
+  height: 1px;
+  background: %{border-subtle};
+  margin: 3px %{sp-1}px;
+}
+
+QMenu::right-arrow {
+  width: 10px;
+  height: 10px;
+}
+
+/* -------------------------------------------------------------- buttons --- */
+
+QToolButton {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: %{radius}px;
+  color: %{text-muted};
+  font-size: %{type-small-size}px;
+}
+
+QToolButton:hover {
+  background: %{surface-hover};
+  border-color: %{border-subtle};
+}
+
+QToolButton:pressed {
+  background: %{surface-sunken};
+}
+
+QToolButton:checked {
+  background: %{surface-active};
+  border-color: %{accent};
+}
+
+QToolButton:disabled {
+  color: %{text-faint};
+}
+
+QToolButton[initials="true"] {
+  font-size: %{type-micro-size}px;
+  color: %{text-muted};
+}
+
+QToolButton#toolButton:checked {
+  background: %{surface-active};
+  border-color: %{accent};
+}
+
+QToolButton#splitArrow,
+QToolButton#slideArrow {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+QToolButton#slideArrow {
+  background: %{surface-field};
+  border: 1px solid %{border};
+  border-left: none;
+}
+
+QToolButton#gallery {
+  background: %{surface-field};
+  border: 1px solid %{border};
+  text-align: left;
+  padding-left: %{sp-2}px;
+}
+
+QToolButton#swatch {
+  border: 1px solid transparent;
+  padding: 0;
+}
+
+QToolButton#panelHeaderButton {
+  border-radius: %{radius}px;
+}
+
+QToolButton::menu-indicator {
+  image: none;
+  width: 0;
+}
+
+/* --------------------------------------------------------------- fields --- */
+
+QLineEdit,
+QComboBox,
+QSpinBox,
+QLineEdit#field {
+  background: %{surface-field};
+  border: 1px solid %{border};
+  border-radius: %{radius}px;
+  padding: 0 %{sp-2}px;
+  selection-background-color: %{accent};
+  selection-color: %{text-on-accent};
+}
+
+QLineEdit#field {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+QLineEdit:focus,
+QComboBox:focus,
+QSpinBox:focus {
+  border-color: %{border-focus};
+}
+
+QLineEdit:disabled,
+QComboBox:disabled,
+QSpinBox:disabled {
+  background: %{surface-sunken};
+  color: %{text-faint};
+}
+
+QLabel#unit {
+  color: %{text-faint};
+  font-size: %{type-small-size}px;
+}
+
+QComboBox::drop-down {
+  width: %{btn-split}px;
+  border: none;
+  background: transparent;
+}
+
+QComboBox::down-arrow,
+QSpinBox::up-arrow,
+QSpinBox::down-arrow {
+  width: 7px;
+  height: 7px;
+}
+
+QComboBox QAbstractItemView {
+  background: %{surface-raised};
+  border: 1px solid %{border};
+  selection-background-color: %{accent};
+  selection-color: %{text-on-accent};
+}
+
+QSpinBox::up-button,
+QSpinBox::down-button {
+  width: %{btn-split}px;
+  background: transparent;
+  border-left: 1px solid %{border-subtle};
+}
+
+QLabel#ctlLabel {
+  color: %{text-muted};
+}
+
+QSlider::groove:horizontal {
+  height: %{slider-track}px;
+  background: %{surface-sunken};
+  border-radius: 1px;
+}
+
+QSlider::handle:horizontal {
+  width: %{slider-thumb}px;
+  margin: -4px 0;
+  border-radius: %{radius}px;
+  background: %{accent};
+}
+
+QFrame#slidePopup {
+  background: %{surface-raised};
+  border: 1px solid %{border};
+}
+
+/* ----------------------------------------------------------- studio dock --- */
+
+QTabBar#panelTabs {
+  background: %{surface-chrome};
+}
+
+QTabBar#panelTabs::tab {
+  background: transparent;
+  color: %{text-muted};
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 0 %{sp-3}px;
+  margin: 0;
+  font-size: %{type-small-size}px;
+}
+
+QTabBar#panelTabs::tab:hover {
+  background: %{surface-hover};
+}
+
+QTabBar#panelTabs::tab:selected {
+  color: %{text};
+  background: %{surface-panel};
+  border-bottom-color: %{accent};
+}
+
+QLabel#panelTitle {
+  color: %{text};
+  font-size: %{type-title-size}px;
+}
+
+#panelHeader {
+  border-bottom: 1px solid %{border-subtle};
+}
+
+QLabel#placeholder {
+  background: %{surface-sunken};
+  border: 1px dashed %{border};
+  border-radius: %{radius}px;
+  color: %{text-faint};
+  font-size: %{type-small-size}px;
+}
+
+QScrollBar:vertical {
+  background: transparent;
+  width: %{scrollbar}px;
+  margin: 0;
+}
+
+QScrollBar::handle:vertical {
+  background: %{border-strong};
+  border-radius: 3px;
+  min-height: 24px;
+  margin: 2px;
+}
+
+QScrollBar::add-line,
+QScrollBar::sub-line,
+QScrollBar::add-page,
+QScrollBar::sub-page {
+  background: none;
+  height: 0;
+  width: 0;
+}
+
+/* ------------------------------------------------- status and hint bars --- */
+
+#statusBar {
+  border-top: 1px solid %{border-subtle};
+}
+
+#statusBar QLabel {
+  color: %{text-muted};
+  font-size: %{type-small-size}px;
+}
+
+#hintBar {
+  background: %{surface-sunken};
+  border-top: 1px solid %{border-subtle};
+}
+
+QLabel#hint {
+  color: %{text-muted};
+  font-size: %{type-small-size}px;
+}
+
+QToolTip {
+  background: %{surface-raised};
+  color: %{text};
+  border: 1px solid %{border};
+  padding: 3px %{sp-2}px;
+}

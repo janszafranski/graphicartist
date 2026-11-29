@@ -735,6 +735,11 @@ The three options the guide names (g. 134) plus the surrounding set.
 The on-canvas node set is Shear X/Scale Y, Shear Y/Scale X, Reposition,
 Opacity, Lock Point and Blur (g. 132); each has a numeric equivalent here.
 
+The shear and scale pair sit in zone B2, the first cluster to collapse: they
+are what the Advanced toggle governs, and keeping them in B put the row's
+non-collapsing zones over the A+B floor once the native shell measured it with
+real font metrics.
+
 | # | Control | Type | Zone | Values | Default | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Advanced | `tgl` | A | on/off | on | off = simple draggable shadow only (g. 133) |
@@ -743,10 +748,10 @@ Opacity, Lock Point and Blur (g. 132); each has a numeric equivalent here.
 | 4 | Blur | `slide` | B | 0–100 pt | 4 | |
 | 5 | Offset X | `spin` | B | length | 2 mm | |
 | 6 | Offset Y | `spin` | B | length | 2 mm | |
-| 7 | Shear X | `spin` | B | −89.0…89.0° | 0 | |
-| 8 | Shear Y | `spin` | B | −89.0…89.0° | 0 | |
-| 9 | Scale X | `spin` | B | 1–400% | 100 | |
-| 10 | Scale Y | `spin` | B | 1–400% | 100 | |
+| 7 | Shear X | `spin` | B2 | −89.0…89.0° | 0 | |
+| 8 | Shear Y | `spin` | B2 | −89.0…89.0° | 0 | |
+| 9 | Scale X | `spin` | B2 | 1–400% | 100 | |
+| 10 | Scale Y | `spin` | B2 | 1–400% | 100 | |
 | 11 | Lock Point | `tgl` | B | on/off | off | pins the shadow's anchor |
 | 12 | Remove Shadow | `btn` | D | — | — | double-click the object does the same (g. 133) |
 
