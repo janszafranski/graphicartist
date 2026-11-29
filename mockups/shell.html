@@ -298,12 +298,20 @@
                    color: var(--text-faint); }
 
   /* annotation callouts, outside the window */
-  .notes { color: #e8ebee; font: 400 12px/1.6 var(--font-ui); padding: 16px 20px; width: 300px; }
+  .notes { color: #e8ebee; font: 400 12px/1.6 var(--font-ui); padding: 16px 20px; width: 420px; }
   .notes h1 { font-size: 14px; margin: 0 0 8px; }
   .notes h2 { font-size: 11px; margin: 14px 0 4px; color: #b4bcc5;
               text-transform: uppercase; letter-spacing: .06em; }
   .notes p { margin: 0 0 6px; color: #ced4da; }
   .notes code { font: 11px var(--font-mono); color: #9ec5ff; }
+
+  .inv { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px 8px; margin: 4px 0 8px; }
+  .inv div { display: flex; align-items: center; gap: 6px; font-size: 10px; color: #ced4da;
+             line-height: 1.5; }
+  .inv div.hd { grid-column: 1 / -1; color: #9ec5ff; font-size: 9px; margin-top: 6px;
+                text-transform: uppercase; letter-spacing: .06em; }
+  .inv svg { width: 14px; height: 14px; flex: none;
+             --icon-base: #ced4da; --icon-accent: #79aef8; }
 </style>
 </head>
 <body>
@@ -901,6 +909,68 @@
      The bottom dock is collapsed to its grip; it opens with Frames, Storyboard
      or Slides depending on document mode.</p>
 
+<h2>Drawing toolbar — full inventory</h2>
+<p>Every tool in <code>FEATURE-PARITY.md</code> §B, including the members hidden behind closed flyouts in the window opposite.</p>
+<div class="inv">
+  <div class="hd">top level</div>
+  <div><svg><use href="#ic-tool-pointer"/></svg>Pointer</div>
+  <div><svg><use href="#ic-tool-node"/></svg>Node</div>
+  <div><svg><use href="#ic-tool-rotate"/></svg>Rotate</div>
+  <div><svg><use href="#ic-tool-pan"/></svg>Pan</div>
+  <div><svg><use href="#ic-tool-zoom"/></svg>Zoom</div>
+  <div><svg><use href="#ic-tool-shape-builder"/></svg>Shape Builder</div>
+  <div><svg><use href="#ic-tool-colour-picker"/></svg>Colour Picker</div>
+  <div><svg><use href="#ic-tool-brush"/></svg>Brush</div>
+  <div><svg><use href="#ic-tool-shadow"/></svg>Shadow</div>
+  <div><svg><use href="#ic-tool-insert-picture"/></svg>Insert Picture</div>
+  <div><svg><use href="#ic-tool-filter-effects"/></svg>Filter Effects</div>
+  <div><svg><use href="#ic-tool-presentation-camera"/></svg>Presentation Camera</div>
+  <div class="hd">line tools ▸</div>
+  <div><svg><use href="#ic-tool-pencil"/></svg>Pencil</div>
+  <div><svg><use href="#ic-tool-pen"/></svg>Pen</div>
+  <div><svg><use href="#ic-tool-bspline"/></svg>B‑Spline</div>
+  <div><svg><use href="#ic-tool-straight-line"/></svg>Straight Line</div>
+  <div class="hd">smart shapes ▸</div>
+  <div><svg><use href="#ic-shape-square"/></svg>Square</div>
+  <div><svg><use href="#ic-shape-rounded"/></svg>Rounded</div>
+  <div><svg><use href="#ic-shape-ellipse"/></svg>Ellipse</div>
+  <div><svg><use href="#ic-shape-triangle"/></svg>Triangle</div>
+  <div><svg><use href="#ic-shape-pentagon"/></svg>Pentagon</div>
+  <div><svg><use href="#ic-shape-star"/></svg>Star</div>
+  <div><svg><use href="#ic-shape-arrow"/></svg>Arrow</div>
+  <div><svg><use href="#ic-shape-heart"/></svg>Heart</div>
+  <div><svg><use href="#ic-shape-spiral"/></svg>Spiral</div>
+  <div><svg><use href="#ic-shape-arc"/></svg>Arc</div>
+  <div><svg><use href="#ic-shape-cross"/></svg>Cross</div>
+  <div><svg><use href="#ic-shape-bubble"/></svg>Bubble</div>
+  <div><svg><use href="#ic-shape-lightning"/></svg>Lightning</div>
+  <div><svg><use href="#ic-shape-crescent"/></svg>Crescent</div>
+  <div class="hd">vector edit ▸</div>
+  <div><svg><use href="#ic-tool-paint"/></svg>Freeform Paint</div>
+  <div><svg><use href="#ic-tool-flood"/></svg>Flood</div>
+  <div><svg><use href="#ic-tool-erase"/></svg>Erase</div>
+  <div><svg><use href="#ic-tool-knife"/></svg>Knife</div>
+  <div><svg><use href="#ic-tool-crop"/></svg>Crop</div>
+  <div class="hd">fill ▸</div>
+  <div><svg><use href="#ic-tool-fill"/></svg>Fill</div>
+  <div><svg><use href="#ic-tool-transparency"/></svg>Transparency</div>
+  <div class="hd">text ▸</div>
+  <div><svg><use href="#ic-tool-artistic-text"/></svg>Artistic Text</div>
+  <div><svg><use href="#ic-tool-frame-text"/></svg>Frame Text</div>
+  <div class="hd">object tools ▸</div>
+  <div><svg><use href="#ic-tool-replicate"/></svg>Replicate</div>
+  <div><svg><use href="#ic-tool-clone"/></svg>Clone Selection</div>
+  <div><svg><use href="#ic-tool-blend"/></svg>Blend</div>
+  <div class="hd">connector ▸</div>
+  <div><svg><use href="#ic-tool-connector"/></svg>Connector</div>
+  <div><svg><use href="#ic-tool-dimension"/></svg>Dimension</div>
+  <div class="hd">dimension sub‑tools</div>
+  <div><svg><use href="#ic-dim-auto"/></svg>Auto</div>
+  <div><svg><use href="#ic-dim-horizontal"/></svg>Horizontal</div>
+  <div><svg><use href="#ic-dim-vertical"/></svg>Vertical</div>
+  <div><svg><use href="#ic-dim-slanted"/></svg>Slanted</div>
+  <div><svg><use href="#ic-dim-angular"/></svg>Angular</div>
+</div>
   <h2>Not shown</h2>
   <p>Dark theme, the collapsed 26px dock rail, floating panels, the four modal
      studios, and the bottom dock expanded. All specified in
