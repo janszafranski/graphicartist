@@ -1,0 +1,19 @@
+{
+  "name": "@jai/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "just a... ILLUSTRATION desktop shell",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -b",
+    "start": "electron .",
+    "dev": "node dev.mjs",
+    "package": "electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.28.2"
+  }
+}

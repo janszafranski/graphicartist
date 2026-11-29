@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+# Dependencies whose install scripts we need (they fetch platform binaries).
+allowBuilds:
+  esbuild: true
+  electron: true
+  electron-builder: true
+  # Windows installer helper; pulled in by electron-builder but unused on Linux.
+  electron-winstaller: false
