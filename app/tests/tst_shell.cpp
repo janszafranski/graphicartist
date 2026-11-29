@@ -16,10 +16,12 @@
 #include "MainWindow.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "doc/Curve.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
 #include "render/Handles.h"
 
+#include <QAbstractButton>
 #include <QColor>
 #include <QDebug>
 #include <QDir>
@@ -139,6 +141,16 @@ private slots:
     void saveAndReopenKeepsTheDrawing();
     void exportProducesAPictureOfThePage();
     void wheelZoomHoldsThePointUnderTheCursor();
+
+    // Curves and nodes — the part of a vector editor that is not rectangles.
+    void penDrawsBezierCurves();
+    void clickingTheFirstNodeClosesThePenCurve();
+    void theNodeToolMovesNodesAndHandles();
+    void theNodeToolsContextButtonsDoTheirJob();
+    void booleanOperationsFromTheArrangeMenu();
+    void convertToCurvesFromTheFormatMenu();
+    void standardToolbarButtonsRunTheirMenuItem();
+    void thePencilSmoothnessSliderChangesTheFit();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -941,6 +953,373 @@ void ShellTest::wheelZoomHoldsThePointUnderTheCursor()
     const QPointF docAfter = canvas->viewport().screenToDoc(anchor);
     QVERIFY2(QLineF(docBefore, docAfter).length() < 1e-6,
              "zooming moved the document point under the cursor");
+}
+
+void ShellTest::penDrawsBezierCurves()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pen")));
+    QCOMPARE(canvas->penMode(), CanvasView::PenMode::Smooth);
+
+    // Click-drag at each node is what makes this a Bézier tool: the drag pulls
+    // the handles out of the node it just placed.
+    drag(canvas, screenFor(QPointF(120, 300)), screenFor(QPointF(160, 240)));
+    drag(canvas, screenFor(QPointF(300, 300)), screenFor(QPointF(340, 360)));
+    drag(canvas, screenFor(QPointF(460, 240)), screenFor(QPointF(500, 200)));
+    QVERIFY2(canvas->penActive(), "the pen forgot it was mid-curve");
+    shot(m_w, QStringLiteral("31-pen-in-progress"));
+
+    QTest::keyClick(canvas, Qt::Key_Return);
+    qApp->processEvents();
+    QVERIFY(!canvas->penActive());
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    const Doc::Node *n = Doc::find(ed->doc(), ids.first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Path);
+
+    int cubics = 0;
+    for (const Doc::PathCmd &c : n->cmds) {
+        if (c.k == 'C')
+            ++cubics;
+    }
+    QVERIFY2(cubics >= 2, qPrintable(QStringLiteral("%1 cubic segments of %2 commands")
+                                             .arg(cubics)
+                                             .arg(n->cmds.size())));
+    const QVector<Curve::Sub> subs = Curve::fromCmds(n->cmds);
+    QCOMPARE(subs.size(), 1);
+    QCOMPARE(subs.first().anchors.size(), 3);
+    QVERIFY(!subs.first().closed);
+    // The middle node was dragged, so it is not a corner.
+    QVERIFY(Curve::kindAt(subs.first(), 1) != Curve::Kind::Sharp);
+
+    // Line mode is the opt-out: same gestures, corners only.
+    reset();
+    QVERIFY(m_w->selectTool(QStringLiteral("pen")));
+    canvas->setPenMode(CanvasView::PenMode::Line);
+    drag(canvas, screenFor(QPointF(120, 300)), screenFor(QPointF(160, 240)));
+    drag(canvas, screenFor(QPointF(300, 300)), screenFor(QPointF(340, 360)));
+    QTest::keyClick(canvas, Qt::Key_Return);
+    qApp->processEvents();
+    const Doc::Node *line = Doc::find(ed->doc(), Doc::allIds(ed->doc()).first());
+    QVERIFY(line);
+    for (const Doc::PathCmd &c : line->cmds)
+        QVERIFY2(c.k != 'C', "Line mode produced a curve");
+}
+
+void ShellTest::clickingTheFirstNodeClosesThePenCurve()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pen")));
+    const QPointF first = screenFor(QPointF(200, 200));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, first.toPoint());
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(400, 220)).toPoint());
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(320, 400)).toPoint());
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, first.toPoint());
+    qApp->processEvents();
+
+    QVERIFY(!canvas->penActive());
+    const Doc::Node *n = Doc::find(ed->doc(), Doc::allIds(ed->doc()).first());
+    QVERIFY(n);
+    const QVector<Curve::Sub> subs = Curve::fromCmds(n->cmds);
+    QCOMPARE(subs.size(), 1);
+    QVERIFY2(subs.first().closed, "clicking the first node did not close the curve");
+    QCOMPARE(subs.first().anchors.size(), 3);
+    // A closed curve is an area, so it gets the fill a closed shape would.
+    QCOMPARE(n->fill.kind, Doc::Paint::Solid);
+}
+
+void ShellTest::theNodeToolMovesNodesAndHandles()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    // A rectangle, converted: that is the normal route to a curve.
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(150, 150)), screenFor(QPointF(450, 350)));
+    const int id = Doc::allIds(ed->doc()).first();
+    QCOMPARE(ed->convertSelectionToCurves(), 1);
+    QCOMPARE(Doc::find(ed->doc(), id)->type, Doc::NodeType::Path);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("node")));
+    QCOMPARE(canvas->curveTarget(), id);
+    QCOMPARE(canvas->nodeCount(), 4);
+    QVERIFY(canvas->nodeSelection().isEmpty());
+
+    // Drag the top-left node down and right. It is a node move, so the
+    // rectangle's own transform must not change — the geometry does.
+    const QTransform was = Doc::find(ed->doc(), id)->t;
+    drag(canvas, screenFor(QPointF(150, 150)), screenFor(QPointF(200, 200)));
+    QCOMPARE(canvas->nodeSelection().size(), 1);
+    QCOMPARE(Doc::find(ed->doc(), id)->t, was);
+    QCOMPARE(canvas->nodeCount(), 4); // moved, not added to
+    // The node that was dragged is where it was dropped. The other three are
+    // untouched, so the bounding box barely changes — asserting on the box
+    // would pass for a drag that moved the whole object instead.
+    const QVector<QPointF> dropped =
+            Curve::anchorPoints(Curve::fromCmds(Doc::find(ed->doc(), id)->cmds));
+    const QPointF world = Doc::worldTransform(ed->doc(), id)
+                                  .map(dropped.at(canvas->nodeSelection().first()));
+    QVERIFY2(QLineF(world, QPointF(200, 200)).length() < 10,
+             qPrintable(QStringLiteral("the node landed at %1,%2")
+                                .arg(world.x())
+                                .arg(world.y())));
+    QVERIFY2(qAbs(Doc::worldBounds(ed->doc(), id).right() - 450) < 1.0,
+             "the far side of the shape moved too");
+    shot(m_w, QStringLiteral("32-node-moved"));
+
+    // Make it smooth, then drag a handle. A smooth node keeps its handles
+    // collinear through the drag, which is the whole point of the type.
+    canvas->nodeSetKind(Curve::Kind::Symmetric);
+    qApp->processEvents();
+    QCOMPARE(canvas->nodeKind(), Curve::Kind::Symmetric);
+
+    const QVector<Curve::Sub> subs = Curve::fromCmds(Doc::find(ed->doc(), id)->cmds);
+    const Curve::Site site = Curve::siteAt(subs, canvas->nodeSelection().first());
+    const Curve::Anchor &a = subs.at(site.sub).anchors.at(site.index);
+    QVERIFY(a.hasOut);
+    const QTransform toScreen =
+            Geom::mul(canvas->viewport().matrix(), Doc::worldTransform(ed->doc(), id));
+    drag(canvas, toScreen.map(a.out), toScreen.map(a.out) + QPointF(40, -30));
+    qApp->processEvents();
+
+    const QVector<Curve::Sub> after = Curve::fromCmds(Doc::find(ed->doc(), id)->cmds);
+    const Curve::Anchor &moved = after.at(site.sub).anchors.at(site.index);
+    QVERIFY2(QLineF(moved.out, a.out).length() > 5, "the handle did not move");
+    QCOMPARE(Curve::kindAt(after.at(site.sub), site.index), Curve::Kind::Symmetric);
+    shot(m_w, QStringLiteral("33-node-handle"));
+}
+
+void ShellTest::theNodeToolsContextButtonsDoTheirJob()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ContextBar *bar = m_w->contextToolbar();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pen")));
+    for (const QPointF &p : {QPointF(150, 200), QPointF(300, 200), QPointF(300, 350)})
+        QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(p).toPoint());
+    QTest::keyClick(canvas, Qt::Key_Return);
+    qApp->processEvents();
+    const int id = Doc::allIds(ed->doc()).first();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("node")));
+    QCOMPARE(canvas->nodeCount(), 3);
+
+    // Click a context-toolbar button by its spec label, the way a hand would.
+    const auto press = [&](const char *label, const char *member = nullptr) {
+        QWidget *w = bar->control(QLatin1String(label),
+                                  member ? QLatin1String(member) : QLatin1String(""));
+        auto *b = qobject_cast<QAbstractButton *>(w);
+        if (!b) {
+            qWarning("the node row has no button for \"%s\"", label);
+            return false;
+        }
+        QTest::mouseClick(b, Qt::LeftButton);
+        qApp->processEvents();
+        return true;
+    };
+
+    // Select All Nodes, then Add Node: both are buttons the spec declares, and
+    // both now do something.
+    QVERIFY(press("Select All Nodes"));
+    QCOMPARE(canvas->nodeSelection().size(), 3);
+
+    QVERIFY(press("Add Node"));
+    QCOMPARE(canvas->nodeCount(), 4);
+    QCOMPARE(canvas->nodeSelection().size(), 1);
+
+    QVERIFY(press("Delete Node"));
+    QCOMPARE(canvas->nodeCount(), 3);
+
+    QVERIFY(press("Close Curve"));
+    QVERIFY(Curve::fromCmds(Doc::find(ed->doc(), id)->cmds).first().closed);
+
+    QVERIFY(press("Node type", "Symmetric"));
+    QVERIFY(press("Select All Nodes"));
+    QVERIFY(press("Node type", "Sharp"));
+    const QVector<Curve::Sub> sharp = Curve::fromCmds(Doc::find(ed->doc(), id)->cmds);
+    for (int i = 0; i < sharp.first().anchors.size(); ++i)
+        QCOMPARE(Curve::kindAt(sharp.first(), i), Curve::Kind::Sharp);
+
+    QVERIFY(press("Break Curve"));
+    QVERIFY(!Curve::fromCmds(Doc::find(ed->doc(), id)->cmds).first().closed);
+
+    // Reverse turns the node order round. The break left the start node
+    // duplicated at both ends, so it is the *second* node that has to move.
+    const QVector<Curve::Anchor> was =
+            Curve::fromCmds(Doc::find(ed->doc(), id)->cmds).first().anchors;
+    QVERIFY(press("Reverse Curve"));
+    const QVector<Curve::Anchor> now =
+            Curve::fromCmds(Doc::find(ed->doc(), id)->cmds).first().anchors;
+    QCOMPARE(now.size(), was.size());
+    for (int i = 0; i < now.size(); ++i)
+        QCOMPARE(now.at(i).p, was.at(was.size() - 1 - i).p);
+    QVERIFY2(now.at(1).p != was.at(1).p, "Reverse Curve left the node order alone");
+    shot(m_w, QStringLiteral("34-node-context-row"));
+}
+
+void ShellTest::booleanOperationsFromTheArrangeMenu()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(150, 200)), screenFor(QPointF(350, 400)));
+    QVERIFY(m_w->selectTool(QStringLiteral("ellipse")));
+    drag(canvas, screenFor(QPointF(250, 300)), screenFor(QPointF(450, 500)));
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 2);
+
+    ed->setSelection(ids);
+    QAction *unite = m_w->menuAction(QStringLiteral("Arrange ▸ Join ▸ Add"));
+    QVERIFY2(unite, "Arrange ▸ Join ▸ Add is not in the menu");
+    unite->trigger();
+    qApp->processEvents();
+
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    const Doc::Node *n = Doc::find(ed->doc(), Doc::allIds(ed->doc()).first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Path);
+    // The union of the two covers both, and is not simply one of them.
+    const QRectF box = Doc::worldBounds(ed->doc(), n->id);
+    QVERIFY2(box.width() > 250 && box.height() > 250,
+             qPrintable(QStringLiteral("union is %1x%2").arg(box.width()).arg(box.height())));
+    shot(m_w, QStringLiteral("35-boolean-add"));
+
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+}
+
+void ShellTest::convertToCurvesFromTheFormatMenu()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("ellipse")));
+    drag(canvas, screenFor(QPointF(200, 200)), screenFor(QPointF(400, 340)));
+    const int id = Doc::allIds(ed->doc()).first();
+    const QRectF before = Doc::worldBounds(ed->doc(), id);
+
+    QAction *convert = m_w->menuAction(QStringLiteral("Format ▸ Convert to Curves"));
+    QVERIFY2(convert, "Format ▸ Convert to Curves is not in the menu");
+    convert->trigger();
+    qApp->processEvents();
+
+    const Doc::Node *n = Doc::find(ed->doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Path);
+    const QRectF after = Doc::worldBounds(ed->doc(), id);
+    // Nothing moved: this is a change of representation, not of the drawing.
+    QVERIFY2(qAbs(after.x() - before.x()) < 0.6 && qAbs(after.width() - before.width()) < 1.2,
+             qPrintable(QStringLiteral("%1,%2 %3x%4 became %5,%6 %7x%8")
+                                .arg(before.x()).arg(before.y())
+                                .arg(before.width()).arg(before.height())
+                                .arg(after.x()).arg(after.y())
+                                .arg(after.width()).arg(after.height())));
+}
+
+void ShellTest::standardToolbarButtonsRunTheirMenuItem()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    const auto buttonFor = [this](const char *label) -> QAbstractButton * {
+        QWidget *host = m_w->standardControl(QString::fromUtf8(label));
+        if (!host)
+            return nullptr;
+        return host->findChild<QAbstractButton *>();
+    };
+
+    QAbstractButton *undo = buttonFor("Undo");
+    QVERIFY2(undo, "the standard toolbar has no Undo button");
+    QVERIFY2(!undo->isEnabled(), "Undo is clickable with nothing to undo");
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(120, 120)), screenFor(QPointF(260, 240)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    QVERIFY2(undo->isEnabled(), "Undo did not come alive after an edit");
+
+    QTest::mouseClick(undo, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 0);
+
+    QAbstractButton *redo = buttonFor("Redo");
+    QVERIFY(redo && redo->isEnabled());
+    QTest::mouseClick(redo, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+
+    // Copy then Paste through the buttons, not the menu.
+    ed->setSelection(Doc::allIds(ed->doc()));
+    QAbstractButton *copy = buttonFor("Copy");
+    QAbstractButton *paste = buttonFor("Paste");
+    QVERIFY(copy && paste);
+    QTest::mouseClick(copy, Qt::LeftButton);
+    QTest::mouseClick(paste, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+
+    // Group, through the button.
+    ed->setSelection(Doc::allIds(ed->doc()));
+    QAbstractButton *group = buttonFor("Group");
+    QVERIFY(group);
+    QTest::mouseClick(group, Qt::LeftButton);
+    qApp->processEvents();
+    const Doc::Page *page = ed->doc().page();
+    QVERIFY(page);
+    QCOMPARE(page->layers.first().children.size(), 1);
+    QCOMPARE(page->layers.first().children.first().type, Doc::NodeType::Group);
+}
+
+void ShellTest::thePencilSmoothnessSliderChangesTheFit()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    const auto scribble = [&] {
+        m_w->selectTool(QStringLiteral("pencil"));
+        const QPointF start = screenFor(QPointF(120, 400));
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+        for (int i = 1; i <= 60; ++i) {
+            const qreal x = 120 + i * 5;
+            const qreal y = 400 + 50 * std::sin(i / 5.0);
+            QTest::mouseMove(canvas, screenFor(QPointF(x, y)).toPoint());
+        }
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(420, 400)).toPoint());
+        qApp->processEvents();
+        const Doc::Node *n = Doc::find(ed->doc(), Doc::allIds(ed->doc()).first());
+        return n ? n->cmds : QVector<Doc::PathCmd>();
+    };
+
+    canvas->setPencilSmoothness(100);
+    const QVector<Doc::PathCmd> loose = scribble();
+    reset();
+    canvas->setPencilSmoothness(0);
+    const QVector<Doc::PathCmd> tight = scribble();
+
+    QVERIFY(!loose.isEmpty() && !tight.isEmpty());
+    // Fitted: cubics at high smoothness, corners at zero.
+    QVERIFY2(loose.at(1).k == 'C', "a smooth freehand stroke is not fitted to curves");
+    QCOMPARE(tight.at(1).k, 'L');
+    QVERIFY2(loose.size() < tight.size(),
+             qPrintable(QStringLiteral("%1 commands at 100, %2 at 0")
+                                .arg(loose.size())
+                                .arg(tight.size())));
 }
 
 void ShellTest::minimumWindowIsUsable()

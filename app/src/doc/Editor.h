@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Curve.h"
 #include "Doc.h"
 
 #include <QHash>
@@ -78,9 +79,37 @@ public:
     void editNode(int id, const QString &what, const QString &mergeKey,
                   const std::function<void(Doc::Node &)> &fn);
 
+    /** Edit one path node as anchors and handles rather than as commands: the
+     *  conversion in and out is Curve's, so every node operation in the window
+     *  is one of these and inherits the undo rules above. A node that is not a
+     *  path is left alone. */
+    void editCurve(int id, const QString &what, const QString &mergeKey,
+                   const std::function<void(QVector<Curve::Sub> &)> &fn);
+
+    /** Rect, ellipse and line become path nodes — Format ▸ Convert to Curves.
+     *  Recurses into groups. Returns how many nodes changed. */
+    int convertSelectionToCurves();
+
+    /** Arrange ▸ Join. Operands are consumed and the result takes the
+     *  bottom-most one's style and place in the stack, which is the
+     *  convention a user of a drawing application will already expect. */
+    enum class Boolean { Unite, Subtract, Intersect, Exclude, Divide };
+    void booleanSelection(Boolean op);
+
+    /** Arrange ▸ Combine: one path node holding every operand as a subpath,
+     *  even-odd filled, so overlaps punch holes. No clipping is computed. */
+    void combineSelection();
+
+    /** Arrange ▸ Split: the inverse — one node per subpath. */
+    void splitSelection();
+
+    void setSelectionLocked(bool locked);
+    void unlockAll();
+
     void setFill(const Doc::Paint &p);
     void setStrokePaint(const Doc::Paint &p);
     void setStrokeWidth(qreal w);
+    void setOpacity(qreal opacity);
 
     enum class Order { Front, Forward, Backward, Back };
     void reorderSelection(Order o);

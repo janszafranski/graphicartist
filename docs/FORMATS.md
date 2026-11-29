@@ -433,3 +433,96 @@ What does *not* carry over: the 89 Vitest cases. The rules they pinned are
 written down in §§1–10; they get rewritten as `QTest` cases alongside the
 code they test, so the ported engine is held to the same behaviour by the
 test suite that already runs in `tools/run-app.sh --check`.
+
+---
+
+## 12. Curves, nodes and the boolean operations
+
+`Node::cmds` is the **storage** format — the SVG subset of §4, flat and
+direct to write. It is the wrong shape to **edit**: a node of a curve is one
+anchor with two handles, while the commands either side of it each own half
+of that. So node editing converts to an anchor list, works there, and
+converts back (`app/src/doc/Curve.*`).
+
+```
+Sub { anchors: Anchor[], closed }
+Anchor { p, in, out, hasIn, hasOut }
+```
+
+Handles are **absolute local-space points**, as `PathCmd::c1`/`c2` are. An
+absent handle means the segment on that side is a straight line, not a cubic
+with a degenerate handle — that distinction is what keeps a polyline a
+polyline through an edit. `fromCmds`/`toCmds` round-trip losslessly, which is
+load-bearing, because every node operation goes through both. The engine test
+runs an open path, a closed path and a polygon through five round trips and
+compares the commands.
+
+**A closed subpath keeps one anchor at the join, not two.** A path written as
+`M … C … C(back to the start) Z` reads back as two anchors; writing it out
+produces the same commands again. Without that fold, every edit of a closed
+curve would add an anchor.
+
+### Node types are derived, not stored
+
+Sharp, Smooth and Symmetric are read back out of the geometry — are the two
+handles collinear, and are they the same length? Nothing in the file records
+them. Two consequences, both wanted:
+
+- an SVG someone else drew reports node types as readily as one of ours;
+- the schema does not grow a field that only the node tool would ever read.
+
+The cost, stated so nobody is surprised: **Smooth → Sharp → Smooth does not
+restore the original handle lengths**, because nothing remembered them. Sharp
+retracts both handles, so the segments either side become straight; Smooth
+makes them collinear keeping each one's length; Symmetric makes them
+collinear and equal. A handle that has to be synthesised is placed a third of
+the way to the neighbouring anchor — the length that leaves a straight
+segment looking straight. The spec's fourth type, **Smart**, has nothing
+stored to be smart about and behaves as Smooth.
+
+### What each node operation guarantees
+
+| Operation | Guarantee |
+| --- | --- |
+| Add Node | de Casteljau split — the curve does not move, at any `t` |
+| Delete Node | the neighbours keep their outer handles; refuses to go below two anchors |
+| Break | a ring becomes one open subpath with the break node at both ends, so the drawing is unchanged; an open path becomes two |
+| Join | nearest two endpoints of **different** subpaths; within 2 units they weld into one anchor, further apart a straight segment bridges them. With one open subpath it closes it |
+| Reverse | its own inverse, handles swapped with it |
+| Average | the selected anchors take the mean x, y or both, carrying their handles |
+| Clean Curves | Ramer–Douglas–Peucker over the anchors, tolerance from the 0–100 slider |
+
+### Freehand fitting
+
+The Pencil fits rather than recording: samples are thinned by distance, then
+by RDP, then run through a Catmull-Rom spline expressed as cubics. The
+Smoothness slider scales both the thinning tolerance and the spline tension,
+so 0 yields a corner at every sample and 100 the loosest fit. The engine test
+holds the fitted curve within 2 document pixels of every original sample.
+
+### Booleans
+
+`Arrange ▸ Join ▸ Add/Subtract/Intersect/Exclude/Divide` run on the operands'
+**world-space** outlines through `QPainterPath`, because two differently
+transformed outlines have no shared local space. Conventions:
+
+- operands are taken **bottom to top**; the result takes the bottom-most
+  one's fill, stroke and opacity, and its place in the stack;
+- Subtract keeps the bottom object and removes everything above it;
+- Exclude is the symmetric difference, composed from two subtractions
+  because Qt has no xor;
+- Divide is defined for a pair and yields three objects — the overlap and
+  both differences;
+- the result carries **baked** world geometry under the identity transform.
+  This is the one place in the application where geometry is baked, and it is
+  forced.
+
+`Arrange ▸ Combine` is the cheap relative: it makes one even-odd path out of
+the operands' subpaths with no clipping computed, so overlaps punch holes.
+`Arrange ▸ Split` is its inverse, one object per subpath.
+
+**Soft spot (§10).** Qt's path clipper flattens curves to line segments, so a
+boolean between two curved shapes returns a polygonal approximation of the
+true result, with many more nodes than it needs. Good enough to use and
+honest to say: a proper curve-curve clipper is the fix, and nothing above the
+`Curve` namespace would have to change for it.

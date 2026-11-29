@@ -9,6 +9,7 @@
 // No window is involved. `ctest --test-dir app/build` runs it next to the GUI
 // smoke test.
 
+#include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
@@ -38,6 +39,24 @@ bool nearly(qreal a, qreal b, qreal tol = 1e-6)
 bool nearly(QPointF a, QPointF b, qreal tol = 1e-6)
 {
     return nearly(a.x(), b.x(), tol) && nearly(a.y(), b.y(), tol);
+}
+
+PathCmd cmd(char k, QPointF p = QPointF())
+{
+    PathCmd c;
+    c.k = k;
+    c.p = p;
+    return c;
+}
+
+PathCmd cubic(QPointF c1, QPointF c2, QPointF p)
+{
+    PathCmd c;
+    c.k = 'C';
+    c.c1 = c1;
+    c.c2 = c2;
+    c.p = p;
+    return c;
 }
 
 Node rect(qreal x, qreal y, qreal w, qreal h)
@@ -184,6 +203,21 @@ private slots:
     void handlesAreSevenPixelsAtEveryZoom();
     void scaleDragPivotsAboutTheOppositeHandle();
     void marqueeTakesOnlyEnclosedObjects();
+
+    // curves and nodes
+    void curveCommandsRoundTripThroughAnchors();
+    void closedSubpathsDoNotGrowAnAnchor();
+    void insertingANodeDoesNotMoveTheCurve();
+    void deletingANodeKeepsTheOuterHandles();
+    void nodeKindIsReadBackOutOfTheGeometry();
+    void breakingARingLeavesTheDrawingUnchanged();
+    void joinWeldsCoincidentEndsAndBridgesDistantOnes();
+    void reverseIsItsOwnInverse();
+    void convertToCurvesKeepsTheOutline();
+    void freehandFitStaysNearItsSamples();
+    void booleanOperationsOnTwoOverlappingSquares();
+    void combineThenSplitReturnsTheOperands();
+    void everyCurveEditIsOneUndoEntry();
 
     // shapes
     void everySmartShapeHasGeometry();
@@ -723,6 +757,402 @@ void EngineTest::marqueeTakesOnlyEnclosedObjects()
 
     const QVector<int> hit = Scene::hitTestRect(d, QRectF(0, 0, 100, 100));
     QCOMPARE(hit, QVector<int>({inside.id}));
+}
+
+// ------------------------------------------------------ curves and nodes ---
+
+void EngineTest::curveCommandsRoundTripThroughAnchors()
+{
+    // Node editing converts commands to anchors and back on every edit, so a
+    // lossy conversion would quietly rewrite the drawing each time it is
+    // touched. One open path with a cubic, one closed path with two.
+    QVector<PathCmd> open;
+    open << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0))
+         << cubic(QPointF(20, 0), QPointF(30, 10), QPointF(30, 20))
+         << cmd('L', QPointF(30, 40));
+    QCOMPARE(Curve::toCmds(Curve::fromCmds(open)), open);
+
+    QVector<PathCmd> closed;
+    closed << cmd('M', QPointF(0, 0))
+           << cubic(QPointF(10, -10), QPointF(30, -10), QPointF(40, 0))
+           << cubic(QPointF(30, 20), QPointF(10, 20), QPointF(0, 0)) << cmd('Z');
+    QCOMPARE(Curve::toCmds(Curve::fromCmds(closed)), closed);
+
+    // A straight-sided closed polygon keeps its implicit closing segment
+    // rather than gaining an explicit one.
+    QVector<PathCmd> poly;
+    poly << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0)) << cmd('L', QPointF(10, 10))
+         << cmd('Z');
+    QCOMPARE(Curve::toCmds(Curve::fromCmds(poly)), poly);
+}
+
+void EngineTest::closedSubpathsDoNotGrowAnAnchor()
+{
+    QVector<PathCmd> closed;
+    closed << cmd('M', QPointF(0, 0))
+           << cubic(QPointF(10, -10), QPointF(30, -10), QPointF(40, 0))
+           << cubic(QPointF(30, 20), QPointF(10, 20), QPointF(0, 0)) << cmd('Z');
+
+    QVector<PathCmd> cmds = closed;
+    for (int i = 0; i < 5; ++i) {
+        const QVector<Curve::Sub> subs = Curve::fromCmds(cmds);
+        QCOMPARE(subs.size(), 1);
+        QVERIFY(subs.first().closed);
+        QCOMPARE(subs.first().anchors.size(), 2); // and not 3, 4, 5…
+        cmds = Curve::toCmds(subs);
+    }
+    QCOMPARE(cmds, closed);
+}
+
+void EngineTest::insertingANodeDoesNotMoveTheCurve()
+{
+    QVector<PathCmd> cmds;
+    cmds << cmd('M', QPointF(0, 0)) << cubic(QPointF(0, 50), QPointF(100, 50), QPointF(100, 0));
+    QVector<Curve::Sub> subs = Curve::fromCmds(cmds);
+
+    Node before;
+    before.type = NodeType::Path;
+    before.cmds = cmds;
+    const QPainterPath was = before.path();
+
+    const int added = Curve::insertAt(&subs[0], 0, 0.5);
+    QCOMPARE(added, 1);
+    QCOMPARE(subs.first().anchors.size(), 3);
+
+    Node after;
+    after.type = NodeType::Path;
+    after.cmds = Curve::toCmds(subs);
+    const QPainterPath now = after.path();
+
+    // Same shape, sampled: de Casteljau's split is exact, so the two paths
+    // agree everywhere, not just at the ends.
+    for (int i = 0; i <= 20; ++i) {
+        const qreal t = i / 20.0;
+        QVERIFY2(nearly(was.pointAtPercent(t), now.pointAtPercent(t), 0.02),
+                 qPrintable(QStringLiteral("at %1: %2,%3 vs %4,%5")
+                                    .arg(t)
+                                    .arg(was.pointAtPercent(t).x())
+                                    .arg(was.pointAtPercent(t).y())
+                                    .arg(now.pointAtPercent(t).x())
+                                    .arg(now.pointAtPercent(t).y())));
+    }
+
+    // Splitting a straight segment leaves a corner node, not a cubic.
+    QVector<Curve::Sub> line = Curve::fromCmds({cmd('M', QPointF(0, 0)), cmd('L', QPointF(10, 0))});
+    Curve::insertAt(&line[0], 0, 0.5);
+    QCOMPARE(line.first().anchors.size(), 3);
+    QCOMPARE(line.first().anchors.at(1).p, QPointF(5, 0));
+    QVERIFY(!line.first().anchors.at(1).hasIn);
+    QCOMPARE(Curve::toCmds(line).at(1).k, 'L');
+}
+
+void EngineTest::deletingANodeKeepsTheOuterHandles()
+{
+    QVector<Curve::Sub> subs = Curve::fromCmds(
+            {cmd('M', QPointF(0, 0)), cubic(QPointF(10, 20), QPointF(30, 20), QPointF(40, 0)),
+             cubic(QPointF(50, -20), QPointF(70, -20), QPointF(80, 0))});
+    QCOMPARE(subs.first().anchors.size(), 3);
+    const QPointF firstOut = subs.first().anchors.at(0).out;
+    const QPointF lastIn = subs.first().anchors.at(2).in;
+
+    QVERIFY(Curve::removeAt(&subs[0], 1));
+    QCOMPARE(subs.first().anchors.size(), 2);
+    QCOMPARE(subs.first().anchors.at(0).out, firstOut);
+    QCOMPARE(subs.first().anchors.at(1).in, lastIn);
+
+    // Two anchors is the floor: taking one more would leave a point, which is
+    // Delete Object, not Delete Node.
+    QVERIFY(!Curve::removeAt(&subs[0], 0));
+}
+
+void EngineTest::nodeKindIsReadBackOutOfTheGeometry()
+{
+    // FORMATS §12: the node type is not stored, it is measured.
+    Curve::Sub s;
+    Curve::Anchor a;
+    a.p = QPointF(10, 10);
+    a.in = QPointF(0, 10);
+    a.out = QPointF(20, 10);
+    a.hasIn = a.hasOut = true;
+    Curve::Anchor b;
+    b.p = QPointF(40, 10);
+    s.anchors << a << b;
+    QCOMPARE(Curve::kindAt(s, 0), Curve::Kind::Symmetric);
+
+    s.anchors[0].out = QPointF(15, 10); // collinear, shorter
+    QCOMPARE(Curve::kindAt(s, 0), Curve::Kind::Smooth);
+
+    s.anchors[0].out = QPointF(15, 25); // off the line
+    QCOMPARE(Curve::kindAt(s, 0), Curve::Kind::Sharp);
+
+    Curve::setKindAt(&s, 0, Curve::Kind::Symmetric);
+    QCOMPARE(Curve::kindAt(s, 0), Curve::Kind::Symmetric);
+
+    Curve::setKindAt(&s, 0, Curve::Kind::Sharp);
+    QVERIFY(!s.anchors.at(0).hasIn);
+    QVERIFY(!s.anchors.at(0).hasOut);
+
+    // Smooth on a node with no handles at all synthesises them from the
+    // neighbours rather than doing nothing. Both come out at a third of their
+    // span, so an end node reads back as symmetric — which is the truth about
+    // the geometry, not a rounding slip.
+    Curve::setKindAt(&s, 0, Curve::Kind::Smooth);
+    QVERIFY(s.anchors.at(0).hasIn);
+    QVERIFY(s.anchors.at(0).hasOut);
+    QVERIFY(Curve::kindAt(s, 0) != Curve::Kind::Sharp);
+}
+
+void EngineTest::breakingARingLeavesTheDrawingUnchanged()
+{
+    QVector<PathCmd> ring;
+    ring << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(40, 0)) << cmd('L', QPointF(40, 40))
+         << cmd('L', QPointF(0, 40)) << cmd('Z');
+    QVector<Curve::Sub> subs = Curve::fromCmds(ring);
+    QVERIFY(subs.first().closed);
+
+    QVERIFY(Curve::breakAt(&subs, Curve::Site{0, 2}));
+    QCOMPARE(subs.size(), 1);
+    QVERIFY(!subs.first().closed);
+    QCOMPARE(subs.first().anchors.size(), 5); // the break node appears at both ends
+    QCOMPARE(subs.first().anchors.first().p, QPointF(40, 40));
+    QCOMPARE(subs.first().anchors.last().p, QPointF(40, 40));
+
+    // Every corner is still there, so the stroke is visually the same.
+    Node n;
+    n.type = NodeType::Path;
+    n.cmds = Curve::toCmds(subs);
+    QCOMPARE(n.path().boundingRect(), QRectF(0, 0, 40, 40));
+
+    // Breaking an open path at an interior node gives two subpaths.
+    QVector<Curve::Sub> open = Curve::fromCmds({cmd('M', QPointF(0, 0)), cmd('L', QPointF(10, 0)),
+                                                cmd('L', QPointF(20, 0))});
+    QVERIFY(Curve::breakAt(&open, Curve::Site{0, 1}));
+    QCOMPARE(open.size(), 2);
+    QCOMPARE(open.at(0).anchors.size(), 2);
+    QCOMPARE(open.at(1).anchors.size(), 2);
+    // …and not at an end, where there is nothing to break off.
+    QVERIFY(!Curve::breakAt(&open, Curve::Site{0, 0}));
+}
+
+void EngineTest::joinWeldsCoincidentEndsAndBridgesDistantOnes()
+{
+    QVector<Curve::Sub> touching = Curve::fromCmds(
+            {cmd('M', QPointF(0, 0)), cmd('L', QPointF(10, 0)), cmd('M', QPointF(10, 0)),
+             cmd('L', QPointF(20, 0))});
+    QCOMPARE(touching.size(), 2);
+    QVERIFY(Curve::join(&touching, 2.0));
+    QCOMPARE(touching.size(), 1);
+    QCOMPARE(touching.first().anchors.size(), 3); // welded, not 4
+
+    QVector<Curve::Sub> apart = Curve::fromCmds({cmd('M', QPointF(0, 0)), cmd('L', QPointF(10, 0)),
+                                                 cmd('M', QPointF(40, 0)),
+                                                 cmd('L', QPointF(50, 0))});
+    QVERIFY(Curve::join(&apart, 2.0));
+    QCOMPARE(apart.size(), 1);
+    QCOMPARE(apart.first().anchors.size(), 4); // bridged by a straight segment
+
+    // A single open subpath joins its own two ends, which is a close.
+    QVector<Curve::Sub> alone = Curve::fromCmds({cmd('M', QPointF(0, 0)), cmd('L', QPointF(10, 0)),
+                                                 cmd('L', QPointF(10, 10))});
+    QVERIFY(Curve::join(&alone, 2.0));
+    QVERIFY(alone.first().closed);
+}
+
+void EngineTest::reverseIsItsOwnInverse()
+{
+    const QVector<PathCmd> cmds = {cmd('M', QPointF(0, 0)),
+                                   cubic(QPointF(10, 20), QPointF(30, 20), QPointF(40, 0)),
+                                   cmd('L', QPointF(60, 0))};
+    QVector<Curve::Sub> subs = Curve::fromCmds(cmds);
+    Curve::reverse(&subs[0]);
+    QCOMPARE(subs.first().anchors.first().p, QPointF(60, 0));
+    Curve::reverse(&subs[0]);
+    QCOMPARE(Curve::toCmds(subs), cmds);
+}
+
+void EngineTest::convertToCurvesKeepsTheOutline()
+{
+    // The point of Convert to Curves is that nothing moves: same outline, same
+    // transform, same style — only now with nodes.
+    for (NodeType type : {NodeType::Rect, NodeType::Ellipse, NodeType::Line}) {
+        Node n;
+        n.type = type;
+        n.t = Geom::mul(Geom::translate(30, 40), Geom::rotate(20));
+        n.w = 120;
+        n.h = 80;
+        n.rx = type == NodeType::Rect ? 8 : 0;
+        n.p1 = QPointF(0, 0);
+        n.p2 = QPointF(120, 80);
+        n.fill = Paint::solid(QColor(Qt::red));
+        n.stroke.width = 3;
+
+        const QRectF was = n.localBounds();
+        const QTransform t = n.t;
+        QVERIFY(Curve::toCurves(&n));
+        QCOMPARE(n.type, NodeType::Path);
+        QCOMPARE(n.t, t);
+        QCOMPARE(n.stroke.width, 3.0);
+        const QRectF now = n.path().boundingRect();
+        QVERIFY2(nearly(was.topLeft(), now.topLeft(), 0.6) && nearly(was.size().width(),
+                                                                     now.size().width(), 0.6)
+                         && nearly(was.size().height(), now.size().height(), 0.6),
+                 qPrintable(QStringLiteral("%1: %2x%3 became %4x%5")
+                                    .arg(int(type))
+                                    .arg(was.width())
+                                    .arg(was.height())
+                                    .arg(now.width())
+                                    .arg(now.height())));
+        QVERIFY(!Curve::toCurves(&n)); // already a path
+    }
+}
+
+void EngineTest::freehandFitStaysNearItsSamples()
+{
+    // A quarter circle, sampled the way a pointer would.
+    QVector<QPointF> samples;
+    for (int i = 0; i <= 90; ++i) {
+        const qreal a = qDegreesToRadians(qreal(i));
+        samples << QPointF(100 * std::cos(a), 100 * std::sin(a));
+    }
+
+    const QVector<PathCmd> loose = Curve::fitFreehand(samples, 100);
+    const QVector<PathCmd> tight = Curve::fitFreehand(samples, 0);
+    QVERIFY2(loose.size() < samples.size() / 4,
+             qPrintable(QStringLiteral("%1 commands from %2 samples")
+                                .arg(loose.size())
+                                .arg(samples.size())));
+    QVERIFY(loose.size() >= 2);
+    QVERIFY(loose.at(1).k == 'C'); // fitted, not a polyline
+    QVERIFY(tight.at(1).k == 'L'); // Smoothness 0 keeps every node a corner
+
+    Node n;
+    n.type = NodeType::Path;
+    n.cmds = loose;
+    const QPainterPath path = n.path();
+    for (const QPointF &s : samples) {
+        qreal best = 1e9;
+        for (int i = 0; i <= 200; ++i)
+            best = qMin(best, QLineF(s, path.pointAtPercent(i / 200.0)).length());
+        QVERIFY2(best < 2.0, qPrintable(QStringLiteral("sample %1,%2 is %3 away")
+                                                .arg(s.x())
+                                                .arg(s.y())
+                                                .arg(best)));
+    }
+}
+
+void EngineTest::booleanOperationsOnTwoOverlappingSquares()
+{
+    // Two 40×40 squares overlapping by half: the areas of every result are
+    // known in advance, so each operation can be checked by area rather than
+    // by eye.
+    const auto area = [](const Document &d, int id) {
+        const Node *n = Doc::find(d, id);
+        if (!n)
+            return 0.0;
+        QPainterPath p = worldTransform(d, id).map(n->path());
+        // The polygon area of the result, signed-sum over its subpaths.
+        qreal total = 0;
+        for (const QPolygonF &poly : p.toSubpathPolygons()) {
+            qreal a = 0;
+            for (int i = 0; i < poly.size(); ++i) {
+                const QPointF &p0 = poly.at(i);
+                const QPointF &p1 = poly.at((i + 1) % poly.size());
+                a += p0.x() * p1.y() - p1.x() * p0.y();
+            }
+            total += qAbs(a) / 2.0;
+        }
+        return total;
+    };
+
+    struct Case
+    {
+        Editor::Boolean op;
+        qreal expected;
+        int nodes;
+    };
+    const QVector<Case> cases = {{Editor::Boolean::Unite, 2400, 1},
+                                 {Editor::Boolean::Subtract, 800, 1},
+                                 {Editor::Boolean::Intersect, 800, 1},
+                                 {Editor::Boolean::Exclude, 1600, 1},
+                                 {Editor::Boolean::Divide, 2400, 3}};
+
+    for (const Case &c : cases) {
+        Editor ed;
+        Node lower = rect(0, 0, 40, 40);
+        lower.fill = Paint::solid(QColor(Qt::red));
+        const int a = ed.addNode(lower, QStringLiteral("A"));
+        const int b = ed.addNode(rect(20, 0, 40, 40), QStringLiteral("B"));
+        ed.setSelection({a, b});
+        ed.booleanSelection(c.op);
+
+        QCOMPARE(ed.selection().size(), c.nodes);
+        qreal total = 0;
+        for (int id : ed.selection()) {
+            const Node *n = Doc::find(ed.doc(), id);
+            QVERIFY(n);
+            QCOMPARE(n->type, NodeType::Path);
+            // The result takes the bottom-most operand's style.
+            QCOMPARE(n->fill.colour.name(), QColor(Qt::red).name());
+            total += area(ed.doc(), id);
+        }
+        QVERIFY2(nearly(total, c.expected, 1.0),
+                 qPrintable(QStringLiteral("op %1: area %2, expected %3")
+                                    .arg(int(c.op))
+                                    .arg(total)
+                                    .arg(c.expected)));
+
+        // And it is one undo entry: the operands come back.
+        ed.undoStack()->undo();
+        QCOMPARE(allIds(ed.doc()).size(), 2);
+    }
+}
+
+void EngineTest::combineThenSplitReturnsTheOperands()
+{
+    Editor ed;
+    const int a = ed.addNode(rect(0, 0, 40, 40), QStringLiteral("A"));
+    const int b = ed.addNode(rect(100, 0, 40, 40), QStringLiteral("B"));
+    ed.setSelection({a, b});
+    ed.combineSelection();
+
+    QCOMPARE(ed.selection().size(), 1);
+    const Node *combined = Doc::find(ed.doc(), ed.selection().first());
+    QVERIFY(combined);
+    QCOMPARE(Curve::fromCmds(combined->cmds).size(), 2); // two subpaths, one object
+    QCOMPARE(worldBounds(ed.doc(), combined->id), QRectF(0, 0, 140, 40));
+
+    ed.splitSelection();
+    QCOMPARE(ed.selection().size(), 2);
+    QCOMPARE(worldBounds(ed.doc(), ed.selection().at(0)), QRectF(0, 0, 40, 40));
+    QCOMPARE(worldBounds(ed.doc(), ed.selection().at(1)), QRectF(100, 0, 40, 40));
+}
+
+void EngineTest::everyCurveEditIsOneUndoEntry()
+{
+    Editor ed;
+    Node n;
+    n.type = NodeType::Path;
+    n.cmds = {cmd('M', QPointF(0, 0)), cmd('L', QPointF(40, 0)), cmd('L', QPointF(40, 40))};
+    const int id = ed.addNode(n, QStringLiteral("Curve"));
+    ed.setSelection({id});
+
+    const int base = ed.undoStack()->index();
+    ed.editCurve(id, QStringLiteral("Add Node"), QString(), [](QVector<Curve::Sub> &subs) {
+        Curve::insertAt(&subs[0], 0, 0.5);
+    });
+    QCOMPARE(ed.undoStack()->index(), base + 1);
+    QCOMPARE(Curve::anchorCount(Curve::fromCmds(Doc::find(ed.doc(), id)->cmds)), 4);
+
+    ed.undoStack()->undo();
+    QCOMPARE(Curve::anchorCount(Curve::fromCmds(Doc::find(ed.doc(), id)->cmds)), 3);
+
+    // A drag of a node coalesces: sixty moves under one merge key are one entry.
+    const int before = ed.undoStack()->index();
+    for (int i = 1; i <= 60; ++i) {
+        ed.editCurve(id, QStringLiteral("Move Node"), QStringLiteral("node-1-0"),
+                     [i](QVector<Curve::Sub> &subs) { subs[0].anchors[0].p = QPointF(i, i); });
+    }
+    QCOMPARE(ed.undoStack()->index(), before + 1);
 }
 
 // ----------------------------------------------------------------- shapes ---

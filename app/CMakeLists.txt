@@ -45,6 +45,7 @@ set(APP_SOURCES
     src/ContextBar.h src/ContextBar.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Doc.h src/doc/Doc.cpp
+    src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Shapes.h src/doc/Shapes.cpp
     src/doc/Editor.h src/doc/Editor.cpp
     src/render/Viewport.h src/render/Viewport.cpp

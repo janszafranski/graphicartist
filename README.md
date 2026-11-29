@@ -11,9 +11,10 @@ Linux, macOS and Windows, with a codebase we own.
 
 Phase 0 is done: reference capture, the UI spec, design tokens and the icon
 set. The native application builds and runs from that spec, **and it draws** —
-rectangles, ellipses, lines and freehand strokes; select, move, scale and
-rotate; undo/redo; save and reopen `.jai`; export PNG and SVG. See the umbrella
-task JAN-126 and the `docs/` folder.
+shapes, lines, freehand strokes and Bézier curves; node editing with handles;
+the boolean operations; select, move, scale and rotate; undo/redo; save and
+reopen `.jai`; export PNG and SVG. See the umbrella task JAN-126 and the
+`docs/` folder.
 
 ## Naming
 
@@ -170,8 +171,18 @@ rules, hit-testing, snapping and the file formats. `ctest` runs both.
 — menus, both toolbars, the Drawing toolbar with working flyouts and
 shortcuts, a context toolbar that rebuilds itself per tool and collapses its
 zones behind an overflow chevron when the window is narrow, the Studio dock,
-rulers that track the pointer, and the status and hint bars. **And it draws:**
-rectangles, ellipses, lines and freehand strokes, with select, move, scale,
-rotate, delete, marquee select, undo/redo, `.jai` save and reopen, and PNG and
-SVG export. What is not there yet is most of `docs/FEATURE-PARITY.md` — curves
-and nodes, booleans, gradients, effects, text, layers and pages in the UI.
+rulers that track the pointer, and the status and hint bars. The standard
+toolbar's buttons run their menu items, and the Node and Pen rows of the
+context toolbar are live rather than decorative.
+
+**And it draws:** rectangles, ellipses, lines and freehand strokes fitted to
+curves; Bézier curves with the Pen, in smooth, smart and line modes; node
+editing with handles, node types, add/delete/join/break/reverse/average and
+Clean Curves; Convert to Curves; the boolean operations — add, subtract,
+intersect, exclude, divide — plus combine and split; select, move, scale,
+rotate, delete, marquee select, group and ungroup, align and distribute,
+z-order, undo/redo, `.jai` save and reopen, and PNG and SVG export.
+
+What is not there yet is most of `docs/FEATURE-PARITY.md` — gradients and
+pattern fills, effects, text, pictures, layers and pages in the UI,
+animation, and print/PDF.

@@ -63,6 +63,8 @@ public:
     ContextBar *contextToolbar() const { return m_contextToolbar; }
     CanvasView *canvas() const { return m_canvas; }
     QAction *menuAction(const QString &path) const { return m_actions.value(path); }
+    /** A standard-toolbar control by its spec label, for the smoke test. */
+    QWidget *standardControl(const QString &label) const { return m_standardControls.value(label); }
     QStringList menuPaths() const { return m_actions.keys(); }
     QString hintText() const;
     QString statusToolName() const;
@@ -76,6 +78,10 @@ private:
     void buildMenus();
     void wireMenus();
     QWidget *buildStandardToolbar();
+    void wireStandardToolbar();
+    /** Give the generated context-toolbar controls their behaviour. Called on
+     *  every rebuild, because the widgets are new each time. */
+    void wireContextToolbar(const QString &rowTool);
     QWidget *buildToolColumn();
     QWidget *buildCanvasArea();
     QWidget *buildStatusBar();
@@ -103,6 +109,7 @@ private:
     QComboBox *m_zoomBox = nullptr;
     QString m_tool;
     QMap<QString, QToolButton *> m_toolButtons;
+    QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
     QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Editor.h"
 #include "render/Handles.h"
@@ -71,6 +72,46 @@ public:
     void setFillPaint(const Doc::Paint &p);
     void setStrokeStyle(const Doc::Stroke &s);
 
+    // ------------------------------------------------------------ the pen ---
+
+    /** UI-SPEC §7.5's Creation Mode. Smooth drags handles out of each click,
+     *  Line makes every node a corner, Smart leaves the clicks alone and fits
+     *  smooth handles to the finished curve. */
+    enum class PenMode { Smooth, Smart, Line };
+    void setPenMode(PenMode m) { m_penMode = m; }
+    PenMode penMode() const { return m_penMode; }
+
+    /** Close and commit whatever the pen is drawing — the Close Curve button
+     *  in the pen's own context toolbar. */
+    void closePenCurve();
+    bool penActive() const { return m_penActive; }
+
+    /** The Pencil tool's Smoothness slider, 0–100 (§7.4). */
+    void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
+    qreal pencilSmoothness() const { return m_smoothness; }
+
+    // ---------------------------------------------------- node operations ---
+    // The Node tool's context toolbar (§7.2) and the tests drive these. They
+    // all act on the selected nodes of the first selected path, and they all go
+    // through Editor::editCurve, so each one is a single undo entry.
+
+    /** The path node the Node tool is editing, or 0. */
+    int curveTarget() const;
+    QVector<int> nodeSelection() const { return m_nodeSel; }
+    int nodeCount() const;
+    Curve::Kind nodeKind() const;
+
+    void nodeSetKind(Curve::Kind k);
+    void nodeAdd();
+    void nodeDelete();
+    void nodeJoin();
+    void nodeBreak();
+    void nodeClose();
+    void nodeReverse();
+    void nodeAverage(bool horizontal, bool vertical);
+    void nodeClean(qreal percent);
+    void nodeSelectAll();
+
     /** Render the active page to an image at @a dpi — used by PNG export and
      *  by the tests, and it goes through the same scene walk as the screen. */
     QImage renderPage(qreal dpi, bool transparent = false) const;
@@ -107,7 +148,9 @@ private:
         Freehand,
         Panning,
         ZoomMarquee,
-        PointMove
+        PointMove,
+        HandleMove,
+        PenHandle
     };
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
@@ -128,6 +171,16 @@ private:
     QVector<QPointF> editPoints(const Doc::Node &n) const;
     void setEditPoint(Doc::Node *n, int index, QPointF local) const;
 
+    /** The target's anchors, or empty if there is no path being edited. */
+    QVector<Curve::Sub> targetCurve() const;
+    /** Local to screen for the node being edited. */
+    QTransform targetToScreen() const;
+    /** Keep the node selection inside the anchor count after an edit. */
+    void clampNodeSelection();
+    /** Run @a fn over the target's anchors as one undo entry, then repaint. */
+    void withTargetCurve(const QString &what, const QString &mergeKey,
+                         const std::function<void(QVector<Curve::Sub> &)> &fn);
+
     Editor *m_editor;
     Viewport m_vp;
     bool m_margins = true;
@@ -147,10 +200,18 @@ private:
     Handles::Kind m_handle = Handles::Kind::None;
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
-    QVector<QPointF> m_penPoints;
+    qreal m_smoothness = 50; // the Pencil's Smoothness slider
+
+    Curve::Sub m_pen;        // the curve being drawn, in document space
     bool m_penActive = false;
-    int m_pointNode = 0;
-    int m_pointIndex = -1;
+    PenMode m_penMode = PenMode::Smooth;
+
+    int m_pointNode = 0;     // the node whose points are being dragged
+    int m_pointIndex = -1;   // flat anchor index under the pointer
+    QVector<int> m_nodeSel;  // flat anchor indices selected in the node tool
+    bool m_handleIsOut = false;
+    Curve::Kind m_handleKind = Curve::Kind::Sharp;
+    QVector<QPointF> m_dragAnchors; // anchor positions at pointer-down
     QPointF m_panOrigin;
     bool m_spaceDown = false;
 

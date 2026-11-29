@@ -22,6 +22,31 @@ QVector<Node> *parentList(Document &d, int id, int *indexOut)
     return level;
 }
 
+bool sameParent(const NodeRef &a, const NodeRef &b)
+{
+    return a.page == b.page && a.layer == b.layer
+            && a.path.mid(0, a.path.size() - 1) == b.path.mid(0, b.path.size() - 1);
+}
+
+/** The same list, resolved from a reference taken earlier. Removing nodes can
+ *  move the elements a `QVector<Node> *` pointed at, so an operation that
+ *  deletes its operands and then inserts a result re-resolves in between. */
+QVector<Node> *parentListAt(Document &d, const NodeRef &r)
+{
+    if (!r.isValid() || r.page >= d.pages.size())
+        return nullptr;
+    Page &page = d.pages[r.page];
+    if (r.layer >= page.layers.size())
+        return nullptr;
+    QVector<Node> *level = &page.layers[r.layer].children;
+    for (int i = 0; i < r.path.size() - 1; ++i) {
+        if (r.path.at(i) >= level->size())
+            return nullptr;
+        level = &(*level)[r.path.at(i)].children;
+    }
+    return level;
+}
+
 void reassignIds(Node *n, Document *d)
 {
     n->id = d->takeId();
@@ -278,6 +303,261 @@ void Editor::editNode(int id, const QString &what, const QString &mergeKey,
     });
 }
 
+void Editor::editCurve(int id, const QString &what, const QString &mergeKey,
+                       const std::function<void(QVector<Curve::Sub> &)> &fn)
+{
+    editNode(id, what, mergeKey, [&fn](Node &n) {
+        if (n.type != NodeType::Path)
+            return;
+        QVector<Curve::Sub> subs = Curve::fromCmds(n.cmds);
+        fn(subs);
+        n.cmds = Curve::toCmds(subs);
+    });
+}
+
+int Editor::convertSelectionToCurves()
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return 0;
+    int changed = 0;
+    apply(QStringLiteral("Convert to Curves"), QString(), [&](Document &d, QVector<int> &) {
+        std::function<void(Node &)> convert = [&](Node &n) {
+            if (n.type == NodeType::Group) {
+                for (Node &c : n.children)
+                    convert(c);
+                return;
+            }
+            if (Curve::toCurves(&n))
+                ++changed;
+        };
+        for (int id : ids) {
+            if (Node *n = find(d, id); n && !n->locked)
+                convert(*n);
+        }
+    });
+    return changed;
+}
+
+void Editor::booleanSelection(Boolean op)
+{
+    if (m_state.selection.size() < 2)
+        return;
+    const QVector<int> ids = m_state.selection;
+    const char *names[] = {"Add", "Subtract", "Intersect", "Exclude", "Divide"};
+    apply(QLatin1String(names[int(op)]), QString(), [&](Document &d, QVector<int> &sel) {
+        // Bottom to top, because every rule below — whose style the result
+        // takes, what Subtract keeps — is stated in stacking order.
+        QVector<int> order = ids;
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            int ia = -1, ib = -1;
+            parentList(d, a, &ia);
+            parentList(d, b, &ib);
+            return ia < ib;
+        });
+
+        QVector<QPainterPath> paths;
+        for (int id : order) {
+            const Node *n = find(d, id);
+            if (!n || n->type == NodeType::Group || n->path().isEmpty())
+                continue;
+            paths.push_back(worldTransform(d, id).map(n->path()));
+        }
+        if (paths.size() < 2)
+            return;
+
+        QVector<QPainterPath> results;
+        if (op == Boolean::Divide) {
+            // Every region of the arrangement, as its own object: the two
+            // differences plus the overlap. Only defined for a pair.
+            const QPainterPath a = paths.at(0);
+            const QPainterPath b = paths.at(1);
+            results << a.intersected(b) << a.subtracted(b) << b.subtracted(a);
+        } else {
+            QPainterPath acc = paths.first();
+            for (int i = 1; i < paths.size(); ++i) {
+                const QPainterPath &p = paths.at(i);
+                switch (op) {
+                case Boolean::Unite:
+                    acc = acc.united(p);
+                    break;
+                case Boolean::Subtract:
+                    acc = acc.subtracted(p);
+                    break;
+                case Boolean::Intersect:
+                    acc = acc.intersected(p);
+                    break;
+                case Boolean::Exclude:
+                    acc = acc.subtracted(p).united(p.subtracted(acc));
+                    break;
+                case Boolean::Divide:
+                    break;
+                }
+            }
+            results << acc;
+        }
+
+        const Node *bottom = find(d, order.first());
+        if (!bottom)
+            return;
+        Node style = *bottom;
+
+        const NodeRef home = locate(d, order.first());
+        int at = home.path.isEmpty() ? 0 : home.path.last();
+        for (int id : order) {
+            const NodeRef r = locate(d, id);
+            int idx = -1;
+            if (QVector<Node> *l = parentList(d, id, &idx)) {
+                l->removeAt(idx);
+                if (sameParent(r, home) && idx < at)
+                    --at;
+            }
+        }
+        QVector<Node> *list = parentListAt(d, home);
+        if (!list)
+            return;
+        at = qBound(0, at, list->size());
+
+        QVector<int> made;
+        for (const QPainterPath &r : results) {
+            if (r.isEmpty())
+                continue;
+            Node n;
+            n.type = NodeType::Path;
+            n.name = QLatin1String(names[int(op)]);
+            // The operands' transforms are consumed by the clip, so the result
+            // carries world geometry under the identity. That is the one place
+            // in this application where geometry is baked, and it is forced:
+            // two differently transformed outlines have no shared local space.
+            n.cmds = Curve::fromPainterPath(r);
+            n.evenOdd = r.fillRule() == Qt::OddEvenFill;
+            n.fill = style.fill;
+            n.stroke = style.stroke;
+            n.opacity = style.opacity;
+            n.id = d.takeId();
+            list->insert(at++, n);
+            made.push_back(n.id);
+        }
+        sel = made;
+    });
+}
+
+void Editor::combineSelection()
+{
+    if (m_state.selection.size() < 2)
+        return;
+    const QVector<int> ids = m_state.selection;
+    apply(QStringLiteral("Combine"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<int> order = ids;
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            int ia = -1, ib = -1;
+            parentList(d, a, &ia);
+            parentList(d, b, &ib);
+            return ia < ib;
+        });
+
+        Node out;
+        out.type = NodeType::Path;
+        out.name = QStringLiteral("Combined");
+        out.evenOdd = true;
+        bool styled = false;
+        for (int id : order) {
+            const Node *n = find(d, id);
+            if (!n || n->type == NodeType::Group)
+                continue;
+            const QPainterPath world = worldTransform(d, id).map(n->path());
+            if (world.isEmpty())
+                continue;
+            out.cmds += Curve::fromPainterPath(world);
+            if (!styled) {
+                out.fill = n->fill;
+                out.stroke = n->stroke;
+                out.opacity = n->opacity;
+                styled = true;
+            }
+        }
+        if (out.cmds.isEmpty())
+            return;
+
+        const NodeRef home = locate(d, order.first());
+        int at = home.path.isEmpty() ? 0 : home.path.last();
+        for (int id : order) {
+            const NodeRef r = locate(d, id);
+            int idx = -1;
+            if (QVector<Node> *l = parentList(d, id, &idx)) {
+                l->removeAt(idx);
+                if (sameParent(r, home) && idx < at)
+                    --at;
+            }
+        }
+        QVector<Node> *list = parentListAt(d, home);
+        if (!list)
+            return;
+        out.id = d.takeId();
+        list->insert(qBound(0, at, list->size()), out);
+        sel = {out.id};
+    });
+}
+
+void Editor::splitSelection()
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    apply(QStringLiteral("Split"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<int> made;
+        for (int id : ids) {
+            const Node *src = find(d, id);
+            if (!src || src->type != NodeType::Path)
+                continue;
+            const QVector<Curve::Sub> subs = Curve::fromCmds(src->cmds);
+            if (subs.size() < 2) {
+                made.push_back(id);
+                continue;
+            }
+            int at = -1;
+            QVector<Node> *list = parentList(d, id, &at);
+            if (!list)
+                continue;
+            Node base = *src;
+            list->removeAt(at);
+            for (const Curve::Sub &s : subs) {
+                Node n = base;
+                n.cmds = Curve::toCmds({s});
+                n.id = d.takeId();
+                list->insert(at++, n);
+                made.push_back(n.id);
+            }
+        }
+        if (!made.isEmpty())
+            sel = made;
+    });
+}
+
+void Editor::setSelectionLocked(bool locked)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    apply(locked ? QStringLiteral("Lock") : QStringLiteral("Unlock"), QString(),
+          [&](Document &d, QVector<int> &) {
+              for (int id : ids) {
+                  if (Node *n = find(d, id))
+                      n->locked = locked;
+              }
+          });
+}
+
+void Editor::unlockAll()
+{
+    apply(QStringLiteral("Unlock All"), QString(), [](Document &d, QVector<int> &) {
+        for (int id : allIds(d)) {
+            if (Node *n = find(d, id))
+                n->locked = false;
+        }
+    });
+}
+
 void Editor::setFill(const Paint &p)
 {
     const QVector<int> ids = m_state.selection;
@@ -307,6 +587,18 @@ void Editor::setStrokeWidth(qreal w)
         for (int id : ids) {
             if (Node *n = find(d, id))
                 n->stroke.width = qMax(0.0, w);
+        }
+    });
+}
+
+void Editor::setOpacity(qreal opacity)
+{
+    const QVector<int> ids = m_state.selection;
+    const qreal v = qBound(0.0, opacity, 1.0);
+    apply(QStringLiteral("Opacity"), QStringLiteral("opacity"), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            if (Node *n = find(d, id))
+                n->opacity = v;
         }
     });
 }

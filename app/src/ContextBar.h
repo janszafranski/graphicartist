@@ -38,6 +38,18 @@ public:
     /** Width the row wants with nothing collapsed. */
     int naturalWidth() const;
 
+    /** The widget built for one spec control, by its label — and for a radio
+     *  run or a multi-button control, by the member label too. Returns the
+     *  innermost interactive widget (the button, the box, the field), or
+     *  nullptr when this row has no such control. This is how the window gives
+     *  a generated control its behaviour: wiring by label rather than by
+     *  position means a reordered row cannot connect the wrong thing. */
+    QWidget *control(const QString &label, const QString &member = QString()) const;
+
+    /** Labels of every control in the row that nothing has wired. The tests
+     *  read it, so "specified but inert" is a number rather than a vibe. */
+    QStringList controlLabels() const;
+
 protected:
     void resizeEvent(QResizeEvent *e) override;
     /** The popup hands its borrowed widgets back when it closes. */

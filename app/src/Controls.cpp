@@ -180,6 +180,18 @@ QToolButton *glyphButton(const QString &label, const QString &iconId, bool check
     return b;
 }
 
+/** Name a widget after the spec control it came from, so the window can find
+ *  it again and give it behaviour. A control the spec declares but nothing
+ *  wires is still built — it just does nothing, which is honest. */
+template <typename T>
+T *tag(T *w, const QString &label, const QString &member = QString())
+{
+    w->setProperty("specLabel", label);
+    if (!member.isEmpty())
+        w->setProperty("specMember", member);
+    return w;
+}
+
 /** A row container with the context toolbar's own gap and no margins. */
 QWidget *row(QWidget *parent, int spacing)
 {
@@ -194,10 +206,10 @@ QWidget *row(QWidget *parent, int spacing)
 /** `slide`: a numeric field with an 11px arrow revealing a slider popup. */
 QWidget *makeSlide(const UiSpec::Control &c, QWidget *parent, bool withLabel)
 {
-    auto *w = row(parent, 0);
+    auto *w = tag(row(parent, 0), c.label);
     auto *l = qobject_cast<QHBoxLayout *>(w->layout());
 
-    auto *edit = new QLineEdit(sampleValue(c), w);
+    auto *edit = tag(new QLineEdit(sampleValue(c), w), c.label);
     edit->setFixedSize(fieldWidth(c.values, c.type), tk("ctl-h"));
     edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     edit->setObjectName(QStringLiteral("field"));
@@ -397,10 +409,12 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }
 
     if (t == QLatin1String("btn") || t == QLatin1String("tgl")) {
-        auto *w = row(parent, 0);
+        auto *w = tag(row(parent, 0), c.label);
         const QString iconId = c.icon.isEmpty() ? iconForLabel(c.label) : c.icon;
+        const QStringList members = valueItems(c);
         for (int i = 0; i < n; ++i) {
             auto *b = glyphButton(c.label, iconId, t == QLatin1String("tgl"), w);
+            tag(b, c.label, n > 1 ? members.value(i) : QString());
             b->setToolTip(tip);
             if (t == QLatin1String("tgl")
                 && clean(c.defaultValue).compare(QStringLiteral("on"), Qt::CaseInsensitive) == 0)
@@ -411,7 +425,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }
 
     if (t == QLatin1String("radio")) {
-        auto *w = row(parent, 0);
+        auto *w = tag(row(parent, 0), c.label);
         QStringList members = valueItems(c);
         while (members.size() < n)
             members << QStringLiteral("%1 %2").arg(c.label).arg(members.size() + 1);
@@ -424,6 +438,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         for (int i = 0; i < n; ++i) {
             auto *b = glyphButton(QStringLiteral("%1 — %2").arg(c.label, members.at(i)),
                                   icons.value(i), true, w);
+            tag(b, c.label, members.at(i));
             b->setToolTip(tip);
             if (!def.isEmpty() && def.startsWith(members.at(i), Qt::CaseInsensitive))
                 b->setChecked(true);
@@ -440,6 +455,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         for (int i = 0; i < n; ++i) {
             auto *b = glyphButton(c.label, c.icon.isEmpty() ? iconForLabel(c.label) : c.icon,
                                   false, w);
+            tag(b, c.label);
             b->setToolTip(tip);
             auto *arrow = new QToolButton(w);
             arrow->setObjectName(QStringLiteral("splitArrow"));
@@ -449,7 +465,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
             auto *menu = new QMenu(arrow);
             const QStringList items = valueItems(c);
             for (const QString &item : items.isEmpty() ? QStringList{c.label} : items)
-                menu->addAction(item);
+                tag(menu->addAction(item), c.label, item);
             arrow->setMenu(menu);
             arrow->setPopupMode(QToolButton::InstantPopup);
             w->layout()->addWidget(b);
@@ -459,10 +475,10 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }
 
     if (t == QLatin1String("drop") || t == QLatin1String("combo")) {
-        auto *w = row(parent, tk("sp-2"));
+        auto *w = tag(row(parent, tk("sp-2")), c.label);
         if (withLabel && needsLabel(c))
             w->layout()->addWidget(fieldLabel(c.label, w));
-        auto *box = new QComboBox(w);
+        auto *box = tag(new QComboBox(w), c.label);
         box->setEditable(t == QLatin1String("combo"));
         box->setFixedHeight(tk("ctl-h"));
         box->setToolTip(tip);
@@ -481,10 +497,10 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }
 
     if (t == QLatin1String("spin")) {
-        auto *w = row(parent, tk("sp-2"));
+        auto *w = tag(row(parent, tk("sp-2")), c.label);
         if (withLabel && needsLabel(c))
             w->layout()->addWidget(fieldLabel(c.label, w));
-        auto *spin = new QSpinBox(w);
+        auto *spin = tag(new QSpinBox(w), c.label);
         int lo = 0;
         int hi = 100;
         if (parseRange(c.values, &lo, &hi))
@@ -509,9 +525,9 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
                                           QColor(QStringLiteral("#d8453c")),
                                           QColor(QStringLiteral("#2f7d4f")),
                                           QColor(QStringLiteral("#e8c33a"))};
-        auto *w = row(parent, 2);
+        auto *w = tag(row(parent, 2), c.label);
         for (int i = 0; i < n; ++i)
-            w->layout()->addWidget(makeSwatch(tip, palette[i % 4], w));
+            w->layout()->addWidget(tag(makeSwatch(tip, palette[i % 4], w), c.label));
         return w;
     }
 

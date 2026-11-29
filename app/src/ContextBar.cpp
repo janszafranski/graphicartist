@@ -128,6 +128,43 @@ void ContextBar::rebuildLayout()
     m_layout->addWidget(m_chevron);
 }
 
+QWidget *ContextBar::control(const QString &label, const QString &member) const
+{
+    const auto matches = [&](const QWidget *w) {
+        if (w->property("specLabel").toString().compare(label, Qt::CaseInsensitive) != 0)
+            return false;
+        const QString m = w->property("specMember").toString();
+        if (member.isEmpty())
+            return m.isEmpty();
+        return m.startsWith(member, Qt::CaseInsensitive);
+    };
+
+    for (const Item &it : m_items) {
+        if (!it.w)
+            continue;
+        // Children first: the container carries the same label, and the caller
+        // wants the thing that can be clicked.
+        for (QWidget *kid : it.w->findChildren<QWidget *>()) {
+            if (matches(kid))
+                return kid;
+        }
+        if (member.isEmpty() && matches(it.w))
+            return it.w;
+    }
+    return nullptr;
+}
+
+QStringList ContextBar::controlLabels() const
+{
+    QStringList out;
+    for (const Item &it : m_items) {
+        const QString label = it.w ? it.w->property("specLabel").toString() : QString();
+        if (!label.isEmpty() && !out.contains(label))
+            out << label;
+    }
+    return out;
+}
+
 int ContextBar::naturalWidth() const
 {
     int sum = 0;

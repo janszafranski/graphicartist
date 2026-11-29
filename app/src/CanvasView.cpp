@@ -209,6 +209,7 @@ void CanvasView::setTool(const QString &toolId)
     m_toolId = toolId;
     m_shapeId.clear();
     m_drag = Drag::None;
+    m_nodeSel.clear(); // node selection belongs to the node tool, not to the object
 
     static const QHash<QString, Mode> direct = {
         {QStringLiteral("pointer"), Mode::Select},
@@ -488,22 +489,76 @@ void CanvasView::paintGuides(QPainter *p)
 void CanvasView::paintNodePoints(QPainter *p)
 {
     const Document &d = m_editor->doc();
+    const QColor stroke = Tokens::colour(QStringLiteral("handle-stroke"));
+    const QColor fill = Tokens::colour(QStringLiteral("handle-fill"));
+    const QColor accent = Tokens::colour(QStringLiteral("selection"));
+    const int target = curveTarget();
+
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
-    p->setPen(QPen(Tokens::colour(QStringLiteral("handle-stroke")), 1));
+
+    const auto diamond = [](QPointF c, qreal r) {
+        QPolygonF poly;
+        poly << c + QPointF(0, -r) << c + QPointF(r, 0) << c + QPointF(0, r) << c + QPointF(-r, 0);
+        return poly;
+    };
+
     for (int id : m_editor->selection()) {
         const Node *n = Doc::find(d, id);
         if (!n)
             continue;
         const QTransform toScreen = Geom::mul(m_vp.matrix(), worldTransform(d, id));
+
+        if (id == target && n->type == NodeType::Path) {
+            const QVector<Curve::Sub> subs = Curve::fromCmds(n->cmds);
+
+            // Handles of the selected nodes only. Drawing every handle on a
+            // 200-node path is unreadable, and nothing can be dragged that is
+            // not selected anyway.
+            p->setPen(QPen(accent, 1));
+            for (int flat : m_nodeSel) {
+                const Curve::Site s = Curve::siteAt(subs, flat);
+                if (!s.isValid())
+                    continue;
+                const Curve::Anchor &a = subs.at(s.sub).anchors.at(s.index);
+                const QPointF at = toScreen.map(a.p);
+                for (const bool isOut : {true, false}) {
+                    if (isOut ? !a.hasOut : !a.hasIn)
+                        continue;
+                    const QPointF h = toScreen.map(isOut ? a.out : a.in);
+                    p->setBrush(Qt::NoBrush);
+                    p->drawLine(at, h);
+                    p->setBrush(accent);
+                    p->drawEllipse(h, 3, 3);
+                }
+            }
+
+            int flat = 0;
+            for (const Curve::Sub &s : subs) {
+                for (int i = 0; i < s.anchors.size(); ++i, ++flat) {
+                    const QPointF c = toScreen.map(s.anchors.at(i).p);
+                    const bool picked = m_nodeSel.contains(flat);
+                    p->setPen(QPen(picked ? accent : stroke, 1));
+                    p->setBrush(picked ? accent : fill);
+                    // Symmetric and smooth nodes read as circles, corners as
+                    // diamonds, so the node type is visible without clicking.
+                    if (Curve::kindAt(s, i) == Curve::Kind::Sharp)
+                        p->drawPolygon(diamond(c, 4));
+                    else
+                        p->drawEllipse(c, 3.6, 3.6);
+                }
+            }
+            continue;
+        }
+
+        p->setPen(QPen(stroke, 1));
         const QVector<QPointF> pts = editPoints(*n);
+        const bool editable = n->type == NodeType::Line || n->type == NodeType::Path;
         for (const QPointF &local : pts) {
-            const QPointF c = toScreen.map(local);
-            p->setBrush(Tokens::colour(QStringLiteral("handle-fill")));
-            QPolygonF diamond;
-            diamond << c + QPointF(0, -4) << c + QPointF(4, 0) << c + QPointF(0, 4)
-                    << c + QPointF(-4, 0);
-            p->drawPolygon(diamond);
+            // A rect or an ellipse has no nodes to edit until it is converted,
+            // so its markers are hollow — the shape of "not yet".
+            p->setBrush(editable ? fill : Qt::NoBrush);
+            p->drawPolygon(diamond(toScreen.map(local), 4));
         }
     }
     p->restore();
@@ -552,19 +607,42 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawPolyline(poly);
     }
 
-    if (m_penActive && !m_penPoints.isEmpty()) {
+    if (m_penActive && !m_pen.anchors.isEmpty()) {
         p->setRenderHint(QPainter::Antialiasing, true);
-        QPolygonF poly;
-        for (const QPointF &d : m_penPoints)
-            poly << screenAt(d);
-        poly << m_lastPos;
+
+        // The committed part of the curve, plus a rubber-band segment to the
+        // pointer that previews the next one with its handles.
+        Curve::Sub preview = m_pen;
+        if (m_drag != Drag::PenHandle) {
+            Curve::Anchor live;
+            live.p = docAt(m_lastPos);
+            live.in = live.out = live.p;
+            preview.anchors.push_back(live);
+        }
+        Node n;
+        n.type = NodeType::Path;
+        n.cmds = Curve::toCmds({preview});
+        QPainterPath path = m_vp.matrix().map(n.path());
         p->setBrush(Qt::NoBrush);
         p->setPen(QPen(m_stroke.paint.effective(), qMax(1.0, m_stroke.width * m_vp.zoom)));
-        p->drawPolyline(poly);
+        p->drawPath(path);
+
+        const Curve::Anchor &last = m_pen.anchors.last();
+        if (last.hasOut) {
+            p->setPen(QPen(accent, 1));
+            p->drawLine(screenAt(last.p), screenAt(last.out));
+            if (last.hasIn)
+                p->drawLine(screenAt(last.p), screenAt(last.in));
+            p->setBrush(accent);
+            p->drawEllipse(screenAt(last.out), 3, 3);
+            if (last.hasIn)
+                p->drawEllipse(screenAt(last.in), 3, 3);
+        }
+
         p->setPen(QPen(accent, 1));
         p->setBrush(Tokens::colour(QStringLiteral("handle-fill")));
-        for (const QPointF &d : m_penPoints) {
-            const QPointF c = screenAt(d);
+        for (const Curve::Anchor &a : m_pen.anchors) {
+            const QPointF c = screenAt(a.p);
             p->drawRect(QRectF(c.x() - 2.5, c.y() - 2.5, 5, 5));
         }
     }
@@ -632,37 +710,109 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     }
 
     if (m_mode == Mode::Pen) {
-        // Clicking the first point again closes the shape.
-        if (m_penActive && m_penPoints.size() > 2
-            && QLineF(pos, screenAt(m_penPoints.first())).length() <= 6) {
+        // Clicking the first node again closes the shape.
+        if (m_penActive && m_pen.anchors.size() > 2
+            && QLineF(pos, screenAt(m_pen.anchors.first().p)).length() <= 6) {
             finishPen(true);
             return;
         }
         m_penActive = true;
-        m_penPoints.push_back(Snapping::snapPoint(m_editor->doc(), m_vp, doc).point);
+        Curve::Anchor a;
+        a.p = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
+        a.in = a.out = a.p;
+        m_pen.anchors.push_back(a);
+        // Dragging away from the click pulls the handles out, which is what
+        // makes this a Bézier tool rather than a polyline tool. Line mode is
+        // the spec's opt-out (§7.5).
+        if (m_penMode != PenMode::Line)
+            m_drag = Drag::PenHandle;
+        hint(m_pen.anchors.size() == 1
+                     ? QStringLiteral("Pen — click to add nodes, drag to curve them, "
+                                      "click the first node to close")
+                     : QStringLiteral("Pen — %1 nodes; Enter finishes, Esc cancels")
+                               .arg(m_pen.anchors.size()));
         update();
         return;
     }
 
     if (m_mode == Mode::NodeEdit) {
-        const Document &d = m_editor->doc();
-        for (int id : m_editor->selection()) {
-            const Node *n = Doc::find(d, id);
-            if (!n)
-                continue;
-            const QTransform toScreen = Geom::mul(m_vp.matrix(), worldTransform(d, id));
-            const QVector<QPointF> pts = editPoints(*n);
+        const int target = curveTarget();
+        if (target) {
+            const QVector<Curve::Sub> subs = targetCurve();
+            const QTransform toScreen = targetToScreen();
+
+            // Handles first: a selected anchor's handle sits on top of the
+            // curve and is the smaller target of the two.
+            for (int flat : m_nodeSel) {
+                const Curve::Site s = Curve::siteAt(subs, flat);
+                if (!s.isValid())
+                    continue;
+                const Curve::Anchor &a = subs.at(s.sub).anchors.at(s.index);
+                for (const bool isOut : {true, false}) {
+                    if (isOut ? !a.hasOut : !a.hasIn)
+                        continue;
+                    const QPointF at = toScreen.map(isOut ? a.out : a.in);
+                    if (QLineF(pos, at).length() <= 5) {
+                        m_pointNode = target;
+                        m_pointIndex = flat;
+                        m_handleIsOut = isOut;
+                        m_handleKind = Curve::kindAt(subs.at(s.sub), s.index);
+                        m_drag = Drag::HandleMove;
+                        return;
+                    }
+                }
+            }
+
+            const QVector<QPointF> pts = Curve::anchorPoints(subs);
             for (int i = 0; i < pts.size(); ++i) {
-                if (QLineF(pos, toScreen.map(pts.at(i))).length() <= 5) {
-                    m_pointNode = id;
-                    m_pointIndex = i;
-                    m_drag = Drag::PointMove;
+                if (QLineF(pos, toScreen.map(pts.at(i))).length() > 5)
+                    continue;
+                if (e->modifiers() & Qt::AltModifier) {
+                    m_nodeSel = {i};
+                    nodeDelete();
                     return;
+                }
+                if (e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
+                    if (m_nodeSel.contains(i))
+                        m_nodeSel.removeAll(i);
+                    else
+                        m_nodeSel.push_back(i);
+                } else if (!m_nodeSel.contains(i)) {
+                    m_nodeSel = {i};
+                }
+                m_pointNode = target;
+                m_pointIndex = i;
+                m_dragAnchors = pts;
+                m_drag = Drag::PointMove;
+                hint(QStringLiteral("Node %1 of %2 — %3")
+                             .arg(i + 1)
+                             .arg(pts.size())
+                             .arg(Curve::kindName(nodeKind())));
+                update();
+                return;
+            }
+
+            // On the curve but not on a node: alt-click inserts one there.
+            bool ok = false;
+            const QTransform toLocal = toScreen.inverted(&ok);
+            if (ok) {
+                const Curve::Hit hit = Curve::nearestSegment(subs, toLocal.map(pos));
+                if (hit.isValid() && QLineF(pos, toScreen.map(hit.point)).length() <= 6) {
+                    if (e->modifiers() & Qt::AltModifier) {
+                        withTargetCurve(QStringLiteral("Add Node"), QString(),
+                                        [hit](QVector<Curve::Sub> &subs) {
+                                            Curve::insertAt(&subs[hit.site.sub], hit.segment,
+                                                            hit.t);
+                                        });
+                        hint(QStringLiteral("Add Node"));
+                        return;
+                    }
                 }
             }
         }
-        // No point under the pointer: fall through to plain selection, so the
+        // No node under the pointer: fall through to plain selection, so the
         // node tool can pick the object it is about to edit.
+        m_nodeSel.clear();
     }
 
     if (m_mode == Mode::Rotate) {
@@ -827,14 +977,105 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         return;
     }
 
+    case Drag::PenHandle: {
+        if (m_pen.anchors.isEmpty())
+            return;
+        Curve::Anchor &a = m_pen.anchors.last();
+        if (QLineF(m_pressPos, pos).length() < kMinDrag)
+            return;
+        a.out = doc;
+        a.hasOut = true;
+        // Symmetric while drawing: the handle you can see is the one you are
+        // dragging, and its mirror is what carries the curve into the node.
+        a.in = a.p - (doc - a.p);
+        a.hasIn = m_pen.anchors.size() > 1;
+        update();
+        return;
+    }
+
+    case Drag::HandleMove: {
+        bool ok = false;
+        const QTransform toLocal = targetToScreen().inverted(&ok);
+        if (!ok)
+            return;
+        const QPointF local = toLocal.map(pos);
+        const int flat = m_pointIndex;
+        const bool isOut = m_handleIsOut;
+        const Curve::Kind kind = m_handleKind;
+        withTargetCurve(QStringLiteral("Move Handle"),
+                        QStringLiteral("handle-%1-%2").arg(m_pointNode).arg(flat),
+                        [flat, isOut, kind, local](QVector<Curve::Sub> &subs) {
+                            const Curve::Site s = Curve::siteAt(subs, flat);
+                            if (!s.isValid())
+                                return;
+                            Curve::Anchor &a = subs[s.sub].anchors[s.index];
+                            if (isOut) {
+                                a.out = local;
+                                a.hasOut = true;
+                            } else {
+                                a.in = local;
+                                a.hasIn = true;
+                            }
+                            // A smooth node stays smooth under the drag — the
+                            // opposite handle follows round, keeping its own
+                            // length unless the node was symmetric.
+                            if (kind != Curve::Kind::Sharp) {
+                                const qreal other = isOut ? QLineF(a.p, a.in).length()
+                                                          : QLineF(a.p, a.out).length();
+                                QPointF dir = (isOut ? a.out : a.in) - a.p;
+                                const qreal len = std::hypot(dir.x(), dir.y());
+                                if (len > 1e-6) {
+                                    dir /= len;
+                                    const qreal keep =
+                                            kind == Curve::Kind::Symmetric ? len : other;
+                                    if (isOut) {
+                                        a.in = a.p - dir * keep;
+                                        a.hasIn = true;
+                                    } else {
+                                        a.out = a.p + dir * keep;
+                                        a.hasOut = true;
+                                    }
+                                }
+                            }
+                        });
+        return;
+    }
+
     case Drag::PointMove: {
         const Document &d = m_editor->doc();
         bool ok = false;
-        const QTransform toLocal = worldTransform(d, m_pointNode).inverted(&ok);
+        const QTransform world = m_pointNode ? worldTransform(d, m_pointNode) : QTransform();
+        const QTransform toLocal = world.inverted(&ok);
         if (!ok)
             return;
         const QPointF local = toLocal.map(Snapping::snapPoint(d, m_vp, doc, {m_pointNode}).point);
         const int index = m_pointIndex;
+        const Node *n = Doc::find(d, m_pointNode);
+        if (n && n->type == NodeType::Path) {
+            // Every selected node moves by the same local delta, so dragging
+            // one of a run of selected nodes drags the run.
+            const QVector<QPointF> start = m_dragAnchors;
+            if (index < 0 || index >= start.size())
+                return;
+            const QPointF delta = local - start.at(index);
+            const QVector<int> sel = m_nodeSel;
+            withTargetCurve(QStringLiteral("Move Node"),
+                            QStringLiteral("node-%1-%2").arg(m_pointNode).arg(index),
+                            [sel, start, delta](QVector<Curve::Sub> &subs) {
+                                for (int flat : sel) {
+                                    const Curve::Site s = Curve::siteAt(subs, flat);
+                                    if (!s.isValid() || flat >= start.size())
+                                        continue;
+                                    Curve::Anchor &a = subs[s.sub].anchors[s.index];
+                                    const QPointF to = start.at(flat) + delta;
+                                    const QPointF step = to - a.p;
+                                    a.p = to;
+                                    a.in += step;
+                                    a.out += step;
+                                }
+                            });
+            return;
+        }
         m_editor->editNode(m_pointNode, QStringLiteral("Move Point"),
                            QStringLiteral("point-%1-%2").arg(m_pointNode).arg(index),
                            [this, index, local](Node &n) { setEditPoint(&n, index, local); });
@@ -918,19 +1159,31 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             n.name = QStringLiteral("Pencil");
             const QPointF first = m_freehand.first();
             n.t = Geom::translate(first.x(), first.y());
-            for (int i = 0; i < m_freehand.size(); ++i) {
-                PathCmd c;
-                c.k = i == 0 ? 'M' : 'L';
-                c.p = m_freehand.at(i) - first;
-                n.cmds.push_back(c);
-            }
+            // Curve fitting, not a polyline of samples: the Smoothness slider
+            // picks how hard the fit pulls (§7.4, parity B "freehand with
+            // curve fitting").
+            QVector<QPointF> local;
+            local.reserve(m_freehand.size());
+            for (const QPointF &p : m_freehand)
+                local.push_back(p - first);
+            n.cmds = Curve::fitFreehand(local, m_smoothness);
             n.fill = Paint::none();
             n.stroke = m_stroke;
             m_editor->addNode(n, QStringLiteral("Pencil"));
+            hint(QStringLiteral("Pencil — %1 samples fitted to %2 nodes")
+                         .arg(m_freehand.size())
+                         .arg(n.cmds.size()));
         }
         m_freehand.clear();
         break;
     }
+
+    case Drag::PenHandle:
+        if (m_penMode == PenMode::Line && !m_pen.anchors.isEmpty()) {
+            Curve::Anchor &a = m_pen.anchors.last();
+            a.hasIn = a.hasOut = false;
+        }
+        break;
 
     case Drag::Move:
     case Drag::Scale:
@@ -939,8 +1192,10 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         break;
 
     case Drag::PointMove:
+    case Drag::HandleMove:
         m_pointIndex = -1;
         m_pointNode = 0;
+        m_dragAnchors.clear();
         break;
 
     case Drag::None:
@@ -965,6 +1220,20 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
     const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
     if (!id)
         return;
+    if (m_mode == Mode::NodeEdit) {
+        // The node tool can only edit curves, so double-clicking a shape with
+        // it converts — that is the whole reason you reached for it.
+        const Node *shape = Doc::find(m_editor->doc(), id);
+        if (shape && shape->type != NodeType::Path) {
+            m_editor->setSelection({id});
+            if (m_editor->convertSelectionToCurves() > 0) {
+                m_nodeSel.clear();
+                hint(QStringLiteral("Converted to curves — %1 nodes").arg(nodeCount()));
+                update();
+            }
+            return;
+        }
+    }
     const Node *n = Doc::find(m_editor->doc(), id);
     if (n && n->type == NodeType::Group) {
         for (int i = n->children.size() - 1; i >= 0; --i) {
@@ -1017,8 +1286,13 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         return;
     case Qt::Key_Escape:
         if (m_penActive) {
-            m_penPoints.clear();
+            m_pen = Curve::Sub();
             m_penActive = false;
+            update();
+            return;
+        }
+        if (!m_nodeSel.isEmpty()) {
+            m_nodeSel.clear();
             update();
             return;
         }
@@ -1033,6 +1307,12 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         break;
     case Qt::Key_Delete:
     case Qt::Key_Backspace:
+        // In the node tool, Delete means the selected *nodes*. Deleting the
+        // whole object from under a node edit would be a nasty surprise.
+        if (m_mode == Mode::NodeEdit && !m_nodeSel.isEmpty()) {
+            nodeDelete();
+            return;
+        }
         m_editor->deleteSelection();
         return;
     case Qt::Key_Left:
@@ -1095,32 +1375,263 @@ void CanvasView::updateCursorShape(QPointF pos)
 
 void CanvasView::finishPen(bool close)
 {
-    if (m_penPoints.size() > 1) {
+    if (m_pen.anchors.size() > 1) {
+        Curve::Sub sub = m_pen;
+        sub.closed = close;
+        if (m_penMode == PenMode::Smart) {
+            // Smart mode leaves the clicks alone while drawing and fits the
+            // curve at the end: every interior node that was never dragged
+            // becomes smooth (§7.5).
+            for (int i = 0; i < sub.anchors.size(); ++i) {
+                const Curve::Anchor &a = sub.anchors.at(i);
+                const bool interior = sub.closed || (i > 0 && i < sub.anchors.size() - 1);
+                if (interior && !a.hasIn && !a.hasOut)
+                    Curve::setKindAt(&sub, i, Curve::Kind::Smooth);
+            }
+        }
+
+        // Local space starts at the first node, so the transform reads as the
+        // position of the curve rather than an offset into the page.
+        const QPointF first = sub.anchors.first().p;
+        for (Curve::Anchor &a : sub.anchors) {
+            a.p -= first;
+            a.in -= first;
+            a.out -= first;
+        }
+
         Node n;
         n.type = NodeType::Path;
         n.name = QStringLiteral("Curve");
-        const QPointF first = m_penPoints.first();
         n.t = Geom::translate(first.x(), first.y());
-        for (int i = 0; i < m_penPoints.size(); ++i) {
-            PathCmd c;
-            c.k = i == 0 ? 'M' : 'L';
-            c.p = m_penPoints.at(i) - first;
-            n.cmds.push_back(c);
-        }
-        if (close) {
-            PathCmd z;
-            z.k = 'Z';
-            n.cmds.push_back(z);
-            n.fill = m_fill;
-        } else {
-            n.fill = Paint::none();
-        }
+        n.cmds = Curve::toCmds({sub});
+        n.fill = close ? m_fill : Paint::none();
         n.stroke = m_stroke;
         m_editor->addNode(n, QStringLiteral("Draw Curve"));
+        hint(QStringLiteral("Curve — %1 nodes%2")
+                     .arg(sub.anchors.size())
+                     .arg(close ? QStringLiteral(", closed") : QString()));
     }
-    m_penPoints.clear();
+    m_pen = Curve::Sub();
     m_penActive = false;
     update();
+}
+
+void CanvasView::closePenCurve()
+{
+    if (m_penActive)
+        finishPen(true);
+}
+
+// ------------------------------------------------------------ node editing ---
+
+int CanvasView::curveTarget() const
+{
+    const Document &d = m_editor->doc();
+    for (int id : m_editor->selection()) {
+        const Node *n = Doc::find(d, id);
+        if (n && n->type == NodeType::Path)
+            return id;
+    }
+    return 0;
+}
+
+QVector<Curve::Sub> CanvasView::targetCurve() const
+{
+    const Node *n = Doc::find(m_editor->doc(), curveTarget());
+    return n ? Curve::fromCmds(n->cmds) : QVector<Curve::Sub>();
+}
+
+QTransform CanvasView::targetToScreen() const
+{
+    const int id = curveTarget();
+    if (!id)
+        return m_vp.matrix();
+    return Geom::mul(m_vp.matrix(), worldTransform(m_editor->doc(), id));
+}
+
+int CanvasView::nodeCount() const
+{
+    return Curve::anchorCount(targetCurve());
+}
+
+Curve::Kind CanvasView::nodeKind() const
+{
+    const QVector<Curve::Sub> subs = targetCurve();
+    if (m_nodeSel.isEmpty())
+        return Curve::Kind::Sharp;
+    const Curve::Site s = Curve::siteAt(subs, m_nodeSel.first());
+    if (!s.isValid())
+        return Curve::Kind::Sharp;
+    return Curve::kindAt(subs.at(s.sub), s.index);
+}
+
+void CanvasView::clampNodeSelection()
+{
+    const int n = nodeCount();
+    QVector<int> keep;
+    for (int flat : m_nodeSel) {
+        if (flat >= 0 && flat < n)
+            keep.push_back(flat);
+    }
+    m_nodeSel = keep;
+}
+
+void CanvasView::withTargetCurve(const QString &what, const QString &mergeKey,
+                                 const std::function<void(QVector<Curve::Sub> &)> &fn)
+{
+    const int id = curveTarget();
+    if (!id)
+        return;
+    m_editor->editCurve(id, what, mergeKey, fn);
+    clampNodeSelection();
+    update();
+}
+
+void CanvasView::nodeSetKind(Curve::Kind k)
+{
+    const QVector<int> sel = m_nodeSel;
+    if (sel.isEmpty())
+        return;
+    withTargetCurve(QStringLiteral("%1 Node").arg(Curve::kindName(k)), QString(),
+                    [sel, k](QVector<Curve::Sub> &subs) {
+                        for (int flat : sel) {
+                            const Curve::Site s = Curve::siteAt(subs, flat);
+                            if (s.isValid())
+                                Curve::setKindAt(&subs[s.sub], s.index, k);
+                        }
+                    });
+    hint(QStringLiteral("Node type — %1").arg(Curve::kindName(k)));
+}
+
+void CanvasView::nodeAdd()
+{
+    const QVector<Curve::Sub> subs = targetCurve();
+    if (subs.isEmpty())
+        return;
+    // With a node selected, halve the segment leaving it; with nothing
+    // selected, halve the first segment, so the button is never dead.
+    Curve::Site at = m_nodeSel.isEmpty() ? Curve::Site{0, 0}
+                                         : Curve::siteAt(subs, m_nodeSel.first());
+    if (!at.isValid())
+        return;
+    const int sub = at.sub;
+    const int segment = at.index;
+    int added = -1;
+    withTargetCurve(QStringLiteral("Add Node"), QString(),
+                    [sub, segment, &added](QVector<Curve::Sub> &subs) {
+                        if (sub < subs.size())
+                            added = Curve::insertAt(&subs[sub], segment, 0.5);
+                    });
+    if (added >= 0) {
+        const QVector<Curve::Sub> next = targetCurve();
+        const int flat = Curve::flatIndex(next, Curve::Site{sub, added});
+        if (flat >= 0)
+            m_nodeSel = {flat};
+    }
+    hint(QStringLiteral("Add Node — %1 nodes").arg(nodeCount()));
+}
+
+void CanvasView::nodeDelete()
+{
+    QVector<int> sel = m_nodeSel;
+    if (sel.isEmpty())
+        return;
+    // Highest flat index first, so removing one does not shift the next.
+    std::sort(sel.begin(), sel.end(), std::greater<int>());
+    withTargetCurve(QStringLiteral("Delete Node"), QString(), [sel](QVector<Curve::Sub> &subs) {
+        for (int flat : sel) {
+            const Curve::Site s = Curve::siteAt(subs, flat);
+            if (s.isValid())
+                Curve::removeAt(&subs[s.sub], s.index);
+        }
+    });
+    m_nodeSel.clear();
+    hint(QStringLiteral("Delete Node — %1 nodes left").arg(nodeCount()));
+}
+
+void CanvasView::nodeJoin()
+{
+    withTargetCurve(QStringLiteral("Join Curves"), QString(), [](QVector<Curve::Sub> &subs) {
+        Curve::join(&subs, 2.0);
+    });
+    hint(QStringLiteral("Join Curves"));
+}
+
+void CanvasView::nodeBreak()
+{
+    if (m_nodeSel.isEmpty())
+        return;
+    const QVector<Curve::Sub> subs = targetCurve();
+    const Curve::Site at = Curve::siteAt(subs, m_nodeSel.first());
+    if (!at.isValid())
+        return;
+    withTargetCurve(QStringLiteral("Break Curve"), QString(),
+                    [at](QVector<Curve::Sub> &subs) { Curve::breakAt(&subs, at); });
+    hint(QStringLiteral("Break Curve"));
+}
+
+void CanvasView::nodeClose()
+{
+    const QVector<Curve::Sub> subs = targetCurve();
+    const int sub = m_nodeSel.isEmpty() ? 0 : Curve::siteAt(subs, m_nodeSel.first()).sub;
+    withTargetCurve(QStringLiteral("Close Curve"), QString(), [sub](QVector<Curve::Sub> &subs) {
+        if (sub >= 0 && sub < subs.size())
+            Curve::close(&subs[sub]);
+    });
+    // A closed curve that was drawn as an open stroke has no fill yet, and a
+    // shape with no fill does not look closed.
+    const Node *n = Doc::find(m_editor->doc(), curveTarget());
+    if (n && n->fill.kind == Paint::None)
+        m_editor->setFill(m_fill);
+    hint(QStringLiteral("Close Curve"));
+}
+
+void CanvasView::nodeReverse()
+{
+    const QVector<Curve::Sub> subs = targetCurve();
+    const int sub = m_nodeSel.isEmpty() ? -1 : Curve::siteAt(subs, m_nodeSel.first()).sub;
+    withTargetCurve(QStringLiteral("Reverse Curve"), QString(), [sub](QVector<Curve::Sub> &subs) {
+        for (int i = 0; i < subs.size(); ++i) {
+            if (sub < 0 || sub == i)
+                Curve::reverse(&subs[i]);
+        }
+    });
+    hint(QStringLiteral("Reverse Curve"));
+}
+
+void CanvasView::nodeAverage(bool horizontal, bool vertical)
+{
+    const QVector<int> sel = m_nodeSel;
+    if (sel.size() < 2)
+        return;
+    withTargetCurve(QStringLiteral("Average Nodes"), QString(),
+                    [sel, horizontal, vertical](QVector<Curve::Sub> &subs) {
+                        Curve::average(&subs, sel, horizontal, vertical);
+                    });
+    hint(QStringLiteral("Average Nodes"));
+}
+
+void CanvasView::nodeClean(qreal percent)
+{
+    const qreal tol = qBound(0.0, percent, 100.0) / 100.0 * 6.0;
+    if (tol <= 0)
+        return;
+    const int before = nodeCount();
+    withTargetCurve(QStringLiteral("Clean Curves"), QString(), [tol](QVector<Curve::Sub> &subs) {
+        subs = Curve::simplify(subs, tol);
+    });
+    m_nodeSel.clear();
+    hint(QStringLiteral("Clean Curves — %1 nodes to %2").arg(before).arg(nodeCount()));
+}
+
+void CanvasView::nodeSelectAll()
+{
+    const int n = nodeCount();
+    m_nodeSel.clear();
+    for (int i = 0; i < n; ++i)
+        m_nodeSel.push_back(i);
+    update();
+    hint(QStringLiteral("%1 node(s) selected").arg(n));
 }
 
 void CanvasView::hint(const QString &text)

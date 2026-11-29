@@ -12,6 +12,7 @@
 #include "io/Jai.h"
 #include "io/Svg.h"
 
+#include <QAbstractButton>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
@@ -20,6 +21,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -130,6 +132,7 @@ MainWindow::MainWindow(QWidget *parent)
     // submenu is "one item per panel" (§10.1), which needs the dock built.
     buildMenus();
     wireMenus();
+    wireStandardToolbar(); // after wireMenus: the buttons trigger the actions
     selectTool(QStringLiteral("pointer"));
 
     connect(m_editor, &Editor::changed, this, [this] {
@@ -373,9 +376,29 @@ void MainWindow::wireMenus()
         {"Arrange ▸ Flip ▸ Vertical", {},
          [ed] { ed->transformAboutCentre(Geom::scale(1, -1), QStringLiteral("Flip Vertical")); }},
 
+        {"Arrange ▸ Join ▸ Add", {}, [ed] { ed->booleanSelection(Editor::Boolean::Unite); }},
+        {"Arrange ▸ Join ▸ Subtract", {},
+         [ed] { ed->booleanSelection(Editor::Boolean::Subtract); }},
+        {"Arrange ▸ Join ▸ Intersect", {},
+         [ed] { ed->booleanSelection(Editor::Boolean::Intersect); }},
+        {"Arrange ▸ Join ▸ Exclude", {},
+         [ed] { ed->booleanSelection(Editor::Boolean::Exclude); }},
+        {"Arrange ▸ Join ▸ Divide", {}, [ed] { ed->booleanSelection(Editor::Boolean::Divide); }},
+        {"Arrange ▸ Combine", QKeySequence(Qt::CTRL | Qt::Key_K), [ed] { ed->combineSelection(); }},
+        {"Arrange ▸ Split", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
+         [ed] { ed->splitSelection(); }},
+        {"Arrange ▸ Lock", {}, [ed] { ed->setSelectionLocked(true); }},
+        {"Arrange ▸ Unlock All", {}, [ed] { ed->unlockAll(); }},
+
         // ---------------------------------------------------------- format ---
         {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
         {"Format ▸ Line…", {}, [this] { chooseLineColour(); }},
+        {"Format ▸ Convert to Curves", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q),
+         [this] {
+             const int n = m_editor->convertSelectionToCurves();
+             setHint(n ? tr("Convert to Curves — %1 object(s) are now editable curves").arg(n)
+                       : tr("Convert to Curves — nothing to convert"));
+         }},
 
         // ----------------------------------------------------------- tools ---
         {"Tools ▸ Measurement Units ▸ Millimetres", {},
@@ -526,10 +549,50 @@ QWidget *MainWindow::buildStandardToolbar()
         QWidget *w = Controls::makeContext(c, bar);
         if (!c.shortcut.isEmpty())
             w->setToolTip(QStringLiteral("%1 (%2)").arg(c.label, c.shortcut));
+        m_standardControls.insert(c.label, w);
         l->addWidget(w);
     }
     l->addStretch();
     return bar;
+}
+
+void MainWindow::wireStandardToolbar()
+{
+    // Every button here is a second way to reach a menu item, so it is wired to
+    // the item rather than to a copy of its code: one behaviour, one place, and
+    // the button inherits the item's enabled state for free.
+    static const QVector<QPair<const char *, const char *>> toMenu = {
+        {"New", "File ▸ New ▸ Drawing"},
+        {"Open", "File ▸ Open…"},
+        {"Save", "File ▸ Save"},
+        {"Export", "File ▸ Export ▸ Picture…"},
+        {"Cut", "Edit ▸ Cut"},
+        {"Copy", "Edit ▸ Copy"},
+        {"Paste", "Edit ▸ Paste"},
+        {"Undo", "Edit ▸ Undo"},
+        {"Redo", "Edit ▸ Redo"},
+        {"Bring to Front", "Arrange ▸ Bring to Front"},
+        {"Send to Back", "Arrange ▸ Send to Back"},
+        {"Rotate Left 90°", "Arrange ▸ Rotate ▸ 90° left"},
+        {"Rotate Right 90°", "Arrange ▸ Rotate ▸ 90° right"},
+        {"Group", "Arrange ▸ Group"},
+        {"Ungroup", "Arrange ▸ Ungroup"},
+    };
+
+    for (const auto &pair : toMenu) {
+        QWidget *host = m_standardControls.value(QString::fromUtf8(pair.first));
+        QAction *action = m_actions.value(QString::fromUtf8(pair.second));
+        if (!host || !action)
+            continue;
+        // A `split` control is a button plus an arrow; only the button runs the
+        // command, and the arrow keeps its own menu.
+        QAbstractButton *b = host->findChild<QAbstractButton *>();
+        if (!b && !(b = qobject_cast<QAbstractButton *>(host)))
+            continue;
+        connect(b, &QAbstractButton::clicked, action, &QAction::trigger);
+        b->setEnabled(action->isEnabled());
+        connect(action, &QAction::changed, b, [b, action] { b->setEnabled(action->isEnabled()); });
+    }
 }
 
 // ----------------------------------------------------------- tool  column ---
@@ -1047,6 +1110,136 @@ void MainWindow::rebuildContextToolbar(const QString &toolId)
     }
 
     m_contextToolbar->setControls(rowControls(spec));
+    wireContextToolbar(spec->tool);
+}
+
+void MainWindow::wireContextToolbar(const QString &rowTool)
+{
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+    if (!bar || !canvas)
+        return;
+
+    // --- the small vocabulary of lookups the wiring below is written in ---
+
+    const auto button = [bar](const char *label, const char *member = nullptr) {
+        return qobject_cast<QAbstractButton *>(
+                bar->control(QLatin1String(label),
+                             member ? QLatin1String(member) : QLatin1String("")));
+    };
+    const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
+        if (b)
+            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    };
+    const auto onPick = [this, &button, &onClick](const char *label, const char *member,
+                                                  std::function<void()> run) {
+        onClick(button(label, member), std::move(run));
+    };
+    /** A `slide`'s field, read as a number when the user commits it. */
+    const auto onSlide = [this, bar](const char *label, std::function<void(qreal)> run) {
+        auto *edit = qobject_cast<QLineEdit *>(bar->control(QLatin1String(label)));
+        if (!edit)
+            return;
+        connect(edit, &QLineEdit::textChanged, this, [run](const QString &text) {
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (ok)
+                run(v);
+        });
+    };
+    /** A `swatch` already opens the colour dialog itself and stores the result
+     *  in its `colour` property. Slots run in connection order, so this one —
+     *  connected after construction — sees the colour the user just picked. */
+    const auto onSwatch = [this, bar](const char *label, std::function<void(QColor)> run) {
+        auto *b = qobject_cast<QAbstractButton *>(bar->control(QLatin1String(label)));
+        if (!b)
+            return;
+        connect(b, &QAbstractButton::clicked, this, [b, run] {
+            const QColor c = b->property("colour").value<QColor>();
+            if (c.isValid())
+                run(c);
+        });
+    };
+
+    // --- appearance, wherever a row declares it ---
+
+    onSwatch("Line Colour", [ed](QColor c) { ed->setStrokePaint(Doc::Paint::solid(c)); });
+    onSwatch("Fill Colour", [canvas](QColor c) { canvas->setFillPaint(Doc::Paint::solid(c)); });
+    onSlide("Line Width", [ed](qreal v) { ed->setStrokeWidth(v); });
+    onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
+
+    // --- the object actions of the Pointer row (§7.1) ---
+
+    onClick(button("Group"), [ed] { ed->groupSelection(); });
+    onClick(button("Ungroup"), [ed] { ed->ungroupSelection(); });
+    onClick(button("Convert to Curves"), [this, ed] {
+        const int n = ed->convertSelectionToCurves();
+        setHint(tr("Convert to Curves — %1 object(s)").arg(n));
+    });
+    onPick("Order", "front", [ed] { ed->reorderSelection(Editor::Order::Front); });
+    onPick("Order", "forward", [ed] { ed->reorderSelection(Editor::Order::Forward); });
+    onPick("Order", "backward", [ed] { ed->reorderSelection(Editor::Order::Backward); });
+    onPick("Order", "back", [ed] { ed->reorderSelection(Editor::Order::Back); });
+    onPick("Align", "left", [ed] { ed->alignSelection(Editor::Align::Left); });
+    onPick("Align", "centre-h", [ed] { ed->alignSelection(Editor::Align::HCentre); });
+    onPick("Align", "right", [ed] { ed->alignSelection(Editor::Align::Right); });
+    onPick("Align", "top", [ed] { ed->alignSelection(Editor::Align::Top); });
+    onPick("Align", "centre-v", [ed] { ed->alignSelection(Editor::Align::VCentre); });
+    onPick("Align", "bottom", [ed] { ed->alignSelection(Editor::Align::Bottom); });
+    onPick("Distribute", "horizontal", [ed] { ed->distributeSelection(true); });
+    onPick("Distribute", "vertical", [ed] { ed->distributeSelection(false); });
+    onPick("Flip", "horizontal",
+           [ed] { ed->transformAboutCentre(Geom::scale(-1, 1), tr("Flip Horizontal")); });
+    onPick("Flip", "vertical",
+           [ed] { ed->transformAboutCentre(Geom::scale(1, -1), tr("Flip Vertical")); });
+    if (auto *lock = button("Lock")) {
+        lock->setChecked(false);
+        connect(lock, &QAbstractButton::toggled, this,
+                [ed](bool on) { ed->setSelectionLocked(on); });
+    }
+
+    // --- the Node tool (§7.2) ---
+
+    onPick("Node type", "Sharp", [canvas] { canvas->nodeSetKind(Curve::Kind::Sharp); });
+    onPick("Node type", "Smooth", [canvas] { canvas->nodeSetKind(Curve::Kind::Smooth); });
+    onPick("Node type", "Symmetric", [canvas] { canvas->nodeSetKind(Curve::Kind::Symmetric); });
+    // "Smart" is the spec's auto mode; with no stored node type to be smart
+    // about, it means the same as Smooth here. Said out loud rather than left
+    // as a button that looks like it does something else.
+    onPick("Node type", "Smart", [canvas] { canvas->nodeSetKind(Curve::Kind::Smooth); });
+
+    onClick(button("Add Node"), [canvas] { canvas->nodeAdd(); });
+    onClick(button("Delete Node"), [canvas] { canvas->nodeDelete(); });
+    onClick(button("Join Curves"), [canvas] { canvas->nodeJoin(); });
+    onClick(button("Break Curve"), [canvas] { canvas->nodeBreak(); });
+    onClick(button("Reverse Curve"), [canvas] { canvas->nodeReverse(); });
+    onClick(button("Select All Nodes"), [canvas] { canvas->nodeSelectAll(); });
+    onClick(button("Average Nodes"), [canvas] { canvas->nodeAverage(true, true); });
+    onSlide("Clean Curves", [canvas](qreal v) { canvas->nodeClean(v); });
+
+    // Close Curve belongs to three rows and means the same thing in all of
+    // them: close what is being drawn, or what is selected.
+    onClick(button("Close Curve"), [canvas] {
+        if (canvas->penActive())
+            canvas->closePenCurve();
+        else
+            canvas->nodeClose();
+    });
+
+    // --- the Pen tool's creation mode (§7.5) ---
+
+    onPick("Creation Mode", "Smooth", [canvas] { canvas->setPenMode(CanvasView::PenMode::Smooth); });
+    onPick("Creation Mode", "Smart", [canvas] { canvas->setPenMode(CanvasView::PenMode::Smart); });
+    onPick("Creation Mode", "Line", [canvas] { canvas->setPenMode(CanvasView::PenMode::Line); });
+
+    // --- the Pencil's fitting (§7.4) ---
+
+    onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
+    if (rowTool == QLatin1String("pencil")) {
+        if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Smoothness"))))
+            edit->setText(QString::number(qRound(canvas->pencilSmoothness())));
+    }
 }
 
 QMap<QString, int> MainWindow::contextZoneWidths(const QString &rowId)

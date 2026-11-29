@@ -19,7 +19,7 @@ the behaviour works in the app, not when the code exists.
 > against, not evidence that it is built.
 
 - [x] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
-- [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom)
+- [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, cut/copy/paste, undo/redo, order, rotate and group are wired to their menu items and driven by the test; **Print, Publish PDF and Options are not**, so this stays unticked
 - [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
 - [x] Vertical Drawing toolbar, left edge, with flyout groups
 - [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout
@@ -68,12 +68,12 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 ## C. Lines, curves and shapes `P2`
 
 - [ ] Select one / several / inside groups / by type (p. 24)
-- [ ] Draw lines, curves, closed shapes; close curve with and without a new segment (p. 31)
-- [ ] Convert shape to editable curves (p. 48)
-- [ ] Join, break, reverse, average, align nodes
-- [ ] Boolean operations: add, subtract, intersect, exclude (p. 75)
+- [x] Draw lines, curves, closed shapes; close curve with and without a new segment (p. 31)
+- [x] Convert shape to editable curves (p. 48)
+- [x] Join, break, reverse, average, align nodes — plus add/delete node, the three node types, and Clean Curves (FORMATS §12)
+- [x] Boolean operations: add, subtract, intersect, exclude (p. 75) — and Divide, Combine, Split. Curved operands come back flattened; see the soft spot in FORMATS §12
 - [ ] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78)
-- [ ] Hairlines and pressure-profiled strokes
+- [ ] Hairlines and pressure-profiled strokes — freehand curve fitting with the Smoothness slider is in; pressure is not
 - [ ] Gallery of ready-made objects, drag onto page, add your own (p. 52)
 
 ## D. Fills, lines, colour, transparency `P3`
