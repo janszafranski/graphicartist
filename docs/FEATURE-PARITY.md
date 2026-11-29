@@ -14,16 +14,17 @@ the behaviour works in the app, not when the code exists.
 
 > Sections A and B are fully specified in `docs/UI-SPEC.md` — region metrics,
 > toolbar contents, the context toolbar for every tool, Studio panels and
-> docking rules. The boxes below stay unticked until the behaviour works in the
-> app; the spec is the thing you build against, not evidence that it is built.
+> docking rules. A box is ticked only when `app/tests/tst_shell.cpp` drives the
+> running window through the behaviour; the spec is the thing you build
+> against, not evidence that it is built.
 
-- [ ] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
+- [x] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
 - [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom)
-- [ ] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
-- [ ] Vertical Drawing toolbar, left edge, with flyout groups
+- [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
+- [x] Vertical Drawing toolbar, left edge, with flyout groups
 - [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout
 - [ ] Status bar with cursor position, page/zoom controls, snapping toggles
-- [ ] Hint bar: one-line contextual help for the hovered control or active tool
+- [x] Hint bar: one-line contextual help for the hovered control or active tool
 - [ ] Startup screen: new / open recent / templates / learning links (p. 10)
 - [ ] Restore last session on launch (p. 16)
 - [ ] Measurement units + drawing scale, per document (p. 18)
@@ -137,7 +138,7 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [ ] Export: PNG, JPG, TIFF, GIF, BMP, SVG, native EPS, PDF (p. 163)
 - [ ] Export selection / page / drawing / custom area, with DPI and transparency options
 - [ ] Import: SVG, PDF, EPS, common raster formats
-- [ ] Native `.jai` document format, forward-compatible schema
+- [x] Native `.jai` document format, forward-compatible schema
 
 ## K. Non-negotiables that are easy to forget
 

@@ -1,0 +1,931 @@
+#include "Svg.h"
+
+#include "doc/Shapes.h"
+
+#include <QFile>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
+#include <QtMath>
+
+using namespace Doc;
+
+namespace Svg {
+
+namespace {
+
+QString num(qreal v)
+{
+    // Six decimals is below a thousandth of a device pixel at any sane zoom,
+    // and keeps the file from filling up with float noise.
+    QString s = QString::number(v, 'f', 6);
+    while (s.contains(QLatin1Char('.')) && (s.endsWith(QLatin1Char('0'))))
+        s.chop(1);
+    if (s.endsWith(QLatin1Char('.')))
+        s.chop(1);
+    return s == QLatin1String("-0") ? QStringLiteral("0") : s;
+}
+
+QString matrixAttr(const QTransform &t)
+{
+    return QStringLiteral("matrix(%1 %2 %3 %4 %5 %6)")
+            .arg(num(t.m11()), num(t.m12()), num(t.m21()), num(t.m22()), num(t.dx()),
+                 num(t.dy()));
+}
+
+QString pathData(const QVector<PathCmd> &cmds)
+{
+    QStringList out;
+    for (const PathCmd &c : cmds) {
+        switch (c.k) {
+        case 'M':
+            out << QStringLiteral("M %1 %2").arg(num(c.p.x()), num(c.p.y()));
+            break;
+        case 'L':
+            out << QStringLiteral("L %1 %2").arg(num(c.p.x()), num(c.p.y()));
+            break;
+        case 'C':
+            out << QStringLiteral("C %1 %2 %3 %4 %5 %6")
+                           .arg(num(c.c1.x()), num(c.c1.y()), num(c.c2.x()), num(c.c2.y()),
+                                num(c.p.x()), num(c.p.y()));
+            break;
+        case 'Z':
+            out << QStringLiteral("Z");
+            break;
+        default:
+            break;
+        }
+    }
+    return out.join(QLatin1Char(' '));
+}
+
+void writePaint(QXmlStreamWriter *w, const Node &n)
+{
+    if (n.type == NodeType::Line || n.fill.kind == Paint::None) {
+        w->writeAttribute(QStringLiteral("fill"), QStringLiteral("none"));
+    } else {
+        w->writeAttribute(QStringLiteral("fill"), n.fill.colour.name(QColor::HexRgb));
+        if (!qFuzzyCompare(n.fill.alpha, 1.0))
+            w->writeAttribute(QStringLiteral("fill-opacity"), num(n.fill.alpha));
+    }
+
+    if (n.stroke.paint.kind == Paint::None || n.stroke.width <= 0) {
+        w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
+        return;
+    }
+    w->writeAttribute(QStringLiteral("stroke"), n.stroke.paint.colour.name(QColor::HexRgb));
+    if (!qFuzzyCompare(n.stroke.paint.alpha, 1.0))
+        w->writeAttribute(QStringLiteral("stroke-opacity"), num(n.stroke.paint.alpha));
+    w->writeAttribute(QStringLiteral("stroke-width"), num(n.stroke.width));
+    if (n.stroke.cap != Qt::FlatCap) {
+        w->writeAttribute(QStringLiteral("stroke-linecap"),
+                          n.stroke.cap == Qt::RoundCap ? QStringLiteral("round")
+                                                       : QStringLiteral("square"));
+    }
+    if (n.stroke.join != Qt::MiterJoin) {
+        w->writeAttribute(QStringLiteral("stroke-linejoin"),
+                          n.stroke.join == Qt::RoundJoin ? QStringLiteral("round")
+                                                         : QStringLiteral("bevel"));
+    }
+    if (!n.stroke.dash.isEmpty()) {
+        QStringList d;
+        for (qreal v : n.stroke.dash)
+            d << num(v * n.stroke.width); // SVG dashes are lengths, Qt's are ratios
+        w->writeAttribute(QStringLiteral("stroke-dasharray"), d.join(QLatin1Char(' ')));
+    }
+}
+
+void writeNode(QXmlStreamWriter *w, const Node &n)
+{
+    if (!n.visible)
+        return;
+
+    const QString id = QStringLiteral("n%1").arg(n.id);
+    switch (n.type) {
+    case NodeType::Group:
+        w->writeStartElement(QStringLiteral("g"));
+        w->writeAttribute(QStringLiteral("id"), id);
+        if (!n.t.isIdentity())
+            w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+        for (const Node &c : n.children)
+            writeNode(w, c);
+        w->writeEndElement();
+        return;
+    case NodeType::Rect:
+        w->writeStartElement(QStringLiteral("rect"));
+        // x/y fold into the transform, keeping local geometry at the origin —
+        // the same convention the scene graph uses.
+        w->writeAttribute(QStringLiteral("width"), num(n.w));
+        w->writeAttribute(QStringLiteral("height"), num(n.h));
+        if (n.rx > 0) {
+            w->writeAttribute(QStringLiteral("rx"), num(n.rx));
+            w->writeAttribute(QStringLiteral("ry"), num(n.rx));
+        }
+        break;
+    case NodeType::Ellipse:
+        w->writeStartElement(QStringLiteral("ellipse"));
+        w->writeAttribute(QStringLiteral("cx"), num(n.w / 2));
+        w->writeAttribute(QStringLiteral("cy"), num(n.h / 2));
+        w->writeAttribute(QStringLiteral("rx"), num(n.w / 2));
+        w->writeAttribute(QStringLiteral("ry"), num(n.h / 2));
+        break;
+    case NodeType::Line:
+        w->writeStartElement(QStringLiteral("line"));
+        w->writeAttribute(QStringLiteral("x1"), num(n.p1.x()));
+        w->writeAttribute(QStringLiteral("y1"), num(n.p1.y()));
+        w->writeAttribute(QStringLiteral("x2"), num(n.p2.x()));
+        w->writeAttribute(QStringLiteral("y2"), num(n.p2.y()));
+        break;
+    case NodeType::Path:
+        w->writeStartElement(QStringLiteral("path"));
+        w->writeAttribute(QStringLiteral("d"), pathData(n.cmds));
+        if (n.evenOdd)
+            w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
+        break;
+    }
+
+    w->writeAttribute(QStringLiteral("id"), id);
+    if (!n.name.isEmpty())
+        w->writeAttribute(QStringLiteral("data-name"), n.name);
+    if (!n.t.isIdentity())
+        w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+    if (!qFuzzyCompare(n.opacity, 1.0))
+        w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+    writePaint(w, n);
+    w->writeEndElement();
+}
+
+// -------------------------------------------------------------- the parser ---
+
+/** A number scanner that accepts SVG's comma-or-space separation and its
+ *  "1.5.5" style of running two numbers together. */
+class Scanner
+{
+public:
+    explicit Scanner(const QString &s)
+        : m_s(s)
+    {
+    }
+
+    void skipSeparators()
+    {
+        while (m_i < m_s.size()) {
+            const QChar c = m_s.at(m_i);
+            if (c.isSpace() || c == QLatin1Char(','))
+                ++m_i;
+            else
+                break;
+        }
+    }
+
+    bool atEnd()
+    {
+        skipSeparators();
+        return m_i >= m_s.size();
+    }
+
+    QChar peek()
+    {
+        skipSeparators();
+        return m_i < m_s.size() ? m_s.at(m_i) : QChar();
+    }
+
+    QChar takeChar() { return m_s.at(m_i++); }
+
+    bool number(qreal *out)
+    {
+        skipSeparators();
+        const int start = m_i;
+        if (m_i < m_s.size()
+            && (m_s.at(m_i) == QLatin1Char('+') || m_s.at(m_i) == QLatin1Char('-')))
+            ++m_i;
+        bool digits = false;
+        while (m_i < m_s.size() && m_s.at(m_i).isDigit()) {
+            ++m_i;
+            digits = true;
+        }
+        if (m_i < m_s.size() && m_s.at(m_i) == QLatin1Char('.')) {
+            ++m_i;
+            while (m_i < m_s.size() && m_s.at(m_i).isDigit()) {
+                ++m_i;
+                digits = true;
+            }
+        }
+        if (!digits) {
+            m_i = start;
+            return false;
+        }
+        if (m_i < m_s.size()
+            && (m_s.at(m_i) == QLatin1Char('e') || m_s.at(m_i) == QLatin1Char('E'))) {
+            const int save = m_i;
+            ++m_i;
+            if (m_i < m_s.size()
+                && (m_s.at(m_i) == QLatin1Char('+') || m_s.at(m_i) == QLatin1Char('-')))
+                ++m_i;
+            bool expDigits = false;
+            while (m_i < m_s.size() && m_s.at(m_i).isDigit()) {
+                ++m_i;
+                expDigits = true;
+            }
+            if (!expDigits)
+                m_i = save;
+        }
+        bool ok = false;
+        *out = m_s.mid(start, m_i - start).toDouble(&ok);
+        return ok;
+    }
+
+    /** An arc flag is a single '0' or '1' and may be jammed against the next
+     *  number, so it cannot go through number(). */
+    bool flag(bool *out)
+    {
+        skipSeparators();
+        if (m_i >= m_s.size())
+            return false;
+        const QChar c = m_s.at(m_i);
+        if (c != QLatin1Char('0') && c != QLatin1Char('1'))
+            return false;
+        *out = c == QLatin1Char('1');
+        ++m_i;
+        return true;
+    }
+
+private:
+    QString m_s;
+    int m_i = 0;
+};
+
+/** One SVG elliptical arc as cubics. The endpoint parameterisation from the
+ *  specification's own appendix; approximate, and the caller says so. */
+void arcToCubics(QPointF from, qreal rx, qreal ry, qreal xRotDeg, bool largeArc, bool sweep,
+                 QPointF to, QVector<PathCmd> *out)
+{
+    if (qFuzzyIsNull(rx) || qFuzzyIsNull(ry) || from == to) {
+        PathCmd c;
+        c.k = 'L';
+        c.p = to;
+        out->push_back(c);
+        return;
+    }
+    rx = qAbs(rx);
+    ry = qAbs(ry);
+    const qreal phi = qDegreesToRadians(xRotDeg);
+    const qreal cosPhi = std::cos(phi), sinPhi = std::sin(phi);
+
+    const qreal dx2 = (from.x() - to.x()) / 2.0;
+    const qreal dy2 = (from.y() - to.y()) / 2.0;
+    const qreal x1p = cosPhi * dx2 + sinPhi * dy2;
+    const qreal y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+    // Scale the radii up if they are too small to span the chord.
+    const qreal lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if (lambda > 1) {
+        const qreal s = std::sqrt(lambda);
+        rx *= s;
+        ry *= s;
+    }
+
+    const qreal sign = largeArc != sweep ? 1.0 : -1.0;
+    const qreal numerator = qMax(0.0, rx * rx * ry * ry - rx * rx * y1p * y1p
+                                              - ry * ry * x1p * x1p);
+    const qreal denominator = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    const qreal coef = denominator > 0 ? sign * std::sqrt(numerator / denominator) : 0;
+    const qreal cxp = coef * rx * y1p / ry;
+    const qreal cyp = -coef * ry * x1p / rx;
+
+    const QPointF centre(cosPhi * cxp - sinPhi * cyp + (from.x() + to.x()) / 2.0,
+                         sinPhi * cxp + cosPhi * cyp + (from.y() + to.y()) / 2.0);
+
+    const auto angle = [&](qreal x, qreal y) { return std::atan2(y, x); };
+    const qreal theta1 = angle((x1p - cxp) / rx, (y1p - cyp) / ry);
+    qreal dTheta = angle((-x1p - cxp) / rx, (-y1p - cyp) / ry) - theta1;
+    if (!sweep && dTheta > 0)
+        dTheta -= 2 * M_PI;
+    else if (sweep && dTheta < 0)
+        dTheta += 2 * M_PI;
+
+    // A cubic approximates at most 90° of arc well, so split.
+    const int segments = qMax(1, int(std::ceil(qAbs(dTheta) / (M_PI / 2))));
+    const qreal delta = dTheta / segments;
+    const qreal k = 4.0 / 3.0 * std::tan(delta / 4.0);
+
+    qreal theta = theta1;
+    for (int i = 0; i < segments; ++i) {
+        const qreal cosT1 = std::cos(theta), sinT1 = std::sin(theta);
+        const qreal t2 = theta + delta;
+        const qreal cosT2 = std::cos(t2), sinT2 = std::sin(t2);
+
+        const auto onEllipse = [&](qreal ct, qreal st) {
+            return QPointF(centre.x() + rx * cosPhi * ct - ry * sinPhi * st,
+                           centre.y() + rx * sinPhi * ct + ry * cosPhi * st);
+        };
+        const auto derivative = [&](qreal ct, qreal st) {
+            return QPointF(-rx * cosPhi * st - ry * sinPhi * ct,
+                           -rx * sinPhi * st + ry * cosPhi * ct);
+        };
+
+        const QPointF p0 = onEllipse(cosT1, sinT1);
+        const QPointF p3 = onEllipse(cosT2, sinT2);
+        PathCmd c;
+        c.k = 'C';
+        c.c1 = p0 + k * derivative(cosT1, sinT1);
+        c.c2 = p3 - k * derivative(cosT2, sinT2);
+        c.p = p3;
+        out->push_back(c);
+        theta = t2;
+    }
+}
+
+QColor parseColour(const QString &raw, bool *none)
+{
+    *none = false;
+    const QString s = raw.trimmed().toLower();
+    if (s.isEmpty() || s == QLatin1String("none") || s == QLatin1String("transparent")
+        || s.startsWith(QLatin1String("url("))) {
+        // A gradient paint is "none" until gradients land — honest rather than
+        // wrong.
+        *none = true;
+        return QColor();
+    }
+    if (s.startsWith(QLatin1String("rgb"))) {
+        static const QRegularExpression re(QStringLiteral("[-0-9.]+%?"));
+        auto it = re.globalMatch(s);
+        QVector<qreal> parts;
+        while (it.hasNext()) {
+            const QString t = it.next().captured(0);
+            if (t.endsWith(QLatin1Char('%')))
+                parts << t.chopped(1).toDouble() * 255.0 / 100.0;
+            else
+                parts << t.toDouble();
+        }
+        if (parts.size() >= 3) {
+            QColor c(qBound(0, int(std::round(parts.at(0))), 255),
+                     qBound(0, int(std::round(parts.at(1))), 255),
+                     qBound(0, int(std::round(parts.at(2))), 255));
+            return c;
+        }
+        *none = true;
+        return QColor();
+    }
+    const QColor c(s); // #rgb, #rrggbb and the named colours, which Qt knows
+    if (!c.isValid())
+        *none = true;
+    return c;
+}
+
+struct Inherited
+{
+    Paint fill = Paint::solid(Qt::black); // SVG's initial fill is black
+    Stroke stroke;
+    qreal opacity = 1.0;
+    bool strokeSet = false;
+
+    Inherited() { stroke.paint = Paint::none(); }
+};
+
+QMap<QString, QString> splitStyle(const QString &style)
+{
+    QMap<QString, QString> out;
+    for (const QString &decl : style.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const int colon = decl.indexOf(QLatin1Char(':'));
+        if (colon <= 0)
+            continue;
+        out.insert(decl.left(colon).trimmed().toLower(), decl.mid(colon + 1).trimmed());
+    }
+    return out;
+}
+
+} // namespace
+
+QTransform parseTransformList(const QString &spec)
+{
+    QTransform result;
+    static const QRegularExpression re(
+            QStringLiteral("(matrix|translate|scale|rotate|skewX|skewY)\\s*\\(([^)]*)\\)"));
+    auto it = re.globalMatch(spec);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const QString fn = m.captured(1);
+        QVector<qreal> a;
+        Scanner sc(m.captured(2));
+        qreal v = 0;
+        while (sc.number(&v))
+            a << v;
+
+        QTransform t;
+        if (fn == QLatin1String("matrix") && a.size() == 6) {
+            t = QTransform(a[0], a[1], a[2], a[3], a[4], a[5]);
+        } else if (fn == QLatin1String("translate") && !a.isEmpty()) {
+            t = Geom::translate(a[0], a.size() > 1 ? a[1] : 0);
+        } else if (fn == QLatin1String("scale") && !a.isEmpty()) {
+            t = Geom::scale(a[0], a.size() > 1 ? a[1] : a[0]);
+        } else if (fn == QLatin1String("rotate") && !a.isEmpty()) {
+            if (a.size() >= 3)
+                t = Geom::about(Geom::rotate(a[0]), QPointF(a[1], a[2]));
+            else
+                t = Geom::rotate(a[0]);
+        } else if (fn == QLatin1String("skewX") && !a.isEmpty()) {
+            t = QTransform(1, 0, std::tan(qDegreesToRadians(a[0])), 1, 0, 0);
+        } else if (fn == QLatin1String("skewY") && !a.isEmpty()) {
+            t = QTransform(1, std::tan(qDegreesToRadians(a[0])), 0, 1, 0, 0);
+        } else {
+            continue;
+        }
+        // Transform lists apply left to right, outermost first:
+        // translate(10 0) scale(2) scales, then translates by an unscaled 10.
+        result = Geom::mul(result, t);
+    }
+    return result;
+}
+
+QVector<PathCmd> parsePathData(const QString &d, QStringList *warnings)
+{
+    QVector<PathCmd> out;
+    Scanner sc(d);
+    QPointF cursor, start;
+    QPointF lastControl;
+    char lastCmd = 0;
+    char cmd = 0;
+
+    const auto push = [&](char k, QPointF c1, QPointF c2, QPointF p) {
+        PathCmd c;
+        c.k = k;
+        c.c1 = c1;
+        c.c2 = c2;
+        c.p = p;
+        out.push_back(c);
+    };
+
+    while (!sc.atEnd()) {
+        const QChar peeked = sc.peek();
+        if (peeked.isLetter()) {
+            cmd = sc.takeChar().toLatin1();
+        } else if (cmd == 0) {
+            break;
+        } else if (cmd == 'M') {
+            cmd = 'L'; // a bare moveto followed by more pairs means linetos
+        } else if (cmd == 'm') {
+            cmd = 'l';
+        }
+
+        const bool rel = QChar::fromLatin1(cmd).isLower();
+        const QPointF base = rel ? cursor : QPointF();
+        qreal a = 0, b = 0, c = 0, e = 0, f = 0, g = 0;
+
+        switch (QChar::fromLatin1(cmd).toUpper().toLatin1()) {
+        case 'M':
+            if (!sc.number(&a) || !sc.number(&b))
+                return out;
+            cursor = base + QPointF(a, b);
+            start = cursor;
+            push('M', {}, {}, cursor);
+            break;
+        case 'L':
+            if (!sc.number(&a) || !sc.number(&b))
+                return out;
+            cursor = base + QPointF(a, b);
+            push('L', {}, {}, cursor);
+            break;
+        case 'H':
+            if (!sc.number(&a))
+                return out;
+            cursor = QPointF((rel ? cursor.x() : 0) + a, cursor.y());
+            push('L', {}, {}, cursor);
+            break;
+        case 'V':
+            if (!sc.number(&a))
+                return out;
+            cursor = QPointF(cursor.x(), (rel ? cursor.y() : 0) + a);
+            push('L', {}, {}, cursor);
+            break;
+        case 'C': {
+            if (!sc.number(&a) || !sc.number(&b) || !sc.number(&c) || !sc.number(&e)
+                || !sc.number(&f) || !sc.number(&g))
+                return out;
+            const QPointF c1 = base + QPointF(a, b);
+            const QPointF c2 = base + QPointF(c, e);
+            cursor = base + QPointF(f, g);
+            push('C', c1, c2, cursor);
+            lastControl = c2;
+            break;
+        }
+        case 'S': {
+            if (!sc.number(&a) || !sc.number(&b) || !sc.number(&c) || !sc.number(&e))
+                return out;
+            // S reflects the previous control point, and only when the previous
+            // command was of the matching kind.
+            const bool reflect = lastCmd == 'C' || lastCmd == 'S';
+            const QPointF c1 = reflect ? cursor * 2 - lastControl : cursor;
+            const QPointF c2 = base + QPointF(a, b);
+            cursor = base + QPointF(c, e);
+            push('C', c1, c2, cursor);
+            lastControl = c2;
+            break;
+        }
+        case 'Q': {
+            if (!sc.number(&a) || !sc.number(&b) || !sc.number(&c) || !sc.number(&e))
+                return out;
+            const QPointF q = base + QPointF(a, b);
+            const QPointF p1 = base + QPointF(c, e);
+            // Quadratics convert to cubics exactly.
+            push('C', cursor + (q - cursor) * 2.0 / 3.0, p1 + (q - p1) * 2.0 / 3.0, p1);
+            lastControl = q;
+            cursor = p1;
+            break;
+        }
+        case 'T': {
+            if (!sc.number(&a) || !sc.number(&b))
+                return out;
+            const bool reflect = lastCmd == 'Q' || lastCmd == 'T';
+            const QPointF q = reflect ? cursor * 2 - lastControl : cursor;
+            const QPointF p1 = base + QPointF(a, b);
+            push('C', cursor + (q - cursor) * 2.0 / 3.0, p1 + (q - p1) * 2.0 / 3.0, p1);
+            lastControl = q;
+            cursor = p1;
+            break;
+        }
+        case 'A': {
+            bool large = false, sweep = false;
+            if (!sc.number(&a) || !sc.number(&b) || !sc.number(&c) || !sc.flag(&large)
+                || !sc.flag(&sweep) || !sc.number(&e) || !sc.number(&f))
+                return out;
+            const QPointF to = base + QPointF(e, f);
+            arcToCubics(cursor, a, b, c, large, sweep, to, &out);
+            if (warnings && !warnings->contains(QStringLiteral("elliptical arcs approximated")))
+                warnings->append(QStringLiteral("elliptical arcs approximated"));
+            cursor = to;
+            break;
+        }
+        case 'Z':
+            push('Z', {}, {}, start);
+            cursor = start;
+            break;
+        default:
+            if (warnings) {
+                warnings->append(
+                        QStringLiteral("skipped unsupported path command '%1'").arg(QChar(cmd)));
+            }
+            return out;
+        }
+        lastCmd = QChar::fromLatin1(cmd).toUpper().toLatin1();
+    }
+    return out;
+}
+
+QByteArray write(const Document &d)
+{
+    const Page *page = d.page();
+    if (!page)
+        return QByteArray();
+
+    QByteArray out;
+    QXmlStreamWriter w(&out);
+    w.setAutoFormatting(true);
+    w.setAutoFormattingIndent(2);
+    w.writeStartDocument();
+    w.writeStartElement(QStringLiteral("svg"));
+    w.writeAttribute(QStringLiteral("xmlns"), QStringLiteral("http://www.w3.org/2000/svg"));
+    w.writeAttribute(QStringLiteral("version"), QStringLiteral("1.1"));
+    w.writeAttribute(QStringLiteral("width"),
+                     QStringLiteral("%1mm").arg(num(Geom::toUnit(page->width, Geom::Unit::Mm))));
+    w.writeAttribute(QStringLiteral("height"),
+                     QStringLiteral("%1mm").arg(num(Geom::toUnit(page->height, Geom::Unit::Mm))));
+    w.writeAttribute(QStringLiteral("viewBox"),
+                     QStringLiteral("0 0 %1 %2").arg(num(page->width), num(page->height)));
+    if (!d.title.isEmpty())
+        w.writeTextElement(QStringLiteral("title"), d.title);
+
+    for (const Layer &l : page->layers) {
+        w.writeStartElement(QStringLiteral("g"));
+        w.writeAttribute(QStringLiteral("id"), QStringLiteral("n%1").arg(l.id));
+        w.writeAttribute(QStringLiteral("data-name"), l.name);
+        if (!l.visible)
+            w.writeAttribute(QStringLiteral("display"), QStringLiteral("none"));
+        for (const Node &n : l.children)
+            writeNode(&w, n);
+        w.writeEndElement();
+    }
+
+    w.writeEndElement();
+    w.writeEndDocument();
+    return out;
+}
+
+bool save(const QString &path, const Document &d, QString *error)
+{
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    const QByteArray bytes = write(d);
+    if (f.write(bytes) != bytes.size() || !f.commit()) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *warnings)
+{
+    QXmlStreamReader r(bytes);
+    Document d = Document::blank();
+    Page &page = d.pages[0];
+    page.layers[0].children.clear();
+
+    // Children are collected into their own buffer per nesting level and
+    // attached when the group closes. Holding pointers into a growing QVector
+    // would be a reallocation waiting to happen.
+    QVector<Inherited> stack{Inherited()};
+    QVector<QVector<Node>> levels{QVector<Node>()};
+    QVector<Node> groups;
+    int depth = 0;
+
+    // A top-level, untransformed <g> is read as a **layer**, because that is
+    // what the writer emits one of per layer — so our own files round-trip
+    // without every layer coming back as a group. (It is also what SVG editors
+    // use for layers.) A top-level <g> that carries a transform is a group:
+    // layers have no transform of their own and reading it as one would lose
+    // the matrix.
+    QVector<Layer> layers;
+    bool inLayer = false;
+    Layer currentLayer;
+
+    const auto styleOf = [&](const QXmlStreamAttributes &at, Inherited base) {
+        // style wins over the presentation attributes, as the cascade requires.
+        const QMap<QString, QString> style =
+                splitStyle(at.value(QStringLiteral("style")).toString());
+        const auto look = [&](const QString &name) -> QString {
+            if (style.contains(name))
+                return style.value(name);
+            if (at.hasAttribute(name))
+                return at.value(name).toString();
+            return QString();
+        };
+
+        const QString fill = look(QStringLiteral("fill"));
+        if (!fill.isEmpty()) {
+            bool none = false;
+            const QColor c = parseColour(fill, &none);
+            base.fill = none ? Paint::none() : Paint::solid(c);
+        }
+        const QString fillOpacity = look(QStringLiteral("fill-opacity"));
+        if (!fillOpacity.isEmpty() && base.fill.kind != Paint::None)
+            base.fill.alpha = fillOpacity.toDouble();
+
+        const QString stroke = look(QStringLiteral("stroke"));
+        if (!stroke.isEmpty()) {
+            bool none = false;
+            const QColor c = parseColour(stroke, &none);
+            base.stroke.paint = none ? Paint::none() : Paint::solid(c);
+            base.strokeSet = true;
+        }
+        const QString strokeOpacity = look(QStringLiteral("stroke-opacity"));
+        if (!strokeOpacity.isEmpty() && base.stroke.paint.kind != Paint::None)
+            base.stroke.paint.alpha = strokeOpacity.toDouble();
+        const QString strokeWidth = look(QStringLiteral("stroke-width"));
+        if (!strokeWidth.isEmpty())
+            base.stroke.width = strokeWidth.toDouble();
+        const QString cap = look(QStringLiteral("stroke-linecap"));
+        if (cap == QLatin1String("round"))
+            base.stroke.cap = Qt::RoundCap;
+        else if (cap == QLatin1String("square"))
+            base.stroke.cap = Qt::SquareCap;
+        const QString join = look(QStringLiteral("stroke-linejoin"));
+        if (join == QLatin1String("round"))
+            base.stroke.join = Qt::RoundJoin;
+        else if (join == QLatin1String("bevel"))
+            base.stroke.join = Qt::BevelJoin;
+        const QString dash = look(QStringLiteral("stroke-dasharray"));
+        if (!dash.isEmpty() && dash != QLatin1String("none")) {
+            base.stroke.dash.clear();
+            Scanner sc(dash);
+            qreal v = 0;
+            while (sc.number(&v)) {
+                if (base.stroke.width > 0)
+                    base.stroke.dash << v / base.stroke.width;
+            }
+        }
+        const QString opacity = look(QStringLiteral("opacity"));
+        if (!opacity.isEmpty())
+            base.opacity = opacity.toDouble();
+        else
+            base.opacity = 1.0; // opacity does not inherit multiplicatively here
+        return base;
+    };
+
+    while (!r.atEnd()) {
+        r.readNext();
+        if (r.isEndElement()) {
+            if (r.name() != QLatin1String("g"))
+                continue;
+            if (depth > 0) {
+                --depth;
+                Node g = groups.takeLast();
+                g.children = levels.takeLast();
+                stack.removeLast();
+                levels.last().push_back(g);
+            } else if (inLayer) {
+                currentLayer.children = levels.takeLast();
+                layers.push_back(currentLayer);
+                stack.removeLast();
+                inLayer = false;
+            }
+            continue;
+        }
+        if (!r.isStartElement())
+            continue;
+
+        const QString tag = r.name().toString();
+        const QXmlStreamAttributes at = r.attributes();
+        const Inherited style = styleOf(at, stack.last());
+        const QTransform t = at.hasAttribute(QStringLiteral("transform"))
+                ? parseTransformList(at.value(QStringLiteral("transform")).toString())
+                : QTransform();
+
+        if (tag == QLatin1String("svg")) {
+            const QString vb = at.value(QStringLiteral("viewBox")).toString();
+            Scanner sc(vb);
+            qreal v[4];
+            if (sc.number(&v[0]) && sc.number(&v[1]) && sc.number(&v[2]) && sc.number(&v[3])
+                && v[2] > 0 && v[3] > 0) {
+                page.width = v[2];
+                page.height = v[3];
+            }
+            continue;
+        }
+        if (tag == QLatin1String("title")) {
+            d.title = r.readElementText();
+            continue;
+        }
+        if (tag == QLatin1String("defs") || tag == QLatin1String("style")
+            || tag == QLatin1String("metadata")) {
+            r.skipCurrentElement();
+            continue;
+        }
+
+        if (tag == QLatin1String("g")) {
+            if (depth == 0 && !inLayer && t.isIdentity()) {
+                currentLayer = Layer();
+                currentLayer.id = d.takeId();
+                currentLayer.name = at.value(QStringLiteral("data-name"))
+                                            .toString()
+                                            .isEmpty()
+                        ? QStringLiteral("Layer %1").arg(layers.size() + 1)
+                        : at.value(QStringLiteral("data-name")).toString();
+                currentLayer.visible =
+                        at.value(QStringLiteral("display")).toString() != QLatin1String("none");
+                levels.push_back(QVector<Node>());
+                stack.push_back(style);
+                inLayer = true;
+                continue;
+            }
+            Node g;
+            g.id = d.takeId();
+            g.type = NodeType::Group;
+            g.name = at.value(QStringLiteral("data-name")).toString();
+            g.t = t;
+            g.visible = at.value(QStringLiteral("display")).toString() != QLatin1String("none");
+            g.opacity = style.opacity;
+            groups.push_back(g);
+            levels.push_back(QVector<Node>());
+            stack.push_back(style);
+            ++depth;
+            continue;
+        }
+
+        Node n;
+        n.id = d.takeId();
+        n.name = at.value(QStringLiteral("data-name")).toString();
+        n.t = t;
+        n.fill = style.fill;
+        n.stroke = style.stroke;
+        n.opacity = style.opacity;
+
+        const auto f = [&](const char *name, qreal fallback = 0) {
+            const QString v = at.value(QLatin1String(name)).toString();
+            return v.isEmpty() ? fallback : v.toDouble();
+        };
+
+        if (tag == QLatin1String("rect")) {
+            n.type = NodeType::Rect;
+            n.w = f("width");
+            n.h = f("height");
+            n.rx = f("rx", f("ry"));
+            n.t = Geom::mul(n.t, Geom::translate(f("x"), f("y")));
+            if (n.name.isEmpty())
+                n.name = QStringLiteral("Rectangle");
+        } else if (tag == QLatin1String("circle") || tag == QLatin1String("ellipse")) {
+            n.type = NodeType::Ellipse;
+            const qreal rx = tag == QLatin1String("circle") ? f("r") : f("rx");
+            const qreal ry = tag == QLatin1String("circle") ? f("r") : f("ry");
+            n.w = rx * 2;
+            n.h = ry * 2;
+            n.t = Geom::mul(n.t, Geom::translate(f("cx") - rx, f("cy") - ry));
+            if (n.name.isEmpty())
+                n.name = QStringLiteral("Ellipse");
+        } else if (tag == QLatin1String("line")) {
+            n.type = NodeType::Line;
+            n.p1 = QPointF(f("x1"), f("y1"));
+            n.p2 = QPointF(f("x2"), f("y2"));
+            n.fill = Paint::none();
+            if (n.name.isEmpty())
+                n.name = QStringLiteral("Line");
+        } else if (tag == QLatin1String("polyline") || tag == QLatin1String("polygon")) {
+            n.type = NodeType::Path;
+            Scanner sc(at.value(QStringLiteral("points")).toString());
+            qreal x = 0, y = 0;
+            bool first = true;
+            while (sc.number(&x) && sc.number(&y)) {
+                PathCmd c;
+                c.k = first ? 'M' : 'L';
+                c.p = QPointF(x, y);
+                n.cmds.push_back(c);
+                first = false;
+            }
+            if (tag == QLatin1String("polygon")) {
+                PathCmd z;
+                z.k = 'Z';
+                n.cmds.push_back(z);
+            } else if (!at.hasAttribute(QStringLiteral("fill"))) {
+                n.fill = Paint::none();
+            }
+            if (n.name.isEmpty())
+                n.name = tag == QLatin1String("polygon") ? QStringLiteral("Polygon")
+                                                         : QStringLiteral("Polyline");
+        } else if (tag == QLatin1String("path")) {
+            n.type = NodeType::Path;
+            n.cmds = parsePathData(at.value(QStringLiteral("d")).toString(), warnings);
+            n.evenOdd = at.value(QStringLiteral("fill-rule")).toString()
+                    == QLatin1String("evenodd");
+            if (n.name.isEmpty())
+                n.name = QStringLiteral("Path");
+        } else {
+            if (warnings) {
+                const QString note = QStringLiteral("skipped unsupported element <%1>").arg(tag);
+                if (!warnings->contains(note))
+                    warnings->append(note);
+            }
+            continue;
+        }
+
+        if (!style.strokeSet && n.type == NodeType::Line) {
+            // A line with no stroke would be invisible; SVG's default is none,
+            // but a file that draws nothing is more likely a file we misread.
+            n.stroke.paint = Paint::solid(Qt::black);
+        }
+        levels.last().push_back(n);
+    }
+
+    if (r.hasError()) {
+        if (error)
+            *error = QStringLiteral("line %1: %2").arg(r.lineNumber()).arg(r.errorString());
+        return false;
+    }
+
+    // An unterminated <g> closes itself rather than losing its children.
+    while (!groups.isEmpty()) {
+        Node g = groups.takeLast();
+        g.children = levels.takeLast();
+        levels.last().push_back(g);
+    }
+    if (inLayer) {
+        currentLayer.children = levels.takeLast();
+        layers.push_back(currentLayer);
+    }
+
+    // Anything that sat outside a layer goes into the first one, so a file with
+    // no <g> at all still opens.
+    if (layers.isEmpty()) {
+        page.layers[0].children = levels.first();
+    } else {
+        page.layers = layers;
+        if (!levels.first().isEmpty())
+            page.layers[0].children = levels.first() + page.layers[0].children;
+    }
+    page.activeLayer = 0;
+
+    reseedNextId(&d);
+    *out = d;
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool load(const QString &path, Document *out, QString *error, QStringList *warnings)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    return read(f.readAll(), out, error, warnings);
+}
+
+} // namespace Svg

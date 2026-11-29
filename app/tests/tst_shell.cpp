@@ -10,13 +10,18 @@
 // remember to check. `ctest --test-dir app/build` runs it.
 
 #include "CanvasView.h"
+#include "ContextBar.h"
 #include "Controls.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "doc/Editor.h"
+#include "doc/Shapes.h"
+#include "render/Handles.h"
 
 #include <QColor>
+#include <QDebug>
 #include <QDir>
 #include <QImage>
 #include <QPainter>
@@ -26,8 +31,10 @@
 #include <QPixmap>
 #include <QSet>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
+#include <QUndoStack>
 
 namespace {
 
@@ -69,6 +76,32 @@ void shot(QWidget *w, const QString &name, QWidget *popup = nullptr)
         qWarning("could not write %s", qPrintable(path));
 }
 
+/** Mirrors MainWindow's rowControls(): a row that extends another shows that
+ *  row's controls, a separator, then its own. */
+int controlCount(const UiSpec::ContextToolbar &t)
+{
+    int n = t.controls.size();
+    if (t.extendsPrevious.isEmpty())
+        return n;
+    for (const UiSpec::ContextToolbar &base : UiSpec::contextToolbars()) {
+        if (base.id == t.extendsPrevious)
+            return n + base.controls.size() + 1;
+    }
+    return n;
+}
+
+/** A real press-move-move-release, the way a hand does it. The intermediate
+ *  moves matter: a tool that only looked at press and release would pass a
+ *  two-event drag and fail a human one. */
+void drag(QWidget *w, QPointF from, QPointF to, Qt::KeyboardModifiers mods = {}, int steps = 6)
+{
+    QTest::mousePress(w, Qt::LeftButton, mods, from.toPoint());
+    for (int i = 1; i <= steps; ++i)
+        QTest::mouseMove(w, (from + (to - from) * (qreal(i) / steps)).toPoint());
+    QTest::mouseRelease(w, Qt::LeftButton, mods, to.toPoint());
+    qApp->processEvents();
+}
+
 } // namespace
 
 class ShellTest : public QObject
@@ -87,14 +120,37 @@ private slots:
     void menusOpenAndMatchTheSpec();
     void contextToolbarRebuildsForEveryTool();
     void everyRowFitsTheMinimumWindow();
+    void everyRowLaysOutWithoutOverlapping();
+    void collapsedControlsAreReachableFromTheChevron();
     void rulersAndStatusBarTrackThePointer();
     void viewMenuTogglesCanvasFurniture();
+
+    // Drawing — the application doing its actual job, driven by the mouse.
+    void draggingWithAShapeToolDrawsIt();
+    void everyShapeToolDrawsItsOwnShape();
+    void theCanvasShowsWhatWasDrawn();
+    void clickSelectsAndDragMoves();
+    void dragAHandleToResize();
+    void theRotationGripRotates();
+    void marqueeSelectsAndDeleteRemoves();
+    void pencilDrawsAFreehandPath();
+    void theLineToolDrawsALine();
+    void undoAndRedoFromTheEditMenu();
+    void saveAndReopenKeepsTheDrawing();
+    void exportProducesAPictureOfThePage();
+    void wheelZoomHoldsThePointUnderTheCursor();
+
     void minimumWindowIsUsable();
     void windowRendersSomething();
 
     void cleanupTestCase();
 
 private:
+    /** An empty page, the Pointer tool, fitted. Each drawing case starts here
+     *  rather than inheriting whatever the last one left behind. */
+    void reset();
+    QPointF screenFor(QPointF doc) const;
+
     MainWindow *m_w = nullptr;
 };
 
@@ -352,6 +408,108 @@ void ShellTest::everyRowFitsTheMinimumWindow()
     }
 }
 
+void ShellTest::everyRowLaysOutWithoutOverlapping()
+{
+    // A QHBoxLayout given less width than its children ask for does not clip
+    // them, it overlaps them — which is what a row wider than the window did
+    // before §6.2's collapse was implemented. So: at the minimum window and at
+    // the default one, no two visible controls may intersect and none may hang
+    // off the right edge. The widest rows are expected to collapse a zone;
+    // zones A and B never do, which the A+B rule above is what guarantees.
+    MainWindow w;
+    for (const QSize &size : {QSize(tk("win-min-w"), tk("win-min-h")), QSize(1440, 900)}) {
+        w.resize(size);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+        for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+            QVERIFY(w.selectTool(t.tool));
+            qApp->processEvents();
+
+            ContextBar *bar = w.contextToolbar();
+            QVector<QRect> placed;
+            for (QWidget *c :
+                 bar->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (c->isHidden())
+                    continue;
+                const QRect r = c->geometry();
+                if (r.isEmpty())
+                    continue;
+                for (const QRect &other : placed) {
+                    QVERIFY2(!r.intersects(other),
+                             qPrintable(QStringLiteral("\"%1\" at %2px: controls overlap "
+                                                       "(%3 over %4)")
+                                                .arg(t.id)
+                                                .arg(size.width())
+                                                .arg(QDebug::toString(r),
+                                                     QDebug::toString(other))));
+                }
+                QVERIFY2(r.right() <= bar->width(),
+                         qPrintable(QStringLiteral("\"%1\" at %2px: a control runs %3px past "
+                                                   "the right edge")
+                                            .arg(t.id)
+                                            .arg(size.width())
+                                            .arg(r.right() - bar->width())));
+                placed.push_back(r);
+            }
+
+            // The other way a row used to end up a mess: the old rebuild
+            // scheduled the previous row's widgets with deleteLater() and they
+            // went on painting, unlaid-out, under the new ones. The bar owns
+            // exactly one widget per control plus the chevron, or something
+            // from a previous tool is still in there.
+            // Rows chosen by selection state are not what selectTool lands on,
+            // so only the stateless rows can be counted against their spec.
+            if (t.state.isEmpty()) {
+                const int children =
+                        bar->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).size();
+                QCOMPARE(children, controlCount(t) + 1);
+            }
+        }
+    }
+}
+
+void ShellTest::collapsedControlsAreReachableFromTheChevron()
+{
+    // §6.2: what collapses is not lost. Whatever the narrowest window takes
+    // out of the row has to come back when the window is wide again, and the
+    // chevron has to appear exactly when something is hidden.
+    MainWindow w;
+    w.resize(tk("win-min-w"), tk("win-min-h"));
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    ContextBar *bar = w.contextToolbar();
+    int rowsThatCollapsed = 0;
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        QVERIFY(w.selectTool(t.tool));
+        qApp->processEvents();
+
+        const QStringList collapsed = bar->collapsedZones();
+        QWidget *chevron = bar->findChild<QWidget *>(QStringLiteral("contextOverflow"));
+        QVERIFY(chevron);
+        QCOMPARE(!chevron->isHidden(), !collapsed.isEmpty());
+
+        // Only the collapsing zones ever collapse, and always in order.
+        const QStringList order{QStringLiteral("D"), QStringLiteral("C"), QStringLiteral("B2")};
+        QCOMPARE(collapsed, order.mid(0, collapsed.size()));
+        if (!collapsed.isEmpty())
+            ++rowsThatCollapsed;
+    }
+    QVERIFY2(rowsThatCollapsed > 0,
+             "no row collapsed at the minimum window, so this proves nothing");
+
+    // Wide again: nothing stays hidden.
+    w.resize(1920, 1080);
+    qApp->processEvents();
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        QVERIFY(w.selectTool(t.tool));
+        qApp->processEvents();
+        QVERIFY2(bar->collapsedZones().isEmpty() || bar->naturalWidth() > bar->width(),
+                 qPrintable(QStringLiteral("\"%1\" collapsed a zone it had room for").arg(t.id)));
+    }
+}
+
 void ShellTest::rulersAndStatusBarTrackThePointer()
 {
     CanvasView *canvas = m_w->canvas();
@@ -389,6 +547,400 @@ void ShellTest::viewMenuTogglesCanvasFurniture()
     QCOMPARE(canvas->showGrid(), !was);
     grid->trigger();
     QCOMPARE(canvas->showGrid(), was);
+}
+
+// --------------------------------------------------------------- drawing ---
+
+void ShellTest::reset()
+{
+    m_w->editor()->reset(Doc::Document::blank());
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->canvas()->setZoom(1.0);
+    m_w->canvas()->fitPage();
+    qApp->processEvents();
+}
+
+QPointF ShellTest::screenFor(QPointF doc) const
+{
+    return m_w->canvas()->viewport().docToScreen(doc);
+}
+
+void ShellTest::draggingWithAShapeToolDrawsIt()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 0);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(300, 220)));
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    // The new object is selected, so the context toolbar and the handles are
+    // immediately about it.
+    QCOMPARE(ed->selection(), ids);
+
+    const QRectF box = Doc::worldBounds(ed->doc(), ids.first());
+    QVERIFY2(qAbs(box.width() - 200) < 2 && qAbs(box.height() - 120) < 2,
+             qPrintable(QStringLiteral("drew %1 x %2, expected 200 x 120")
+                                .arg(box.width())
+                                .arg(box.height())));
+    QVERIFY2(qAbs(box.left() - 100) < 2 && qAbs(box.top() - 100) < 2,
+             qPrintable(QStringLiteral("drew at %1,%2").arg(box.left()).arg(box.top())));
+
+    // Geometry in local space, nothing baked in: the rectangle reports its own
+    // clean size whatever its transform.
+    const Doc::Node *n = Doc::find(ed->doc(), ids.first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Rect);
+    QVERIFY(qAbs(n->w - 200) < 2);
+
+    // And it is one undo entry, not one per mouse-move.
+    QCOMPARE(ed->undoStack()->count(), 1);
+    shot(m_w, QStringLiteral("10-drew-a-rectangle"));
+}
+
+void ShellTest::everyShapeToolDrawsItsOwnShape()
+{
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    for (const QString &shape : Shapes::known()) {
+        reset();
+        QVERIFY2(m_w->selectTool(shape), qPrintable(shape));
+        drag(canvas, screenFor(QPointF(120, 150)), screenFor(QPointF(320, 310)));
+
+        const QVector<int> ids = Doc::allIds(ed->doc());
+        QVERIFY2(ids.size() == 1,
+                 qPrintable(QStringLiteral("the %1 tool drew %2 objects").arg(shape).arg(
+                         ids.size())));
+        const QRectF box = Doc::worldBounds(ed->doc(), ids.first());
+        QVERIFY2(qAbs(box.width() - 200) < 2 && qAbs(box.height() - 160) < 2,
+                 qPrintable(QStringLiteral("%1 came out %2 x %3")
+                                    .arg(shape)
+                                    .arg(box.width())
+                                    .arg(box.height())));
+    }
+}
+
+void ShellTest::theCanvasShowsWhatWasDrawn()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    canvas->setFillPaint(Doc::Paint::solid(QColor(Qt::red)));
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(120, 140)), screenFor(QPointF(360, 300)));
+    ed->clearSelection(); // so the handles are not what we are looking at
+    qApp->processEvents();
+
+    const QImage shown = canvas->grab().toImage();
+    const QPoint middle = screenFor(QPointF(240, 220)).toPoint();
+    const QColor pixel = shown.pixelColor(middle);
+    QVERIFY2(pixel.red() > 180 && pixel.green() < 80 && pixel.blue() < 80,
+             qPrintable(QStringLiteral("the middle of a red rectangle came out %1")
+                                .arg(pixel.name())));
+    shot(m_w, QStringLiteral("11-red-rectangle-on-the-canvas"));
+}
+
+void ShellTest::clickSelectsAndDragMoves()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(260, 220)));
+    const int id = Doc::allIds(ed->doc()).first();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->clearSelection();
+
+    // Clicking empty pasteboard selects nothing; clicking the object selects it.
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(600, 900)).toPoint());
+    qApp->processEvents();
+    QVERIFY(ed->selection().isEmpty());
+
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(180, 160)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(ed->selection(), QVector<int>({id}));
+    // §7.1: the Pointer row is selection-dependent, and now there is a
+    // selection model for it to depend on.
+    QVERIFY(m_w->statusToolName().contains(QStringLiteral("Pointer")));
+
+    const QRectF before = Doc::worldBounds(ed->doc(), id);
+    // Snapping is on, so move a long way to a place no grid line or page edge
+    // will pull the result off the expected spot.
+    const Doc::Snap off{false, false, false, false, false, 7};
+    ed->setSnap(off);
+    drag(canvas, screenFor(QPointF(180, 160)), screenFor(QPointF(380, 410)));
+    const QRectF after = Doc::worldBounds(ed->doc(), id);
+
+    QVERIFY2(qAbs((after.left() - before.left()) - 200) < 2
+                     && qAbs((after.top() - before.top()) - 250) < 2,
+             qPrintable(QStringLiteral("moved by %1,%2 instead of 200,250")
+                                .arg(after.left() - before.left())
+                                .arg(after.top() - before.top())));
+    QVERIFY(qAbs(after.width() - before.width()) < 0.01); // a move is not a resize
+    shot(m_w, QStringLiteral("12-moved-with-the-pointer"));
+}
+
+void ShellTest::dragAHandleToResize()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(300, 200)));
+    const int id = Doc::allIds(ed->doc()).first();
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+
+    const Handles::Frame frame = Handles::frameFor(ed->doc(), {id});
+    QVERIFY(frame.valid);
+    const QPointF se = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::SE);
+
+    // Drag the bottom-right handle down and right; the top-left must not move,
+    // because a scale drag pivots about the opposite handle.
+    drag(canvas, se, se + QPointF(100, 50));
+    const QRectF box = Doc::worldBounds(ed->doc(), id);
+    QVERIFY2(qAbs(box.left() - 100) < 1 && qAbs(box.top() - 100) < 1,
+             qPrintable(QStringLiteral("the pivot corner moved to %1,%2")
+                                .arg(box.left())
+                                .arg(box.top())));
+    QVERIFY2(box.width() > 240 && box.height() > 130,
+             qPrintable(QStringLiteral("resized to %1 x %2").arg(box.width()).arg(box.height())));
+
+    // The geometry is untouched; only the transform changed.
+    const Doc::Node *n = Doc::find(ed->doc(), id);
+    QVERIFY(n);
+    QVERIFY(qAbs(n->w - 200) < 2);
+    shot(m_w, QStringLiteral("13-resized-by-a-handle"));
+}
+
+void ShellTest::theRotationGripRotates()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(200, 200)), screenFor(QPointF(400, 300)));
+    const int id = Doc::allIds(ed->doc()).first();
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+
+    const Handles::Frame frame = Handles::frameFor(ed->doc(), {id});
+    const QPointF grip = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::Rotate);
+    const QPointF centre = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::None);
+
+    // Swing the grip a quarter turn round the centre.
+    const QPointF quarter = centre + QPointF(grip.y() - centre.y(), -(grip.x() - centre.x()));
+    drag(canvas, grip, quarter);
+
+    const Doc::Node *n = Doc::find(ed->doc(), id);
+    QVERIFY(n);
+    const Geom::Decomposed d = Geom::decompose(Doc::worldTransform(ed->doc(), id));
+    QVERIFY2(qAbs(qAbs(d.rotation) - 90) < 6,
+             qPrintable(QStringLiteral("rotated %1°, expected about 90").arg(d.rotation)));
+    // Its own geometry is still a clean 200 x 100.
+    QVERIFY(qAbs(n->w - 200) < 2);
+    QVERIFY(qAbs(n->h - 100) < 2);
+    shot(m_w, QStringLiteral("14-rotated-by-the-grip"));
+}
+
+void ShellTest::marqueeSelectsAndDeleteRemoves()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(180, 180)));
+    drag(canvas, screenFor(QPointF(220, 100)), screenFor(QPointF(300, 180)));
+    drag(canvas, screenFor(QPointF(100, 400)), screenFor(QPointF(180, 480)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->clearSelection();
+    // A marquee round the top two only.
+    drag(canvas, screenFor(QPointF(60, 60)), screenFor(QPointF(340, 220)));
+    QCOMPARE(ed->selection().size(), 2);
+
+    QTest::keyClick(canvas, Qt::Key_Delete);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+
+    // And undo brings them back, reselected.
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
+    QCOMPARE(ed->selection().size(), 2);
+}
+
+void ShellTest::pencilDrawsAFreehandPath()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    // A curve, not a straight drag, so the path has to carry real points.
+    const QPointF start = screenFor(QPointF(120, 500));
+    QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+    for (int i = 1; i <= 40; ++i) {
+        const qreal x = 120 + i * 8;
+        const qreal y = 500 + 60 * std::sin(i / 4.0);
+        QTest::mouseMove(canvas, screenFor(QPointF(x, y)).toPoint());
+    }
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(440, 500)).toPoint());
+    qApp->processEvents();
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    const Doc::Node *n = Doc::find(ed->doc(), ids.first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Path);
+    QVERIFY2(n->cmds.size() > 10,
+             qPrintable(QStringLiteral("the stroke kept only %1 points").arg(n->cmds.size())));
+    QCOMPARE(n->fill.kind, Doc::Paint::None); // a pencil stroke is a line, not an area
+    shot(m_w, QStringLiteral("15-pencil-stroke"));
+}
+
+void ShellTest::theLineToolDrawsALine()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QVERIFY(m_w->selectTool(QStringLiteral("straight-line")));
+    drag(canvas, screenFor(QPointF(150, 600)), screenFor(QPointF(450, 720)));
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    const Doc::Node *n = Doc::find(ed->doc(), ids.first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Line);
+    // Local geometry starts at the origin and the transform carries the start.
+    QCOMPARE(n->p1, QPointF(0, 0));
+    QVERIFY(qAbs(n->p2.x() - 300) < 2);
+    QVERIFY(qAbs(n->p2.y() - 120) < 2);
+}
+
+void ShellTest::undoAndRedoFromTheEditMenu()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QAction *undo = m_w->menuAction(QStringLiteral("Edit ▸ Undo"));
+    QAction *redo = m_w->menuAction(QStringLiteral("Edit ▸ Redo"));
+    QVERIFY2(undo && redo, "the Edit menu has no Undo/Redo item");
+    QVERIFY2(!undo->isEnabled(), "Undo is enabled with nothing to undo");
+
+    QVERIFY(m_w->selectTool(QStringLiteral("ellipse")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(260, 260)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+
+    QVERIFY(undo->isEnabled());
+    // The item says what it will undo, rather than just "Undo".
+    QVERIFY2(undo->text().contains(QStringLiteral("Ellipse")),
+             qPrintable(QStringLiteral("Undo reads \"%1\"").arg(undo->text())));
+
+    undo->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 0);
+    QVERIFY(redo->isEnabled());
+
+    redo->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+}
+
+void ShellTest::saveAndReopenKeepsTheDrawing()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("star")));
+    drag(canvas, screenFor(QPointF(120, 120)), screenFor(QPointF(320, 320)));
+    QVERIFY(m_w->selectTool(QStringLiteral("ellipse")));
+    drag(canvas, screenFor(QPointF(360, 140)), screenFor(QPointF(500, 280)));
+
+    const Doc::Document before = ed->doc();
+    QVERIFY2(ed->isDirty(), "a drawing with two new objects is not marked dirty");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("drawing.jai"));
+    QVERIFY(m_w->saveTo(path));
+    QVERIFY2(!ed->isDirty(), "saving did not clear the dirty flag");
+    QVERIFY(QFileInfo::exists(path));
+
+    m_w->editor()->reset(Doc::Document::blank());
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 0);
+
+    QVERIFY(m_w->openFile(path));
+    QVERIFY2(ed->doc() == before, "the reopened drawing is not the one that was saved");
+    QVERIFY2(!ed->isDirty(), "opening a file must clear the dirty flag");
+    QCOMPARE(ed->undoStack()->count(), 0);
+
+    // SVG out and back keeps the object count and the page size.
+    const QString svg = dir.filePath(QStringLiteral("drawing.svg"));
+    QVERIFY(m_w->exportSvg(svg));
+    QVERIFY(m_w->importSvg(svg));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY(qAbs(ed->doc().pages.first().width - before.pages.first().width) < 0.01);
+}
+
+void ShellTest::exportProducesAPictureOfThePage()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    canvas->setFillPaint(Doc::Paint::solid(QColor(Qt::blue)));
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(0, 0)), screenFor(QPointF(400, 400)));
+
+    // 96dpi is 1:1 with document pixels, so the page comes out A4-sized.
+    const QImage at96 = canvas->renderPage(96);
+    QCOMPARE(at96.width(), 794);
+    QCOMPARE(at96.height(), 1123);
+    QCOMPARE(at96.pixelColor(200, 200), QColor(Qt::blue));
+    QCOMPARE(at96.pixelColor(600, 900), QColor(Qt::white));
+
+    // 300dpi is the same picture, larger — the same scene walk with a different
+    // base matrix.
+    const QImage at300 = canvas->renderPage(300);
+    QCOMPARE(at300.width(), qRound(793.701 * 300 / 96.0));
+    QCOMPARE(at300.pixelColor(625, 625), QColor(Qt::blue));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString png = dir.filePath(QStringLiteral("page.png"));
+    QVERIFY(m_w->exportPng(png, 150));
+    QImage back(png);
+    QVERIFY(!back.isNull());
+    QCOMPARE(back.width(), qRound(793.701 * 150 / 96.0));
+}
+
+void ShellTest::wheelZoomHoldsThePointUnderTheCursor()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    const QPointF anchor(canvas->width() * 0.3, canvas->height() * 0.7);
+    const QPointF docBefore = canvas->viewport().screenToDoc(anchor);
+    const qreal zoomBefore = canvas->zoom();
+
+    canvas->zoomBy(2.0, anchor);
+    qApp->processEvents();
+
+    QVERIFY(canvas->zoom() > zoomBefore);
+    const QPointF docAfter = canvas->viewport().screenToDoc(anchor);
+    QVERIFY2(QLineF(docBefore, docAfter).length() < 1e-6,
+             "zooming moved the document point under the cursor");
 }
 
 void ShellTest::minimumWindowIsUsable()

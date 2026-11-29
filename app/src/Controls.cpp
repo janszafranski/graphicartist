@@ -365,6 +365,16 @@ QFrame *separator(Qt::Orientation o, QWidget *parent)
     return f;
 }
 
+QWidget *contextSeparator(QWidget *parent)
+{
+    auto *w = new QWidget(parent);
+    w->setFixedWidth(7);
+    auto *l = new QHBoxLayout(w);
+    l->setContentsMargins(3, 4, 3, 4);
+    l->addWidget(separator(Qt::Vertical, w));
+    return w;
+}
+
 QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
 {
     const QString t = c.type;

@@ -1,43 +1,45 @@
 #include "MainWindow.h"
 
 #include "CanvasView.h"
+#include "ContextBar.h"
 #include "Controls.h"
 #include "IconLoader.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "doc/Editor.h"
+#include "doc/Shapes.h"
+#include "io/Jai.h"
+#include "io/Svg.h"
 
+#include <QCloseEvent>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPolygonF>
 #include <QSet>
 #include <QShortcut>
 #include <QToolButton>
+#include <QUndoStack>
 #include <QVBoxLayout>
 
 #include <functional>
+
+using namespace Doc;
 
 namespace {
 
 int tk(const char *name)
 {
     return Tokens::px(QLatin1String(name));
-}
-
-/** §6.2: a 1px rule with 3px either side. */
-QWidget *contextSeparator(QWidget *parent)
-{
-    auto *w = new QWidget(parent);
-    w->setFixedWidth(7);
-    auto *l = new QHBoxLayout(w);
-    l->setContentsMargins(3, 4, 3, 4);
-    l->addWidget(Controls::separator(Qt::Vertical, w));
-    return w;
 }
 
 /** A tool-slot icon with the small corner wedge that marks a flyout (§5.1). */
@@ -76,12 +78,21 @@ QString withAccelerator(const QString &label, QSet<QChar> &taken)
     return label;
 }
 
+QVector<UiSpec::MenuItem> items(const QStringList &labels)
+{
+    QVector<UiSpec::MenuItem> out;
+    for (const QString &l : labels)
+        out.push_back({QStringLiteral("item"), l, l, {}, {}});
+    return out;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
-    setWindowTitle(QStringLiteral("Untitled 1 — just a… ILLUSTRATION"));
+    m_editor = new Editor(this);
+
     setMinimumSize(tk("win-min-w"), tk("win-min-h"));
 
     auto *central = new QWidget(this);
@@ -93,12 +104,7 @@ MainWindow::MainWindow(QWidget *parent)
     v->addWidget(buildStandardToolbar());
     v->addWidget(Controls::separator(Qt::Horizontal, central));
 
-    m_contextToolbar = new QWidget(central);
-    m_contextToolbar->setObjectName(QStringLiteral("contextToolbar"));
-    m_contextToolbar->setFixedHeight(tk("region-context"));
-    m_contextLayout = new QHBoxLayout(m_contextToolbar);
-    m_contextLayout->setContentsMargins(tk("sp-3"), 0, tk("sp-3"), 0);
-    m_contextLayout->setSpacing(tk("sp-2"));
+    m_contextToolbar = new ContextBar(central);
     v->addWidget(m_contextToolbar);
     v->addWidget(Controls::separator(Qt::Horizontal, central));
 
@@ -123,7 +129,22 @@ MainWindow::MainWindow(QWidget *parent)
     // After the widgets exist: the View menu toggles them and the Studio
     // submenu is "one item per panel" (§10.1), which needs the dock built.
     buildMenus();
+    wireMenus();
     selectTool(QStringLiteral("pointer"));
+
+    connect(m_editor, &Editor::changed, this, [this] {
+        updateStatus();
+        updateTitle();
+    });
+    connect(m_editor, &Editor::selectionChanged, this, [this] {
+        // The Pointer tool's row is selection-dependent (§7.1), so the context
+        // toolbar has to be rebuilt when the selection comes and goes.
+        if (m_tool == QLatin1String("pointer"))
+            rebuildContextToolbar(QStringLiteral("pointer"));
+        updateStatus();
+    });
+    updateTitle();
+    updateStatus();
 }
 
 // ------------------------------------------------------------------ menus ---
@@ -144,12 +165,28 @@ void MainWindow::buildMenus()
         };
     };
 
+    // Submenus the spec describes as a rule rather than a list.
+    const QHash<QString, QVector<UiSpec::MenuItem>> generated = {
+        {QStringLiteral("align-objects"),
+         items({QStringLiteral("Left"), QStringLiteral("Centre"), QStringLiteral("Right"),
+                QStringLiteral("Top"), QStringLiteral("Middle"), QStringLiteral("Bottom")})},
+        {QStringLiteral("distribute"),
+         items({QStringLiteral("Horizontally"), QStringLiteral("Vertically")})},
+        {QStringLiteral("measurement-units"),
+         items({QStringLiteral("Millimetres"), QStringLiteral("Centimetres"),
+                QStringLiteral("Inches"), QStringLiteral("Points"), QStringLiteral("Pixels")})},
+        {QStringLiteral("zoom"),
+         items({QStringLiteral("25%"), QStringLiteral("50%"), QStringLiteral("75%"),
+                QStringLiteral("100%"), QStringLiteral("200%"), QStringLiteral("400%"),
+                QStringLiteral("800%")})},
+    };
+
     for (const UiSpec::Menu &m : UiSpec::menus()) {
         QMenu *menu = menuBar()->addMenu(withAccelerator(m.label, taken));
 
-        const auto addItems = [&](QMenu *into, const QVector<UiSpec::MenuItem> &items,
+        const auto addItems = [&](QMenu *into, const QVector<UiSpec::MenuItem> &list,
                                   const QString &prefix, auto &&self) -> void {
-            for (const UiSpec::MenuItem &item : items) {
+            for (const UiSpec::MenuItem &item : list) {
                 if (item.kind == QLatin1String("sep")) {
                     into->addSeparator();
                     continue;
@@ -166,6 +203,8 @@ void MainWindow::buildMenus()
                         for (const QString &name : m_studio ? m_studio->panelNames()
                                                             : QStringList())
                             members.push_back({QStringLiteral("item"), name, name, {}, {}});
+                    } else if (generated.contains(item.id)) {
+                        members = generated.value(item.id);
                     }
                     if (members.isEmpty()) {
                         QAction *empty = sub->addAction(QStringLiteral("(none)"));
@@ -180,60 +219,291 @@ void MainWindow::buildMenus()
                 if (!item.ref.isEmpty())
                     a->setStatusTip(QStringLiteral("%1 — user guide %2").arg(path, item.ref));
                 connect(a, &QAction::triggered, this, inert(path));
+                m_actions.insert(path, a);
             }
         };
         addItems(menu, m.items, m.label, addItems);
     }
+}
 
-    // The handful of menu items that do work at this milestone.
-    const auto find = [this](const QString &menu, const QString &item) -> QAction * {
-        for (QAction *top : menuBar()->actions()) {
-            if (QString(top->text()).remove(QLatin1Char('&')) != menu || !top->menu())
-                continue;
-            for (QAction *a : top->menu()->actions()) {
-                if (a->text() == item)
-                    return a;
-            }
-        }
-        return nullptr;
+void MainWindow::wireMenus()
+{
+    // Paths, not indexes: an item that moves in the spec keeps its handler, and
+    // a path that stops existing is reported rather than silently unwired.
+    struct Binding
+    {
+        const char *path;
+        QKeySequence shortcut;
+        std::function<void()> run;
     };
 
-    if (QAction *a = find(QStringLiteral("File"), QStringLiteral("Exit"))) {
+    Editor *ed = m_editor;
+    const auto fileFilterJai = QStringLiteral("just a… ILLUSTRATION (*.jai)");
+
+    const QVector<Binding> bindings = {
+        // ------------------------------------------------------------ file ---
+        {"File ▸ New ▸ Drawing", QKeySequence::New, [this] { newDocument(); }},
+        {"File ▸ Open…", QKeySequence::Open,
+         [this, fileFilterJai] {
+             if (!confirmDiscard())
+                 return;
+             const QString p = QFileDialog::getOpenFileName(this, tr("Open"), QString(),
+                                                            fileFilterJai);
+             if (!p.isEmpty())
+                 openFile(p);
+         }},
+        {"File ▸ Save", QKeySequence::Save,
+         [this, fileFilterJai] {
+             QString p = m_editor->path();
+             if (p.isEmpty())
+                 p = QFileDialog::getSaveFileName(this, tr("Save"), QStringLiteral("untitled.jai"),
+                                                  fileFilterJai);
+             if (!p.isEmpty())
+                 saveTo(p);
+         }},
+        {"File ▸ Save As…", QKeySequence::SaveAs,
+         [this, fileFilterJai] {
+             const QString p = QFileDialog::getSaveFileName(
+                     this, tr("Save As"),
+                     m_editor->path().isEmpty() ? QStringLiteral("untitled.jai") : m_editor->path(),
+                     fileFilterJai);
+             if (!p.isEmpty())
+                 saveTo(p);
+         }},
+        {"File ▸ Close", QKeySequence::Close, [this] { newDocument(); }},
+        {"File ▸ Import ▸ SVG", {},
+         [this] {
+             const QString p = QFileDialog::getOpenFileName(this, tr("Import SVG"), QString(),
+                                                            QStringLiteral("SVG (*.svg)"));
+             if (!p.isEmpty())
+                 importSvg(p);
+         }},
+        {"File ▸ Export ▸ Picture…", {},
+         [this] {
+             const QString p = QFileDialog::getSaveFileName(
+                     this, tr("Export Picture"), QStringLiteral("untitled.png"),
+                     QStringLiteral("PNG (*.png);;SVG (*.svg)"));
+             if (p.isEmpty())
+                 return;
+             if (p.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive))
+                 exportSvg(p);
+             else
+                 exportPng(p, 300);
+         }},
+        {"File ▸ Exit", QKeySequence::Quit, [this] { close(); }},
+
+        // ------------------------------------------------------------ edit ---
+        {"Edit ▸ Undo", QKeySequence::Undo, [ed] { ed->undoStack()->undo(); }},
+        {"Edit ▸ Redo", QKeySequence::Redo, [ed] { ed->undoStack()->redo(); }},
+        {"Edit ▸ Cut", QKeySequence::Cut, [ed] { ed->cutSelection(); }},
+        {"Edit ▸ Copy", QKeySequence::Copy, [ed] { ed->copySelection(); }},
+        {"Edit ▸ Paste", QKeySequence::Paste, [ed] { ed->paste(); }},
+        {"Edit ▸ Delete", QKeySequence::Delete, [ed] { ed->deleteSelection(); }},
+        {"Edit ▸ Select All", QKeySequence::SelectAll, [ed] { ed->selectAll(); }},
+        {"Edit ▸ Deselect", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
+         [ed] { ed->clearSelection(); }},
+        {"Edit ▸ Invert Selection", {},
+         [ed] {
+             QVector<int> next;
+             const Page *p = ed->doc().page();
+             if (!p)
+                 return;
+             for (const Layer &l : p->layers) {
+                 for (const Node &n : l.children) {
+                     if (!ed->isSelected(n.id))
+                         next.push_back(n.id);
+                 }
+             }
+             ed->setSelection(next);
+         }},
+
+        // ------------------------------------------------------------ view ---
+        {"View ▸ Zoom In", QKeySequence::ZoomIn,
+         [this] { m_canvas->zoomBy(1.25, QPointF(m_canvas->width() / 2.0,
+                                                 m_canvas->height() / 2.0)); }},
+        {"View ▸ Zoom Out", QKeySequence::ZoomOut,
+         [this] { m_canvas->zoomBy(0.8, QPointF(m_canvas->width() / 2.0,
+                                                m_canvas->height() / 2.0)); }},
+        {"View ▸ Zoom to Selection", {}, [this] { m_canvas->fitSelection(); }},
+        {"View ▸ Fit Page", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P),
+         [this] { m_canvas->fitPage(); }},
+        {"View ▸ Fit Width", {}, [this] { m_canvas->fitWidth(); }},
+        {"View ▸ Actual Size", QKeySequence(Qt::CTRL | Qt::Key_1),
+         [this] { m_canvas->setZoom(1.0); }},
+
+        // --------------------------------------------------------- arrange ---
+        {"Arrange ▸ Bring to Front", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Up),
+         [ed] { ed->reorderSelection(Editor::Order::Front); }},
+        {"Arrange ▸ Forward One", QKeySequence(Qt::CTRL | Qt::Key_Up),
+         [ed] { ed->reorderSelection(Editor::Order::Forward); }},
+        {"Arrange ▸ Back One", QKeySequence(Qt::CTRL | Qt::Key_Down),
+         [ed] { ed->reorderSelection(Editor::Order::Backward); }},
+        {"Arrange ▸ Send to Back", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Down),
+         [ed] { ed->reorderSelection(Editor::Order::Back); }},
+        {"Arrange ▸ Group", QKeySequence(Qt::CTRL | Qt::Key_G), [ed] { ed->groupSelection(); }},
+        {"Arrange ▸ Ungroup", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G),
+         [ed] { ed->ungroupSelection(); }},
+        {"Arrange ▸ Align Objects ▸ Left", {},
+         [ed] { ed->alignSelection(Editor::Align::Left); }},
+        {"Arrange ▸ Align Objects ▸ Centre", {},
+         [ed] { ed->alignSelection(Editor::Align::HCentre); }},
+        {"Arrange ▸ Align Objects ▸ Right", {},
+         [ed] { ed->alignSelection(Editor::Align::Right); }},
+        {"Arrange ▸ Align Objects ▸ Top", {}, [ed] { ed->alignSelection(Editor::Align::Top); }},
+        {"Arrange ▸ Align Objects ▸ Middle", {},
+         [ed] { ed->alignSelection(Editor::Align::VCentre); }},
+        {"Arrange ▸ Align Objects ▸ Bottom", {},
+         [ed] { ed->alignSelection(Editor::Align::Bottom); }},
+        {"Arrange ▸ Distribute ▸ Horizontally", {}, [ed] { ed->distributeSelection(true); }},
+        {"Arrange ▸ Distribute ▸ Vertically", {}, [ed] { ed->distributeSelection(false); }},
+        {"Arrange ▸ Rotate ▸ 90° left", {},
+         [ed] { ed->transformAboutCentre(Geom::rotate(-90), QStringLiteral("Rotate 90° left")); }},
+        {"Arrange ▸ Rotate ▸ 90° right", {},
+         [ed] { ed->transformAboutCentre(Geom::rotate(90), QStringLiteral("Rotate 90° right")); }},
+        {"Arrange ▸ Rotate ▸ 180°", {},
+         [ed] { ed->transformAboutCentre(Geom::rotate(180), QStringLiteral("Rotate 180°")); }},
+        {"Arrange ▸ Rotate ▸ 30°", {},
+         [ed] { ed->transformAboutCentre(Geom::rotate(30), QStringLiteral("Rotate 30°")); }},
+        {"Arrange ▸ Rotate ▸ 45°", {},
+         [ed] { ed->transformAboutCentre(Geom::rotate(45), QStringLiteral("Rotate 45°")); }},
+        {"Arrange ▸ Rotate ▸ 60°", {},
+         [ed] { ed->transformAboutCentre(Geom::rotate(60), QStringLiteral("Rotate 60°")); }},
+        {"Arrange ▸ Flip ▸ Horizontal", {},
+         [ed] { ed->transformAboutCentre(Geom::scale(-1, 1), QStringLiteral("Flip Horizontal")); }},
+        {"Arrange ▸ Flip ▸ Vertical", {},
+         [ed] { ed->transformAboutCentre(Geom::scale(1, -1), QStringLiteral("Flip Vertical")); }},
+
+        // ---------------------------------------------------------- format ---
+        {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
+        {"Format ▸ Line…", {}, [this] { chooseLineColour(); }},
+
+        // ----------------------------------------------------------- tools ---
+        {"Tools ▸ Measurement Units ▸ Millimetres", {},
+         [ed] { ed->setUnits(Geom::Unit::Mm); }},
+        {"Tools ▸ Measurement Units ▸ Centimetres", {},
+         [ed] { ed->setUnits(Geom::Unit::Cm); }},
+        {"Tools ▸ Measurement Units ▸ Inches", {}, [ed] { ed->setUnits(Geom::Unit::In); }},
+        {"Tools ▸ Measurement Units ▸ Points", {}, [ed] { ed->setUnits(Geom::Unit::Pt); }},
+        {"Tools ▸ Measurement Units ▸ Pixels", {}, [ed] { ed->setUnits(Geom::Unit::Px); }},
+
+        // ------------------------------------------------------------ help ---
+        {"Help ▸ About", {},
+         [this] {
+             QMessageBox::about(
+                     this, tr("About"),
+                     tr("<b>just a… ILLUSTRATION</b><br>A native vector drawing application.<br>"
+                        "Qt %1 · C++17 · no web runtime.<br><br>"
+                        "The window, the menus and all 32 context toolbars are generated from "
+                        "docs/UI-SPEC.md.")
+                             .arg(QLatin1String(qVersion())));
+         }},
+    };
+
+    QStringList missing;
+    for (const Binding &b : bindings) {
+        QAction *a = m_actions.value(QString::fromUtf8(b.path));
+        if (!a) {
+            missing << QString::fromUtf8(b.path);
+            continue;
+        }
         a->disconnect();
-        a->setShortcut(QKeySequence::Quit);
-        connect(a, &QAction::triggered, this, &MainWindow::close);
+        if (!b.shortcut.isEmpty())
+            a->setShortcut(b.shortcut);
+        const auto run = b.run;
+        connect(a, &QAction::triggered, this, [run] { run(); });
+    }
+    if (!missing.isEmpty()) {
+        // A handler whose menu path no longer exists is a bug in either the
+        // spec or this list, and silence would hide it.
+        qWarning("menu paths with a handler but no item: %s",
+                 qPrintable(missing.join(QStringLiteral(", "))));
     }
 
+    // Undo and Redo say what they will undo, and grey out when there is nothing.
+    const auto syncUndo = [this] {
+        QUndoStack *stack = m_editor->undoStack();
+        if (QAction *a = m_actions.value(QStringLiteral("Edit ▸ Undo"))) {
+            a->setEnabled(stack->canUndo());
+            a->setText(stack->canUndo() ? tr("Undo %1").arg(stack->undoText()) : tr("Undo"));
+        }
+        if (QAction *a = m_actions.value(QStringLiteral("Edit ▸ Redo"))) {
+            a->setEnabled(stack->canRedo());
+            a->setText(stack->canRedo() ? tr("Redo %1").arg(stack->redoText()) : tr("Redo"));
+        }
+    };
+    connect(m_editor->undoStack(), &QUndoStack::indexChanged, this, syncUndo);
+    connect(m_editor->undoStack(), &QUndoStack::cleanChanged, this, [this] { updateTitle(); });
+    syncUndo();
+
+    // The checkable View items.
     struct Toggle
     {
-        const char *item;
+        const char *path;
         bool initial;
         std::function<void(bool)> apply;
     };
     const QVector<Toggle> toggles = {
-        {"Grid", true, [this](bool on) { m_canvas->setShowGrid(on); }},
-        {"Margins", true, [this](bool on) { m_canvas->setShowMargins(on); }},
-        {"Rulers", true,
+        {"View ▸ Grid", true, [this](bool on) { m_canvas->setShowGrid(on); }},
+        {"View ▸ Margins", true, [this](bool on) { m_canvas->setShowMargins(on); }},
+        {"View ▸ Guides", true, [this](bool on) { m_canvas->setShowGuides(on); }},
+        {"View ▸ Rulers", true,
          [this](bool on) {
              m_hRuler->setVisible(on);
              m_vRuler->setVisible(on);
          }},
-        {"Hint Bar", true, [this](bool on) { m_hint->parentWidget()->setVisible(on); }},
+        {"View ▸ Hint Bar", true, [this](bool on) { m_hint->parentWidget()->setVisible(on); }},
+        {"View ▸ Snap to Grid", true,
+         [this](bool on) {
+             Snap s = m_editor->doc().snap;
+             s.toGrid = on;
+             m_editor->setSnap(s);
+         }},
+        {"View ▸ Snap to Guides", true,
+         [this](bool on) {
+             Snap s = m_editor->doc().snap;
+             s.toGuides = on;
+             m_editor->setSnap(s);
+         }},
+        {"View ▸ Snap to Objects", true,
+         [this](bool on) {
+             Snap s = m_editor->doc().snap;
+             s.toObjects = on;
+             m_editor->setSnap(s);
+         }},
+        {"View ▸ Dynamic Guides", true,
+         [this](bool on) {
+             Snap s = m_editor->doc().snap;
+             s.enabled = on;
+             m_editor->setSnap(s);
+         }},
     };
     for (const Toggle &t : toggles) {
-        QAction *a = find(QStringLiteral("View"), QLatin1String(t.item));
+        QAction *a = m_actions.value(QString::fromUtf8(t.path));
         if (!a)
             continue;
         a->disconnect();
         a->setCheckable(true);
-        a->setChecked(t.initial);
         const auto apply = t.apply;
         const QString name = a->text();
         connect(a, &QAction::toggled, this, [this, apply, name](bool on) {
             apply(on);
-            setHint(QStringLiteral("View ▸ %1 — %2").arg(name, on ? QStringLiteral("shown")
-                                                                  : QStringLiteral("hidden")));
+            setHint(QStringLiteral("%1 — %2").arg(name, on ? QStringLiteral("on")
+                                                           : QStringLiteral("off")));
         });
+        a->setChecked(t.initial);
+    }
+
+    // The discrete zoom steps.
+    for (const QString &label : {QStringLiteral("25%"), QStringLiteral("50%"),
+                                 QStringLiteral("75%"), QStringLiteral("100%"),
+                                 QStringLiteral("200%"), QStringLiteral("400%"),
+                                 QStringLiteral("800%")}) {
+        QAction *a = m_actions.value(QStringLiteral("View ▸ Zoom ▸ %1").arg(label));
+        if (!a)
+            continue;
+        a->disconnect();
+        const qreal z = label.chopped(1).toDouble() / 100.0;
+        connect(a, &QAction::triggered, this, [this, z] { m_canvas->setZoom(z); });
     }
 }
 
@@ -250,7 +520,7 @@ QWidget *MainWindow::buildStandardToolbar()
 
     for (const UiSpec::Control &c : UiSpec::standardToolbar()) {
         if (c.isSeparator) {
-            l->addWidget(contextSeparator(bar));
+            l->addWidget(Controls::contextSeparator(bar));
             continue;
         }
         QWidget *w = Controls::makeContext(c, bar);
@@ -380,7 +650,7 @@ QWidget *MainWindow::buildCanvasArea()
 
     m_hRuler = new Ruler(Qt::Horizontal, area);
     m_vRuler = new Ruler(Qt::Vertical, area);
-    m_canvas = new CanvasView(area);
+    m_canvas = new CanvasView(m_editor, area);
 
     grid->addWidget(corner, 0, 0);
     grid->addWidget(m_hRuler, 0, 1);
@@ -389,23 +659,45 @@ QWidget *MainWindow::buildCanvasArea()
     grid->setRowStretch(1, 1);
     grid->setColumnStretch(1, 1);
 
-    m_canvas->onResized = [this] {
-        const QRect page = m_canvas->pageRect();
-        m_hRuler->setOrigin(page.left());
-        m_vRuler->setOrigin(page.top());
-    };
+    m_canvas->onResized = [this] { syncRulers(); };
+    m_canvas->onHint = [this](const QString &text) { setHint(text); };
     m_canvas->onPointerMoved = [this](QPoint pos) {
-        const QRect page = m_canvas->pageRect();
-        m_hRuler->setOrigin(page.left());
-        m_vRuler->setOrigin(page.top());
+        syncRulers();
+        if (pos.x() < 0) {
+            m_hRuler->setCursor(-1);
+            m_vRuler->setCursor(-1);
+            m_pointer->setText(QStringLiteral("—, —"));
+            return;
+        }
         m_hRuler->setCursor(pos.x());
         m_vRuler->setCursor(pos.y());
-        // 96dpi: 1mm is 3.78px. Report in mm from the page's top-left corner.
-        m_pointer->setText(QStringLiteral("%1, %2 mm")
-                               .arg((pos.x() - page.left()) / 3.78, 0, 'f', 1)
-                               .arg((pos.y() - page.top()) / 3.78, 0, 'f', 1));
+
+        const Geom::Unit u = m_editor->doc().units;
+        const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
+        const int dp = Geom::unitPrecision(u);
+        m_pointer->setText(QStringLiteral("%1, %2 %3")
+                                   .arg(Geom::toUnit(doc.x(), u), 0, 'f', dp)
+                                   .arg(Geom::toUnit(doc.y(), u), 0, 'f', dp)
+                                   .arg(Geom::unitSuffix(u)));
     };
+    connect(m_canvas, &CanvasView::zoomChanged, this, [this](qreal z) {
+        if (m_zoomBox) {
+            const QString text = QStringLiteral("%1%").arg(qRound(z * 100));
+            if (m_zoomBox->currentText() != text)
+                m_zoomBox->setCurrentText(text);
+        }
+        syncRulers();
+    });
     return area;
+}
+
+void MainWindow::syncRulers()
+{
+    const Page *page = m_editor->doc().page();
+    const Viewport &vp = m_canvas->viewport();
+    const Geom::Unit u = m_editor->doc().units;
+    m_hRuler->setViewport(vp.zoom, vp.origin.x(), u, page ? page->width : 0);
+    m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0);
 }
 
 // ----------------------------------------------------- status and hint bar ---
@@ -420,28 +712,43 @@ QWidget *MainWindow::buildStatusBar()
     l->setSpacing(tk("sp-5"));
 
     m_toolName = new QLabel(bar);
-    m_pointer = new QLabel(QStringLiteral("—, — mm"), bar);
-    m_pointer->setMinimumWidth(96);
-    auto *page = new QLabel(QStringLiteral("Page 1 of 1 · A4 portrait"), bar);
+    m_pointer = new QLabel(QStringLiteral("—, —"), bar);
+    m_pointer->setMinimumWidth(110);
+    m_selection = new QLabel(bar);
+    m_pageLabel = new QLabel(QStringLiteral("Page 1 of 1"), bar);
     auto *layer = new QLabel(QStringLiteral("Layer 1"), bar);
 
-    auto *zoom = new QComboBox(bar);
-    zoom->setEditable(true);
-    zoom->addItems({QStringLiteral("25%"), QStringLiteral("50%"), QStringLiteral("75%"),
-                    QStringLiteral("100%"), QStringLiteral("200%"), QStringLiteral("400%"),
-                    QStringLiteral("Fit page"), QStringLiteral("Fit width")});
-    zoom->setCurrentText(QStringLiteral("Fit page"));
-    zoom->setFixedSize(84, tk("ctl-h-sm"));
+    m_zoomBox = new QComboBox(bar);
+    m_zoomBox->setEditable(true);
+    m_zoomBox->addItems({QStringLiteral("25%"), QStringLiteral("50%"), QStringLiteral("75%"),
+                         QStringLiteral("100%"), QStringLiteral("200%"), QStringLiteral("400%"),
+                         QStringLiteral("Fit page"), QStringLiteral("Fit width")});
+    m_zoomBox->setCurrentText(QStringLiteral("Fit page"));
+    m_zoomBox->setFixedSize(84, tk("ctl-h-sm"));
+    connect(m_zoomBox, &QComboBox::activated, this, [this](int) {
+        const QString text = m_zoomBox->currentText();
+        if (text == QLatin1String("Fit page"))
+            m_canvas->fitPage();
+        else if (text == QLatin1String("Fit width"))
+            m_canvas->fitWidth();
+        else {
+            const qreal pct = QString(text).remove(QLatin1Char('%')).toDouble();
+            if (pct > 0)
+                m_canvas->setZoom(pct / 100.0);
+        }
+    });
 
     l->addWidget(m_toolName);
     l->addWidget(Controls::separator(Qt::Vertical, bar));
     l->addWidget(m_pointer);
+    l->addWidget(Controls::separator(Qt::Vertical, bar));
+    l->addWidget(m_selection);
     l->addStretch();
     l->addWidget(layer);
     l->addWidget(Controls::separator(Qt::Vertical, bar));
-    l->addWidget(page);
+    l->addWidget(m_pageLabel);
     l->addWidget(Controls::separator(Qt::Vertical, bar));
-    l->addWidget(zoom);
+    l->addWidget(m_zoomBox);
     return bar;
 }
 
@@ -480,6 +787,222 @@ QString MainWindow::pointerReadout() const
     return m_pointer ? m_pointer->text() : QString();
 }
 
+QString MainWindow::selectionReadout() const
+{
+    return m_selection ? m_selection->text() : QString();
+}
+
+void MainWindow::updateStatus()
+{
+    if (!m_selection)
+        return;
+    const QVector<int> &sel = m_editor->selection();
+    if (sel.isEmpty()) {
+        const int count = m_editor->doc().page() ? allIds(m_editor->doc()).size() : 0;
+        m_selection->setText(count == 0 ? tr("Empty page")
+                                        : tr("%n object(s)", nullptr, count));
+    } else if (sel.size() == 1) {
+        const Node *n = Doc::find(m_editor->doc(), sel.first());
+        const QRectF b = worldBounds(m_editor->doc(), sel.first());
+        const Geom::Unit u = m_editor->doc().units;
+        const int dp = Geom::unitPrecision(u);
+        m_selection->setText(QStringLiteral("%1 — %2 × %3 %4")
+                                     .arg(n ? n->name : tr("object"))
+                                     .arg(Geom::toUnit(b.width(), u), 0, 'f', dp)
+                                     .arg(Geom::toUnit(b.height(), u), 0, 'f', dp)
+                                     .arg(Geom::unitSuffix(u)));
+    } else {
+        m_selection->setText(tr("%n selected", nullptr, sel.size()));
+    }
+    if (m_pageLabel) {
+        m_pageLabel->setText(tr("Page %1 of %2")
+                                     .arg(m_editor->doc().activePage + 1)
+                                     .arg(m_editor->doc().pages.size()));
+    }
+}
+
+void MainWindow::updateTitle()
+{
+    const QString name = m_editor->path().isEmpty()
+            ? tr("Untitled")
+            : QFileInfo(m_editor->path()).completeBaseName();
+    setWindowTitle(QStringLiteral("%1%2 — just a… ILLUSTRATION")
+                           .arg(name, m_editor->isDirty() ? QStringLiteral("*") : QString()));
+}
+
+// -------------------------------------------------------------- documents ---
+
+bool MainWindow::confirmDiscard()
+{
+    if (!m_editor->isDirty())
+        return true;
+    const auto answer = QMessageBox::warning(
+            this, tr("Unsaved changes"),
+            tr("This drawing has unsaved changes. Discard them?"),
+            QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+    return answer == QMessageBox::Discard;
+}
+
+void MainWindow::newDocument()
+{
+    if (!confirmDiscard())
+        return;
+    m_editor->reset(Document::blank());
+    m_canvas->fitPage();
+    setHint(tr("New drawing"));
+    updateTitle();
+}
+
+bool MainWindow::openFile(const QString &path)
+{
+    Document d;
+    QVector<int> selection;
+    QString error;
+    QStringList warnings;
+    if (path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive))
+        return importSvg(path);
+    if (!Jai::load(path, &d, &selection, &error, &warnings)) {
+        QMessageBox::critical(this, tr("Could not open"), error);
+        return false;
+    }
+    m_editor->reset(d, path);
+    m_editor->setSelection(selection);
+    m_canvas->fitPage();
+    updateTitle();
+    setHint(warnings.isEmpty() ? tr("Opened %1").arg(QFileInfo(path).fileName())
+                               : tr("Opened %1 — %2")
+                                         .arg(QFileInfo(path).fileName(),
+                                              warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::saveTo(const QString &path)
+{
+    QString error;
+    if (!Jai::save(path, m_editor->doc(), m_editor->selection(), &error)) {
+        QMessageBox::critical(this, tr("Could not save"), error);
+        return false;
+    }
+    m_editor->setPath(path);
+    m_editor->markSaved();
+    updateTitle();
+    setHint(tr("Saved %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::exportPng(const QString &path, qreal dpi)
+{
+    const QImage img = m_canvas->renderPage(dpi);
+    if (img.isNull() || !img.save(path)) {
+        QMessageBox::critical(this, tr("Could not export"), tr("Writing %1 failed.").arg(path));
+        return false;
+    }
+    setHint(tr("Exported %1 at %2 dpi (%3 × %4)")
+                    .arg(QFileInfo(path).fileName())
+                    .arg(dpi)
+                    .arg(img.width())
+                    .arg(img.height()));
+    return true;
+}
+
+bool MainWindow::exportSvg(const QString &path)
+{
+    QString error;
+    if (!Svg::save(path, m_editor->doc(), &error)) {
+        QMessageBox::critical(this, tr("Could not export"), error);
+        return false;
+    }
+    setHint(tr("Exported %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::importSvg(const QString &path)
+{
+    Document d;
+    QString error;
+    QStringList warnings;
+    if (!Svg::load(path, &d, &error, &warnings)) {
+        QMessageBox::critical(this, tr("Could not import"), error);
+        return false;
+    }
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+    setHint(warnings.isEmpty()
+                    ? tr("Imported %1").arg(QFileInfo(path).fileName())
+                    : tr("Imported %1 — %2")
+                              .arg(QFileInfo(path).fileName(), warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+void MainWindow::loadSample()
+{
+    Document d = Document::blank();
+    Layer &l = d.pages[0].layers[0];
+
+    const auto add = [&](Node n, const QColor &fill, const QColor &line, qreal width) {
+        n.id = d.takeId();
+        n.fill = fill.alpha() == 0 ? Paint::none() : Paint::solid(fill);
+        n.stroke.paint = Paint::solid(line);
+        n.stroke.width = width;
+        l.children.push_back(n);
+    };
+
+    add(Shapes::make(QStringLiteral("rounded-square"), QRectF(90, 120, 240, 160)),
+        QColor(0x3f, 0x8e, 0xf0), QColor(0x1b, 0x20, 0x26), 2);
+    add(Shapes::make(QStringLiteral("ellipse"), QRectF(300, 230, 200, 200)),
+        QColor(0xf0, 0xa8, 0x3f), QColor(0x1b, 0x20, 0x26), 2);
+    add(Shapes::make(QStringLiteral("star"), QRectF(430, 110, 170, 170)),
+        QColor(0xe0, 0x4f, 0x5f), QColor(0x1b, 0x20, 0x26), 1.5);
+    add(Shapes::make(QStringLiteral("triangle"), QRectF(110, 420, 180, 150)),
+        QColor(0x4f, 0xc0, 0x8a), QColor(0x1b, 0x20, 0x26), 2);
+    add(Shapes::make(QStringLiteral("spiral"), QRectF(360, 470, 180, 180)),
+        QColor(Qt::transparent), QColor(0x5a, 0x3f, 0xd0), 2.5);
+    add(Shapes::make(QStringLiteral("heart"), QRectF(120, 640, 150, 140)),
+        QColor(0xd0, 0x3f, 0x8e), QColor(0x1b, 0x20, 0x26), 1.5);
+
+    Node line;
+    line.type = NodeType::Line;
+    line.name = QStringLiteral("Line");
+    line.t = Geom::translate(330, 700);
+    line.p2 = QPointF(240, -90);
+    line.fill = Paint::none();
+    add(line, Qt::transparent, QColor(0x1b, 0x20, 0x26), 3);
+
+    reseedNextId(&d);
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+}
+
+void MainWindow::chooseFillColour()
+{
+    const QColor c = QColorDialog::getColor(m_canvas->fillPaint().colour, this, tr("Fill"));
+    if (!c.isValid())
+        return;
+    m_canvas->setFillPaint(Paint::solid(c, m_canvas->fillPaint().alpha));
+    setHint(tr("Fill — %1").arg(c.name()));
+}
+
+void MainWindow::chooseLineColour()
+{
+    Stroke s = m_canvas->strokeStyle();
+    const QColor c = QColorDialog::getColor(s.paint.colour, this, tr("Line"));
+    if (!c.isValid())
+        return;
+    s.paint = Paint::solid(c, s.paint.alpha);
+    m_canvas->setStrokeStyle(s);
+    setHint(tr("Line — %1").arg(c.name()));
+}
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+    if (confirmDiscard())
+        e->accept();
+    else
+        e->ignore();
+}
+
 // -------------------------------------------------------- context toolbar ---
 
 namespace {
@@ -509,33 +1032,21 @@ QVector<UiSpec::Control> rowControls(const UiSpec::ContextToolbar *t)
 
 void MainWindow::rebuildContextToolbar(const QString &toolId)
 {
-    while (QLayoutItem *item = m_contextLayout->takeAt(0)) {
-        if (QWidget *w = item->widget())
-            w->deleteLater();
-        delete item;
-    }
-
     const UiSpec::ContextToolbar *spec = UiSpec::contextToolbarFor(toolId);
+    // §7.1: the Pointer row depends on whether anything is selected, and now
+    // there is a selection model to ask.
+    if (toolId == QLatin1String("pointer") && !m_editor->selection().isEmpty()) {
+        if (const UiSpec::ContextToolbar *selected =
+                    UiSpec::contextToolbarById(QStringLiteral("pointer-object-s-selected")))
+            spec = selected;
+    }
     if (!spec) {
-        m_contextLayout->addWidget(
-            new QLabel(QStringLiteral("No context toolbar in the spec for \"%1\"").arg(toolId),
-                       m_contextToolbar));
-        m_contextLayout->addStretch();
+        m_contextToolbar->setMessage(
+            QStringLiteral("No context toolbar in the spec for \"%1\"").arg(toolId));
         return;
     }
 
-    bool spacerPlaced = false;
-    for (const UiSpec::Control &c : rowControls(spec)) {
-        // §6.2: zone D is right-aligned.
-        if (!spacerPlaced && c.zone == QLatin1String("D")) {
-            m_contextLayout->addStretch();
-            spacerPlaced = true;
-        }
-        m_contextLayout->addWidget(c.isSeparator ? contextSeparator(m_contextToolbar)
-                                                 : Controls::makeContext(c, m_contextToolbar));
-    }
-    if (!spacerPlaced)
-        m_contextLayout->addStretch();
+    m_contextToolbar->setControls(rowControls(spec));
 }
 
 QMap<QString, int> MainWindow::contextZoneWidths(const QString &rowId)
@@ -558,7 +1069,7 @@ QMap<QString, int> MainWindow::contextZoneWidths(const QString &rowId)
     host->setFont(font());
     const int gap = tk("sp-2");
     for (const UiSpec::Control &c : rowControls(spec)) {
-        QWidget *w = c.isSeparator ? contextSeparator(host) : Controls::makeContext(c, host);
+        QWidget *w = c.isSeparator ? Controls::contextSeparator(host) : Controls::makeContext(c, host);
         w->ensurePolished();
         const QString zone = c.isSeparator ? QStringLiteral("sep")
                                            : (c.zone.isEmpty() ? QStringLiteral("B") : c.zone);
@@ -584,14 +1095,42 @@ bool MainWindow::selectTool(const QString &toolId)
         it.value()->setChecked(it.key() == owner);
 
     rebuildContextToolbar(spec ? spec->tool : toolId);
+    if (m_canvas)
+        m_canvas->setTool(toolId);
 
     const QString title = spec ? spec->title : toolId;
     m_toolName->setText(title);
-    setHint(spec ? QStringLiteral("%1 — %2 controls, UI-SPEC §%3. Chrome only: drawing arrives "
-                                  "with Phase 1 M2.")
-                       .arg(title)
-                       .arg(rowControls(spec).size())
-                       .arg(spec->section)
-                 : QStringLiteral("%1 — no context toolbar in the spec").arg(toolId));
+
+    static const QHash<QString, QString> hints = {
+        {QStringLiteral("pointer"),
+         tr("Click to select, drag to move. Handles resize; the round grip rotates. Shift "
+            "constrains, Delete removes.")},
+        {QStringLiteral("node"), tr("Drag a point to reshape the selected line or curve.")},
+        {QStringLiteral("rotate"), tr("Drag to rotate the selection. Shift snaps to 15°.")},
+        {QStringLiteral("pan"), tr("Drag to pan. Middle-drag or hold Space does this in any tool.")},
+        {QStringLiteral("zoom"),
+         tr("Click to zoom in, Alt-click to zoom out, drag a box to zoom to it.")},
+        {QStringLiteral("straight-line"), tr("Drag to draw a line. Shift snaps to 15°.")},
+        {QStringLiteral("pencil"), tr("Drag to draw freehand.")},
+        {QStringLiteral("pen"), tr("Click to place points; Enter finishes, click the first point to "
+                                   "close, Escape cancels.")},
+        {QStringLiteral("fill"), tr("Click an object to fill it with the current colour.")},
+        {QStringLiteral("colour-picker"), tr("Click anywhere to pick that colour as the fill.")},
+    };
+
+    if (hints.contains(toolId)) {
+        setHint(QStringLiteral("%1 — %2").arg(title, hints.value(toolId)));
+    } else if (Shapes::exists(toolId) || toolId == QLatin1String("smart-shapes")) {
+        setHint(QStringLiteral("%1 — %2").arg(
+                title, tr("Drag on the page to draw. Shift keeps it square.")));
+    } else if (spec) {
+        setHint(QStringLiteral("%1 — %2 controls, UI-SPEC §%3. Specified; the tool itself is not "
+                               "implemented yet.")
+                        .arg(title)
+                        .arg(rowControls(spec).size())
+                        .arg(spec->section));
+    } else {
+        setHint(QStringLiteral("%1 — no context toolbar in the spec").arg(toolId));
+    }
     return true;
 }

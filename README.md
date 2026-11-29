@@ -10,9 +10,10 @@ Linux, macOS and Windows, with a codebase we own.
 ## Status
 
 Phase 0 is done: reference capture, the UI spec, design tokens and the icon
-set. The native application shell now builds and runs from that spec — it
-opens a real window with the real chrome, and nothing draws yet. See the
-umbrella task JAN-126 and the `docs/` folder.
+set. The native application builds and runs from that spec, **and it draws** —
+rectangles, ellipses, lines and freehand strokes; select, move, scale and
+rotate; undo/redo; save and reopen `.jai`; export PNG and SVG. See the umbrella
+task JAN-126 and the `docs/` folder.
 
 ## Stack decision
 
@@ -34,8 +35,12 @@ runtime. The reasoning, and why the original Electron plan was dropped, is in
 
 ```
 app/              the application: CMake + Qt 6 Widgets, C++17
-  src/              Tokens, IconLoader, UiSpec, Controls, CanvasView,
-                    StudioDock, MainWindow
+  src/              Tokens, IconLoader, UiSpec, Controls, ContextBar,
+                    CanvasView, StudioDock, MainWindow
+    geom/           matrices, decompose/recompose, units, distances
+    doc/            the document model, shapes and the undoable commands
+    render/         viewport, scene painting, handles, snapping
+    io/             zip, the .jai format, SVG in and out
   resources/        app.qss, the token-driven stylesheet
 assets/icons      our 16px two-tone SVG icon set (generated)
 data/             hand-authored build data (control -> icon map)
@@ -45,9 +50,9 @@ tools/            build scripts and checks
 docs/             clean-room rules, parity checklist, UI spec, stack, reference
 ```
 
-Still to come, as Phase 1 lands: `geom` (path/Bézier/B-spline/boolean core),
-`doc` (scene graph, undo/redo, `.jai`), `render` (fills, strokes, effects) and
-`io` (SVG/PDF/EPS import and export).
+Still to come, as Phase 1 continues: Béziers and B-splines, boolean
+operations, gradient and pattern fills, effects, text, layers and pages in the
+UI, and PDF/EPS interchange.
 
 ## Documents
 
@@ -149,9 +154,16 @@ read. Without the variable it writes nothing.
 It runs under `QT_QPA_PLATFORM=offscreen` and takes about two seconds, so there
 is no reason not to run it on every change.
 
-**What the application does today:** it opens, and the chrome is real and
-driven by the spec — menus, both toolbars, the Drawing toolbar with working
-flyouts and shortcuts, a context toolbar that rebuilds itself per tool from the
-spec's own control tables, the Studio dock, rulers that track the pointer, and
-the status and hint bars. **Nothing draws yet.** There is no document, no
-scene graph and no tool behaviour; that is Phase 1 M2.
+There is a second suite, `app/tests/tst_engine.cpp`, for the parts with no
+window in them — the matrix convention, decompose over reflections, the undo
+rules, hit-testing, snapping and the file formats. `ctest` runs both.
+
+**What the application does today:** the chrome is real and driven by the spec
+— menus, both toolbars, the Drawing toolbar with working flyouts and
+shortcuts, a context toolbar that rebuilds itself per tool and collapses its
+zones behind an overflow chevron when the window is narrow, the Studio dock,
+rulers that track the pointer, and the status and hint bars. **And it draws:**
+rectangles, ellipses, lines and freehand strokes, with select, move, scale,
+rotate, delete, marquee select, undo/redo, `.jai` save and reopen, and PNG and
+SVG export. What is not there yet is most of `docs/FEATURE-PARITY.md` — curves
+and nodes, booleans, gradients, effects, text, layers and pages in the UI.

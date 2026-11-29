@@ -2,13 +2,18 @@
 
 #include "Tokens.h"
 
+#include <QHash>
 #include <QMainWindow>
 #include <QMap>
 #include <QString>
 
 class CanvasView;
+class ContextBar;
+class Editor;
 class Ruler;
 class StudioDock;
+class QAction;
+class QComboBox;
 class QLabel;
 class QHBoxLayout;
 class QToolButton;
@@ -19,8 +24,14 @@ class QToolButton;
 // flyouts, all 32 context toolbars and the Studio dock's panels come from the
 // spec. Changing docs/UI-SPEC.md and re-running the spec build changes this
 // window without touching C++.
+//
+// The window owns the Editor — one document, one selection, one undo stack —
+// and the canvas draws it. Menu items that have behaviour are wired by their
+// spec path ("File ▸ Save"), so an item cannot be connected to the wrong thing
+// by sitting at the wrong index.
 class MainWindow : public QMainWindow
 {
+    Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
 
@@ -31,19 +42,39 @@ public:
      *  Takes the row's own spec id, since a tool can have more than one. */
     QMap<QString, int> contextZoneWidths(const QString &rowId);
 
+    Editor *editor() const { return m_editor; }
+
+    void newDocument();
+    bool openFile(const QString &path);
+    bool saveTo(const QString &path);
+    bool exportPng(const QString &path, qreal dpi);
+    bool exportSvg(const QString &path);
+    bool importSvg(const QString &path);
+
+    /** A handful of shapes, for screenshots and for the smoke test: the window
+     *  with an empty page proves less than the window with a drawing in it. */
+    void loadSample();
+
     // Read-only handles on the window's own state. The smoke test in
     // app/tests drives the window through real input and then asks it what
     // happened; without these it would have to guess at child widgets.
     QString currentTool() const { return m_tool; }
     QToolButton *toolButton(const QString &slotId) const { return m_toolButtons.value(slotId); }
-    QWidget *contextToolbar() const { return m_contextToolbar; }
+    ContextBar *contextToolbar() const { return m_contextToolbar; }
     CanvasView *canvas() const { return m_canvas; }
+    QAction *menuAction(const QString &path) const { return m_actions.value(path); }
+    QStringList menuPaths() const { return m_actions.keys(); }
     QString hintText() const;
     QString statusToolName() const;
     QString pointerReadout() const;
+    QString selectionReadout() const;
+
+protected:
+    void closeEvent(QCloseEvent *e) override;
 
 private:
     void buildMenus();
+    void wireMenus();
     QWidget *buildStandardToolbar();
     QWidget *buildToolColumn();
     QWidget *buildCanvasArea();
@@ -51,17 +82,27 @@ private:
     QWidget *buildHintBar();
     void rebuildContextToolbar(const QString &toolId);
     void setHint(const QString &text);
+    void syncRulers();
+    void updateStatus();
+    void updateTitle();
+    bool confirmDiscard();
+    void chooseFillColour();
+    void chooseLineColour();
 
+    Editor *m_editor = nullptr;
     CanvasView *m_canvas = nullptr;
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
     StudioDock *m_studio = nullptr;
-    QWidget *m_contextToolbar = nullptr;
-    QHBoxLayout *m_contextLayout = nullptr;
+    ContextBar *m_contextToolbar = nullptr;
     QLabel *m_hint = nullptr;
     QLabel *m_toolName = nullptr;
     QLabel *m_pointer = nullptr;
+    QLabel *m_selection = nullptr;
+    QLabel *m_pageLabel = nullptr;
+    QComboBox *m_zoomBox = nullptr;
     QString m_tool;
     QMap<QString, QToolButton *> m_toolButtons;
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
+    QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
 };

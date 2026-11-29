@@ -42,6 +42,18 @@ set(APP_SOURCES
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp
+    src/ContextBar.h src/ContextBar.cpp
+    src/geom/Geom.h src/geom/Geom.cpp
+    src/doc/Doc.h src/doc/Doc.cpp
+    src/doc/Shapes.h src/doc/Shapes.cpp
+    src/doc/Editor.h src/doc/Editor.cpp
+    src/render/Viewport.h src/render/Viewport.cpp
+    src/render/Scene.h src/render/Scene.cpp
+    src/render/Handles.h src/render/Handles.cpp
+    src/render/Snapping.h src/render/Snapping.cpp
+    src/io/Zip.h src/io/Zip.cpp
+    src/io/Jai.h src/io/Jai.cpp
+    src/io/Svg.h src/io/Svg.cpp
     src/CanvasView.h src/CanvasView.cpp
     src/StudioDock.h src/StudioDock.cpp
     src/MainWindow.h src/MainWindow.cpp)
@@ -72,8 +84,15 @@ qt_add_executable(tst_shell tests/tst_shell.cpp ${APP_SOURCES})
 illustration_add_resources(tst_shell)
 target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
 
-# No display on a build machine, so the test renders offscreen.
+# The engine — geometry, the document model, undo, hit-testing and the file
+# formats — with no window involved.
+qt_add_executable(tst_engine tests/tst_engine.cpp ${APP_SOURCES})
+illustration_add_resources(tst_engine)
+target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
+
+# No display on a build machine, so the tests render offscreen.
+add_test(NAME engine COMMAND tst_engine)
 add_test(NAME shell COMMAND tst_shell)
-set_tests_properties(shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(engine shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 install(TARGETS illustration RUNTIME DESTINATION bin)

@@ -37,6 +37,9 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent);
 
 QFrame *separator(Qt::Orientation o, QWidget *parent);
 
+/** A toolbar separator: §6.2's 1px rule with 3px either side. */
+QWidget *contextSeparator(QWidget *parent);
+
 /** Labels that got no icon, for the coverage report. */
 QStringList unmappedLabels();
 

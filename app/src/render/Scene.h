@@ -1,0 +1,31 @@
+#pragma once
+
+#include "doc/Doc.h"
+
+#include <QPainter>
+#include <QTransform>
+#include <QVector>
+
+// The scene walk and hit-testing: docs/FORMATS.md §§6, 9.
+//
+// Every entry point takes a **base matrix** rather than reading the viewport,
+// so the same code draws the screen, the PNG export at 300dpi and the page
+// thumbnails. What you export is what you saw.
+namespace Scene {
+
+/** Artwork only — step 5 of the frame. Layers bottom to top, nodes back to
+ *  front, invisible layers and nodes skipped. */
+void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);
+
+void paintNode(QPainter *p, const Doc::Node &n, const QTransform &base);
+
+/** The front-most node under @a docPt, or 0.
+ *  @a screenTolerance is in screen pixels and is divided by the zoom and by the
+ *  node's own scale before use, so a hairline is as easy to grab at 25% as at
+ *  400% — and correspondingly precise when you zoom in. */
+int hitTest(const Doc::Document &d, QPointF docPt, qreal screenTolerance, qreal zoom);
+
+/** Top-level nodes whose world bounds fall inside @a docRect — the marquee. */
+QVector<int> hitTestRect(const Doc::Document &d, const QRectF &docRect);
+
+} // namespace Scene

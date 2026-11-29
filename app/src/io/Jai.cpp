@@ -1,0 +1,541 @@
+#include "Jai.h"
+
+#include "Zip.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+using namespace Doc;
+
+namespace Jai {
+
+namespace {
+
+// Ids are written as "n<integer>". Opaque to a reader, which is the point —
+// the only rule a reader must follow is to raise nextId above every id it sees.
+QString idString(int id)
+{
+    return QStringLiteral("n%1").arg(id);
+}
+
+int idValue(const QString &s)
+{
+    QString digits;
+    for (QChar c : s) {
+        if (c.isDigit())
+            digits.append(c);
+    }
+    return digits.isEmpty() ? 0 : digits.toInt();
+}
+
+QJsonArray transformJson(const QTransform &t)
+{
+    return QJsonArray{t.m11(), t.m12(), t.m21(), t.m22(), t.dx(), t.dy()};
+}
+
+QTransform transformFrom(const QJsonValue &v)
+{
+    const QJsonArray a = v.toArray();
+    if (a.size() != 6)
+        return QTransform();
+    return QTransform(a.at(0).toDouble(), a.at(1).toDouble(), a.at(2).toDouble(),
+                      a.at(3).toDouble(), a.at(4).toDouble(), a.at(5).toDouble());
+}
+
+QJsonObject paintJson(const Paint &p)
+{
+    QJsonObject o;
+    if (p.kind == Paint::None) {
+        o.insert(QStringLiteral("kind"), QStringLiteral("none"));
+        return o;
+    }
+    o.insert(QStringLiteral("kind"), QStringLiteral("solid"));
+    o.insert(QStringLiteral("colour"), p.colour.name(QColor::HexRgb));
+    if (!qFuzzyCompare(p.alpha, 1.0))
+        o.insert(QStringLiteral("alpha"), p.alpha);
+    return o;
+}
+
+Paint paintFrom(const QJsonObject &o, const Paint &fallback)
+{
+    if (o.isEmpty())
+        return fallback;
+    if (o.value(QStringLiteral("kind")).toString() == QLatin1String("none"))
+        return Paint::none();
+    Paint p;
+    p.kind = Paint::Solid;
+    p.colour = QColor(o.value(QStringLiteral("colour")).toString(QStringLiteral("#000000")));
+    if (!p.colour.isValid())
+        p.colour = Qt::black;
+    p.alpha = o.value(QStringLiteral("alpha")).toDouble(1.0);
+    return p;
+}
+
+QString capName(Qt::PenCapStyle c)
+{
+    return c == Qt::RoundCap ? QStringLiteral("round")
+                             : c == Qt::SquareCap ? QStringLiteral("square")
+                                                  : QStringLiteral("butt");
+}
+
+Qt::PenCapStyle capFrom(const QString &s)
+{
+    if (s == QLatin1String("round"))
+        return Qt::RoundCap;
+    if (s == QLatin1String("square"))
+        return Qt::SquareCap;
+    return Qt::FlatCap;
+}
+
+QString joinName(Qt::PenJoinStyle j)
+{
+    return j == Qt::RoundJoin ? QStringLiteral("round")
+                              : j == Qt::BevelJoin ? QStringLiteral("bevel")
+                                                   : QStringLiteral("miter");
+}
+
+Qt::PenJoinStyle joinFrom(const QString &s)
+{
+    if (s == QLatin1String("round"))
+        return Qt::RoundJoin;
+    if (s == QLatin1String("bevel"))
+        return Qt::BevelJoin;
+    return Qt::MiterJoin;
+}
+
+QJsonObject strokeJson(const Stroke &s)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("paint"), paintJson(s.paint));
+    o.insert(QStringLiteral("width"), s.width);
+    if (s.cap != Qt::FlatCap)
+        o.insert(QStringLiteral("cap"), capName(s.cap));
+    if (s.join != Qt::MiterJoin)
+        o.insert(QStringLiteral("join"), joinName(s.join));
+    if (!s.dash.isEmpty()) {
+        QJsonArray dash;
+        for (qreal d : s.dash)
+            dash.append(d);
+        o.insert(QStringLiteral("dash"), dash);
+    }
+    return o;
+}
+
+Stroke strokeFrom(const QJsonObject &o)
+{
+    Stroke s;
+    if (o.isEmpty())
+        return s;
+    s.paint = paintFrom(o.value(QStringLiteral("paint")).toObject(), s.paint);
+    s.width = o.value(QStringLiteral("width")).toDouble(1.0);
+    s.cap = capFrom(o.value(QStringLiteral("cap")).toString());
+    s.join = joinFrom(o.value(QStringLiteral("join")).toString());
+    s.dash.clear();
+    for (const QJsonValue &v : o.value(QStringLiteral("dash")).toArray())
+        s.dash.push_back(v.toDouble());
+    return s;
+}
+
+QJsonObject nodeJson(const Node &n);
+
+QJsonArray nodesJson(const QVector<Node> &nodes)
+{
+    QJsonArray a;
+    for (const Node &n : nodes)
+        a.append(nodeJson(n));
+    return a;
+}
+
+QJsonObject nodeJson(const Node &n)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), idString(n.id));
+    if (!n.name.isEmpty())
+        o.insert(QStringLiteral("name"), n.name);
+    o.insert(QStringLiteral("type"), nodeTypeName(n.type));
+    if (!n.t.isIdentity())
+        o.insert(QStringLiteral("t"), transformJson(n.t));
+    // Defaults are omitted on write and restored on read.
+    if (!n.visible)
+        o.insert(QStringLiteral("visible"), false);
+    if (n.locked)
+        o.insert(QStringLiteral("locked"), true);
+    if (!qFuzzyCompare(n.opacity, 1.0))
+        o.insert(QStringLiteral("opacity"), n.opacity);
+
+    switch (n.type) {
+    case NodeType::Rect:
+        o.insert(QStringLiteral("w"), n.w);
+        o.insert(QStringLiteral("h"), n.h);
+        if (n.rx > 0)
+            o.insert(QStringLiteral("rx"), n.rx);
+        o.insert(QStringLiteral("fill"), paintJson(n.fill));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    case NodeType::Ellipse:
+        o.insert(QStringLiteral("w"), n.w);
+        o.insert(QStringLiteral("h"), n.h);
+        o.insert(QStringLiteral("fill"), paintJson(n.fill));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    case NodeType::Line:
+        o.insert(QStringLiteral("x1"), n.p1.x());
+        o.insert(QStringLiteral("y1"), n.p1.y());
+        o.insert(QStringLiteral("x2"), n.p2.x());
+        o.insert(QStringLiteral("y2"), n.p2.y());
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    case NodeType::Path: {
+        QJsonArray cmds;
+        for (const PathCmd &c : n.cmds) {
+            QJsonObject e;
+            e.insert(QStringLiteral("k"), QString(QChar(c.k)));
+            if (c.k == 'C') {
+                e.insert(QStringLiteral("x1"), c.c1.x());
+                e.insert(QStringLiteral("y1"), c.c1.y());
+                e.insert(QStringLiteral("x2"), c.c2.x());
+                e.insert(QStringLiteral("y2"), c.c2.y());
+            }
+            if (c.k != 'Z') {
+                e.insert(QStringLiteral("x"), c.p.x());
+                e.insert(QStringLiteral("y"), c.p.y());
+            }
+            cmds.append(e);
+        }
+        o.insert(QStringLiteral("commands"), cmds);
+        o.insert(QStringLiteral("fillRule"),
+                 n.evenOdd ? QStringLiteral("evenodd") : QStringLiteral("nonzero"));
+        o.insert(QStringLiteral("fill"), paintJson(n.fill));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    }
+    case NodeType::Group:
+        o.insert(QStringLiteral("children"), nodesJson(n.children));
+        break;
+    }
+    return o;
+}
+
+bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings);
+
+QVector<Node> nodesFrom(const QJsonArray &a, QStringList *warnings)
+{
+    QVector<Node> out;
+    for (const QJsonValue &v : a) {
+        Node n;
+        if (nodeFrom(v.toObject(), &n, warnings))
+            out.push_back(n);
+    }
+    return out;
+}
+
+bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
+{
+    const QString type = o.value(QStringLiteral("type")).toString();
+    NodeType t;
+    if (!nodeTypeFromName(type, &t)) {
+        if (warnings)
+            warnings->append(QStringLiteral("dropped a node of unknown type \"%1\"").arg(type));
+        return false;
+    }
+
+    Node n;
+    n.id = idValue(o.value(QStringLiteral("id")).toString());
+    n.name = o.value(QStringLiteral("name")).toString();
+    n.type = t;
+    n.t = transformFrom(o.value(QStringLiteral("t")));
+    n.visible = o.value(QStringLiteral("visible")).toBool(true);
+    n.locked = o.value(QStringLiteral("locked")).toBool(false);
+    n.opacity = o.value(QStringLiteral("opacity")).toDouble(1.0);
+
+    switch (t) {
+    case NodeType::Rect:
+    case NodeType::Ellipse:
+        n.w = o.value(QStringLiteral("w")).toDouble();
+        n.h = o.value(QStringLiteral("h")).toDouble();
+        n.rx = o.value(QStringLiteral("rx")).toDouble();
+        n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        break;
+    case NodeType::Line:
+        n.p1 = QPointF(o.value(QStringLiteral("x1")).toDouble(),
+                       o.value(QStringLiteral("y1")).toDouble());
+        n.p2 = QPointF(o.value(QStringLiteral("x2")).toDouble(),
+                       o.value(QStringLiteral("y2")).toDouble());
+        n.fill = Paint::none();
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        break;
+    case NodeType::Path:
+        for (const QJsonValue &cv : o.value(QStringLiteral("commands")).toArray()) {
+            const QJsonObject c = cv.toObject();
+            const QString k = c.value(QStringLiteral("k")).toString();
+            if (k.isEmpty())
+                continue;
+            PathCmd cmd;
+            cmd.k = k.at(0).toLatin1();
+            cmd.c1 = QPointF(c.value(QStringLiteral("x1")).toDouble(),
+                             c.value(QStringLiteral("y1")).toDouble());
+            cmd.c2 = QPointF(c.value(QStringLiteral("x2")).toDouble(),
+                             c.value(QStringLiteral("y2")).toDouble());
+            cmd.p = QPointF(c.value(QStringLiteral("x")).toDouble(),
+                            c.value(QStringLiteral("y")).toDouble());
+            n.cmds.push_back(cmd);
+        }
+        n.evenOdd = o.value(QStringLiteral("fillRule")).toString() != QLatin1String("nonzero");
+        n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        break;
+    case NodeType::Group:
+        n.children = nodesFrom(o.value(QStringLiteral("children")).toArray(), warnings);
+        break;
+    }
+    *out = n;
+    return true;
+}
+
+QJsonObject documentJson(const Document &d)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("schema"), kSchema);
+    o.insert(QStringLiteral("title"), d.title);
+    o.insert(QStringLiteral("units"), Geom::unitName(d.units));
+    o.insert(QStringLiteral("drawingScale"),
+             QJsonObject{{QStringLiteral("doc"), d.drawingScale.doc},
+                         {QStringLiteral("real"), d.drawingScale.real}});
+    o.insert(QStringLiteral("activePage"), d.activePage);
+    o.insert(QStringLiteral("grid"),
+             QJsonObject{{QStringLiteral("spacing"), d.grid.spacing},
+                         {QStringLiteral("divisions"), d.grid.divisions},
+                         {QStringLiteral("visible"), d.grid.visible}});
+    o.insert(QStringLiteral("snap"),
+             QJsonObject{{QStringLiteral("enabled"), d.snap.enabled},
+                         {QStringLiteral("toGrid"), d.snap.toGrid},
+                         {QStringLiteral("toGuides"), d.snap.toGuides},
+                         {QStringLiteral("toObjects"), d.snap.toObjects},
+                         {QStringLiteral("toPage"), d.snap.toPage},
+                         {QStringLiteral("radius"), d.snap.radius}});
+    o.insert(QStringLiteral("guidesVisible"), d.guidesVisible);
+    o.insert(QStringLiteral("nextId"), d.nextId);
+
+    QJsonArray pages;
+    for (const Page &p : d.pages) {
+        QJsonObject po;
+        po.insert(QStringLiteral("id"), idString(p.id));
+        po.insert(QStringLiteral("name"), p.name);
+        po.insert(QStringLiteral("width"), p.width);
+        po.insert(QStringLiteral("height"), p.height);
+        po.insert(QStringLiteral("margins"),
+                  QJsonObject{{QStringLiteral("left"), p.margins.left},
+                              {QStringLiteral("top"), p.margins.top},
+                              {QStringLiteral("right"), p.margins.right},
+                              {QStringLiteral("bottom"), p.margins.bottom}});
+        QJsonArray guides;
+        for (const Guide &g : p.guides) {
+            guides.append(QJsonObject{
+                    {QStringLiteral("id"), idString(g.id)},
+                    {QStringLiteral("axis"), g.vertical ? QStringLiteral("x") : QStringLiteral("y")},
+                    {QStringLiteral("at"), g.at}});
+        }
+        po.insert(QStringLiteral("guides"), guides);
+        po.insert(QStringLiteral("activeLayer"), p.activeLayer);
+
+        QJsonArray layers;
+        for (const Layer &l : p.layers) {
+            QJsonObject lo;
+            lo.insert(QStringLiteral("id"), idString(l.id));
+            lo.insert(QStringLiteral("name"), l.name);
+            if (!l.visible)
+                lo.insert(QStringLiteral("visible"), false);
+            if (l.locked)
+                lo.insert(QStringLiteral("locked"), true);
+            lo.insert(QStringLiteral("children"), nodesJson(l.children));
+            layers.append(lo);
+        }
+        po.insert(QStringLiteral("layers"), layers);
+        pages.append(po);
+    }
+    o.insert(QStringLiteral("pages"), pages);
+    return o;
+}
+
+} // namespace
+
+QByteArray write(const Document &d, const QVector<int> &selection)
+{
+    const QJsonObject meta{
+            {QStringLiteral("format"), QStringLiteral("just-a-illustration")},
+            {QStringLiteral("schema"), kSchema},
+            {QStringLiteral("application"), QStringLiteral("just a… ILLUSTRATION")},
+    };
+
+    QJsonArray sel;
+    for (int id : selection)
+        sel.append(idString(id));
+
+    QVector<QPair<QString, QByteArray>> entries;
+    entries.push_back({QStringLiteral("meta.json"),
+                       QJsonDocument(meta).toJson(QJsonDocument::Compact)});
+    entries.push_back({QStringLiteral("document.json"),
+                       QJsonDocument(documentJson(d)).toJson(QJsonDocument::Compact)});
+    entries.push_back({QStringLiteral("selection.json"),
+                       QJsonDocument(sel).toJson(QJsonDocument::Compact)});
+    entries.push_back({QStringLiteral("assets/index.json"),
+                       QJsonDocument(QJsonArray()).toJson(QJsonDocument::Compact)});
+    return Zip::write(entries);
+}
+
+bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QString *error,
+          QStringList *warnings)
+{
+    QString zipError;
+    const QMap<QString, QByteArray> parts = Zip::read(bytes, &zipError);
+    if (!zipError.isEmpty()) {
+        if (error)
+            *error = zipError;
+        return false;
+    }
+    if (!parts.contains(QStringLiteral("document.json"))) {
+        if (error)
+            *error = QStringLiteral("not a .jai file: document.json is missing");
+        return false;
+    }
+
+    QJsonParseError pe{};
+    const QJsonDocument jd =
+            QJsonDocument::fromJson(parts.value(QStringLiteral("document.json")), &pe);
+    if (pe.error != QJsonParseError::NoError || !jd.isObject()) {
+        if (error)
+            *error = QStringLiteral("document.json is not valid JSON: %1").arg(pe.errorString());
+        return false;
+    }
+    const QJsonObject o = jd.object();
+
+    const int schema = o.value(QStringLiteral("schema")).toInt(1);
+    if (schema > kSchema) {
+        if (error)
+            *error = QStringLiteral("this file is schema %1; this build reads up to schema %2")
+                             .arg(schema)
+                             .arg(kSchema);
+        return false;
+    }
+
+    Document d;
+    d.schema = schema;
+    d.title = o.value(QStringLiteral("title")).toString(QStringLiteral("untitled-1"));
+    d.units = Geom::unitFromName(o.value(QStringLiteral("units")).toString());
+    const QJsonObject ds = o.value(QStringLiteral("drawingScale")).toObject();
+    d.drawingScale.doc = ds.value(QStringLiteral("doc")).toDouble(1);
+    d.drawingScale.real = ds.value(QStringLiteral("real")).toDouble(1);
+    d.activePage = o.value(QStringLiteral("activePage")).toInt(0);
+    const QJsonObject g = o.value(QStringLiteral("grid")).toObject();
+    d.grid.spacing = g.value(QStringLiteral("spacing")).toDouble(18.898);
+    d.grid.divisions = g.value(QStringLiteral("divisions")).toInt(5);
+    d.grid.visible = g.value(QStringLiteral("visible")).toBool(false);
+    const QJsonObject s = o.value(QStringLiteral("snap")).toObject();
+    d.snap.enabled = s.value(QStringLiteral("enabled")).toBool(true);
+    d.snap.toGrid = s.value(QStringLiteral("toGrid")).toBool(true);
+    d.snap.toGuides = s.value(QStringLiteral("toGuides")).toBool(true);
+    d.snap.toObjects = s.value(QStringLiteral("toObjects")).toBool(true);
+    d.snap.toPage = s.value(QStringLiteral("toPage")).toBool(true);
+    d.snap.radius = s.value(QStringLiteral("radius")).toDouble(7);
+    d.guidesVisible = o.value(QStringLiteral("guidesVisible")).toBool(true);
+    d.nextId = o.value(QStringLiteral("nextId")).toInt(1);
+
+    for (const QJsonValue &pv : o.value(QStringLiteral("pages")).toArray()) {
+        const QJsonObject po = pv.toObject();
+        Page p;
+        p.id = idValue(po.value(QStringLiteral("id")).toString());
+        p.name = po.value(QStringLiteral("name")).toString(QStringLiteral("Page 1"));
+        p.width = po.value(QStringLiteral("width")).toDouble(793.701);
+        p.height = po.value(QStringLiteral("height")).toDouble(1122.52);
+        const QJsonObject m = po.value(QStringLiteral("margins")).toObject();
+        p.margins.left = m.value(QStringLiteral("left")).toDouble(37.8);
+        p.margins.top = m.value(QStringLiteral("top")).toDouble(37.8);
+        p.margins.right = m.value(QStringLiteral("right")).toDouble(37.8);
+        p.margins.bottom = m.value(QStringLiteral("bottom")).toDouble(37.8);
+        for (const QJsonValue &gv : po.value(QStringLiteral("guides")).toArray()) {
+            const QJsonObject go = gv.toObject();
+            Guide guide;
+            guide.id = idValue(go.value(QStringLiteral("id")).toString());
+            guide.vertical = go.value(QStringLiteral("axis")).toString() != QLatin1String("y");
+            guide.at = go.value(QStringLiteral("at")).toDouble();
+            p.guides.push_back(guide);
+        }
+        p.activeLayer = po.value(QStringLiteral("activeLayer")).toInt(0);
+        for (const QJsonValue &lv : po.value(QStringLiteral("layers")).toArray()) {
+            const QJsonObject lo = lv.toObject();
+            Layer l;
+            l.id = idValue(lo.value(QStringLiteral("id")).toString());
+            l.name = lo.value(QStringLiteral("name")).toString();
+            l.visible = lo.value(QStringLiteral("visible")).toBool(true);
+            l.locked = lo.value(QStringLiteral("locked")).toBool(false);
+            l.children = nodesFrom(lo.value(QStringLiteral("children")).toArray(), warnings);
+            p.layers.push_back(l);
+        }
+        if (p.layers.isEmpty()) {
+            Layer l;
+            l.name = QStringLiteral("Layer 1");
+            p.layers.push_back(l);
+        }
+        d.pages.push_back(p);
+    }
+    if (d.pages.isEmpty())
+        d = Document::blank();
+
+    // Whatever the file claimed, nextId continues past every id in it.
+    reseedNextId(&d);
+
+    if (selection) {
+        selection->clear();
+        if (parts.contains(QStringLiteral("selection.json"))) {
+            const QJsonDocument sd =
+                    QJsonDocument::fromJson(parts.value(QStringLiteral("selection.json")));
+            for (const QJsonValue &v : sd.array()) {
+                const int id = idValue(v.toString());
+                if (find(d, id))
+                    selection->push_back(id);
+            }
+        }
+    }
+
+    *out = d;
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool save(const QString &path, const Document &d, const QVector<int> &selection, QString *error)
+{
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    const QByteArray bytes = write(d, selection);
+    if (f.write(bytes) != bytes.size() || !f.commit()) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool load(const QString &path, Document *out, QVector<int> *selection, QString *error,
+          QStringList *warnings)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    return read(f.readAll(), out, selection, error, warnings);
+}
+
+} // namespace Jai

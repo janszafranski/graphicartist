@@ -35,6 +35,18 @@ QFrame#sep {
   border: none;
 }
 
+/* The context toolbar's overflow popup — §6.2: a two-column grid under a
+ * heading per zone, not a vertical menu. */
+#contextOverflowPopup {
+  background: %{surface-panel};
+  border: 1px solid %{border};
+}
+
+#overflowHeading {
+  color: %{text-muted};
+  font-size: %{type-micro-size}px;
+}
+
 /* ------------------------------------------------------------- menu bar --- */
 
 QMenuBar {
