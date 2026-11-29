@@ -25,6 +25,7 @@
 
 #include <QImage>
 #include <QPainter>
+#include <QSet>
 #include <QTest>
 #include <QUndoStack>
 
@@ -290,6 +291,25 @@ private slots:
     void svgUserSpaceGradientsAreReadAsASolidAndSaidSo();
     void svgGradientsInheritStopsThroughHref();
     void renderingTheSameSceneTwiceAtDifferentScales();
+
+    // objects, layers and pages
+    void layerOperationsKeepTheStackingOrder();
+    void aPageAlwaysKeepsOneLayer();
+    void hidingOrLockingALayerDropsItsSelection();
+    void movingAnObjectToAnotherLayerLeavesItWhereItWas();
+    void editAllLayersOffConfinesHitTestingToTheActiveLayer();
+    void pageOperationsAndFreshIds();
+    void aMasterPagePaintsUnderneathItsPage();
+    void masterPagesRoundTripAndADanglingOneIsDropped();
+    void placementReportsTheObjectsOwnBoxThroughARotation();
+    void resizingAboutAnAnchorHoldsThatAnchorStill();
+    void resizingWithoutScalingLineWeightsKeepsTheWeight();
+    void numericRotationAndShearAreAbsolute();
+    void aNumericResizeIsOneUndoEntry();
+    void pasteInPlaceAndPasteFormat();
+    void aligningToThePageUsesThePageBox();
+    void spacedDistributionEqualisesTheGaps();
+    void enterGroupResolvesAClickInsideTheGroup();
 };
 
 // ------------------------------------------------------------------- geom ---
@@ -2253,6 +2273,480 @@ void EngineTest::renderingTheSameSceneTwiceAtDifferentScales()
     // An invisible node is not drawn at either scale.
     d.pages[0].layers[0].children[0].visible = false;
     QCOMPARE(render(1.0).pixelColor(200, 150), QColor(Qt::white));
+}
+
+// -------------------------------------------------- objects, layers, pages ---
+
+void EngineTest::layerOperationsKeepTheStackingOrder()
+{
+    Editor ed;
+    const int bottom = ed.doc().page()->layers.first().id;
+
+    const int middle = ed.addLayer(QStringLiteral("Middle"));
+    const int top = ed.addLayer(QStringLiteral("Top"));
+    QCOMPARE(ed.doc().page()->layers.size(), 3);
+    // Each new layer goes above the active one and becomes active itself.
+    QCOMPARE(ed.doc().layer()->id, top);
+    QCOMPARE(ed.doc().page()->layers.at(0).id, bottom);
+    QCOMPARE(ed.doc().page()->layers.at(1).id, middle);
+    QCOMPARE(ed.doc().page()->layers.at(2).id, top);
+
+    ed.moveLayer(top, -2);
+    QCOMPARE(ed.doc().page()->layers.at(0).id, top);
+    QCOMPARE(ed.doc().layer()->id, top); // the active layer travels with it
+
+    ed.moveLayer(top, 99); // clamped, not wrapped
+    QCOMPARE(ed.doc().page()->layers.at(2).id, top);
+
+    // Merge Down: the upper layer's objects land on top of the lower one's.
+    ed.setActiveLayer(middle);
+    Node lower = rect(0, 0, 10, 10);
+    lower.name.clear(); // addNode names an unnamed node after the command
+    ed.addNode(lower, QStringLiteral("lower"));
+    ed.setActiveLayer(top);
+    Node upper = rect(0, 0, 10, 10);
+    upper.name.clear();
+    ed.addNode(upper, QStringLiteral("upper"));
+    ed.mergeLayerDown(top);
+    QCOMPARE(ed.doc().page()->layers.size(), 2);
+    const Layer *merged = ed.doc().layer();
+    QCOMPARE(merged->id, middle);
+    QCOMPARE(merged->children.size(), 2);
+    QCOMPARE(merged->children.at(0).name, QStringLiteral("lower"));
+    QCOMPARE(merged->children.at(1).name, QStringLiteral("upper"));
+
+    ed.duplicateLayer(middle);
+    QCOMPARE(ed.doc().page()->layers.size(), 3);
+    // A duplicate's objects are new objects, not the same ones twice.
+    const QVector<int> ids = allIds(ed.doc());
+    QSet<int> unique(ids.cbegin(), ids.cend());
+    QCOMPARE(unique.size(), ids.size());
+}
+
+void EngineTest::aPageAlwaysKeepsOneLayer()
+{
+    Editor ed;
+    const int only = ed.doc().page()->layers.first().id;
+    ed.deleteLayer(only);
+    QCOMPARE(ed.doc().page()->layers.size(), 1);
+    QVERIFY(!ed.undoStack()->canUndo()); // a refused edit leaves no undo entry
+}
+
+void EngineTest::hidingOrLockingALayerDropsItsSelection()
+{
+    Editor ed;
+    const int lower = ed.doc().page()->layers.first().id;
+    ed.addNode(rect(0, 0, 10, 10), QStringLiteral("on lower"));
+    const int upperLayer = ed.addLayer();
+    const int kept = ed.addNode(rect(50, 0, 10, 10), QStringLiteral("on upper"));
+    ed.setSelection(allIds(ed.doc()));
+    QCOMPARE(ed.selection().size(), 2);
+
+    ed.setLayerVisible(lower, false);
+    QCOMPARE(ed.selection(), QVector<int>{kept});
+
+    ed.setLayerLocked(upperLayer, true);
+    QVERIFY(ed.selection().isEmpty());
+
+    // Undo brings the selection back with the layer state it belonged to.
+    ed.undoStack()->undo();
+    QCOMPARE(ed.selection(), QVector<int>{kept});
+}
+
+void EngineTest::movingAnObjectToAnotherLayerLeavesItWhereItWas()
+{
+    Editor ed;
+    const int lower = ed.doc().page()->layers.first().id;
+    const int id = ed.addNode(rect(40, 60, 20, 30), QStringLiteral("travels"));
+    const QRectF before = worldBounds(ed.doc(), id);
+    const int upper = ed.addLayer();
+
+    ed.setSelection({id});
+    ed.moveSelectionToLayer(upper);
+
+    const NodeRef r = locate(ed.doc(), id);
+    QVERIFY(r.isValid());
+    QCOMPARE(ed.doc().page()->layers.at(r.layer).id, upper);
+    QCOMPARE(worldBounds(ed.doc(), id), before);
+    QCOMPARE(ed.doc().page()->layers.at(0).id, lower);
+    QVERIFY(ed.doc().page()->layers.at(0).children.isEmpty());
+}
+
+void EngineTest::editAllLayersOffConfinesHitTestingToTheActiveLayer()
+{
+    Editor ed;
+    const int onActive = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("active"));
+    ed.addLayer();
+    const int elsewhere = ed.addNode(rect(200, 0, 100, 100), QStringLiteral("other"));
+    // Make the first layer active again; the second layer's object is still drawn.
+    ed.setActiveLayer(ed.doc().page()->layers.first().id);
+
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(250, 50), 4, 1.0), elsewhere);
+    ed.setEditAllLayers(false);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(250, 50), 4, 1.0), 0);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(50, 50), 4, 1.0), onActive);
+    // The marquee obeys the same rule, or the two would disagree.
+    QCOMPARE(Scene::hitTestRect(ed.doc(), QRectF(-10, -10, 400, 400)),
+             QVector<int>{onActive});
+}
+
+void EngineTest::pageOperationsAndFreshIds()
+{
+    Editor ed;
+    const int first = ed.doc().pages.first().id;
+    ed.addNode(rect(10, 10, 20, 20), QStringLiteral("on page 1"));
+
+    const int second = ed.addPage();
+    QCOMPARE(ed.doc().pages.size(), 2);
+    QCOMPARE(ed.doc().activePage, 1);
+    QVERIFY(ed.doc().page()->layers.first().children.isEmpty());
+    // A new page matches the one it came from.
+    QCOMPARE(ed.doc().pages.at(1).width, ed.doc().pages.at(0).width);
+
+    ed.setActivePage(0);
+    const int copy = ed.duplicatePage(first);
+    QCOMPARE(ed.doc().pages.size(), 3);
+    QCOMPARE(ed.doc().pages.at(1).id, copy);
+    QCOMPARE(ed.doc().pages.at(1).layers.first().children.size(), 1);
+    // The copy's objects, layers and guides are all new ids.
+    const QVector<int> ids = allIds(ed.doc());
+    QSet<int> unique(ids.cbegin(), ids.cend());
+    QCOMPARE(unique.size(), ids.size());
+    QVERIFY(ed.doc().pages.at(1).layers.first().id
+            != ed.doc().pages.at(0).layers.first().id);
+
+    ed.movePage(copy, 1);
+    QCOMPARE(ed.doc().pages.at(2).id, copy);
+
+    ed.deletePage(second);
+    QCOMPARE(ed.doc().pages.size(), 2);
+
+    // Switching page clears the selection: a selection on a page you cannot
+    // see is a trap.
+    ed.setActivePage(0);
+    ed.setSelection(QVector<int>{ed.doc().page()->layers.first().children.first().id});
+    QVERIFY(!ed.selection().isEmpty());
+    ed.setActivePage(1);
+    QVERIFY(ed.selection().isEmpty());
+}
+
+void EngineTest::aMasterPagePaintsUnderneathItsPage()
+{
+    Editor ed;
+    const int master = ed.addMaster();
+    QVERIFY(master > 0);
+
+    // Draw on the master: switch to editing it, add a node, switch back.
+    ed.setEditingMaster(true);
+    Node bg = rect(0, 0, 200, 200);
+    bg.fill = Paint::solid(Qt::red);
+    bg.stroke.paint = Paint::none();
+    ed.addNode(bg, QStringLiteral("master background"));
+    ed.setEditingMaster(false);
+    ed.assignMaster(master);
+    QCOMPARE(ed.doc().page()->master, master);
+
+    const auto render = [&] {
+        QImage img(100, 100, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        Scene::paintArtwork(&p, ed.doc(), QTransform());
+        p.end();
+        return img;
+    };
+    QCOMPARE(render().pixelColor(50, 50), QColor(Qt::red));
+
+    // A master's own objects are not selectable from the page.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(50, 50), 4, 1.0), 0);
+
+    // Removing the assignment removes the paint.
+    ed.assignMaster(0);
+    QCOMPARE(render().pixelColor(50, 50), QColor(Qt::white));
+
+    // And a master never paints a master under itself.
+    ed.assignMaster(master);
+    ed.setEditingMaster(true);
+    QCOMPARE(render().pixelColor(50, 50), QColor(Qt::red)); // its own node
+    QVERIFY(!ed.doc().activeMaster());
+}
+
+void EngineTest::masterPagesRoundTripAndADanglingOneIsDropped()
+{
+    Editor ed;
+    const int master = ed.addMaster();
+    ed.setEditingMaster(true);
+    ed.addNode(rect(5, 5, 50, 50), QStringLiteral("on the master"));
+    ed.setEditingMaster(false);
+    ed.assignMaster(master);
+
+    QString err;
+    const QByteArray bytes = Jai::write(ed.doc(), {});
+    QVERIFY(!bytes.isEmpty());
+
+    Document back;
+    QVector<int> sel;
+    QStringList warnings;
+    QVERIFY2(Jai::read(bytes, &back, &sel, &err, &warnings), qPrintable(err));
+    QCOMPARE(back.masters.size(), 1);
+    QCOMPARE(back.masters.first().layers.first().children.size(), 1);
+    QCOMPARE(back.pages.first().master, back.masters.first().id);
+    QVERIFY(warnings.isEmpty());
+
+    // A master id that does not resolve is dropped and said so, not kept as a
+    // dangling reference that silently paints nothing.
+    Document broken = ed.doc();
+    broken.masters.clear();
+    const QByteArray badBytes = Jai::write(broken, {});
+    Document loaded;
+    warnings.clear();
+    QVERIFY(Jai::read(badBytes, &loaded, &sel, &err, &warnings));
+    QCOMPARE(loaded.pages.first().master, 0);
+    QCOMPARE(warnings.size(), 1);
+}
+
+void EngineTest::placementReportsTheObjectsOwnBoxThroughARotation()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(10, 20, 120, 80), QStringLiteral("box"));
+    ed.setSelection({id});
+
+    Editor::Placement p = ed.placement(Editor::Anchor::TopLeft);
+    QVERIFY(p.valid);
+    QVERIFY(p.oriented);
+    QVERIFY(nearly(p.w, 120));
+    QVERIFY(nearly(p.h, 80));
+    QVERIFY(nearly(p.pos, QPointF(10, 20)));
+
+    ed.transformAboutCentre(Geom::rotate(30), QStringLiteral("Rotate"));
+    p = ed.placement(Editor::Anchor::TopLeft);
+    // The object's own size, not the larger axis-aligned box it now covers.
+    QVERIFY(nearly(p.w, 120, 1e-6));
+    QVERIFY(nearly(p.h, 80, 1e-6));
+    QVERIFY(nearly(p.rotation, 30, 1e-6));
+    QVERIFY(worldBounds(ed.doc(), id).width() > 125);
+
+    // A multiple selection has no orientation to report, so it falls back to
+    // the axis-aligned union.
+    const int other = ed.addNode(rect(300, 20, 10, 10), QStringLiteral("other"));
+    ed.setSelection({id, other});
+    p = ed.placement(Editor::Anchor::TopLeft);
+    QVERIFY(!p.oriented);
+    QVERIFY(nearly(p.rotation, 0));
+    QVERIFY(nearly(p.w, worldBounds(ed.doc(), QVector<int>{id, other}).width()));
+}
+
+void EngineTest::resizingAboutAnAnchorHoldsThatAnchorStill()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(10, 20, 100, 50), QStringLiteral("box"));
+    ed.setSelection({id});
+
+    ed.setPlacementSize(200, 50, Editor::Anchor::TopLeft, true);
+    QRectF b = worldBounds(ed.doc(), id);
+    QVERIFY(nearly(b.topLeft(), QPointF(10, 20)));
+    QVERIFY(nearly(b.width(), 200));
+    QVERIFY(nearly(b.height(), 50));
+
+    // The bottom-right anchor holds the other corner instead.
+    ed.setPlacementSize(100, 50, Editor::Anchor::BottomRight, true);
+    b = worldBounds(ed.doc(), id);
+    QVERIFY(nearly(b.bottomRight(), QPointF(210, 70)));
+    QVERIFY(nearly(b.width(), 100));
+
+    // A rotated object resizes along its own axis, not the screen's.
+    ed.setPlacementRotation(90, Editor::Anchor::Centre);
+    ed.setPlacementSize(40, 50, Editor::Anchor::Centre, true);
+    const Editor::Placement p = ed.placement(Editor::Anchor::Centre);
+    QVERIFY(nearly(p.w, 40, 1e-6));
+    QVERIFY(nearly(p.h, 50, 1e-6));
+    // Which on screen is 50 wide and 40 tall, because it is turned a quarter.
+    b = worldBounds(ed.doc(), id);
+    QVERIFY(nearly(b.width(), 50, 1e-6));
+    QVERIFY(nearly(b.height(), 40, 1e-6));
+}
+
+void EngineTest::resizingWithoutScalingLineWeightsKeepsTheWeight()
+{
+    Editor ed;
+    Node n = rect(0, 0, 100, 50);
+    n.stroke.width = 2;
+    const int id = ed.addNode(n, QStringLiteral("box"));
+    ed.setSelection({id});
+
+    // Scaled: the width stays 2 in local units and therefore doubles on screen.
+    ed.setPlacementSize(200, 100, Editor::Anchor::TopLeft, true);
+    QVERIFY(nearly(find(ed.doc(), id)->stroke.width, 2));
+
+    // Not scaled: the width is divided back out, so the outline looks the same.
+    ed.setPlacementSize(400, 200, Editor::Anchor::TopLeft, false);
+    QVERIFY(nearly(find(ed.doc(), id)->stroke.width, 1));
+}
+
+void EngineTest::numericRotationAndShearAreAbsolute()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 100, 50), QStringLiteral("box"));
+    ed.setSelection({id});
+
+    ed.setPlacementRotation(45, Editor::Anchor::Centre);
+    QVERIFY(nearly(ed.placement().rotation, 45, 1e-6));
+    // Asking for the angle it is already at does nothing at all.
+    const int entries = ed.undoStack()->index();
+    ed.setPlacementRotation(45, Editor::Anchor::Centre);
+    QCOMPARE(ed.undoStack()->index(), entries);
+    // And it is absolute, not cumulative.
+    ed.setPlacementRotation(10, Editor::Anchor::Centre);
+    QVERIFY(nearly(ed.placement().rotation, 10, 1e-6));
+
+    ed.setPlacementSkew(20, Editor::Anchor::Centre);
+    QVERIFY(nearly(ed.placement().skewX, 20, 1e-6));
+    ed.setPlacementSkew(-30, Editor::Anchor::Centre);
+    QVERIFY(nearly(ed.placement().skewX, -30, 1e-6));
+    // The rotation survived the shear: they are separate fields of the same
+    // decomposition, not two ways of writing the matrix.
+    QVERIFY(nearly(ed.placement().rotation, 10, 1e-6));
+}
+
+void EngineTest::aNumericResizeIsOneUndoEntry()
+{
+    Editor ed;
+    Node n = rect(0, 0, 100, 50);
+    n.stroke.width = 2;
+    const int id = ed.addNode(n, QStringLiteral("box"));
+    ed.setSelection({id});
+
+    const int before = ed.undoStack()->index();
+    // Not scaling the line weights takes two passes over the nodes; it is still
+    // one thing the user did.
+    ed.setPlacementSize(200, 100, Editor::Anchor::TopLeft, false);
+    QCOMPARE(ed.undoStack()->index(), before + 1);
+
+    ed.undoStack()->undo();
+    QVERIFY(nearly(worldBounds(ed.doc(), id).width(), 100));
+    QVERIFY(nearly(find(ed.doc(), id)->stroke.width, 2));
+
+    // Two resizes are two entries, not one merged pair.
+    ed.undoStack()->redo();
+    ed.setPlacementSize(300, 100, Editor::Anchor::TopLeft, false);
+    QCOMPARE(ed.undoStack()->index(), before + 2);
+}
+
+void EngineTest::pasteInPlaceAndPasteFormat()
+{
+    Editor ed;
+    Node red = rect(10, 10, 40, 40);
+    red.fill = Paint::solid(Qt::red);
+    red.stroke.width = 5;
+    const int source = ed.addNode(red, QStringLiteral("red"));
+    const int plain = ed.addNode(rect(100, 10, 40, 40), QStringLiteral("plain"));
+
+    ed.setSelection({source});
+    ed.copySelection();
+    ed.pasteInPlace();
+    QCOMPARE(ed.selection().size(), 1);
+    const int pasted = ed.selection().first();
+    QVERIFY(pasted != source);
+    // In place means exactly in place.
+    QCOMPARE(worldBounds(ed.doc(), pasted), worldBounds(ed.doc(), source));
+
+    // Paste offsets; paste in place does not.
+    ed.paste();
+    QVERIFY(worldBounds(ed.doc(), ed.selection().first()).left() > 10);
+
+    // Paste Format takes the style and leaves every geometry alone.
+    const QRectF was = worldBounds(ed.doc(), plain);
+    ed.setSelection({plain});
+    ed.pasteFormat();
+    const Node *n = find(ed.doc(), plain);
+    QCOMPARE(n->fill.colour.rgb(), QColor(Qt::red).rgb());
+    QVERIFY(nearly(n->stroke.width, 5));
+    QCOMPARE(worldBounds(ed.doc(), plain), was);
+}
+
+void EngineTest::aligningToThePageUsesThePageBox()
+{
+    Editor ed;
+    ed.setPageSize(800, 600);
+    const int id = ed.addNode(rect(10, 10, 100, 50), QStringLiteral("box"));
+    ed.setSelection({id});
+
+    // One object cannot be aligned against its own box…
+    ed.alignSelection(Editor::Align::Right, Editor::Relative::Selection);
+    QVERIFY(nearly(worldBounds(ed.doc(), id).left(), 10));
+
+    // …but it can against the page.
+    ed.alignSelection(Editor::Align::Right, Editor::Relative::Page);
+    QVERIFY(nearly(worldBounds(ed.doc(), id).right(), 800));
+    ed.alignSelection(Editor::Align::Bottom, Editor::Relative::Page);
+    QVERIFY(nearly(worldBounds(ed.doc(), id).bottom(), 600));
+
+    // The margins box is inset by the page's own margins.
+    ed.alignSelection(Editor::Align::Left, Editor::Relative::Margins);
+    QVERIFY(nearly(worldBounds(ed.doc(), id).left(), ed.doc().page()->margins.left));
+
+    // Aligning to the last selected object leaves that object alone.
+    const int anchor = ed.addNode(rect(500, 400, 10, 10), QStringLiteral("ruler"));
+    ed.setSelection({id, anchor});
+    ed.alignSelection(Editor::Align::Left, Editor::Relative::Last);
+    QVERIFY(nearly(worldBounds(ed.doc(), anchor).left(), 500));
+    QVERIFY(nearly(worldBounds(ed.doc(), id).left(), 500));
+}
+
+void EngineTest::spacedDistributionEqualisesTheGaps()
+{
+    Editor ed;
+    const int a = ed.addNode(rect(0, 0, 10, 10), QStringLiteral("a"));
+    const int b = ed.addNode(rect(100, 0, 20, 10), QStringLiteral("b"));
+    const int c = ed.addNode(rect(200, 0, 30, 10), QStringLiteral("c"));
+    ed.setSelection({a, b, c});
+
+    // Centres equally spaced: the middle centre lands halfway between the
+    // outer two, which with unequal widths leaves unequal gaps.
+    ed.distributeSelection(true, false);
+    QVERIFY(nearly(worldBounds(ed.doc(), b).center().x(), 110, 1e-6));
+
+    // Spaced: the *gaps* are equal instead. Span 0–230, 60 of ink, so each of
+    // the two gaps is 85.
+    ed.distributeSelection(true, true);
+    const QRectF ba = worldBounds(ed.doc(), a);
+    const QRectF bb = worldBounds(ed.doc(), b);
+    const QRectF bc = worldBounds(ed.doc(), c);
+    QVERIFY(nearly(bb.left() - ba.right(), 85, 1e-6));
+    QVERIFY(nearly(bc.left() - bb.right(), 85, 1e-6));
+    // The outermost two did not move.
+    QVERIFY(nearly(ba.left(), 0));
+    QVERIFY(nearly(bc.right(), 230));
+}
+
+void EngineTest::enterGroupResolvesAClickInsideTheGroup()
+{
+    Editor ed;
+    const int one = ed.addNode(rect(0, 0, 40, 40), QStringLiteral("one"));
+    const int two = ed.addNode(rect(60, 0, 40, 40), QStringLiteral("two"));
+    ed.setSelection({one, two});
+    ed.groupSelection();
+    QCOMPARE(ed.selection().size(), 1);
+    const int group = ed.selection().first();
+
+    // Outside a group context, a click on a member selects the group.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(20, 20), 4, 1.0), group);
+    QCOMPARE(Scene::hitTestInGroup(ed.doc(), group, QPointF(20, 20), 4, 1.0), one);
+    QCOMPARE(Scene::hitTestInGroup(ed.doc(), group, QPointF(80, 20), 4, 1.0), two);
+    QCOMPARE(Scene::hitTestInGroup(ed.doc(), group, QPointF(50, 20), 4, 1.0), 0);
+
+    QVERIFY(ed.enterGroup());
+    QCOMPARE(ed.groupContext(), group);
+    QCOMPARE(ed.selection().size(), 1);
+    QVERIFY(ed.selection().first() != group); // something *inside* is selected
+
+    QVERIFY(ed.leaveGroup());
+    QCOMPARE(ed.groupContext(), 0);
+    QCOMPARE(ed.selection(), QVector<int>{group});
+    QVERIFY(!ed.leaveGroup()); // nothing left to leave
+
+    // Only a single group can be entered.
+    ed.setSelection({});
+    QVERIFY(!ed.enterGroup());
 }
 
 QTEST_MAIN(EngineTest)

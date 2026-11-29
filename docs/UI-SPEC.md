@@ -172,7 +172,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · — · Preview in Browser · — · Exit |
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
 | **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen |
-| **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
+| **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
 | **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
 | **Tools** | Create Contour… (g. 78) · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
@@ -1161,9 +1161,9 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 
 | Control | Type | Values |
 | --- | --- | --- |
-| X, Y | `spin` ×2 | position of the chosen anchor |
+| X, Y | `spin` ×2 | position of the chosen anchor, length ±1e6 |
 | Anchor | `anchor` | which bounding-box point X/Y refer to |
-| W, H | `spin` ×2 | size |
+| W, H | `spin` ×2 | size, length > 0 |
 | Lock aspect | `tgl` | |
 | Rotation | `spin` | −180.0…180.0° |
 | Shear X, Shear Y | `spin` ×2 | −89.0…89.0° |

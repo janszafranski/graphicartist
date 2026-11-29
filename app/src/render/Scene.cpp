@@ -216,19 +216,31 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
 
 } // namespace
 
-void paintArtwork(QPainter *p, const Document &d, const QTransform &base)
+void paintPage(QPainter *p, const Document &d, const Page &page, const QTransform &base)
 {
-    const Page *page = d.page();
-    if (!page)
-        return;
     // Whatever the caller already set up stays in force: the base matrix is
     // composed onto it rather than replacing it.
     const QTransform host = Geom::mul(p->worldTransform(), base);
-    for (const Layer &l : page->layers) {
-        if (!l.visible)
-            continue;
-        for (const Node &n : l.children)
-            paintOne(p, n, host, 1.0);
+    const auto layers = [&](const Page &src) {
+        for (const Layer &l : src.layers) {
+            if (!l.visible)
+                continue;
+            for (const Node &n : l.children)
+                paintOne(p, n, host, 1.0);
+        }
+    };
+    // The master is underneath, which is the whole point of one.
+    if (const Page *m = d.masterById(page.master))
+        layers(*m);
+    layers(page);
+}
+
+void paintArtwork(QPainter *p, const Document &d, const QTransform &base)
+{
+    if (const Page *page = d.page()) {
+        // While a master is being edited it *is* the active page, and
+        // Document::masterById(0) is null, so it paints alone.
+        paintPage(p, d, *page, base);
     }
 }
 
@@ -247,10 +259,29 @@ int hitTest(const Document &d, QPointF docPt, qreal screenTolerance, qreal zoom)
         const Layer &l = page->layers.at(li);
         if (!l.visible || l.locked)
             continue;
+        // Edit All Layers off means exactly this: the other layers are still
+        // drawn, but nothing on them can be picked up (§10.3, Layers).
+        if (!d.editAllLayers && li != page->activeLayer)
+            continue;
         for (int i = l.children.size() - 1; i >= 0; --i) {
             if (const int id = hitNode(l.children.at(i), QTransform(), docPt, tolDoc))
                 return id;
         }
+    }
+    return 0;
+}
+
+int hitTestInGroup(const Document &d, int groupId, QPointF docPt, qreal screenTolerance,
+                   qreal zoom)
+{
+    const Node *g = find(d, groupId);
+    if (!g || g->type != NodeType::Group)
+        return 0;
+    const qreal tolDoc = screenTolerance / qMax(1e-6, zoom);
+    const QTransform world = worldTransform(d, groupId);
+    for (int i = g->children.size() - 1; i >= 0; --i) {
+        if (const int id = hitNode(g->children.at(i), world, docPt, tolDoc))
+            return id;
     }
     return 0;
 }
@@ -262,8 +293,11 @@ QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
     if (!page)
         return out;
     const QRectF r = docRect.normalized();
-    for (const Layer &l : page->layers) {
+    for (int li = 0; li < page->layers.size(); ++li) {
+        const Layer &l = page->layers.at(li);
         if (!l.visible || l.locked)
+            continue;
+        if (!d.editAllLayers && li != page->activeLayer)
             continue;
         for (const Node &n : l.children) {
             if (!n.visible)

@@ -88,15 +88,15 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## E. Objects, layers, pages `P4`
 
-- [ ] Copy/paste/cut/delete, paste in place, paste format (p. 66)
-- [ ] Resize with/without proportion, scale line weights and effects option (p. 67)
-- [ ] Rotate, shear, flip; proportional multi-object transform (p. 68, 73)
-- [ ] Group / ungroup / enter group
-- [ ] Align and distribute panel (p. 81)
-- [ ] Z-order: front/back/forward/backward (p. 82)
-- [ ] Layers panel: add, reorder, lock, hide, rename, move objects between layers (p. 83)
-- [ ] Multi-page documents, add/delete/reorder pages, master pages (p. 22)
-- [ ] Arrange panel, Transform panel with numeric X/Y/W/H/rotation/shear
+- [x] Copy/paste/cut/delete, paste in place, paste format (p. 66) — Paste Special is not in
+- [ ] Resize with/without proportion, scale line weights and effects option (p. 67) — resize, proportion and **scale line weights** are in and driven by the test; the **effects** half has nothing behind it until §H, so this stays unticked
+- [x] Rotate, shear, flip; proportional multi-object transform (p. 68, 73) — shear is x-shear only; see `docs/FORMATS.md` §14.3
+- [x] Group / ungroup / enter group
+- [x] Align and distribute panel (p. 81)
+- [x] Z-order: front/back/forward/backward (p. 82)
+- [x] Layers panel: add, reorder, lock, hide, rename, move objects between layers (p. 83) — reorder is from the panel menu, not by drag
+- [x] Multi-page documents, add/delete/reorder pages, master pages (p. 22) — Page Manager (bulk insert/delete) is not in
+- [x] Arrange panel, Transform panel with numeric X/Y/W/H/rotation/shear
 
 ## F. Text `P4`
 

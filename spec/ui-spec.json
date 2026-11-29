@@ -731,7 +731,23 @@
           "kind": "submenu",
           "label": "Master Page",
           "id": "master-page",
-          "items": [],
+          "items": [
+            {
+              "kind": "item",
+              "label": "New",
+              "id": "new"
+            },
+            {
+              "kind": "item",
+              "label": "Delete",
+              "id": "delete"
+            },
+            {
+              "kind": "item",
+              "label": "Edit Masters",
+              "id": "edit-masters"
+            }
+          ],
           "ref": null
         },
         {
@@ -7295,7 +7311,7 @@
             "type": "spin",
             "count": 2,
             "extra": [],
-            "values": "position of the chosen anchor"
+            "values": "position of the chosen anchor, length ±1e6"
           },
           {
             "label": "Anchor",
@@ -7309,7 +7325,7 @@
             "type": "spin",
             "count": 2,
             "extra": [],
-            "values": "size"
+            "values": "size, length > 0"
           },
           {
             "label": "Lock aspect",
@@ -7674,7 +7690,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 156,
+    "menuItems": 159,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,

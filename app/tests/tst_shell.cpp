@@ -11,6 +11,7 @@
 
 #include "CanvasView.h"
 #include "ColourWidgets.h"
+#include "DocWidgets.h"
 #include "ContextBar.h"
 #include "Controls.h"
 #include "IconLoader.h"
@@ -38,6 +39,9 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QPixmap>
+#include <QDoubleSpinBox>
+#include <QTreeWidget>
+#include <QListWidget>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -168,6 +172,17 @@ private slots:
     void aGradientFillRendersAsARampOnTheCanvas();
     void thePanelsFollowTheSelection();
     void theInertPanelControlsAreTheOnesWeSaidTheyAre();
+
+    // Objects, layers and pages.
+    void theLayersPanelDrivesTheLayerStack();
+    void theObjectTreeSelectsOnTheCanvas();
+    void thePagesPanelAddsAndSwitchesPages();
+    void theTransformPanelMovesAndResizesTheSelection();
+    void theAlignPanelAlignsToWhatItSays();
+    void thePointerRowsNumericFieldsMoveTheSelection();
+    void enterGroupFromTheArrangeMenu();
+    void theClipboardMenuItemsDoTheirJob();
+    void theArrangePanelOrdersAndFlips();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -1695,11 +1710,14 @@ void ShellTest::thePanelsFollowTheSelection()
 
 void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
 {
-    // Every control in these four panels is either connected to the document or
+    // Every control in these nine panels is either connected to the document or
     // on this list. Adding a control to the spec and forgetting to wire it then
     // shows up here rather than as a widget that quietly does nothing.
     for (const QString &panel : {QStringLiteral("Colour"), QStringLiteral("Swatch"),
-                                 QStringLiteral("Line"), QStringLiteral("Transparency")}) {
+                                 QStringLiteral("Line"), QStringLiteral("Transparency"),
+                                 QStringLiteral("Layers"), QStringLiteral("Pages"),
+                                 QStringLiteral("Arrange"), QStringLiteral("Align"),
+                                 QStringLiteral("Transform")}) {
         m_w->studio()->showPanel(panel);
     }
     qApp->processEvents();
@@ -1710,13 +1728,22 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
             {QStringLiteral("Line"),
              {QStringLiteral("Pressure profile")}},
             {QStringLiteral("Transparency"), {}},
+            {QStringLiteral("Layers"), {}},
+            {QStringLiteral("Pages"), {QStringLiteral("Page Manager…")}},
+            {QStringLiteral("Arrange"), {QStringLiteral("Create Contour…")}},
+            {QStringLiteral("Align"), {}},
+            {QStringLiteral("Transform"),
+             {QStringLiteral("Scale effects")}},
     };
     for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
         QStringList inert = m_w->panels()->inertLabels(it.key());
         inert.sort();
         QStringList want = it.value();
         want.sort();
-        QCOMPARE(inert, want);
+        QVERIFY2(inert == want,
+                 qPrintable(QStringLiteral("%1: inert is [%2], expected [%3]")
+                                    .arg(it.key(), inert.join(QStringLiteral(", ")),
+                                         want.join(QStringLiteral(", ")))));
     }
 }
 
@@ -1788,6 +1815,496 @@ void ShellTest::cleanupTestCase()
     QVERIFY2(missingIcons.isEmpty(),
              qPrintable(QStringLiteral("the spec names icons that are not in assets/icons: %1")
                             .arg(missingIcons.join(QStringLiteral(", ")))));
+}
+
+// ---------------------------------------------- objects, layers and pages ---
+
+void ShellTest::theLayersPanelDrivesTheLayerStack()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+
+    auto *tree = qobject_cast<LayerTree *>(
+            panelControl(QStringLiteral("Layers"), QStringLiteral("Layer list")));
+    QVERIFY(tree);
+    QCOMPARE(tree->topLevelItemCount(), 1);
+    shot(m_w, QStringLiteral("30-layers-panel"));
+
+    // Add, through the panel's own button.
+    auto *add = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Layers"),
+                         QStringLiteral("Add / Delete / Duplicate / Merge Down"),
+                         QStringLiteral("Add")));
+    QVERIFY(add);
+    QTest::mouseClick(add, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().page()->layers.size(), 2);
+    QCOMPARE(tree->topLevelItemCount(), 2);
+    // The new layer is active, and top of the stack is the first row.
+    QCOMPARE(tree->currentLayerId(), m_w->editor()->doc().layer()->id);
+    QCOMPARE(tree->topLevelItem(0)->data(0, Qt::UserRole + 1).toInt(),
+             m_w->editor()->doc().layer()->id);
+
+    // The visibility checkbox is a real checkbox and hides the layer. The row
+    // is re-fetched each time: the panel rebuilds the tree when the stack
+    // changes, so a pointer held across an edit is not safe to reuse.
+    tree->topLevelItem(1)->setCheckState(0, Qt::Unchecked);
+    qApp->processEvents();
+    QVERIFY(!m_w->editor()->doc().page()->layers.first().visible);
+    // And hiding it dropped the selection that was on it.
+    QVERIFY(m_w->editor()->selection().isEmpty());
+
+    tree->topLevelItem(1)->setCheckState(0, Qt::Checked);
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->doc().page()->layers.first().visible);
+
+    // Renaming a row renames the layer.
+    tree->topLevelItem(0)->setText(2, QStringLiteral("Overlay"));
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().layer()->name, QStringLiteral("Overlay"));
+
+    // The panel menu reorders layers and moves objects between them.
+    auto *panelMenu = qobject_cast<QToolButton *>(
+            panelControl(QStringLiteral("Layers"), QStringLiteral("Panel menu")));
+    QVERIFY(panelMenu);
+    QVERIFY(panelMenu->menu());
+    const auto entry = [panelMenu](const QString &text) -> QAction * {
+        for (QAction *a : panelMenu->menu()->actions()) {
+            if (a->text() == text)
+                return a;
+        }
+        return nullptr;
+    };
+    const int top = m_w->editor()->doc().layer()->id;
+    QAction *down = entry(QStringLiteral("Move Layer Down"));
+    QVERIFY(down);
+    down->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().page()->layers.first().id, top);
+
+    // Move the object up to the other layer, through the same menu.
+    const int object = Doc::allIds(m_w->editor()->doc()).first();
+    m_w->editor()->setSelection({object});
+    tree->setCurrentItem(tree->topLevelItem(0)); // the layer it is going to
+    qApp->processEvents();
+    QAction *move = entry(QStringLiteral("Move Objects to Layer…"));
+    QVERIFY(move);
+    move->trigger();
+    qApp->processEvents();
+    const Doc::NodeRef where = Doc::locate(m_w->editor()->doc(), object);
+    QVERIFY(where.isValid());
+    QCOMPARE(m_w->editor()->doc().page()->layers.at(where.layer).id,
+             tree->currentLayerId());
+
+    // Merge Down takes the stack back to one layer, keeping the objects.
+    auto *merge = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Layers"),
+                         QStringLiteral("Add / Delete / Duplicate / Merge Down"),
+                         QStringLiteral("Merge Down")));
+    QVERIFY(merge);
+    QTest::mouseClick(merge, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().page()->layers.size(), 1);
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), 1);
+}
+
+void ShellTest::theObjectTreeSelectsOnTheCanvas()
+{
+    reset();
+    const int first = drawARectangle(QRectF(60, 60, 80, 60));
+    const int second = drawARectangle(QRectF(200, 60, 80, 60));
+    QVERIFY(first && second);
+
+    auto *tree = qobject_cast<ObjectTree *>(
+            panelControl(QStringLiteral("Layers"), QStringLiteral("Object tree")));
+    QVERIFY(tree);
+    QCOMPARE(tree->topLevelItemCount(), 2);
+    // Front-most first, so the top row is the object drawn last.
+    QCOMPARE(tree->topLevelItem(0)->data(0, Qt::UserRole + 1).toInt(), second);
+
+    tree->clearSelection();
+    tree->topLevelItem(1)->setSelected(true);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selection(), QVector<int>{first});
+
+    // Unchecking a row hides that object, and the canvas stops drawing it.
+    tree->topLevelItem(1)->setCheckState(0, Qt::Unchecked);
+    qApp->processEvents();
+    QVERIFY(!Doc::find(m_w->editor()->doc(), first)->visible);
+}
+
+void ShellTest::thePagesPanelAddsAndSwitchesPages()
+{
+    reset();
+    drawARectangle(QRectF(60, 60, 200, 160));
+
+    auto *list = qobject_cast<PageList *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("Thumbnail list")));
+    QVERIFY(list);
+    QCOMPARE(list->count(), 1);
+
+    // The thumbnail is a real picture of the page, not a placeholder.
+    const QPixmap thumb = list->item(0)->icon().pixmap(64, 96);
+    QVERIFY(!thumb.isNull());
+    QSet<QRgb> colours;
+    const QImage img = thumb.toImage();
+    for (int y = 0; y < img.height(); y += 3) {
+        for (int x = 0; x < img.width(); x += 3)
+            colours.insert(img.pixel(x, y));
+    }
+    QVERIFY2(colours.size() > 1, "the page thumbnail is a flat colour");
+
+    auto *add = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("Add / Duplicate / Delete"),
+                         QStringLiteral("Add")));
+    QVERIFY(add);
+    QTest::mouseClick(add, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 2);
+    QCOMPARE(list->count(), 2);
+    QCOMPARE(m_w->editor()->doc().activePage, 1);
+    shot(m_w, QStringLiteral("31-pages-panel"));
+
+    // Clicking a row switches page, and the status bar says which.
+    list->setCurrentRow(0);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().activePage, 0);
+
+    // Renaming a row renames the page.
+    list->item(0)->setText(QStringLiteral("Cover"));
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.first().name, QStringLiteral("Cover"));
+
+    // Master Pages is the other half of the View radio, and switching to it
+    // shows the masters rather than the pages.
+    auto *masters = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("View"),
+                         QStringLiteral("Master Pages")));
+    QVERIFY(masters);
+    QTest::mouseClick(masters, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->doc().editingMaster);
+    QCOMPARE(m_w->editor()->doc().masters.size(), 1);
+    QCOMPARE(list->count(), 1);
+
+    auto *pages = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("View"),
+                         QStringLiteral("Pages")));
+    QVERIFY(pages);
+    QTest::mouseClick(pages, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!m_w->editor()->doc().editingMaster);
+    QCOMPARE(list->count(), 2);
+
+    // Delete takes it back to one page, and refuses to go below that.
+    auto *del = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("Add / Duplicate / Delete"),
+                         QStringLiteral("Delete")));
+    QVERIFY(del);
+    QTest::mouseClick(del, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 1);
+    QTest::mouseClick(del, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 1);
+
+    // And the master can be assigned to the page from the same panel.
+    auto *assign = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("Assign Master")));
+    QVERIFY(assign);
+    QCOMPARE(assign->count(), 2); // None, plus the one master
+    assign->setCurrentIndex(1);
+    Q_EMIT assign->activated(1);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().page()->master, m_w->editor()->doc().masters.first().id);
+}
+
+void ShellTest::theTransformPanelMovesAndResizesTheSelection()
+{
+    reset();
+    const int id = drawARectangle(QRectF(100, 100, 200, 100));
+    QVERIFY(id);
+
+    const Geom::Unit u = m_w->editor()->doc().units;
+    const auto box = [this](const char *label, const char *member) {
+        return qobject_cast<QDoubleSpinBox *>(
+                panelControl(QStringLiteral("Transform"), QLatin1String(label),
+                             QLatin1String(member)));
+    };
+
+    // "X, Y" is one row of the spec table and two fields on screen.
+    auto *x = box("X, Y", "X");
+    auto *y = box("X, Y", "Y");
+    auto *w = box("W, H", "W");
+    auto *h = box("W, H", "H");
+    QVERIFY(x && y && w && h);
+    QVERIFY(x != y);
+    shot(m_w, QStringLiteral("32-transform-panel"));
+
+    // They show the selection, in the document's own units.
+    const QRectF before = Doc::worldBounds(m_w->editor()->doc(), id);
+    QVERIFY(qAbs(x->value() - Geom::toUnit(before.left(), u)) < 0.2);
+    QVERIFY(qAbs(w->value() - Geom::toUnit(before.width(), u)) < 0.2);
+
+    // And typing into one moves the object.
+    x->setValue(Geom::toUnit(400, u));
+    qApp->processEvents();
+    QVERIFY2(qAbs(Doc::worldBounds(m_w->editor()->doc(), id).left() - 400) < 1.0,
+             qPrintable(QString::number(
+                     Doc::worldBounds(m_w->editor()->doc(), id).left())));
+
+    // Resizing holds the anchor — the top-left by default.
+    w->setValue(Geom::toUnit(50, u));
+    qApp->processEvents();
+    QRectF now = Doc::worldBounds(m_w->editor()->doc(), id);
+    QVERIFY(qAbs(now.width() - 50) < 1.0);
+    QVERIFY(qAbs(now.left() - 400) < 1.0);
+    QVERIFY(qAbs(now.height() - before.height()) < 1.0); // H untouched
+
+    // Lock aspect makes H follow W.
+    auto *lock = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Transform"), QStringLiteral("Lock aspect")));
+    QVERIFY(lock);
+    lock->setChecked(true);
+    qApp->processEvents();
+    const qreal ratio = now.height() / now.width();
+    w->setValue(Geom::toUnit(100, u));
+    qApp->processEvents();
+    now = Doc::worldBounds(m_w->editor()->doc(), id);
+    QVERIFY2(qAbs(now.height() / now.width() - ratio) < 0.05,
+             qPrintable(QStringLiteral("aspect went from %1 to %2")
+                                .arg(ratio)
+                                .arg(now.height() / now.width())));
+
+    // The anchor pad changes which corner a resize holds still.
+    auto *pad = qobject_cast<AnchorPad *>(
+            panelControl(QStringLiteral("Transform"), QStringLiteral("Anchor")));
+    QVERIFY(pad);
+    pad->setAnchor(8); // bottom-right
+    qApp->processEvents();
+    const QPointF corner = Doc::worldBounds(m_w->editor()->doc(), id).bottomRight();
+    lock->setChecked(false);
+    w->setValue(w->value() / 2);
+    qApp->processEvents();
+    now = Doc::worldBounds(m_w->editor()->doc(), id);
+    QVERIFY2((now.bottomRight() - corner).manhattanLength() < 2.0,
+             "the bottom-right anchor did not hold its corner");
+}
+
+void ShellTest::theAlignPanelAlignsToWhatItSays()
+{
+    reset();
+    const int id = drawARectangle(QRectF(80, 80, 120, 60));
+    QVERIFY(id);
+
+    auto *relative = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Align"), QStringLiteral("Relative to")));
+    QVERIFY(relative);
+    auto *right = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Align"), QStringLiteral("Align"),
+                         QStringLiteral("right")));
+    QVERIFY(right);
+
+    // Against the selection's own box, one object has nothing to align to.
+    relative->setCurrentText(QStringLiteral("Selection"));
+    QTest::mouseClick(right, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(qAbs(Doc::worldBounds(m_w->editor()->doc(), id).left() - 80) < 1.0);
+
+    // Against the page, it moves to the page's right edge.
+    relative->setCurrentText(QStringLiteral("Page"));
+    QTest::mouseClick(right, Qt::LeftButton);
+    qApp->processEvents();
+    const qreal pageRight = m_w->editor()->doc().page()->width;
+    QVERIFY2(qAbs(Doc::worldBounds(m_w->editor()->doc(), id).right() - pageRight) < 1.0,
+             qPrintable(QString::number(
+                     Doc::worldBounds(m_w->editor()->doc(), id).right())));
+}
+
+void ShellTest::thePointerRowsNumericFieldsMoveTheSelection()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 120, 160, 80));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    qApp->processEvents();
+
+    // §7.1's X/Y/W/H/Rotation/Shear. These were display-only until now.
+    const auto box = [this](const char *label) {
+        return qobject_cast<QDoubleSpinBox *>(
+                m_w->contextToolbar()->control(QLatin1String(label), QLatin1String("")));
+    };
+    auto *x = box("X");
+    auto *w = box("W");
+    auto *rotation = box("Rotation");
+    QVERIFY(x && w && rotation);
+
+    const Geom::Unit u = m_w->editor()->doc().units;
+    const QRectF before = Doc::worldBounds(m_w->editor()->doc(), id);
+    QVERIFY(qAbs(x->value() - Geom::toUnit(before.left(), u)) < 0.2);
+
+    x->setValue(Geom::toUnit(300, u));
+    qApp->processEvents();
+    QVERIFY(qAbs(Doc::worldBounds(m_w->editor()->doc(), id).left() - 300) < 1.0);
+
+    w->setValue(Geom::toUnit(40, u));
+    qApp->processEvents();
+    QVERIFY(qAbs(Doc::worldBounds(m_w->editor()->doc(), id).width() - 40) < 1.0);
+
+    rotation->setValue(90);
+    qApp->processEvents();
+    QVERIFY(qAbs(m_w->editor()->placement().rotation - 90) < 0.1);
+    shot(m_w, QStringLiteral("33-pointer-row-numbers"));
+
+    // With nothing selected the row is the other Pointer variant entirely
+    // (§7.1), which has no geometry fields at all rather than six stale ones.
+    m_w->editor()->clearSelection();
+    qApp->processEvents();
+    QVERIFY(!box("X"));
+    QVERIFY(m_w->contextToolbar()->control(QStringLiteral("Page Setup"), QString()));
+}
+
+void ShellTest::enterGroupFromTheArrangeMenu()
+{
+    reset();
+    const int one = drawARectangle(QRectF(60, 60, 80, 80));
+    const int two = drawARectangle(QRectF(200, 60, 80, 80));
+    m_w->editor()->setSelection({one, two});
+    m_w->menuAction(QStringLiteral("Arrange ▸ Group"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selection().size(), 1);
+    const int group = m_w->editor()->selection().first();
+
+    // Clicking a member selects the group, as a group should.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                      screenFor(QPointF(100, 100)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selection(), QVector<int>{group});
+
+    m_w->menuAction(QStringLiteral("Arrange ▸ Enter Group"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->groupContext(), group);
+
+    // Now a click resolves inside it.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                      screenFor(QPointF(240, 100)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selection(), QVector<int>{two});
+
+    // Clicking off the group leaves the context rather than trapping you in it.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                      screenFor(QPointF(500, 400)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->groupContext(), 0);
+}
+
+void ShellTest::theClipboardMenuItemsDoTheirJob()
+{
+    reset();
+    const int red = drawARectangle(QRectF(60, 60, 80, 60));
+    QVERIFY(red);
+    // Give it a style worth copying.
+    m_w->editor()->setFill(Doc::Paint::solid(Qt::red));
+    const int target = drawARectangle(QRectF(200, 60, 80, 60));
+    QVERIFY(target);
+    m_w->editor()->setFill(Doc::Paint::solid(Qt::blue));
+
+    const auto run = [this](const char *path) {
+        QAction *a = m_w->menuAction(QString::fromUtf8(path));
+        QVERIFY2(a, path);
+        a->trigger();
+        qApp->processEvents();
+    };
+
+    // Copy, then Paste in Place: a second object exactly on top of the first.
+    m_w->editor()->setSelection({red});
+    run("Edit ▸ Copy");
+    run("Edit ▸ Paste in Place");
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), 3);
+    const int pasted = m_w->editor()->selection().first();
+    QCOMPARE(Doc::worldBounds(m_w->editor()->doc(), pasted),
+             Doc::worldBounds(m_w->editor()->doc(), red));
+
+    // Paste Format takes the style and leaves the geometry alone.
+    const QRectF was = Doc::worldBounds(m_w->editor()->doc(), target);
+    m_w->editor()->setSelection({target});
+    run("Edit ▸ Paste Format");
+    QCOMPARE(Doc::find(m_w->editor()->doc(), target)->fill.colour.rgb(),
+             QColor(Qt::red).rgb());
+    QCOMPARE(Doc::worldBounds(m_w->editor()->doc(), target), was);
+
+    // Cut removes it and keeps it for the next paste.
+    m_w->editor()->setSelection({pasted});
+    run("Edit ▸ Cut");
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), 2);
+    run("Edit ▸ Paste");
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), 3);
+}
+
+void ShellTest::theArrangePanelOrdersAndFlips()
+{
+    reset();
+    const int lower = drawARectangle(QRectF(60, 60, 120, 90));
+    const int upper = drawARectangle(QRectF(100, 90, 120, 90));
+    QVERIFY(lower && upper);
+
+    const auto pick = [this](const char *label, const char *member) {
+        return qobject_cast<QAbstractButton *>(
+                panelControl(QStringLiteral("Arrange"), QLatin1String(label),
+                             QLatin1String(member)));
+    };
+
+    // Z-order, through the panel's own four buttons.
+    m_w->editor()->setSelection({lower});
+    auto *front = pick("Order", "Bring to Front");
+    QVERIFY(front);
+    QTest::mouseClick(front, Qt::LeftButton);
+    qApp->processEvents();
+    const Doc::Layer *l = m_w->editor()->doc().layer();
+    QCOMPARE(l->children.last().id, lower);
+
+    auto *back = pick("Order", "Send to Back");
+    QVERIFY(back);
+    QTest::mouseClick(back, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().layer()->children.first().id, lower);
+    shot(m_w, QStringLiteral("34-arrange-panel"));
+
+    // The Depth field reports where it sits, and moving it reorders.
+    auto *depth = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Arrange"), QStringLiteral("Depth")));
+    QVERIFY(depth);
+    QCOMPARE(depth->text(), QStringLiteral("0"));
+    depth->setText(QStringLiteral("1"));
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().layer()->children.last().id, lower);
+
+    // Flip, about the selection's own centre.
+    const QRectF before = Doc::worldBounds(m_w->editor()->doc(), lower);
+    auto *flip = pick("Flip", "horizontal");
+    QVERIFY(flip);
+    QTest::mouseClick(flip, Qt::LeftButton);
+    qApp->processEvents();
+    const QRectF after = Doc::worldBounds(m_w->editor()->doc(), lower);
+    QVERIFY((after.center() - before.center()).manhattanLength() < 1.0);
+    QVERIFY(qAbs(after.width() - before.width()) < 1.0);
+
+    // And the Rotate split button applies the angle its menu last chose — 90°
+    // by default. Measured as a delta, because the flip above left the object
+    // reflected and decompose reports a reflection as a rotation of its own.
+    auto *rotate = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Arrange"), QStringLiteral("Rotate")));
+    QVERIFY(rotate);
+    const qreal was = m_w->editor()->placement().rotation;
+    QTest::mouseClick(rotate, Qt::LeftButton);
+    qApp->processEvents();
+    qreal delta = m_w->editor()->placement().rotation - was;
+    while (delta <= -180)
+        delta += 360;
+    while (delta > 180)
+        delta -= 360;
+    QVERIFY2(qAbs(qAbs(delta) - 90) < 0.1, qPrintable(QString::number(delta)));
 }
 
 QTEST_MAIN(ShellTest)

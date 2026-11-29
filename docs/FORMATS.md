@@ -689,3 +689,160 @@ Bitmap, plasma and vector pattern fills; the brush engine behind Line Style's
 Double, Calligraphic, Brush Stroke and Edge Effect; blend modes (the document
 model has no blend field, so the Colour panel's drop-down is inert and says
 so); graphic styles; pressure profiles.
+
+---
+
+## 14. Objects, layers and pages
+
+Section E of `FEATURE-PARITY.md`. The model already had `Page` and `Layer` from
+the start; this is what was added around them, and the three decisions inside it
+that are not obvious.
+
+### 14.1 Layers
+
+A page holds `layers` bottom-first, and `activeLayer` is an **index** into that
+list. Every layer operation in the application is addressed by **id**, not by
+index, so a panel row built before a reorder cannot operate on the wrong layer.
+
+| Operation | Rule |
+| --- | --- |
+| Add | above the active layer, and becomes active — a layer you cannot then draw on is a strange thing to have added |
+| Delete | refused when it is the last one: a page always has a layer |
+| Duplicate | fresh ids for the layer and for every object on it, inserted directly above |
+| Merge Down | the upper layer's objects land **on top of** the lower layer's, which is the order they already had on screen; refused on the bottom layer |
+| Move | clamped to the ends rather than wrapping; `activeLayer` travels with the layer it pointed at |
+| Hide / Lock | drops anything selected on that layer. A selection you cannot see or cannot edit is a trap, not a convenience |
+| Move objects to layer | top-level objects only — pulling one member out of a group onto another layer would also take it out of the group, which is not what the command says |
+
+Layers carry **no transform**. `moveSelectionToLayer` therefore preserves a
+node's world position by doing nothing to it; if layers ever gain a transform,
+that function is the one that breaks.
+
+**Edit All Layers** (`Document::editAllLayers`) is view state, not artwork: with
+it off, `Scene::hitTest` and `Scene::hitTestRect` ignore every layer but the
+active one. Both, deliberately — a marquee that disagreed with a click about
+what is selectable would be worse than either rule alone.
+
+### 14.2 Pages and masters
+
+`Document::masters` is a `QVector<Page>`: **a master page is a Page.** That is
+the whole design decision, and it is why the renderer, the thumbnails, the layer
+panel and the file format all work on a master with no second code path.
+
+Two consequences:
+
+- Editing a master is "the active list is the other one"
+  (`Document::editingMaster`). `Document::page()` and `Document::layer()` are
+  the only two functions that know; everything above them is unchanged.
+- A node id is unique across both lists, so `Doc::locate` searches pages and
+  then masters and reports which it found (`NodeRef::master`). The alternative —
+  a separate id space per list — would have made every id in the application
+  ambiguous without a qualifier.
+
+`Page::master` holds the id of the master painted underneath, or 0.
+`Scene::paintPage` paints that master's layers first and then the page's. A
+master never paints a master under itself: `activeMaster()` answers null while
+`editingMaster` is set, and `masterById(0)` is null.
+
+Objects on a master are **not selectable from the page** — `hitTest` walks the
+active page only. You edit a master by making it the active page, which is what
+the Pages panel's View radio and `Insert ▸ Master Page ▸ Edit Masters` do.
+
+Switching page clears the selection, for the same reason hiding a layer does.
+
+### 14.3 Numeric placement — the Transform panel and the Pointer row
+
+`Editor::Placement` is what the fields show, and it is **not** the axis-aligned
+bounding box:
+
+- **One object selected**: its *own* box — local bounds times its own decomposed
+  scale — plus its rotation and shear. A 120 × 80 rectangle turned 30° still
+  reports 120 × 80, not the 148 × 129 box it now covers.
+- **Several**: the axis-aligned union, with no rotation or shear to report.
+
+Setting a value is a **delta against the current one**, conjugated into the right
+frame. The decomposition is `translate · rotate · skewX · scale`, which decides
+where each delta goes:
+
+| Field | Applied as | Frame |
+| --- | --- | --- |
+| X, Y | translate | world |
+| W, H | scale | `rotate · skewX` — so a rotated object resizes along its own axis, not the screen's |
+| Rotation | rotate | world: rotations commute with rotations |
+| Shear | shear | `rotate` — the shear sits *inside* the rotation, so applying it in world space would land it outside and the field would stop reading back what was typed into it |
+
+All four hold the chosen **anchor** still: `T(a) · M · T(-a)`. The nine anchors
+are the Transform panel's pad; the Pointer row has no pad and uses the top-left,
+which is also what its X/Y mean.
+
+**Scale line weights** off divides the stroke width back out by the geometric
+mean of the two scale factors, so the outline keeps its weight while the shape
+changes size. That is a second pass over the nodes, and both passes share one
+merge key so the resize is **one** undo entry. The key is unique per call, or
+two separate resizes would merge into one as well.
+
+**Shear Y is not offered.** `Geom::Decomposed` carries one shear, and a y-shear
+is an x-shear composed with a rotation — there is nothing to store it in and
+nothing to read it back out of. The field is built, disabled, and says so.
+
+### 14.4 Align and distribute
+
+One arithmetic, five reference boxes (`Editor::Relative`): the selection's own
+box, the page, the page inset by its margins, the first selected object, the
+last. Only the first needs two objects to mean anything — against the page, a
+single object can be aligned, which is why the minimum count depends on the
+choice. Aligning *to* one of the selected objects excludes that object from the
+move: it is the ruler, not a subject.
+
+**Spaced** distribution equalises the gaps between the objects' facing edges;
+the default equalises the spacing between their centres. Those are the same
+thing only when every object is the same size, which is why it is a toggle and
+not a refinement. With a reference box other than the selection, the outermost
+two objects move as well, because the span being filled is the box rather than
+the objects.
+
+### 14.5 Group context
+
+`Arrange ▸ Enter Group` pushes the selected group onto a context stack. While
+the stack is non-empty, a click resolves **one level in**
+(`Scene::hitTestInGroup`) instead of selecting the group as a unit; a click that
+misses the group leaves the context, so there is no second command needed to get
+out. The status bar says how deep you are, because nothing else on screen would
+explain why clicking behaves differently.
+
+The context is view state and is cleared by opening a file and by changing page.
+
+### 14.6 `.jai`, schema 1
+
+Three additions, all backward-compatible — an older reader ignores what it does
+not know and a file without them reads exactly as before:
+
+```json
+{
+  "pages":   [ { "...": "...", "master": "id-7" } ],
+  "masters": [ { "id": "id-7", "name": "Master 1", "layers": [ ... ] } ]
+}
+```
+
+- `masters` is written by the **same** function as `pages`, so a master cannot
+  serialise differently from a page.
+- `master` is omitted when 0.
+- A `master` id that does not resolve is **dropped with a warning**, not kept.
+  §4's rule is that a file we half understand still opens; a dangling reference
+  would instead paint nothing and say nothing.
+- `reseedNextId` walks both lists. Missing that would hand out an id already in
+  use on a master.
+
+`editAllLayers` and `editingMaster` are view state and are **not** written: a
+file should not decide that the next person to open it is editing masters.
+
+### 14.7 What §E still does not do
+
+- **Paste Special** — only plain Paste, Paste in Place and Paste Format exist.
+- **Page Manager**, the bulk insert/delete dialog. The Pages panel's button says
+  so rather than looking as if it works.
+- **Layer Properties** is a rename. Paper texture has nothing behind it.
+- **Reordering by drag** in the Layers and Pages panels. The layer panel's menu
+  has Move Up/Down; pages move from `Insert ▸ Page` and the panel menu.
+- **Scale effects**, because there are no effects yet.
+- A master is assigned per page, and there is no per-layer master.

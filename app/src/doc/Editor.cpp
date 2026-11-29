@@ -1,8 +1,10 @@
 #include "Editor.h"
 
 #include <QUndoCommand>
+#include <QtMath>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 using namespace Doc;
@@ -15,7 +17,7 @@ QVector<Node> *parentList(Document &d, int id, int *indexOut)
     const NodeRef r = locate(d, id);
     if (!r.isValid())
         return nullptr;
-    QVector<Node> *level = &d.pages[r.page].layers[r.layer].children;
+    QVector<Node> *level = &(r.master ? d.masters : d.pages)[r.page].layers[r.layer].children;
     for (int i = 0; i < r.path.size() - 1; ++i)
         level = &(*level)[r.path.at(i)].children;
     *indexOut = r.path.last();
@@ -24,7 +26,7 @@ QVector<Node> *parentList(Document &d, int id, int *indexOut)
 
 bool sameParent(const NodeRef &a, const NodeRef &b)
 {
-    return a.page == b.page && a.layer == b.layer
+    return a.page == b.page && a.layer == b.layer && a.master == b.master
             && a.path.mid(0, a.path.size() - 1) == b.path.mid(0, b.path.size() - 1);
 }
 
@@ -33,9 +35,10 @@ bool sameParent(const NodeRef &a, const NodeRef &b)
  *  deletes its operands and then inserts a result re-resolves in between. */
 QVector<Node> *parentListAt(Document &d, const NodeRef &r)
 {
-    if (!r.isValid() || r.page >= d.pages.size())
+    QVector<Page> &pages = r.master ? d.masters : d.pages;
+    if (!r.isValid() || r.page >= pages.size())
         return nullptr;
-    Page &page = d.pages[r.page];
+    Page &page = pages[r.page];
     if (r.layer >= page.layers.size())
         return nullptr;
     QVector<Node> *level = &page.layers[r.layer].children;
@@ -113,6 +116,7 @@ void Editor::reset(const Document &d, const QString &path)
     m_state.selection.clear();
     m_baseline.clear();
     m_path = path;
+    m_groupContext.clear();
     m_undo.clear(); // clears the history *and* the dirty flag (FORMATS §3)
     Q_EMIT changed();
     Q_EMIT selectionChanged();
@@ -285,10 +289,14 @@ void Editor::endGesture()
     m_gestureKey.clear();
 }
 
-void Editor::nudgeSelection(const QTransform &world, const QString &what)
+void Editor::nudgeSelection(const QTransform &world, const QString &what,
+                            const QString &mergeKey)
 {
     beginGesture(what);
-    m_gestureKey.clear(); // a one-shot edit should not merge with the next one
+    // A one-shot edit does not merge with the next one unless the caller hands
+    // over a key of its own — which setPlacementSize does, so its transform and
+    // its line-weight correction land as one undo entry rather than two.
+    m_gestureKey = mergeKey;
     transformSelection(world);
     endGesture();
 }
@@ -826,15 +834,61 @@ void Editor::ungroupSelection()
     });
 }
 
-void Editor::alignSelection(Align a)
+namespace {
+
+/** The box the Align and Distribute panels measure against. Null when the
+ *  choice cannot be resolved — an empty selection, or Page with no page. */
+QRectF referenceBox(const Document &d, const QVector<int> &ids, Editor::Relative rel)
 {
-    if (m_state.selection.size() < 2)
+    switch (rel) {
+    case Editor::Relative::Selection:
+        return worldBounds(d, ids);
+    case Editor::Relative::Page: {
+        const Page *p = d.page();
+        return p ? p->rect() : QRectF();
+    }
+    case Editor::Relative::Margins: {
+        const Page *p = d.page();
+        if (!p)
+            return QRectF();
+        return p->rect().adjusted(p->margins.left, p->margins.top, -p->margins.right,
+                                  -p->margins.bottom);
+    }
+    case Editor::Relative::First:
+        return ids.isEmpty() ? QRectF() : worldBounds(d, ids.first());
+    case Editor::Relative::Last:
+        return ids.isEmpty() ? QRectF() : worldBounds(d, ids.last());
+    }
+    return QRectF();
+}
+
+/** Aligning against the selection's own box needs two objects to mean
+ *  anything; against the page or one named object, one is enough. */
+int minimumForAlign(Editor::Relative rel)
+{
+    return rel == Editor::Relative::Selection ? 2 : 1;
+}
+
+} // namespace
+
+void Editor::alignSelection(Align a, Relative rel)
+{
+    if (m_state.selection.size() < minimumForAlign(rel))
         return;
-    const QVector<int> ids = m_state.selection;
+    QVector<int> ids = m_state.selection;
+    // Aligning to one of the selected objects must not move that object; it is
+    // the ruler, not a subject.
+    if (rel == Relative::First && !ids.isEmpty())
+        ids.removeFirst();
+    else if (rel == Relative::Last && !ids.isEmpty())
+        ids.removeLast();
+    if (ids.isEmpty())
+        return;
+    const QVector<int> measured = m_state.selection;
     const char *names[] = {"Align Left",   "Align Centres", "Align Right",
                            "Align Top",    "Align Middles", "Align Bottom"};
     apply(QLatin1String(names[int(a)]), QString(), [&](Document &d, QVector<int> &) {
-        const QRectF box = worldBounds(d, ids);
+        const QRectF box = referenceBox(d, measured, rel);
         if (box.isNull())
             return;
         for (int id : ids) {
@@ -871,7 +925,7 @@ void Editor::alignSelection(Align a)
     });
 }
 
-void Editor::distributeSelection(bool horizontal)
+void Editor::distributeSelection(bool horizontal, bool spaced, Relative rel)
 {
     if (m_state.selection.size() < 3)
         return;
@@ -879,24 +933,63 @@ void Editor::distributeSelection(bool horizontal)
     apply(horizontal ? QStringLiteral("Distribute Horizontally")
                      : QStringLiteral("Distribute Vertically"),
           QString(), [&](Document &d, QVector<int> &) {
-              QVector<QPair<qreal, int>> order;
+              struct Item
+              {
+                  qreal centre;
+                  qreal extent;
+                  int id;
+              };
+              QVector<Item> order;
               for (int id : ids) {
                   const QRectF b = worldBounds(d, id);
-                  if (!b.isNull())
-                      order.push_back({horizontal ? b.center().x() : b.center().y(), id});
+                  if (b.isNull())
+                      continue;
+                  order.push_back({horizontal ? b.center().x() : b.center().y(),
+                                   horizontal ? b.width() : b.height(), id});
               }
               if (order.size() < 3)
                   return;
               std::sort(order.begin(), order.end(),
-                        [](const auto &a, const auto &b) { return a.first < b.first; });
+                        [](const Item &a, const Item &b) { return a.centre < b.centre; });
 
-              const qreal first = order.first().first;
-              const qreal last = order.last().first;
-              const qreal step = (last - first) / (order.size() - 1);
-              for (int i = 1; i < order.size() - 1; ++i) {
-                  const int id = order.at(i).second;
-                  const qreal want = first + step * i;
-                  const qreal delta = want - order.at(i).first;
+              // The span to fill. Relative::Page spreads across the whole page
+              // rather than only between the two outermost objects, which is
+              // the one case where the first and last objects move too.
+              const QRectF ref = referenceBox(d, ids, rel);
+              const bool wholeSpan = rel != Relative::Selection && !ref.isNull();
+              const qreal lo = wholeSpan ? (horizontal ? ref.left() : ref.top())
+                                         : order.first().centre - order.first().extent / 2;
+              const qreal hi = wholeSpan ? (horizontal ? ref.right() : ref.bottom())
+                                         : order.last().centre + order.last().extent / 2;
+
+              const int first = wholeSpan ? 0 : 1;
+              const int last = wholeSpan ? order.size() - 1 : order.size() - 2;
+
+              // Spaced: equal gaps between facing edges, which only coincides
+              // with equal centre spacing when every object is the same size.
+              qreal total = 0;
+              for (const Item &it : order)
+                  total += it.extent;
+              const qreal gap = (hi - lo - total) / (order.size() - 1);
+
+              qreal cursor = lo;
+              for (int i = 0; i < order.size(); ++i) {
+                  qreal want;
+                  if (spaced) {
+                      want = cursor + order.at(i).extent / 2;
+                      cursor += order.at(i).extent + gap;
+                  } else {
+                      const qreal centreLo = wholeSpan ? lo + order.first().extent / 2
+                                                       : order.first().centre;
+                      const qreal centreHi = wholeSpan ? hi - order.last().extent / 2
+                                                       : order.last().centre;
+                      const qreal step = (centreHi - centreLo) / (order.size() - 1);
+                      want = centreLo + step * i;
+                  }
+                  if (i < first || i > last)
+                      continue;
+                  const int id = order.at(i).id;
+                  const qreal delta = want - order.at(i).centre;
                   Node *n = find(d, id);
                   if (!n || n->locked)
                       continue;
@@ -914,6 +1007,151 @@ void Editor::transformAboutCentre(const QTransform &m, const QString &what)
     if (box.isNull())
         return;
     nudgeSelection(Geom::about(m, box.center()), what);
+}
+
+// ------------------------------------------------------ numeric placement ---
+
+namespace {
+
+/** Where on a box an anchor sits, as a fraction: (0,0) top-left … (1,1). */
+QPointF anchorFraction(Editor::Anchor a)
+{
+    const int i = int(a);
+    return QPointF((i % 3) / 2.0, (i / 3) / 2.0);
+}
+
+QPointF anchorOf(const QRectF &box, Editor::Anchor a)
+{
+    const QPointF f = anchorFraction(a);
+    return QPointF(box.left() + f.x() * box.width(), box.top() + f.y() * box.height());
+}
+
+} // namespace
+
+Editor::Placement Editor::placement(Anchor anchor) const
+{
+    Placement out;
+    if (m_state.selection.isEmpty())
+        return out;
+
+    if (m_state.selection.size() == 1) {
+        const int id = m_state.selection.first();
+        const Node *n = find(m_state.doc, id);
+        if (!n)
+            return out;
+        const QTransform world = worldTransform(m_state.doc, id);
+        const Geom::Decomposed dec = Geom::decompose(world);
+        const QRectF lb = n->localBounds();
+        if (lb.isNull())
+            return out;
+        out.valid = true;
+        out.oriented = true;
+        out.w = lb.width() * qAbs(dec.scaleX);
+        out.h = lb.height() * qAbs(dec.scaleY);
+        out.rotation = dec.rotation;
+        out.skewX = dec.skewX;
+        // The anchor of the *oriented* box: the local anchor point mapped out,
+        // so the X/Y of a rotated object is a point on the object rather than a
+        // corner of the larger box it happens to cover.
+        out.pos = world.map(anchorOf(lb, anchor));
+        return out;
+    }
+
+    const QRectF box = worldBounds(m_state.doc, m_state.selection);
+    if (box.isNull())
+        return out;
+    out.valid = true;
+    out.oriented = false;
+    out.pos = anchorOf(box, anchor);
+    out.w = box.width();
+    out.h = box.height();
+    return out;
+}
+
+void Editor::setPlacementPos(QPointF pos, Anchor anchor)
+{
+    const Placement now = placement(anchor);
+    if (!now.valid)
+        return;
+    const QPointF delta = pos - now.pos;
+    if (qFuzzyIsNull(delta.x()) && qFuzzyIsNull(delta.y()))
+        return;
+    nudgeSelection(Geom::translate(delta.x(), delta.y()), tr("Move"));
+}
+
+void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights)
+{
+    const Placement now = placement(anchor);
+    if (!now.valid || now.w <= 1e-9 || now.h <= 1e-9 || w <= 0 || h <= 0)
+        return;
+    const qreal sx = w / now.w;
+    const qreal sy = h / now.h;
+    if (qFuzzyCompare(sx, 1.0) && qFuzzyCompare(sy, 1.0))
+        return;
+
+    // The scale happens in the selection's own frame, so resizing a rotated
+    // object to 200 wide makes it 200 along its own axis rather than across the
+    // screen.
+    QTransform frame;
+    if (now.oriented)
+        frame = Geom::mul(Geom::rotate(now.rotation), Geom::shearX(now.skewX));
+    bool ok = false;
+    const QTransform inv = frame.inverted(&ok);
+    if (!ok)
+        return;
+    const QTransform m = Geom::mul(frame, Geom::mul(Geom::scale(sx, sy), inv));
+
+    // One key per call, so the two halves of this resize merge with each other
+    // and not with the next resize the user asks for.
+    const QString key = QStringLiteral("placement-size-%1").arg(++m_gestureSeq);
+    nudgeSelection(Geom::about(m, now.pos), tr("Resize"), key);
+
+    if (!scaleLineWeights) {
+        // The stroke width is in local units, so it has just been multiplied by
+        // the scale. Divide it back out — the geometric mean, so a non-uniform
+        // resize does not pick an axis.
+        const qreal back = std::sqrt(qAbs(sx * sy));
+        if (back > 1e-9 && !qFuzzyCompare(back, 1.0)) {
+            styleSelection(tr("Resize"), key, [back](Node &n) {
+                if (!n.stroke.hairline)
+                    n.stroke.width /= back;
+            });
+        }
+    }
+}
+
+void Editor::setPlacementRotation(qreal degrees, Anchor anchor)
+{
+    const Placement now = placement(anchor);
+    if (!now.valid)
+        return;
+    const qreal delta = degrees - now.rotation;
+    if (qAbs(delta) < 1e-9)
+        return;
+    nudgeSelection(Geom::about(Geom::rotate(delta), now.pos), tr("Rotate"));
+}
+
+void Editor::setPlacementSkew(qreal degrees, Anchor anchor)
+{
+    const Placement now = placement(anchor);
+    if (!now.valid)
+        return;
+    if (qAbs(degrees - now.skewX) < 1e-9)
+        return;
+    // Shears compose additively in tan, so this is the shear that takes the
+    // current one to the wanted one.
+    const QTransform delta = Geom::mul(Geom::shearX(degrees), Geom::shearX(-now.skewX));
+    // The decomposition is rotate · skewX · scale, so the shear sits *inside*
+    // the rotation. Applying the delta in world space instead would land it
+    // outside, and the field would stop reading back what was typed into it the
+    // moment the object was also rotated.
+    const QTransform frame = Geom::rotate(now.rotation);
+    bool ok = false;
+    const QTransform inv = frame.inverted(&ok);
+    if (!ok)
+        return;
+    const QTransform m = Geom::mul(frame, Geom::mul(delta, inv));
+    nudgeSelection(Geom::about(m, now.pos), tr("Shear"));
 }
 
 // -------------------------------------------------------------- clipboard ---
@@ -956,6 +1194,513 @@ void Editor::paste()
         }
         sel = made;
     });
+}
+
+void Editor::pasteInPlace()
+{
+    if (m_clipboard.isEmpty())
+        return;
+    const QVector<Node> clip = m_clipboard;
+    apply(QStringLiteral("Paste in Place"), QString(), [&](Document &d, QVector<int> &sel) {
+        Layer *l = d.layer();
+        if (!l)
+            return;
+        QVector<int> made;
+        for (const Node &n : clip) {
+            Node copy = n;
+            reassignIds(&copy, &d);
+            l->children.push_back(copy); // no offset: that is the whole point
+            made.push_back(copy.id);
+        }
+        sel = made;
+    });
+}
+
+void Editor::pasteFormat()
+{
+    if (m_clipboard.isEmpty() || m_state.selection.isEmpty())
+        return;
+    const Node &src = m_clipboard.first();
+    const Paint fill = src.fill;
+    const Stroke stroke = src.stroke;
+    const qreal opacity = src.opacity;
+    styleSelection(QStringLiteral("Paste Format"), QString(), [&](Node &n) {
+        n.fill = fill;
+        n.stroke = stroke;
+        n.opacity = opacity;
+    });
+}
+
+// ----------------------------------------------------------------- layers ---
+
+namespace {
+
+int layerIndex(const Page &p, int layerId)
+{
+    for (int i = 0; i < p.layers.size(); ++i) {
+        if (p.layers.at(i).id == layerId)
+            return i;
+    }
+    return -1;
+}
+
+/** A layer name that is not already taken on the page. */
+QString freeLayerName(const Page &p)
+{
+    for (int n = p.layers.size() + 1;; ++n) {
+        const QString name = QStringLiteral("Layer %1").arg(n);
+        bool taken = false;
+        for (const Layer &l : p.layers)
+            taken = taken || l.name == name;
+        if (!taken)
+            return name;
+    }
+}
+
+int pageIndexById(const QVector<Page> &list, int id)
+{
+    for (int i = 0; i < list.size(); ++i) {
+        if (list.at(i).id == id)
+            return i;
+    }
+    return -1;
+}
+
+} // namespace
+
+int Editor::addLayer(const QString &name)
+{
+    int made = 0;
+    apply(QStringLiteral("Add Layer"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        Layer l;
+        l.id = d.takeId();
+        l.name = name.isEmpty() ? freeLayerName(*p) : name;
+        // Above the active layer, and active: a new layer you then cannot draw
+        // on would be a surprising thing to have added.
+        const int at = qBound(0, p->activeLayer + 1, p->layers.size());
+        p->layers.insert(at, l);
+        p->activeLayer = at;
+        made = l.id;
+    });
+    return made;
+}
+
+void Editor::deleteLayer(int layerId)
+{
+    apply(QStringLiteral("Delete Layer"), QString(), [&](Document &d, QVector<int> &sel) {
+        Page *p = d.page();
+        if (!p || p->layers.size() < 2) // a page always has one layer
+            return;
+        const int i = layerIndex(*p, layerId);
+        if (i < 0)
+            return;
+        // Anything selected on the layer is going with it.
+        QVector<int> doomed;
+        for (const Node &n : p->layers.at(i).children)
+            doomed.push_back(n.id);
+        p->layers.removeAt(i);
+        p->activeLayer = qBound(0, p->activeLayer > i ? p->activeLayer - 1 : p->activeLayer,
+                                p->layers.size() - 1);
+        QVector<int> keep;
+        for (int id : sel) {
+            if (!doomed.contains(id))
+                keep.push_back(id);
+        }
+        sel = keep;
+    });
+}
+
+void Editor::duplicateLayer(int layerId)
+{
+    apply(QStringLiteral("Duplicate Layer"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        const int i = layerIndex(*p, layerId);
+        if (i < 0)
+            return;
+        Layer copy = p->layers.at(i);
+        copy.id = d.takeId();
+        copy.name = tr("%1 copy").arg(copy.name);
+        for (Node &n : copy.children)
+            reassignIds(&n, &d);
+        p->layers.insert(i + 1, copy);
+        p->activeLayer = i + 1;
+    });
+}
+
+void Editor::mergeLayerDown(int layerId)
+{
+    apply(QStringLiteral("Merge Down"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        const int i = layerIndex(*p, layerId);
+        if (i <= 0) // nothing below the bottom layer to merge into
+            return;
+        // The upper layer's objects sit on top of the lower layer's, which is
+        // the stacking order they already had on screen.
+        p->layers[i - 1].children += p->layers.at(i).children;
+        p->layers.removeAt(i);
+        p->activeLayer = i - 1;
+    });
+}
+
+void Editor::renameLayer(int layerId, const QString &name)
+{
+    if (name.trimmed().isEmpty())
+        return;
+    apply(QStringLiteral("Rename Layer"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        const int i = layerIndex(*p, layerId);
+        if (i >= 0)
+            p->layers[i].name = name;
+    });
+}
+
+void Editor::setLayerVisible(int layerId, bool visible)
+{
+    apply(visible ? QStringLiteral("Show Layer") : QStringLiteral("Hide Layer"), QString(),
+          [&](Document &d, QVector<int> &sel) {
+              Page *p = d.page();
+              if (!p)
+                  return;
+              const int i = layerIndex(*p, layerId);
+              if (i < 0)
+                  return;
+              p->layers[i].visible = visible;
+              if (visible)
+                  return;
+              // A selection you cannot see is a trap: hiding a layer drops it.
+              QVector<int> keep;
+              for (int id : sel) {
+                  const NodeRef r = locate(d, id);
+                  if (!r.isValid() || r.layer != i)
+                      keep.push_back(id);
+              }
+              sel = keep;
+          });
+}
+
+void Editor::setLayerLocked(int layerId, bool locked)
+{
+    apply(locked ? QStringLiteral("Lock Layer") : QStringLiteral("Unlock Layer"), QString(),
+          [&](Document &d, QVector<int> &sel) {
+              Page *p = d.page();
+              if (!p)
+                  return;
+              const int i = layerIndex(*p, layerId);
+              if (i < 0)
+                  return;
+              p->layers[i].locked = locked;
+              if (!locked)
+                  return;
+              QVector<int> keep;
+              for (int id : sel) {
+                  const NodeRef r = locate(d, id);
+                  if (!r.isValid() || r.layer != i)
+                      keep.push_back(id);
+              }
+              sel = keep;
+          });
+}
+
+void Editor::moveLayer(int layerId, int delta)
+{
+    if (delta == 0)
+        return;
+    apply(delta > 0 ? QStringLiteral("Move Layer Up") : QStringLiteral("Move Layer Down"),
+          QString(), [&](Document &d, QVector<int> &) {
+              Page *p = d.page();
+              if (!p)
+                  return;
+              const int i = layerIndex(*p, layerId);
+              if (i < 0)
+                  return;
+              const int to = qBound(0, i + delta, p->layers.size() - 1);
+              if (to == i)
+                  return;
+              p->layers.move(i, to);
+              if (p->activeLayer == i)
+                  p->activeLayer = to;
+              else if (p->activeLayer > i && p->activeLayer <= to)
+                  --p->activeLayer;
+              else if (p->activeLayer < i && p->activeLayer >= to)
+                  ++p->activeLayer;
+          });
+}
+
+void Editor::setActiveLayer(int layerId)
+{
+    Page *p = m_state.doc.page();
+    if (!p)
+        return;
+    const int i = layerIndex(*p, layerId);
+    if (i < 0 || i == p->activeLayer)
+        return;
+    p->activeLayer = i;
+    Q_EMIT changed();
+}
+
+void Editor::setEditAllLayers(bool on)
+{
+    if (m_state.doc.editAllLayers == on)
+        return;
+    m_state.doc.editAllLayers = on;
+    Q_EMIT changed();
+}
+
+void Editor::moveSelectionToLayer(int layerId)
+{
+    if (m_state.selection.isEmpty())
+        return;
+    const QVector<int> ids = m_state.selection;
+    apply(QStringLiteral("Move to Layer"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        const int to = layerIndex(*p, layerId);
+        if (to < 0)
+            return;
+        for (int id : ids) {
+            const NodeRef r = locate(d, id);
+            // Only top-level objects move: pulling one member out of a group
+            // onto another layer would take it out of the group as well, which
+            // is not what "move to layer" says.
+            if (!r.isValid() || r.master || r.path.size() != 1 || r.layer == to)
+                continue;
+            // The world transform is preserved, since layers have none of their
+            // own — but say so, because if layers ever gain one this breaks.
+            Node n = p->layers.at(r.layer).children.at(r.path.first());
+            if (n.locked)
+                continue;
+            p->layers[r.layer].children.removeAt(r.path.first());
+            p->layers[to].children.push_back(n);
+        }
+    });
+}
+
+// ------------------------------------------------------------------ pages ---
+
+int Editor::addPage()
+{
+    int made = 0;
+    apply(QStringLiteral("Add Page"), QString(), [&](Document &d, QVector<int> &) {
+        QVector<Page> &list = d.activeList();
+        const Page *from = d.page();
+        Page p;
+        p.id = d.takeId();
+        if (from) {
+            // A new page matches the one you are on: size, margins and master.
+            p.width = from->width;
+            p.height = from->height;
+            p.margins = from->margins;
+            p.master = from->master;
+        }
+        p.name = QStringLiteral("Page %1").arg(list.size() + 1);
+        Layer l;
+        l.id = d.takeId();
+        l.name = QStringLiteral("Layer 1");
+        p.layers.push_back(l);
+        const int at = qBound(0, d.activePage + 1, list.size());
+        list.insert(at, p);
+        d.activePage = at;
+        made = p.id;
+    });
+    return made;
+}
+
+int Editor::duplicatePage(int pageId)
+{
+    int made = 0;
+    apply(QStringLiteral("Duplicate Page"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<Page> &list = d.activeList();
+        const int i = pageIndexById(list, pageId);
+        if (i < 0)
+            return;
+        Page copy = list.at(i);
+        copy.id = d.takeId();
+        copy.name = tr("%1 copy").arg(copy.name);
+        for (Layer &l : copy.layers) {
+            l.id = d.takeId();
+            for (Node &n : l.children)
+                reassignIds(&n, &d);
+        }
+        for (Guide &g : copy.guides)
+            g.id = d.takeId();
+        list.insert(i + 1, copy);
+        d.activePage = i + 1;
+        sel.clear();
+        made = copy.id;
+    });
+    return made;
+}
+
+void Editor::deletePage(int pageId)
+{
+    apply(QStringLiteral("Delete Page"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<Page> &list = d.activeList();
+        if (list.size() < 2) // a document always has a page
+            return;
+        const int i = pageIndexById(list, pageId);
+        if (i < 0)
+            return;
+        list.removeAt(i);
+        d.activePage = qBound(0, i >= list.size() ? list.size() - 1 : i, list.size() - 1);
+        sel.clear();
+    });
+}
+
+void Editor::movePage(int pageId, int delta)
+{
+    if (delta == 0)
+        return;
+    apply(QStringLiteral("Move Page"), QString(), [&](Document &d, QVector<int> &) {
+        QVector<Page> &list = d.activeList();
+        const int i = pageIndexById(list, pageId);
+        if (i < 0)
+            return;
+        const int to = qBound(0, i + delta, list.size() - 1);
+        if (to == i)
+            return;
+        list.move(i, to);
+        if (d.activePage == i)
+            d.activePage = to;
+    });
+}
+
+void Editor::renamePage(int pageId, const QString &name)
+{
+    if (name.trimmed().isEmpty())
+        return;
+    apply(QStringLiteral("Rename Page"), QString(), [&](Document &d, QVector<int> &) {
+        QVector<Page> &list = d.activeList();
+        const int i = pageIndexById(list, pageId);
+        if (i >= 0)
+            list[i].name = name;
+    });
+}
+
+void Editor::setActivePage(int index)
+{
+    const QVector<Page> &list = m_state.doc.activeList();
+    if (index < 0 || index >= list.size() || index == m_state.doc.activePage)
+        return;
+    m_state.doc.activePage = index;
+    const bool had = !m_state.selection.isEmpty();
+    m_state.selection.clear();
+    m_groupContext.clear();
+    Q_EMIT changed();
+    if (had)
+        Q_EMIT selectionChanged();
+}
+
+int Editor::addMaster()
+{
+    int made = 0;
+    apply(QStringLiteral("Add Master Page"), QString(), [&](Document &d, QVector<int> &) {
+        const Page *from = d.pages.isEmpty() ? nullptr : &d.pages.first();
+        Page p;
+        p.id = d.takeId();
+        if (from) {
+            p.width = from->width;
+            p.height = from->height;
+            p.margins = from->margins;
+        }
+        p.name = QStringLiteral("Master %1").arg(d.masters.size() + 1);
+        Layer l;
+        l.id = d.takeId();
+        l.name = QStringLiteral("Layer 1");
+        p.layers.push_back(l);
+        d.masters.push_back(p);
+        made = p.id;
+    });
+    return made;
+}
+
+void Editor::deleteMaster(int masterId)
+{
+    apply(QStringLiteral("Delete Master Page"), QString(), [&](Document &d, QVector<int> &sel) {
+        const int i = pageIndexById(d.masters, masterId);
+        if (i < 0)
+            return;
+        d.masters.removeAt(i);
+        // Every page that pointed at it loses the assignment rather than
+        // keeping a dangling id that would silently paint nothing.
+        for (Page &p : d.pages) {
+            if (p.master == masterId)
+                p.master = 0;
+        }
+        if (d.editingMaster) {
+            d.editingMaster = false;
+            d.activePage = 0;
+            sel.clear();
+        }
+    });
+}
+
+void Editor::assignMaster(int masterId)
+{
+    apply(QStringLiteral("Assign Master"), QString(), [&](Document &d, QVector<int> &) {
+        if (d.editingMaster) // a master has no master
+            return;
+        Page *p = d.page();
+        if (!p)
+            return;
+        if (masterId != 0 && !d.masterById(masterId))
+            return;
+        p->master = masterId;
+    });
+}
+
+void Editor::setEditingMaster(bool on)
+{
+    if (m_state.doc.editingMaster == on)
+        return;
+    if (on && m_state.doc.masters.isEmpty())
+        return;
+    m_state.doc.editingMaster = on;
+    m_state.doc.activePage = 0;
+    const bool had = !m_state.selection.isEmpty();
+    m_state.selection.clear();
+    m_groupContext.clear();
+    Q_EMIT changed();
+    if (had)
+        Q_EMIT selectionChanged();
+}
+
+// --------------------------------------------------------- group context ---
+
+bool Editor::enterGroup()
+{
+    if (m_state.selection.size() != 1)
+        return false;
+    const int id = m_state.selection.first();
+    const Node *n = find(m_state.doc, id);
+    if (!n || n->type != NodeType::Group || n->children.isEmpty())
+        return false;
+    m_groupContext.push_back(id);
+    // Selecting the first member is what makes the context visible: something
+    // inside the group is now selected, which could not have happened before.
+    setSelection({n->children.first().id});
+    return true;
+}
+
+bool Editor::leaveGroup()
+{
+    if (m_groupContext.isEmpty())
+        return false;
+    const int id = m_groupContext.takeLast();
+    if (find(m_state.doc, id))
+        setSelection({id});
+    else
+        clearSelection();
+    return true;
 }
 
 // ------------------------------------------------------------- page, view ---

@@ -2,18 +2,25 @@
 
 #include "CanvasView.h"
 #include "ColourWidgets.h"
+#include "DocWidgets.h"
 #include "StudioDock.h"
-#include "UiSpec.h"
 #include "Tokens.h"
+#include "UiSpec.h"
 #include "doc/Editor.h"
 #include "render/Arrows.h"
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QInputDialog>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPainter>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QSpinBox>
+#include <QToolButton>
 
 using Doc::Arrow;
 using Doc::Paint;
@@ -268,7 +275,6 @@ void Panels::rebuildMyPalette()
 
 void Panels::wire(const QString &panel, QWidget *body)
 {
-    Q_UNUSED(body);
     if (m_wired.contains(panel))
         return;
     m_wired << panel;
@@ -653,6 +659,443 @@ void Panels::wire(const QString &panel, QWidget *body)
         }
     }
 
+    // ------------------------------------------- layers, pages, geometry ---
+
+    // By value, not by reference: unlike the lookups above, this one is called
+    // from inside connect() callbacks that outlive wire(), and `panel` is one
+    // of wire()'s own parameters.
+    const QString panelName = panel;
+    const auto dspin = [dock, panelName](const char *label, const char *member = nullptr) {
+        return qobject_cast<QDoubleSpinBox *>(
+                dock->control(panelName, QLatin1String(label),
+                              member ? QString(QLatin1String(member)) : QString()));
+    };
+    const auto onToggle = [this, &button, &panel](const char *label,
+                                                  std::function<void(bool)> run) {
+        auto *b = button(label);
+        if (!b)
+            return;
+        claim(panel, QLatin1String(label));
+        b->setCheckable(true);
+        connect(b, &QAbstractButton::toggled, this, [run](bool on) { run(on); });
+    };
+
+    if (panel == QLatin1String("Layers")) {
+        onToggle("Edit All Layers", [this, ed](bool on) {
+            ed->setEditAllLayers(on);
+            hint(on ? tr("Edit All Layers — selections cross layers")
+                    : tr("Edit All Layers off — only the active layer can be selected on"));
+        });
+        if (auto *b = button("Edit All Layers"))
+            b->setChecked(ed->doc().editAllLayers);
+
+        if (auto *tree = qobject_cast<LayerTree *>(
+                    dock->control(panel, QStringLiteral("Layer list")))) {
+            claim(panel, QStringLiteral("Layer list"));
+            connect(tree, &LayerTree::layerActivated, this,
+                    [ed](int id) { ed->setActiveLayer(id); });
+            connect(tree, &LayerTree::visibilityChanged, this,
+                    [ed](int id, bool on) { ed->setLayerVisible(id, on); });
+            connect(tree, &LayerTree::lockChanged, this,
+                    [ed](int id, bool on) { ed->setLayerLocked(id, on); });
+            connect(tree, &LayerTree::nameChanged, this,
+                    [ed](int id, const QString &name) { ed->renameLayer(id, name); });
+        }
+        if (auto *tree = qobject_cast<ObjectTree *>(
+                    dock->control(panel, QStringLiteral("Object tree")))) {
+            claim(panel, QStringLiteral("Object tree"));
+            connect(tree, &ObjectTree::selectionRequested, this,
+                    [ed](const QVector<int> &ids) { ed->setSelection(ids); });
+            connect(tree, &ObjectTree::visibilityChanged, this, [ed](int id, bool on) {
+                ed->editNode(id, on ? tr("Show Object") : tr("Hide Object"), QString(),
+                             [on](Doc::Node &n) { n.visible = on; });
+            });
+            connect(tree, &ObjectTree::nameChanged, this, [ed](int id, const QString &name) {
+                ed->editNode(id, tr("Rename Object"), QString(),
+                             [name](Doc::Node &n) { n.name = name; });
+            });
+        }
+        const auto currentLayer = [this, dock] {
+            auto *tree = qobject_cast<LayerTree *>(
+                    dock->control(QStringLiteral("Layers"), QStringLiteral("Layer list")));
+            if (tree && tree->currentLayerId())
+                return tree->currentLayerId();
+            const Doc::Layer *l = m_editor->doc().layer();
+            return l ? l->id : 0;
+        };
+        onPick("Add / Delete / Duplicate / Merge Down", "Add", [ed] { ed->addLayer(); });
+        onPick("Add / Delete / Duplicate / Merge Down", "Delete", [this, ed, currentLayer] {
+            if (m_editor->doc().page() && m_editor->doc().page()->layers.size() < 2) {
+                hint(tr("Delete Layer — a page keeps at least one layer"));
+                return;
+            }
+            ed->deleteLayer(currentLayer());
+        });
+        onPick("Add / Delete / Duplicate / Merge Down", "Duplicate",
+               [ed, currentLayer] { ed->duplicateLayer(currentLayer()); });
+        onPick("Add / Delete / Duplicate / Merge Down", "Merge Down",
+               [this, ed, currentLayer] {
+                   const Doc::Page *p = m_editor->doc().page();
+                   const int id = currentLayer();
+                   if (p && !p->layers.isEmpty() && p->layers.first().id == id) {
+                       hint(tr("Merge Down — the bottom layer has nothing below it"));
+                       return;
+                   }
+                   ed->mergeLayerDown(id);
+               });
+        // NB: the label carries a UTF-8 ellipsis, so it has to be a
+        // QStringLiteral — QLatin1String would mangle it into two bytes of
+        // nonsense and the lookup would silently return nothing, which looks
+        // exactly like a control nobody wired.
+        const QString properties = QStringLiteral("Layer Properties…");
+        auto *propertiesButton =
+                qobject_cast<QAbstractButton *>(dock->control(panel, properties));
+        if (propertiesButton) {
+            claim(panel, properties);
+            propertiesButton->setToolTip(
+                    tr("Layer Properties — renames the layer; paper texture is not "
+                       "implemented yet (FEATURE-PARITY §E)"));
+            connect(propertiesButton, &QAbstractButton::clicked, this, [this, ed, currentLayer] {
+                const int id = currentLayer();
+                const Doc::Page *p = m_editor->doc().page();
+                if (!p || id == 0)
+                    return;
+                QString was;
+                for (const Doc::Layer &l : p->layers) {
+                    if (l.id == id)
+                        was = l.name;
+                }
+                bool ok = false;
+                const QString name =
+                        QInputDialog::getText(m_dock, tr("Layer Properties"), tr("Layer name:"),
+                                              QLineEdit::Normal, was, &ok);
+                if (ok)
+                    ed->renameLayer(id, name);
+            });
+        }
+        if (auto *b = qobject_cast<QToolButton *>(
+                    dock->control(panel, QStringLiteral("Panel menu")))) {
+            claim(panel, QStringLiteral("Panel menu"));
+            auto *menu = new QMenu(b);
+            menu->addAction(tr("Move Layer Up"), this,
+                            [ed, currentLayer] { ed->moveLayer(currentLayer(), 1); });
+            menu->addAction(tr("Move Layer Down"), this,
+                            [ed, currentLayer] { ed->moveLayer(currentLayer(), -1); });
+            menu->addSeparator();
+            menu->addAction(tr("Select All on Layer"), this, [this, ed, currentLayer] {
+                const Doc::Page *p = m_editor->doc().page();
+                if (!p)
+                    return;
+                QVector<int> ids;
+                for (const Doc::Layer &l : p->layers) {
+                    if (l.id != currentLayer())
+                        continue;
+                    for (const Doc::Node &n : l.children)
+                        ids.push_back(n.id);
+                }
+                ed->setSelection(ids);
+            });
+            menu->addAction(tr("Move Objects to Layer…"), this,
+                            [ed, currentLayer] { ed->moveSelectionToLayer(currentLayer()); });
+            b->setMenu(menu);
+            b->setPopupMode(QToolButton::InstantPopup);
+        }
+    }
+
+    if (panel == QLatin1String("Pages")) {
+        for (const char *member : {"Pages", "Master Pages"}) {
+            const bool masters = QLatin1String(member) == QLatin1String("Master Pages");
+            onPick("View", member, [this, ed, masters] {
+                if (masters && ed->doc().masters.isEmpty())
+                    ed->addMaster(); // nothing to show otherwise
+                ed->setEditingMaster(masters);
+                hint(masters ? tr("Editing master pages") : tr("Editing pages"));
+            });
+        }
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    dock->control(panel, QStringLiteral("View"), QStringLiteral("Pages"))))
+            b->setChecked(true);
+
+        if (auto *list = qobject_cast<PageList *>(
+                    dock->control(panel, QStringLiteral("Thumbnail list")))) {
+            claim(panel, QStringLiteral("Thumbnail list"));
+            connect(list, &PageList::pageActivated, this,
+                    [ed](int index) { ed->setActivePage(index); });
+            connect(list, &PageList::nameChanged, this,
+                    [ed](int id, const QString &name) { ed->renamePage(id, name); });
+        }
+        const auto currentPageId = [this] {
+            const Doc::Page *p = m_editor->doc().page();
+            return p ? p->id : 0;
+        };
+        onPick("Add / Duplicate / Delete", "Add", [ed] {
+            if (ed->doc().editingMaster)
+                ed->addMaster();
+            else
+                ed->addPage();
+        });
+        onPick("Add / Duplicate / Delete", "Duplicate",
+               [ed, currentPageId] { ed->duplicatePage(currentPageId()); });
+        onPick("Add / Duplicate / Delete", "Delete", [this, ed, currentPageId] {
+            if (ed->doc().activeList().size() < 2) {
+                hint(tr("Delete Page — a document keeps at least one page"));
+                return;
+            }
+            if (ed->doc().editingMaster)
+                ed->deleteMaster(currentPageId());
+            else
+                ed->deletePage(currentPageId());
+        });
+        if (auto *box = combo("Assign Master")) {
+            claim(panel, QStringLiteral("Assign Master"));
+            connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+                if (m_syncing)
+                    return;
+                ed->assignMaster(box->itemData(index).toInt());
+                sync();
+            });
+        }
+        // Page Manager… is bulk insert/delete and has no dialog yet; it says so
+        // rather than looking as if it works.
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    dock->control(panel, QStringLiteral("Page Manager…")))) {
+            b->setToolTip(tr("Page Manager… — bulk insert/delete is not implemented yet "
+                             "(FEATURE-PARITY §E)"));
+        }
+    }
+
+    if (panel == QLatin1String("Arrange")) {
+        onField("Depth", [this, ed](qreal v) {
+            // Live Z-order: the field is the object's index within its layer.
+            const Doc::Node *n = ed->firstSelected();
+            if (!n)
+                return;
+            const Doc::NodeRef r = Doc::locate(ed->doc(), n->id);
+            if (!r.isValid() || r.path.size() != 1)
+                return;
+            const int want = qRound(v);
+            const int delta = want - r.path.first();
+            for (int i = 0; i < qAbs(delta); ++i)
+                ed->reorderSelection(delta > 0 ? Editor::Order::Forward
+                                               : Editor::Order::Backward);
+        });
+        struct OrderPick
+        {
+            const char *member;
+            Editor::Order order;
+        };
+        for (const OrderPick &p : {OrderPick{"Bring to Front", Editor::Order::Front},
+                                   OrderPick{"Forward One", Editor::Order::Forward},
+                                   OrderPick{"Back One", Editor::Order::Backward},
+                                   OrderPick{"Send to Back", Editor::Order::Back}}) {
+            const Editor::Order o = p.order;
+            onPick("Order", p.member, [ed, o] { ed->reorderSelection(o); });
+        }
+        struct JoinPick
+        {
+            const char *member;
+            Editor::Boolean op;
+        };
+        for (const JoinPick &p : {JoinPick{"Add", Editor::Boolean::Unite},
+                                  JoinPick{"Subtract", Editor::Boolean::Subtract},
+                                  JoinPick{"Intersect", Editor::Boolean::Intersect},
+                                  JoinPick{"Exclude", Editor::Boolean::Exclude},
+                                  JoinPick{"Divide", Editor::Boolean::Divide}}) {
+            const Editor::Boolean op = p.op;
+            onPick("Join", p.member, [ed, op] { ed->booleanSelection(op); });
+        }
+        onPick("Combine / Split", "Combine", [ed] { ed->combineSelection(); });
+        onPick("Combine / Split", "Split", [ed] { ed->splitSelection(); });
+        onPick("Flip", "horizontal", [ed] {
+            ed->transformAboutCentre(Geom::scale(-1, 1), tr("Flip Horizontal"));
+        });
+        onPick("Flip", "vertical", [ed] {
+            ed->transformAboutCentre(Geom::scale(1, -1), tr("Flip Vertical"));
+        });
+        onClick(button("Convert to Curves"), "Convert to Curves",
+                [this, ed] {
+                    const int n = ed->convertSelectionToCurves();
+                    hint(n ? tr("Convert to Curves — %1 object(s)").arg(n)
+                           : tr("Convert to Curves — nothing to convert"));
+                });
+        // The Rotate split button: the menu picks the angle, the button
+        // re-applies it, which is what "split" means in §1.1.
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    dock->control(panel, QStringLiteral("Rotate")))) {
+            claim(panel, QStringLiteral("Rotate"));
+            connect(b, &QAbstractButton::clicked, this, [this, ed] {
+                ed->transformAboutCentre(Geom::rotate(m_rotateStep),
+                                         tr("Rotate %1°").arg(m_rotateStep));
+            });
+        }
+        // The menu entries are QActions, not widgets, so they are found by the
+        // same spec properties rather than through StudioDock::control.
+        for (QAction *act : body->findChildren<QAction *>()) {
+            if (act->property("specLabel").toString() != QLatin1String("Rotate"))
+                continue;
+            const QString member = act->property("specMember").toString();
+            static const QRegularExpression deg(QStringLiteral("(\\d+)"));
+            const QRegularExpressionMatch m = deg.match(member);
+            if (!m.hasMatch())
+                continue;
+            const int angle = m.captured(1).toInt();
+            const int sign = member.contains(QStringLiteral("left")) ? -1 : 1;
+            connect(act, &QAction::triggered, this, [this, ed, angle, sign] {
+                m_rotateStep = angle * sign;
+                ed->transformAboutCentre(Geom::rotate(m_rotateStep),
+                                         tr("Rotate %1°").arg(m_rotateStep));
+            });
+        }
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    dock->control(panel, QStringLiteral("Create Contour…")))) {
+            b->setToolTip(tr("Create Contour… — not implemented yet (FEATURE-PARITY §C)"));
+        }
+    }
+
+    if (panel == QLatin1String("Align")) {
+        struct AlignPick
+        {
+            const char *member;
+            Editor::Align align;
+        };
+        for (const AlignPick &p : {AlignPick{"left", Editor::Align::Left},
+                                   AlignPick{"centre-h", Editor::Align::HCentre},
+                                   AlignPick{"right", Editor::Align::Right},
+                                   AlignPick{"top", Editor::Align::Top},
+                                   AlignPick{"centre-v", Editor::Align::VCentre},
+                                   AlignPick{"bottom", Editor::Align::Bottom}}) {
+            const Editor::Align a = p.align;
+            onPick("Align", p.member, [this, ed, a] { ed->alignSelection(a, m_relative); });
+        }
+        onPick("Distribute", "horizontal", [this, ed] {
+            ed->distributeSelection(true, m_spaced,
+                                    m_includePage ? Editor::Relative::Page : m_relative);
+        });
+        onPick("Distribute", "vertical", [this, ed] {
+            ed->distributeSelection(false, m_spaced,
+                                    m_includePage ? Editor::Relative::Page : m_relative);
+        });
+        onToggle("Spaced", [this](bool on) { m_spaced = on; });
+        onToggle("Include Page", [this](bool on) { m_includePage = on; });
+        if (auto *box = combo("Relative to")) {
+            claim(panel, QStringLiteral("Relative to"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (text.startsWith(QStringLiteral("Page")))
+                    m_relative = Editor::Relative::Page;
+                else if (text.startsWith(QStringLiteral("Margins")))
+                    m_relative = Editor::Relative::Margins;
+                else if (text.startsWith(QStringLiteral("Last")))
+                    m_relative = Editor::Relative::Last;
+                else
+                    m_relative = Editor::Relative::Selection;
+            });
+        }
+    }
+
+    if (panel == QLatin1String("Transform")) {
+        if (auto *pad = qobject_cast<AnchorPad *>(
+                    dock->control(panel, QStringLiteral("Anchor")))) {
+            claim(panel, QStringLiteral("Anchor"));
+            connect(pad, &AnchorPad::anchorChanged, this, [this](int index) {
+                m_anchor = Editor::Anchor(index);
+                sync();
+            });
+        }
+        const auto geometry = [this, dspin] {
+            // Everything the four geometry fields currently say, in document
+            // pixels, so an edit to one of them keeps the other three.
+            struct Fields
+            {
+                qreal x = 0, y = 0, w = 0, h = 0;
+            } f;
+            const Geom::Unit u = m_editor->doc().units;
+            const auto read = [u](QDoubleSpinBox *b, qreal fallback) {
+                return b ? Geom::fromUnit(b->value(), u) : fallback;
+            };
+            const Editor::Placement now = m_editor->placement(m_anchor);
+            f.x = read(dspin("X, Y", "X"), now.pos.x());
+            f.y = read(dspin("X, Y", "Y"), now.pos.y());
+            f.w = read(dspin("W, H", "W"), now.w);
+            f.h = read(dspin("W, H", "H"), now.h);
+            return f;
+        };
+        const auto onGeometry = [this, dspin, &panel, geometry](const char *label,
+                                                                const char *member) {
+            auto *box = dspin(label, member);
+            if (!box)
+                return;
+            claim(panel, QLatin1String(label));
+            connect(box, &QDoubleSpinBox::valueChanged, this, [this, geometry, member](qreal) {
+                if (m_syncing)
+                    return;
+                const auto f = geometry();
+                const QString which = QLatin1String(member);
+                if (which == QLatin1String("X") || which == QLatin1String("Y")) {
+                    m_editor->setPlacementPos(QPointF(f.x, f.y), m_anchor);
+                } else {
+                    qreal w = f.w;
+                    qreal h = f.h;
+                    if (m_lockAspect) {
+                        const Editor::Placement was = m_editor->placement(m_anchor);
+                        if (was.valid && was.w > 1e-9 && was.h > 1e-9) {
+                            if (which == QLatin1String("W"))
+                                h = w * was.h / was.w;
+                            else
+                                w = h * was.w / was.h;
+                        }
+                    }
+                    m_editor->setPlacementSize(w, h, m_anchor, m_scaleLineWeights);
+                }
+                sync();
+            });
+        };
+        onGeometry("X, Y", "X");
+        onGeometry("X, Y", "Y");
+        onGeometry("W, H", "W");
+        onGeometry("W, H", "H");
+
+        if (auto *box = dspin("Rotation")) {
+            claim(panel, QStringLiteral("Rotation"));
+            connect(box, &QDoubleSpinBox::valueChanged, this, [this](qreal v) {
+                if (m_syncing)
+                    return;
+                m_editor->setPlacementRotation(v, m_anchor);
+                sync();
+            });
+        }
+        if (auto *box = dspin("Shear X, Shear Y", "Shear X")) {
+            claim(panel, QStringLiteral("Shear X, Shear Y"));
+            connect(box, &QDoubleSpinBox::valueChanged, this, [this](qreal v) {
+                if (m_syncing)
+                    return;
+                m_editor->setPlacementSkew(v, m_anchor);
+                sync();
+            });
+        }
+        // Shear Y has no model behind it: Decomposed carries one shear, and a
+        // y-shear is an x-shear with a rotation (FORMATS §14). Said out loud.
+        if (auto *box = dspin("Shear X, Shear Y", "Shear Y")) {
+            box->setEnabled(false);
+            box->setToolTip(tr("Shear Y — a y-shear is an x-shear plus a rotation; "
+                               "not offered separately (FORMATS §14)"));
+        }
+        onToggle("Lock aspect", [this](bool on) { m_lockAspect = on; });
+        onToggle("Scale line weights", [this](bool on) { m_scaleLineWeights = on; });
+        if (auto *b = button("Scale line weights"))
+            b->setChecked(m_scaleLineWeights);
+        if (auto *b = button("Scale effects")) {
+            b->setToolTip(tr("Scale effects — there are no effects yet "
+                             "(FEATURE-PARITY §H)"));
+        }
+        onPick("Apply / Reset", "Apply", [this, geometry] {
+            const auto f = geometry();
+            m_editor->setPlacementPos(QPointF(f.x, f.y), m_anchor);
+            m_editor->setPlacementSize(f.w, f.h, m_anchor, m_scaleLineWeights);
+            sync();
+        });
+        onPick("Apply / Reset", "Reset", [this] { sync(); });
+    }
+
     sync();
 }
 
@@ -748,6 +1191,90 @@ void Panels::sync()
         showText(qobject_cast<QLineEdit *>(m_dock->control(QStringLiteral("Transparency"),
                                                           QStringLiteral("Level"))),
                  QString::number(qRound(fill.alpha * 100)));
+    }
+
+    const Doc::Document &d = m_editor->doc();
+
+    if (m_wired.contains(QStringLiteral("Layers"))) {
+        const QString layers = QStringLiteral("Layers");
+        if (const Doc::Page *page = d.page()) {
+            if (auto *tree = qobject_cast<LayerTree *>(
+                        m_dock->control(layers, QStringLiteral("Layer list"))))
+                tree->setPage(*page);
+            if (auto *tree = qobject_cast<ObjectTree *>(
+                        m_dock->control(layers, QStringLiteral("Object tree")))) {
+                const Doc::Layer *l = d.layer();
+                tree->setLayer(l ? *l : Doc::Layer{}, m_editor->selection());
+            }
+        }
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    m_dock->control(layers, QStringLiteral("Edit All Layers"))))
+            b->setChecked(d.editAllLayers);
+    }
+
+    if (m_wired.contains(QStringLiteral("Pages"))) {
+        const QString pages = QStringLiteral("Pages");
+        if (auto *list = qobject_cast<PageList *>(
+                    m_dock->control(pages, QStringLiteral("Thumbnail list"))))
+            list->setDocument(d);
+        if (auto *box = qobject_cast<QComboBox *>(
+                    m_dock->control(pages, QStringLiteral("Assign Master")))) {
+            box->clear();
+            box->addItem(tr("None"), 0);
+            for (const Doc::Page &m : d.masters)
+                box->addItem(m.name, m.id);
+            const Doc::Page *p = d.page();
+            const int want = p && !d.editingMaster ? p->master : 0;
+            box->setCurrentIndex(qMax(0, box->findData(want)));
+            box->setEnabled(!d.editingMaster && !d.masters.isEmpty());
+        }
+    }
+
+    if (m_wired.contains(QStringLiteral("Arrange"))) {
+        // The Depth field reports where the selection sits in its layer.
+        QString depth;
+        if (node) {
+            const Doc::NodeRef r = Doc::locate(d, node->id);
+            if (r.isValid() && r.path.size() == 1)
+                depth = QString::number(r.path.first());
+        }
+        showText(qobject_cast<QLineEdit *>(
+                         m_dock->control(QStringLiteral("Arrange"), QStringLiteral("Depth"))),
+                 depth);
+    }
+
+    if (m_wired.contains(QStringLiteral("Transform"))) {
+        const QString transform = QStringLiteral("Transform");
+        const Editor::Placement p = m_editor->placement(m_anchor);
+        const Geom::Unit u = d.units;
+        const QString suffix = QStringLiteral(" %1").arg(Geom::unitSuffix(u));
+        const int decimals = qMax(1, Geom::unitPrecision(u));
+        const auto show = [&](const char *label, const char *member, qreal value, bool unit) {
+            auto *box = qobject_cast<QDoubleSpinBox *>(
+                    m_dock->control(transform, QLatin1String(label),
+                                    member ? QString(QLatin1String(member)) : QString()));
+            // Never rewrite the field being typed into: that was the Line
+            // panel's "1.002" defect, and the fix belongs everywhere.
+            if (!box || box->hasFocus())
+                return;
+            if (unit) {
+                box->setSuffix(suffix);
+                box->setDecimals(decimals);
+            }
+            if (qAbs(box->value() - value) > qPow(10.0, -decimals) / 2)
+                box->setValue(value);
+            box->setEnabled(p.valid);
+        };
+        const auto len = [u](qreal px) { return Geom::toUnit(px, u); };
+        show("X, Y", "X", len(p.pos.x()), true);
+        show("X, Y", "Y", len(p.pos.y()), true);
+        show("W, H", "W", len(p.w), true);
+        show("W, H", "H", len(p.h), true);
+        show("Rotation", nullptr, p.rotation, false);
+        show("Shear X, Shear Y", "Shear X", p.skewX, false);
+        if (auto *pad = qobject_cast<AnchorPad *>(
+                    m_dock->control(transform, QStringLiteral("Anchor"))))
+            pad->setAnchor(int(m_anchor));
     }
 
     m_syncing = false;

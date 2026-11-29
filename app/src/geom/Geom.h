@@ -37,6 +37,13 @@ inline QTransform scale(qreal sx, qreal sy)
 
 QTransform rotate(qreal degrees);
 
+/** Pure x-shear by @a degrees — the skew half of a Decomposed on its own.
+ *
+ *  Shears compose additively in tan, so shearX(a) · shearX(-b) is the shear
+ *  that takes b to a. That is what makes the Transform panel's Shear field a
+ *  delta rather than a rebuild of the whole matrix. */
+QTransform shearX(qreal degrees);
+
 /** M = translate · rotate · skewX · scale, in that order. */
 struct Decomposed
 {

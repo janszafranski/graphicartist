@@ -1,0 +1,383 @@
+#include "DocWidgets.h"
+
+#include "IconLoader.h"
+#include "Tokens.h"
+#include "render/Scene.h"
+
+#include <QGridLayout>
+#include <QHeaderView>
+#include <QPainter>
+#include <QToolButton>
+
+#include <functional>
+
+using namespace Doc;
+
+namespace {
+
+/** The id a row carries, so a row built before a reorder still operates on the
+ *  thing it was built for. */
+constexpr int kIdRole = Qt::UserRole + 1;
+
+int idOf(const QTreeWidgetItem *item)
+{
+    return item ? item->data(0, kIdRole).toInt() : 0;
+}
+
+QIcon headerIcon(const QString &id)
+{
+    return Icons::exists(id) ? Icons::icon(id) : QIcon();
+}
+
+/** A string that changes exactly when the tree's contents would. Cheaper to
+ *  compare than the widgets are to rebuild, and it is what keeps a rename or an
+ *  expanded group from being thrown away by an unrelated document change. */
+QString signatureOf(const Page &p)
+{
+    QString out = QStringLiteral("%1/%2").arg(p.id).arg(p.activeLayer);
+    for (const Layer &l : p.layers) {
+        out += QStringLiteral("|%1:%2:%3:%4:%5")
+                       .arg(l.id)
+                       .arg(l.name)
+                       .arg(l.visible ? 1 : 0)
+                       .arg(l.locked ? 1 : 0)
+                       .arg(l.children.size());
+    }
+    return out;
+}
+
+QString nodeLabel(const Node &n)
+{
+    if (!n.name.isEmpty())
+        return n.name;
+    // No name of its own: say what it is. Naming every object on creation would
+    // fill a drawing with "Rectangle 47" that nobody chose.
+    const QString type = nodeTypeName(n.type);
+    return type.left(1).toUpper() + type.mid(1);
+}
+
+} // namespace
+
+// ------------------------------------------------------------- layer tree ---
+
+LayerTree::LayerTree(QWidget *parent)
+    : QTreeWidget(parent)
+{
+    setColumnCount(3);
+    setHeaderLabels({QString(), QString(), tr("Layer")});
+    headerItem()->setIcon(0, headerIcon(QStringLiteral("act-visible")));
+    headerItem()->setIcon(1, headerIcon(QStringLiteral("act-locked")));
+    headerItem()->setToolTip(0, tr("Visible"));
+    headerItem()->setToolTip(1, tr("Locked"));
+    header()->setSectionResizeMode(0, QHeaderView::Fixed);
+    header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    header()->setSectionResizeMode(2, QHeaderView::Stretch);
+    header()->resizeSection(0, 22);
+    header()->resizeSection(1, 22);
+    setRootIsDecorated(false);
+    setUniformRowHeights(true);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    setMinimumHeight(Tokens::px("ctl-h") * 4);
+
+    connect(this, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem *now, QTreeWidgetItem *) {
+                if (!m_filling && now)
+                    Q_EMIT layerActivated(idOf(now));
+            });
+    connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
+        if (m_filling || !item)
+            return;
+        const int id = idOf(item);
+        if (column == 0)
+            Q_EMIT visibilityChanged(id, item->checkState(0) == Qt::Checked);
+        else if (column == 1)
+            Q_EMIT lockChanged(id, item->checkState(1) == Qt::Checked);
+        else if (column == 2)
+            Q_EMIT nameChanged(id, item->text(2));
+    });
+}
+
+void LayerTree::setPage(const Page &p)
+{
+    const QString signature = signatureOf(p);
+    if (signature == m_shown)
+        return;
+    m_shown = signature;
+    m_filling = true;
+    clear();
+    // Top of the stack first: a layer panel reads the way the drawing stacks.
+    for (int i = p.layers.size() - 1; i >= 0; --i) {
+        const Layer &l = p.layers.at(i);
+        auto *item = new QTreeWidgetItem(this);
+        item->setData(0, kIdRole, l.id);
+        item->setCheckState(0, l.visible ? Qt::Checked : Qt::Unchecked);
+        item->setCheckState(1, l.locked ? Qt::Checked : Qt::Unchecked);
+        item->setText(2, l.name);
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        item->setToolTip(2, tr("%1 — %2 object(s)").arg(l.name).arg(l.children.size()));
+        if (i == p.activeLayer)
+            setCurrentItem(item);
+    }
+    m_filling = false;
+}
+
+int LayerTree::currentLayerId() const
+{
+    return idOf(currentItem());
+}
+
+// ------------------------------------------------------------ object tree ---
+
+ObjectTree::ObjectTree(QWidget *parent)
+    : QTreeWidget(parent)
+{
+    setColumnCount(2);
+    setHeaderLabels({QString(), tr("Object")});
+    headerItem()->setIcon(0, headerIcon(QStringLiteral("act-visible")));
+    header()->setSectionResizeMode(0, QHeaderView::Fixed);
+    header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    header()->resizeSection(0, 22);
+    setUniformRowHeights(true);
+    setSelectionMode(QAbstractItemView::ExtendedSelection);
+    setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    setMinimumHeight(Tokens::px("ctl-h") * 4);
+
+    connect(this, &QTreeWidget::itemSelectionChanged, this, [this] {
+        if (m_filling)
+            return;
+        QVector<int> ids;
+        for (const QTreeWidgetItem *item : selectedItems()) {
+            if (const int id = idOf(item))
+                ids.push_back(id);
+        }
+        Q_EMIT selectionRequested(ids);
+    });
+    connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
+        if (m_filling || !item)
+            return;
+        if (column == 0)
+            Q_EMIT visibilityChanged(idOf(item), item->checkState(0) == Qt::Checked);
+        else if (column == 1)
+            Q_EMIT nameChanged(idOf(item), item->text(1));
+    });
+}
+
+void ObjectTree::setLayer(const Layer &l, const QVector<int> &selection)
+{
+    QString signature = QStringLiteral("%1:%2").arg(l.id).arg(l.name);
+    std::function<void(const QVector<Node> &)> sign = [&](const QVector<Node> &nodes) {
+        for (const Node &n : nodes) {
+            signature += QStringLiteral("|%1:%2:%3:%4")
+                                 .arg(n.id)
+                                 .arg(nodeLabel(n))
+                                 .arg(n.visible ? 1 : 0)
+                                 .arg(n.locked ? 1 : 0);
+            sign(n.children);
+        }
+    };
+    sign(l.children);
+    for (int id : selection)
+        signature += QStringLiteral("/%1").arg(id);
+    if (signature == m_shown)
+        return;
+    m_shown = signature;
+    m_filling = true;
+    clear();
+    std::function<void(const QVector<Node> &, QTreeWidgetItem *)> fill =
+            [&](const QVector<Node> &nodes, QTreeWidgetItem *parent) {
+                // Front-most first, matching the layer list and the canvas.
+                for (int i = nodes.size() - 1; i >= 0; --i) {
+                    const Node &n = nodes.at(i);
+                    auto *item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(this);
+                    item->setData(0, kIdRole, n.id);
+                    item->setCheckState(0, n.visible ? Qt::Checked : Qt::Unchecked);
+                    item->setText(1, nodeLabel(n));
+                    item->setFlags(item->flags() | Qt::ItemIsEditable);
+                    if (n.locked)
+                        item->setIcon(1, headerIcon(QStringLiteral("act-locked")));
+                    if (selection.contains(n.id))
+                        item->setSelected(true);
+                    if (n.type == NodeType::Group) {
+                        fill(n.children, item);
+                        item->setExpanded(selection.contains(n.id));
+                    }
+                }
+            };
+    fill(l.children, nullptr);
+    m_filling = false;
+}
+
+// -------------------------------------------------------------- page list ---
+
+PageList::PageList(int thumbWidth, QWidget *parent)
+    : QListWidget(parent)
+    , m_thumbWidth(qBound(28, thumbWidth, 160))
+{
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    setMinimumHeight(m_thumbWidth * 2);
+    setMode(Mode::Thumbnails);
+
+    connect(this, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (!m_filling && row >= 0)
+            Q_EMIT pageActivated(row);
+    });
+    connect(this, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
+        if (m_filling || !item)
+            return;
+        Q_EMIT nameChanged(item->data(Qt::UserRole + 1).toInt(), item->text());
+    });
+}
+
+void PageList::setMode(Mode m)
+{
+    m_mode = m;
+    if (m == Mode::Thumbnails) {
+        setViewMode(QListView::IconMode);
+        setFlow(QListView::LeftToRight);
+        setWrapping(true);
+        setResizeMode(QListView::Adjust);
+        setMovement(QListView::Static);
+        setIconSize(QSize(m_thumbWidth, m_thumbWidth * 3 / 2));
+        setSpacing(Tokens::px("sp-2"));
+    } else {
+        setViewMode(QListView::ListMode);
+        setFlow(QListView::TopToBottom);
+        setWrapping(false);
+        setIconSize(QSize(Tokens::px("icon"), Tokens::px("icon")));
+        setSpacing(0);
+    }
+    refill();
+}
+
+void PageList::setDocument(const Document &d)
+{
+    m_doc = d;
+    refill();
+}
+
+int PageList::pageIdAt(int index) const
+{
+    const QListWidgetItem *it = item(index);
+    return it ? it->data(Qt::UserRole + 1).toInt() : 0;
+}
+
+void PageList::refill()
+{
+    const QVector<Page> &current = m_doc.activeList();
+    if (m_everFilled && m_shownMaster == m_doc.editingMaster
+        && m_shownActive == m_doc.activePage && m_shownMode == m_mode
+        && m_shownPages == current)
+        return;
+    m_shownPages = current;
+    m_shownMaster = m_doc.editingMaster;
+    m_shownActive = m_doc.activePage;
+    m_shownMode = m_mode;
+    m_everFilled = true;
+
+    m_filling = true;
+    clear();
+    const QVector<Page> &pages = m_doc.activeList();
+    for (int i = 0; i < pages.size(); ++i) {
+        const Page &p = pages.at(i);
+        auto *item = new QListWidgetItem(p.name, this);
+        item->setData(Qt::UserRole + 1, p.id);
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        item->setToolTip(m_doc.editingMaster
+                                 ? tr("Master: %1").arg(p.name)
+                                 : tr("%1 — %2 layer(s)").arg(p.name).arg(p.layers.size()));
+
+        if (m_mode == Mode::Thumbnails && p.width > 0 && p.height > 0) {
+            const int h = qMax(8, int(m_thumbWidth * p.height / p.width));
+            QPixmap pm(m_thumbWidth, h);
+            pm.fill(Qt::white);
+            QPainter painter(&pm);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            // The same scene walk the canvas uses, at a different scale.
+            Scene::paintPage(&painter, m_doc, p, Geom::scale(m_thumbWidth / p.width, h / p.height));
+            // The page edge, or a white page on a light panel is invisible and
+            // an empty page looks like a missing thumbnail.
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            painter.setPen(Tokens::colour(QStringLiteral("border")));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(QRectF(0.5, 0.5, m_thumbWidth - 1, h - 1));
+            painter.end();
+            item->setIcon(QIcon(pm));
+        } else {
+            item->setIcon(Icons::exists(QStringLiteral("panel-pages"))
+                                  ? Icons::icon(QStringLiteral("panel-pages"))
+                                  : QIcon());
+        }
+        if (i == m_doc.activePage)
+            setCurrentItem(item);
+    }
+    m_filling = false;
+}
+
+// ------------------------------------------------------------ anchor pad ---
+
+AnchorPad::AnchorPad(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *grid = new QGridLayout(this);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setSpacing(1);
+    static const char *names[] = {"top left",   "top",    "top right",
+                                  "left",       "centre", "right",
+                                  "bottom left", "bottom", "bottom right"};
+    const int side = Tokens::px("ctl-h") - 8;
+    // Fixed, not merely preferred: in a panel's vertical layout a 3x3 grid with
+    // no minimum collapses to its first row, which is what this did.
+    setFixedSize(side * 3 + 2, side * 3 + 2);
+    for (int i = 0; i < 9; ++i) {
+        auto *b = new QToolButton(this);
+        b->setCheckable(true);
+        b->setFixedSize(side, side);
+        b->setToolTip(tr("Anchor: %1").arg(QString::fromUtf8(names[i])));
+        b->setProperty("anchorIndex", i);
+        // The buttons stay invisible and the pad paints the state. Nine flat
+        // tool buttons draw nothing at all when they are not checked, which is
+        // a 3x3 grid that looks like one square.
+        b->setStyleSheet(QStringLiteral("QToolButton { border: none; background: transparent; }"));
+        grid->addWidget(b, i / 3, i % 3);
+        connect(b, &QAbstractButton::clicked, this, [this, i] { setAnchor(i); });
+        m_cells.push_back(b);
+    }
+    setAnchor(0);
+}
+
+void AnchorPad::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const qreal cw = box.width() / 3;
+    const qreal ch = box.height() / 3;
+
+    p.fillRect(rect(), Tokens::colour(QStringLiteral("surface-sunken")));
+    p.setPen(Qt::NoPen);
+    p.setBrush(Tokens::colour(QStringLiteral("accent")));
+    p.drawRect(QRectF(box.left() + (m_anchor % 3) * cw, box.top() + (m_anchor / 3) * ch, cw, ch));
+
+    p.setBrush(Qt::NoBrush);
+    p.setPen(Tokens::colour(QStringLiteral("border")));
+    for (int i = 1; i < 3; ++i) {
+        p.drawLine(QPointF(box.left() + i * cw, box.top()),
+                   QPointF(box.left() + i * cw, box.bottom()));
+        p.drawLine(QPointF(box.left(), box.top() + i * ch),
+                   QPointF(box.right(), box.top() + i * ch));
+    }
+    p.drawRect(box);
+}
+
+void AnchorPad::setAnchor(int index)
+{
+    const int want = qBound(0, index, 8);
+    const bool changed = want != m_anchor;
+    m_anchor = want;
+    for (int i = 0; i < m_cells.size(); ++i)
+        m_cells.at(i)->setChecked(i == m_anchor);
+    update();
+    if (changed)
+        Q_EMIT anchorChanged(m_anchor);
+}

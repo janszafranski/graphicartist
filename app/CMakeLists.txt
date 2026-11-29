@@ -43,6 +43,7 @@ set(APP_SOURCES
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp
     src/ColourWidgets.h src/ColourWidgets.cpp
+    src/DocWidgets.h src/DocWidgets.cpp
     src/ContextBar.h src/ContextBar.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Doc.h src/doc/Doc.cpp

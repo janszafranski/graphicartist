@@ -945,7 +945,17 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
-    const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+    // Inside a group context, a click resolves one level in. Clicking outside
+    // the group leaves the context rather than selecting the group again, which
+    // is how you get out without a second command.
+    int id = 0;
+    if (const int group = m_editor->groupContext()) {
+        id = Scene::hitTestInGroup(m_editor->doc(), group, doc, 4, m_vp.zoom);
+        if (!id)
+            m_editor->leaveGroup();
+    }
+    if (!id)
+        id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
     const bool additive = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
     if (id) {
         if (!m_editor->isSelected(id))

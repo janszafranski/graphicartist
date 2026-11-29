@@ -255,6 +255,13 @@ struct Page
     int activeLayer = 0;
     QVector<Layer> layers;
 
+    /** Id of the master page painted underneath this one, or 0 for none. A
+     *  master is itself a Page, held in Document::masters, so a master has
+     *  layers and guides like any other page and needs no second model. A
+     *  master never references a master; nothing enforces that beyond
+     *  Editor::assignMaster refusing to set it. */
+    int master = 0;
+
     bool operator==(const Page &o) const;
     bool operator!=(const Page &o) const { return !(*this == o); }
 
@@ -300,6 +307,20 @@ struct Document
     int nextId = 1;
     QVector<Page> pages;
 
+    /** Master pages. They are Pages, so everything that walks a page — the
+     *  renderer, the thumbnails, the layer panel — works on a master with no
+     *  second code path. */
+    QVector<Page> masters;
+
+    /** Whether activePage indexes `masters` rather than `pages`. Editing a
+     *  master is therefore "the active list is the other one", which is why
+     *  page() and layer() below are the only two functions that know. */
+    bool editingMaster = false;
+
+    /** The Layers panel's Edit All Layers. View state: it decides what
+     *  hit-testing will pick up, not what the drawing contains. */
+    bool editAllLayers = true;
+
     bool operator==(const Document &o) const;
     bool operator!=(const Document &o) const { return !(*this == o); }
 
@@ -310,10 +331,20 @@ struct Document
      *  back with the object it allocated (FORMATS §2). */
     int takeId() { return nextId++; }
 
+    /** The page list being edited — `masters` when editingMaster, else `pages`. */
+    const QVector<Page> &activeList() const { return editingMaster ? masters : pages; }
+    QVector<Page> &activeList() { return editingMaster ? masters : pages; }
+
     const Page *page() const;
     Page *page();
     const Layer *layer() const;
     Layer *layer();
+
+    /** The master assigned to the active page, or nullptr. Always nullptr
+     *  while editing a master, so a master cannot paint itself. */
+    const Page *activeMaster() const;
+
+    const Page *masterById(int id) const;
 };
 
 // ------------------------------------------------------------- navigation ---
@@ -323,7 +354,8 @@ struct NodeRef
 {
     int page = -1;
     int layer = -1;
-    QVector<int> path; // path.last() is the node's own index in its parent
+    bool master = false; // page indexes Document::masters rather than ::pages
+    QVector<int> path;   // path.last() is the node's own index in its parent
 
     bool isValid() const { return page >= 0 && layer >= 0 && !path.isEmpty(); }
 };

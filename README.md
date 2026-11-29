@@ -195,6 +195,16 @@ alignment. Four of the Studio panels are live and drive all of it — Colour
 computed from the drawing itself), Line and Transparency. `docs/FORMATS.md`
 §13 is the written-down version.
 
+**And it has structure:** layers — add, duplicate, reorder, merge down, rename,
+lock, hide, move objects between them, and Edit All Layers; multi-page
+documents with thumbnails rendered by the same code that draws the canvas, and
+master pages that paint underneath the page they are assigned to; enter-group
+editing; cut/copy/paste, paste in place and paste format; numeric X/Y/W/H,
+rotation and shear against any of nine anchors, with lock aspect and the option
+not to scale line weights; align and distribute against the selection, the
+page, the margins or one chosen object, with spaced distribution. Five more
+Studio panels are live — Layers, Pages, Arrange, Align and Transform.
+`docs/FORMATS.md` §14 is the written-down version.
+
 What is not there yet is most of `docs/FEATURE-PARITY.md` — pattern and bitmap
-fills, the brush engine, effects, text, pictures, layers and pages in the UI,
-animation, and print/PDF.
+fills, the brush engine, effects, text, pictures, animation, and print/PDF.

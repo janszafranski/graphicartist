@@ -390,8 +390,9 @@ QJsonObject documentJson(const Document &d)
     o.insert(QStringLiteral("guidesVisible"), d.guidesVisible);
     o.insert(QStringLiteral("nextId"), d.nextId);
 
-    QJsonArray pages;
-    for (const Page &p : d.pages) {
+    // One writer for both lists: a master page is a Page, so it serialises
+    // through exactly the same code (FORMATS §14).
+    const auto pageJson = [](const Page &p) {
         QJsonObject po;
         po.insert(QStringLiteral("id"), idString(p.id));
         po.insert(QStringLiteral("name"), p.name);
@@ -425,9 +426,21 @@ QJsonObject documentJson(const Document &d)
             layers.append(lo);
         }
         po.insert(QStringLiteral("layers"), layers);
-        pages.append(po);
-    }
+        if (p.master)
+            po.insert(QStringLiteral("master"), idString(p.master));
+        return po;
+    };
+
+    QJsonArray pages;
+    for (const Page &p : d.pages)
+        pages.append(pageJson(p));
     o.insert(QStringLiteral("pages"), pages);
+    if (!d.masters.isEmpty()) {
+        QJsonArray masters;
+        for (const Page &p : d.masters)
+            masters.append(pageJson(p));
+        o.insert(QStringLiteral("masters"), masters);
+    }
     return o;
 }
 
@@ -514,8 +527,7 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
     d.guidesVisible = o.value(QStringLiteral("guidesVisible")).toBool(true);
     d.nextId = o.value(QStringLiteral("nextId")).toInt(1);
 
-    for (const QJsonValue &pv : o.value(QStringLiteral("pages")).toArray()) {
-        const QJsonObject po = pv.toObject();
+    const auto pageFrom = [&warnings](const QJsonObject &po) {
         Page p;
         p.id = idValue(po.value(QStringLiteral("id")).toString());
         p.name = po.value(QStringLiteral("name")).toString(QStringLiteral("Page 1"));
@@ -550,10 +562,26 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
             l.name = QStringLiteral("Layer 1");
             p.layers.push_back(l);
         }
-        d.pages.push_back(p);
-    }
+        p.master = idValue(po.value(QStringLiteral("master")).toString());
+        return p;
+    };
+
+    for (const QJsonValue &pv : o.value(QStringLiteral("pages")).toArray())
+        d.pages.push_back(pageFrom(pv.toObject()));
+    for (const QJsonValue &pv : o.value(QStringLiteral("masters")).toArray())
+        d.masters.push_back(pageFrom(pv.toObject()));
     if (d.pages.isEmpty())
         d = Document::blank();
+    // A master id that does not resolve is dropped rather than left dangling:
+    // §4's rule is that a file we half understand still opens.
+    for (Page &p : d.pages) {
+        if (p.master && !d.masterById(p.master)) {
+            if (warnings)
+                warnings->append(QStringLiteral("page \"%1\" references an unknown master")
+                                         .arg(p.name));
+            p.master = 0;
+        }
+    }
 
     // Whatever the file claimed, nextId continues past every id in it.
     reseedNextId(&d);

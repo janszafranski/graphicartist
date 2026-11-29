@@ -1,0 +1,133 @@
+#pragma once
+
+#include "doc/Doc.h"
+
+#include <QListWidget>
+#include <QTreeWidget>
+#include <QVector>
+#include <QWidget>
+
+class QAbstractButton;
+
+// The composite controls of the Layers, Pages and Transform panels — the
+// `tree`, `grid` and `anchor` types of UI-SPEC §1.1.
+//
+// Same rule as ColourWidgets: the generated panel body declares the slot, and
+// one of these drops into it. They read Doc types and emit intent; the Editor
+// is never touched from here, so a tree can be shown in a test with a plain
+// Doc::Page and no application around it.
+
+/** §10.3's Layers panel layer list. Visibility and lock are real checkboxes
+ *  rather than clickable icons: a checkbox is the one control every toolkit,
+ *  every screen reader and every test driver already agrees about. */
+class LayerTree : public QTreeWidget
+{
+    Q_OBJECT
+public:
+    explicit LayerTree(QWidget *parent = nullptr);
+
+    /** Fill from a page. Top of the stack first, which is how a layer panel is
+     *  read and the opposite of how Page::layers is stored. */
+    void setPage(const Doc::Page &p);
+
+    int currentLayerId() const;
+
+Q_SIGNALS:
+    void layerActivated(int layerId);
+    void visibilityChanged(int layerId, bool visible);
+    void lockChanged(int layerId, bool locked);
+    void nameChanged(int layerId, const QString &name);
+
+private:
+    bool m_filling = false;
+    // What is already on screen. The panels sync on every document change,
+    // including every frame of a drag, and a rebuild would delete the row the
+    // user is mid-rename in. So an unchanged stack is left alone.
+    QString m_shown;
+};
+
+/** §10.3's Layers panel object tree: what is on the active layer, groups
+ *  expandable. Selecting here selects on the canvas and the other way round. */
+class ObjectTree : public QTreeWidget
+{
+    Q_OBJECT
+public:
+    explicit ObjectTree(QWidget *parent = nullptr);
+
+    void setLayer(const Doc::Layer &l, const QVector<int> &selection);
+
+Q_SIGNALS:
+    void selectionRequested(const QVector<int> &ids);
+    void visibilityChanged(int nodeId, bool visible);
+    void nameChanged(int nodeId, const QString &name);
+
+private:
+    bool m_filling = false;
+    QString m_shown;
+};
+
+/** §10.3's Pages panel thumbnail list. The thumbnails are rendered by
+ *  Scene::paintPage, so a thumbnail cannot disagree with the canvas. */
+class PageList : public QListWidget
+{
+    Q_OBJECT
+public:
+    enum class Mode { Thumbnails, List };
+
+    explicit PageList(int thumbWidth, QWidget *parent = nullptr);
+
+    /** Show the document's pages — or its masters, when it is editing those. */
+    void setDocument(const Doc::Document &d);
+
+    void setMode(Mode m);
+    Mode mode() const { return m_mode; }
+
+    /** Page id of the row at @a index, or 0. */
+    int pageIdAt(int index) const;
+
+Q_SIGNALS:
+    void pageActivated(int index);
+    void nameChanged(int pageId, const QString &name);
+
+private:
+    void refill();
+
+    Mode m_mode = Mode::Thumbnails;
+    int m_thumbWidth;
+    Doc::Document m_doc;
+    bool m_filling = false;
+    // Rebuilding means re-rendering every thumbnail, so it only happens when
+    // the pages have actually changed. A thumbnail shows the artwork, so the
+    // test has to be the whole page — which value semantics make a comparison
+    // rather than a hash. Cost: while the Pages panel is open, a drag
+    // re-renders the thumbnails each frame.
+    QVector<Doc::Page> m_shownPages;
+    bool m_shownMaster = false;
+    int m_shownActive = -1;
+    Mode m_shownMode = Mode::List;
+    bool m_everFilled = false;
+};
+
+/** §10.3's Transform panel anchor pad: the nine points a numeric resize or
+ *  rotation can hold still. */
+class AnchorPad : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit AnchorPad(QWidget *parent = nullptr);
+
+    /** 0 = top-left, 4 = centre, 8 = bottom-right — the order of
+     *  Editor::Anchor, which this is the picker for. */
+    int anchor() const { return m_anchor; }
+    void setAnchor(int index);
+
+Q_SIGNALS:
+    void anchorChanged(int index);
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+
+private:
+    int m_anchor = 0;
+    QVector<QAbstractButton *> m_cells;
+};

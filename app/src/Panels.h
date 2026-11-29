@@ -1,6 +1,6 @@
 #pragma once
 
-#include "doc/Doc.h"
+#include "doc/Editor.h"
 
 #include <QHash>
 #include <QObject>
@@ -78,6 +78,17 @@ private:
     QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
     QColor m_picked = QColor(0x3f, 0x8e, 0xf0);
     int m_dashPreset = 2; // "Dash", the one the Dash line style applies
+
+    // Align and Transform state. These are panel settings rather than document
+    // state — a different workspace could remember them, the drawing does not.
+    Editor::Relative m_relative = Editor::Relative::Selection;
+    bool m_spaced = false;
+    bool m_includePage = false;
+    Editor::Anchor m_anchor = Editor::Anchor::TopLeft;
+    bool m_lockAspect = false;
+    bool m_scaleLineWeights = true;
+    int m_rotateStep = 90; // the Arrange panel's Rotate split button
+
     QStringList m_wired;
     QHash<QString, QStringList> m_claimed;
     bool m_syncing = false;

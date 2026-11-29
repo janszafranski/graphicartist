@@ -11,6 +11,15 @@ QTransform rotate(qreal degrees)
     return t;
 }
 
+QTransform shearX(qreal degrees)
+{
+    // Clamp short of 90°, where tan runs away and the matrix stops being
+    // invertible. The Transform panel's field is bounded at ±85° for the same
+    // reason, but a file can contain anything.
+    const qreal d = qBound(-89.0, degrees, 89.0);
+    return QTransform(1, 0, std::tan(qDegreesToRadians(d)), 1, 0, 0);
+}
+
 // The six numbers, named as FORMATS §2 names them:
 //
 //   x' = a·x + c·y + e        a = m11   c = m21   e = dx

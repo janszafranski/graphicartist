@@ -69,8 +69,11 @@ public:
     void transformSelection(const QTransform &world);
     void endGesture();
 
-    /** A one-shot world transform on the selection, its own undo entry. */
-    void nudgeSelection(const QTransform &world, const QString &what);
+    /** A one-shot world transform on the selection, its own undo entry — or
+     *  merged with whatever shares @a mergeKey, for an edit that needs a second
+     *  pass over the nodes to be complete. */
+    void nudgeSelection(const QTransform &world, const QString &what,
+                        const QString &mergeKey = QString());
 
     /** Edit one node's own geometry. The node tool is the one place that is
      *  allowed to touch geometry rather than the transform: moving a point of a
@@ -158,18 +161,136 @@ public:
     void ungroupSelection();
 
     enum class Align { Left, HCentre, Right, Top, VCentre, Bottom };
-    void alignSelection(Align a);
 
-    /** Equal gaps between the outermost two, along one axis. */
-    void distributeSelection(bool horizontal);
+    /** What the Align panel's "Relative to" chooses between. The reference box
+     *  is the only thing that changes; the arithmetic below is identical, which
+     *  is why Page lets a *single* object be aligned and Selection does not. */
+    enum class Relative { Selection, Page, Margins, First, Last };
+
+    void alignSelection(Align a, Relative rel = Relative::Selection);
+
+    /** Equal gaps along one axis. @a spaced measures the gaps between the
+     *  objects' facing edges rather than between their centres, which is what
+     *  the panel's Spaced toggle means and is not the same thing whenever the
+     *  objects are not all the same size. */
+    void distributeSelection(bool horizontal, bool spaced = false,
+                             Relative rel = Relative::Selection);
 
     /** Rotate, flip or scale the selection about its own centre. */
     void transformAboutCentre(const QTransform &m, const QString &what);
 
+    // ------------------------------------------------ numeric placement ---
+
+    /** The nine handles of the Transform panel's anchor pad. */
+    enum class Anchor {
+        TopLeft, Top, TopRight,
+        Left, Centre, Right,
+        BottomLeft, Bottom, BottomRight
+    };
+
+    /** What the Transform panel and the Pointer context row display.
+     *
+     *  For one selected object this is its *own* box — local bounds times its
+     *  own scale — so a rectangle rotated 30° still reports a clean 120 × 80
+     *  rather than the larger axis-aligned box it now covers. For several, the
+     *  axis-aligned union, with no rotation to report. */
+    struct Placement
+    {
+        bool valid = false;
+        bool oriented = false; // false for a multiple selection
+        QPointF pos;           // the anchor point, in document pixels
+        qreal w = 0, h = 0;
+        qreal rotation = 0; // degrees
+        qreal skewX = 0;    // degrees
+    };
+
+    Placement placement(Anchor anchor = Anchor::TopLeft) const;
+
+    /** Move the selection so its @a anchor point lands on @a pos. */
+    void setPlacementPos(QPointF pos, Anchor anchor);
+
+    /** Resize the selection to @a w × @a h about its @a anchor, measured in the
+     *  object's own frame when one object is selected.
+     *
+     *  @a scaleLineWeights off divides the stroke width back out, so the
+     *  outline keeps its weight while the shape changes size — the §10.3
+     *  toggle, and the reason resizing is not just a matrix multiply. */
+    void setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights);
+
+    /** Rotate to an absolute angle about @a anchor. */
+    void setPlacementRotation(qreal degrees, Anchor anchor);
+
+    /** Shear to an absolute x-shear about @a anchor. */
+    void setPlacementSkew(qreal degrees, Anchor anchor);
+
     void copySelection();
     void cutSelection();
     void paste();
+
+    /** Edit ▸ Paste in Place: no 10px offset, so a copy lands exactly on top of
+     *  the original — or on the same spot on another page. */
+    void pasteInPlace();
+
+    /** Edit ▸ Paste Format: the clipboard's first object's fill, stroke and
+     *  opacity onto the selection, leaving every geometry alone. */
+    void pasteFormat();
+
     bool canPaste() const { return !m_clipboard.isEmpty(); }
+
+    // ----------------------------------------------------------- layers ---
+    // Layers are addressed by id rather than by index, so a panel row that was
+    // built before a reorder cannot operate on the wrong layer.
+
+    int addLayer(const QString &name = QString());
+    void deleteLayer(int layerId);
+    void duplicateLayer(int layerId);
+    /** Merge a layer into the one below it, keeping the stacking order. */
+    void mergeLayerDown(int layerId);
+    void renameLayer(int layerId, const QString &name);
+    void setLayerVisible(int layerId, bool visible);
+    void setLayerLocked(int layerId, bool locked);
+    /** Move a layer @a delta places up the stack; negative moves it down. */
+    void moveLayer(int layerId, int delta);
+    /** View state: which layer new objects land on. No undo entry. */
+    void setActiveLayer(int layerId);
+    void moveSelectionToLayer(int layerId);
+    /** Whether hit-testing reaches layers other than the active one. View
+     *  state, no undo entry. */
+    void setEditAllLayers(bool on);
+
+    // ------------------------------------------------------------ pages ---
+
+    /** A new empty page after the active one. Returns its id. */
+    int addPage();
+    /** A copy of @a pageId, with fresh ids, immediately after it. */
+    int duplicatePage(int pageId);
+    void deletePage(int pageId);
+    void movePage(int pageId, int delta);
+    void renamePage(int pageId, const QString &name);
+    /** View state: no undo entry, and it clears the selection, since a
+     *  selection on a page you are no longer looking at is a trap. */
+    void setActivePage(int index);
+
+    /** A new master page. Returns its id. */
+    int addMaster();
+    void deleteMaster(int masterId);
+    /** Assign @a masterId to the active page; 0 removes the assignment. */
+    void assignMaster(int masterId);
+    /** Switch between editing the pages and editing the masters. View state. */
+    void setEditingMaster(bool on);
+
+    // ---------------------------------------------------- group context ---
+
+    /** Arrange ▸ Enter Group: the selected group becomes the context, so
+     *  clicking selects the objects inside it rather than the group. Returns
+     *  false when the selection is not a single group. */
+    bool enterGroup();
+    /** Leave the innermost group context, reselecting the group itself. */
+    bool leaveGroup();
+    /** The group currently being edited inside, or 0. */
+    int groupContext() const { return m_groupContext.isEmpty() ? 0 : m_groupContext.last(); }
+    /** The whole stack, outermost first — the status bar's breadcrumb. */
+    const QVector<int> &groupContextStack() const { return m_groupContext; }
 
     void addGuide(bool vertical, qreal at);
     void removeGuide(int id);
@@ -205,4 +326,5 @@ private:
     QString m_gestureName;
     int m_gestureSeq = 0;
     QVector<Doc::Node> m_clipboard;
+    QVector<int> m_groupContext;
 };

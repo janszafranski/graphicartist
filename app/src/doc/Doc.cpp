@@ -488,7 +488,8 @@ bool Page::operator==(const Page &o) const
 {
     return id == o.id && name == o.name && qFuzzyCompare(width + 1, o.width + 1)
             && qFuzzyCompare(height + 1, o.height + 1) && margins == o.margins
-            && guides == o.guides && activeLayer == o.activeLayer && layers == o.layers;
+            && guides == o.guides && activeLayer == o.activeLayer && layers == o.layers
+            && master == o.master;
 }
 
 bool Grid::operator==(const Grid &o) const
@@ -514,7 +515,7 @@ bool Document::operator==(const Document &o) const
     return schema == o.schema && title == o.title && units == o.units
             && drawingScale == o.drawingScale && activePage == o.activePage && grid == o.grid
             && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
-            && pages == o.pages;
+            && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster;
 }
 
 Document Document::blank()
@@ -532,12 +533,33 @@ Document Document::blank()
 
 const Page *Document::page() const
 {
-    return activePage >= 0 && activePage < pages.size() ? &pages.at(activePage) : nullptr;
+    const QVector<Page> &list = activeList();
+    return activePage >= 0 && activePage < list.size() ? &list.at(activePage) : nullptr;
 }
 
 Page *Document::page()
 {
-    return activePage >= 0 && activePage < pages.size() ? &pages[activePage] : nullptr;
+    QVector<Page> &list = activeList();
+    return activePage >= 0 && activePage < list.size() ? &list[activePage] : nullptr;
+}
+
+const Page *Document::masterById(int id) const
+{
+    if (id <= 0)
+        return nullptr;
+    for (const Page &m : masters) {
+        if (m.id == id)
+            return &m;
+    }
+    return nullptr;
+}
+
+const Page *Document::activeMaster() const
+{
+    if (editingMaster)
+        return nullptr;
+    const Page *p = page();
+    return p ? masterById(p->master) : nullptr;
 }
 
 const Layer *Document::layer() const
@@ -593,12 +615,17 @@ void maxId(const QVector<Node> &nodes, int *out)
 
 NodeRef locate(const Document &d, int id)
 {
-    for (int pi = 0; pi < d.pages.size(); ++pi) {
-        const Page &p = d.pages.at(pi);
-        for (int li = 0; li < p.layers.size(); ++li) {
-            QVector<int> path;
-            if (locateIn(p.layers.at(li).children, id, &path))
-                return NodeRef{pi, li, path};
+    // Pages first, then masters: a node id is unique across both, so the order
+    // only decides which list is walked first.
+    for (int pass = 0; pass < 2; ++pass) {
+        const QVector<Page> &list = pass == 0 ? d.pages : d.masters;
+        for (int pi = 0; pi < list.size(); ++pi) {
+            const Page &p = list.at(pi);
+            for (int li = 0; li < p.layers.size(); ++li) {
+                QVector<int> path;
+                if (locateIn(p.layers.at(li).children, id, &path))
+                    return NodeRef{pi, li, pass == 1, path};
+            }
         }
     }
     return NodeRef{};
@@ -609,7 +636,8 @@ const Node *find(const Document &d, int id)
     const NodeRef r = locate(d, id);
     if (!r.isValid())
         return nullptr;
-    const QVector<Node> *level = &d.pages.at(r.page).layers.at(r.layer).children;
+    const QVector<Node> *level =
+            &(r.master ? d.masters : d.pages).at(r.page).layers.at(r.layer).children;
     const Node *n = nullptr;
     for (int idx : r.path) {
         n = &level->at(idx);
@@ -623,7 +651,7 @@ Node *find(Document &d, int id)
     const NodeRef r = locate(d, id);
     if (!r.isValid())
         return nullptr;
-    QVector<Node> *level = &d.pages[r.page].layers[r.layer].children;
+    QVector<Node> *level = &(r.master ? d.masters : d.pages)[r.page].layers[r.layer].children;
     Node *n = nullptr;
     for (int idx : r.path) {
         n = &(*level)[idx];
@@ -639,7 +667,8 @@ QTransform parentTransform(const Document &d, int id)
         return QTransform();
 
     QTransform acc;
-    const QVector<Node> *level = &d.pages.at(r.page).layers.at(r.layer).children;
+    const QVector<Node> *level =
+            &(r.master ? d.masters : d.pages).at(r.page).layers.at(r.layer).children;
     for (int i = 0; i < r.path.size() - 1; ++i) {
         const Node &n = level->at(r.path.at(i));
         acc = Geom::mul(acc, n.t); // apply the child's transform first
@@ -688,7 +717,9 @@ QVector<int> allIds(const Document &d)
 void reseedNextId(Document *d)
 {
     int top = 0;
-    for (const Page &p : d->pages) {
+    QVector<Page> every = d->pages;
+    every += d->masters; // a master's ids share the one counter
+    for (const Page &p : every) {
         top = qMax(top, p.id);
         for (const Layer &l : p.layers) {
             top = qMax(top, l.id);

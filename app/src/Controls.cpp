@@ -1,12 +1,14 @@
 #include "Controls.h"
 
 #include "ColourWidgets.h"
+#include "DocWidgets.h"
 #include "IconLoader.h"
 #include "Tokens.h"
 
 #include <QButtonGroup>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -387,8 +389,12 @@ QStringList memberNames(const UiSpec::Control &c)
         // its own members, and names them better than the Values cell — which
         // for both of those is prose. Only used when the counts agree, so a
         // label that merely happens to contain a slash cannot invent members.
-        const QStringList parts = c.label.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
-        if (parts.size() == n) {
+        // " / " first, then ", " — "X, Y" and "Shear X, Shear Y" name their two
+        // fields the same way "Start cap / End cap" names its two drop-downs.
+        for (const QString &sep : {QStringLiteral(" / "), QStringLiteral(", ")}) {
+            const QStringList parts = c.label.split(sep, Qt::SkipEmptyParts);
+            if (parts.size() != n)
+                continue;
             QStringList out;
             for (const QString &p : parts)
                 out << p.trimmed();
@@ -539,20 +545,44 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         auto *w = tag(row(parent, tk("sp-2")), c.label);
         if (withLabel && needsLabel(c))
             w->layout()->addWidget(fieldLabel(c.label, w));
-        auto *spin = tag(new QSpinBox(w), c.label);
-        int lo = 0;
-        int hi = 100;
-        if (parseRange(c.values, &lo, &hi))
-            spin->setRange(lo, hi);
-        else
-            spin->setRange(-9999, 9999);
-        spin->setValue(qBound(spin->minimum(), sampleValue(c).toInt(), spin->maximum()));
-        spin->setSuffix(unitOf(c.values).isEmpty() ? QString()
-                                                   : QStringLiteral(" %1").arg(unitOf(c.values)));
-        spin->setFixedSize(fieldWidth(c.values, c.type) + 8, tk("ctl-h"));
-        spin->setToolTip(tip);
-        spin->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        w->layout()->addWidget(spin);
+        // `spin` ×2 is two fields: "X, Y" is one row of the table and two boxes
+        // on screen, exactly as `drop` ×2 is two drop-downs.
+        const QStringList members = n > 1 ? memberNames(c) : QStringList();
+        // A cell that states decimals or a length needs them: 1 document pixel
+        // is 1/96 inch, so an integer-only X field cannot express 0.5 mm.
+        const bool decimals = c.values.contains(QRegularExpression(QStringLiteral(
+                                      "\\d\\.\\d|\\blength\\b|\\bdecimal")))
+                || c.defaultValue.contains(QLatin1Char('.'));
+        // A "length" cell has no fixed unit — the document decides, and the
+        // panel sets the suffix from it. Anything else states its own.
+        const QString unit = c.values.contains(QStringLiteral("length")) ? QString()
+                                                                        : unitOf(c.values);
+        const QString suffix = unit.isEmpty() ? QString() : QStringLiteral(" %1").arg(unit);
+        for (int i = 0; i < n; ++i) {
+            int lo = 0;
+            int hi = 100;
+            const bool ranged = parseRange(c.values, &lo, &hi);
+            QAbstractSpinBox *box = nullptr;
+            if (decimals) {
+                auto *d = tag(new QDoubleSpinBox(w), c.label, members.value(i));
+                d->setDecimals(2);
+                d->setRange(ranged ? lo : -1e6, ranged ? hi : 1e6);
+                d->setValue(qBound(d->minimum(), sampleValue(c).toDouble(), d->maximum()));
+                d->setKeyboardTracking(false); // one edit, not one per keystroke
+                d->setSuffix(suffix);
+                box = d;
+            } else {
+                auto *s = tag(new QSpinBox(w), c.label, members.value(i));
+                s->setRange(ranged ? lo : -9999, ranged ? hi : 9999);
+                s->setValue(qBound(s->minimum(), sampleValue(c).toInt(), s->maximum()));
+                s->setSuffix(suffix);
+                box = s;
+            }
+            box->setFixedSize(fieldWidth(c.values, c.type) + 8, tk("ctl-h"));
+            box->setToolTip(n > 1 ? QStringLiteral("%1 — %2").arg(members.value(i), tip) : tip);
+            box->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            w->layout()->addWidget(box);
+        }
         return w;
     }
 
@@ -640,6 +670,18 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent)
         body->setMinimumHeight(104);
         return tag(body, c.label);
     }
+    // The Layers, Pages and Transform composites. Matched by label rather than
+    // by type, because "Thumbnail list" and "Swatch grid" are both `grid` and
+    // are not remotely the same control.
+    if (c.label.compare(QStringLiteral("Layer list"), Qt::CaseInsensitive) == 0)
+        return tag(new LayerTree(parent), c.label);
+    if (c.label.compare(QStringLiteral("Object tree"), Qt::CaseInsensitive) == 0)
+        return tag(new ObjectTree(parent), c.label);
+    if (c.label.compare(QStringLiteral("Thumbnail list"), Qt::CaseInsensitive) == 0)
+        return tag(new PageList(panelCellSize(c), parent), c.label);
+    if (t == QLatin1String("anchor"))
+        return tag(new AnchorPad(parent), c.label);
+
     if (t == QLatin1String("grid")) {
         auto *grid = new PaintGrid(panelCellSize(c), parent);
         grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));

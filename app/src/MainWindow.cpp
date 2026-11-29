@@ -17,7 +17,9 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -151,6 +153,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_editor, &Editor::changed, this, [this] {
         updateStatus();
         updateTitle();
+        syncPointerGeometry();
         m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
@@ -316,6 +319,17 @@ void MainWindow::wireMenus()
         {"Edit ▸ Cut", QKeySequence::Cut, [ed] { ed->cutSelection(); }},
         {"Edit ▸ Copy", QKeySequence::Copy, [ed] { ed->copySelection(); }},
         {"Edit ▸ Paste", QKeySequence::Paste, [ed] { ed->paste(); }},
+        {"Edit ▸ Paste in Place", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V),
+         [ed] { ed->pasteInPlace(); }},
+        {"Edit ▸ Paste Format", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E),
+         [this, ed] {
+             if (!ed->canPaste())
+                 setHint(tr("Paste Format — nothing has been copied"));
+             else if (ed->selection().isEmpty())
+                 setHint(tr("Paste Format — select what to apply it to"));
+             else
+                 ed->pasteFormat();
+         }},
         {"Edit ▸ Delete", QKeySequence::Delete, [ed] { ed->deleteSelection(); }},
         {"Edit ▸ Select All", QKeySequence::SelectAll, [ed] { ed->selectAll(); }},
         {"Edit ▸ Deselect", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
@@ -404,6 +418,76 @@ void MainWindow::wireMenus()
          [ed] { ed->splitSelection(); }},
         {"Arrange ▸ Lock", {}, [ed] { ed->setSelectionLocked(true); }},
         {"Arrange ▸ Unlock All", {}, [ed] { ed->unlockAll(); }},
+        // No shortcut: Return is how a spin box commits, and a window-level
+        // shortcut would take it before the field ever sees it.
+        {"Arrange ▸ Enter Group", {},
+         [this, ed] {
+             if (ed->enterGroup())
+                 setHint(tr("Entered the group — clicking now selects inside it; "
+                            "click outside to leave"));
+             else
+                 setHint(tr("Enter Group — select a single group first"));
+         }},
+        {"Arrange ▸ Move to Layer…", {}, [this] { moveSelectionToLayer(); }},
+
+        // ---------------------------------------------------------- insert ---
+        {"Insert ▸ Layer", {},
+         [this, ed] {
+             ed->addLayer();
+             const Layer *l = ed->doc().layer();
+             setHint(l ? tr("Added layer \"%1\" — new objects land on it").arg(l->name)
+                       : tr("Added a layer"));
+         }},
+        {"Insert ▸ Page ▸ Insert After", {}, [ed] { ed->addPage(); }},
+        {"Insert ▸ Page ▸ Insert Before", {},
+         [ed] {
+             // Insert after, then swap: one page-insert code path, and the
+             // "matches the page you are on" rule stays in one place.
+             const int id = ed->addPage();
+             ed->movePage(id, -1);
+         }},
+        {"Insert ▸ Page ▸ Duplicate", {},
+         [ed] {
+             if (const Page *p = ed->doc().page())
+                 ed->duplicatePage(p->id);
+         }},
+        {"Insert ▸ Page ▸ Delete", {},
+         [this, ed] {
+             if (ed->doc().activeList().size() < 2) {
+                 setHint(tr("Delete Page — a document keeps at least one page"));
+                 return;
+             }
+             if (const Page *p = ed->doc().page()) {
+                 if (ed->doc().editingMaster)
+                     ed->deleteMaster(p->id);
+                 else
+                     ed->deletePage(p->id);
+             }
+         }},
+        {"Insert ▸ Master Page ▸ New", {},
+         [this, ed] {
+             ed->addMaster();
+             setHint(tr("Added a master page — the Pages panel assigns it"));
+         }},
+        {"Insert ▸ Master Page ▸ Delete", {},
+         [this, ed] {
+             if (ed->doc().masters.isEmpty()) {
+                 setHint(tr("Delete Master Page — there are none"));
+                 return;
+             }
+             const int id = ed->doc().editingMaster && ed->doc().page()
+                     ? ed->doc().page()->id
+                     : ed->doc().masters.last().id;
+             ed->deleteMaster(id);
+         }},
+        {"Insert ▸ Master Page ▸ Edit Masters", {},
+         [this, ed] {
+             if (ed->doc().masters.isEmpty())
+                 ed->addMaster();
+             ed->setEditingMaster(!ed->doc().editingMaster);
+             setHint(ed->doc().editingMaster ? tr("Editing master pages")
+                                             : tr("Editing pages"));
+         }},
 
         // ---------------------------------------------------------- format ---
         {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
@@ -893,9 +977,15 @@ void MainWindow::updateStatus()
         m_selection->setText(tr("%n selected", nullptr, sel.size()));
     }
     if (m_pageLabel) {
-        m_pageLabel->setText(tr("Page %1 of %2")
-                                     .arg(m_editor->doc().activePage + 1)
-                                     .arg(m_editor->doc().pages.size()));
+        const Document &d = m_editor->doc();
+        QString text = d.editingMaster
+                ? tr("Master %1 of %2").arg(d.activePage + 1).arg(d.masters.size())
+                : tr("Page %1 of %2").arg(d.activePage + 1).arg(d.pages.size());
+        // Inside a group, say so: clicking behaves differently and nothing else
+        // on screen would tell you why.
+        if (const int depth = m_editor->groupContextStack().size())
+            text += tr(" · in group (%1 deep)").arg(depth);
+        m_pageLabel->setText(text);
     }
 }
 
@@ -1126,6 +1216,117 @@ void MainWindow::chooseLineColour()
     setHint(tr("Line — %1").arg(c.name()));
 }
 
+void MainWindow::wirePointerGeometry()
+{
+    // The row has no anchor pad, so these edit against the top-left — which is
+    // also what the X/Y readout means.
+    const auto box = [this](const char *label) {
+        return qobject_cast<QDoubleSpinBox *>(
+                m_contextToolbar->control(QLatin1String(label), QLatin1String("")));
+    };
+    const auto length = [this](QDoubleSpinBox *b, qreal fallback) {
+        return b ? Geom::fromUnit(b->value(), m_editor->doc().units) : fallback;
+    };
+    const auto onEdit = [this](QDoubleSpinBox *b, std::function<void()> run) {
+        if (!b)
+            return;
+        connect(b, &QDoubleSpinBox::valueChanged, this, [this, run](qreal) {
+            if (m_syncingRow)
+                return;
+            run();
+            syncPointerGeometry();
+        });
+    };
+
+    const auto place = [this, box, length] {
+        const Editor::Placement now = m_editor->placement(Editor::Anchor::TopLeft);
+        m_editor->setPlacementPos(QPointF(length(box("X"), now.pos.x()),
+                                          length(box("Y"), now.pos.y())),
+                                  Editor::Anchor::TopLeft);
+    };
+    const auto resize = [this, box, length] {
+        const Editor::Placement now = m_editor->placement(Editor::Anchor::TopLeft);
+        m_editor->setPlacementSize(length(box("W"), now.w), length(box("H"), now.h),
+                                   Editor::Anchor::TopLeft, true);
+    };
+    onEdit(box("X"), place);
+    onEdit(box("Y"), place);
+    onEdit(box("W"), resize);
+    onEdit(box("H"), resize);
+    onEdit(box("Rotation"), [this, box] {
+        if (auto *b = box("Rotation"))
+            m_editor->setPlacementRotation(b->value(), Editor::Anchor::TopLeft);
+    });
+    onEdit(box("Shear"), [this, box] {
+        if (auto *b = box("Shear"))
+            m_editor->setPlacementSkew(b->value(), Editor::Anchor::TopLeft);
+    });
+    syncPointerGeometry();
+}
+
+void MainWindow::syncPointerGeometry()
+{
+    if (m_syncingRow || !m_contextToolbar)
+        return;
+    m_syncingRow = true;
+    const Editor::Placement p = m_editor->placement(Editor::Anchor::TopLeft);
+    const Geom::Unit u = m_editor->doc().units;
+    const int decimals = qMax(1, Geom::unitPrecision(u));
+    const auto show = [&](const char *label, qreal value, bool isLength) {
+        auto *b = qobject_cast<QDoubleSpinBox *>(
+                m_contextToolbar->control(QLatin1String(label), QLatin1String("")));
+        // The field being typed into is never rewritten — the Line panel's
+        // "1.002" defect, and the rule belongs here too.
+        if (!b || b->hasFocus())
+            return;
+        if (isLength) {
+            b->setSuffix(QStringLiteral(" %1").arg(Geom::unitSuffix(u)));
+            b->setDecimals(decimals);
+        }
+        if (qAbs(b->value() - value) > qPow(10.0, -decimals) / 2)
+            b->setValue(value);
+        b->setEnabled(p.valid);
+    };
+    const auto len = [u](qreal px) { return Geom::toUnit(px, u); };
+    show("X", len(p.pos.x()), true);
+    show("Y", len(p.pos.y()), true);
+    show("W", len(p.w), true);
+    show("H", len(p.h), true);
+    show("Rotation", p.rotation, false);
+    show("Shear", p.skewX, false);
+    m_syncingRow = false;
+}
+
+void MainWindow::moveSelectionToLayer()
+{
+    const Page *p = m_editor->doc().page();
+    if (!p)
+        return;
+    if (m_editor->selection().isEmpty()) {
+        setHint(tr("Move to Layer — select something first"));
+        return;
+    }
+    if (p->layers.size() < 2) {
+        setHint(tr("Move to Layer — the page has only one layer"));
+        return;
+    }
+    QStringList names;
+    for (int i = p->layers.size() - 1; i >= 0; --i) // top of the stack first
+        names << p->layers.at(i).name;
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(this, tr("Move to Layer"), tr("Layer:"), names,
+                                                 0, false, &ok);
+    if (!ok)
+        return;
+    for (const Layer &l : p->layers) {
+        if (l.name != chosen)
+            continue;
+        m_editor->moveSelectionToLayer(l.id);
+        setHint(tr("Moved %1 object(s) to \"%2\"").arg(m_editor->selection().size()).arg(chosen));
+        return;
+    }
+}
+
 void MainWindow::closeEvent(QCloseEvent *e)
 {
     if (confirmDiscard())
@@ -1302,6 +1503,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         connect(lock, &QAbstractButton::toggled, this,
                 [ed](bool on) { ed->setSelectionLocked(on); });
     }
+    wirePointerGeometry();
 
     // --- the Node tool (§7.2) ---
 

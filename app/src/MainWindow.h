@@ -97,6 +97,14 @@ private:
     bool confirmDiscard();
     void chooseFillColour();
     void chooseLineColour();
+    /** Arrange ▸ Move to Layer…: pick a layer on the active page. */
+    void moveSelectionToLayer();
+
+    /** The Pointer row's X/Y/W/H/Rotation/Shear fields — the same arithmetic as
+     *  the Transform panel, against the selection's top-left. */
+    void wirePointerGeometry();
+    /** Show the selection's geometry in those fields. */
+    void syncPointerGeometry();
 
     Editor *m_editor = nullptr;
     CanvasView *m_canvas = nullptr;
@@ -112,6 +120,7 @@ private:
     QLabel *m_pageLabel = nullptr;
     QComboBox *m_zoomBox = nullptr;
     QString m_tool;
+    bool m_syncingRow = false; // guards the Pointer row's own fields
     QMap<QString, QToolButton *> m_toolButtons;
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
