@@ -15,6 +15,14 @@ rectangles, ellipses, lines and freehand strokes; select, move, scale and
 rotate; undo/redo; save and reopen `.jai`; export PNG and SVG. See the umbrella
 task JAN-126 and the `docs/` folder.
 
+## Naming
+
+The working name is "just a... ILLUSTRATION". Jan's instruction (2026-11-29,
+JAN-127) is that **when the app is complete it is renamed to "just a...
+GRAPHICSapp"**, in the product and in every document. That rename is a single
+sweep at the end, not a running change — doing it now would churn every doc
+and every screenshot while the app is still being built.
+
 ## Stack decision
 
 **A native program: C++17 + Qt 6 Widgets.** One compiled binary, no web
