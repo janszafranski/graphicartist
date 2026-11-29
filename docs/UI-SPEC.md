@@ -24,7 +24,12 @@ Phase 1 is assembly rather than guesswork.
 ### 1.1 Control vocabulary
 
 Every control in this spec is one of these. There are no others; if a new
-interaction is needed, it gets added here first.
+interaction is needed, it gets added here first. `tools/build-ui-spec.mjs`
+rejects any control whose type is not in one of the two tables below, so this
+really is closed.
+
+**Toolbar controls.** These are the only things that may appear on the standard
+toolbar, the context toolbar or the on-canvas object bar.
 
 | Code | Control | Metrics |
 | --- | --- | --- |
@@ -46,6 +51,23 @@ interaction is needed, it gets added here first.
 typed — Smoothness, Width, Opacity, Blur, Tolerance. It accepts typed input too;
 the slider is an affordance, not the only path.
 
+**Panel controls.** Panels get five more, because a 272px-wide body can hold
+two-dimensional controls that a 32px row cannot. They are panel-only: none of
+them may appear on a toolbar.
+
+| Code | Control | Metrics |
+| --- | --- | --- |
+| `grid` | scrollable grid of cells — swatches, thumbnails, page or stencil previews | cell size stated per panel; 2px gutter; 1px cell border |
+| `tree` | indented list with expanders and per-row toggle columns | 20px rows, 12px indent per level, 16px toggle columns |
+| `strip` | horizontal scrolling list of numbered thumbnails; the bottom dock's shape | 64px cells, 8px gutter, scrolls horizontally only |
+| `curve` | editable 2-D curve: draggable points over a grid, with a numeric readout | ≥96 tall, full panel width, 8px margin |
+| `anchor` | 3×3 radio grid picking a bounding-box reference point | 48×48, 16px cells |
+| `compound` | a named cluster of the above whose internal layout is specified where it is used | per use |
+
+`compound` is deliberately the escape hatch, and it is spelled out in the panel
+table that uses it — the Colour panel's line/fill swatch pair and its
+model-dependent body are the only two in the whole spec.
+
 ### 1.2 Units
 
 Length fields take the document's ruler unit (g. 18) and accept any unit
@@ -56,7 +78,7 @@ Angles are degrees, one decimal. Percentages are integers unless noted.
 ### 1.3 Reading the context-toolbar tables
 
 Controls are listed **in left-to-right order**. The `Zone` column is the
-collapse group (§7.1). "sel" in Notes means the control only enables when
+collapse group (§6.2). "sel" in Notes means the control only enables when
 something is selected.
 
 ---
@@ -129,9 +151,9 @@ Minimum window **1024 × 700**. At 1280×800 the canvas viewport is
 
 1. Bottom dock collapses to its grip.
 2. Studio dock collapses to its 26px rail.
-3. Drawing toolbar scrolls (§6.4) — it never wraps to two columns automatically;
+3. Drawing toolbar scrolls (§5.4) — it never wraps to two columns automatically;
    two-column is a user preference.
-4. Context toolbar overflows into a chevron popup (§7.1).
+4. Context toolbar overflows into a chevron popup (§6.2).
 5. Rulers hide.
 
 The canvas is never allowed below 320×240; past that the window itself stops
@@ -237,7 +259,7 @@ corner triangle at its bottom-right.
 | 19 | Presentation Camera | — | `K` |
 
 19 buttons + 7 separators = **551px** tall. That fits the 604px canvas at
-1280×800 with the bottom dock collapsed; below that the column scrolls (§6.4).
+1280×800 with the bottom dock collapsed; below that the column scrolls (§5.4).
 
 Grouping follows the user guide's own flyout structure: the Line Tools flyout
 (g. 28, 33), the Smart Shapes flyout (g. 37), the Vector Edit flyout
@@ -302,14 +324,23 @@ one exception: it is always right-aligned against the overflow chevron.
 | Zone | Holds | Collapses |
 | --- | --- | --- |
 | **A** | tool mode / sub-tool selection — what *kind* of thing this tool is doing right now | never |
-| **B** | the tool's primary parameters | third |
+| **B** | the tool's primary parameters | never |
+| **B2** | secondary parameters: the cluster a tool can work without for a whole session | third |
 | **C** | appearance: line, fill, colour, opacity | second |
 | **D** | actions: apply, release, reset, launch a studio. Right-aligned. | first |
 
 When the row is too narrow, controls move into an overflow popup opened by a
-chevron pinned to the right edge, taking Zone D first, then C, then B — each
-zone whole, never partially. Zone A is never collapsed; if Zone A alone does not
-fit, the row scrolls horizontally.
+chevron pinned to the right edge, taking Zone D first, then C, then B2 — each
+zone whole, never partially. The popup is a two-column grid with the zone name
+as a heading over each group, not a vertical menu: a collapsed Dimension row
+has 700px of controls in it, and a single column of those is unusable.
+
+**The A + B rule.** Zone A and Zone B together must fit the 1024px minimum
+window — 974px of row, after 12px of padding and the 38px the chevron
+reserves. A tool whose primary set does not fit has mis-assigned its zones, not
+discovered a layout problem. `tools/build-context-toolbars.mjs` measures every
+row and fails the build if A + B exceeds 974px, so this cannot rot. Two tools
+needed a B2 split to satisfy it (§16.1).
 
 ### 6.3 Shared behaviours
 
@@ -758,12 +789,12 @@ Sub-tool selection lives on this toolbar, exactly as the guide describes
 | 2 | Units | `drop` | B | document unit + all units | document | |
 | 3 | Precision | `spin` | B | 0–4 decimals | 2 | |
 | 4 | Show units | `tgl` | B | on/off | on | |
-| 5 | Prefix | `text` | B | free text | empty | |
-| 6 | Suffix | `text` | B | free text | empty | |
-| 7 | Label position | `drop` | B | Above, Centre (break the line), Below | Above | |
-| 8 | Label size | `spin` | B | 4–96 pt | 8 pt | |
-| 9 | Extension offset | `spin` | B | length | 2 mm | gap between object and extension line (g. 51) |
-| 10 | Extension overshoot | `spin` | B | length | 1 mm | |
+| 5 | Prefix | `text` | B2 | free text | empty | |
+| 6 | Suffix | `text` | B2 | free text | empty | |
+| 7 | Label position | `drop` | B2 | Above, Centre (break the line), Below | Above | |
+| 8 | Label size | `spin` | B2 | 4–96 pt | 8 pt | |
+| 9 | Extension offset | `spin` | B2 | length | 2 mm | gap between object and extension line (g. 51) |
+| 10 | Extension overshoot | `spin` | B2 | length | 1 mm | |
 | 11 | Arrowheads | `drop` | C | 8 styles + none | solid arrow | |
 | | `sep` | | | | | |
 | 12 | Line Colour | `swatch` | C | colour | current | |
@@ -813,10 +844,10 @@ Sub-tool selection lives on this toolbar, exactly as the guide describes
 | 7 | OpenType features | `split` | B | ligatures, alternates, figures, fractions | per font | (g. 63) |
 | | `sep` | | | | | |
 | 8 | Align | `radio` ×4 | B | left, centre, right, justify | left | |
-| 9 | Tracking | `slide` | B | −200…+800 /1000 em | 0 | |
-| 10 | Leading | `slide` | B | 50–400% | 120% | |
-| 11 | Bullets / Numbering | `split` ×2 | B | list presets | none | |
-| 12 | Level | `btn` ×2 | B | promote, demote | — | |
+| 9 | Tracking | `slide` | B2 | −200…+800 /1000 em | 0 | |
+| 10 | Leading | `slide` | B2 | 50–400% | 120% | |
+| 11 | Bullets / Numbering | `split` ×2 | B2 | list presets | none | |
+| 12 | Level | `btn` ×2 | B2 | promote, demote | — | |
 | | `sep` | | | | | |
 | 13 | Line Colour | `swatch` | C | colour | current | colour comes from the Colour or Swatch panel (g. 61) |
 | 14 | Fill | `swatch` | C | fill | current | |
@@ -833,10 +864,10 @@ All of §7.28, then after a `sep`:
 | # | Control | Type | Zone | Values | Default | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 19 | Columns | `spin` | B | 1–20 | 1 | |
-| 20 | Gutter | `spin` | B | length, ≥0 | 4 mm | |
-| 21 | Inset | `spin` | B | length, ≥0 | 1 mm | frame padding |
+| 20 | Gutter | `spin` | B2 | length, ≥0 | 4 mm | |
+| 21 | Inset | `spin` | B2 | length, ≥0 | 1 mm | frame padding |
 | 22 | Vertical align | `radio` ×3 | B | top, middle, bottom | top | |
-| 23 | Wrap around objects | `tgl` | B | on/off | off | |
+| 23 | Wrap around objects | `tgl` | B2 | on/off | off | |
 | 24 | Link Frames | `btn` | D | — | — | flows overflow into the next frame |
 | 25 | Unlink | `btn` | D | — | — | |
 | 26 | Autofit | `drop` | D | None, Shrink text, Grow frame | None | |
@@ -980,26 +1011,26 @@ then a body. Panel menus always include Reset Panel and Float.
 
 | Control | Type | Values |
 | --- | --- | --- |
-| Line / Fill swatch pair | compound | overlapping swatches; click to bring one to the front; `act-link` links them; `act-swap` exchanges them; `act-none` sets None/Original (g. 95–96) |
+| Line / Fill swatch pair | `compound` | overlapping swatches; click to bring one to the front; `act-link` links them; `act-swap` exchanges them; `act-none` sets None/Original (g. 95–96) |
 | Colour Picker | `btn` | point sampler, anywhere on screen (g. 102) |
 | Colour Model | `drop` | HSL Colour Wheel, HSL Colour Box, HSL Sliders, RGB Sliders, RGB Hex, CMYK Sliders, Tinting (g. 93) |
-| Model body | varies | wheel + saturation/lightness triangle; or box; or 3–4 labelled sliders with numeric fields; Tinting is a single −100…+100% shade/tint slider (g. 96) |
+| Model body | `compound` | wheel + saturation/lightness triangle; or box; or 3–4 labelled sliders with numeric fields; Tinting is a single −100…+100% shade/tint slider (g. 96) |
 | Hex | `text` | `#RRGGBB`, always present regardless of model |
 | Opacity | `slide` | 0–100% (g. 108) |
 | Blend Mode | `drop` | Normal + 15 modes (g. 97) |
 | Picked Colour | `swatch` | result of the Colour Picker tool (g. 101) |
-| Recent | row of `swatch` | last 12 colours used |
+| Recent | `grid` | last 12 colours used, 18px cells, one row |
 
 #### Swatch — group 1, 196px
 
 | Control | Type | Values |
 | --- | --- | --- |
-| Line / Fill swatch pair | compound | as Colour |
+| Line / Fill swatch pair | `compound` | as Colour |
 | Category | `radio` ×5 | Solid, Gradient, Bitmap, Plasma, Vector (g. 94, 104) |
 | Palette | `drop` | Document Palette, Standard RGB, Standard CMYK, themed palettes, My Palettes |
-| Swatch grid | grid | 18px cells, scrollable; drag a swatch onto an object to apply without selecting (g. 96) |
+| Swatch grid | `grid` | 18px cells, scrollable; drag a swatch onto an object to apply without selecting (g. 96) |
 | Add / Delete / Rename | `btn` ×3 | manage the current palette |
-| Palette menu | `act-menu` | New Palette, Duplicate, Import…, Export…, Palette Manager… |
+| Palette menu | `btn` | New Palette, Duplicate, Import…, Export…, Palette Manager… |
 
 Automatic gradients (Linear, Radial, Elliptical, Conical) track the object's
 current colour (g. 103) and are the first four cells of the Gradient category.
@@ -1024,7 +1055,7 @@ current colour (g. 103) and are the first four cells of the Gradient category.
 | Control | Type | Values |
 | --- | --- | --- |
 | Category | `radio` ×2 | Gradient, Bitmap (g. 110) |
-| Gallery | grid | 44px thumbnails, category drop-down above |
+| Gallery | `grid` | 44px thumbnails, category drop-down above |
 | Level | `slide` | 0–100%, selected stop |
 | Remove | `btn` | clears the transparency |
 
@@ -1037,7 +1068,7 @@ first (g. 111).
 | --- | --- | --- |
 | Category | `drop` | Document, Natural Media, Paint, Spray, Effects, Photo, Edge, My Brushes (g. 56) |
 | Search | `text` | filters the gallery |
-| Gallery | grid | 44px stroke-preview thumbnails |
+| Gallery | `grid` | 44px stroke-preview thumbnails |
 | Add / Delete | `btn` ×2 | manage My Brushes |
 
 The Document category lists the brushes actually used in the drawing (g. 57).
@@ -1048,11 +1079,11 @@ The Document category lists the brushes actually used in the drawing (g. 57).
 | --- | --- | --- |
 | Category | `drop` | 3D, Bevels, Blurs, Edges, Shadows, Instant Effects, Textures, My Styles (g. 126, 130) |
 | Subcategory | `drop` | per category |
-| Gallery | grid | 44px thumbnails on a neutral preview shape |
+| Gallery | `grid` | 44px thumbnails on a neutral preview shape |
 | Bevel & Emboss | `slide` | 0–100 (g. 128) |
 | Feather Edge | `slide` | 0–100 px (g. 128) |
 | Detach Style | `btn` | keeps the appearance, drops the style link |
-| Panel menu | `act-menu` | Add Style from Selection, Style Manager… (g. 126) |
+| Panel menu | `btn` | Add Style from Selection, Style Manager… (g. 126) |
 
 #### Gallery — group 2, 236px
 
@@ -1061,7 +1092,7 @@ The Document category lists the brushes actually used in the drawing (g. 57).
 | Folder | `drop` | Clipart, Home, Office, School, ShapeArt, Web, My Designs (g. 52) |
 | Category | `drop` | per folder |
 | Search | `text` | |
-| Grid | grid | 64px thumbnails with names |
+| Grid | `grid` | 64px thumbnails with names |
 | Add / Delete / Rename | `btn` ×3 | My Designs only (g. 53) |
 
 Drag a thumbnail onto the page to place it; drag an object onto My Designs to
@@ -1072,7 +1103,7 @@ store it, which prompts for a name (g. 53).
 | Control | Type | Values |
 | --- | --- | --- |
 | Category | `drop` | stencil categories (g. 136) |
-| Grid | grid | 64px thumbnails |
+| Grid | `grid` | 64px thumbnails |
 | Add from Selection / Delete | `btn` ×2 | |
 
 #### Layers — group 3
@@ -1080,11 +1111,11 @@ store it, which prompts for a name (g. 53).
 | Control | Type | Values |
 | --- | --- | --- |
 | Edit All Layers | `tgl` | lets selections cross layers (g. 25) |
-| Layer list | tree | 20px rows: expander · visibility · lock · colour chip · name · object count |
-| Object tree | tree | expanding a layer lists its objects and groups, each selectable (g. 86) |
+| Layer list | `tree` | 20px rows: expander · visibility · lock · colour chip · name · object count |
+| Object tree | `tree` | expanding a layer lists its objects and groups, each selectable (g. 86) |
 | Add / Delete / Duplicate / Merge Down | `btn` ×4 | (g. 85) |
 | Layer Properties… | `btn` | paper texture, visibility, lock (g. 86) |
-| Panel menu | `act-menu` | Move Objects to Layer…, Select All on Layer, Reset Order |
+| Panel menu | `btn` | Move Objects to Layer…, Select All on Layer, Reset Order |
 
 Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 
@@ -1093,7 +1124,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Control | Type | Values |
 | --- | --- | --- |
 | View | `radio` ×2 | Pages, Master Pages |
-| Thumbnail list | grid | 64px page thumbnails, numbered, drag to reorder (g. 21) |
+| Thumbnail list | `grid` | 64px page thumbnails, numbered, drag to reorder (g. 21) |
 | Add / Duplicate / Delete | `btn` ×3 | (g. 22) |
 | Page Manager… | `btn` | bulk insert/delete (g. 22) |
 | Assign Master | `drop` | per page |
@@ -1126,7 +1157,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Control | Type | Values |
 | --- | --- | --- |
 | X, Y | `spin` ×2 | position of the chosen anchor |
-| Anchor | 3×3 grid | which bounding-box point X/Y refer to |
+| Anchor | `anchor` | which bounding-box point X/Y refer to |
 | W, H | `spin` ×2 | size |
 | Lock aspect | `tgl` | |
 | Rotation | `spin` | −180.0…180.0° |
@@ -1140,7 +1171,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Control | Type | Values |
 | --- | --- | --- |
 | Profile | `drop` | preset profiles + My Profiles (g. 59) |
-| Chart | editable curve | pressure along the stroke; drag points to edit |
+| Chart | `curve` | pressure along the stroke; drag points to edit |
 | Tablet input | `tgl` | use the tablet's real pressure instead of the profile |
 | Tilt | `tgl` | use tablet tilt |
 | Min / Max width | `spin` ×2 | 0–100% of the nominal width |
@@ -1150,7 +1181,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 
 | Control | Type | Values |
 | --- | --- | --- |
-| Frame strip | horizontal list | 64px thumbnails with number and duration, drag to reorder (g. 145) |
+| Frame strip | `strip` | 64px thumbnails with number and duration, drag to reorder (g. 145) |
 | Insert / Clone / Delete | `btn` ×3 | (g. 144) |
 | Duration | `spin` | 10–60000 ms, per frame |
 | Onion Skinning | `split` | on/off; arrow: number of previous frames (g. 145) |
@@ -1162,7 +1193,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 
 | Control | Type | Values |
 | --- | --- | --- |
-| Keyframe strip | horizontal list | 64px thumbnails, number, editable duration label (g. 150) |
+| Keyframe strip | `strip` | 64px thumbnails, number, editable duration label (g. 150) |
 | Insert / Delete | `btn` ×2 | Insert opens a dialog: count, duration, location, blank (g. 149) |
 | Total duration | `label` | shown on the last keyframe |
 | Run Forward / Backward | `btn` ×2 | propagate objects through keyframes |
@@ -1174,7 +1205,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Control | Type | Values |
 | --- | --- | --- |
 | Attribute | `drop` | Position, Morph, Scale, Rotation, Skew, Colour, Transparency (g. 148) |
-| Envelope | editable curve | drag points to shape the change |
+| Envelope | `curve` | drag points to shape the change |
 | Preset | `drop` | Linear, Ease In, Ease Out, Ease Both, Bounce, Custom… |
 | Save / Delete | `btn` ×2 | |
 
@@ -1192,7 +1223,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 
 | Control | Type | Values |
 | --- | --- | --- |
-| Slide strip | horizontal list | 64px thumbnails in sequence (g. 171) |
+| Slide strip | `strip` | 64px thumbnails in sequence (g. 171) |
 | Edit Slide… | `btn` | hold, transition and layer handling (g. 172) |
 | Transition | `drop` | per slide |
 | Hold | `spin` | ms |
@@ -1203,7 +1234,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 
 | Control | Type | Values |
 | --- | --- | --- |
-| Image list | horizontal strip | every photo in the drawing (g. 118) |
+| Image list | `strip` | every photo in the drawing (g. 118) |
 | Show/hide | `tgl` | the strip is hidden by default |
 
 ---
@@ -1408,17 +1439,120 @@ Covered by `docs/DESIGN-TOKENS.md` §2. The shell-specific consequences:
 
 ---
 
-## 16. Open questions
+## 16. Decisions
 
-1. **Second toolbar row.** Some tools (Artistic Text, Fill, Dimension) have
-   enough controls to be tight at 1024px. The current answer is the overflow
-   chevron (§6.2). A user-enabled two-row context toolbar is the obvious
-   alternative. Decide after Phase 1 has a real text tool to measure.
-2. **Panel overlay vs. push.** §11.3's rail overlay panel floats over the
-   canvas. Pushing the canvas instead would avoid occlusion but makes the canvas
-   jump. Overlay is specified; worth revisiting with a real document open.
-3. **Smart Shape parameter naming.** §7.11 exposes up to three generic
-   parameter slots. Each shape needs its own labels and ranges; that table
-   belongs with the shape definitions in `packages/doc`, not here.
-4. **Tablet pressure and the context toolbar.** The Pressure panel is global
-   (g. 59), but per-tool pressure overrides may be wanted. Not specified.
+The four questions this document parked are answered below. Three of them were
+answerable once the rows were actually laid out and measured rather than
+estimated; `mockups/context-toolbars.html` renders all 32 and
+`spec/context-toolbar-widths.json` records what they measure.
+
+### 16.1 One row, with a B2 zone — not a second row
+
+Measured at 100% scale, with the real control metrics and labels:
+
+| | |
+| --- | --- |
+| Median row | 793px |
+| Narrowest (Zoom) | 271px |
+| Widest (Frame Text, which inherits all of Artistic Text) | 1824px |
+| Rows that need the chevron at 1024px (974px available) | 8 of 32 |
+| Rows that need it at 1280px (1230px available) | 2 of 32 |
+
+So the chevron handles 30 of 32 tools on its own. Two do not: **Dimension**
+(zones A+B measured 1327px) and **Frame Text** (1359px) could not show even
+their non-collapsing controls at 1024px. That is a zoning mistake, not a case
+for a second row.
+
+**Decided.** The context toolbar stays one fixed 32px row. A toolbar that
+changes height moves the rulers and the canvas origin under the user's cursor,
+which is worse than a popup. Instead:
+
+1. Zone **B2** is added (§6.2) for secondary parameters, collapsing just before
+   Zone C.
+2. Dimension moves its label-and-extension styling cluster to B2 (§7.25 #5–10);
+   Artistic Text moves its paragraph cluster (§7.28 #9–12); Frame Text moves
+   gutter, inset and wrap (§7.29 #20, 21, 23). All 32 rows now satisfy the
+   A + B rule, the worst case being Shadow at 949 of 974px.
+3. The overflow popup is a two-column grid with zone headings, because at
+   1024px the Dimension popup holds 700px of controls.
+4. `tools/build-context-toolbars.mjs` fails the build if any tool breaks the
+   A + B rule, so a control added to the wrong zone is caught at build time.
+
+No two-row preference. If Phase 1 finds a real tool that cannot be zoned into
+974px, that is the moment to revisit — with a measurement, not an opinion.
+
+### 16.2 Rail panels overlay the canvas, and can be pinned
+
+**Decided: overlay**, as §11.3 already specified, with the behaviour completed
+so it is implementable:
+
+- The overlay panel is the dock's own width (272px by default), `--elev-2`,
+  anchored to the rail icon's row, clamped to the canvas height.
+- It closes on: clicking the canvas, pressing `Esc`, or activating another rail
+  icon. It does **not** close on a click inside itself, including a colour
+  popup that overflows its bounds.
+- A pin button in its header promotes it back to a docked tab and expands the
+  dock. That is the escape hatch for anyone who wanted push behaviour.
+- The canvas never reflows for it. Scroll position, zoom and the ruler origin
+  are unchanged when it opens and closes — the whole reason for choosing
+  overlay.
+
+### 16.3 Smart Shape parameters are declared by the shape
+
+**Decided.** §7.11's three parameter slots are a rendering contract, not a
+guess. Each shape declares its adjustable parameters, and the context toolbar
+renders whatever it declares:
+
+```jsonc
+{ "name": "cornerRadius", "label": "Corner radius", "control": "slide",
+  "min": 0, "max": 100, "step": 1, "unit": "%", "default": 20,
+  "handle": 1 }        // which on-canvas slider handle this parameter drives
+```
+
+Rules: at most three parameters reach the toolbar, in declaration order;
+unused slots are hidden, not greyed (the §6.3 exception); `handle` ties the
+numeric field to the on-canvas handle so dragging either updates both; and a
+shape with no parameters simply shows none. The 14 shapes' own tables belong
+with the shape definitions, which Phase 4 owns, not here.
+
+### 16.4 Pressure: the panel owns profiles, the toolbar selects them
+
+**Decided**, and it needs no new UI. The Pressure panel (§10.3) is the profile
+*library* — it edits and saves curves, and its Tablet input and Tilt toggles
+are genuinely global because they describe the hardware. The per-tool override
+already exists: Pencil, Brush and the Line panel each carry a Pressure Profile
+`drop`, which is per-tool and persists per tool (§6.4). Selecting a profile in
+a tool never changes the panel's global toggles, and editing a curve in the
+panel updates every tool pointing at that profile.
+
+What stays open: whether a tool should be able to hold an *unsaved* curve of
+its own. The answer is no until someone asks for it; one more place to lose an
+edit is not a feature.
+
+---
+
+## 17. Generated artifacts
+
+The prose above is the source of truth. Three things are generated from it, and
+all three fail loudly rather than drifting:
+
+| Artifact | Built by | What it is for |
+| --- | --- | --- |
+| `spec/ui-spec.json` | `tools/build-ui-spec.mjs` | the whole spec as data — regions, toolbars, all 32 context toolbars control by control, overlays, panels. Phase 1 reads this, not the markdown. |
+| `spec/context-toolbar-widths.json` | `tools/build-context-toolbars.mjs` | the laid-out width of every row, by zone, at 100% scale. Backs §16.1. |
+| `mockups/context-toolbars.html` | `tools/build-context-toolbars.mjs` | every row rendered at real metrics, with its overflow behaviour shown. Review this when changing a tool's controls. |
+
+The build also lints: control types must be in the §1.1 vocabulary, zones must
+be A/B/B2/C/D, control numbering must be contiguous, every §7 tool must have a
+Drawing-toolbar home and vice versa, every `FEATURE-PARITY.md` §B tool must have
+a slot, shortcut keys must be unique, the stated column height must equal the
+sum of its parts, the panel set must agree between §10.1 and §10.3, every icon
+named here must exist in `assets/icons/`, and every tool must satisfy the
+A + B rule.
+
+```sh
+node tools/build-icons.mjs && node tools/lint-icons.mjs   # 205 icons
+node tools/build-ui-spec.mjs                              # spec -> JSON, lint
+node tools/build-context-toolbars.mjs                     # JSON -> mockup, measure
+node tools/icon-sheet.mjs                                 # contact sheet
+```

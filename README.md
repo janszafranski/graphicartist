@@ -34,6 +34,7 @@ packages/doc      document model, scene graph, undo/redo, .jai read/write
 packages/render   rasteriser, fills, strokes, effect pipeline
 packages/io       SVG / PDF / EPS / raster import+export
 assets/icons      our 16px two-tone SVG icon set (generated)
+spec/             the UI spec as data (generated from docs/UI-SPEC.md)
 mockups/          static HTML mockups of the chrome
 tools/            build scripts
 docs/             clean-room rules, parity checklist, UI spec, reference
@@ -48,14 +49,26 @@ docs/             clean-room rules, parity checklist, UI spec, reference
 - `docs/DESIGN-TOKENS.md` — colour, type, spacing and metric tokens, light and
   dark. Machine-readable copy in `mockups/tokens.css`.
 - `docs/ICONS.md` — the icon set and its rules.
+- `spec/ui-spec.json` — the UI spec as data: every region, toolbar, context
+  toolbar, overlay and panel. Generated from `docs/UI-SPEC.md`; this is what
+  the app should read, not the prose.
 - `docs/reference/` — the published DrawPlus X8 user guide, our behavioural spec.
 
 ## Build steps that exist today
 
 ```
-node tools/build-icons.mjs   # regenerate assets/icons/ + inject the sprite into the mockup
-node tools/icon-sheet.mjs    # regenerate assets/icons/contact-sheet.html
+node tools/build-icons.mjs            # geometry table -> assets/icons/ + sprite into the mockups
+node tools/lint-icons.mjs             # the docs/ICONS.md §6 checks
+node tools/icon-sheet.mjs             # assets/icons/contact-sheet.html
+node tools/build-ui-spec.mjs          # docs/UI-SPEC.md -> spec/ui-spec.json, and lint it
+node tools/build-context-toolbars.mjs # spec -> mockups/context-toolbars.html, measure every row
 ```
 
-Open `mockups/shell.html` in a browser to see the chrome; append `#dark` for
-the dark theme.
+Run them in that order; each later step reads what the earlier one wrote, and
+all of them exit non-zero on a problem.
+
+Open in a browser (append `#dark` for the dark theme):
+
+- `mockups/shell.html` — the whole window at 1440×900.
+- `mockups/context-toolbars.html` — all 32 context toolbars at real metrics.
+- `assets/icons/contact-sheet.html` — the icon set at 16px and 32px.

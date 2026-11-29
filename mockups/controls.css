@@ -1,0 +1,64 @@
+/* just a... ILLUSTRATION — the control vocabulary of docs/UI-SPEC.md §1.1,
+ * as CSS. Shared by every mockup so a control looks the same wherever it
+ * appears. Requires tokens.css. Authored at 100% scale.
+ */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+.ic { width: var(--icon); height: var(--icon); display: block; flex: none; }
+.ic.sm { width: var(--icon-sm); height: var(--icon-sm); }
+
+/* --- rows -------------------------------------------------------------- */
+.row { display: flex; align-items: center; gap: var(--sp-1);
+       border-bottom: var(--hairline) solid var(--border); }
+.sep { width: var(--hairline); height: 18px; background: var(--border);
+       margin: 0 var(--sp-3); flex: none; }
+.spacer { flex: 1 1 auto; }
+
+/* --- btn / tgl / radio / split ----------------------------------------- */
+.btn, .tgl {
+  width: var(--btn); height: var(--btn); border-radius: var(--radius);
+  display: grid; place-items: center; flex: none;
+  border: var(--hairline) solid transparent; background: transparent;
+}
+.btn.hover { background: var(--surface-hover); }
+.tgl.on, .btn.on {
+  background: var(--surface-active); border-color: var(--accent);
+  --icon-base: var(--icon-base-active); --icon-accent: var(--icon-accent-active);
+}
+.split { display: flex; align-items: center; flex: none; border-radius: var(--radius); }
+.split > .btn { border-radius: var(--radius) 0 0 var(--radius); }
+.split > .arw {
+  width: var(--btn-split); height: var(--btn); display: grid; place-items: center;
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.caret { width: 0; height: 0; border: 3px solid transparent;
+         border-top-color: var(--icon-base); margin-top: 3px; }
+
+/* --- drop / combo / spin / slide / text -------------------------------- */
+.fld {
+  height: var(--ctl-h); background: var(--surface-field);
+  border: var(--hairline) solid var(--border); border-radius: var(--radius);
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: 0 var(--sp-2); flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.fld .u { color: var(--text-faint); font-size: var(--type-small-size); }
+.fld.drop { padding-right: var(--sp-1); }
+.fld.drop .caret { margin-left: auto; }
+.fld .stepper { display: flex; flex-direction: column; margin-left: auto; gap: 1px; }
+.fld .stepper i { width: 9px; height: 0; border: 3px solid transparent; }
+.fld .stepper i:first-child { border-bottom-color: var(--icon-base); }
+.fld .stepper i:last-child { border-top-color: var(--icon-base); }
+.fld .slidearw { width: 11px; height: var(--ctl-h); display: grid; place-items: center;
+                 margin: 0 -4px 0 auto; border-left: var(--hairline) solid var(--border-subtle); }
+
+/* --- label / swatch ---------------------------------------------------- */
+.lbl { color: var(--text-muted); white-space: nowrap; flex: none; }
+
+.sw { width: 22px; height: 22px; border: var(--hairline) solid var(--border-strong);
+      border-radius: var(--radius); flex: none; }
+.swpair { position: relative; width: 34px; height: 30px; flex: none; }
+.swpair .sw { position: absolute; width: 20px; height: 20px; }
+.swpair .sw.l { left: 0; top: 0; }
+.swpair .sw.f { right: 0; bottom: 0; }

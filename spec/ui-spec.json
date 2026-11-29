@@ -1,0 +1,6615 @@
+{
+  "$generatedBy": "tools/build-ui-spec.mjs",
+  "$source": "docs/UI-SPEC.md",
+  "$note": "Generated. Edit docs/UI-SPEC.md and re-run the build; never hand-edit this file.",
+  "scale": "100%",
+  "controlVocabulary": {
+    "btn": {
+      "control": "momentary icon button",
+      "metrics": "26×26, 16px icon"
+    },
+    "tgl": {
+      "control": "sticky toggle button",
+      "metrics": "26×26"
+    },
+    "radio": {
+      "control": "mutually exclusive run of `tgl`",
+      "metrics": "26×26 each, no gap within the run"
+    },
+    "split": {
+      "control": "split button: icon half re-applies the current value, 11px arrow half opens a menu or gallery",
+      "metrics": "26+11"
+    },
+    "drop": {
+      "control": "dropdown list",
+      "metrics": "22 tall, width per content"
+    },
+    "combo": {
+      "control": "editable dropdown (type a value or pick one)",
+      "metrics": "22 tall"
+    },
+    "spin": {
+      "control": "numeric field with up/down steppers",
+      "metrics": "22 tall, widths in tokens §5.2"
+    },
+    "slide": {
+      "control": "numeric field with an 11px arrow that reveals a horizontal slider popup (g. 46, g. 88)",
+      "metrics": "22 tall"
+    },
+    "swatch": {
+      "control": "colour button, opens the colour popup",
+      "metrics": "22×22"
+    },
+    "gallery": {
+      "control": "dropdown grid of thumbnails",
+      "metrics": "44px cells"
+    },
+    "text": {
+      "control": "single-line text field",
+      "metrics": "22 tall"
+    },
+    "label": {
+      "control": "static text, `--text-muted`",
+      "metrics": "—"
+    },
+    "sep": {
+      "control": "vertical 1px rule with 3px either side",
+      "metrics": "7 wide"
+    },
+    "grid": {
+      "control": "scrollable grid of cells — swatches, thumbnails, page or stencil previews",
+      "metrics": "cell size stated per panel; 2px gutter; 1px cell border"
+    },
+    "tree": {
+      "control": "indented list with expanders and per-row toggle columns",
+      "metrics": "20px rows, 12px indent per level, 16px toggle columns"
+    },
+    "strip": {
+      "control": "horizontal scrolling list of numbered thumbnails; the bottom dock's shape",
+      "metrics": "64px cells, 8px gutter, scrolls horizontally only"
+    },
+    "curve": {
+      "control": "editable 2-D curve: draggable points over a grid, with a numeric readout",
+      "metrics": "≥96 tall, full panel width, 8px margin"
+    },
+    "anchor": {
+      "control": "3×3 radio grid picking a bounding-box reference point",
+      "metrics": "48×48, 16px cells"
+    },
+    "compound": {
+      "control": "a named cluster of the above whose internal layout is specified where it is used",
+      "metrics": "per use"
+    }
+  },
+  "regions": [
+    {
+      "region": "Title bar",
+      "size": "30 h",
+      "resizable": "—",
+      "collapsible": "—",
+      "notes": "custom (frameless); hosts the document tab strip when >1 drawing is open, growing the region to 56"
+    },
+    {
+      "region": "Menu bar",
+      "size": "24 h",
+      "resizable": "—",
+      "collapsible": "—",
+      "notes": null
+    },
+    {
+      "region": "Standard toolbar",
+      "size": "32 h",
+      "resizable": "—",
+      "collapsible": "yes (View ▸ Toolbars)",
+      "notes": null
+    },
+    {
+      "region": "Context toolbar",
+      "size": "32 h",
+      "resizable": "—",
+      "collapsible": "no",
+      "notes": "never hidden; it is the primary control surface"
+    },
+    {
+      "region": "Drawing toolbar",
+      "size": "34 w",
+      "resizable": "no",
+      "collapsible": "yes",
+      "notes": "left edge, full height between context toolbar and status bar"
+    },
+    {
+      "region": "Horizontal ruler",
+      "size": "20 h",
+      "resizable": "—",
+      "collapsible": "yes",
+      "notes": null
+    },
+    {
+      "region": "Vertical ruler",
+      "size": "20 w",
+      "resizable": "—",
+      "collapsible": "yes",
+      "notes": null
+    },
+    {
+      "region": "Canvas",
+      "size": "flex",
+      "resizable": "—",
+      "collapsible": "—",
+      "notes": "min 320×240 before the dock is forced to collapse"
+    },
+    {
+      "region": "Studio dock",
+      "size": "272 w",
+      "resizable": "220–480",
+      "collapsible": "yes → 26 rail",
+      "notes": "right edge"
+    },
+    {
+      "region": "Bottom dock",
+      "size": "140 h",
+      "resizable": "96–50% of canvas",
+      "collapsible": "yes → 12 grip",
+      "notes": null
+    },
+    {
+      "region": "Status bar",
+      "size": "24 h",
+      "resizable": "—",
+      "collapsible": "no",
+      "notes": null
+    },
+    {
+      "region": "Hint bar",
+      "size": "22 h",
+      "resizable": "—",
+      "collapsible": "yes (Preferences)",
+      "notes": null
+    }
+  ],
+  "standardToolbar": [
+    {
+      "kind": "control",
+      "n": 1,
+      "label": "New",
+      "type": "split",
+      "icon": "std-new",
+      "shortcut": "Ctrl+N · arrow: drawing type list"
+    },
+    {
+      "kind": "control",
+      "n": 2,
+      "label": "Open",
+      "type": "btn",
+      "icon": "std-open",
+      "shortcut": "Ctrl+O"
+    },
+    {
+      "kind": "control",
+      "n": 3,
+      "label": "Save",
+      "type": "btn",
+      "icon": "std-save",
+      "shortcut": "Ctrl+S"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "control",
+      "n": 4,
+      "label": "Print",
+      "type": "btn",
+      "icon": "std-print",
+      "shortcut": "Ctrl+P"
+    },
+    {
+      "kind": "control",
+      "n": 5,
+      "label": "Publish PDF",
+      "type": "btn",
+      "icon": "std-publish-pdf",
+      "shortcut": null
+    },
+    {
+      "kind": "control",
+      "n": 6,
+      "label": "Export",
+      "type": "split",
+      "icon": "std-export",
+      "shortcut": "arrow: Picture / Animation / Video / Selection"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "control",
+      "n": 7,
+      "label": "Cut",
+      "type": "btn",
+      "icon": "std-cut",
+      "shortcut": "Ctrl+X"
+    },
+    {
+      "kind": "control",
+      "n": 8,
+      "label": "Copy",
+      "type": "btn",
+      "icon": "std-copy",
+      "shortcut": "Ctrl+C"
+    },
+    {
+      "kind": "control",
+      "n": 9,
+      "label": "Paste",
+      "type": "split",
+      "icon": "std-paste",
+      "shortcut": "Ctrl+V · arrow: In Place, Format, Special…"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "control",
+      "n": 10,
+      "label": "Undo",
+      "type": "split",
+      "icon": "std-undo",
+      "shortcut": "Ctrl+Z · arrow: undo history list"
+    },
+    {
+      "kind": "control",
+      "n": 11,
+      "label": "Redo",
+      "type": "split",
+      "icon": "std-redo",
+      "shortcut": "Ctrl+Y · arrow: redo history list"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "control",
+      "n": 12,
+      "label": "Bring to Front",
+      "type": "btn",
+      "icon": "std-bring-front",
+      "shortcut": "Ctrl+Shift+]"
+    },
+    {
+      "kind": "control",
+      "n": 13,
+      "label": "Send to Back",
+      "type": "btn",
+      "icon": "std-send-back",
+      "shortcut": "Ctrl+Shift+["
+    },
+    {
+      "kind": "control",
+      "n": 14,
+      "label": "Rotate Left 90°",
+      "type": "btn",
+      "icon": "std-rotate-left",
+      "shortcut": null
+    },
+    {
+      "kind": "control",
+      "n": 15,
+      "label": "Rotate Right 90°",
+      "type": "btn",
+      "icon": "std-rotate-right",
+      "shortcut": null
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "control",
+      "n": 16,
+      "label": "Group",
+      "type": "btn",
+      "icon": "std-group",
+      "shortcut": "Ctrl+G"
+    },
+    {
+      "kind": "control",
+      "n": 17,
+      "label": "Ungroup",
+      "type": "btn",
+      "icon": "std-ungroup",
+      "shortcut": "Ctrl+Shift+G"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "control",
+      "n": 18,
+      "label": "Overlays",
+      "type": "split",
+      "icon": "std-overlays",
+      "shortcut": "arrow: Export Overlay, Print Overlay (g. 165)"
+    },
+    {
+      "kind": "control",
+      "n": 19,
+      "label": "Options",
+      "type": "btn",
+      "icon": "std-options",
+      "shortcut": null
+    }
+  ],
+  "drawingToolbar": [
+    {
+      "kind": "tool",
+      "n": 1,
+      "label": "Pointer",
+      "id": "pointer",
+      "flyout": false,
+      "members": [],
+      "key": "V"
+    },
+    {
+      "kind": "tool",
+      "n": 2,
+      "label": "Node",
+      "id": "node",
+      "flyout": false,
+      "members": [],
+      "key": "N"
+    },
+    {
+      "kind": "tool",
+      "n": 3,
+      "label": "Rotate",
+      "id": "rotate",
+      "flyout": false,
+      "members": [],
+      "key": "R"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 4,
+      "label": "Pan",
+      "id": "pan",
+      "flyout": false,
+      "members": [],
+      "key": "H"
+    },
+    {
+      "kind": "tool",
+      "n": 5,
+      "label": "Zoom",
+      "id": "zoom",
+      "flyout": false,
+      "members": [],
+      "key": "Z"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 6,
+      "label": "Line Tools",
+      "id": "line-tools",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Pencil",
+          "id": "pencil"
+        },
+        {
+          "label": "Pen",
+          "id": "pen"
+        },
+        {
+          "label": "B-Spline",
+          "id": "b-spline"
+        },
+        {
+          "label": "Straight Line",
+          "id": "straight-line"
+        }
+      ],
+      "key": "P"
+    },
+    {
+      "kind": "tool",
+      "n": 7,
+      "label": "Smart Shapes",
+      "id": "smart-shapes",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Square",
+          "id": "square"
+        },
+        {
+          "label": "Rounded square",
+          "id": "rounded-square"
+        },
+        {
+          "label": "Ellipse",
+          "id": "ellipse"
+        },
+        {
+          "label": "Triangle",
+          "id": "triangle"
+        },
+        {
+          "label": "Pentagon",
+          "id": "pentagon"
+        },
+        {
+          "label": "Star",
+          "id": "star"
+        },
+        {
+          "label": "Arrow",
+          "id": "arrow"
+        },
+        {
+          "label": "Heart",
+          "id": "heart"
+        },
+        {
+          "label": "Spiral",
+          "id": "spiral"
+        },
+        {
+          "label": "Arc",
+          "id": "arc"
+        },
+        {
+          "label": "Cross",
+          "id": "cross"
+        },
+        {
+          "label": "Speech bubble",
+          "id": "speech-bubble"
+        },
+        {
+          "label": "Lightning",
+          "id": "lightning"
+        },
+        {
+          "label": "Crescent",
+          "id": "crescent"
+        }
+      ],
+      "key": "Q"
+    },
+    {
+      "kind": "tool",
+      "n": 8,
+      "label": "Shape Builder",
+      "id": "shape-builder",
+      "flyout": false,
+      "members": [],
+      "key": "U"
+    },
+    {
+      "kind": "tool",
+      "n": 9,
+      "label": "Vector Edit",
+      "id": "vector-edit",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Freeform Paint",
+          "id": "freeform-paint"
+        },
+        {
+          "label": "Flood",
+          "id": "flood"
+        },
+        {
+          "label": "Erase",
+          "id": "erase"
+        },
+        {
+          "label": "Knife",
+          "id": "knife"
+        },
+        {
+          "label": "Crop",
+          "id": "crop"
+        }
+      ],
+      "key": "E"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 10,
+      "label": "Fill",
+      "id": "fill",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Fill",
+          "id": "fill"
+        },
+        {
+          "label": "Transparency",
+          "id": "transparency"
+        }
+      ],
+      "key": "G"
+    },
+    {
+      "kind": "tool",
+      "n": 11,
+      "label": "Colour Picker",
+      "id": "colour-picker",
+      "flyout": false,
+      "members": [],
+      "key": "I"
+    },
+    {
+      "kind": "tool",
+      "n": 12,
+      "label": "Brush",
+      "id": "brush",
+      "flyout": false,
+      "members": [],
+      "key": "B"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 13,
+      "label": "Text",
+      "id": "text",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Artistic Text",
+          "id": "artistic-text"
+        },
+        {
+          "label": "Frame Text",
+          "id": "frame-text"
+        }
+      ],
+      "key": "T"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 14,
+      "label": "Object Tools",
+      "id": "object-tools",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Replicate",
+          "id": "replicate"
+        },
+        {
+          "label": "Clone Selection",
+          "id": "clone-selection"
+        },
+        {
+          "label": "Blend",
+          "id": "blend"
+        }
+      ],
+      "key": "M"
+    },
+    {
+      "kind": "tool",
+      "n": 15,
+      "label": "Shadow",
+      "id": "shadow",
+      "flyout": false,
+      "members": [],
+      "key": "S"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 16,
+      "label": "Connector",
+      "id": "connector",
+      "flyout": true,
+      "members": [
+        {
+          "label": "Connector",
+          "id": "connector"
+        },
+        {
+          "label": "Dimension",
+          "id": "dimension"
+        }
+      ],
+      "key": "C"
+    },
+    {
+      "kind": "sep"
+    },
+    {
+      "kind": "tool",
+      "n": 17,
+      "label": "Insert Picture",
+      "id": "insert-picture",
+      "flyout": false,
+      "members": [],
+      "key": "Shift+I"
+    },
+    {
+      "kind": "tool",
+      "n": 18,
+      "label": "Filter Effects",
+      "id": "filter-effects",
+      "flyout": false,
+      "members": [],
+      "key": "F"
+    },
+    {
+      "kind": "tool",
+      "n": 19,
+      "label": "Presentation Camera",
+      "id": "presentation-camera",
+      "flyout": false,
+      "members": [],
+      "key": "K"
+    }
+  ],
+  "contextToolbars": [
+    {
+      "section": "7.1",
+      "title": "Pointer — nothing selected",
+      "id": "pointer-nothing-selected",
+      "tool": "pointer",
+      "state": "empty",
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Document-level controls, as the guide describes for reaching Drawing Scale and Options (g. 17, g. 20).",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Page Setup",
+          "type": "btn",
+          "count": 1,
+          "zone": "A",
+          "values": "opens Page Setup",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Drawing Scale",
+          "type": "btn",
+          "count": 1,
+          "zone": "A",
+          "values": "opens Drawing Scale (g. 20)",
+          "default": "1:1",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Ruler Units",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "mm, cm, m, in, ft, pt, pc, px",
+          "default": "mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Grid",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Guides",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Dynamic Guides",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Snapping",
+          "type": "split",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off; arrow: Grid, Guides, Objects, Page edges",
+          "default": "on, all",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Overlays",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "None, Export Overlay, Print Overlay",
+          "default": "None",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Options",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": "opens preferences",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.2",
+      "title": "Pointer — object(s) selected",
+      "id": "pointer-object-s-selected",
+      "tool": "pointer",
+      "state": "selection",
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length, ±1e6",
+          "default": null,
+          "defaultStated": true,
+          "notes": "bounding-box left",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": null,
+          "defaultStated": true,
+          "notes": "bounding-box top",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "W",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length, >0",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "H",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length, >0",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Lock aspect",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "off for Smart Shapes (g. 68)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Rotation",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−180.0…180.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Shear",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−89.0…89.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Smart Sizing",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "scale/rotate/shear a multiple selection proportionally; Alt also toggles it (g. 68)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Scale line weights",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Scale effects",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Align",
+          "type": "radio",
+          "count": 6,
+          "zone": "C",
+          "values": "left, centre-h, right, top, centre-v, bottom",
+          "default": null,
+          "defaultStated": true,
+          "notes": "≥2 objects (g. 81)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Distribute",
+          "type": "btn",
+          "count": 2,
+          "zone": "C",
+          "values": "horizontal, vertical",
+          "default": null,
+          "defaultStated": true,
+          "notes": "≥3 objects",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 13,
+          "label": "Flip",
+          "type": "btn",
+          "count": 2,
+          "zone": "C",
+          "values": "horizontal, vertical",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 14,
+          "label": "Group",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "≥2 objects",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 15,
+          "label": "Ungroup",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "group only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 16,
+          "label": "Order",
+          "type": "btn",
+          "count": 4,
+          "zone": "D",
+          "values": "front, forward, back, backward",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 17,
+          "label": "Convert to Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "shapes and text (g. 48)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 18,
+          "label": "Lock",
+          "type": "tgl",
+          "count": 1,
+          "zone": "D",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.3",
+      "title": "Node",
+      "id": "node",
+      "tool": "node",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "The node-edit set (g. 42–47).",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Node type",
+          "type": "radio",
+          "count": 4,
+          "zone": "A",
+          "values": "Sharp, Smooth, Symmetric, Smart",
+          "default": null,
+          "defaultStated": true,
+          "notes": "reflects the selected node's type (g. 47)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Add Node",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Delete Node",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "`Del` also",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Join Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "two open ends selected",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Break Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Close Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "adds a straight closing segment (g. 31)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Reverse Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Average Nodes",
+          "type": "split",
+          "count": 1,
+          "zone": "B",
+          "values": "arrow: horizontally, vertically, both",
+          "default": "both",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Clean Curves",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "20",
+          "defaultStated": true,
+          "notes": "node-reduction strength (g. 41)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Clamp",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "B-spline control points only (g. 36)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Unclamp",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Convert to Bézier",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "B-spline only (g. 33)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 13,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 14,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 15,
+          "label": "Convert to Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 16,
+          "label": "Select All Nodes",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "`Ctrl+A` while the tool is active",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.4",
+      "title": "Rotate",
+      "id": "rotate",
+      "tool": "rotate",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Mode",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Rotate, Shear",
+          "default": "Rotate",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Angle",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−180.0…180.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Shear X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−89.0…89.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Shear Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−89.0…89.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Constrain",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–90°, off",
+          "default": "15°",
+          "defaultStated": true,
+          "notes": "`Shift` snaps to this step (g. 73)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Centre X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "object centre",
+          "defaultStated": true,
+          "notes": "movable centre of rotation (g. 74)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Centre Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "object centre",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Reset Centre",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Smart Sizing",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "rotates each object about its own centre (g. 69)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Copy on transform",
+          "type": "tgl",
+          "count": 1,
+          "zone": "C",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "`Ctrl` also (g. 74)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Preset angles",
+          "type": "split",
+          "count": 1,
+          "zone": "D",
+          "values": "30, 45, 60, 90, 180, left/right",
+          "default": "90",
+          "defaultStated": true,
+          "notes": "re-applies on click (g. 74)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Reset Transform",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "double-clicking with the shear cursor does the same (g. 75)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.5",
+      "title": "Pan",
+      "id": "pan",
+      "tool": "pan",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Zoom",
+          "type": "combo",
+          "count": 1,
+          "zone": "B",
+          "values": "25–4000%, Fit Page, Fit Width, Selection",
+          "default": "100%",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Zoom Out / In",
+          "type": "btn",
+          "count": 2,
+          "zone": "B",
+          "values": "×0.8 / ×1.25 steps",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Fit Page",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Actual Size",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": "100%",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Scroll with wheel",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "Vertical, Zoom, Horizontal",
+          "default": "Vertical",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.6",
+      "title": "Zoom",
+      "id": "zoom",
+      "tool": "zoom",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Direction",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Zoom In, Zoom Out",
+          "default": "In",
+          "defaultStated": true,
+          "notes": "`Alt` inverts",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Zoom",
+          "type": "combo",
+          "count": 1,
+          "zone": "B",
+          "values": "25–4000%",
+          "default": "100%",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Fit Page",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Fit Width",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Zoom to Selection",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "sel",
+          "selectionOnly": true
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Actual Size",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.7",
+      "title": "Pencil",
+      "id": "pencil",
+      "tool": "pencil",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Smoothness",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "40",
+          "defaultStated": true,
+          "notes": "fewer nodes as it rises; re-applies to the most recent line (g. 46)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Pressure Profile",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "profile list from the Pressure panel",
+          "default": "None",
+          "defaultStated": true,
+          "notes": "(g. 58)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Line Style",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "None, Solid, Dash, Double, Calligraphic",
+          "default": "Solid",
+          "defaultStated": true,
+          "notes": "(g. 98)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Fill on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "fills the curve without closing it (g. 32)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Select on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "(g. 32)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Close Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "sel (g. 31)",
+          "selectionOnly": true
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Clean Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "sel",
+          "selectionOnly": true
+        }
+      ]
+    },
+    {
+      "section": "7.8",
+      "title": "Pen",
+      "id": "pen",
+      "tool": "pen",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Creation Mode",
+          "type": "radio",
+          "count": 3,
+          "zone": "A",
+          "values": "Smooth, Smart, Line",
+          "default": "Smart",
+          "defaultStated": true,
+          "notes": "(g. 29–30)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Fill on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Line Style",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "None, Solid, Dash, Double, Calligraphic",
+          "default": "Solid",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Node type",
+          "type": "radio",
+          "count": 4,
+          "zone": "B",
+          "values": "Sharp, Smooth, Symmetric, Smart",
+          "default": "Smart",
+          "defaultStated": true,
+          "notes": "applies to the next/selected node",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Delete Node",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "clicking a node also deletes it (g. 46)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Close Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Convert to Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.9",
+      "title": "B-Spline",
+      "id": "b-spline",
+      "tool": "b-spline",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Clamp",
+          "type": "btn",
+          "count": 1,
+          "zone": "A",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "sharp corner / straight run (g. 36); `Alt` while drawing",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Unclamp",
+          "type": "btn",
+          "count": 1,
+          "zone": "A",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Show control polygon",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Line Style",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "None, Solid, Dash, Double, Calligraphic",
+          "default": "Solid",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Fill on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Close Shape",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Convert to Bézier",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "one-way (g. 33)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.10",
+      "title": "Straight Line",
+      "id": "straight-line",
+      "tool": "straight-line",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Constrain angle",
+          "type": "spin",
+          "count": 1,
+          "zone": "A",
+          "values": "1–90°, off",
+          "default": "15°",
+          "defaultStated": true,
+          "notes": "`Shift` snaps",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Line Style",
+          "type": "split",
+          "count": 1,
+          "zone": "C",
+          "values": "None, Solid, Dash, Double, Calligraphic; arrow: dash patterns (g. 99)",
+          "default": "Solid",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Start cap",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "none + 12 arrowheads",
+          "default": "none",
+          "defaultStated": true,
+          "notes": "(g. 99)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "End cap",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "none + 12 arrowheads",
+          "default": "none",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Cap style",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "Butt, Round, Square",
+          "default": "Butt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Join",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "Mitre, Round, Bevel",
+          "default": "Mitre",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Mitre limit",
+          "type": "spin",
+          "count": 1,
+          "zone": "C",
+          "values": "1–20",
+          "default": "4",
+          "defaultStated": true,
+          "notes": "(g. 79)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Fill on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Close Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.11",
+      "title": "Smart Shapes",
+      "id": "smart-shapes",
+      "tool": "smart-shapes",
+      "state": null,
+      "coversMembers": true,
+      "extendsPrevious": null,
+      "intro": "Parameters 1–3 are **shape-dependent**: the shape declares which of its slider handles are exposed numerically, and the labels change with the shape (g. 37–38). Unused parameter slots are hidden, not greyed — this is the one exception to §6.3's \"disabled, not removed\", because an empty \"Parameter 3\" box is meaningless.",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Shape",
+          "type": "gallery",
+          "count": 1,
+          "zone": "A",
+          "values": "the 14 flyout shapes",
+          "default": "last used",
+          "defaultStated": true,
+          "notes": "changing it morphs the selection (g. 37)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Parameter 1",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100%",
+          "default": "per shape",
+          "defaultStated": true,
+          "notes": "e.g. Corner radius (rounded square), Points (star), Head width (arrow)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Parameter 2",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100%",
+          "default": "per shape",
+          "defaultStated": true,
+          "notes": "e.g. Inner radius (star), Tail length (arrow)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Parameter 3",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100%",
+          "default": "per shape",
+          "defaultStated": true,
+          "notes": "e.g. Start angle (arc)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Sweep start",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "0–360°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": "arc / pie shapes only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Sweep end",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "0–360°",
+          "default": "360",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Fill",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour / gradient / bitmap / vector",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Lock aspect",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "`Shift` also (g. 37)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Draw from centre",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "`Ctrl` also",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 13,
+          "label": "Convert to Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "irreversible (g. 48)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.12",
+      "title": "Shape Builder",
+      "id": "shape-builder",
+      "tool": "shape-builder",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Mode",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Add, Subtract",
+          "default": "Add",
+          "defaultStated": true,
+          "notes": "`Alt` inverts (g. 76)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Result",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Single shape, Separate shapes",
+          "default": "Single shape",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Take style from",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Topmost, Bottom-most, Current defaults",
+          "default": "Topmost",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Keep originals",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Clean result",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "removes redundant nodes",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": "only with \"Current defaults\"",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Fill",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "fill",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Release",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "sel",
+          "selectionOnly": true
+        }
+      ]
+    },
+    {
+      "section": "7.13",
+      "title": "Flood",
+      "id": "flood",
+      "tool": "flood",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Settings named by the guide at g. 40.",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Tolerance",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "20",
+          "defaultStated": true,
+          "notes": "difference from the start pixel at which a boundary is found",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Feature Size",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–40 px",
+          "default": "4",
+          "defaultStated": true,
+          "notes": "smaller = more accurately shaped flood",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Inflate / Deflate",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−20…+20 px",
+          "default": "0",
+          "defaultStated": true,
+          "notes": "positive closes gaps, negative for effect",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Sample",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Current layer, All layers",
+          "default": "All layers",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Fill",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour / gradient / bitmap / vector",
+          "default": "current",
+          "defaultStated": true,
+          "notes": "the flood takes the current Fill swatch (g. 40)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Apply Line Style",
+          "type": "tgl",
+          "count": 1,
+          "zone": "C",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "uses the Line panel's current style",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Select on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Clean Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "tidies the new flood shape (g. 41)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.14",
+      "title": "Fill",
+      "id": "fill",
+      "tool": "fill",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Fill Type",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "None, Solid, Linear, Radial, Elliptical, Conical, Square, Three Colour, Four Colour, Mesh, Bitmap, Plasma, Vector",
+          "default": "Linear",
+          "defaultStated": true,
+          "notes": "(g. 92, 102)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Apply to",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Fill, Line",
+          "default": "Fill",
+          "defaultStated": true,
+          "notes": "gradients apply to either",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Start Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour + opacity",
+          "default": "object colour",
+          "defaultStated": true,
+          "notes": "(g. 103)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "End Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour + opacity",
+          "default": "white",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Mid stops",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": "opens the stop editor",
+          "default": null,
+          "defaultStated": true,
+          "notes": "add/delete/recolour stops (g. 104)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Reverse",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Spread",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Pad, Repeat, Reflect",
+          "default": "Pad",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Scale",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–1000%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": "bitmap / plasma / vector only (g. 106)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Spacing",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–1000%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": "vector only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Rotation",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−180.0…180.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": "bitmap / vector only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Recolour",
+          "type": "swatch",
+          "count": 2,
+          "zone": "C",
+          "values": "ink, paper",
+          "default": null,
+          "defaultStated": true,
+          "notes": "vector only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Copy Fill",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 13,
+          "label": "Paste Fill",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 14,
+          "label": "Reset Path",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "back to the default fill path",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.15",
+      "title": "Transparency",
+      "id": "transparency",
+      "tool": "transparency",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Opacity is a property of colour; *transparency* is the object-level gradient or bitmap effect (g. 107, 110). Bitmap transparency values are not editable along a path (g. 112): controls 2–6 disable when the type is Bitmap.",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Transparency Type",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "None, Linear, Radial, Elliptical, Conical, Square, Three Colour, Four Colour, Bitmap",
+          "default": "Linear",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Start Level",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100%",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "End Level",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Mid stops",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": "opens the stop editor",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Reverse",
+          "type": "btn",
+          "count": 1,
+          "zone": "B",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Spread",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Pad, Repeat, Reflect",
+          "default": "Pad",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Bitmap",
+          "type": "gallery",
+          "count": 1,
+          "zone": "B",
+          "values": "bitmap transparency gallery",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Scale",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–1000%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Rotation",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−180.0…180.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Remove",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.16",
+      "title": "Brush",
+      "id": "brush",
+      "tool": "brush",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Line Colour, Width and Opacity are the three the guide names explicitly (g. 57).",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Brush Category",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "Document, Natural Media, Paint, Spray, Effects, Photo, Edge, My Brushes",
+          "default": "Natural Media",
+          "defaultStated": true,
+          "notes": "mirrors the Brushes panel (g. 56)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Brush",
+          "type": "gallery",
+          "count": 1,
+          "zone": "A",
+          "values": "brushes in the category",
+          "default": "first",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": "photo brushes recolour too (g. 57)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0.1–200 pt",
+          "default": "8 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Pressure Profile",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "profiles from the Pressure panel",
+          "default": "None",
+          "defaultStated": true,
+          "notes": "(g. 59)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Smoothness",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "40",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Repeat",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Stretch, Repeat, Repeat to fit",
+          "default": "Stretch",
+          "defaultStated": true,
+          "notes": "how the brush bitmap maps along the stroke",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Fill on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "(g. 32)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Select on Create",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Clean Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "sel",
+          "selectionOnly": true
+        }
+      ]
+    },
+    {
+      "section": "7.17",
+      "title": "Freeform Paint",
+      "id": "freeform-paint",
+      "tool": "freeform-paint",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Mode",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Add, Subtract",
+          "default": "Add",
+          "defaultStated": true,
+          "notes": "\"add to\"/augment (g. 89)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Nib",
+          "type": "radio",
+          "count": 3,
+          "zone": "B",
+          "values": "Circle, Square, Diamond",
+          "default": "Circle",
+          "defaultStated": true,
+          "notes": "(g. 90)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "1–200 px",
+          "default": "16",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Smoothness",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "40",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Fill",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "fill",
+          "default": "current",
+          "defaultStated": true,
+          "notes": "new-object case only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.18",
+      "title": "Erase",
+      "id": "erase",
+      "tool": "erase",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Nib",
+          "type": "radio",
+          "count": 3,
+          "zone": "A",
+          "values": "Circle, Square, Diamond",
+          "default": "Circle",
+          "defaultStated": true,
+          "notes": "(g. 90)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "1–200 px",
+          "default": "16",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Smoothness",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "40",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Scope",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Selected objects, Current layer, All layers",
+          "default": "Selected objects",
+          "defaultStated": true,
+          "notes": "(g. 89)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Close result",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "keeps erased shapes closed",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.19",
+      "title": "Knife",
+      "id": "knife",
+      "tool": "knife",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Cutting Profile",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "Straight, Bump, Zigzag, Wave, Torn, Saw",
+          "default": "Straight",
+          "defaultStated": true,
+          "notes": "(g. 88)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Profile Scale",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "10–400%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": "non-straight profiles",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Smoothness",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100",
+          "default": "40",
+          "defaultStated": true,
+          "notes": "how regular the freeform cut is (g. 88)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Scope",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Selected objects, All objects",
+          "default": "Selected objects",
+          "defaultStated": true,
+          "notes": "unselected objects are not split (g. 89)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Close fragments",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Keep both sides",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "off = click a fragment to discard it",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.20",
+      "title": "Crop",
+      "id": "crop",
+      "tool": "crop",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Mode",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Crop to Shape, Clip to Shape",
+          "default": "Crop",
+          "defaultStated": true,
+          "notes": "crop is destructive to the frame, clip is live",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Fit",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "None, Fit, Fill, Stretch",
+          "default": "None",
+          "defaultStated": true,
+          "notes": "how content sits in the new frame",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Feather",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100 px",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Offset X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "0",
+          "defaultStated": true,
+          "notes": "content position inside the crop",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Offset Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Scale",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–1000%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Select Cropped Object",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "reach the content inside the frame (g. 119)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Release Crop",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.21",
+      "title": "Blend",
+      "id": "blend",
+      "tool": "blend",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "The three options the guide names (g. 134) plus the surrounding set.",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Blend Steps",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–200",
+          "default": "5",
+          "defaultStated": true,
+          "notes": "smoothness of the morph",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Position Profile",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Linear, Ease In, Ease Out, Ease Both, Custom…",
+          "default": "Linear",
+          "defaultStated": true,
+          "notes": "rate of transform",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Attribute Profile",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Linear, Ease In, Ease Out, Ease Both, Custom…",
+          "default": "Linear",
+          "defaultStated": true,
+          "notes": "rate of the attribute blend",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Colour Blend Type",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "RGB, HSL short, HSL long",
+          "default": "RGB",
+          "defaultStated": true,
+          "notes": "colour distribution between the two objects",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Blend line",
+          "type": "tgl",
+          "count": 1,
+          "zone": "C",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "blend the line properties too",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Reverse",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Fit to Curve",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "(g. 135)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Release",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.22",
+      "title": "Shadow",
+      "id": "shadow",
+      "tool": "shadow",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "The on-canvas node set is Shear X/Scale Y, Shear Y/Scale X, Reposition, Opacity, Lock Point and Blur (g. 132); each has a numeric equivalent here.",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Advanced",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": "off = simple draggable shadow only (g. 133)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "black",
+          "defaultStated": true,
+          "notes": "(g. 133)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100%",
+          "default": "60",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Blur",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "0–100 pt",
+          "default": "4",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Offset X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "2 mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Offset Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "2 mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Shear X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−89.0…89.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Shear Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−89.0…89.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Scale X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–400%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Scale Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–400%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Lock Point",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": "pins the shadow's anchor",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Remove Shadow",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "double-click the object does the same (g. 133)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.23",
+      "title": "Replicate",
+      "id": "replicate",
+      "tool": "replicate",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Two modes, always starting in Replicate (g. 71).",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Mode",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Replicate, Spacing",
+          "default": "Replicate",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Columns",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–200",
+          "default": "1",
+          "defaultStated": true,
+          "notes": "(g. 72)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Rows",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–200",
+          "default": "1",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "H Spacing",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length, ≥0",
+          "default": "0",
+          "defaultStated": true,
+          "notes": "Spacing mode",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "V Spacing",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length, ≥0",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Angle",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−180.0…180.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": "direction the copies run in",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Group result",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Release",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "turns the replication into plain objects",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.24",
+      "title": "Clone Selection",
+      "id": "clone-selection",
+      "tool": "clone-selection",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Count",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–200",
+          "default": "1",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Offset X",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "2 mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Offset Y",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "length",
+          "default": "2 mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Rotate per copy",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "−180.0…180.0°",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Scale per copy",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–400%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Opacity per copy",
+          "type": "spin",
+          "count": 1,
+          "zone": "C",
+          "values": "1–100%",
+          "default": "100",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Apply",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.25",
+      "title": "Dimension",
+      "id": "dimension",
+      "tool": "dimension",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Sub-tool selection lives on this toolbar, exactly as the guide describes (g. 50): \"click the respective tool from the Dimension context toolbar\".",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Sub-tool",
+          "type": "radio",
+          "count": 5,
+          "zone": "A",
+          "values": "Auto, Horizontal, Vertical, Slanted, Angular",
+          "default": "Auto",
+          "defaultStated": true,
+          "notes": "(g. 50–51)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Units",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "document unit + all units",
+          "default": "document",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Precision",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "0–4 decimals",
+          "default": "2",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Show units",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Prefix",
+          "type": "text",
+          "count": 1,
+          "zone": "B2",
+          "values": "free text",
+          "default": "empty",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Suffix",
+          "type": "text",
+          "count": 1,
+          "zone": "B2",
+          "values": "free text",
+          "default": "empty",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Label position",
+          "type": "drop",
+          "count": 1,
+          "zone": "B2",
+          "values": "Above, Centre (break the line), Below",
+          "default": "Above",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Label size",
+          "type": "spin",
+          "count": 1,
+          "zone": "B2",
+          "values": "4–96 pt",
+          "default": "8 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Extension offset",
+          "type": "spin",
+          "count": 1,
+          "zone": "B2",
+          "values": "length",
+          "default": "2 mm",
+          "defaultStated": true,
+          "notes": "gap between object and extension line (g. 51)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Extension overshoot",
+          "type": "spin",
+          "count": 1,
+          "zone": "B2",
+          "values": "length",
+          "default": "1 mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Arrowheads",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "8 styles + none",
+          "default": "solid arrow",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 13,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–20 pt, `Hairline`",
+          "default": "0.5 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 14,
+          "label": "Drawing Scale",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": "opens Drawing Scale",
+          "default": null,
+          "defaultStated": true,
+          "notes": "dimensions track the scale (g. 20)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.26",
+      "title": "Connector",
+      "id": "connector",
+      "tool": "connector",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Connector Type",
+          "type": "radio",
+          "count": 3,
+          "zone": "A",
+          "values": "Straight, Right-angle, Curved",
+          "default": "Right-angle",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Route around objects",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Jump style",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "None, Arc, Gap, Square",
+          "default": "Arc",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Corner radius",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "0–20 px",
+          "default": "3",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Start cap",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "none + 12 arrowheads",
+          "default": "none",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "End cap",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "none + 12 arrowheads",
+          "default": "solid arrow",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Line Style",
+          "type": "drop",
+          "count": 1,
+          "zone": "C",
+          "values": "Solid, Dash, Double",
+          "default": "Solid",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Line Width",
+          "type": "slide",
+          "count": 1,
+          "zone": "C",
+          "values": "0–200 pt, `Hairline`",
+          "default": "1 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Show connection points",
+          "type": "tgl",
+          "count": 1,
+          "zone": "D",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.27",
+      "title": "Colour Picker",
+      "id": "colour-picker",
+      "tool": "colour-picker",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Picker Type",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "Point Sampler, Square Sampler, Circle Sampler, Gradient Sampler",
+          "default": "Point Sampler",
+          "defaultStated": true,
+          "notes": "(g. 101)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Picker Size",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–64 px",
+          "default": "5",
+          "defaultStated": true,
+          "notes": "Square and Circle only",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Gradient Sensitivity",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "1–100",
+          "default": "50",
+          "defaultStated": true,
+          "notes": "Gradient Sampler only — level of detail sampled",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Sample from",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Document, Current layer, Screen",
+          "default": "Document",
+          "defaultStated": true,
+          "notes": "screen sampling is point-only (g. 102)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Apply to",
+          "type": "radio",
+          "count": 3,
+          "zone": "C",
+          "values": "Line, Fill, Both",
+          "default": "Fill",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Picked Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "read-only result",
+          "default": null,
+          "defaultStated": true,
+          "notes": "mirrors the Colour panel's Picked Colour",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Add to Document Palette",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "(g. 102)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.28",
+      "title": "Artistic Text",
+      "id": "artistic-text",
+      "tool": "artistic-text",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": null,
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Font",
+          "type": "combo",
+          "count": 1,
+          "zone": "A",
+          "values": "installed fonts, previewed in their own face",
+          "default": "last used",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Size",
+          "type": "combo",
+          "count": 1,
+          "zone": "A",
+          "values": "4–1638 pt",
+          "default": "24 pt",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Bold",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Italic",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Underline",
+          "type": "split",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off; arrow: single, double, thick",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Script",
+          "type": "radio",
+          "count": 2,
+          "zone": "B",
+          "values": "Superscript, Subscript",
+          "default": "none",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "OpenType features",
+          "type": "split",
+          "count": 1,
+          "zone": "B",
+          "values": "ligatures, alternates, figures, fractions",
+          "default": "per font",
+          "defaultStated": true,
+          "notes": "(g. 63)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Align",
+          "type": "radio",
+          "count": 4,
+          "zone": "B",
+          "values": "left, centre, right, justify",
+          "default": "left",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Tracking",
+          "type": "slide",
+          "count": 1,
+          "zone": "B2",
+          "values": "−200…+800 /1000 em",
+          "default": "0",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Leading",
+          "type": "slide",
+          "count": 1,
+          "zone": "B2",
+          "values": "50–400%",
+          "default": "120%",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 11,
+          "label": "Bullets / Numbering",
+          "type": "split",
+          "count": 2,
+          "zone": "B2",
+          "values": "list presets",
+          "default": "none",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 12,
+          "label": "Level",
+          "type": "btn",
+          "count": 2,
+          "zone": "B2",
+          "values": "promote, demote",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 13,
+          "label": "Line Colour",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "colour",
+          "default": "current",
+          "defaultStated": true,
+          "notes": "colour comes from the Colour or Swatch panel (g. 61)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 14,
+          "label": "Fill",
+          "type": "swatch",
+          "count": 1,
+          "zone": "C",
+          "values": "fill",
+          "default": "current",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 15,
+          "label": "Preset Text Paths",
+          "type": "split",
+          "count": 1,
+          "zone": "D",
+          "values": "preset curves to flow along",
+          "default": "none",
+          "defaultStated": true,
+          "notes": "(g. 64)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 16,
+          "label": "Text Fitting",
+          "type": "drop",
+          "count": 1,
+          "zone": "D",
+          "values": "None, Shrink to fit, Grow to fit",
+          "default": "None",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 17,
+          "label": "Edit Text window",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "(g. 62)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 18,
+          "label": "Convert to Curves",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "(g. 63)",
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.29",
+      "title": "Frame Text",
+      "id": "frame-text",
+      "tool": "frame-text",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": "artistic-text",
+      "intro": "All of §7.28, then after a `sep`: The overflow indicator is drawn on the frame itself (§12.4), not here.",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 19,
+          "label": "Columns",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "1–20",
+          "default": "1",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 20,
+          "label": "Gutter",
+          "type": "spin",
+          "count": 1,
+          "zone": "B2",
+          "values": "length, ≥0",
+          "default": "4 mm",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 21,
+          "label": "Inset",
+          "type": "spin",
+          "count": 1,
+          "zone": "B2",
+          "values": "length, ≥0",
+          "default": "1 mm",
+          "defaultStated": true,
+          "notes": "frame padding",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 22,
+          "label": "Vertical align",
+          "type": "radio",
+          "count": 3,
+          "zone": "B",
+          "values": "top, middle, bottom",
+          "default": "top",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 23,
+          "label": "Wrap around objects",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B2",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 24,
+          "label": "Link Frames",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": "flows overflow into the next frame",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 25,
+          "label": "Unlink",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 26,
+          "label": "Autofit",
+          "type": "drop",
+          "count": 1,
+          "zone": "D",
+          "values": "None, Shrink text, Grow frame",
+          "default": "None",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.30",
+      "title": "Insert Picture",
+      "id": "insert-picture",
+      "tool": "insert-picture",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "Tool-active row (before a picture exists):",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Placement",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "Click for default size, Drag to size",
+          "default": "Drag to size",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Link / Embed",
+          "type": "radio",
+          "count": 2,
+          "zone": "A",
+          "values": "Linked, Embedded",
+          "default": "Embedded",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Picture List",
+          "type": "gallery",
+          "count": 1,
+          "zone": "B",
+          "values": "pending pictures from a multi-select import (g. 115)",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Browse…",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.31",
+      "title": "Filter Effects",
+      "id": "filter-effects",
+      "tool": "filter-effects",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "A button that opens the Filter Effects dialog (g. 129), but it also carries a live row when an object with effects is selected:",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Effect",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "the object's effect stack, in order",
+          "default": "topmost",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Enable",
+          "type": "tgl",
+          "count": 1,
+          "zone": "A",
+          "values": "on/off",
+          "default": "on",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Move up / down",
+          "type": "btn",
+          "count": 2,
+          "zone": "B",
+          "values": "reorder the stack",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Parameter 1–3",
+          "type": "slide",
+          "count": 1,
+          "zone": "B",
+          "values": "per effect",
+          "default": "per effect",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Edit…",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": "opens the full dialog",
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Remove",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Clear all",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        }
+      ]
+    },
+    {
+      "section": "7.32",
+      "title": "Presentation Camera",
+      "id": "presentation-camera",
+      "tool": "presentation-camera",
+      "state": null,
+      "coversMembers": false,
+      "extendsPrevious": null,
+      "intro": "---",
+      "controls": [
+        {
+          "kind": "control",
+          "n": 1,
+          "label": "Ratio",
+          "type": "drop",
+          "count": 1,
+          "zone": "A",
+          "values": "16:9, 4:3",
+          "default": "16:9",
+          "defaultStated": true,
+          "notes": "(g. 171)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 2,
+          "label": "Insert Slide",
+          "type": "btn",
+          "count": 1,
+          "zone": "A",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 3,
+          "label": "Delete Slide",
+          "type": "btn",
+          "count": 1,
+          "zone": "A",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 4,
+          "label": "Transition",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "Cut, Fade, Pan, Pan + Zoom",
+          "default": "Pan + Zoom",
+          "defaultStated": true,
+          "notes": "(g. 172)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 5,
+          "label": "Transition Time",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "0–10000 ms",
+          "default": "1000",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 6,
+          "label": "Hold Time",
+          "type": "spin",
+          "count": 1,
+          "zone": "B",
+          "values": "0–60000 ms",
+          "default": "2000",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 7,
+          "label": "Reveal",
+          "type": "drop",
+          "count": 1,
+          "zone": "B",
+          "values": "All at once, Progressive, Layer by layer",
+          "default": "All at once",
+          "defaultStated": true,
+          "notes": "(g. 168)",
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 8,
+          "label": "Loop",
+          "type": "tgl",
+          "count": 1,
+          "zone": "B",
+          "values": "on/off",
+          "default": "off",
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "control",
+          "n": 9,
+          "label": "Preview",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": null,
+          "default": null,
+          "defaultStated": true,
+          "notes": null,
+          "selectionOnly": false
+        },
+        {
+          "kind": "control",
+          "n": 10,
+          "label": "Export…",
+          "type": "btn",
+          "count": 1,
+          "zone": "D",
+          "values": "video / Flash presets",
+          "default": null,
+          "defaultStated": true,
+          "notes": "(g. 151)",
+          "selectionOnly": false
+        }
+      ]
+    }
+  ],
+  "selectionOverlays": [
+    {
+      "selection": "Picture",
+      "id": "picture",
+      "kind": "append",
+      "raw": "Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` · Reset Crop `btn`",
+      "controls": [
+        {
+          "label": "Cutout…",
+          "type": "btn",
+          "count": 1,
+          "raw": "Cutout… `btn` (g. 115)"
+        },
+        {
+          "label": "Photo Filters…",
+          "type": "btn",
+          "count": 1,
+          "raw": "Photo Filters… `btn` (g. 118)"
+        },
+        {
+          "label": "AutoTrace",
+          "type": "split",
+          "count": 1,
+          "raw": "AutoTrace `split` (B/W, Logo, Photo) (g. 121)"
+        },
+        {
+          "label": "Replace…",
+          "type": "btn",
+          "count": 1,
+          "raw": "Replace… `btn`"
+        },
+        {
+          "label": "Link/Embed",
+          "type": "drop",
+          "count": 1,
+          "raw": "Link/Embed `drop`"
+        },
+        {
+          "label": "Reset Crop",
+          "type": "btn",
+          "count": 1,
+          "raw": "Reset Crop `btn`"
+        }
+      ]
+    },
+    {
+      "selection": "Text object",
+      "id": "text-object",
+      "kind": "substitution",
+      "rule": "the full §7.28 row replaces Zone B/C of whatever tool is active",
+      "controls": []
+    },
+    {
+      "selection": "Group",
+      "id": "group",
+      "kind": "append",
+      "raw": "Enter Group `btn` · Ungroup `btn` · Objects `label` (count)",
+      "controls": [
+        {
+          "label": "Enter Group",
+          "type": "btn",
+          "count": 1,
+          "raw": "Enter Group `btn`"
+        },
+        {
+          "label": "Ungroup",
+          "type": "btn",
+          "count": 1,
+          "raw": "Ungroup `btn`"
+        },
+        {
+          "label": "Objects",
+          "type": "label",
+          "count": 1,
+          "raw": "Objects `label` (count)"
+        }
+      ]
+    },
+    {
+      "selection": "Multiple selection",
+      "id": "multiple-selection",
+      "kind": "append",
+      "raw": "Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl`",
+      "controls": [
+        {
+          "label": "Group",
+          "type": "btn",
+          "count": 1,
+          "raw": "Group `btn`"
+        },
+        {
+          "label": "Align",
+          "type": "radio",
+          "count": 6,
+          "raw": "Align `radio`×6"
+        },
+        {
+          "label": "Distribute",
+          "type": "btn",
+          "count": 2,
+          "raw": "Distribute `btn`×2"
+        },
+        {
+          "label": "Smart Sizing",
+          "type": "tgl",
+          "count": 1,
+          "raw": "Smart Sizing `tgl`"
+        }
+      ]
+    },
+    {
+      "selection": "Blend group",
+      "id": "blend-group",
+      "kind": "append",
+      "raw": "Blend Steps `spin` · Reverse `btn` · Fit to Curve `btn` · Release `btn`",
+      "controls": [
+        {
+          "label": "Blend Steps",
+          "type": "spin",
+          "count": 1,
+          "raw": "Blend Steps `spin`"
+        },
+        {
+          "label": "Reverse",
+          "type": "btn",
+          "count": 1,
+          "raw": "Reverse `btn`"
+        },
+        {
+          "label": "Fit to Curve",
+          "type": "btn",
+          "count": 1,
+          "raw": "Fit to Curve `btn`"
+        },
+        {
+          "label": "Release",
+          "type": "btn",
+          "count": 1,
+          "raw": "Release `btn`"
+        }
+      ]
+    },
+    {
+      "selection": "Replicate group",
+      "id": "replicate-group",
+      "kind": "append",
+      "raw": "Mode `radio`×2 · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn`",
+      "controls": [
+        {
+          "label": "Mode",
+          "type": "radio",
+          "count": 2,
+          "raw": "Mode `radio`×2"
+        },
+        {
+          "label": "Columns",
+          "type": "spin",
+          "count": 1,
+          "raw": "Columns `spin`"
+        },
+        {
+          "label": "Rows",
+          "type": "spin",
+          "count": 1,
+          "raw": "Rows `spin`"
+        },
+        {
+          "label": "Spacing",
+          "type": "spin",
+          "count": 2,
+          "raw": "Spacing `spin`×2"
+        },
+        {
+          "label": "Release",
+          "type": "btn",
+          "count": 1,
+          "raw": "Release `btn`"
+        }
+      ]
+    },
+    {
+      "selection": "Stencil",
+      "id": "stencil",
+      "kind": "append",
+      "raw": "Lift Stencil `btn` (g. 138) · Opacity `slide`",
+      "controls": [
+        {
+          "label": "Lift Stencil",
+          "type": "btn",
+          "count": 1,
+          "raw": "Lift Stencil `btn` (g. 138)"
+        },
+        {
+          "label": "Opacity",
+          "type": "slide",
+          "count": 1,
+          "raw": "Opacity `slide`"
+        }
+      ]
+    },
+    {
+      "selection": "Export overlay",
+      "id": "export-overlay",
+      "kind": "append",
+      "raw": "Export Name `text` (g. 166) · Export `btn` · Make Bitmap Fill `btn` · Make Vector Fill `btn`",
+      "controls": [
+        {
+          "label": "Export Name",
+          "type": "text",
+          "count": 1,
+          "raw": "Export Name `text` (g. 166)"
+        },
+        {
+          "label": "Export",
+          "type": "btn",
+          "count": 1,
+          "raw": "Export `btn`"
+        },
+        {
+          "label": "Make Bitmap Fill",
+          "type": "btn",
+          "count": 1,
+          "raw": "Make Bitmap Fill `btn`"
+        },
+        {
+          "label": "Make Vector Fill",
+          "type": "btn",
+          "count": 1,
+          "raw": "Make Vector Fill `btn`"
+        }
+      ]
+    },
+    {
+      "selection": "Dimension line",
+      "id": "dimension-line",
+      "kind": "substitution",
+      "rule": "the §7.25 row, minus the sub-tool group",
+      "controls": []
+    },
+    {
+      "selection": "Curve / shape",
+      "id": "curve-shape",
+      "kind": "append",
+      "raw": "Close Curve `btn` · Convert to Curves `btn` · Create Contour `btn` · Join `split` (Add, Subtract, Intersect, Exclude, Divide)",
+      "controls": [
+        {
+          "label": "Close Curve",
+          "type": "btn",
+          "count": 1,
+          "raw": "Close Curve `btn`"
+        },
+        {
+          "label": "Convert to Curves",
+          "type": "btn",
+          "count": 1,
+          "raw": "Convert to Curves `btn`"
+        },
+        {
+          "label": "Create Contour",
+          "type": "btn",
+          "count": 1,
+          "raw": "Create Contour `btn`"
+        },
+        {
+          "label": "Join",
+          "type": "split",
+          "count": 1,
+          "raw": "Join `split` (Add, Subtract, Intersect, Exclude, Divide)"
+        }
+      ]
+    }
+  ],
+  "objectBar": [
+    {
+      "selection": "Multiple selection",
+      "buttons": [
+        "Group"
+      ]
+    },
+    {
+      "selection": "Group",
+      "buttons": [
+        "Ungroup",
+        "Enter Group"
+      ]
+    },
+    {
+      "selection": "Replicate group",
+      "buttons": [
+        "Replicate",
+        "Spacing",
+        "Ungroup"
+      ]
+    },
+    {
+      "selection": "Stencil",
+      "buttons": [
+        "Lift Stencil"
+      ]
+    },
+    {
+      "selection": "Export overlay",
+      "buttons": [
+        "Export",
+        "Bitmap Fill",
+        "Vector Fill"
+      ]
+    },
+    {
+      "selection": "Blend group",
+      "buttons": [
+        "Release"
+      ]
+    }
+  ],
+  "dock": {
+    "groups": [
+      {
+        "group": "1 — Colour",
+        "defaultHeight": "196",
+        "tabs": [
+          "Colour",
+          "Swatch",
+          "Line",
+          "Transparency"
+        ]
+      },
+      {
+        "group": "2 — Assets",
+        "defaultHeight": "236",
+        "tabs": [
+          "Brushes",
+          "Styles",
+          "Gallery",
+          "Stencils"
+        ]
+      },
+      {
+        "group": "3 — Document",
+        "defaultHeight": "flex, min 180",
+        "tabs": [
+          "Layers",
+          "Pages",
+          "Arrange",
+          "Align",
+          "Transform",
+          "Pressure"
+        ]
+      }
+    ],
+    "bottom": [
+      {
+        "mode": "Drawing",
+        "tabs": [
+          "Pages"
+        ],
+        "default": "collapsed"
+      },
+      {
+        "mode": "Stopframe",
+        "tabs": [
+          "Frames"
+        ],
+        "default": "open, 140"
+      },
+      {
+        "mode": "Keyframe",
+        "tabs": [
+          "Storyboard",
+          "Easing",
+          "Actions"
+        ],
+        "default": "open, 140"
+      },
+      {
+        "mode": "Presentation",
+        "tabs": [
+          "Slides"
+        ],
+        "default": "open, 140"
+      }
+    ],
+    "panels": [
+      {
+        "name": "Colour",
+        "id": "colour",
+        "placement": "group 1, 196px",
+        "group": "1",
+        "defaultHeight": 196,
+        "controls": [
+          {
+            "label": "Line / Fill swatch pair",
+            "type": "compound",
+            "count": 1,
+            "extra": [],
+            "values": "overlapping swatches; click to bring one to the front; `act-link` links them; `act-swap` exchanges them; `act-none` sets None/Original (g. 95–96)"
+          },
+          {
+            "label": "Colour Picker",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "point sampler, anywhere on screen (g. 102)"
+          },
+          {
+            "label": "Colour Model",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "HSL Colour Wheel, HSL Colour Box, HSL Sliders, RGB Sliders, RGB Hex, CMYK Sliders, Tinting (g. 93)"
+          },
+          {
+            "label": "Model body",
+            "type": "compound",
+            "count": 1,
+            "extra": [],
+            "values": "wheel + saturation/lightness triangle; or box; or 3–4 labelled sliders with numeric fields; Tinting is a single −100…+100% shade/tint slider (g. 96)"
+          },
+          {
+            "label": "Hex",
+            "type": "text",
+            "count": 1,
+            "extra": [],
+            "values": "`#RRGGBB`, always present regardless of model"
+          },
+          {
+            "label": "Opacity",
+            "type": "slide",
+            "count": 1,
+            "extra": [],
+            "values": "0–100% (g. 108)"
+          },
+          {
+            "label": "Blend Mode",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Normal + 15 modes (g. 97)"
+          },
+          {
+            "label": "Picked Colour",
+            "type": "swatch",
+            "count": 1,
+            "extra": [],
+            "values": "result of the Colour Picker tool (g. 101)"
+          },
+          {
+            "label": "Recent",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "last 12 colours used, 18px cells, one row"
+          }
+        ]
+      },
+      {
+        "name": "Swatch",
+        "id": "swatch",
+        "placement": "group 1, 196px",
+        "group": "1",
+        "defaultHeight": 196,
+        "controls": [
+          {
+            "label": "Line / Fill swatch pair",
+            "type": "compound",
+            "count": 1,
+            "extra": [],
+            "values": "as Colour"
+          },
+          {
+            "label": "Category",
+            "type": "radio",
+            "count": 5,
+            "extra": [],
+            "values": "Solid, Gradient, Bitmap, Plasma, Vector (g. 94, 104)"
+          },
+          {
+            "label": "Palette",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Document Palette, Standard RGB, Standard CMYK, themed palettes, My Palettes"
+          },
+          {
+            "label": "Swatch grid",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "18px cells, scrollable; drag a swatch onto an object to apply without selecting (g. 96)"
+          },
+          {
+            "label": "Add / Delete / Rename",
+            "type": "btn",
+            "count": 3,
+            "extra": [],
+            "values": "manage the current palette"
+          },
+          {
+            "label": "Palette menu",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "New Palette, Duplicate, Import…, Export…, Palette Manager…"
+          }
+        ]
+      },
+      {
+        "name": "Line",
+        "id": "line",
+        "placement": "group 1, 196px",
+        "group": "1",
+        "defaultHeight": 196,
+        "controls": [
+          {
+            "label": "Line Style",
+            "type": "radio",
+            "count": 7,
+            "extra": [],
+            "values": "None, Solid, Dash, Double, Calligraphic, Brush Stroke, Edge Effect (g. 98)"
+          },
+          {
+            "label": "Style variations",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "dash patterns / double-line options / calligraphic nib, shown only for the relevant style (g. 99)"
+          },
+          {
+            "label": "Current brush",
+            "type": "swatch",
+            "count": 1,
+            "extra": [
+              "btn"
+            ],
+            "values": "shows the brush in use; opens the Brushes panel (g. 98)"
+          },
+          {
+            "label": "Width",
+            "type": "slide",
+            "count": 1,
+            "extra": [],
+            "values": "0–200 pt, plus the literal `Hairline` (g. 100)"
+          },
+          {
+            "label": "Start cap / End cap",
+            "type": "drop",
+            "count": 2,
+            "extra": [],
+            "values": "none + 12 arrowheads (g. 99)"
+          },
+          {
+            "label": "Cap",
+            "type": "radio",
+            "count": 3,
+            "extra": [],
+            "values": "Butt, Round, Square"
+          },
+          {
+            "label": "Join",
+            "type": "radio",
+            "count": 3,
+            "extra": [],
+            "values": "Mitre, Round, Bevel"
+          },
+          {
+            "label": "Mitre limit",
+            "type": "spin",
+            "count": 1,
+            "extra": [],
+            "values": "1–20"
+          },
+          {
+            "label": "Align stroke",
+            "type": "radio",
+            "count": 3,
+            "extra": [],
+            "values": "Centre, Inside, Outside"
+          },
+          {
+            "label": "Pressure profile",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "profiles from the Pressure panel"
+          }
+        ]
+      },
+      {
+        "name": "Transparency",
+        "id": "transparency",
+        "placement": "group 1, 196px",
+        "group": "1",
+        "defaultHeight": 196,
+        "controls": [
+          {
+            "label": "Category",
+            "type": "radio",
+            "count": 2,
+            "extra": [],
+            "values": "Gradient, Bitmap (g. 110)"
+          },
+          {
+            "label": "Gallery",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "44px thumbnails, category drop-down above"
+          },
+          {
+            "label": "Level",
+            "type": "slide",
+            "count": 1,
+            "extra": [],
+            "values": "0–100%, selected stop"
+          },
+          {
+            "label": "Remove",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "clears the transparency"
+          }
+        ]
+      },
+      {
+        "name": "Brushes",
+        "id": "brushes",
+        "placement": "group 2, 236px",
+        "group": "2",
+        "defaultHeight": 236,
+        "controls": [
+          {
+            "label": "Category",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Document, Natural Media, Paint, Spray, Effects, Photo, Edge, My Brushes (g. 56)"
+          },
+          {
+            "label": "Search",
+            "type": "text",
+            "count": 1,
+            "extra": [],
+            "values": "filters the gallery"
+          },
+          {
+            "label": "Gallery",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "44px stroke-preview thumbnails"
+          },
+          {
+            "label": "Add / Delete",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "manage My Brushes"
+          }
+        ]
+      },
+      {
+        "name": "Styles",
+        "id": "styles",
+        "placement": "group 2, 236px",
+        "group": "2",
+        "defaultHeight": 236,
+        "controls": [
+          {
+            "label": "Category",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "3D, Bevels, Blurs, Edges, Shadows, Instant Effects, Textures, My Styles (g. 126, 130)"
+          },
+          {
+            "label": "Subcategory",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "per category"
+          },
+          {
+            "label": "Gallery",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "44px thumbnails on a neutral preview shape"
+          },
+          {
+            "label": "Bevel & Emboss",
+            "type": "slide",
+            "count": 1,
+            "extra": [],
+            "values": "0–100 (g. 128)"
+          },
+          {
+            "label": "Feather Edge",
+            "type": "slide",
+            "count": 1,
+            "extra": [],
+            "values": "0–100 px (g. 128)"
+          },
+          {
+            "label": "Detach Style",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "keeps the appearance, drops the style link"
+          },
+          {
+            "label": "Panel menu",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "Add Style from Selection, Style Manager… (g. 126)"
+          }
+        ]
+      },
+      {
+        "name": "Gallery",
+        "id": "gallery",
+        "placement": "group 2, 236px",
+        "group": "2",
+        "defaultHeight": 236,
+        "controls": [
+          {
+            "label": "Folder",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Clipart, Home, Office, School, ShapeArt, Web, My Designs (g. 52)"
+          },
+          {
+            "label": "Category",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "per folder"
+          },
+          {
+            "label": "Search",
+            "type": "text",
+            "count": 1,
+            "extra": [],
+            "values": null
+          },
+          {
+            "label": "Grid",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "64px thumbnails with names"
+          },
+          {
+            "label": "Add / Delete / Rename",
+            "type": "btn",
+            "count": 3,
+            "extra": [],
+            "values": "My Designs only (g. 53)"
+          }
+        ]
+      },
+      {
+        "name": "Stencils",
+        "id": "stencils",
+        "placement": "group 2, 236px",
+        "group": "2",
+        "defaultHeight": 236,
+        "controls": [
+          {
+            "label": "Category",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "stencil categories (g. 136)"
+          },
+          {
+            "label": "Grid",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "64px thumbnails"
+          },
+          {
+            "label": "Add from Selection / Delete",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": null
+          }
+        ]
+      },
+      {
+        "name": "Layers",
+        "id": "layers",
+        "placement": "group 3",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Edit All Layers",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": "lets selections cross layers (g. 25)"
+          },
+          {
+            "label": "Layer list",
+            "type": "tree",
+            "count": 1,
+            "extra": [],
+            "values": "20px rows: expander · visibility · lock · colour chip · name · object count"
+          },
+          {
+            "label": "Object tree",
+            "type": "tree",
+            "count": 1,
+            "extra": [],
+            "values": "expanding a layer lists its objects and groups, each selectable (g. 86)"
+          },
+          {
+            "label": "Add / Delete / Duplicate / Merge Down",
+            "type": "btn",
+            "count": 4,
+            "extra": [],
+            "values": "(g. 85)"
+          },
+          {
+            "label": "Layer Properties…",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "paper texture, visibility, lock (g. 86)"
+          },
+          {
+            "label": "Panel menu",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "Move Objects to Layer…, Select All on Layer, Reset Order"
+          }
+        ]
+      },
+      {
+        "name": "Pages",
+        "id": "pages",
+        "placement": "group 3, and the bottom dock",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "View",
+            "type": "radio",
+            "count": 2,
+            "extra": [],
+            "values": "Pages, Master Pages"
+          },
+          {
+            "label": "Thumbnail list",
+            "type": "grid",
+            "count": 1,
+            "extra": [],
+            "values": "64px page thumbnails, numbered, drag to reorder (g. 21)"
+          },
+          {
+            "label": "Add / Duplicate / Delete",
+            "type": "btn",
+            "count": 3,
+            "extra": [],
+            "values": "(g. 22)"
+          },
+          {
+            "label": "Page Manager…",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "bulk insert/delete (g. 22)"
+          },
+          {
+            "label": "Assign Master",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "per page"
+          }
+        ]
+      },
+      {
+        "name": "Arrange",
+        "id": "arrange",
+        "placement": "group 3",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Depth",
+            "type": "slide",
+            "count": 1,
+            "extra": [],
+            "values": "live Z-order within the layer; reorders as you drag (g. 83)"
+          },
+          {
+            "label": "Order",
+            "type": "btn",
+            "count": 4,
+            "extra": [],
+            "values": "Bring to Front, Forward One, Back One, Send to Back (g. 83)"
+          },
+          {
+            "label": "Join",
+            "type": "btn",
+            "count": 5,
+            "extra": [],
+            "values": "Add, Subtract, Intersect, Exclude, Divide (g. 77)"
+          },
+          {
+            "label": "Combine / Split",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": null
+          },
+          {
+            "label": "Rotate",
+            "type": "split",
+            "count": 1,
+            "extra": [],
+            "values": "30°, 45°, 60°, 90°, 180°, left/right; the button re-applies the chosen value (g. 74)"
+          },
+          {
+            "label": "Flip",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "horizontal, vertical"
+          },
+          {
+            "label": "Convert to Curves",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "(g. 48)"
+          },
+          {
+            "label": "Create Contour…",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "(g. 78)"
+          }
+        ]
+      },
+      {
+        "name": "Align",
+        "id": "align",
+        "placement": "group 3",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Align",
+            "type": "btn",
+            "count": 6,
+            "extra": [],
+            "values": "left, centre-h, right, top, centre-v, bottom (g. 81)"
+          },
+          {
+            "label": "Distribute",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "horizontal, vertical"
+          },
+          {
+            "label": "Spaced",
+            "type": "tgl",
+            "count": 1,
+            "extra": [
+              "spin"
+            ],
+            "values": "fixed distance between objects (g. 82)"
+          },
+          {
+            "label": "Include Page",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": "distribute relative to the page edges rather than the endmost objects (g. 82)"
+          },
+          {
+            "label": "Relative to",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Selection, Page, Margins, Last selected"
+          }
+        ]
+      },
+      {
+        "name": "Transform",
+        "id": "transform",
+        "placement": "group 3",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "X, Y",
+            "type": "spin",
+            "count": 2,
+            "extra": [],
+            "values": "position of the chosen anchor"
+          },
+          {
+            "label": "Anchor",
+            "type": "anchor",
+            "count": 1,
+            "extra": [],
+            "values": "which bounding-box point X/Y refer to"
+          },
+          {
+            "label": "W, H",
+            "type": "spin",
+            "count": 2,
+            "extra": [],
+            "values": "size"
+          },
+          {
+            "label": "Lock aspect",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": null
+          },
+          {
+            "label": "Rotation",
+            "type": "spin",
+            "count": 1,
+            "extra": [],
+            "values": "−180.0…180.0°"
+          },
+          {
+            "label": "Shear X, Shear Y",
+            "type": "spin",
+            "count": 2,
+            "extra": [],
+            "values": "−89.0…89.0°"
+          },
+          {
+            "label": "Scale line weights",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": null
+          },
+          {
+            "label": "Scale effects",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": null
+          },
+          {
+            "label": "Apply / Reset",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": null
+          }
+        ]
+      },
+      {
+        "name": "Pressure",
+        "id": "pressure",
+        "placement": "group 3",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Profile",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "preset profiles + My Profiles (g. 59)"
+          },
+          {
+            "label": "Chart",
+            "type": "curve",
+            "count": 1,
+            "extra": [],
+            "values": "pressure along the stroke; drag points to edit"
+          },
+          {
+            "label": "Tablet input",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": "use the tablet's real pressure instead of the profile"
+          },
+          {
+            "label": "Tilt",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": "use tablet tilt"
+          },
+          {
+            "label": "Min / Max width",
+            "type": "spin",
+            "count": 2,
+            "extra": [],
+            "values": "0–100% of the nominal width"
+          },
+          {
+            "label": "Save / Delete profile",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": null
+          }
+        ]
+      },
+      {
+        "name": "Frames",
+        "id": "frames",
+        "placement": "bottom dock, Stopframe mode",
+        "group": null,
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Frame strip",
+            "type": "strip",
+            "count": 1,
+            "extra": [],
+            "values": "64px thumbnails with number and duration, drag to reorder (g. 145)"
+          },
+          {
+            "label": "Insert / Clone / Delete",
+            "type": "btn",
+            "count": 3,
+            "extra": [],
+            "values": "(g. 144)"
+          },
+          {
+            "label": "Duration",
+            "type": "spin",
+            "count": 1,
+            "extra": [],
+            "values": "10–60000 ms, per frame"
+          },
+          {
+            "label": "Onion Skinning",
+            "type": "split",
+            "count": 1,
+            "extra": [],
+            "values": "on/off; arrow: number of previous frames (g. 145)"
+          },
+          {
+            "label": "Preview",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "opens the preview window (g. 146)"
+          },
+          {
+            "label": "Export",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "animated GIF export (g. 153)"
+          },
+          {
+            "label": "Properties…",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "frame name, onion-skin count (g. 144)"
+          }
+        ]
+      },
+      {
+        "name": "Storyboard",
+        "id": "storyboard",
+        "placement": "bottom dock, Keyframe mode",
+        "group": null,
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Keyframe strip",
+            "type": "strip",
+            "count": 1,
+            "extra": [],
+            "values": "64px thumbnails, number, editable duration label (g. 150)"
+          },
+          {
+            "label": "Insert / Delete",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "Insert opens a dialog: count, duration, location, blank (g. 149)"
+          },
+          {
+            "label": "Total duration",
+            "type": "label",
+            "count": 1,
+            "extra": [],
+            "values": "shown on the last keyframe"
+          },
+          {
+            "label": "Run Forward / Backward",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "propagate objects through keyframes"
+          },
+          {
+            "label": "Tween",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": "per object"
+          },
+          {
+            "label": "Preview",
+            "type": "split",
+            "count": 1,
+            "extra": [],
+            "values": "browser / player"
+          }
+        ]
+      },
+      {
+        "name": "Easing",
+        "id": "easing",
+        "placement": "bottom dock, Keyframe mode",
+        "group": null,
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Attribute",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Position, Morph, Scale, Rotation, Skew, Colour, Transparency (g. 148)"
+          },
+          {
+            "label": "Envelope",
+            "type": "curve",
+            "count": 1,
+            "extra": [],
+            "values": "drag points to shape the change"
+          },
+          {
+            "label": "Preset",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Linear, Ease In, Ease Out, Ease Both, Bounce, Custom…"
+          },
+          {
+            "label": "Save / Delete",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": null
+          }
+        ]
+      },
+      {
+        "name": "Actions",
+        "id": "actions",
+        "placement": "bottom dock, Keyframe mode",
+        "group": null,
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Target",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "selected object / keyframe (g. 148)"
+          },
+          {
+            "label": "Event",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "MouseOver, MouseOut, Click, Frame Enter"
+          },
+          {
+            "label": "Action",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "Go to URL, Go to Marker, Play, Stop"
+          },
+          {
+            "label": "Parameter",
+            "type": "text",
+            "count": 1,
+            "extra": [],
+            "values": "URL or marker name"
+          },
+          {
+            "label": "Add / Delete",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": null
+          }
+        ]
+      },
+      {
+        "name": "Slides",
+        "id": "slides",
+        "placement": "bottom dock, Presentation mode",
+        "group": null,
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Slide strip",
+            "type": "strip",
+            "count": 1,
+            "extra": [],
+            "values": "64px thumbnails in sequence (g. 171)"
+          },
+          {
+            "label": "Edit Slide…",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "hold, transition and layer handling (g. 172)"
+          },
+          {
+            "label": "Transition",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "per slide"
+          },
+          {
+            "label": "Hold",
+            "type": "spin",
+            "count": 1,
+            "extra": [],
+            "values": "ms"
+          },
+          {
+            "label": "Reveal",
+            "type": "drop",
+            "count": 1,
+            "extra": [],
+            "values": "All at once, Progressive, Layer by layer"
+          },
+          {
+            "label": "Delete",
+            "type": "btn",
+            "count": 1,
+            "extra": [],
+            "values": "`Del` also (g. 172)"
+          }
+        ]
+      },
+      {
+        "name": "Images",
+        "id": "images",
+        "placement": "inside the Photo Filters studio",
+        "group": null,
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Image list",
+            "type": "strip",
+            "count": 1,
+            "extra": [],
+            "values": "every photo in the drawing (g. 118)"
+          },
+          {
+            "label": "Show/hide",
+            "type": "tgl",
+            "count": 1,
+            "extra": [],
+            "values": "the strip is hidden by default"
+          }
+        ]
+      }
+    ]
+  },
+  "counts": {
+    "tools": 32,
+    "controls": 311,
+    "drawingToolbarSlots": 19,
+    "flyoutMembers": 32,
+    "panels": 20,
+    "panelControls": 117,
+    "overlays": 10,
+    "icons": 206
+  }
+}

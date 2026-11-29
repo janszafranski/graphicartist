@@ -1132,5 +1132,101 @@
     "category": "act",
     "label": "Advanced",
     "hint": "Show the advanced on-canvas controls"
+  },
+  {
+    "name": "mode-pen-smooth",
+    "category": "mode",
+    "label": "Smooth segments",
+    "hint": "Pen draws curved segments through every node"
+  },
+  {
+    "name": "mode-pen-smart",
+    "category": "mode",
+    "label": "Smart segments",
+    "hint": "Pen fits the curve to the drag automatically"
+  },
+  {
+    "name": "mode-pen-line",
+    "category": "mode",
+    "label": "Line segments",
+    "hint": "Pen draws straight segments between nodes"
+  },
+  {
+    "name": "nib-circle",
+    "category": "mode",
+    "label": "Circular nib",
+    "hint": "Round brush or eraser nib"
+  },
+  {
+    "name": "nib-square",
+    "category": "mode",
+    "label": "Square nib",
+    "hint": "Square brush or eraser nib"
+  },
+  {
+    "name": "nib-diamond",
+    "category": "mode",
+    "label": "Diamond nib",
+    "hint": "Diamond brush or eraser nib"
+  },
+  {
+    "name": "conn-straight",
+    "category": "mode",
+    "label": "Straight connector",
+    "hint": "Connects two points with one straight run"
+  },
+  {
+    "name": "conn-right-angle",
+    "category": "mode",
+    "label": "Right-angle connector",
+    "hint": "Connects with horizontal and vertical runs only"
+  },
+  {
+    "name": "conn-curved",
+    "category": "mode",
+    "label": "Curved connector",
+    "hint": "Connects with a single smooth curve"
+  },
+  {
+    "name": "valign-top",
+    "category": "mode",
+    "label": "Align text to the top",
+    "hint": "Text sits against the top of the frame"
+  },
+  {
+    "name": "valign-middle",
+    "category": "mode",
+    "label": "Align text to the middle",
+    "hint": "Text is centred vertically in the frame"
+  },
+  {
+    "name": "valign-bottom",
+    "category": "mode",
+    "label": "Align text to the bottom",
+    "hint": "Text sits against the bottom of the frame"
+  },
+  {
+    "name": "pic-linked",
+    "category": "mode",
+    "label": "Linked picture",
+    "hint": "The drawing references the file on disk"
+  },
+  {
+    "name": "pic-embedded",
+    "category": "mode",
+    "label": "Embedded picture",
+    "hint": "The picture is stored inside the drawing"
+  },
+  {
+    "name": "apply-both",
+    "category": "mode",
+    "label": "Apply to line and fill",
+    "hint": "The picked colour goes to both properties"
+  },
+  {
+    "name": "line-style",
+    "category": "mode",
+    "label": "Line style",
+    "hint": "Solid, dashed, double or calligraphic"
   }
 ]

@@ -1496,6 +1496,121 @@ const ICONS = {
       c("af", 12, 6.5, 1.8),
     ],
   ],
+
+  /* ====================== CONTEXT TOOLBAR — MODE RUNS ==================== */
+  /* Members of `radio` runs on the context toolbar (UI-SPEC §7). A run is a
+   * mutually exclusive set, so its members have to be legible side by side at
+   * 16px: same silhouette weight, one accent mark carrying the difference. */
+
+  "mode-pen-smooth": [
+    "mode",
+    "Smooth segments",
+    "Pen draws curved segments through every node",
+    [p("b", "M2.5 11.5C5 4.5 11 4.5 13.5 11.5"), r("af", 1.5, 10, 3, 3), r("af", 11.5, 10, 3, 3)],
+  ],
+  "mode-pen-smart": [
+    "mode",
+    "Smart segments",
+    "Pen fits the curve to the drag automatically",
+    [
+      p("b", "M2.5 11.5C5 4.5 11 4.5 13.5 11.5"),
+      r("af", 1.5, 10, 3, 3),
+      p("a", "M11.5 2 12.1 3.6 13.7 4.2 12.1 4.8 11.5 6.4 10.9 4.8 9.3 4.2 10.9 3.6z"),
+    ],
+  ],
+  "mode-pen-line": [
+    "mode",
+    "Line segments",
+    "Pen draws straight segments between nodes",
+    [p("b", "M2.5 12.5 8 4.5 13.5 12.5"), r("af", 1.5, 11, 3, 3), r("af", 11.5, 11, 3, 3)],
+  ],
+
+  "nib-circle": ["mode", "Circular nib", "Round brush or eraser nib", [c("b", 8, 8, 5), c("af", 8, 8, 1.6)]],
+  "nib-square": [
+    "mode",
+    "Square nib",
+    "Square brush or eraser nib",
+    [r("b", 3.5, 3.5, 9, 9), r("af", 6.5, 6.5, 3, 3)],
+  ],
+  "nib-diamond": [
+    "mode",
+    "Diamond nib",
+    "Diamond brush or eraser nib",
+    [p("b", "M8 2.5 13.5 8 8 13.5 2.5 8z"), p("af", "M8 6 10 8 8 10 6 8z")],
+  ],
+
+  "conn-straight": [
+    "mode",
+    "Straight connector",
+    "Connects two points with one straight run",
+    [l("b", 3.5, 12.5, 12.5, 3.5), c("af", 3.5, 12.5, 1.6), c("af", 12.5, 3.5, 1.6)],
+  ],
+  "conn-right-angle": [
+    "mode",
+    "Right-angle connector",
+    "Connects with horizontal and vertical runs only",
+    [p("b", "M3.5 12.5H8.5V3.5h4"), c("af", 3.5, 12.5, 1.6), c("af", 12.5, 3.5, 1.6)],
+  ],
+  "conn-curved": [
+    "mode",
+    "Curved connector",
+    "Connects with a single smooth curve",
+    [p("b", "M3.5 12.5C3.5 6.5 12.5 9.5 12.5 3.5"), c("af", 3.5, 12.5, 1.6), c("af", 12.5, 3.5, 1.6)],
+  ],
+
+  "valign-top": [
+    "mode",
+    "Align text to the top",
+    "Text sits against the top of the frame",
+    [frame("b"), textLines("a", 5, 5.5, [6, 6, 4])],
+  ],
+  "valign-middle": [
+    "mode",
+    "Align text to the middle",
+    "Text is centred vertically in the frame",
+    [frame("b"), textLines("a", 5, 6.5, [6, 6, 4])],
+  ],
+  "valign-bottom": [
+    "mode",
+    "Align text to the bottom",
+    "Text sits against the bottom of the frame",
+    [frame("b"), textLines("a", 5, 7.5, [6, 6, 4])],
+  ],
+
+  "pic-linked": [
+    "mode",
+    "Linked picture",
+    "The drawing references the file on disk",
+    [
+      r("b", 2.5, 3.5, 11, 9, 1),
+      p("bf", "M3.5 11.5 6.5 7.5 9 10.5 10.5 9 12.5 11.5z"),
+      p("a", "M9.5 2.5h4v4"),
+      l("a", 13.5, 2.5, 9.5, 6.5),
+    ],
+  ],
+  "pic-embedded": [
+    "mode",
+    "Embedded picture",
+    "The picture is stored inside the drawing",
+    [
+      r("b", 2.5, 3.5, 11, 9, 1),
+      p("bf", "M3.5 11.5 6.5 7.5 9 10.5 10.5 9 12.5 11.5z"),
+      r("af", 10, 2, 4, 4),
+    ],
+  ],
+
+  "apply-both": [
+    "mode",
+    "Apply to line and fill",
+    "The picked colour goes to both properties",
+    [c("b", 8, 8, 5), c("af", 8, 8, 3), l("a", 8, 1.5, 8, 4), l("a", 8, 12, 8, 14.5)],
+  ],
+  "line-style": [
+    "mode",
+    "Line style",
+    "Solid, dashed, double or calligraphic",
+    [l("b", 2.5, 4.5, 13.5, 4.5), l("b", 2.5, 8.5, 13.5, 8.5, DASH), l("a", 2.5, 12, 13.5, 12), l("a", 2.5, 13.5, 13.5, 13.5)],
+  ],
 };
 
 /* ------------------------------------------------------------------- emit */

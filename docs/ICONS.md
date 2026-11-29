@@ -1,11 +1,13 @@
 # Icon set
 
-189 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
+205 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
 table in `tools/build-icons.mjs`; the SVG files in `assets/icons/` are generated
 from it.
 
 ```
-node tools/build-icons.mjs
+node tools/build-icons.mjs    # table -> assets/icons/
+node tools/lint-icons.mjs     # the §6 checks, over the emitted set
+node tools/icon-sheet.mjs     # contact sheet, both themes
 ```
 
 Commit the table change and the regenerated SVGs together.
@@ -20,11 +22,11 @@ Commit the table change and the regenerated SVGs together.
 
 ## 1. Why generated
 
-189 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
-two-tone class contract. A table enforces that; 189 separately hand-edited files
+205 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
+two-tone class contract. A table enforces that; 205 separately hand-edited files
 drift within a week. It also means a restyle — different stroke weight, a
 three-tone variant for a high-contrast theme, a 20px grid for the Comfortable
-density mode — is one change to the emitter rather than 189 edits.
+density mode — is one change to the emitter rather than 205 edits.
 
 The builder emits three things into `assets/icons/`:
 
@@ -118,6 +120,13 @@ what makes that safe.
 | `text-` | 14 | character, paragraph, list and text-flow controls |
 | `panel-` | 20 | one per Studio panel, used on the dock tab strip |
 | `act-` | 47 | panel actions, page/frame navigation, view toggles, studio launchers |
+| `mode-` | 16 | members of `radio` runs on the context toolbar: pen creation modes, brush and eraser nibs, connector types, vertical alignment, linked/embedded pictures |
+
+A `mode-` icon exists because a `radio` run is a *choice between siblings*: its
+members have to be distinguishable from each other at 16px, which a generic
+icon borrowed from elsewhere in the set is not. They were added after
+`mockups/context-toolbars.html` rendered every row and showed which runs had
+nothing to draw.
 
 `index.json` carries the full list with each icon's label and its hint-bar
 string. `docs/UI-SPEC.md` references icons by name in the context-toolbar
@@ -198,7 +207,13 @@ The check that runs over the emitted set:
 - no `NaN` or `undefined` in any coordinate
 - no duplicate icon names
 
-Current status: **189/189 pass.**
+These run as `node tools/lint-icons.mjs`, which exits non-zero on a failure.
+It also checks that the index and the files on disk agree, that every icon has
+a title, and that absolute coordinates stay inside the box. Path data is
+exempt from the bounds check because relative commands legitimately carry
+negative deltas.
+
+Current status: **205/205 pass.**
 
 What lint cannot catch, and so needs a human: two icons with the same
 silhouette. Render the contact sheet and look at it at 16px and 32px before

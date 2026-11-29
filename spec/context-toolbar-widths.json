@@ -1,0 +1,479 @@
+{
+  "$generatedBy": "tools/build-context-toolbars.mjs",
+  "$note": "Laid-out width of each context-toolbar row at 100% scale, including labels, gaps and separators. Available width is the window width less 12px of row padding, less the 38px overflow chevron.",
+  "available": {
+    "1024": 974,
+    "1280": 1230
+  },
+  "rows": {
+    "pointer-nothing-selected": {
+      "section": "7.1",
+      "title": "Pointer — nothing selected",
+      "controls": 9,
+      "width": 474,
+      "byZone": {
+        "A": 60,
+        "B": 266,
+        "C": 118,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "pointer-object-s-selected": {
+      "section": "7.2",
+      "title": "Pointer — object(s) selected",
+      "controls": 18,
+      "width": 1217,
+      "byZone": {
+        "A": 30,
+        "B": 665,
+        "C": 272,
+        "D": 228,
+        "sep": 22
+      },
+      "overflowsAt": [
+        1024
+      ]
+    },
+    "node": {
+      "section": "7.3",
+      "title": "Node",
+      "controls": 16,
+      "width": 818,
+      "byZone": {
+        "A": 108,
+        "B": 449,
+        "C": 157,
+        "D": 60,
+        "sep": 44
+      },
+      "overflowsAt": []
+    },
+    "rotate": {
+      "section": "7.4",
+      "title": "Rotate",
+      "controls": 12,
+      "width": 917,
+      "byZone": {
+        "A": 86,
+        "B": 730,
+        "C": 30,
+        "D": 71,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "pan": {
+      "section": "7.5",
+      "title": "Pan",
+      "controls": 5,
+      "width": 392,
+      "byZone": {
+        "A": 0,
+        "B": 211,
+        "C": 181,
+        "D": 0,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "zoom": {
+      "section": "7.6",
+      "title": "Zoom",
+      "controls": 6,
+      "width": 271,
+      "byZone": {
+        "A": 56,
+        "B": 215,
+        "C": 0,
+        "D": 0,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "pencil": {
+      "section": "7.7",
+      "title": "Pencil",
+      "controls": 10,
+      "width": 833,
+      "byZone": {
+        "A": 60,
+        "B": 290,
+        "C": 390,
+        "D": 60,
+        "sep": 33
+      },
+      "overflowsAt": []
+    },
+    "pen": {
+      "section": "7.8",
+      "title": "Pen",
+      "controls": 10,
+      "width": 733,
+      "byZone": {
+        "A": 112,
+        "B": 138,
+        "C": 390,
+        "D": 60,
+        "sep": 33
+      },
+      "overflowsAt": []
+    },
+    "b-spline": {
+      "section": "7.9",
+      "title": "B-Spline",
+      "controls": 10,
+      "width": 592,
+      "byZone": {
+        "A": 120,
+        "B": 0,
+        "C": 390,
+        "D": 60,
+        "sep": 22
+      },
+      "overflowsAt": []
+    },
+    "straight-line": {
+      "section": "7.10",
+      "title": "Straight Line",
+      "controls": 12,
+      "width": 1116,
+      "byZone": {
+        "A": 186,
+        "B": 0,
+        "C": 878,
+        "D": 30,
+        "sep": 22
+      },
+      "overflowsAt": [
+        1024
+      ]
+    },
+    "smart-shapes": {
+      "section": "7.11",
+      "title": "Smart Shapes",
+      "controls": 13,
+      "width": 1123,
+      "byZone": {
+        "A": 138,
+        "B": 635,
+        "C": 287,
+        "D": 30,
+        "sep": 33
+      },
+      "overflowsAt": [
+        1024
+      ]
+    },
+    "shape-builder": {
+      "section": "7.12",
+      "title": "Shape Builder",
+      "controls": 8,
+      "width": 524,
+      "byZone": {
+        "A": 56,
+        "B": 364,
+        "C": 52,
+        "D": 30,
+        "sep": 22
+      },
+      "overflowsAt": []
+    },
+    "flood": {
+      "section": "7.13",
+      "title": "Flood",
+      "controls": 9,
+      "width": 797,
+      "byZone": {
+        "A": 30,
+        "B": 555,
+        "C": 160,
+        "D": 30,
+        "sep": 22
+      },
+      "overflowsAt": []
+    },
+    "fill": {
+      "section": "7.14",
+      "title": "Fill",
+      "controls": 14,
+      "width": 828,
+      "byZone": {
+        "A": 124,
+        "B": 479,
+        "C": 102,
+        "D": 90,
+        "sep": 33
+      },
+      "overflowsAt": []
+    },
+    "transparency": {
+      "section": "7.15",
+      "title": "Transparency",
+      "controls": 10,
+      "width": 793,
+      "byZone": {
+        "A": 68,
+        "B": 695,
+        "C": 0,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "brush": {
+      "section": "7.16",
+      "title": "Brush",
+      "controls": 11,
+      "width": 1028,
+      "byZone": {
+        "A": 330,
+        "B": 402,
+        "C": 233,
+        "D": 30,
+        "sep": 33
+      },
+      "overflowsAt": [
+        1024
+      ]
+    },
+    "freeform-paint": {
+      "section": "7.17",
+      "title": "Freeform Paint",
+      "controls": 6,
+      "width": 416,
+      "byZone": {
+        "A": 56,
+        "B": 308,
+        "C": 52,
+        "D": 0,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "erase": {
+      "section": "7.18",
+      "title": "Erase",
+      "controls": 5,
+      "width": 496,
+      "byZone": {
+        "A": 82,
+        "B": 414,
+        "C": 0,
+        "D": 0,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "knife": {
+      "section": "7.19",
+      "title": "Knife",
+      "controls": 6,
+      "width": 653,
+      "byZone": {
+        "A": 170,
+        "B": 483,
+        "C": 0,
+        "D": 0,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "crop": {
+      "section": "7.20",
+      "title": "Crop",
+      "controls": 8,
+      "width": 668,
+      "byZone": {
+        "A": 56,
+        "B": 552,
+        "C": 0,
+        "D": 60,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "blend": {
+      "section": "7.21",
+      "title": "Blend",
+      "controls": 8,
+      "width": 643,
+      "byZone": {
+        "A": 0,
+        "B": 523,
+        "C": 30,
+        "D": 90,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "shadow": {
+      "section": "7.22",
+      "title": "Shadow",
+      "controls": 12,
+      "width": 1005,
+      "byZone": {
+        "A": 30,
+        "B": 919,
+        "C": 26,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": [
+        1024
+      ]
+    },
+    "replicate": {
+      "section": "7.23",
+      "title": "Replicate",
+      "controls": 8,
+      "width": 668,
+      "byZone": {
+        "A": 56,
+        "B": 582,
+        "C": 0,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "clone-selection": {
+      "section": "7.24",
+      "title": "Clone Selection",
+      "controls": 7,
+      "width": 834,
+      "byZone": {
+        "A": 0,
+        "B": 649,
+        "C": 155,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "dimension": {
+      "section": "7.25",
+      "title": "Dimension",
+      "controls": 14,
+      "width": 1672,
+      "byZone": {
+        "A": 134,
+        "B": 258,
+        "C": 315,
+        "D": 30,
+        "sep": 33,
+        "B2": null
+      },
+      "overflowsAt": [
+        1024,
+        1280
+      ]
+    },
+    "connector": {
+      "section": "7.26",
+      "title": "Connector",
+      "controls": 10,
+      "width": 965,
+      "byZone": {
+        "A": 82,
+        "B": 303,
+        "C": 550,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "colour-picker": {
+      "section": "7.27",
+      "title": "Colour Picker",
+      "controls": 7,
+      "width": 788,
+      "byZone": {
+        "A": 175,
+        "B": 464,
+        "C": 108,
+        "D": 30,
+        "sep": 11
+      },
+      "overflowsAt": []
+    },
+    "artistic-text": {
+      "section": "7.28",
+      "title": "Artistic Text",
+      "controls": 18,
+      "width": 1198,
+      "byZone": {
+        "A": 207,
+        "B": 306,
+        "C": 52,
+        "D": 241,
+        "sep": 44,
+        "B2": null
+      },
+      "overflowsAt": [
+        1024
+      ]
+    },
+    "frame-text": {
+      "section": "7.29",
+      "title": "Frame Text",
+      "controls": 26,
+      "width": 1824,
+      "byZone": {
+        "A": 207,
+        "B": 488,
+        "C": 52,
+        "D": 413,
+        "sep": 55,
+        "B2": null
+      },
+      "overflowsAt": [
+        1024,
+        1280
+      ]
+    },
+    "insert-picture": {
+      "section": "7.30",
+      "title": "Insert Picture",
+      "controls": 4,
+      "width": 321,
+      "byZone": {
+        "A": 213,
+        "B": 78,
+        "C": 0,
+        "D": 30,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "filter-effects": {
+      "section": "7.31",
+      "title": "Filter Effects",
+      "controls": 7,
+      "width": 432,
+      "byZone": {
+        "A": 142,
+        "B": 200,
+        "C": 0,
+        "D": 90,
+        "sep": 0
+      },
+      "overflowsAt": []
+    },
+    "presentation-camera": {
+      "section": "7.32",
+      "title": "Presentation Camera",
+      "controls": 10,
+      "width": 849,
+      "byZone": {
+        "A": 161,
+        "B": 606,
+        "C": 0,
+        "D": 60,
+        "sep": 22
+      },
+      "overflowsAt": []
+    }
+  }
+}
