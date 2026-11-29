@@ -36,6 +36,13 @@ decision is made:
 | Packaging | not yet | AppImage + `.deb` built |
 | Tests | 15 GUI cases, `tools/run-app.sh --check` | 89 unit tests, `vitest run` |
 
+**Provenance, since the thread history misstates it:** both trees were written
+by the same agent (Coding Colin), in two concurrent runs — the Qt tree on
+JAN-127 (`c78f1ee`, `0686767`), the Electron tree on JAN-128 (`2fc77f9`,
+`5b443a3`). Neither run could see the other's task thread, so each reported the
+other as "another agent working in this workspace". They are not two teams with
+a stack preference between them; they are one implementer who started twice.
+
 The deletion/restore churn in commits `5b443a3`…`385749c` is that decision
 being made and unmade; do not repeat it. `docs/ARCHITECTURE.md` describes the
 Electron tree only. `docs/FEATURE-PARITY.md` ticks stay off while two
