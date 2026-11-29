@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Slanted dimension line" shape-rendering="geometricPrecision"><title>Slanted dimension line</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M3.5 12.5L12.5 3.5"/><path class="b" d="M1.5 10.5L5.5 14.5"/><path class="b" d="M10.5 1.5L14.5 5.5"/><path class="bf" d="M3.6 12.4 7 11.6l-.9 2.7z"/><path class="bf" d="M12.4 3.6 9 4.4l.9-2.7z"/></svg>

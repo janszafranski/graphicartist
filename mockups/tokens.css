@@ -1,0 +1,221 @@
+/* just a... ILLUSTRATION — design tokens.
+ * Canonical source: docs/DESIGN-TOKENS.md. Keep the two in sync in one commit.
+ * Authored at 100% scale: 1 CSS px = 1 device px.
+ */
+
+:root {
+  /* --- grey ramp ------------------------------------------------------- */
+  --grey-000: #ffffff;
+  --grey-025: #fafbfc;
+  --grey-050: #f2f4f6;
+  --grey-100: #e8ebee;
+  --grey-150: #dde1e6;
+  --grey-200: #ced4da;
+  --grey-300: #b4bcc5;
+  --grey-400: #929ca8;
+  --grey-500: #737e8a;
+  --grey-600: #5a646f;
+  --grey-700: #434c55;
+  --grey-800: #2f363d;
+  --grey-850: #272d33;
+  --grey-900: #1f242a;
+  --grey-950: #14181c;
+
+  /* --- typography ------------------------------------------------------ */
+  --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system,
+    "SF Pro Text", "Noto Sans", "DejaVu Sans", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "DejaVu Sans Mono",
+    ui-monospace, monospace;
+
+  --type-micro-size: 9px;
+  --type-micro-line: 12px;
+  --type-small-size: 10px;
+  --type-small-line: 14px;
+  --type-body-size: 11px;
+  --type-body-line: 16px;
+  --type-title-size: 12px;
+  --type-title-line: 18px;
+
+  /* --- spacing --------------------------------------------------------- */
+  --sp-0: 0px;
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 12px;
+  --sp-6: 16px;
+  --sp-7: 24px;
+
+  /* --- controls -------------------------------------------------------- */
+  --ctl-h: 22px;
+  --ctl-h-sm: 18px;
+  --btn: 26px;
+  --btn-sm: 20px;
+  --btn-split: 11px;
+  --icon: 16px;
+  --icon-sm: 12px;
+  --radius: 2px;
+  --radius-lg: 3px;
+  --hairline: 1px;
+  --focus-ring: 1px;
+  --swatch: 18px;
+  --thumb-sm: 44px;
+  --thumb-lg: 64px;
+  --slider-track: 3px;
+  --slider-thumb: 11px;
+  --scrollbar: 10px;
+
+  --field-pct: 52px;
+  --field-angle: 60px;
+  --field-len: 76px;
+  --field-count: 44px;
+  --field-pt: 60px;
+
+  /* --- regions --------------------------------------------------------- */
+  --region-titlebar: 30px;
+  --region-menubar: 24px;
+  --region-toolbar: 32px;
+  --region-context: 32px;
+  --region-toolcol: 34px;
+  --region-ruler: 20px;
+  --region-dock: 272px;
+  --region-dock-min: 220px;
+  --region-dock-max: 480px;
+  --region-dock-collapsed: 26px;
+  --region-botdock: 140px;
+  --region-botdock-min: 96px;
+  --region-botdock-grip: 12px;
+  --region-statusbar: 24px;
+  --region-hintbar: 22px;
+  --region-tabstrip: 24px;
+  --region-panelhdr: 22px;
+  --region-doctab: 26px;
+  --win-min-w: 1024px;
+  --win-min-h: 700px;
+
+  /* --- motion ---------------------------------------------------------- */
+  --dur-0: 0ms;
+  --dur-1: 90ms;
+  --dur-2: 150ms;
+  --ease: cubic-bezier(0.2, 0, 0.3, 1);
+}
+
+/* ====================== light theme (default) ========================== */
+:root,
+[data-theme="light"] {
+  --accent: #2f6fd0;
+  --accent-strong: #255ab0;
+  --accent-wash: #e4edfb;
+  --danger: #c43b32;
+  --warn: #b4751a;
+  --ok: #2f7d4f;
+
+  --surface-chrome: var(--grey-050);
+  --surface-panel: var(--grey-025);
+  --surface-field: var(--grey-000);
+  --surface-raised: var(--grey-000);
+  --surface-sunken: var(--grey-100);
+  --surface-hover: #e9eef6;
+  --surface-active: var(--accent-wash);
+  --pasteboard: #8d959e;
+  --page: var(--grey-000);
+
+  --border-strong: var(--grey-300);
+  --border: var(--grey-200);
+  --border-subtle: var(--grey-150);
+  --border-focus: var(--accent);
+
+  --text: #1b2026;
+  --text-muted: var(--grey-600);
+  --text-faint: var(--grey-400);
+  --text-on-accent: #ffffff;
+
+  --icon-base: var(--grey-600);
+  --icon-accent: #3d7ad6;
+  --icon-base-active: var(--accent-strong);
+  --icon-accent-active: var(--accent);
+  --icon-disabled: var(--grey-300);
+
+  --guide: #d8453c;
+  --guide-dynamic: #1f9e8a;
+  --grid: #dfe4e9;
+  --grid-major: var(--grey-200);
+  --selection: var(--accent);
+  --handle-fill: var(--grey-000);
+  --handle-stroke: var(--accent);
+  --node-sharp: #d8453c;
+  --node-smooth: #2f6fd0;
+  --node-symmetric: #2f7d4f;
+  --node-smart: #8a52c4;
+  --fill-path: #1b2026;
+  --page-shadow: rgba(0, 0, 0, 0.28);
+  --margin-line: #9db7e0;
+
+  --elev-1: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--border);
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--border);
+}
+
+/* ============================= dark theme ============================== */
+[data-theme="dark"] {
+  --accent: #5a9bf6;
+  --accent-strong: #7cb2ff;
+  --accent-wash: #1e3350;
+  --danger: #f0736a;
+  --warn: #e3a447;
+  --ok: #56b97c;
+
+  --surface-chrome: var(--grey-850);
+  --surface-panel: var(--grey-800);
+  --surface-field: var(--grey-900);
+  --surface-raised: var(--grey-700);
+  --surface-sunken: var(--grey-900);
+  --surface-hover: #363e46;
+  --surface-active: #24374f;
+  --pasteboard: #101316;
+  --page: var(--grey-000);
+
+  --border-strong: var(--grey-950);
+  --border: #1a1e23;
+  --border-subtle: var(--grey-700);
+  --border-focus: var(--accent);
+
+  --text: #e6eaee;
+  --text-muted: var(--grey-300);
+  --text-faint: var(--grey-500);
+  --text-on-accent: #0d1217;
+
+  --icon-base: var(--grey-200);
+  --icon-accent: #79aef8;
+  --icon-base-active: #cfe2ff;
+  --icon-accent-active: var(--accent);
+  --icon-disabled: var(--grey-600);
+
+  --guide: #ff6a60;
+  --guide-dynamic: #3fd0b5;
+  --grid: #2b3239;
+  --grid-major: #39424a;
+  --node-sharp: #ff6a60;
+  --node-smooth: #5a9bf6;
+  --node-symmetric: #56b97c;
+  --node-smart: #b58ae8;
+  --fill-path: #ffffff;
+  --page-shadow: rgba(0, 0, 0, 0.55);
+  --margin-line: #4b6d9c;
+
+  --elev-1: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--border);
+  --elev-2: 0 4px 16px rgba(0, 0, 0, 0.44), 0 0 0 1px var(--border);
+}
+
+/* --- High-DPI: never scale a hairline continuously --------------------- */
+@media (min-resolution: 1.5dppx) {
+  :root {
+    --hairline: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+  }
+}

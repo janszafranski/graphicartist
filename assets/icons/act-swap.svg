@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Swap line and fill" shape-rendering="geometricPrecision"><title>Swap line and fill</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M4 3.5h7M11 3.5 9 1.5M11 3.5 9 5.5"/><path class="a" d="M12 12.5H5M5 12.5l2-2M5 12.5l2 2"/></svg>

@@ -33,6 +33,9 @@ packages/geom     path/Bézier/B-spline/boolean geometry core
 packages/doc      document model, scene graph, undo/redo, .jai read/write
 packages/render   rasteriser, fills, strokes, effect pipeline
 packages/io       SVG / PDF / EPS / raster import+export
+assets/icons      our 16px two-tone SVG icon set (generated)
+mockups/          static HTML mockups of the chrome
+tools/            build scripts
 docs/             clean-room rules, parity checklist, UI spec, reference
 ```
 
@@ -40,4 +43,19 @@ docs/             clean-room rules, parity checklist, UI spec, reference
 
 - `docs/CLEAN-ROOM.md` — the rules every contributor follows. Read first.
 - `docs/FEATURE-PARITY.md` — the full parity checklist we are building against.
+- `docs/UI-SPEC.md` — what the app looks like, region by region and control by
+  control, including the context-toolbar contents for every tool.
+- `docs/DESIGN-TOKENS.md` — colour, type, spacing and metric tokens, light and
+  dark. Machine-readable copy in `mockups/tokens.css`.
+- `docs/ICONS.md` — the icon set and its rules.
 - `docs/reference/` — the published DrawPlus X8 user guide, our behavioural spec.
+
+## Build steps that exist today
+
+```
+node tools/build-icons.mjs   # regenerate assets/icons/ + inject the sprite into the mockup
+node tools/icon-sheet.mjs    # regenerate assets/icons/contact-sheet.html
+```
+
+Open `mockups/shell.html` in a browser to see the chrome; append `#dark` for
+the dark theme.

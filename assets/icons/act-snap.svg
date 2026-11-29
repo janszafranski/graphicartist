@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Snapping" shape-rendering="geometricPrecision"><title>Snapping</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M3.5 2.5v5a4.5 4.5 0 0 0 9 0v-5"/><path class="a" d="M8 9.5L8 14.5"/><path class="a" d="M1.5 2.5L5.5 2.5"/><path class="a" d="M10.5 2.5L14.5 2.5"/></svg>

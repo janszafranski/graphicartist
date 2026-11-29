@@ -1,0 +1,943 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>just a… ILLUSTRATION — shell mockup</title>
+<!--
+  Static, non-functional mockup of the complete application chrome.
+  Everything here follows docs/UI-SPEC.md and docs/DESIGN-TOKENS.md at 100% scale.
+  Icons come from assets/icons/ — the sprite below is injected by
+  `node tools/build-icons.mjs`; do not hand-edit it.
+
+  Window is fixed at 1440x900 so it screenshots in one shot.
+-->
+<link rel="stylesheet" href="tokens.css">
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #5c646d; }
+  body {
+    font: 400 var(--type-body-size)/var(--type-body-line) var(--font-ui);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    display: flex; align-items: flex-start; justify-content: flex-start;
+  }
+
+  /* ---------------------------------------------------------- window ---- */
+  .win {
+    width: 1440px; height: 900px;
+    display: grid;
+    grid-template-rows:
+      var(--region-titlebar) var(--region-menubar)
+      var(--region-toolbar) var(--region-context)
+      1fr
+      var(--region-botdock-grip) var(--region-statusbar) var(--region-hintbar);
+    background: var(--surface-chrome);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .ic { width: var(--icon); height: var(--icon); display: block; flex: none; }
+  .ic.sm { width: var(--icon-sm); height: var(--icon-sm); }
+
+  /* ----------------------------------------------------------- rows ----- */
+  .row { display: flex; align-items: center; gap: var(--sp-1);
+         border-bottom: var(--hairline) solid var(--border); }
+  .sep { width: var(--hairline); height: 18px; background: var(--border);
+         margin: 0 var(--sp-3); flex: none; }
+  .spacer { flex: 1 1 auto; }
+
+  /* --------------------------------------------------------- controls --- */
+  .btn, .tgl {
+    width: var(--btn); height: var(--btn); border-radius: var(--radius);
+    display: grid; place-items: center; flex: none;
+    border: var(--hairline) solid transparent; background: transparent;
+  }
+  .btn.hover { background: var(--surface-hover); }
+  .tgl.on, .btn.on {
+    background: var(--surface-active); border-color: var(--accent);
+    --icon-base: var(--icon-base-active); --icon-accent: var(--icon-accent-active);
+  }
+  .split { display: flex; align-items: center; flex: none; border-radius: var(--radius); }
+  .split > .btn { border-radius: var(--radius) 0 0 var(--radius); }
+  .split > .arw {
+    width: var(--btn-split); height: var(--btn); display: grid; place-items: center;
+    border-radius: 0 var(--radius) var(--radius) 0;
+  }
+  .caret { width: 0; height: 0; border: 3px solid transparent;
+           border-top-color: var(--icon-base); margin-top: 3px; }
+
+  .fld {
+    height: var(--ctl-h); background: var(--surface-field);
+    border: var(--hairline) solid var(--border); border-radius: var(--radius);
+    display: flex; align-items: center; gap: var(--sp-2);
+    padding: 0 var(--sp-2); flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .fld .u { color: var(--text-faint); font-size: var(--type-small-size); }
+  .fld.drop { padding-right: var(--sp-1); }
+  .fld.drop .caret { margin-left: auto; }
+  .fld .stepper { display: flex; flex-direction: column; margin-left: auto; gap: 1px; }
+  .fld .stepper i { width: 9px; height: 0; border: 3px solid transparent; }
+  .fld .stepper i:first-child { border-bottom-color: var(--icon-base); }
+  .fld .stepper i:last-child { border-top-color: var(--icon-base); }
+  .fld .slidearw { width: 11px; height: var(--ctl-h); display: grid; place-items: center;
+                   margin: 0 -4px 0 auto; border-left: var(--hairline) solid var(--border-subtle); }
+
+  .lbl { color: var(--text-muted); white-space: nowrap; flex: none; }
+
+  .sw { width: 22px; height: 22px; border: var(--hairline) solid var(--border-strong);
+        border-radius: var(--radius); flex: none; }
+  .swpair { position: relative; width: 34px; height: 30px; flex: none; }
+  .swpair .sw { position: absolute; width: 20px; height: 20px; }
+  .swpair .sw.l { left: 0; top: 0; }
+  .swpair .sw.f { right: 0; bottom: 0; }
+
+  /* ------------------------------------------------------- title bar ---- */
+  .titlebar {
+    display: flex; align-items: center; gap: var(--sp-3);
+    padding: 0 var(--sp-2) 0 var(--sp-4);
+    background: var(--surface-chrome);
+    border-bottom: var(--hairline) solid var(--border);
+  }
+  .brand { font: 600 var(--type-title-size)/1 var(--font-ui); letter-spacing: .01em; }
+  .brand em { font-style: normal; color: var(--text-muted); font-weight: 400; }
+  .doctabs { display: flex; align-items: flex-end; gap: 1px; height: 100%; margin-left: var(--sp-5); }
+  .doctab {
+    height: 22px; align-self: flex-end; padding: 0 var(--sp-4);
+    display: flex; align-items: center; gap: var(--sp-2);
+    border: var(--hairline) solid var(--border); border-bottom: none;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: var(--surface-sunken); color: var(--text-muted);
+  }
+  .doctab.on { background: var(--surface-chrome); color: var(--text); }
+  .wbtns { display: flex; gap: var(--sp-1); margin-left: auto; }
+  .wbtn { width: 30px; height: 24px; display: grid; place-items: center; color: var(--text-muted); }
+  .wbtn.x:hover { background: var(--danger); }
+
+  /* -------------------------------------------------------- menu bar ---- */
+  .menubar { padding: 0 var(--sp-2); gap: 0; background: var(--surface-chrome); }
+  .menubar span { padding: 0 var(--sp-4); height: 20px; line-height: 20px;
+                  border-radius: var(--radius); }
+  .menubar span.on { background: var(--surface-active); }
+
+  /* -------------------------------------------------- toolbars (rows) --- */
+  .toolbar, .context { padding: 0 var(--sp-3); background: var(--surface-chrome); }
+  .context { gap: var(--sp-2); border-bottom: var(--hairline) solid var(--border-strong); }
+
+  /* ------------------------------------------------------- mid region --- */
+  .mid { display: grid; grid-template-columns: var(--region-toolcol) 1fr var(--region-dock);
+         min-height: 0; }
+
+  /* ---------------------------------------------------- drawing tools --- */
+  .toolcol {
+    background: var(--surface-chrome);
+    border-right: var(--hairline) solid var(--border-strong);
+    display: flex; flex-direction: column; align-items: center;
+    padding: var(--sp-2) 0; gap: 0; position: relative;
+  }
+  .toolcol .sep { width: 22px; height: var(--hairline); margin: var(--sp-3) 0; }
+  .tool { position: relative; }
+  .tool.fly::after {
+    content: ""; position: absolute; right: 2px; bottom: 2px;
+    width: 0; height: 0; border: 3px solid transparent;
+    border-right-color: var(--icon-base); border-bottom-color: var(--icon-base);
+  }
+
+  /* flyout, shown open for the Line Tools group */
+  .flyout {
+    position: absolute; left: 32px; display: flex; align-items: center; gap: 1px;
+    padding: var(--sp-1); background: var(--surface-raised);
+    border-radius: var(--radius-lg); box-shadow: var(--elev-1); z-index: 40;
+  }
+  .flyout .tip {
+    position: absolute; left: 100%; top: 50%; transform: translateY(-50%);
+    margin-left: var(--sp-3); white-space: nowrap;
+    background: var(--grey-800); color: var(--grey-025); padding: 2px var(--sp-3);
+    border-radius: var(--radius); font-size: var(--type-small-size);
+  }
+
+  /* -------------------------------------------------------- canvas ------ */
+  .canvaswrap { display: grid; grid-template-columns: var(--region-ruler) 1fr;
+                grid-template-rows: var(--region-ruler) 1fr; min-width: 0; }
+  .rulercorner { background: var(--surface-sunken);
+                 border-right: var(--hairline) solid var(--border);
+                 border-bottom: var(--hairline) solid var(--border); }
+  .ruler { background: var(--surface-sunken); position: relative; overflow: hidden;
+           font: 500 var(--type-micro-size)/1 var(--font-ui); color: var(--text-faint); }
+  .ruler.h { border-bottom: var(--hairline) solid var(--border); }
+  .ruler.v { border-right: var(--hairline) solid var(--border); }
+  .ruler i { position: absolute; background: var(--grey-400); }
+  .ruler.h i { bottom: 0; width: 1px; height: 4px; }
+  .ruler.h i.maj { height: 8px; }
+  .ruler.v i { right: 0; height: 1px; width: 4px; }
+  .ruler.v i.maj { width: 8px; }
+  .ruler b { position: absolute; font-weight: 500; }
+  .ruler.h b { bottom: 8px; transform: translateX(2px); }
+  .ruler.v b { right: 9px; transform: rotate(-90deg); transform-origin: 100% 0;
+               white-space: nowrap; }
+  .ruler .cursor { background: var(--accent); }
+  .ruler.h .cursor { height: 100%; width: 1px; }
+  .ruler.v .cursor { width: 100%; height: 1px; }
+
+  .canvas { background: var(--pasteboard); position: relative; overflow: hidden; }
+  .page { position: absolute; left: 237px; top: 126px; width: 640px; height: 452px;
+          background: var(--page); box-shadow: 2px 2px 0 var(--page-shadow); }
+  .margins { position: absolute; inset: 24px; border: var(--hairline) dashed var(--margin-line); }
+  .guide { position: absolute; background: var(--guide); }
+  .guide.v { top: 0; bottom: 0; width: 1px; }
+  .guide.h { left: 0; right: 0; height: 1px; }
+
+  .selbox { position: absolute; border: 1px solid var(--selection); }
+  .selbox i { position: absolute; width: 7px; height: 7px; background: var(--handle-fill);
+              border: 1px solid var(--handle-stroke); }
+  .selbox i.nw { left: -4px; top: -4px } .selbox i.n  { left: 50%; margin-left: -4px; top: -4px }
+  .selbox i.ne { right: -4px; top: -4px } .selbox i.e { right: -4px; top: 50%; margin-top: -4px }
+  .selbox i.se { right: -4px; bottom: -4px } .selbox i.s { left: 50%; margin-left: -4px; bottom: -4px }
+  .selbox i.sw { left: -4px; bottom: -4px } .selbox i.w { left: -4px; top: 50%; margin-top: -4px }
+  .selbox .rot { position: absolute; left: 50%; margin-left: -5px; top: -22px;
+                 width: 10px; height: 10px; border-radius: 50%;
+                 background: var(--handle-fill); border: 1px solid var(--handle-stroke); }
+  .selbox .rot::after { content: ""; position: absolute; left: 4px; top: 10px;
+                        width: 1px; height: 8px; background: var(--handle-stroke); }
+
+  /* on-canvas object bar */
+  .objbar { position: absolute; height: 24px; display: flex; align-items: center;
+            gap: var(--sp-1); padding: 0 var(--sp-1);
+            background: var(--surface-raised); border-radius: var(--radius-lg);
+            box-shadow: var(--elev-1); }
+  .objbar .btn { width: 22px; height: 22px; }
+
+  /* --------------------------------------------------------- studio ----- */
+  .dock { background: var(--surface-chrome);
+          border-left: var(--hairline) solid var(--border-strong);
+          display: grid; grid-template-rows: 196px 4px 236px 4px 1fr; min-height: 0; }
+  .vsplit { background: var(--surface-chrome); position: relative; }
+  .vsplit::after { content: ""; position: absolute; left: 50%; top: 1px;
+                   transform: translateX(-50%); width: 24px; height: 2px;
+                   border-radius: 1px; background: var(--border-strong); }
+
+  .pgroup { display: grid; grid-template-rows: var(--region-tabstrip) 1fr; min-height: 0;
+            border-top: var(--hairline) solid var(--border); }
+  .tabs { display: flex; align-items: stretch; background: var(--surface-sunken);
+          border-bottom: var(--hairline) solid var(--border); overflow: hidden; }
+  .tab { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3);
+         color: var(--text-muted); white-space: nowrap;
+         border-right: var(--hairline) solid var(--border); }
+  .tab.on { background: var(--surface-panel); color: var(--text); font-weight: 600;
+            box-shadow: inset 0 2px 0 var(--accent); }
+  .tabs .spacer { border: none; }
+  .tabs .btn { width: 22px; height: 100%; }
+
+  .pbody { background: var(--surface-panel); padding: var(--sp-3); overflow: hidden;
+           display: flex; flex-direction: column; gap: var(--sp-3); min-height: 0; }
+  .prow { display: flex; align-items: center; gap: var(--sp-2); }
+  .phdr { display: flex; align-items: center; gap: var(--sp-2);
+          font-size: var(--type-small-size); color: var(--text-muted);
+          text-transform: none; }
+
+  /* colour panel */
+  .wheel { width: 92px; height: 92px; border-radius: 50%; flex: none; position: relative;
+    background:
+      conic-gradient(from 90deg, #f0434a, #f0a93c, #efe048, #58c45c, #3fc6c0,
+                     #3f8ef0, #7a5ff0, #d94fd0, #f0434a); }
+  .wheel::after { content: ""; position: absolute; inset: 13px; border-radius: 50%;
+                  background: var(--surface-panel); }
+  .wheel .tri { position: absolute; inset: 22px; z-index: 1;
+    clip-path: polygon(50% 0%, 100% 100%, 0% 100%);
+    background: linear-gradient(170deg, #ffffff 0%, #3f8ef0 55%, #121417 100%); }
+  .wheel .pin { position: absolute; width: 8px; height: 8px; border-radius: 50%;
+                border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.45); z-index: 2; }
+  .slider { height: 14px; display: flex; align-items: center; flex: 1 1 auto; position: relative; }
+  .slider .trk { height: var(--slider-track); border-radius: 2px; width: 100%;
+                 background: var(--surface-sunken); border: var(--hairline) solid var(--border); }
+  .slider .trk.alpha { background: linear-gradient(90deg, transparent, #3f8ef0),
+                        repeating-conic-gradient(var(--grey-150) 0 25%, #fff 0 50%) 0 0/8px 8px; }
+  .slider .thm { position: absolute; width: var(--slider-thumb); height: var(--slider-thumb);
+                 border-radius: 50%; background: #fff;
+                 border: var(--hairline) solid var(--border-strong); box-shadow: var(--elev-1); }
+  .swgrid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; }
+  .swgrid i { aspect-ratio: 1; border: var(--hairline) solid var(--border); border-radius: 1px; }
+
+  /* thumbnail galleries */
+  .thumbs { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--sp-2);
+            overflow: hidden; }
+  .thumbs .t { aspect-ratio: 1; background: var(--surface-field);
+               border: var(--hairline) solid var(--border); border-radius: var(--radius);
+               display: grid; place-items: center; overflow: hidden; }
+  .thumbs .t.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+  /* layers tree */
+  .tree { display: flex; flex-direction: column; gap: 1px; overflow: hidden; }
+  .tr { display: flex; align-items: center; gap: var(--sp-2); height: var(--ctl-h-sm);
+        padding: 0 var(--sp-2); border-radius: var(--radius); }
+  .tr.on { background: var(--surface-active); }
+  .tr .chip { width: 3px; height: 12px; border-radius: 1px; flex: none; }
+  .tr .nm { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tr .ct { color: var(--text-faint); font-size: var(--type-small-size); }
+  .tr.child { padding-left: var(--sp-6); color: var(--text-muted); }
+
+  /* ------------------------------------------------- bottom / status ---- */
+  .botgrip { background: var(--surface-chrome);
+             border-top: var(--hairline) solid var(--border);
+             border-bottom: var(--hairline) solid var(--border-strong);
+             display: grid; place-items: center; }
+  .botgrip::after { content: ""; width: 36px; height: 3px; border-radius: 2px;
+                    background: var(--border-strong); }
+
+  .statusbar { padding: 0 var(--sp-3); gap: var(--sp-2);
+               background: var(--surface-chrome); font-size: var(--type-small-size);
+               font-variant-numeric: tabular-nums; color: var(--text-muted); }
+  .statusbar .btn { width: 20px; height: 20px; }
+  .statusbar .pagefld { height: 18px; }
+  .zoomslider { width: 90px; }
+
+  .hintbar { display: flex; align-items: center; padding: 0 var(--sp-4);
+             background: var(--surface-chrome); color: var(--text-muted);
+             border-bottom: none; }
+  .hintbar .slot { margin-left: auto; width: 200px; text-align: right;
+                   color: var(--text-faint); }
+
+  /* annotation callouts, outside the window */
+  .notes { color: #e8ebee; font: 400 12px/1.6 var(--font-ui); padding: 16px 20px; width: 300px; }
+  .notes h1 { font-size: 14px; margin: 0 0 8px; }
+  .notes h2 { font-size: 11px; margin: 14px 0 4px; color: #b4bcc5;
+              text-transform: uppercase; letter-spacing: .06em; }
+  .notes p { margin: 0 0 6px; color: #ced4da; }
+  .notes code { font: 11px var(--font-mono); color: #9ec5ff; }
+</style>
+</head>
+<body>
+
+<!-- sprite:start -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true"><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><symbol id="ic-tool-pointer" viewBox="0 0 16 16"><title>Pointer</title><path class="bf" d="M3.6 1.6 3.6 12.5 6.5 9.8 8.4 13.9 10.3 13 8.4 9 12.2 8.7z"/><rect class="af" x="11.5" y="11.5" width="3" height="3"/></symbol>
+<symbol id="ic-tool-node" viewBox="0 0 16 16"><title>Node</title><path class="b" d="M2.5 12.5C4.5 4.5 11.5 12.5 13.5 4.5"/><rect class="af" x="1" y="11" width="3" height="3"/><rect class="af" x="12" y="3" width="3" height="3"/></symbol>
+<symbol id="ic-tool-rotate" viewBox="0 0 16 16"><title>Rotate</title><path class="b" d="M12.4 4.8A5.5 5.5 0 1 0 13.3 10.6"/><path class="bf" d="M11.6 1.9 14 5.6l-4.3.4z"/><circle class="af" cx="8" cy="8" r="1.6"/></symbol>
+<symbol id="ic-tool-pan" viewBox="0 0 16 16"><title>Pan</title><path class="b" d="M5.6 9.6V4.9a1.15 1.15 0 0 1 2.3 0V3.7a1.15 1.15 0 0 1 2.3 0v1.2a1.15 1.15 0 0 1 2.3 0v5.3a4.2 4.2 0 0 1-4.2 4.2H8.5a4.2 4.2 0 0 1-3.6-2.1L3.3 9.6a1.15 1.15 0 0 1 2-1.15z"/><path class="a" d="M7.9 5.5v3.6M10.2 5.5v3.6M12.5 6.6v2.5"/></symbol>
+<symbol id="ic-tool-zoom" viewBox="0 0 16 16"><title>Zoom</title><circle class="b" cx="6.5" cy="6.5" r="4.5"/><path class="b" d="M9.9 9.9L14 14"/><path class="a" d="M6.5 4.5v4M4.5 6.5h4"/></symbol>
+<symbol id="ic-tool-pencil" viewBox="0 0 16 16"><title>Pencil</title><path class="b" d="M2.6 13.4 4 9.6 11.1 2.5l2.4 2.4L6.4 12z"/><path class="af" d="M2.6 13.4 4 9.6 6.4 12z"/></symbol>
+<symbol id="ic-tool-pen" viewBox="0 0 16 16"><title>Pen</title><path class="b" d="M8 1.5 10.9 8.1 8 10.6 5.1 8.1z"/><path class="b" d="M8 5L8 8.8"/><path class="a" d="M2.5 14C4.5 14 4.5 11 8 11s3.5 3 5.5 3"/></symbol>
+<symbol id="ic-tool-bspline" viewBox="0 0 16 16"><title>B-Spline</title><path class="b" d="M2.5 12.5 5.5 3.5 10.5 12.5 13.5 4.5" stroke-dasharray="2 1.6"/><path class="a" d="M2.5 12.5C4.5 8 6.5 8.5 8 10c1.5 1.5 3.5-3 5.5-5.5"/><rect class="bf" x="1.6" y="11.6" width="1.8" height="1.8"/><rect class="bf" x="12.6" y="3.6" width="1.8" height="1.8"/></symbol>
+<symbol id="ic-tool-straight-line" viewBox="0 0 16 16"><title>Straight line</title><path class="b" d="M3 13L13 3"/><rect class="af" x="1.5" y="11.5" width="3" height="3"/><rect class="af" x="11.5" y="1.5" width="3" height="3"/></symbol>
+<symbol id="ic-tool-smart-shape" viewBox="0 0 16 16"><title>Smart Shapes</title><rect class="b" x="2.5" y="3.5" width="11" height="10" rx="1"/><path class="af" d="M11.5 2 13 3.5 11.5 5 10 3.5z"/></symbol>
+<symbol id="ic-shape-square" viewBox="0 0 16 16"><title>Square</title><rect class="b" x="2.5" y="2.5" width="11" height="11"/></symbol>
+<symbol id="ic-shape-rounded" viewBox="0 0 16 16"><title>Rounded square</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="3"/></symbol>
+<symbol id="ic-shape-ellipse" viewBox="0 0 16 16"><title>Ellipse</title><circle class="b" cx="8" cy="8" r="5.5"/></symbol>
+<symbol id="ic-shape-triangle" viewBox="0 0 16 16"><title>Triangle</title><polygon class="b" points="8,2.5 13.8,13 2.2,13"/></symbol>
+<symbol id="ic-shape-pentagon" viewBox="0 0 16 16"><title>Pentagon</title><polygon class="b" points="8,2.2 13.5,6.2 11.4,12.8 4.6,12.8 2.5,6.2"/></symbol>
+<symbol id="ic-shape-star" viewBox="0 0 16 16"><title>Star</title><polygon class="b" points="8,1.8 9.8,6.4 14.6,6.6 10.8,9.6 12.2,14.2 8,11.5 3.8,14.2 5.2,9.6 1.4,6.6 6.2,6.4"/></symbol>
+<symbol id="ic-shape-arrow" viewBox="0 0 16 16"><title>Arrow</title><polygon class="b" points="1.5,6 8.5,6 8.5,2.5 14.5,8 8.5,13.5 8.5,10 1.5,10"/></symbol>
+<symbol id="ic-shape-heart" viewBox="0 0 16 16"><title>Heart</title><path class="b" d="M8 13.5C4 10.5 2 8.5 2 6.2A3.2 3.2 0 0 1 8 4.6a3.2 3.2 0 0 1 6 1.6c0 2.3-2 4.3-6 7.3z"/></symbol>
+<symbol id="ic-shape-spiral" viewBox="0 0 16 16"><title>Spiral</title><path class="b" d="M8 8a1.5 1.5 0 0 1 1.5 1.5 3 3 0 0 1-3 3 4.5 4.5 0 0 1-4.5-4.5 6 6 0 0 1 6-6"/></symbol>
+<symbol id="ic-shape-arc" viewBox="0 0 16 16"><title>Arc</title><path class="b" d="M2.5 12.5A10 10 0 0 1 12.5 2.5"/><path class="a" d="M2.5 12.5L12.5 2.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-shape-cross" viewBox="0 0 16 16"><title>Cross</title><polygon class="b" points="6,1.5 10,1.5 10,6 14.5,6 14.5,10 10,10 10,14.5 6,14.5 6,10 1.5,10 1.5,6 6,6"/></symbol>
+<symbol id="ic-shape-bubble" viewBox="0 0 16 16"><title>Speech bubble</title><path class="b" d="M2.5 3.5h11v7h-6l-3.5 3.5V10.5h-1.5z"/></symbol>
+<symbol id="ic-shape-lightning" viewBox="0 0 16 16"><title>Lightning</title><polygon class="b" points="9.6,1.5 4,8.6 7.6,8.6 6.1,14.5 12,7.1 8.4,7.1"/></symbol>
+<symbol id="ic-shape-crescent" viewBox="0 0 16 16"><title>Crescent</title><path class="b" d="M10.5 2.2a6 6 0 1 0 0 11.6 6.6 6.6 0 0 1 0-11.6z"/></symbol>
+<symbol id="ic-tool-shape-builder" viewBox="0 0 16 16"><title>Shape Builder</title><rect class="b" x="2.5" y="3.5" width="7.5" height="7.5"/><circle class="b" cx="10.5" cy="10.5" r="3.5"/><path class="a" d="M3.5 12.5C7 9.5 9 6 13 3.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-tool-flood" viewBox="0 0 16 16"><title>Flood</title><path class="b" d="M3.5 7.5 7.5 3.5 12 8 8 12z"/><path class="af" d="M12.9 9.2c1.4 1.9 1.4 3.3 0 3.3s-1.4-1.4 0-3.3z"/></symbol>
+<symbol id="ic-tool-erase" viewBox="0 0 16 16"><title>Erase</title><path class="b" d="M5.5 12 2.5 9 9.5 2 13.5 6 9.5 12z"/><path class="a" d="M1.5 14.5L14.5 14.5"/></symbol>
+<symbol id="ic-tool-paint" viewBox="0 0 16 16"><title>Freeform Paint</title><polygon class="b" points="7,2.5 11.5,7 7,11.5 2.5,7"/><path class="a" d="M12 10.5v4M10 12.5h4"/></symbol>
+<symbol id="ic-tool-knife" viewBox="0 0 16 16"><title>Knife</title><path class="b" d="M9 2.5 13 6.5 6.5 10z"/><path class="b" d="M6.5 10L3 13.5"/><path class="a" d="M1.5 14.5h13" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-tool-crop" viewBox="0 0 16 16"><title>Crop</title><path class="b" d="M5.5 1.5V10.5H14.5M1.5 5.5H10.5V14.5"/><rect class="af" x="6.5" y="6.5" width="3" height="3"/></symbol>
+<symbol id="ic-tool-fill" viewBox="0 0 16 16"><title>Fill</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="af" d="M3.5 13.5 13.5 3.5V13.5z"/><path class="b" d="M3.5 13.5L13.5 3.5"/></symbol>
+<symbol id="ic-tool-transparency" viewBox="0 0 16 16"><title>Transparency</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><rect class="af" x="8" y="3" width="2.75" height="2.75"/><rect class="af" x="10.75" y="5.75" width="2.75" height="2.75"/><rect class="af" x="5.25" y="5.75" width="2.75" height="2.75"/><rect class="af" x="8" y="8.5" width="2.75" height="2.75"/><rect class="af" x="10.75" y="11.25" width="2.25" height="2.25"/><rect class="af" x="5.25" y="11.25" width="2.25" height="2.25"/><rect class="af" x="2.75" y="8.5" width="2.5" height="2.75"/><path class="b" d="M2.5 13.5L13.5 2.5"/></symbol>
+<symbol id="ic-tool-colour-picker" viewBox="0 0 16 16"><title>Colour Picker</title><circle class="b" cx="8" cy="8" r="5.5"/><path class="b" d="M8 1.2v3.3M8 11.5v3.3M1.2 8h3.3M11.5 8h3.3"/><circle class="af" cx="8" cy="8" r="2.1"/></symbol>
+<symbol id="ic-tool-brush" viewBox="0 0 16 16"><title>Brush</title><path class="b" d="M6.5 9.5 12.3 3.7a1.4 1.4 0 0 1 2 2L8.5 11.5z"/><path class="af" d="M6.5 9.5 8.5 11.5 6.2 13.8c-1 1-3 .5-2.4-1.1z"/></symbol>
+<symbol id="ic-tool-artistic-text" viewBox="0 0 16 16"><title>Artistic text</title><path class="b" d="M3.5 11.5 8 2.5 12.5 11.5"/><path class="b" d="M5.3 8.5L10.7 8.5"/><path class="a" d="M1.5 14C5 12.5 11 12.5 14.5 14"/></symbol>
+<symbol id="ic-tool-frame-text" viewBox="0 0 16 16"><title>Frame text</title><rect class="b" x="2.5" y="2.5" width="11" height="11"/><path class="a" d="M4.5 6L11.5 6"/><path class="a" d="M4.5 8.5L11.5 8.5"/><path class="a" d="M4.5 11L9 11"/></symbol>
+<symbol id="ic-tool-blend" viewBox="0 0 16 16"><title>Blend</title><circle class="b" cx="3.5" cy="8" r="2"/><circle class="b" cx="12.5" cy="8" r="3"/><circle class="af" cx="7" cy="8" r="1"/><circle class="af" cx="9.6" cy="8" r="1.4"/></symbol>
+<symbol id="ic-tool-shadow" viewBox="0 0 16 16"><title>Shadow</title><rect class="af" x="5.5" y="5.5" width="8" height="8" rx="1"/><rect class="b" x="2.5" y="2.5" width="8" height="8" rx="1"/></symbol>
+<symbol id="ic-tool-replicate" viewBox="0 0 16 16"><title>Replicate</title><rect class="bf" x="1.5" y="1.5" width="6" height="6"/><rect class="a" x="8.5" y="2" width="5" height="5"/><rect class="a" x="2" y="8.5" width="5" height="5"/><rect class="a" x="8.5" y="8.5" width="5" height="5"/></symbol>
+<symbol id="ic-tool-clone" viewBox="0 0 16 16"><title>Clone selection</title><rect class="bf" x="1.5" y="4.5" width="6" height="6"/><rect class="b" x="8.5" y="4.5" width="6" height="6" stroke-dasharray="2 1.6"/><path class="a" d="M6.5 7.5h3M8 6l1.5 1.5L8 9"/></symbol>
+<symbol id="ic-tool-dimension" viewBox="0 0 16 16"><title>Dimension</title><path class="b" d="M2.5 10.5L13.5 10.5"/><path class="b" d="M2.5 7.5L2.5 13.5"/><path class="b" d="M13.5 7.5L13.5 13.5"/><path class="bf" d="M3 10.5 5.6 9.3v2.4z"/><path class="bf" d="M13 10.5 10.4 9.3v2.4z"/><rect class="af" x="5" y="2.5" width="6" height="4" rx="1"/></symbol>
+<symbol id="ic-dim-auto" viewBox="0 0 16 16"><title>Auto dimension line</title><path class="b" d="M2.5 12.5L12.5 4.5"/><path class="bf" d="M2.6 12.4 6 11.6l-.9 2.7z"/><path class="bf" d="M12.4 4.6 9 5.4l.9-2.7z"/><rect class="af" x="10" y="9.5" width="5" height="4" rx="1"/></symbol>
+<symbol id="ic-dim-horizontal" viewBox="0 0 16 16"><title>Horizontal dimension line</title><path class="b" d="M2.5 9.5L13.5 9.5"/><path class="b" d="M2.5 5.5L2.5 13.5"/><path class="b" d="M13.5 5.5L13.5 13.5"/><path class="bf" d="M3 9.5 5.6 8.3v2.4z"/><path class="bf" d="M13 9.5 10.4 8.3v2.4z"/><rect class="af" x="5.5" y="1.5" width="5" height="3.5" rx="1"/></symbol>
+<symbol id="ic-dim-vertical" viewBox="0 0 16 16"><title>Vertical dimension line</title><path class="b" d="M9.5 2.5L9.5 13.5"/><path class="b" d="M5.5 2.5L13.5 2.5"/><path class="b" d="M5.5 13.5L13.5 13.5"/><path class="bf" d="M9.5 3 8.3 5.6h2.4z"/><path class="bf" d="M9.5 13 8.3 10.4h2.4z"/><rect class="af" x="1.5" y="6" width="3.5" height="5" rx="1"/></symbol>
+<symbol id="ic-dim-slanted" viewBox="0 0 16 16"><title>Slanted dimension line</title><path class="b" d="M3.5 12.5L12.5 3.5"/><path class="b" d="M1.5 10.5L5.5 14.5"/><path class="b" d="M10.5 1.5L14.5 5.5"/><path class="bf" d="M3.6 12.4 7 11.6l-.9 2.7z"/><path class="bf" d="M12.4 3.6 9 4.4l.9-2.7z"/></symbol>
+<symbol id="ic-dim-angular" viewBox="0 0 16 16"><title>Angular dimension line</title><path class="b" d="M2.5 13.5H13.5M2.5 13.5 11 3.5"/><path class="a" d="M9.5 13.5A7 7 0 0 0 7.4 8.6"/><rect class="af" x="10.5" y="9.5" width="4.5" height="3.5" rx="1"/></symbol>
+<symbol id="ic-tool-connector" viewBox="0 0 16 16"><title>Connector</title><rect class="b" x="1.5" y="2.5" width="5" height="4"/><rect class="b" x="9.5" y="9.5" width="5" height="4"/><path class="a" d="M6.5 4.5H12V9.5"/><circle class="af" cx="6.5" cy="4.5" r="1.1"/><circle class="af" cx="12" cy="9.5" r="1.1"/></symbol>
+<symbol id="ic-tool-insert-picture" viewBox="0 0 16 16"><title>Insert picture</title><rect class="b" x="1.5" y="3.5" width="13" height="9"/><path class="af" d="M3 11.5 6.5 7 9 10l1.8-2L13 11.5z"/><circle class="af" cx="5" cy="6" r="1.2"/></symbol>
+<symbol id="ic-tool-filter-effects" viewBox="0 0 16 16"><title>Filter effects</title><rect class="b" x="2.5" y="4.5" width="8" height="8" rx="1"/><path class="af" d="M12.3 1.5 13.2 4l2.5.9-2.5.9-.9 2.5-.9-2.5L8.9 4.9 11.4 4z"/></symbol>
+<symbol id="ic-tool-presentation-camera" viewBox="0 0 16 16"><title>Presentation Camera</title><rect class="b" x="1.5" y="2.5" width="8" height="6"/><rect class="a" x="6.5" y="7.5" width="8" height="6"/><path class="bf" d="M9.8 6.2 13.3 8.6 9.3 9.2z"/></symbol>
+<symbol id="ic-std-new" viewBox="0 0 16 16"><title>New drawing</title><path class="b" d="M3.5 1.5h6l3 3v10h-9z"/><path class="b" d="M9.5 1.5v3h3"/><path class="a" d="M8 7.5v5M5.5 10h5"/></symbol>
+<symbol id="ic-std-open" viewBox="0 0 16 16"><title>Open</title><path class="b" d="M1.5 12.5V3.5h4l1.5 2h7.5v7z"/><path class="a" d="M8 11.5V6.5M5.8 8.7 8 6.5l2.2 2.2"/></symbol>
+<symbol id="ic-std-save" viewBox="0 0 16 16"><title>Save</title><path class="b" d="M2.5 2.5h11v11h-11z"/><rect class="a" x="5.5" y="2.5" width="5" height="4"/><path class="a" d="M5 13.5v-4h6v4"/></symbol>
+<symbol id="ic-std-print" viewBox="0 0 16 16"><title>Print</title><path class="b" d="M4.5 6.5v-4h7v4M4.5 11.5h-3v-5h13v5h-3"/><rect class="af" x="4.5" y="9.5" width="7" height="5"/></symbol>
+<symbol id="ic-std-publish-pdf" viewBox="0 0 16 16"><title>Publish PDF</title><path class="b" d="M3.5 1.5h6l3 3v10h-9z"/><path class="b" d="M9.5 1.5v3h3"/><path class="a" d="M8 6.5v5M5.8 9.3 8 11.5l2.2-2.2"/></symbol>
+<symbol id="ic-std-export" viewBox="0 0 16 16"><title>Export</title><path class="b" d="M2.5 9.5v4h11v-4"/><path class="a" d="M8 11V2.5M5.3 5.2 8 2.5l2.7 2.7"/></symbol>
+<symbol id="ic-std-cut" viewBox="0 0 16 16"><title>Cut</title><circle class="b" cx="4.5" cy="12" r="2"/><circle class="b" cx="11.5" cy="12" r="2"/><path class="a" d="M5.8 10.4 11 1.5M10.2 10.4 5 1.5"/></symbol>
+<symbol id="ic-std-copy" viewBox="0 0 16 16"><title>Copy</title><rect class="b" x="2.5" y="2.5" width="8" height="8"/><rect class="a" x="5.5" y="5.5" width="8" height="8"/></symbol>
+<symbol id="ic-std-paste" viewBox="0 0 16 16"><title>Paste</title><path class="b" d="M4.5 2.5h-2v12h11v-12h-2"/><rect class="b" x="5.5" y="1.5" width="5" height="2.5" rx="0.5"/><path class="a" d="M5.5 8h5M5.5 10.5h5"/></symbol>
+<symbol id="ic-std-undo" viewBox="0 0 16 16"><title>Undo</title><path class="b" d="M3.5 7.5h6a3.5 3.5 0 0 1 0 7H6"/><path class="af" d="M6.5 4 3 7.5l3.5 3.5z"/></symbol>
+<symbol id="ic-std-redo" viewBox="0 0 16 16"><title>Redo</title><path class="b" d="M12.5 7.5h-6a3.5 3.5 0 0 0 0 7H10"/><path class="af" d="M9.5 4 13 7.5l-3.5 3.5z"/></symbol>
+<symbol id="ic-std-zoom-in" viewBox="0 0 16 16"><title>Zoom in</title><circle class="b" cx="6.5" cy="6.5" r="4.5"/><path class="b" d="M9.9 9.9L14 14"/><path class="a" d="M6.5 4.5v4M4.5 6.5h4"/></symbol>
+<symbol id="ic-std-zoom-out" viewBox="0 0 16 16"><title>Zoom out</title><circle class="b" cx="6.5" cy="6.5" r="4.5"/><path class="b" d="M9.9 9.9L14 14"/><path class="a" d="M4.5 6.5L8.5 6.5"/></symbol>
+<symbol id="ic-std-fit-page" viewBox="0 0 16 16"><title>Fit page</title><rect class="b" x="2.5" y="1.5" width="11" height="13"/><path class="a" d="M5.5 5.5h5v5h-5zM5.5 5.5 3.5 3.5M10.5 10.5 12.5 12.5"/></symbol>
+<symbol id="ic-std-bring-front" viewBox="0 0 16 16"><title>Bring to front</title><rect class="b" x="5.5" y="5.5" width="8" height="8" rx="1" stroke-dasharray="2 1.6"/><rect class="af" x="2" y="2" width="8" height="8" rx="1"/></symbol>
+<symbol id="ic-std-send-back" viewBox="0 0 16 16"><title>Send to back</title><rect class="af" x="6" y="6" width="8" height="8" rx="1"/><rect class="b" x="2.5" y="2.5" width="8" height="8" rx="1" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-std-forward-one" viewBox="0 0 16 16"><title>Forward one</title><rect class="b" x="5.5" y="5.5" width="8" height="8" rx="1"/><rect class="af" x="2" y="2" width="6" height="6" rx="1"/></symbol>
+<symbol id="ic-std-back-one" viewBox="0 0 16 16"><title>Back one</title><rect class="af" x="8" y="8" width="6" height="6" rx="1"/><rect class="b" x="2.5" y="2.5" width="8" height="8" rx="1"/></symbol>
+<symbol id="ic-std-rotate-left" viewBox="0 0 16 16"><title>Rotate left 90°</title><path class="b" d="M8 3.5a5.5 5.5 0 1 1-5.4 6.5"/><path class="af" d="M10.5 1 7 3.5l3.5 2.5z"/></symbol>
+<symbol id="ic-std-rotate-right" viewBox="0 0 16 16"><title>Rotate right 90°</title><path class="b" d="M8 3.5a5.5 5.5 0 1 0 5.4 6.5"/><path class="af" d="M5.5 1 9 3.5 5.5 6z"/></symbol>
+<symbol id="ic-std-flip-h" viewBox="0 0 16 16"><title>Flip horizontally</title><path class="bf" d="M7 3 7 13 1.5 13z"/><path class="a" d="M9 3 9 13 14.5 13z"/><path class="b" d="M8 1.5L8 14.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-std-flip-v" viewBox="0 0 16 16"><title>Flip vertically</title><path class="bf" d="M3 7 13 7 13 1.5z"/><path class="a" d="M3 9 13 9 13 14.5z"/><path class="b" d="M1.5 8L14.5 8" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-std-group" viewBox="0 0 16 16"><title>Group</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1" stroke-dasharray="2 1.6"/><rect class="af" x="4" y="4" width="4" height="4"/><rect class="af" x="8.5" y="8.5" width="4" height="4"/></symbol>
+<symbol id="ic-std-ungroup" viewBox="0 0 16 16"><title>Ungroup</title><rect class="b" x="1.5" y="1.5" width="6" height="6" rx="1" stroke-dasharray="2 1.6"/><rect class="b" x="8.5" y="8.5" width="6" height="6" rx="1" stroke-dasharray="2 1.6"/><rect class="af" x="3" y="3" width="3" height="3"/><rect class="af" x="10" y="10" width="3" height="3"/></symbol>
+<symbol id="ic-std-overlays" viewBox="0 0 16 16"><title>Overlays</title><rect class="b" x="2.5" y="1.5" width="11" height="13"/><rect class="a" x="4.5" y="5" width="7" height="6" stroke-dasharray="2 1.6"/><rect class="af" x="3.5" y="4" width="2" height="2"/><rect class="af" x="10.5" y="10" width="2" height="2"/></symbol>
+<symbol id="ic-std-options" viewBox="0 0 16 16"><title>Options</title><circle class="b" cx="8" cy="8" r="2.6"/><path class="b" d="M8 1.4v2.2M8 12.4v2.2M1.4 8h2.2M12.4 8h2.2M3.3 3.3 4.9 4.9M11.1 11.1l1.6 1.6M12.7 3.3 11.1 4.9M4.9 11.1 3.3 12.7"/></symbol>
+<symbol id="ic-std-startup" viewBox="0 0 16 16"><title>Startup Assistant</title><rect class="b" x="1.5" y="2.5" width="13" height="11" rx="1"/><path class="b" d="M1.5 5.5L14.5 5.5"/><rect class="af" x="3.5" y="7.5" width="4" height="4"/><rect class="af" x="8.5" y="7.5" width="4" height="4"/></symbol>
+<symbol id="ic-std-page-setup" viewBox="0 0 16 16"><title>Page setup</title><rect class="b" x="3.5" y="1.5" width="9" height="13"/><rect class="a" x="5.5" y="3.5" width="5" height="9" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-std-drawing-scale" viewBox="0 0 16 16"><title>Drawing scale options</title><path class="b" d="M1.5 10.5 10.5 1.5l4 4-9 9z"/><path class="a" d="M4.5 7.5 6 9M6.5 5.5 8 7M8.5 3.5 10 5"/></symbol>
+<symbol id="ic-node-sharp" viewBox="0 0 16 16"><title>Sharp corner</title><path class="b" d="M2.5 12.5 8 4.5 13.5 12.5"/><rect class="af" x="6.5" y="3" width="3" height="3"/></symbol>
+<symbol id="ic-node-smooth" viewBox="0 0 16 16"><title>Smooth corner</title><path class="b" d="M2.5 12.5C5 5.5 11 5.5 13.5 12.5"/><rect class="af" x="6.5" y="5" width="3" height="3"/><path class="a" d="M4 6.5L12 6.5"/></symbol>
+<symbol id="ic-node-symmetric" viewBox="0 0 16 16"><title>Symmetric corner</title><path class="b" d="M2.5 12.5C5 5.5 11 5.5 13.5 12.5"/><rect class="af" x="6.5" y="5" width="3" height="3"/><path class="a" d="M3 6.5L13 6.5"/><circle class="af" cx="3" cy="6.5" r="1"/><circle class="af" cx="13" cy="6.5" r="1"/></symbol>
+<symbol id="ic-node-smart" viewBox="0 0 16 16"><title>Smart corner</title><path class="b" d="M2.5 12.5C5 5.5 11 5.5 13.5 12.5"/><rect class="af" x="6.5" y="5" width="3" height="3"/><path class="a" d="M12 2 12.6 3.6 14.2 4.2 12.6 4.8 12 6.4 11.4 4.8 9.8 4.2 11.4 3.6z"/></symbol>
+<symbol id="ic-node-add" viewBox="0 0 16 16"><title>Add node</title><path class="b" d="M2.5 11.5C5 5 11 5 13.5 11.5"/><path class="a" d="M8 3.5v6M5 6.5h6"/></symbol>
+<symbol id="ic-node-delete" viewBox="0 0 16 16"><title>Delete node</title><path class="b" d="M2.5 11.5C5 5 11 5 13.5 11.5"/><path class="a" d="M5 6.5L11 6.5" stroke-width="2"/></symbol>
+<symbol id="ic-curve-join" viewBox="0 0 16 16"><title>Join curves</title><path class="b" d="M1.5 11.5C3.5 6 5.5 5.5 7 5.5M9 5.5c1.5 0 3.5.5 5.5 6"/><circle class="af" cx="8" cy="5.5" r="2"/></symbol>
+<symbol id="ic-curve-break" viewBox="0 0 16 16"><title>Break curve</title><path class="b" d="M1.5 11.5C3.5 6 5 5 6.5 4.5M9.5 4.5C11 5 12.5 6 14.5 11.5"/><path class="a" d="M8 1.5L8 7.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-curve-close" viewBox="0 0 16 16"><title>Close curve</title><path class="b" d="M3.5 12.5C2 6 6 2.5 12.5 3.5"/><path class="a" d="M3.5 12.5L12.5 3.5"/><rect class="af" x="2" y="11" width="3" height="3"/><rect class="af" x="11" y="2" width="3" height="3"/></symbol>
+<symbol id="ic-curve-reverse" viewBox="0 0 16 16"><title>Reverse curve</title><path class="b" d="M2.5 11.5C5 5 11 5 13.5 11.5"/><path class="af" d="M11.5 8.2 14.5 11.5 11 12.6z"/></symbol>
+<symbol id="ic-curve-convert" viewBox="0 0 16 16"><title>Convert to curves</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1" stroke-dasharray="2 1.6"/><path class="a" d="M3.5 11.5C6 5.5 10 5.5 12.5 11.5"/><rect class="af" x="2" y="10" width="3" height="3"/><rect class="af" x="11" y="10" width="3" height="3"/></symbol>
+<symbol id="ic-curve-clean" viewBox="0 0 16 16"><title>Clean curves</title><path class="b" d="M2.5 11.5C5 5 11 5 13.5 11.5"/><path class="a" d="M11.5 2 12.1 3.6 13.7 4.2 12.1 4.8 11.5 6.4 10.9 4.8 9.3 4.2 10.9 3.6z"/></symbol>
+<symbol id="ic-curve-clamp" viewBox="0 0 16 16"><title>Clamp curve</title><path class="b" d="M2.5 12.5 8 4.5 13.5 12.5" stroke-dasharray="2 1.6"/><rect class="af" x="6.5" y="3" width="3" height="3"/><path class="a" d="M2.5 12.5L13.5 12.5"/></symbol>
+<symbol id="ic-curve-unclamp" viewBox="0 0 16 16"><title>Unclamp curve</title><path class="b" d="M2.5 12.5C5 5 11 5 13.5 12.5"/><rect class="a" x="6.5" y="3.5" width="3" height="3"/></symbol>
+<symbol id="ic-bool-add" viewBox="0 0 16 16"><title>Add</title><path class="af" d="M2.5 2.5h7v4h4v7h-7v-4h-4z"/><path class="b" d="M2.5 2.5h7v4h4v7h-7v-4h-4z"/></symbol>
+<symbol id="ic-bool-subtract" viewBox="0 0 16 16"><title>Subtract</title><path class="af" d="M2.5 2.5h7v4h-3v3h-4z"/><path class="b" d="M2.5 2.5h7v7h-7z"/><rect class="b" x="6.5" y="6.5" width="7" height="7" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-bool-intersect" viewBox="0 0 16 16"><title>Intersect</title><rect class="af" x="6.5" y="6.5" width="3" height="3"/><rect class="b" x="2.5" y="2.5" width="7" height="7"/><rect class="b" x="6.5" y="6.5" width="7" height="7"/></symbol>
+<symbol id="ic-bool-exclude" viewBox="0 0 16 16"><title>Exclude</title><path class="af" d="M2.5 2.5h7v4h-3v3h-4zM9.5 6.5h4v7h-7v-4h3z"/><rect class="b" x="2.5" y="2.5" width="7" height="7"/><rect class="b" x="6.5" y="6.5" width="7" height="7"/></symbol>
+<symbol id="ic-bool-divide" viewBox="0 0 16 16"><title>Divide</title><rect class="b" x="2.5" y="2.5" width="7" height="7"/><rect class="b" x="6.5" y="6.5" width="7" height="7"/><path class="a" d="M6.5 6.5L9.5 6.5"/><path class="a" d="M6.5 6.5L6.5 9.5"/></symbol>
+<symbol id="ic-obj-contour" viewBox="0 0 16 16"><title>Create contour</title><rect class="b" x="5.5" y="5.5" width="5" height="5"/><rect class="a" x="3.5" y="3.5" width="9" height="9"/><rect class="a" x="1.5" y="1.5" width="13" height="13"/></symbol>
+<symbol id="ic-obj-smart-sizing" viewBox="0 0 16 16"><title>Smart sizing</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1" stroke-dasharray="2 1.6"/><rect class="af" x="3" y="3" width="4" height="4"/><rect class="a" x="9" y="9" width="4" height="4"/><path class="a" d="M7.5 7.5 12 12"/></symbol>
+<symbol id="ic-align-left" viewBox="0 0 16 16"><title>Align left</title><path class="b" d="M2.5 1.5L2.5 14.5"/><rect class="af" x="4" y="3.5" width="10" height="3.5"/><rect class="af" x="4" y="9" width="6" height="3.5"/></symbol>
+<symbol id="ic-align-centre-h" viewBox="0 0 16 16"><title>Centre horizontally</title><path class="b" d="M8 1.5L8 14.5"/><rect class="af" x="3" y="3.5" width="10" height="3.5"/><rect class="af" x="5" y="9" width="6" height="3.5"/></symbol>
+<symbol id="ic-align-right" viewBox="0 0 16 16"><title>Align right</title><path class="b" d="M13.5 1.5L13.5 14.5"/><rect class="af" x="2" y="3.5" width="10" height="3.5"/><rect class="af" x="6" y="9" width="6" height="3.5"/></symbol>
+<symbol id="ic-align-top" viewBox="0 0 16 16"><title>Align top</title><path class="b" d="M1.5 2.5L14.5 2.5"/><rect class="af" x="3.5" y="4" width="3.5" height="10"/><rect class="af" x="9" y="4" width="3.5" height="6"/></symbol>
+<symbol id="ic-align-centre-v" viewBox="0 0 16 16"><title>Centre vertically</title><path class="b" d="M1.5 8L14.5 8"/><rect class="af" x="3.5" y="3" width="3.5" height="10"/><rect class="af" x="9" y="5" width="3.5" height="6"/></symbol>
+<symbol id="ic-align-bottom" viewBox="0 0 16 16"><title>Align bottom</title><path class="b" d="M1.5 13.5L14.5 13.5"/><rect class="af" x="3.5" y="2" width="3.5" height="10"/><rect class="af" x="9" y="6" width="3.5" height="6"/></symbol>
+<symbol id="ic-distribute-h" viewBox="0 0 16 16"><title>Distribute horizontally</title><rect class="af" x="1.5" y="4" width="3" height="8"/><rect class="af" x="6.5" y="4" width="3" height="8"/><rect class="af" x="11.5" y="4" width="3" height="8"/><path class="b" d="M5.5 1.5L5.5 14.5" stroke-dasharray="2 1.6"/><path class="b" d="M10.5 1.5L10.5 14.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-distribute-v" viewBox="0 0 16 16"><title>Distribute vertically</title><rect class="af" x="4" y="1.5" width="8" height="3"/><rect class="af" x="4" y="6.5" width="8" height="3"/><rect class="af" x="4" y="11.5" width="8" height="3"/><path class="b" d="M1.5 5.5L14.5 5.5" stroke-dasharray="2 1.6"/><path class="b" d="M1.5 10.5L14.5 10.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-text-bold" viewBox="0 0 16 16"><title>Bold</title><path class="bf" d="M4 2.5h4.6a2.9 2.9 0 0 1 0 5.4H4zM4 7.9h5.2a3.1 3.1 0 0 1 0 5.6H4z"/><path class="a" d="M4 2.5L4 13.5" stroke-width="1.5"/></symbol>
+<symbol id="ic-text-italic" viewBox="0 0 16 16"><title>Italic</title><path class="b" d="M6.5 2.5h5M4.5 13.5h5M9.5 2.5 6.5 13.5" stroke-width="1.4"/></symbol>
+<symbol id="ic-text-underline" viewBox="0 0 16 16"><title>Underline</title><path class="b" d="M4.5 2.5v5.5a3.5 3.5 0 0 0 7 0V2.5"/><path class="a" d="M3.5 13.5L12.5 13.5" stroke-width="1.5"/></symbol>
+<symbol id="ic-text-superscript" viewBox="0 0 16 16"><title>Superscript</title><path class="b" d="M2.5 4.5h6M5.5 4.5v9"/><rect class="af" x="10.5" y="2" width="4" height="4"/></symbol>
+<symbol id="ic-text-subscript" viewBox="0 0 16 16"><title>Subscript</title><path class="b" d="M2.5 3.5h6M5.5 3.5v9"/><rect class="af" x="10.5" y="10" width="4" height="4"/></symbol>
+<symbol id="ic-text-align-left" viewBox="0 0 16 16"><title>Align left</title><path class="b" d="M2.5 3.5L13.5 3.5"/><path class="b" d="M2.5 6.5L9.5 6.5"/><path class="b" d="M2.5 9.5L13.5 9.5"/><path class="b" d="M2.5 12.5L9.5 12.5"/></symbol>
+<symbol id="ic-text-align-centre" viewBox="0 0 16 16"><title>Centre</title><path class="b" d="M2.5 3.5L13.5 3.5"/><path class="b" d="M4.5 6.5L11.5 6.5"/><path class="b" d="M2.5 9.5L13.5 9.5"/><path class="b" d="M4.5 12.5L11.5 12.5"/></symbol>
+<symbol id="ic-text-align-right" viewBox="0 0 16 16"><title>Align right</title><path class="b" d="M2.5 3.5L13.5 3.5"/><path class="b" d="M6.5 6.5L13.5 6.5"/><path class="b" d="M2.5 9.5L13.5 9.5"/><path class="b" d="M6.5 12.5L13.5 12.5"/></symbol>
+<symbol id="ic-text-align-justify" viewBox="0 0 16 16"><title>Justify</title><path class="b" d="M2.5 3.5L13.5 3.5"/><path class="b" d="M2.5 6.5L13.5 6.5"/><path class="b" d="M2.5 9.5L13.5 9.5"/><path class="b" d="M2.5 12.5L13.5 12.5"/></symbol>
+<symbol id="ic-text-bullets" viewBox="0 0 16 16"><title>Bullets</title><circle class="bf" cx="3" cy="4.5" r="1.3"/><circle class="bf" cx="3" cy="8" r="1.3"/><circle class="bf" cx="3" cy="11.5" r="1.3"/><path class="a" d="M6 4.5L13.5 4.5"/><path class="a" d="M6 8L13.5 8"/><path class="a" d="M6 11.5L13.5 11.5"/></symbol>
+<symbol id="ic-text-numbering" viewBox="0 0 16 16"><title>Numbering</title><path class="b" d="M2 3h1.5v3M2 6h3M2 7.5h3l-3 3h3M2 11.5h3v3h-3"/><path class="a" d="M7 4.5L13.5 4.5"/><path class="a" d="M7 9L13.5 9"/><path class="a" d="M7 13L13.5 13"/></symbol>
+<symbol id="ic-text-path" viewBox="0 0 16 16"><title>Preset text paths</title><path class="b" d="M1.5 11.5C4 4.5 12 4.5 14.5 11.5" stroke-dasharray="2 1.6"/><path class="a" d="M4 8.6 5.4 6M7 7h.1M9 7.1l.1 0M12 8.6 10.6 6"/></symbol>
+<symbol id="ic-text-edit-window" viewBox="0 0 16 16"><title>Edit text window</title><rect class="b" x="1.5" y="2.5" width="13" height="11"/><path class="a" d="M3.5 6L12.5 6"/><path class="a" d="M3.5 8.5L12.5 8.5"/><path class="a" d="M3.5 11L9 11"/><path class="b" d="M1.5 5L14.5 5"/></symbol>
+<symbol id="ic-text-fit" viewBox="0 0 16 16"><title>Text fitting</title><rect class="b" x="2.5" y="2.5" width="11" height="11"/><path class="a" d="M5 5.5h6M5 8h6M5 10.5h3.5"/><path class="bf" d="M12.5 9.5 14.5 12 10.5 12z"/></symbol>
+<symbol id="ic-panel-colour" viewBox="0 0 16 16"><title>Colour</title><circle class="b" cx="8" cy="8" r="6"/><circle class="af" cx="8" cy="8" r="2.6"/><path class="a" d="M8 2v3.4M8 10.6V14M2 8h3.4M10.6 8H14"/></symbol>
+<symbol id="ic-panel-swatch" viewBox="0 0 16 16"><title>Swatch</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1"/><rect class="af" x="3" y="3" width="4" height="4"/><rect class="af" x="9" y="3" width="4" height="4"/><rect class="af" x="3" y="9" width="4" height="4"/><rect class="a" x="9" y="9" width="4" height="4"/></symbol>
+<symbol id="ic-panel-line" viewBox="0 0 16 16"><title>Line</title><path class="b" d="M1.5 3.5L14.5 3.5" stroke-width="1"/><path class="b" d="M1.5 7L14.5 7" stroke-width="2"/><path class="a" d="M1.5 11L14.5 11" stroke-width="3"/></symbol>
+<symbol id="ic-panel-transparency" viewBox="0 0 16 16"><title>Transparency</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1"/><rect class="af" x="1.5" y="1.5" width="3.25" height="3.25"/><rect class="af" x="8" y="1.5" width="3.25" height="3.25"/><rect class="af" x="4.75" y="4.75" width="3.25" height="3.25"/><rect class="af" x="11.25" y="4.75" width="3.25" height="3.25"/><rect class="af" x="1.5" y="8" width="3.25" height="3.25"/><rect class="af" x="8" y="8" width="3.25" height="3.25"/><rect class="af" x="4.75" y="11.25" width="3.25" height="3.25"/><rect class="af" x="11.25" y="11.25" width="3.25" height="3.25"/></symbol>
+<symbol id="ic-panel-brushes" viewBox="0 0 16 16"><title>Brushes</title><path class="b" d="M7 8.5 12.3 3.2a1.4 1.4 0 0 1 2 2L9 10.5z"/><path class="af" d="M7 8.5 9 10.5 6.5 13c-1 1-3.2.6-2.5-1.1z"/><circle class="a" cx="3" cy="4" r="1.2"/><circle class="a" cx="5.5" cy="2.5" r="1"/></symbol>
+<symbol id="ic-panel-styles" viewBox="0 0 16 16"><title>Styles</title><circle class="b" cx="8" cy="8" r="5.5"/><path class="af" d="M8 4.2a3.8 3.8 0 0 1 0 7.6z"/><path class="a" d="M12.6 1.5 13.2 3.1 14.8 3.7 13.2 4.3 12.6 5.9 12 4.3 10.4 3.7 12 3.1z"/></symbol>
+<symbol id="ic-panel-gallery" viewBox="0 0 16 16"><title>Gallery</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1"/><path class="b" d="M1.5 8L14.5 8"/><path class="b" d="M8 1.5L8 14.5"/><circle class="af" cx="4.75" cy="4.75" r="1.8"/><polygon class="af" points="11.25,2.9 13.2,6.4 9.3,6.4"/><rect class="af" x="3" y="9.5" width="3.5" height="3.5"/><polygon class="af" points="11.25,9.4 13.5,11.5 11.25,13.6 9,11.5"/></symbol>
+<symbol id="ic-panel-stencils" viewBox="0 0 16 16"><title>Stencils</title><rect class="b" x="1.5" y="2.5" width="13" height="11" rx="1"/><circle class="af" cx="5" cy="6.5" r="2"/><polygon class="af" points="10.5,4.5 13,9 8,9"/><rect class="af" x="4" y="10.5" width="8" height="2"/></symbol>
+<symbol id="ic-panel-layers" viewBox="0 0 16 16"><title>Layers</title><path class="b" d="M8 1.5 14.5 5 8 8.5 1.5 5z"/><path class="a" d="M2.5 7.5 8 10.5 13.5 7.5"/><path class="a" d="M2.5 10.5 8 13.5 13.5 10.5"/></symbol>
+<symbol id="ic-panel-pages" viewBox="0 0 16 16"><title>Pages</title><rect class="b" x="1.5" y="2.5" width="5.5" height="11"/><rect class="b" x="9" y="2.5" width="5.5" height="11"/><path class="a" d="M2.5 12L6 12"/><path class="a" d="M10 12L13.5 12"/></symbol>
+<symbol id="ic-panel-align" viewBox="0 0 16 16"><title>Align</title><path class="b" d="M2.5 1.5L2.5 14.5"/><rect class="af" x="4" y="2.5" width="10" height="4"/><rect class="af" x="4" y="8.5" width="6" height="4"/><path class="b" d="M13.5 1.5L13.5 14.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-panel-arrange" viewBox="0 0 16 16"><title>Arrange</title><rect class="b" x="2.5" y="2.5" width="7" height="7"/><rect class="af" x="7" y="7" width="7" height="7"/><path class="a" d="M1.5 14.5h4"/></symbol>
+<symbol id="ic-panel-transform" viewBox="0 0 16 16"><title>Transform</title><rect class="b" x="3.5" y="3.5" width="9" height="9" stroke-dasharray="2 1.6"/><rect class="af" x="2" y="2" width="3" height="3"/><rect class="af" x="11" y="2" width="3" height="3"/><rect class="af" x="2" y="11" width="3" height="3"/><rect class="af" x="11" y="11" width="3" height="3"/></symbol>
+<symbol id="ic-panel-pressure" viewBox="0 0 16 16"><title>Pressure</title><path class="b" d="M1.5 13.5V2.5M1.5 13.5h13"/><path class="a" d="M2 12C5 4 9 3.5 14 10.5"/></symbol>
+<symbol id="ic-panel-frames" viewBox="0 0 16 16"><title>Frames</title><rect class="b" x="1.5" y="3.5" width="4" height="9"/><rect class="b" x="6" y="3.5" width="4" height="9"/><rect class="b" x="10.5" y="3.5" width="4" height="9"/><path class="a" d="M2.5 11L4.5 11"/><path class="a" d="M7 11L9 11"/><path class="a" d="M11.5 11L13.5 11"/></symbol>
+<symbol id="ic-panel-storyboard" viewBox="0 0 16 16"><title>Storyboard</title><path class="b" d="M1.5 5.5L14.5 5.5"/><path class="b" d="M1.5 10.5L14.5 10.5"/><polygon class="af" points="4,3.5 6,5.5 4,7.5 2,5.5"/><polygon class="af" points="11,3.5 13,5.5 11,7.5 9,5.5"/><polygon class="af" points="7.5,8.5 9.5,10.5 7.5,12.5 5.5,10.5"/></symbol>
+<symbol id="ic-panel-slides" viewBox="0 0 16 16"><title>Slides</title><rect class="b" x="1.5" y="2.5" width="9" height="7"/><rect class="a" x="5.5" y="6.5" width="9" height="7"/><path class="bf" d="M11.2 1.5h3.3v3.3z"/></symbol>
+<symbol id="ic-panel-easing" viewBox="0 0 16 16"><title>Easing</title><path class="b" d="M1.5 13.5V2.5M1.5 13.5h13"/><path class="a" d="M2 13C7 13 8 3 14 3"/><circle class="af" cx="2" cy="13" r="1.2"/><circle class="af" cx="14" cy="3" r="1.2"/></symbol>
+<symbol id="ic-panel-images" viewBox="0 0 16 16"><title>Images</title><rect class="b" x="1.5" y="3.5" width="9" height="7"/><rect class="a" x="5.5" y="6.5" width="9" height="7"/><circle class="bf" cx="4" cy="6" r="1.1"/><path class="bf" d="M2.2 10 4.6 7.4 6.6 10z"/></symbol>
+<symbol id="ic-panel-actions" viewBox="0 0 16 16"><title>Actions</title><path class="bf" d="M4.6 2.6 4.6 11.4 6.9 9.2 8.6 12.9 10.3 12.1 8.6 8.5 11.7 8.2z"/><path class="a" d="M12.2 3.4a4.4 4.4 0 0 1 0 5.4M14.1 1.6a7 7 0 0 1 0 9"/></symbol>
+<symbol id="ic-act-add" viewBox="0 0 16 16"><title>Add</title><circle class="b" cx="8" cy="8" r="6"/><path class="a" d="M8 4.5v7M4.5 8h7"/></symbol>
+<symbol id="ic-act-remove" viewBox="0 0 16 16"><title>Delete</title><circle class="b" cx="8" cy="8" r="6"/><path class="a" d="M4.5 8L11.5 8"/></symbol>
+<symbol id="ic-act-duplicate" viewBox="0 0 16 16"><title>Duplicate</title><rect class="b" x="1.5" y="1.5" width="8" height="8" rx="1"/><rect class="b" x="6.5" y="6.5" width="8" height="8" rx="1"/><path class="a" d="M10.5 8.5v4M8.5 10.5h4"/></symbol>
+<symbol id="ic-act-visible" viewBox="0 0 16 16"><title>Visible</title><path class="b" d="M1.5 8C4 4 12 4 14.5 8 12 12 4 12 1.5 8z"/><circle class="af" cx="8" cy="8" r="2"/></symbol>
+<symbol id="ic-act-hidden" viewBox="0 0 16 16"><title>Hidden</title><path class="b" d="M1.5 8C4 4 12 4 14.5 8 12 12 4 12 1.5 8z"/><path class="a" d="M2.5 13.5L13.5 2.5"/></symbol>
+<symbol id="ic-act-locked" viewBox="0 0 16 16"><title>Locked</title><rect class="b" x="3.5" y="7.5" width="9" height="6" rx="1"/><path class="a" d="M5.5 7.5V5.2a2.5 2.5 0 0 1 5 0V7.5"/><circle class="af" cx="8" cy="10.5" r="1.2"/></symbol>
+<symbol id="ic-act-unlocked" viewBox="0 0 16 16"><title>Unlocked</title><rect class="b" x="3.5" y="7.5" width="9" height="6" rx="1"/><path class="a" d="M5.5 7.5V5.2a2.5 2.5 0 0 1 5 0"/><circle class="af" cx="8" cy="10.5" r="1.2"/></symbol>
+<symbol id="ic-act-link" viewBox="0 0 16 16"><title>Link</title><path class="b" d="M6.5 9.5 9.5 6.5"/><path class="a" d="M9 4.5 10.5 3a2.8 2.8 0 0 1 4 4L13 8.5M7 11.5 5.5 13a2.8 2.8 0 0 1-4-4L3 7.5"/></symbol>
+<symbol id="ic-act-unlink" viewBox="0 0 16 16"><title>Unlink</title><path class="a" d="M9 4.5 10.5 3a2.8 2.8 0 0 1 4 4L13 8.5M7 11.5 5.5 13a2.8 2.8 0 0 1-4-4L3 7.5"/><path class="b" d="M7 9L9 7" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-act-none" viewBox="0 0 16 16"><title>None</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="a" d="M3.5 12.5L12.5 3.5"/></symbol>
+<symbol id="ic-act-swap" viewBox="0 0 16 16"><title>Swap line and fill</title><path class="b" d="M4 3.5h7M11 3.5 9 1.5M11 3.5 9 5.5"/><path class="a" d="M12 12.5H5M5 12.5l2-2M5 12.5l2 2"/></symbol>
+<symbol id="ic-act-menu" viewBox="0 0 16 16"><title>Panel menu</title><circle class="bf" cx="8" cy="3.2" r="1.3"/><circle class="bf" cx="8" cy="8" r="1.3"/><circle class="af" cx="8" cy="12.8" r="1.3"/></symbol>
+<symbol id="ic-act-close" viewBox="0 0 16 16"><title>Close</title><path class="b" d="M4 4 12 12M12 4 4 12"/></symbol>
+<symbol id="ic-act-float" viewBox="0 0 16 16"><title>Float</title><rect class="b" x="1.5" y="4.5" width="9" height="9"/><path class="b" d="M1.5 7L10.5 7"/><path class="a" d="M9 7.5 14.5 2M10.5 1.5h4v4"/></symbol>
+<symbol id="ic-act-dock" viewBox="0 0 16 16"><title>Re-dock</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1"/><rect class="af" x="9.5" y="1.5" width="5" height="13"/></symbol>
+<symbol id="ic-act-collapse" viewBox="0 0 16 16"><title>Collapse</title><path class="b" d="M3.5 10 8 5.5 12.5 10"/></symbol>
+<symbol id="ic-act-expand" viewBox="0 0 16 16"><title>Expand</title><path class="b" d="M3.5 6 8 10.5 12.5 6"/></symbol>
+<symbol id="ic-act-chev-right" viewBox="0 0 16 16"><title>More</title><path class="b" d="M6 3.5 10.5 8 6 12.5"/></symbol>
+<symbol id="ic-act-chev-left" viewBox="0 0 16 16"><title>Back</title><path class="b" d="M10 3.5 5.5 8 10 12.5"/></symbol>
+<symbol id="ic-act-dropdown" viewBox="0 0 16 16"><title>Dropdown</title><path class="bf" d="M4.5 6.5h7L8 11z"/></symbol>
+<symbol id="ic-act-slider-flyout" viewBox="0 0 16 16"><title>Slider</title><path class="b" d="M2.5 8L10.5 8"/><circle class="af" cx="6.5" cy="8" r="2"/><path class="bf" d="M12 6h3l-1.5 4z"/></symbol>
+<symbol id="ic-act-grip" viewBox="0 0 16 16"><title>Drag</title><circle class="bf" cx="6" cy="4" r="1"/><circle class="bf" cx="10" cy="4" r="1"/><circle class="bf" cx="6" cy="8" r="1"/><circle class="bf" cx="10" cy="8" r="1"/><circle class="bf" cx="6" cy="12" r="1"/><circle class="bf" cx="10" cy="12" r="1"/></symbol>
+<symbol id="ic-act-search" viewBox="0 0 16 16"><title>Search</title><circle class="b" cx="6.8" cy="6.8" r="4.3"/><path class="b" d="M10 10L14 14"/></symbol>
+<symbol id="ic-act-reset" viewBox="0 0 16 16"><title>Reset</title><path class="b" d="M13 8A5 5 0 1 1 8 3"/><path class="af" d="M8 0.5 5 3.2 8 5.9z"/></symbol>
+<symbol id="ic-act-folder" viewBox="0 0 16 16"><title>Category</title><path class="b" d="M1.5 12.5V3.5h4l1.5 2h7.5v7z"/><path class="a" d="M3.5 8L12.5 8"/></symbol>
+<symbol id="ic-act-play" viewBox="0 0 16 16"><title>Preview</title><circle class="b" cx="8" cy="8" r="6"/><path class="af" d="M6.5 4.8 11.5 8 6.5 11.2z"/></symbol>
+<symbol id="ic-act-stop" viewBox="0 0 16 16"><title>Stop</title><circle class="b" cx="8" cy="8" r="6"/><rect class="af" x="5.5" y="5.5" width="5" height="5"/></symbol>
+<symbol id="ic-act-onion-skin" viewBox="0 0 16 16"><title>Onion skinning</title><circle class="af" cx="5" cy="8" r="3.5"/><circle class="a" cx="7.5" cy="8" r="4.5"/><circle class="b" cx="10.5" cy="8" r="4"/></symbol>
+<symbol id="ic-act-first-page" viewBox="0 0 16 16"><title>First page</title><path class="b" d="M3.5 3L3.5 13"/><path class="bf" d="M13 3.5 6 8l7 4.5z"/></symbol>
+<symbol id="ic-act-prev-page" viewBox="0 0 16 16"><title>Previous page</title><path class="bf" d="M11 3.5 4 8l7 4.5z"/></symbol>
+<symbol id="ic-act-next-page" viewBox="0 0 16 16"><title>Next page</title><path class="bf" d="M5 3.5 12 8l-7 4.5z"/></symbol>
+<symbol id="ic-act-last-page" viewBox="0 0 16 16"><title>Last page</title><path class="b" d="M12.5 3L12.5 13"/><path class="bf" d="M3 3.5 10 8l-7 4.5z"/></symbol>
+<symbol id="ic-act-add-page" viewBox="0 0 16 16"><title>Add page</title><rect class="b" x="3.5" y="1.5" width="9" height="13"/><path class="a" d="M8 5v6M5 8h6"/></symbol>
+<symbol id="ic-act-insert-frame" viewBox="0 0 16 16"><title>Insert frame</title><rect class="b" x="1.5" y="3.5" width="6" height="9"/><rect class="b" x="9.5" y="3.5" width="5" height="9" stroke-dasharray="2 1.6"/><path class="a" d="M12 6v4M10 8h4"/></symbol>
+<symbol id="ic-act-clone-frame" viewBox="0 0 16 16"><title>Clone frame</title><rect class="b" x="1.5" y="2.5" width="7" height="10"/><rect class="a" x="7.5" y="4.5" width="7" height="10"/></symbol>
+<symbol id="ic-act-snap" viewBox="0 0 16 16"><title>Snapping</title><path class="b" d="M3.5 2.5v5a4.5 4.5 0 0 0 9 0v-5"/><path class="a" d="M8 9.5L8 14.5"/><path class="a" d="M1.5 2.5L5.5 2.5"/><path class="a" d="M10.5 2.5L14.5 2.5"/></symbol>
+<symbol id="ic-act-grid" viewBox="0 0 16 16"><title>Grid</title><path class="b" d="M5.5 1.5L5.5 14.5"/><path class="b" d="M10.5 1.5L10.5 14.5"/><path class="b" d="M1.5 5.5L14.5 5.5"/><path class="b" d="M1.5 10.5L14.5 10.5"/><rect class="a" x="1.5" y="1.5" width="13" height="13"/></symbol>
+<symbol id="ic-act-guides" viewBox="0 0 16 16"><title>Guides</title><rect class="b" x="1.5" y="1.5" width="13" height="13"/><path class="a" d="M4.5 1.5L4.5 14.5" stroke-dasharray="2 1.6"/><path class="a" d="M1.5 10.5L14.5 10.5" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-act-ruler-units" viewBox="0 0 16 16"><title>Ruler units</title><rect class="b" x="1.5" y="5.5" width="13" height="5"/><path class="a" d="M4 5.5v2.5M6.5 5.5v1.5M9 5.5v2.5M11.5 5.5v1.5"/></symbol>
+<symbol id="ic-act-cutout" viewBox="0 0 16 16"><title>Cutout</title><path class="b" d="M2.5 2.5h11v11h-11z" stroke-dasharray="2 1.6"/><path class="af" d="M5 11.5c0-3 1.5-5 3-5s3 2 3 5z"/><circle class="af" cx="8" cy="5" r="1.8"/></symbol>
+<symbol id="ic-act-photo-filters" viewBox="0 0 16 16"><title>Photo Filters</title><circle class="b" cx="6" cy="6" r="4"/><circle class="a" cx="10" cy="10" r="4"/><path class="b" d="M1.5 14.5L4.5 11.5"/></symbol>
+<symbol id="ic-act-autotrace" viewBox="0 0 16 16"><title>AutoTrace</title><rect class="b" x="1.5" y="1.5" width="8" height="8" stroke-dasharray="2 1.6"/><path class="a" d="M5 13.5C5 9 9 7 13.5 7"/><rect class="af" x="3.5" y="12" width="3" height="3"/><rect class="af" x="12" y="5.5" width="3" height="3"/></symbol>
+<symbol id="ic-act-lift-stencil" viewBox="0 0 16 16"><title>Lift stencil</title><rect class="b" x="2.5" y="6.5" width="11" height="7" rx="1"/><path class="a" d="M8 5.5V1.5M5.6 3.9 8 1.5l2.4 2.4"/></symbol>
+<symbol id="ic-act-spacing" viewBox="0 0 16 16"><title>Spacing</title><rect class="af" x="1.5" y="5" width="4" height="6"/><rect class="af" x="10.5" y="5" width="4" height="6"/><path class="b" d="M6.5 8h3M6.5 8 8 6.5M6.5 8 8 9.5M9.5 8 8 6.5M9.5 8 8 9.5"/></symbol>
+<symbol id="ic-act-fill-on-create" viewBox="0 0 16 16"><title>Fill on create</title><path class="b" d="M3 13.5C1 7 6 2 12.5 3.5"/><path class="af" d="M4.2 12.3C3 7.7 6.5 4.2 11.3 4.9 7 6 5 8.5 4.2 12.3z"/></symbol>
+<symbol id="ic-act-select-on-create" viewBox="0 0 16 16"><title>Select on create</title><path class="b" d="M3 12.5C2 7 6 3.5 11 4.5"/><rect class="af" x="1.5" y="11" width="3" height="3"/><rect class="af" x="10" y="3" width="3" height="3"/><rect class="a" x="1.5" y="3" width="11.5" height="11" stroke-dasharray="2 1.6"/></symbol>
+<symbol id="ic-act-advanced" viewBox="0 0 16 16"><title>Advanced</title><path class="b" d="M4 2.5L4 13.5"/><path class="b" d="M8 2.5L8 13.5"/><path class="b" d="M12 2.5L12 13.5"/><circle class="af" cx="4" cy="5.5" r="1.8"/><circle class="af" cx="8" cy="9.5" r="1.8"/><circle class="af" cx="12" cy="6.5" r="1.8"/></symbol></svg>
+<!-- sprite:end -->
+
+<div class="win">
+
+  <!-- ========================================================= title bar -->
+  <div class="titlebar">
+    <span class="brand">just a…&nbsp;<em>ILLUSTRATION</em></span>
+    <div class="doctabs">
+      <div class="doctab on"><svg class="ic sm"><use href="#ic-std-new"/></svg>poster-draft.jai</div>
+      <div class="doctab"><svg class="ic sm"><use href="#ic-std-new"/></svg>logo-marks.jai</div>
+    </div>
+    <div class="wbtns">
+      <div class="wbtn">—</div><div class="wbtn">▢</div><div class="wbtn x">✕</div>
+    </div>
+  </div>
+
+  <!-- ========================================================== menu bar -->
+  <div class="row menubar">
+    <span>File</span><span>Edit</span><span>View</span><span>Insert</span>
+    <span>Format</span><span>Tools</span><span>Arrange</span><span>Window</span><span>Help</span>
+  </div>
+
+  <!-- ================================================= standard toolbar -->
+  <div class="row toolbar">
+    <div class="split"><div class="btn"><svg class="ic"><use href="#ic-std-new"/></svg></div><div class="arw"><i class="caret"></i></div></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-open"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-save"/></svg></div>
+    <div class="sep"></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-print"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-publish-pdf"/></svg></div>
+    <div class="split"><div class="btn"><svg class="ic"><use href="#ic-std-export"/></svg></div><div class="arw"><i class="caret"></i></div></div>
+    <div class="sep"></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-cut"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-copy"/></svg></div>
+    <div class="split"><div class="btn"><svg class="ic"><use href="#ic-std-paste"/></svg></div><div class="arw"><i class="caret"></i></div></div>
+    <div class="sep"></div>
+    <div class="split"><div class="btn"><svg class="ic"><use href="#ic-std-undo"/></svg></div><div class="arw"><i class="caret"></i></div></div>
+    <div class="split"><div class="btn"><svg class="ic"><use href="#ic-std-redo"/></svg></div><div class="arw"><i class="caret"></i></div></div>
+    <div class="sep"></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-bring-front"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-send-back"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-rotate-left"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-rotate-right"/></svg></div>
+    <div class="sep"></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-group"/></svg></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-ungroup"/></svg></div>
+    <div class="sep"></div>
+    <div class="split"><div class="btn"><svg class="ic"><use href="#ic-std-overlays"/></svg></div><div class="arw"><i class="caret"></i></div></div>
+    <div class="btn"><svg class="ic"><use href="#ic-std-options"/></svg></div>
+    <div class="spacer"></div>
+    <span class="lbl">Workspace</span>
+    <div class="fld drop" style="width:104px">Drawing <i class="caret"></i></div>
+  </div>
+
+  <!-- ================================================== context toolbar -->
+  <!-- Pencil tool active — docs/UI-SPEC.md §7.7, in table order -->
+  <div class="row context">
+    <svg class="ic" style="--icon-base:var(--icon-base-active);--icon-accent:var(--icon-accent-active)"><use href="#ic-tool-pencil"/></svg>
+    <span class="lbl" style="font-weight:600;color:var(--text)">Pencil</span>
+    <div class="sep"></div>
+
+    <span class="lbl">Smoothness</span>
+    <div class="fld" style="width:60px">40<div class="slidearw"><i class="caret" style="margin:0"></i></div></div>
+
+    <span class="lbl">Pressure</span>
+    <div class="fld drop" style="width:92px">Taper both <i class="caret"></i></div>
+
+    <div class="sep"></div>
+
+    <div class="sw" style="background:#2f4858" title="Line colour"></div>
+    <div class="fld drop" style="width:86px">Solid <i class="caret"></i></div>
+    <span class="lbl">Width</span>
+    <div class="fld" style="width:68px">1.5 <span class="u">pt</span><div class="slidearw"><i class="caret" style="margin:0"></i></div></div>
+    <span class="lbl">Opacity</span>
+    <div class="fld" style="width:60px">100<span class="u">%</span><div class="slidearw"><i class="caret" style="margin:0"></i></div></div>
+
+    <div class="sep"></div>
+
+    <div class="tgl" title="Fill on create"><svg class="ic"><use href="#ic-act-fill-on-create"/></svg></div>
+    <div class="tgl on" title="Select on create"><svg class="ic"><use href="#ic-act-select-on-create"/></svg></div>
+
+    <div class="spacer"></div>
+
+    <div class="btn" title="Close curve"><svg class="ic"><use href="#ic-curve-close"/></svg></div>
+    <div class="btn" title="Clean curves"><svg class="ic"><use href="#ic-curve-clean"/></svg></div>
+    <div class="sep"></div>
+    <div class="btn" title="More controls"><i class="caret"></i></div>
+  </div>
+
+  <!-- =============================================== tools / canvas / dock -->
+  <div class="mid">
+
+    <!-- ------------------------------------------------ drawing toolbar -->
+    <div class="toolcol">
+      <div class="tool btn" title="Pointer — V"><svg class="ic"><use href="#ic-tool-pointer"/></svg></div>
+      <div class="tool btn" title="Node — N"><svg class="ic"><use href="#ic-tool-node"/></svg></div>
+      <div class="tool btn" title="Rotate — R"><svg class="ic"><use href="#ic-tool-rotate"/></svg></div>
+      <div class="sep"></div>
+      <div class="tool btn" title="Pan — H"><svg class="ic"><use href="#ic-tool-pan"/></svg></div>
+      <div class="tool btn" title="Zoom — Z"><svg class="ic"><use href="#ic-tool-zoom"/></svg></div>
+      <div class="sep"></div>
+
+      <!-- Line Tools group, active, with its flyout shown open -->
+      <div class="tool btn tgl on fly" title="Line tools — P" style="position:relative">
+        <svg class="ic"><use href="#ic-tool-pencil"/></svg>
+        <div class="flyout" style="top:0">
+          <div class="btn tgl on"><svg class="ic"><use href="#ic-tool-pencil"/></svg></div>
+          <div class="btn"><svg class="ic"><use href="#ic-tool-pen"/></svg></div>
+          <div class="btn"><svg class="ic"><use href="#ic-tool-bspline"/></svg></div>
+          <div class="btn"><svg class="ic"><use href="#ic-tool-straight-line"/></svg></div>
+          <span class="tip">Line tools — Pencil · Pen · B‑Spline · Straight Line</span>
+        </div>
+      </div>
+
+      <div class="tool btn fly" title="Smart Shapes — Q"><svg class="ic"><use href="#ic-tool-smart-shape"/></svg></div>
+      <div class="tool btn" title="Shape Builder — U"><svg class="ic"><use href="#ic-tool-shape-builder"/></svg></div>
+      <div class="tool btn fly" title="Vector edit — E"><svg class="ic"><use href="#ic-tool-paint"/></svg></div>
+      <div class="sep"></div>
+      <div class="tool btn fly" title="Fill — G"><svg class="ic"><use href="#ic-tool-fill"/></svg></div>
+      <div class="tool btn" title="Colour Picker — I"><svg class="ic"><use href="#ic-tool-colour-picker"/></svg></div>
+      <div class="tool btn" title="Brush — B"><svg class="ic"><use href="#ic-tool-brush"/></svg></div>
+      <div class="sep"></div>
+      <div class="tool btn fly" title="Text — T"><svg class="ic"><use href="#ic-tool-artistic-text"/></svg></div>
+      <div class="sep"></div>
+      <div class="tool btn fly" title="Object tools — M"><svg class="ic"><use href="#ic-tool-replicate"/></svg></div>
+      <div class="tool btn" title="Shadow — S"><svg class="ic"><use href="#ic-tool-shadow"/></svg></div>
+      <div class="sep"></div>
+      <div class="tool btn fly" title="Connector — C"><svg class="ic"><use href="#ic-tool-connector"/></svg></div>
+      <div class="sep"></div>
+      <div class="tool btn" title="Insert picture — Shift+I"><svg class="ic"><use href="#ic-tool-insert-picture"/></svg></div>
+      <div class="tool btn" title="Filter effects — F"><svg class="ic"><use href="#ic-tool-filter-effects"/></svg></div>
+      <div class="tool btn" title="Presentation Camera — K"><svg class="ic"><use href="#ic-tool-presentation-camera"/></svg></div>
+    </div>
+
+    <!-- ------------------------------------------------------- canvas --- -->
+    <div class="canvaswrap">
+      <div class="rulercorner"></div>
+      <div class="ruler h" id="rh"></div>
+      <div class="ruler v" id="rv"></div>
+      <div class="canvas">
+        <div class="guide v" style="left:396px"></div>
+        <div class="guide h" style="top:246px"></div>
+
+        <div class="page">
+          <div class="margins"></div>
+
+          <!-- our own artwork, drawn for this mockup -->
+          <svg width="640" height="452" viewBox="0 0 640 452" style="position:absolute;inset:0">
+            <defs>
+              <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#3f8ef0"/><stop offset="1" stop-color="#7a5ff0"/>
+              </linearGradient>
+              <linearGradient id="g2" x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0" stop-color="#f0a93c"/><stop offset="1" stop-color="#f0434a"/>
+              </linearGradient>
+              <linearGradient id="g3" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#58c45c"/><stop offset="1" stop-color="#1f9e8a"/>
+              </linearGradient>
+            </defs>
+            <circle cx="214" cy="186" r="92" fill="url(#g1)"/>
+            <path d="M300 300 L430 300 L430 170 Z" fill="url(#g2)"/>
+            <rect x="330" y="86" width="150" height="86" rx="10" fill="url(#g3)" opacity=".85"/>
+            <path d="M96 356 C 176 268, 268 404, 360 330 S 520 268, 580 334"
+                  fill="none" stroke="#2f4858" stroke-width="3" stroke-linecap="round"/>
+            <path d="M556 54 l14 34 37 2 -28 24 9 36 -32 -20 -32 20 9 -36 -28 -24 37 -2z"
+                  fill="none" stroke="#2f4858" stroke-width="2.5" stroke-linejoin="round"/>
+            <text x="300" y="398" font-family="Inter, sans-serif" font-size="38" font-weight="700"
+                  fill="#2f4858" letter-spacing="-.02em">illustration</text>
+          </svg>
+
+          <!-- selection on the circle -->
+          <div class="selbox" style="left:118px;top:90px;width:192px;height:192px">
+            <div class="rot"></div>
+            <i class="nw"></i><i class="n"></i><i class="ne"></i><i class="e"></i>
+            <i class="se"></i><i class="s"></i><i class="sw"></i><i class="w"></i>
+          </div>
+          <div class="objbar" style="left:160px;top:294px">
+            <div class="btn"><svg class="ic"><use href="#ic-std-group"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-curve-convert"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-obj-contour"/></svg></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- -------------------------------------------------- studio dock --- -->
+    <div class="dock">
+
+      <!-- group 1 ------------------------------------------------------- -->
+      <div class="pgroup">
+        <div class="tabs">
+          <div class="tab on"><svg class="ic sm"><use href="#ic-panel-colour"/></svg>Colour</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-swatch"/></svg>Swatch</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-line"/></svg>Line</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-transparency"/></svg></div>
+          <div class="spacer"></div>
+          <div class="btn"><svg class="ic sm"><use href="#ic-act-menu"/></svg></div>
+          <div class="btn"><svg class="ic sm"><use href="#ic-act-collapse"/></svg></div>
+        </div>
+        <div class="pbody">
+          <div class="prow">
+            <div class="swpair">
+              <div class="sw l" style="background:#2f4858"></div>
+              <div class="sw f" style="background:#3f8ef0"></div>
+            </div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-link"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-swap"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-none"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-tool-colour-picker"/></svg></div>
+            <div class="spacer"></div>
+            <div class="fld drop" style="width:104px">HSL wheel <i class="caret"></i></div>
+          </div>
+          <div class="prow" style="align-items:flex-start;gap:var(--sp-5)">
+            <div class="wheel">
+              <div class="tri"></div>
+              <div class="pin" style="left:76px;top:36px"></div>
+              <div class="pin" style="left:40px;top:58px"></div>
+            </div>
+            <div style="flex:1 1 auto;display:flex;flex-direction:column;gap:var(--sp-3)">
+              <div class="fld" style="width:100%">#3F8EF0</div>
+              <div class="prow"><span class="lbl" style="width:42px">Opacity</span>
+                <div class="slider"><div class="trk alpha"></div><div class="thm" style="left:84%"></div></div>
+                <span class="lbl">100%</span>
+              </div>
+              <div class="prow"><span class="lbl" style="width:42px">Blend</span>
+                <div class="fld drop" style="flex:1 1 auto">Normal <i class="caret"></i></div>
+              </div>
+              <div class="prow"><span class="lbl" style="width:42px">Picked</span>
+                <div class="sw" style="background:#f0a93c"></div>
+                <div class="spacer"></div>
+                <div class="btn"><svg class="ic"><use href="#ic-act-add"/></svg></div>
+              </div>
+            </div>
+          </div>
+          <div class="swgrid">
+            <i style="background:#2f4858"></i><i style="background:#3f8ef0"></i>
+            <i style="background:#7a5ff0"></i><i style="background:#d94fd0"></i>
+            <i style="background:#f0434a"></i><i style="background:#f0a93c"></i>
+            <i style="background:#efe048"></i><i style="background:#58c45c"></i>
+            <i style="background:#1f9e8a"></i><i style="background:#ffffff"></i>
+          </div>
+        </div>
+      </div>
+
+      <div class="vsplit"></div>
+
+      <!-- group 2 ------------------------------------------------------- -->
+      <div class="pgroup">
+        <div class="tabs">
+          <div class="tab on"><svg class="ic sm"><use href="#ic-panel-brushes"/></svg>Brushes</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-styles"/></svg>Styles</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-gallery"/></svg>Gallery</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-stencils"/></svg></div>
+          <div class="spacer"></div>
+          <div class="btn"><svg class="ic sm"><use href="#ic-act-menu"/></svg></div>
+          <div class="btn"><svg class="ic sm"><use href="#ic-act-collapse"/></svg></div>
+        </div>
+        <div class="pbody">
+          <div class="prow">
+            <div class="fld drop" style="flex:1 1 auto">Natural media <i class="caret"></i></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-search"/></svg></div>
+          </div>
+          <div class="thumbs">
+            <div class="t on"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#2f4858" stroke-width="5" stroke-linecap="round"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#2f4858" stroke-width="2" stroke-linecap="round"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#2f4858" stroke-width="8" stroke-linecap="butt" opacity=".55"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#2f4858" stroke-width="6" stroke-dasharray="1 5" stroke-linecap="round"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#3f8ef0" stroke-width="7" stroke-linecap="round" opacity=".7"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 30c10-16 22 4 32-14" fill="none" stroke="#2f4858" stroke-width="3" stroke-dasharray="7 3"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#f0a93c" stroke-width="6" stroke-linecap="round"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><g fill="#2f4858"><circle cx="8" cy="26" r="2.4"/><circle cx="15" cy="21" r="1.6"/><circle cx="21" cy="24" r="2"/><circle cx="27" cy="17" r="1.4"/><circle cx="33" cy="13" r="2.2"/></g></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M4 28c8-14 24 6 32-12" fill="none" stroke="#58c45c" stroke-width="4" stroke-linecap="round"/></svg></div>
+            <div class="t"><svg width="40" height="40" viewBox="0 0 40 40"><path d="M5 27c9-13 23 5 31-11" fill="none" stroke="#2f4858" stroke-width="9" stroke-linecap="round" opacity=".25"/><path d="M5 27c9-13 23 5 31-11" fill="none" stroke="#2f4858" stroke-width="3" stroke-linecap="round"/></svg></div>
+          </div>
+          <div class="prow">
+            <div class="btn"><svg class="ic"><use href="#ic-act-add"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-remove"/></svg></div>
+            <div class="spacer"></div>
+            <span class="lbl">Round soft 8pt</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="vsplit"></div>
+
+      <!-- group 3 ------------------------------------------------------- -->
+      <div class="pgroup">
+        <div class="tabs">
+          <div class="tab on"><svg class="ic sm"><use href="#ic-panel-layers"/></svg>Layers</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-pages"/></svg>Pages</div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-arrange"/></svg></div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-align"/></svg></div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-transform"/></svg></div>
+          <div class="tab"><svg class="ic sm"><use href="#ic-panel-pressure"/></svg></div>
+          <div class="spacer"></div>
+          <div class="btn"><svg class="ic sm"><use href="#ic-act-menu"/></svg></div>
+        </div>
+        <div class="pbody">
+          <div class="prow">
+            <div class="tgl on" title="Edit all layers"><svg class="ic"><use href="#ic-panel-layers"/></svg></div>
+            <span class="lbl">Edit all layers</span>
+            <div class="spacer"></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-add"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-duplicate"/></svg></div>
+            <div class="btn"><svg class="ic"><use href="#ic-act-remove"/></svg></div>
+          </div>
+          <div class="tree">
+            <div class="tr">
+              <svg class="ic sm"><use href="#ic-act-expand"/></svg>
+              <svg class="ic sm"><use href="#ic-act-visible"/></svg>
+              <svg class="ic sm"><use href="#ic-act-unlocked"/></svg>
+              <i class="chip" style="background:#d94fd0"></i><span class="nm">Type</span><span class="ct">1</span>
+            </div>
+            <div class="tr on">
+              <svg class="ic sm"><use href="#ic-act-collapse"/></svg>
+              <svg class="ic sm"><use href="#ic-act-visible"/></svg>
+              <svg class="ic sm"><use href="#ic-act-unlocked"/></svg>
+              <i class="chip" style="background:#3f8ef0"></i><span class="nm">Shapes</span><span class="ct">4</span>
+            </div>
+            <div class="tr child"><svg class="ic sm"><use href="#ic-shape-ellipse"/></svg><span class="nm">Blue disc</span></div>
+            <div class="tr child"><svg class="ic sm"><use href="#ic-shape-triangle"/></svg><span class="nm">Wedge</span></div>
+            <div class="tr child"><svg class="ic sm"><use href="#ic-shape-rounded"/></svg><span class="nm">Panel</span></div>
+            <div class="tr child"><svg class="ic sm"><use href="#ic-shape-star"/></svg><span class="nm">Star outline</span></div>
+            <div class="tr">
+              <svg class="ic sm"><use href="#ic-act-expand"/></svg>
+              <svg class="ic sm"><use href="#ic-act-visible"/></svg>
+              <svg class="ic sm"><use href="#ic-act-locked"/></svg>
+              <i class="chip" style="background:#58c45c"></i><span class="nm">Sketch</span><span class="ct">2</span>
+            </div>
+            <div class="tr">
+              <svg class="ic sm"><use href="#ic-act-expand"/></svg>
+              <svg class="ic sm"><use href="#ic-act-hidden"/></svg>
+              <svg class="ic sm"><use href="#ic-act-unlocked"/></svg>
+              <i class="chip" style="background:#929ca8"></i><span class="nm">Background</span><span class="ct">1</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================== bottom dock --- -->
+  <div class="botgrip"></div>
+
+  <!-- ====================================================== status bar --- -->
+  <div class="row statusbar">
+    <svg class="ic sm"><use href="#ic-tool-pointer"/></svg>
+    <span>142.0, 88.5 mm</span>
+    <div class="sep"></div>
+    <span>W 64.0 &times; H 64.0 mm</span>
+    <div class="sep"></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-act-first-page"/></svg></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-act-prev-page"/></svg></div>
+    <div class="fld pagefld" style="width:52px">1 / 4</div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-act-next-page"/></svg></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-act-last-page"/></svg></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-act-add-page"/></svg></div>
+    <div class="sep"></div>
+    <div class="tgl" style="width:20px;height:20px"><svg class="ic sm"><use href="#ic-act-grid"/></svg></div>
+    <div class="tgl on" style="width:20px;height:20px"><svg class="ic sm"><use href="#ic-act-guides"/></svg></div>
+    <div class="tgl on" style="width:20px;height:20px"><svg class="ic sm"><use href="#ic-act-snap"/></svg></div>
+    <div class="spacer"></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-std-zoom-out"/></svg></div>
+    <div class="slider zoomslider"><div class="trk"></div><div class="thm" style="left:46%"></div></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-std-zoom-in"/></svg></div>
+    <div class="fld drop" style="width:70px;height:18px">100% <i class="caret"></i></div>
+    <div class="btn"><svg class="ic sm"><use href="#ic-std-fit-page"/></svg></div>
+  </div>
+
+  <!-- ======================================================== hint bar --- -->
+  <div class="hintbar">
+    Drag to draw a freehand line. Raise Smoothness for fewer nodes; hold Shift to constrain.
+    <span class="slot">Autosaved 2 min ago</span>
+  </div>
+</div>
+
+<div class="notes">
+  <h1>Shell mockup</h1>
+  <p>Static. 1440&times;900 at 100% scale. Metrics, control types and ordering
+     follow <code>docs/UI-SPEC.md</code>; every colour, size and font comes from
+     <code>mockups/tokens.css</code>.</p>
+
+  <h2>Regions</h2>
+  <p>title&nbsp;30 · menu&nbsp;24 · standard&nbsp;32 · context&nbsp;32 ·
+     tool column&nbsp;34 · rulers&nbsp;20 · studio&nbsp;272 ·
+     bottom grip&nbsp;12 · status&nbsp;24 · hint&nbsp;22</p>
+
+  <h2>Shown here</h2>
+  <p>Pencil is the active tool, so the context toolbar is its full control set
+     (spec §7.7) — Smoothness, Pressure, line colour/style/width/opacity,
+     Fill‑on‑Create, Select‑on‑Create, and the two curve actions pinned right.
+     Pick a different tool and this entire row is replaced.</p>
+  <p>The Line Tools flyout is drawn open beside its button to show flyout
+     behaviour: four members, the chosen one becomes the button's face.</p>
+  <p>Studio dock holds three tab groups — Colour/Swatch/Line/Transparency,
+     Brushes/Styles/Gallery/Stencils, Layers/Pages/Arrange/Align/Transform/Pressure.
+     The bottom dock is collapsed to its grip; it opens with Frames, Storyboard
+     or Slides depending on document mode.</p>
+
+  <h2>Not shown</h2>
+  <p>Dark theme, the collapsed 26px dock rail, floating panels, the four modal
+     studios, and the bottom dock expanded. All specified in
+     <code>docs/UI-SPEC.md</code> §11–§14.</p>
+</div>
+
+<script>
+/* Open with #dark to check the dark token set. The mockup is otherwise static. */
+if (location.hash === '#dark') document.documentElement.dataset.theme = 'dark';
+
+/* Ruler ticks — the only script in the file, and purely cosmetic. */
+(function () {
+  const h = document.getElementById('rh'), v = document.getElementById('rv');
+  const pageL = 237, pageT = 126, pxPerMm = 640 / 210;  // A4 landscape width across 640px
+  for (let mm = -80; mm <= 320; mm += 5) {
+    const x = Math.round(pageL + mm * pxPerMm);
+    if (x < 0 || x > 1114) continue;
+    const maj = mm % 20 === 0;
+    const t = document.createElement('i');
+    t.style.left = x + 'px'; if (maj) t.className = 'maj';
+    h.appendChild(t);
+    if (maj) { const b = document.createElement('b'); b.style.left = x + 'px'; b.textContent = mm; h.appendChild(b); }
+  }
+  for (let mm = -40; mm <= 240; mm += 5) {
+    const y = Math.round(pageT + mm * pxPerMm);
+    if (y < 0 || y > 704) continue;
+    const maj = mm % 20 === 0;
+    const t = document.createElement('i');
+    t.style.top = y + 'px'; if (maj) t.className = 'maj';
+    v.appendChild(t);
+    if (maj) { const b = document.createElement('b'); b.style.top = y + 'px'; b.textContent = mm; v.appendChild(b); }
+  }
+  const ch = document.createElement('i'); ch.className = 'cursor';
+  ch.style.left = '480px'; h.appendChild(ch);
+  const cv = document.createElement('i'); cv.className = 'cursor';
+  cv.style.top = '342px'; v.appendChild(cv);
+})();
+</script>
+</body>
+</html>

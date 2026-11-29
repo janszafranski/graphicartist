@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Lift stencil" shape-rendering="geometricPrecision"><title>Lift stencil</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="b" x="2.5" y="6.5" width="11" height="7" rx="1"/><path class="a" d="M8 5.5V1.5M5.6 3.9 8 1.5l2.4 2.4"/></svg>

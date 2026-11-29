@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Transform" shape-rendering="geometricPrecision"><title>Transform</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="b" x="3.5" y="3.5" width="9" height="9" stroke-dasharray="2 1.6"/><rect class="af" x="2" y="2" width="3" height="3"/><rect class="af" x="11" y="2" width="3" height="3"/><rect class="af" x="2" y="11" width="3" height="3"/><rect class="af" x="11" y="11" width="3" height="3"/></svg>

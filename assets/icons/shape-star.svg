@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Star" shape-rendering="geometricPrecision"><title>Star</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><polygon class="b" points="8,1.8 9.8,6.4 14.6,6.6 10.8,9.6 12.2,14.2 8,11.5 3.8,14.2 5.2,9.6 1.4,6.6 6.2,6.4"/></svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="B-Spline" shape-rendering="geometricPrecision"><title>B-Spline</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M2.5 12.5 5.5 3.5 10.5 12.5 13.5 4.5" stroke-dasharray="2 1.6"/><path class="a" d="M2.5 12.5C4.5 8 6.5 8.5 8 10c1.5 1.5 3.5-3 5.5-5.5"/><rect class="bf" x="1.6" y="11.6" width="1.8" height="1.8"/><rect class="bf" x="12.6" y="3.6" width="1.8" height="1.8"/></svg>

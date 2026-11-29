@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Transparency" shape-rendering="geometricPrecision"><title>Transparency</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><rect class="af" x="8" y="3" width="2.75" height="2.75"/><rect class="af" x="10.75" y="5.75" width="2.75" height="2.75"/><rect class="af" x="5.25" y="5.75" width="2.75" height="2.75"/><rect class="af" x="8" y="8.5" width="2.75" height="2.75"/><rect class="af" x="10.75" y="11.25" width="2.25" height="2.25"/><rect class="af" x="5.25" y="11.25" width="2.25" height="2.25"/><rect class="af" x="2.75" y="8.5" width="2.5" height="2.75"/><path class="b" d="M2.5 13.5L13.5 2.5"/></svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Distribute vertically" shape-rendering="geometricPrecision"><title>Distribute vertically</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="af" x="4" y="1.5" width="8" height="3"/><rect class="af" x="4" y="6.5" width="8" height="3"/><rect class="af" x="4" y="11.5" width="8" height="3"/><path class="b" d="M1.5 5.5L14.5 5.5" stroke-dasharray="2 1.6"/><path class="b" d="M1.5 10.5L14.5 10.5" stroke-dasharray="2 1.6"/></svg>

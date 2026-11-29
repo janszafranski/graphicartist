@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Styles" shape-rendering="geometricPrecision"><title>Styles</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><circle class="b" cx="8" cy="8" r="5.5"/><path class="af" d="M8 4.2a3.8 3.8 0 0 1 0 7.6z"/><path class="a" d="M12.6 1.5 13.2 3.1 14.8 3.7 13.2 4.3 12.6 5.9 12 4.3 10.4 3.7 12 3.1z"/></svg>

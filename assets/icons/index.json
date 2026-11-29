@@ -1,0 +1,1136 @@
+[
+  {
+    "name": "tool-pointer",
+    "category": "tool",
+    "label": "Pointer",
+    "hint": "Select, move, resize and rotate objects"
+  },
+  {
+    "name": "tool-node",
+    "category": "tool",
+    "label": "Node",
+    "hint": "Edit nodes, segments and control handles"
+  },
+  {
+    "name": "tool-rotate",
+    "category": "tool",
+    "label": "Rotate",
+    "hint": "Rotate and shear around a movable centre"
+  },
+  {
+    "name": "tool-pan",
+    "category": "tool",
+    "label": "Pan",
+    "hint": "Drag to scroll the page"
+  },
+  {
+    "name": "tool-zoom",
+    "category": "tool",
+    "label": "Zoom",
+    "hint": "Click to zoom in, drag a region to zoom to it"
+  },
+  {
+    "name": "tool-pencil",
+    "category": "tool",
+    "label": "Pencil",
+    "hint": "Draw a freehand line; set Smoothness on the context toolbar"
+  },
+  {
+    "name": "tool-pen",
+    "category": "tool",
+    "label": "Pen",
+    "hint": "Draw Bézier segments in Smooth, Smart or Line mode"
+  },
+  {
+    "name": "tool-bspline",
+    "category": "tool",
+    "label": "B-Spline",
+    "hint": "Draw a curve from a control polygon; Alt clamps a point"
+  },
+  {
+    "name": "tool-straight-line",
+    "category": "tool",
+    "label": "Straight line",
+    "hint": "Drag to draw a straight line"
+  },
+  {
+    "name": "tool-smart-shape",
+    "category": "tool",
+    "label": "Smart Shapes",
+    "hint": "Parametric shapes with on-canvas slider handles"
+  },
+  {
+    "name": "shape-square",
+    "category": "shape",
+    "label": "Square",
+    "hint": ""
+  },
+  {
+    "name": "shape-rounded",
+    "category": "shape",
+    "label": "Rounded square",
+    "hint": ""
+  },
+  {
+    "name": "shape-ellipse",
+    "category": "shape",
+    "label": "Ellipse",
+    "hint": ""
+  },
+  {
+    "name": "shape-triangle",
+    "category": "shape",
+    "label": "Triangle",
+    "hint": ""
+  },
+  {
+    "name": "shape-pentagon",
+    "category": "shape",
+    "label": "Pentagon",
+    "hint": ""
+  },
+  {
+    "name": "shape-star",
+    "category": "shape",
+    "label": "Star",
+    "hint": ""
+  },
+  {
+    "name": "shape-arrow",
+    "category": "shape",
+    "label": "Arrow",
+    "hint": ""
+  },
+  {
+    "name": "shape-heart",
+    "category": "shape",
+    "label": "Heart",
+    "hint": ""
+  },
+  {
+    "name": "shape-spiral",
+    "category": "shape",
+    "label": "Spiral",
+    "hint": ""
+  },
+  {
+    "name": "shape-arc",
+    "category": "shape",
+    "label": "Arc",
+    "hint": ""
+  },
+  {
+    "name": "shape-cross",
+    "category": "shape",
+    "label": "Cross",
+    "hint": ""
+  },
+  {
+    "name": "shape-bubble",
+    "category": "shape",
+    "label": "Speech bubble",
+    "hint": ""
+  },
+  {
+    "name": "shape-lightning",
+    "category": "shape",
+    "label": "Lightning",
+    "hint": ""
+  },
+  {
+    "name": "shape-crescent",
+    "category": "shape",
+    "label": "Crescent",
+    "hint": ""
+  },
+  {
+    "name": "tool-shape-builder",
+    "category": "tool",
+    "label": "Shape Builder",
+    "hint": "Drag across shapes to add them; Alt-click an area to subtract"
+  },
+  {
+    "name": "tool-flood",
+    "category": "tool",
+    "label": "Flood",
+    "hint": "Click an enclosed area to flood it as a new closed shape"
+  },
+  {
+    "name": "tool-erase",
+    "category": "tool",
+    "label": "Erase",
+    "hint": "Drag to erase part of the selected object"
+  },
+  {
+    "name": "tool-paint",
+    "category": "tool",
+    "label": "Freeform Paint",
+    "hint": "Drag to grow the selected object's boundary"
+  },
+  {
+    "name": "tool-knife",
+    "category": "tool",
+    "label": "Knife",
+    "hint": "Drag across objects to cut them; Shift for a straight cut"
+  },
+  {
+    "name": "tool-crop",
+    "category": "tool",
+    "label": "Crop",
+    "hint": "Crop or clip the selection to a shape"
+  },
+  {
+    "name": "tool-fill",
+    "category": "tool",
+    "label": "Fill",
+    "hint": "Drag on the object to set the gradient fill path"
+  },
+  {
+    "name": "tool-transparency",
+    "category": "tool",
+    "label": "Transparency",
+    "hint": "Drag on the object to set the transparency path"
+  },
+  {
+    "name": "tool-colour-picker",
+    "category": "tool",
+    "label": "Colour Picker",
+    "hint": "Sample a colour from the page or the screen"
+  },
+  {
+    "name": "tool-brush",
+    "category": "tool",
+    "label": "Brush",
+    "hint": "Drag to paint a brush stroke"
+  },
+  {
+    "name": "tool-artistic-text",
+    "category": "tool",
+    "label": "Artistic text",
+    "hint": "Click to type, or drag to size the text"
+  },
+  {
+    "name": "tool-frame-text",
+    "category": "tool",
+    "label": "Frame text",
+    "hint": "Drag to create a text frame"
+  },
+  {
+    "name": "tool-blend",
+    "category": "tool",
+    "label": "Blend",
+    "hint": "Drag from one object to another to blend between them"
+  },
+  {
+    "name": "tool-shadow",
+    "category": "tool",
+    "label": "Shadow",
+    "hint": "Drag from the object to place a drop shadow"
+  },
+  {
+    "name": "tool-replicate",
+    "category": "tool",
+    "label": "Replicate",
+    "hint": "Drag a corner handle to lay out rows and columns of copies"
+  },
+  {
+    "name": "tool-clone",
+    "category": "tool",
+    "label": "Clone selection",
+    "hint": "Drop numbered copies of the selection"
+  },
+  {
+    "name": "tool-dimension",
+    "category": "tool",
+    "label": "Dimension",
+    "hint": "Draw a dimension line with a live measurement label"
+  },
+  {
+    "name": "dim-auto",
+    "category": "tool",
+    "label": "Auto dimension line",
+    "hint": "Dimension line in any direction, label placed automatically"
+  },
+  {
+    "name": "dim-horizontal",
+    "category": "tool",
+    "label": "Horizontal dimension line",
+    "hint": "Horizontal dimension line with extension lines"
+  },
+  {
+    "name": "dim-vertical",
+    "category": "tool",
+    "label": "Vertical dimension line",
+    "hint": "Vertical dimension line with extension lines"
+  },
+  {
+    "name": "dim-slanted",
+    "category": "tool",
+    "label": "Slanted dimension line",
+    "hint": "Diagonal dimension line"
+  },
+  {
+    "name": "dim-angular",
+    "category": "tool",
+    "label": "Angular dimension line",
+    "hint": "Measure the angle formed by three points"
+  },
+  {
+    "name": "tool-connector",
+    "category": "tool",
+    "label": "Connector",
+    "hint": "Draw a connector that stays attached to both objects"
+  },
+  {
+    "name": "tool-insert-picture",
+    "category": "tool",
+    "label": "Insert picture",
+    "hint": "Place a picture, linked or embedded"
+  },
+  {
+    "name": "tool-filter-effects",
+    "category": "tool",
+    "label": "Filter effects",
+    "hint": "Open the live 2D and 3D filter effect stack"
+  },
+  {
+    "name": "tool-presentation-camera",
+    "category": "tool",
+    "label": "Presentation Camera",
+    "hint": "Place slides as camera positions and pan between them"
+  },
+  {
+    "name": "std-new",
+    "category": "std",
+    "label": "New drawing",
+    "hint": "Start a new drawing"
+  },
+  {
+    "name": "std-open",
+    "category": "std",
+    "label": "Open",
+    "hint": "Open an existing drawing"
+  },
+  {
+    "name": "std-save",
+    "category": "std",
+    "label": "Save",
+    "hint": "Save the current drawing"
+  },
+  {
+    "name": "std-print",
+    "category": "std",
+    "label": "Print",
+    "hint": "Print, or open interactive Print/PDF Preview"
+  },
+  {
+    "name": "std-publish-pdf",
+    "category": "std",
+    "label": "Publish PDF",
+    "hint": "Publish as PDF, including the PDF/X profiles"
+  },
+  {
+    "name": "std-export",
+    "category": "std",
+    "label": "Export",
+    "hint": "Export the page, selection or a custom area"
+  },
+  {
+    "name": "std-cut",
+    "category": "std",
+    "label": "Cut",
+    "hint": "Cut the selection to the clipboard"
+  },
+  {
+    "name": "std-copy",
+    "category": "std",
+    "label": "Copy",
+    "hint": "Copy the selection to the clipboard"
+  },
+  {
+    "name": "std-paste",
+    "category": "std",
+    "label": "Paste",
+    "hint": "Paste from the clipboard"
+  },
+  {
+    "name": "std-undo",
+    "category": "std",
+    "label": "Undo",
+    "hint": "Undo the last operation"
+  },
+  {
+    "name": "std-redo",
+    "category": "std",
+    "label": "Redo",
+    "hint": "Redo the last undone operation"
+  },
+  {
+    "name": "std-zoom-in",
+    "category": "std",
+    "label": "Zoom in",
+    "hint": "Zoom in"
+  },
+  {
+    "name": "std-zoom-out",
+    "category": "std",
+    "label": "Zoom out",
+    "hint": "Zoom out"
+  },
+  {
+    "name": "std-fit-page",
+    "category": "std",
+    "label": "Fit page",
+    "hint": "Fit the whole page in the window"
+  },
+  {
+    "name": "std-bring-front",
+    "category": "std",
+    "label": "Bring to front",
+    "hint": "Move the selection to the front of its layer"
+  },
+  {
+    "name": "std-send-back",
+    "category": "std",
+    "label": "Send to back",
+    "hint": "Move the selection to the back of its layer"
+  },
+  {
+    "name": "std-forward-one",
+    "category": "std",
+    "label": "Forward one",
+    "hint": "Move the selection one step toward the front"
+  },
+  {
+    "name": "std-back-one",
+    "category": "std",
+    "label": "Back one",
+    "hint": "Move the selection one step toward the back"
+  },
+  {
+    "name": "std-rotate-left",
+    "category": "std",
+    "label": "Rotate left 90°",
+    "hint": "Rotate the selection 90° anticlockwise"
+  },
+  {
+    "name": "std-rotate-right",
+    "category": "std",
+    "label": "Rotate right 90°",
+    "hint": "Rotate the selection 90° clockwise"
+  },
+  {
+    "name": "std-flip-h",
+    "category": "std",
+    "label": "Flip horizontally",
+    "hint": "Mirror the selection left to right"
+  },
+  {
+    "name": "std-flip-v",
+    "category": "std",
+    "label": "Flip vertically",
+    "hint": "Mirror the selection top to bottom"
+  },
+  {
+    "name": "std-group",
+    "category": "std",
+    "label": "Group",
+    "hint": "Group the selected objects"
+  },
+  {
+    "name": "std-ungroup",
+    "category": "std",
+    "label": "Ungroup",
+    "hint": "Turn the group back into a multiple selection"
+  },
+  {
+    "name": "std-overlays",
+    "category": "std",
+    "label": "Overlays",
+    "hint": "Show the export or print overlay"
+  },
+  {
+    "name": "std-options",
+    "category": "std",
+    "label": "Options",
+    "hint": "Open application preferences"
+  },
+  {
+    "name": "std-startup",
+    "category": "std",
+    "label": "Startup Assistant",
+    "hint": "New, open recent, templates and learning"
+  },
+  {
+    "name": "std-page-setup",
+    "category": "std",
+    "label": "Page setup",
+    "hint": "Page size, orientation and margins"
+  },
+  {
+    "name": "std-drawing-scale",
+    "category": "std",
+    "label": "Drawing scale options",
+    "hint": "Set the ratio between page units and ruler units"
+  },
+  {
+    "name": "node-sharp",
+    "category": "node",
+    "label": "Sharp corner",
+    "hint": "Segments either side of the node are independent"
+  },
+  {
+    "name": "node-smooth",
+    "category": "node",
+    "label": "Smooth corner",
+    "hint": "Same slope either side, independent depth"
+  },
+  {
+    "name": "node-symmetric",
+    "category": "node",
+    "label": "Symmetric corner",
+    "hint": "Same slope and depth either side"
+  },
+  {
+    "name": "node-smart",
+    "category": "node",
+    "label": "Smart corner",
+    "hint": "Slope and depth fitted automatically"
+  },
+  {
+    "name": "node-add",
+    "category": "node",
+    "label": "Add node",
+    "hint": "Click a segment to add a node"
+  },
+  {
+    "name": "node-delete",
+    "category": "node",
+    "label": "Delete node",
+    "hint": "Remove the selected node"
+  },
+  {
+    "name": "curve-join",
+    "category": "node",
+    "label": "Join curves",
+    "hint": "Join two open curves at their end nodes"
+  },
+  {
+    "name": "curve-break",
+    "category": "node",
+    "label": "Break curve",
+    "hint": "Split the curve at the selected node"
+  },
+  {
+    "name": "curve-close",
+    "category": "node",
+    "label": "Close curve",
+    "hint": "Close the curve with a straight segment"
+  },
+  {
+    "name": "curve-reverse",
+    "category": "node",
+    "label": "Reverse curve",
+    "hint": "Reverse the curve's direction"
+  },
+  {
+    "name": "curve-convert",
+    "category": "node",
+    "label": "Convert to curves",
+    "hint": "Convert the shape or text to editable curves"
+  },
+  {
+    "name": "curve-clean",
+    "category": "node",
+    "label": "Clean curves",
+    "hint": "Remove unnecessary nodes and smooth the outline"
+  },
+  {
+    "name": "curve-clamp",
+    "category": "node",
+    "label": "Clamp curve",
+    "hint": "Clamp control points for sharp corners and straight runs"
+  },
+  {
+    "name": "curve-unclamp",
+    "category": "node",
+    "label": "Unclamp curve",
+    "hint": "Release clamped control points"
+  },
+  {
+    "name": "bool-add",
+    "category": "bool",
+    "label": "Add",
+    "hint": "Union of the selected shapes"
+  },
+  {
+    "name": "bool-subtract",
+    "category": "bool",
+    "label": "Subtract",
+    "hint": "Subtract the front shape from the back shape"
+  },
+  {
+    "name": "bool-intersect",
+    "category": "bool",
+    "label": "Intersect",
+    "hint": "Keep only the overlapping area"
+  },
+  {
+    "name": "bool-exclude",
+    "category": "bool",
+    "label": "Exclude",
+    "hint": "Keep everything except the overlap"
+  },
+  {
+    "name": "bool-divide",
+    "category": "bool",
+    "label": "Divide",
+    "hint": "Split the shapes into their separate regions"
+  },
+  {
+    "name": "obj-contour",
+    "category": "bool",
+    "label": "Create contour",
+    "hint": "Tiered inner or outer copies with a greyscale ramp"
+  },
+  {
+    "name": "obj-smart-sizing",
+    "category": "bool",
+    "label": "Smart sizing",
+    "hint": "Scale, rotate or shear a selection proportionally"
+  },
+  {
+    "name": "align-left",
+    "category": "align",
+    "label": "Align left",
+    "hint": "Align the selection to its left edge"
+  },
+  {
+    "name": "align-centre-h",
+    "category": "align",
+    "label": "Centre horizontally",
+    "hint": "Centre the selection horizontally"
+  },
+  {
+    "name": "align-right",
+    "category": "align",
+    "label": "Align right",
+    "hint": "Align the selection to its right edge"
+  },
+  {
+    "name": "align-top",
+    "category": "align",
+    "label": "Align top",
+    "hint": "Align the selection to its top edge"
+  },
+  {
+    "name": "align-centre-v",
+    "category": "align",
+    "label": "Centre vertically",
+    "hint": "Centre the selection vertically"
+  },
+  {
+    "name": "align-bottom",
+    "category": "align",
+    "label": "Align bottom",
+    "hint": "Align the selection to its bottom edge"
+  },
+  {
+    "name": "distribute-h",
+    "category": "align",
+    "label": "Distribute horizontally",
+    "hint": "Space the selection evenly left to right"
+  },
+  {
+    "name": "distribute-v",
+    "category": "align",
+    "label": "Distribute vertically",
+    "hint": "Space the selection evenly top to bottom"
+  },
+  {
+    "name": "text-bold",
+    "category": "text",
+    "label": "Bold",
+    "hint": "Bold"
+  },
+  {
+    "name": "text-italic",
+    "category": "text",
+    "label": "Italic",
+    "hint": "Italic"
+  },
+  {
+    "name": "text-underline",
+    "category": "text",
+    "label": "Underline",
+    "hint": "Underline"
+  },
+  {
+    "name": "text-superscript",
+    "category": "text",
+    "label": "Superscript",
+    "hint": "Superscript"
+  },
+  {
+    "name": "text-subscript",
+    "category": "text",
+    "label": "Subscript",
+    "hint": "Subscript"
+  },
+  {
+    "name": "text-align-left",
+    "category": "text",
+    "label": "Align left",
+    "hint": "Left-align the paragraph"
+  },
+  {
+    "name": "text-align-centre",
+    "category": "text",
+    "label": "Centre",
+    "hint": "Centre the paragraph"
+  },
+  {
+    "name": "text-align-right",
+    "category": "text",
+    "label": "Align right",
+    "hint": "Right-align the paragraph"
+  },
+  {
+    "name": "text-align-justify",
+    "category": "text",
+    "label": "Justify",
+    "hint": "Justify the paragraph"
+  },
+  {
+    "name": "text-bullets",
+    "category": "text",
+    "label": "Bullets",
+    "hint": "Bulleted list"
+  },
+  {
+    "name": "text-numbering",
+    "category": "text",
+    "label": "Numbering",
+    "hint": "Numbered list"
+  },
+  {
+    "name": "text-path",
+    "category": "text",
+    "label": "Preset text paths",
+    "hint": "Flow the text along a preset curve"
+  },
+  {
+    "name": "text-edit-window",
+    "category": "text",
+    "label": "Edit text window",
+    "hint": "Edit the story in a separate window"
+  },
+  {
+    "name": "text-fit",
+    "category": "text",
+    "label": "Text fitting",
+    "hint": "Autofit the text to its frame"
+  },
+  {
+    "name": "panel-colour",
+    "category": "panel",
+    "label": "Colour",
+    "hint": "HSL wheel and sliders, opacity and blend mode"
+  },
+  {
+    "name": "panel-swatch",
+    "category": "panel",
+    "label": "Swatch",
+    "hint": "Document, standard, themed and custom palettes"
+  },
+  {
+    "name": "panel-line",
+    "category": "panel",
+    "label": "Line",
+    "hint": "Weight, dash, caps, joins, arrowheads, brush stroke"
+  },
+  {
+    "name": "panel-transparency",
+    "category": "panel",
+    "label": "Transparency",
+    "hint": "Gradient and bitmap transparency galleries"
+  },
+  {
+    "name": "panel-brushes",
+    "category": "panel",
+    "label": "Brushes",
+    "hint": "Natural media, spray, photo and edge brushes"
+  },
+  {
+    "name": "panel-styles",
+    "category": "panel",
+    "label": "Styles",
+    "hint": "Graphic style galleries, Bevel & Emboss, Feather Edge"
+  },
+  {
+    "name": "panel-gallery",
+    "category": "panel",
+    "label": "Gallery",
+    "hint": "Ready-made design objects and My Designs"
+  },
+  {
+    "name": "panel-stencils",
+    "category": "panel",
+    "label": "Stencils",
+    "hint": "Stencil sheets to paint through, then lift"
+  },
+  {
+    "name": "panel-layers",
+    "category": "panel",
+    "label": "Layers",
+    "hint": "Add, reorder, lock, hide and rename layers"
+  },
+  {
+    "name": "panel-pages",
+    "category": "panel",
+    "label": "Pages",
+    "hint": "Page thumbnails, add, delete, reorder, master pages"
+  },
+  {
+    "name": "panel-align",
+    "category": "panel",
+    "label": "Align",
+    "hint": "Align and distribute, with spacing and page options"
+  },
+  {
+    "name": "panel-arrange",
+    "category": "panel",
+    "label": "Arrange",
+    "hint": "Z-order depth slider, join tools, rotate presets"
+  },
+  {
+    "name": "panel-transform",
+    "category": "panel",
+    "label": "Transform",
+    "hint": "Numeric X, Y, W, H, rotation and shear"
+  },
+  {
+    "name": "panel-pressure",
+    "category": "panel",
+    "label": "Pressure",
+    "hint": "Pressure profile curve for tablet and simulated input"
+  },
+  {
+    "name": "panel-frames",
+    "category": "panel",
+    "label": "Frames",
+    "hint": "Stopframe animation frames, onion skinning, preview"
+  },
+  {
+    "name": "panel-storyboard",
+    "category": "panel",
+    "label": "Storyboard",
+    "hint": "Keyframe timeline, tweening, per-object keyframes"
+  },
+  {
+    "name": "panel-slides",
+    "category": "panel",
+    "label": "Slides",
+    "hint": "Presentation slides, transitions, hold times, reveals"
+  },
+  {
+    "name": "panel-easing",
+    "category": "panel",
+    "label": "Easing",
+    "hint": "Editable easing envelopes between key objects"
+  },
+  {
+    "name": "panel-images",
+    "category": "panel",
+    "label": "Images",
+    "hint": "Photos in the drawing, for the Photo Filters stack"
+  },
+  {
+    "name": "panel-actions",
+    "category": "panel",
+    "label": "Actions",
+    "hint": "Event actions on objects and keyframes"
+  },
+  {
+    "name": "act-add",
+    "category": "act",
+    "label": "Add",
+    "hint": "Add a new item"
+  },
+  {
+    "name": "act-remove",
+    "category": "act",
+    "label": "Delete",
+    "hint": "Delete the selected item"
+  },
+  {
+    "name": "act-duplicate",
+    "category": "act",
+    "label": "Duplicate",
+    "hint": "Duplicate the selected item"
+  },
+  {
+    "name": "act-visible",
+    "category": "act",
+    "label": "Visible",
+    "hint": "Hide or show this item"
+  },
+  {
+    "name": "act-hidden",
+    "category": "act",
+    "label": "Hidden",
+    "hint": "This item is hidden"
+  },
+  {
+    "name": "act-locked",
+    "category": "act",
+    "label": "Locked",
+    "hint": "This item is locked"
+  },
+  {
+    "name": "act-unlocked",
+    "category": "act",
+    "label": "Unlocked",
+    "hint": "Lock this item"
+  },
+  {
+    "name": "act-link",
+    "category": "act",
+    "label": "Link",
+    "hint": "Link line and fill, or link two frames"
+  },
+  {
+    "name": "act-unlink",
+    "category": "act",
+    "label": "Unlink",
+    "hint": "Break the link"
+  },
+  {
+    "name": "act-none",
+    "category": "act",
+    "label": "None",
+    "hint": "No line or no fill"
+  },
+  {
+    "name": "act-swap",
+    "category": "act",
+    "label": "Swap line and fill",
+    "hint": "Exchange the line and fill colours"
+  },
+  {
+    "name": "act-menu",
+    "category": "act",
+    "label": "Panel menu",
+    "hint": "Panel options"
+  },
+  {
+    "name": "act-close",
+    "category": "act",
+    "label": "Close",
+    "hint": "Close"
+  },
+  {
+    "name": "act-float",
+    "category": "act",
+    "label": "Float",
+    "hint": "Undock this panel into a floating window"
+  },
+  {
+    "name": "act-dock",
+    "category": "act",
+    "label": "Re-dock",
+    "hint": "Dock this panel back into the Studio"
+  },
+  {
+    "name": "act-collapse",
+    "category": "act",
+    "label": "Collapse",
+    "hint": "Collapse this panel"
+  },
+  {
+    "name": "act-expand",
+    "category": "act",
+    "label": "Expand",
+    "hint": "Expand this panel"
+  },
+  {
+    "name": "act-chev-right",
+    "category": "act",
+    "label": "More",
+    "hint": "Reveal"
+  },
+  {
+    "name": "act-chev-left",
+    "category": "act",
+    "label": "Back",
+    "hint": "Previous"
+  },
+  {
+    "name": "act-dropdown",
+    "category": "act",
+    "label": "Dropdown",
+    "hint": "Open the list"
+  },
+  {
+    "name": "act-slider-flyout",
+    "category": "act",
+    "label": "Slider",
+    "hint": "Click the arrow for a slider"
+  },
+  {
+    "name": "act-grip",
+    "category": "act",
+    "label": "Drag",
+    "hint": "Drag to move or resize"
+  },
+  {
+    "name": "act-search",
+    "category": "act",
+    "label": "Search",
+    "hint": "Filter this list"
+  },
+  {
+    "name": "act-reset",
+    "category": "act",
+    "label": "Reset",
+    "hint": "Reset to the default value"
+  },
+  {
+    "name": "act-folder",
+    "category": "act",
+    "label": "Category",
+    "hint": "Choose a category"
+  },
+  {
+    "name": "act-play",
+    "category": "act",
+    "label": "Preview",
+    "hint": "Play the preview"
+  },
+  {
+    "name": "act-stop",
+    "category": "act",
+    "label": "Stop",
+    "hint": "Stop the preview"
+  },
+  {
+    "name": "act-onion-skin",
+    "category": "act",
+    "label": "Onion skinning",
+    "hint": "Show preceding frames behind the current one"
+  },
+  {
+    "name": "act-first-page",
+    "category": "act",
+    "label": "First page",
+    "hint": "Go to the first page"
+  },
+  {
+    "name": "act-prev-page",
+    "category": "act",
+    "label": "Previous page",
+    "hint": "Go to the previous page"
+  },
+  {
+    "name": "act-next-page",
+    "category": "act",
+    "label": "Next page",
+    "hint": "Go to the next page"
+  },
+  {
+    "name": "act-last-page",
+    "category": "act",
+    "label": "Last page",
+    "hint": "Go to the last page"
+  },
+  {
+    "name": "act-add-page",
+    "category": "act",
+    "label": "Add page",
+    "hint": "Add a page after the current one"
+  },
+  {
+    "name": "act-insert-frame",
+    "category": "act",
+    "label": "Insert frame",
+    "hint": "Insert a blank frame"
+  },
+  {
+    "name": "act-clone-frame",
+    "category": "act",
+    "label": "Clone frame",
+    "hint": "Duplicate the selected frame"
+  },
+  {
+    "name": "act-snap",
+    "category": "act",
+    "label": "Snapping",
+    "hint": "Snap to grid, guides and objects"
+  },
+  {
+    "name": "act-grid",
+    "category": "act",
+    "label": "Grid",
+    "hint": "Show the grid"
+  },
+  {
+    "name": "act-guides",
+    "category": "act",
+    "label": "Guides",
+    "hint": "Show guides and dynamic guides"
+  },
+  {
+    "name": "act-ruler-units",
+    "category": "act",
+    "label": "Ruler units",
+    "hint": "Choose the measurement unit"
+  },
+  {
+    "name": "act-cutout",
+    "category": "act",
+    "label": "Cutout",
+    "hint": "Remove the background with keep and discard brushes"
+  },
+  {
+    "name": "act-photo-filters",
+    "category": "act",
+    "label": "Photo Filters",
+    "hint": "Non-destructive adjustment and effect filter stack"
+  },
+  {
+    "name": "act-autotrace",
+    "category": "act",
+    "label": "AutoTrace",
+    "hint": "Convert the bitmap to editable vectors"
+  },
+  {
+    "name": "act-lift-stencil",
+    "category": "act",
+    "label": "Lift stencil",
+    "hint": "Remove the stencil and reveal the paint beneath"
+  },
+  {
+    "name": "act-spacing",
+    "category": "act",
+    "label": "Spacing",
+    "hint": "Adjust spacing between replicated objects"
+  },
+  {
+    "name": "act-fill-on-create",
+    "category": "act",
+    "label": "Fill on create",
+    "hint": "Fill the curve as it is drawn, without closing it"
+  },
+  {
+    "name": "act-select-on-create",
+    "category": "act",
+    "label": "Select on create",
+    "hint": "Select the object as soon as it is created"
+  },
+  {
+    "name": "act-advanced",
+    "category": "act",
+    "label": "Advanced",
+    "hint": "Show the advanced on-canvas controls"
+  }
+]

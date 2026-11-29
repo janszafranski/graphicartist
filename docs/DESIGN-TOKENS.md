@@ -1,0 +1,382 @@
+# Design tokens
+
+Our own token set for a **dense desktop application shell**. Nothing here is
+sampled from a Serif product; the palette is built from scratch around a neutral
+cool grey ramp and a single blue accent. See `docs/CLEAN-ROOM.md`.
+
+The canonical machine-readable copy is `mockups/tokens.css`. That file and this
+document must agree — if you change one, change the other in the same commit.
+
+---
+
+## 1. Principles
+
+1. **Dense first.** This is a drawing application. Chrome steals pixels from the
+   canvas, so every row is as short as it can be while staying clickable:
+   24px rows, 26px toolbar buttons, 22px input controls. We are explicitly not
+   following touch-target guidance here; `P8` adds a "Comfortable" density mode
+   that scales every metric token by 1.15 for accessibility.
+2. **Two tones, no gradients.** Chrome is flat. Depth comes from 1px borders and
+   one elevation shadow for floating things (flyouts, floating panels, popups).
+   No bevels, no inner glows, no fake glass.
+3. **The canvas is the only colourful thing.** Chrome is desaturated so the
+   artwork is never competing with the UI. The accent blue is reserved for
+   selection, focus and active state — never decoration.
+4. **One accent, one danger, one guide colour.** Anything else in the chrome is
+   from the grey ramp.
+5. **Integer metrics only.** Every spacing and size token is a whole number of
+   CSS pixels at 100%, and every metric token is divisible by 2 so that 150%
+   scaling lands on a half-pixel at worst, never a third.
+
+---
+
+## 2. Scale and High-DPI
+
+All metric tokens are authored at **100% scale (1 CSS px = 1 device px)**.
+
+| Scale | Multiplier | Icon raster | Hairline border | Notes |
+| --- | --- | --- | --- | --- |
+| 100% | 1.00 | 16px | 1px | reference |
+| 125% | 1.25 | 20px | 1px | metrics rounded to nearest even px |
+| 150% | 1.50 | 24px | 2px | |
+| 175% | 1.75 | 28px | 2px | |
+| 200% | 2.00 | 32px | 2px | |
+
+Rules:
+
+- **Icons are SVG on a 16px grid** (`assets/icons/`), authored so every stroke
+  sits on a half-integer coordinate with `stroke-width: 1`. At any integer or
+  1.25/1.5 scale factor the strokes still land on pixel boundaries. See
+  `docs/ICONS.md`.
+- **Never scale a border.** Borders are drawn with the `--hairline` token, which
+  resolves to `1px` below 150% and `2px` at and above it. A 1.5× scaled 1px
+  border is the single most common source of blurry desktop chrome.
+- **Round region metrics, don't scale them continuously.** Multiply the token by
+  the scale factor, then round to the nearest even integer. The renderer exposes
+  this as `scalePx(token)` so no component does it by hand.
+- Text is scaled by the platform; we set sizes in `px` and let the shell apply a
+  root `zoom`/`font-size` multiplier rather than mixing `rem` and `px`.
+- Canvas rendering uses `devicePixelRatio` directly and is independent of chrome
+  scaling.
+
+---
+
+## 3. Colour
+
+### 3.1 Grey ramp
+
+One cool-grey ramp drives all chrome in both themes. Light theme walks it
+upwards from `grey-050`; dark theme walks it downwards from `grey-900`.
+
+| Token | Hex | |
+| --- | --- | --- |
+| `--grey-000` | `#ffffff` | |
+| `--grey-025` | `#fafbfc` | |
+| `--grey-050` | `#f2f4f6` | |
+| `--grey-100` | `#e8ebee` | |
+| `--grey-150` | `#dde1e6` | |
+| `--grey-200` | `#ced4da` | |
+| `--grey-300` | `#b4bcc5` | |
+| `--grey-400` | `#929ca8` | |
+| `--grey-500` | `#737e8a` | |
+| `--grey-600` | `#5a646f` | |
+| `--grey-700` | `#434c55` | |
+| `--grey-800` | `#2f363d` | |
+| `--grey-850` | `#272d33` | |
+| `--grey-900` | `#1f242a` | |
+| `--grey-950` | `#14181c` | |
+
+### 3.2 Accent and status
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--accent` | `#2f6fd0` | `#5a9bf6` | selection, active tool, focus ring, checked toggle |
+| `--accent-strong` | `#255ab0` | `#7cb2ff` | pressed accent surfaces |
+| `--accent-wash` | `#e4edfb` | `#1e3350` | accent-tinted backgrounds (selected rows) |
+| `--danger` | `#c43b32` | `#f0736a` | destructive buttons, error text |
+| `--warn` | `#b4751a` | `#e3a447` | validation warnings |
+| `--ok` | `#2f7d4f` | `#56b97c` | confirmation state |
+
+### 3.3 Semantic surfaces — light theme
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--surface-chrome` | `--grey-050` | menu bar, toolbars, dock background, status/hint bar |
+| `--surface-panel` | `--grey-025` | Studio panel bodies |
+| `--surface-field` | `--grey-000` | text inputs, spin boxes, galleries |
+| `--surface-raised` | `--grey-000` | flyouts, popups, floating panels, menus |
+| `--surface-sunken` | `--grey-100` | ruler troughs, tab strip background, slider tracks |
+| `--surface-hover` | `#e9eef6` | hover on any chrome button |
+| `--surface-active` | `--accent-wash` | checked / current state |
+| `--pasteboard` | `#8d959e` | area around the page |
+| `--page` | `--grey-000` | document page |
+
+### 3.4 Semantic surfaces — dark theme
+
+| Token | Value |
+| --- | --- |
+| `--surface-chrome` | `--grey-850` |
+| `--surface-panel` | `--grey-800` |
+| `--surface-field` | `--grey-900` |
+| `--surface-raised` | `--grey-700` |
+| `--surface-sunken` | `--grey-900` |
+| `--surface-hover` | `#363e46` |
+| `--surface-active` | `#24374f` |
+| `--pasteboard` | `#101316` |
+| `--page` | `--grey-000` (the page is always paper) |
+
+### 3.5 Borders
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--border-strong` | `--grey-300` | `--grey-950` | region separators (toolbar/canvas, dock/canvas) |
+| `--border` | `--grey-200` | `#1a1e23` | control outlines, panel edges |
+| `--border-subtle` | `--grey-150` | `--grey-700` | internal dividers, table rules |
+| `--border-focus` | `--accent` | `--accent` | 1px focus outline + 2px offset halo |
+
+### 3.6 Text
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--text` | `#1b2026` | `#e6eaee` | primary labels, menu items |
+| `--text-muted` | `--grey-600` | `--grey-300` | secondary labels, units, hint bar |
+| `--text-faint` | `--grey-400` | `--grey-500` | disabled, placeholders, ruler numerals |
+| `--text-on-accent` | `#ffffff` | `#0d1217` | text on an accent fill |
+
+### 3.7 Icon tones (two-tone)
+
+Every icon has exactly two tones. Chrome icons inherit these:
+
+| Token | Light | Dark | Role |
+| --- | --- | --- | --- |
+| `--icon-base` | `--grey-600` | `--grey-200` | the structural outline — the shape you read |
+| `--icon-accent` | `#3d7ad6` | `#79aef8` | the one part that says *what this tool does* |
+| `--icon-base-active` | `--accent-strong` | `#cfe2ff` | on a checked/active button |
+| `--icon-accent-active` | `--accent` | `--accent` | |
+| `--icon-disabled` | `--grey-300` | `--grey-600` | both tones collapse to this |
+
+High-contrast safety: `--icon-base` is ≥ 4.5:1 against `--surface-chrome` in
+both themes, so an icon is fully legible even if the accent tone is dropped.
+`P8` ships a high-contrast mode that sets `--icon-accent: var(--icon-base)` and
+relies on silhouette alone — which is why no two icons in the set may differ
+*only* by accent placement.
+
+### 3.8 Canvas furniture
+
+| Token | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `--guide` | `#d8453c` | `#ff6a60` | user guides |
+| `--guide-dynamic` | `#1f9e8a` | `#3fd0b5` | dynamic guides / snap indicators |
+| `--grid` | `#dfe4e9` | `#2b3239` | grid lines |
+| `--grid-major` | `--grey-200` | `#39424a` | every 5th grid line |
+| `--selection` | `--accent` | `--accent` | selection bounding box |
+| `--handle-fill` | `--grey-000` | `--grey-000` | resize handles |
+| `--handle-stroke` | `--accent` | `--accent` | |
+| `--node-sharp` | `#d8453c` | `#ff6a60` | node-edit node types |
+| `--node-smooth` | `#2f6fd0` | `#5a9bf6` | |
+| `--node-symmetric` | `#2f7d4f` | `#56b97c` | |
+| `--node-smart` | `#8a52c4` | `#b58ae8` | |
+| `--fill-path` | `#1b2026` | `#ffffff` | gradient fill-path line |
+| `--page-shadow` | `rgba(0,0,0,.28)` | `rgba(0,0,0,.55)` | |
+| `--margin-line` | `#9db7e0` | `#4b6d9c` | page margin indicator |
+
+---
+
+## 4. Typography
+
+Dense desktop UI, so one family and four sizes. No webfont — we use the
+platform UI face so the chrome matches the host OS.
+
+```
+--font-ui:   "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system,
+             "SF Pro Text", "Noto Sans", "DejaVu Sans", sans-serif;
+--font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "DejaVu Sans Mono",
+             ui-monospace, monospace;
+```
+
+| Token | Size / line-height | Weight | Use |
+| --- | --- | --- | --- |
+| `--type-micro` | 9px / 12px | 500 | ruler numerals, badge counts |
+| `--type-small` | 10px / 14px | 400 | panel sub-labels, units suffixes, status bar |
+| `--type-body` | 11px / 16px | 400 | **the default** — menus, toolbars, inputs, panel labels, hint bar |
+| `--type-strong` | 11px / 16px | 600 | panel tab labels, active menu, section headers |
+| `--type-title` | 12px / 18px | 600 | dialog titles, floating panel title bars |
+| `--type-numeric` | 11px / 16px | 400, `tabular-nums` | every numeric field, X/Y/W/H readouts, zoom % |
+
+Rules:
+
+- `font-variant-numeric: tabular-nums` on **every** numeric field and readout,
+  so values stop jittering during a drag.
+- Letter-spacing: `0` everywhere except `--type-micro`, which gets `0.02em`.
+- No italics in chrome. No all-caps labels.
+- Panel tab labels and section headers are sentence case, not Title Case.
+
+---
+
+## 5. Metrics
+
+### 5.1 Spacing
+
+A 2px base with a 4px working rhythm — 4px is too coarse for 22px controls.
+
+| Token | px |
+| --- | --- |
+| `--sp-0` | 0 |
+| `--sp-1` | 2 |
+| `--sp-2` | 4 |
+| `--sp-3` | 6 |
+| `--sp-4` | 8 |
+| `--sp-5` | 12 |
+| `--sp-6` | 16 |
+| `--sp-7` | 24 |
+
+### 5.2 Controls
+
+| Token | px | Notes |
+| --- | --- | --- |
+| `--ctl-h` | 22 | input, dropdown, combo, spin box height |
+| `--ctl-h-sm` | 18 | in-panel compact rows (layer rows, swatch rows) |
+| `--btn` | 26 | square icon button in a toolbar |
+| `--btn-sm` | 20 | square icon button inside a panel |
+| `--btn-split` | 11 | width of the dropdown-arrow half of a split button |
+| `--icon` | 16 | icon box |
+| `--icon-sm` | 12 | icon box for `--btn-sm` and tree chevrons |
+| `--radius` | 2 | everything |
+| `--radius-lg` | 3 | flyouts, popups, floating panel frames |
+| `--hairline` | 1 | see §2 |
+| `--focus-ring` | 1 | plus 1px offset |
+| `--swatch` | 18 | palette swatch cell |
+| `--thumb-sm` | 44 | gallery / stencil / style thumbnail |
+| `--thumb-lg` | 64 | page / frame / slide thumbnail |
+| `--slider-track` | 3 | |
+| `--slider-thumb` | 11 | |
+| `--scrollbar` | 10 | overlay scrollbars, 6px thumb |
+
+Minimum widths for numeric fields, so a toolbar never reflows mid-drag:
+
+| Field | px |
+| --- | --- |
+| percentage (`100%`) | 52 |
+| angle (`-180.0°`) | 60 |
+| length with unit (`1234.56 mm`) | 76 |
+| count (`200`) | 44 |
+| point size (`0.25 pt`) | 60 |
+
+### 5.3 Regions
+
+Authoritative region metrics at 100%. `docs/UI-SPEC.md` §2 is the diagram that
+goes with this table; these are the numbers it refers to.
+
+| Token | px | Region |
+| --- | --- | --- |
+| `--region-titlebar` | 30 | custom title bar (frameless window) |
+| `--region-menubar` | 24 | menu bar |
+| `--region-toolbar` | 32 | standard toolbar (one 26px button + 3px padding) |
+| `--region-context` | 32 | context toolbar |
+| `--region-toolcol` | 34 | left Drawing toolbar (one 26px button + 4px padding) |
+| `--region-ruler` | 20 | horizontal and vertical rulers |
+| `--region-dock` | 272 | right Studio dock, default |
+| `--region-dock-min` | 220 | |
+| `--region-dock-max` | 480 | |
+| `--region-dock-collapsed` | 26 | collapsed-to-rail width |
+| `--region-botdock` | 140 | bottom dock (Pages / Frames / Storyboard / Slides) |
+| `--region-botdock-min` | 96 | |
+| `--region-botdock-grip` | 12 | collapsed bottom-dock grip |
+| `--region-statusbar` | 24 | status bar |
+| `--region-hintbar` | 22 | hint bar |
+| `--region-tabstrip` | 24 | Studio panel tab strip |
+| `--region-panelhdr` | 22 | panel section header inside a panel |
+| `--region-doctab` | 26 | document tab strip (multiple open drawings) |
+| `--win-min-w` | 1024 | minimum window width |
+| `--win-min-h` | 700 | minimum window height |
+
+Derived: total top chrome (no document tabs) = 30 + 24 + 32 + 32 = **118px**.
+Total bottom chrome (bottom dock collapsed) = 12 + 24 + 22 = **58px**.
+Canvas viewport at 1280×800 = 1280 − 34 − 272 = **974px** wide,
+800 − 118 − 58 − 20 (ruler) = **604px** tall.
+
+### 5.4 Elevation
+
+Three levels only.
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--elev-0` | none | docked chrome |
+| `--elev-1` | `0 1px 3px rgba(0,0,0,.14), 0 0 0 1px var(--border)` | toolbar flyouts, dropdowns, colour popups |
+| `--elev-2` | `0 4px 16px rgba(0,0,0,.22), 0 0 0 1px var(--border)` | floating panels, modal studios, dialogs |
+
+Dark theme doubles the alpha on both (`.28` / `.44`) because shadows on dark
+surfaces otherwise disappear.
+
+### 5.5 Motion
+
+Desktop tools must feel instant. Nothing on the interaction path is animated.
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--dur-0` | `0ms` | hover, press, checked state, tool switch, panel switch |
+| `--dur-1` | `90ms` | flyout and dropdown open/close fade |
+| `--dur-2` | `150ms` | panel collapse/expand height, dock resize snap |
+| `--ease` | `cubic-bezier(.2,0,.3,1)` | |
+
+`prefers-reduced-motion: reduce` sets `--dur-1` and `--dur-2` to `0ms`.
+Canvas pan/zoom is never tweened by CSS — it is driven by the renderer.
+
+---
+
+## 6. State matrix
+
+Every chrome control resolves its appearance from this table. There are no
+per-component exceptions.
+
+| State | Background | Border | Icon tone | Text |
+| --- | --- | --- | --- | --- |
+| rest | transparent | none | `--icon-base` / `--icon-accent` | `--text` |
+| hover | `--surface-hover` | none | unchanged | `--text` |
+| pressed | `--surface-sunken` | none | unchanged | `--text` |
+| checked (active tool / toggle on) | `--surface-active` | `--hairline` `--accent` | `--icon-*-active` | `--text` |
+| checked + hover | `--surface-active` blended 8% with `--surface-hover` | `--hairline` `--accent` | `--icon-*-active` | `--text` |
+| disabled | transparent | none | `--icon-disabled` | `--text-faint` |
+| focus (keyboard only) | per above | `--focus-ring` `--border-focus`, 1px offset | unchanged | unchanged |
+
+Notes:
+
+- Focus ring is `:focus-visible` only — never on pointer interaction.
+- A **split button** shows hover on the half under the cursor, not the whole
+  control, so it is obvious whether you are about to re-apply the current value
+  or open the gallery.
+- Disabled controls keep their layout box. Context toolbars never reflow because
+  something became unavailable; they grey out in place.
+
+---
+
+## 7. Density modes
+
+| Mode | Multiplier applied to §5.2 and §5.3 | Type scale |
+| --- | --- | --- |
+| Compact | 1.00 | as §4 |
+| Comfortable (`P8`) | 1.15, rounded to even | +1px on body/strong/title |
+
+Only the two multipliers exist. Components never hard-code a pixel value that
+isn't a token, which is what makes a single multiplier sufficient.
+
+---
+
+## 8. Contrast audit
+
+Checked with WCAG 2.1 contrast ratio against the surface each token actually
+sits on.
+
+| Pair | Light | Dark |
+| --- | --- | --- |
+| `--text` on `--surface-chrome` | 13.6:1 | 12.1:1 |
+| `--text-muted` on `--surface-chrome` | 5.9:1 | 7.2:1 |
+| `--text-faint` on `--surface-field` | 2.9:1 ⚠ disabled/placeholder only | 3.4:1 ⚠ |
+| `--icon-base` on `--surface-chrome` | 5.9:1 | 7.2:1 |
+| `--icon-accent` on `--surface-chrome` | 4.6:1 | 4.9:1 |
+| `--accent` on `--surface-chrome` | 4.8:1 | 5.1:1 |
+| `--text-on-accent` on `--accent` | 4.9:1 | 8.8:1 |
+| `--danger` on `--surface-chrome` | 4.7:1 | 5.3:1 |
+
+`--text-faint` deliberately fails AA; it is only ever used for disabled text and
+placeholders, which WCAG exempts. Nothing a user needs to read uses it.

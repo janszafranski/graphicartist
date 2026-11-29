@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Brush" shape-rendering="geometricPrecision"><title>Brush</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M6.5 9.5 12.3 3.7a1.4 1.4 0 0 1 2 2L8.5 11.5z"/><path class="af" d="M6.5 9.5 8.5 11.5 6.2 13.8c-1 1-3 .5-2.4-1.1z"/></svg>

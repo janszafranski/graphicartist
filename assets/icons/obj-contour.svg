@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Create contour" shape-rendering="geometricPrecision"><title>Create contour</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="b" x="5.5" y="5.5" width="5" height="5"/><rect class="a" x="3.5" y="3.5" width="9" height="9"/><rect class="a" x="1.5" y="1.5" width="13" height="13"/></svg>

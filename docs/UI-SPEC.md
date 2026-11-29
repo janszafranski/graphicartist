@@ -1,0 +1,1424 @@
+# UI specification
+
+What the application looks like, region by region and control by control, so
+Phase 1 is assembly rather than guesswork.
+
+- Metrics are from `docs/DESIGN-TOKENS.md` §5 and are stated at **100% scale**.
+- Behaviour is derived from the published X8 user guide
+  (`docs/reference/drawplus-x8-user-guide.pdf`); page references are given as
+  `(g. NN)`.
+- Labels here are **our** wording. Where the guide's term is the clearest name
+  for a thing, the rename is in `docs/CLEAN-ROOM.md`'s table and we use our
+  term throughout. Internal notes may still say "QuickShape" when referring to
+  the thing we are matching.
+- Icon names refer to `assets/icons/` (see `docs/ICONS.md`).
+
+> **Clean-room.** Nothing in this document is copied from a Serif binary,
+> resource file or source. It is a description of layout and interaction
+> derived from published documentation, written by us, using our own labels.
+
+---
+
+## 1. Conventions
+
+### 1.1 Control vocabulary
+
+Every control in this spec is one of these. There are no others; if a new
+interaction is needed, it gets added here first.
+
+| Code | Control | Metrics |
+| --- | --- | --- |
+| `btn` | momentary icon button | 26×26, 16px icon |
+| `tgl` | sticky toggle button | 26×26 |
+| `radio` | mutually exclusive run of `tgl` | 26×26 each, no gap within the run |
+| `split` | split button: icon half re-applies the current value, 11px arrow half opens a menu or gallery | 26+11 |
+| `drop` | dropdown list | 22 tall, width per content |
+| `combo` | editable dropdown (type a value or pick one) | 22 tall |
+| `spin` | numeric field with up/down steppers | 22 tall, widths in tokens §5.2 |
+| `slide` | numeric field with an 11px arrow that reveals a horizontal slider popup (g. 46, g. 88) | 22 tall |
+| `swatch` | colour button, opens the colour popup | 22×22 |
+| `gallery` | dropdown grid of thumbnails | 44px cells |
+| `text` | single-line text field | 22 tall |
+| `label` | static text, `--text-muted` | — |
+| `sep` | vertical 1px rule with 3px either side | 7 wide |
+
+`slide` is used wherever the guide describes a value that is dragged rather than
+typed — Smoothness, Width, Opacity, Blur, Tolerance. It accepts typed input too;
+the slider is an affordance, not the only path.
+
+### 1.2 Units
+
+Length fields take the document's ruler unit (g. 18) and accept any unit
+suffix on input (`12mm`, `0.5in`, `3pc`), converting on commit. Line widths are
+always in points, with the literal value `Hairline` accepted (g. 100).
+Angles are degrees, one decimal. Percentages are integers unless noted.
+
+### 1.3 Reading the context-toolbar tables
+
+Controls are listed **in left-to-right order**. The `Zone` column is the
+collapse group (§7.1). "sel" in Notes means the control only enables when
+something is selected.
+
+---
+
+## 2. Window regions
+
+### 2.1 Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ ▣ just a… ILLUSTRATION — untitled-1                            ─  □  ✕       │ 30  title bar
+├──────────────────────────────────────────────────────────────────────────────┤
+│ File  Edit  View  Insert  Format  Tools  Arrange  Window  Help               │ 24  menu bar
+├──────────────────────────────────────────────────────────────────────────────┤
+│ [new][open][save] │ [print][pdf][export] │ [cut][copy][paste] │ [undo][redo] │ 32  standard toolbar
+├──────────────────────────────────────────────────────────────────────────────┤
+│ CONTEXT TOOLBAR — contents swap completely per active tool / selection type  │ 32  context toolbar
+├────┬────────────────────────────────────────────────────────┬────────────────┤
+│    │ ░░░░░░░░░░░░░░░░ horizontal ruler ░░░░░░░░░░░░░░░░░░░░ │ ╔════════════╗ │ 20  ruler
+│ ▣  ├──┬─────────────────────────────────────────────────────┤ ║ Colour │Sw…║ │ 24  tab strip
+│ ▣  │▓▓│                                                     │ ╟────────────╢ │
+│ ▣  │▓▓│                                                     │ ║            ║ │
+│ ── │▓▓│            ┌─────────────────────────┐              │ ║  panel     ║ │
+│ ▣  │▓▓│            │                         │              │ ║  group 1   ║ │
+│ ▣  │▓▓│            │          PAGE           │              │ ╚════════════╝ │
+│ ── │▓▓│            │                         │              │ ╔════════════╗ │
+│ ▣▸ │▓▓│            │                         │              │ ║ Brushes │…║ │
+│ ▣▸ │▓▓│            └─────────────────────────┘              │ ╟────────────╢ │
+│ ▣  │▓▓│                                                     │ ║  panel     ║ │
+│ ▣▸ │▓▓│                pasteboard                           │ ║  group 2   ║ │
+│ ── │▓▓│                                                     │ ╚════════════╝ │
+│ ▣▸ │▓▓│                                                     │ ╔════════════╗ │
+│ ▣  │▓▓│                                                     │ ║ Layers │ …║ │
+│ ▣  │▓▓│                                                     │ ╟────────────╢ │
+│ ── │▓▓│                                                     │ ║  panel     ║ │
+│ ▣▸ │▓▓│                                                     │ ║  group 3   ║ │
+│ …  │▓▓│                                                     │ ╚════════════╝ │
+├────┴──┴─────────────────────────────────────────────────────┴────────────────┤
+│ ═══════════════════ bottom dock grip (collapsed) ════════════════════════════│ 12
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ⌖ 142.0, 88.5 mm │ ◀ ◀ 1/4 ▶ ▶ │ ⊞ grid ⌶ guides ⌁ snap │ ⊖ ──●── ⊕  100% ▾ │ 24  status bar
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Drag to draw a freehand line. Hold Shift to constrain.                       │ 22  hint bar
+└──────────────────────────────────────────────────────────────────────────────┘
+  34      20                                                        272
+tool col  v.ruler                                                 studio dock
+```
+
+### 2.2 Region metrics
+
+| Region | Size | Resizable | Collapsible | Notes |
+| --- | --- | --- | --- | --- |
+| Title bar | 30 h | — | — | custom (frameless); hosts the document tab strip when >1 drawing is open, growing the region to 56 |
+| Menu bar | 24 h | — | — | |
+| Standard toolbar | 32 h | — | yes (View ▸ Toolbars) | |
+| Context toolbar | 32 h | — | no | never hidden; it is the primary control surface |
+| Drawing toolbar | 34 w | no | yes | left edge, full height between context toolbar and status bar |
+| Horizontal ruler | 20 h | — | yes | |
+| Vertical ruler | 20 w | — | yes | |
+| Canvas | flex | — | — | min 320×240 before the dock is forced to collapse |
+| Studio dock | 272 w | 220–480 | yes → 26 rail | right edge |
+| Bottom dock | 140 h | 96–50% of canvas | yes → 12 grip | |
+| Status bar | 24 h | — | no | |
+| Hint bar | 22 h | — | yes (Preferences) | |
+
+Minimum window **1024 × 700**. At 1280×800 the canvas viewport is
+**974 × 604** with the bottom dock collapsed.
+
+### 2.3 Region priority when space runs out
+
+1. Bottom dock collapses to its grip.
+2. Studio dock collapses to its 26px rail.
+3. Drawing toolbar scrolls (§6.4) — it never wraps to two columns automatically;
+   two-column is a user preference.
+4. Context toolbar overflows into a chevron popup (§7.1).
+5. Rulers hide.
+
+The canvas is never allowed below 320×240; past that the window itself stops
+shrinking.
+
+---
+
+## 3. Menu bar
+
+24px tall, 11px text, 8px horizontal padding per item. Alt-accelerators on the
+underlined letter. Menus are 22px rows, 20px left gutter for the check/icon
+column, right-aligned shortcut text in `--text-muted`.
+
+| Menu | Contents |
+| --- | --- |
+| **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · — · Preview in Browser · — · Exit |
+| **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
+| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen |
+| **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
+| **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
+| **Tools** | Create Contour… (g. 78) · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
+| **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
+| **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
+| **Help** | Help… · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About |
+
+---
+
+## 4. Standard toolbar
+
+32px tall, 3px vertical padding, 26px buttons, `sep` between groups. Fixed
+contents — it does **not** change with the tool; that is the context toolbar's
+job.
+
+| # | Control | Type | Icon | Shortcut |
+| --- | --- | --- | --- | --- |
+| 1 | New | `split` | `std-new` | `Ctrl+N` · arrow: drawing type list |
+| 2 | Open | `btn` | `std-open` | `Ctrl+O` |
+| 3 | Save | `btn` | `std-save` | `Ctrl+S` |
+| | `sep` | | | |
+| 4 | Print | `btn` | `std-print` | `Ctrl+P` |
+| 5 | Publish PDF | `btn` | `std-publish-pdf` | |
+| 6 | Export | `split` | `std-export` | arrow: Picture / Animation / Video / Selection |
+| | `sep` | | | |
+| 7 | Cut | `btn` | `std-cut` | `Ctrl+X` |
+| 8 | Copy | `btn` | `std-copy` | `Ctrl+C` |
+| 9 | Paste | `split` | `std-paste` | `Ctrl+V` · arrow: In Place, Format, Special… |
+| | `sep` | | | |
+| 10 | Undo | `split` | `std-undo` | `Ctrl+Z` · arrow: undo history list |
+| 11 | Redo | `split` | `std-redo` | `Ctrl+Y` · arrow: redo history list |
+| | `sep` | | | |
+| 12 | Bring to Front | `btn` | `std-bring-front` | `Ctrl+Shift+]` |
+| 13 | Send to Back | `btn` | `std-send-back` | `Ctrl+Shift+[` |
+| 14 | Rotate Left 90° | `btn` | `std-rotate-left` | |
+| 15 | Rotate Right 90° | `btn` | `std-rotate-right` | |
+| | `sep` | | | |
+| 16 | Group | `btn` | `std-group` | `Ctrl+G` |
+| 17 | Ungroup | `btn` | `std-ungroup` | `Ctrl+Shift+G` |
+| | `sep` | | | |
+| 18 | Overlays | `split` | `std-overlays` | arrow: Export Overlay, Print Overlay (g. 165) |
+| 19 | Options | `btn` | `std-options` | |
+
+Items 12–17 duplicate commands available on the Arrange panel and the Arrange
+menu. That duplication is intentional: these are the operations people reach for
+dozens of times an hour.
+
+---
+
+## 5. Drawing toolbar
+
+34px wide, left edge. One 26px button per row with 4px padding either side,
+`sep` of 7px between functional groups. A button with a flyout shows a 4px
+corner triangle at its bottom-right.
+
+### 5.1 Order and grouping
+
+| # | Slot | Flyout members (in flyout order) | Key |
+| --- | --- | --- | --- |
+| 1 | Pointer | — | `V` |
+| 2 | Node | — | `N` |
+| 3 | Rotate | — | `R` |
+| | `sep` | | |
+| 4 | Pan | — | `H` |
+| 5 | Zoom | — | `Z` |
+| | `sep` | | |
+| 6 | **Line Tools** ▸ | Pencil · Pen · B-Spline · Straight Line | `P` |
+| 7 | **Smart Shapes** ▸ | Square · Rounded square · Ellipse · Triangle · Pentagon · Star · Arrow · Heart · Spiral · Arc · Cross · Speech bubble · Lightning · Crescent | `Q` |
+| 8 | Shape Builder | — | `U` |
+| 9 | **Vector Edit** ▸ | Freeform Paint · Flood · Erase · Knife · Crop | `E` |
+| | `sep` | | |
+| 10 | **Fill** ▸ | Fill · Transparency | `G` |
+| 11 | Colour Picker | — | `I` |
+| 12 | Brush | — | `B` |
+| | `sep` | | |
+| 13 | **Text** ▸ | Artistic Text · Frame Text | `T` |
+| | `sep` | | |
+| 14 | **Object Tools** ▸ | Replicate · Clone Selection · Blend | `M` |
+| 15 | Shadow | — | `S` |
+| | `sep` | | |
+| 16 | **Connector** ▸ | Connector · Dimension | `C` |
+| | `sep` | | |
+| 17 | Insert Picture | — | `Shift+I` |
+| 18 | Filter Effects | — | `F` |
+| 19 | Presentation Camera | — | `K` |
+
+19 buttons + 7 separators = **551px** tall. That fits the 604px canvas at
+1280×800 with the bottom dock collapsed; below that the column scrolls (§6.4).
+
+Grouping follows the user guide's own flyout structure: the Line Tools flyout
+(g. 28, 33), the Smart Shapes flyout (g. 37), the Vector Edit flyout
+(g. 39, 88, 90), the Fill flyout (g. 109), the Text flyout (g. 60), the
+Replicate/Blend flyout (g. 134) and the Connector flyout (g. 50).
+
+### 5.2 Flyout behaviour
+
+- Click the button → activates the **currently shown** member.
+- Click-and-hold (300ms), or click the corner triangle, or press `Alt+`*key* →
+  opens the flyout as a horizontal strip to the right of the button, `--elev-1`,
+  26px cells, one row.
+- Choosing a member activates it **and** makes it the button's face
+  (g. 37: "The button takes on the icon of the shape you selected").
+- Pressing the group's key repeatedly cycles forward through the members; add
+  `Shift` to cycle backwards.
+- `Esc` closes the flyout without changing the tool.
+- The flyout is keyboard-navigable with ←/→ and `Enter`.
+
+### 5.3 Active tool indication
+
+The active tool's button takes the `checked` state from `docs/DESIGN-TOKENS.md`
+§6 (accent wash + 1px accent border + active icon tones). Exactly one tool is
+active at all times; there is no "no tool" state.
+
+### 5.4 Tool column overflow
+
+When the column is taller than the available height, 12px chevron buttons
+appear at the top and bottom of the column and it scrolls by one group per
+click. Mouse wheel over the column scrolls it. Separators never sit at a
+scroll boundary — the column snaps to group starts.
+
+---
+
+## 6. Context toolbar — mechanics
+
+> This is the backbone of the UI. DrawPlus's working style is: pick a tool, the
+> row under the standard toolbar becomes that tool's full control set. Getting
+> this right matters more than anything else in the shell.
+
+### 6.1 What drives it
+
+The contents are a function of **(active tool, selection type, document mode)**,
+resolved in that order:
+
+1. The active tool supplies the base control set (§7).
+2. If the selection has a type-specific overlay (picture, text, group, blend,
+   replicate group, stencil), those controls are **appended** after a `sep`
+   (§8).
+3. Document mode (Stopframe / Keyframe / Presentation) can add a trailing group.
+
+Changing tool swaps the contents with **no animation** (`--dur-0`). The row
+never changes height and never wraps.
+
+### 6.2 Zones and collapse order
+
+Every control belongs to one of four zones. **Zones are collapse groups, not
+contiguous runs** — the physical left-to-right order is the order of the table
+in §7, which puts each tool's controls where that tool wants them. Zone D is the
+one exception: it is always right-aligned against the overflow chevron.
+
+| Zone | Holds | Collapses |
+| --- | --- | --- |
+| **A** | tool mode / sub-tool selection — what *kind* of thing this tool is doing right now | never |
+| **B** | the tool's primary parameters | third |
+| **C** | appearance: line, fill, colour, opacity | second |
+| **D** | actions: apply, release, reset, launch a studio. Right-aligned. | first |
+
+When the row is too narrow, controls move into an overflow popup opened by a
+chevron pinned to the right edge, taking Zone D first, then C, then B — each
+zone whole, never partially. Zone A is never collapsed; if Zone A alone does not
+fit, the row scrolls horizontally.
+
+### 6.3 Shared behaviours
+
+- **Empty selection, tool-level defaults.** With nothing selected, the controls
+  set the tool's defaults for the next object drawn. With a selection, they edit
+  the selection live. This is the single most important behaviour in the whole
+  toolbar and it applies to every tool unless a row below says otherwise.
+- **Mixed selection.** A field whose value differs across the selection shows
+  empty with a `—` placeholder. Typing a value applies it to all.
+- **Live drag.** `slide` and `spin` drags update the canvas on every frame and
+  commit **one** undo entry on release.
+- **Disabled, not removed.** Unavailable controls grey out in place (tokens §6);
+  the row never reflows because something became unavailable.
+- **Hint bar.** Hovering any control writes its hint string to the hint bar.
+
+### 6.4 Persistence
+
+Per-tool values persist for the session and are saved to preferences on exit.
+"Update defaults from selection" (Format ▸ Default Properties) copies the
+selection's properties into the relevant tools' defaults.
+
+---
+
+## 7. Context toolbar — per tool
+
+### 7.1 Pointer — nothing selected
+
+Document-level controls, as the guide describes for reaching Drawing Scale and
+Options (g. 17, g. 20).
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Page Setup | `btn` | A | opens Page Setup | — |
+| 2 | Drawing Scale | `btn` | A | opens Drawing Scale (g. 20) | 1:1 |
+| 3 | Ruler Units | `drop` | B | mm, cm, m, in, ft, pt, pc, px | mm |
+| 4 | Grid | `tgl` | B | on/off | off |
+| 5 | Guides | `tgl` | B | on/off | on |
+| 6 | Dynamic Guides | `tgl` | B | on/off | on |
+| 7 | Snapping | `split` | B | on/off; arrow: Grid, Guides, Objects, Page edges | on, all |
+| 8 | Overlays | `drop` | C | None, Export Overlay, Print Overlay | None |
+| 9 | Options | `btn` | D | opens preferences | — |
+
+### 7.2 Pointer — object(s) selected
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | X | `spin` | B | length, ±1e6 | — | bounding-box left |
+| 2 | Y | `spin` | B | length | — | bounding-box top |
+| 3 | W | `spin` | B | length, >0 | — | |
+| 4 | H | `spin` | B | length, >0 | — | |
+| 5 | Lock aspect | `tgl` | B | on/off | on | off for Smart Shapes (g. 68) |
+| 6 | Rotation | `spin` | B | −180.0…180.0° | 0 | |
+| 7 | Shear | `spin` | B | −89.0…89.0° | 0 | |
+| 8 | Smart Sizing | `tgl` | A | on/off | off | scale/rotate/shear a multiple selection proportionally; Alt also toggles it (g. 68) |
+| 9 | Scale line weights | `tgl` | B | on/off | on | |
+| 10 | Scale effects | `tgl` | B | on/off | on | |
+| | `sep` | | | | | |
+| 11 | Align | `radio` ×6 | C | left, centre-h, right, top, centre-v, bottom | — | ≥2 objects (g. 81) |
+| 12 | Distribute | `btn` ×2 | C | horizontal, vertical | — | ≥3 objects |
+| 13 | Flip | `btn` ×2 | C | horizontal, vertical | — | |
+| | `sep` | | | | | |
+| 14 | Group | `btn` | D | — | — | ≥2 objects |
+| 15 | Ungroup | `btn` | D | — | — | group only |
+| 16 | Order | `btn` ×4 | D | front, forward, back, backward | — | |
+| 17 | Convert to Curves | `btn` | D | — | — | shapes and text (g. 48) |
+| 18 | Lock | `tgl` | D | on/off | off | |
+
+### 7.3 Node
+
+The node-edit set (g. 42–47).
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Node type | `radio` ×4 | A | Sharp, Smooth, Symmetric, Smart | — | reflects the selected node's type (g. 47) |
+| | `sep` | | | | | |
+| 2 | Add Node | `btn` | B | — | — | |
+| 3 | Delete Node | `btn` | B | — | — | `Del` also |
+| 4 | Join Curves | `btn` | B | — | — | two open ends selected |
+| 5 | Break Curve | `btn` | B | — | — | |
+| 6 | Close Curve | `btn` | B | — | — | adds a straight closing segment (g. 31) |
+| 7 | Reverse Curve | `btn` | B | — | — | |
+| 8 | Average Nodes | `split` | B | arrow: horizontally, vertically, both | both | |
+| 9 | Clean Curves | `slide` | B | 0–100 | 20 | node-reduction strength (g. 41) |
+| | `sep` | | | | | |
+| 10 | Clamp | `btn` | B | — | — | B-spline control points only (g. 36) |
+| 11 | Unclamp | `btn` | B | — | — | |
+| 12 | Convert to Bézier | `btn` | B | — | — | B-spline only (g. 33) |
+| | `sep` | | | | | |
+| 13 | Line Colour | `swatch` | C | colour | current | |
+| 14 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt | |
+| | `sep` | | | | | |
+| 15 | Convert to Curves | `btn` | D | — | — | |
+| 16 | Select All Nodes | `btn` | D | — | — | `Ctrl+A` while the tool is active |
+
+### 7.4 Rotate
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Mode | `radio` ×2 | A | Rotate, Shear | Rotate | |
+| 2 | Angle | `spin` | B | −180.0…180.0° | 0 | |
+| 3 | Shear X | `spin` | B | −89.0…89.0° | 0 | |
+| 4 | Shear Y | `spin` | B | −89.0…89.0° | 0 | |
+| 5 | Constrain | `spin` | B | 1–90°, off | 15° | `Shift` snaps to this step (g. 73) |
+| 6 | Centre X | `spin` | B | length | object centre | movable centre of rotation (g. 74) |
+| 7 | Centre Y | `spin` | B | length | object centre | |
+| 8 | Reset Centre | `btn` | B | — | — | |
+| 9 | Smart Sizing | `tgl` | A | on/off | off | rotates each object about its own centre (g. 69) |
+| 10 | Copy on transform | `tgl` | C | on/off | off | `Ctrl` also (g. 74) |
+| 11 | Preset angles | `split` | D | 30, 45, 60, 90, 180, left/right | 90 | re-applies on click (g. 74) |
+| 12 | Reset Transform | `btn` | D | — | — | double-clicking with the shear cursor does the same (g. 75) |
+
+### 7.5 Pan
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Zoom | `combo` | B | 25–4000%, Fit Page, Fit Width, Selection | 100% |
+| 2 | Zoom Out / In | `btn` ×2 | B | ×0.8 / ×1.25 steps | — |
+| 3 | Fit Page | `btn` | B | — | — |
+| 4 | Actual Size | `btn` | B | 100% | — |
+| 5 | Scroll with wheel | `drop` | C | Vertical, Zoom, Horizontal | Vertical |
+
+### 7.6 Zoom
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Direction | `radio` ×2 | A | Zoom In, Zoom Out | In | `Alt` inverts |
+| 2 | Zoom | `combo` | B | 25–4000% | 100% | |
+| 3 | Fit Page | `btn` | B | — | — | |
+| 4 | Fit Width | `btn` | B | — | — | |
+| 5 | Zoom to Selection | `btn` | B | — | — | sel |
+| 6 | Actual Size | `btn` | B | — | — | |
+
+### 7.7 Pencil
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Smoothness | `slide` | B | 0–100 | 40 | fewer nodes as it rises; re-applies to the most recent line (g. 46) |
+| 2 | Pressure Profile | `drop` | B | profile list from the Pressure panel | None | (g. 58) |
+| | `sep` | | | | | |
+| 3 | Line Colour | `swatch` | C | colour | current | |
+| 4 | Line Style | `drop` | C | None, Solid, Dash, Double, Calligraphic | Solid | (g. 98) |
+| 5 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt | |
+| 6 | Opacity | `slide` | C | 0–100% | 100 | |
+| | `sep` | | | | | |
+| 7 | Fill on Create | `tgl` | A | on/off | off | fills the curve without closing it (g. 32) |
+| 8 | Select on Create | `tgl` | A | on/off | on | (g. 32) |
+| | `sep` | | | | | |
+| 9 | Close Curve | `btn` | D | — | — | sel (g. 31) |
+| 10 | Clean Curves | `btn` | D | — | — | sel |
+
+### 7.8 Pen
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Creation Mode | `radio` ×3 | A | Smooth, Smart, Line | Smart | (g. 29–30) |
+| 2 | Fill on Create | `tgl` | A | on/off | off | |
+| | `sep` | | | | | |
+| 3 | Line Colour | `swatch` | C | colour | current | |
+| 4 | Line Style | `drop` | C | None, Solid, Dash, Double, Calligraphic | Solid | |
+| 5 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt | |
+| 6 | Opacity | `slide` | C | 0–100% | 100 | |
+| | `sep` | | | | | |
+| 7 | Node type | `radio` ×4 | B | Sharp, Smooth, Symmetric, Smart | Smart | applies to the next/selected node |
+| 8 | Delete Node | `btn` | B | — | — | clicking a node also deletes it (g. 46) |
+| | `sep` | | | | | |
+| 9 | Close Curve | `btn` | D | — | — | |
+| 10 | Convert to Curves | `btn` | D | — | — | |
+
+### 7.9 B-Spline
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Clamp | `btn` | A | — | — | sharp corner / straight run (g. 36); `Alt` while drawing |
+| 2 | Unclamp | `btn` | A | — | — | |
+| 3 | Show control polygon | `tgl` | A | on/off | on | |
+| | `sep` | | | | | |
+| 4 | Line Colour | `swatch` | C | colour | current | |
+| 5 | Line Style | `drop` | C | None, Solid, Dash, Double, Calligraphic | Solid | |
+| 6 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt | |
+| 7 | Opacity | `slide` | C | 0–100% | 100 | |
+| 8 | Fill on Create | `tgl` | A | on/off | off | |
+| | `sep` | | | | | |
+| 9 | Close Shape | `btn` | D | — | — | |
+| 10 | Convert to Bézier | `btn` | D | — | — | one-way (g. 33) |
+
+### 7.10 Straight Line
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Constrain angle | `spin` | A | 1–90°, off | 15° | `Shift` snaps |
+| | `sep` | | | | | |
+| 2 | Line Colour | `swatch` | C | colour | current | |
+| 3 | Line Style | `split` | C | None, Solid, Dash, Double, Calligraphic; arrow: dash patterns (g. 99) | Solid | |
+| 4 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt | |
+| 5 | Opacity | `slide` | C | 0–100% | 100 | |
+| 6 | Start cap | `drop` | C | none + 12 arrowheads | none | (g. 99) |
+| 7 | End cap | `drop` | C | none + 12 arrowheads | none | |
+| 8 | Cap style | `drop` | C | Butt, Round, Square | Butt | |
+| 9 | Join | `drop` | C | Mitre, Round, Bevel | Mitre | |
+| 10 | Mitre limit | `spin` | C | 1–20 | 4 | (g. 79) |
+| | `sep` | | | | | |
+| 11 | Fill on Create | `tgl` | A | on/off | off | |
+| 12 | Close Curve | `btn` | D | — | — | |
+
+### 7.11 Smart Shapes
+
+Parameters 1–3 are **shape-dependent**: the shape declares which of its slider
+handles are exposed numerically, and the labels change with the shape
+(g. 37–38). Unused parameter slots are hidden, not greyed — this is the one
+exception to §6.3's "disabled, not removed", because an empty "Parameter 3"
+box is meaningless.
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Shape | `gallery` | A | the 14 flyout shapes | last used | changing it morphs the selection (g. 37) |
+| | `sep` | | | | | |
+| 2 | Parameter 1 | `slide` | B | 0–100% | per shape | e.g. Corner radius (rounded square), Points (star), Head width (arrow) |
+| 3 | Parameter 2 | `slide` | B | 0–100% | per shape | e.g. Inner radius (star), Tail length (arrow) |
+| 4 | Parameter 3 | `slide` | B | 0–100% | per shape | e.g. Start angle (arc) |
+| 5 | Sweep start | `spin` | B | 0–360° | 0 | arc / pie shapes only |
+| 6 | Sweep end | `spin` | B | 0–360° | 360 | |
+| | `sep` | | | | | |
+| 7 | Line Colour | `swatch` | C | colour | current | |
+| 8 | Fill | `swatch` | C | colour / gradient / bitmap / vector | current | |
+| 9 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt | |
+| 10 | Opacity | `slide` | C | 0–100% | 100 | |
+| | `sep` | | | | | |
+| 11 | Lock aspect | `tgl` | A | on/off | off | `Shift` also (g. 37) |
+| 12 | Draw from centre | `tgl` | A | on/off | off | `Ctrl` also |
+| 13 | Convert to Curves | `btn` | D | — | — | irreversible (g. 48) |
+
+### 7.12 Shape Builder
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Mode | `radio` ×2 | A | Add, Subtract | Add | `Alt` inverts (g. 76) |
+| 2 | Result | `drop` | B | Single shape, Separate shapes | Single shape | |
+| 3 | Take style from | `drop` | B | Topmost, Bottom-most, Current defaults | Topmost | |
+| 4 | Keep originals | `tgl` | B | on/off | off | |
+| 5 | Clean result | `tgl` | B | on/off | on | removes redundant nodes |
+| | `sep` | | | | | |
+| 6 | Line Colour | `swatch` | C | colour | current | only with "Current defaults" |
+| 7 | Fill | `swatch` | C | fill | current | |
+| | `sep` | | | | | |
+| 8 | Release | `btn` | D | — | — | sel |
+
+### 7.13 Flood
+
+Settings named by the guide at g. 40.
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Tolerance | `slide` | B | 0–100 | 20 | difference from the start pixel at which a boundary is found |
+| 2 | Feature Size | `spin` | B | 1–40 px | 4 | smaller = more accurately shaped flood |
+| 3 | Inflate / Deflate | `spin` | B | −20…+20 px | 0 | positive closes gaps, negative for effect |
+| 4 | Sample | `drop` | B | Current layer, All layers | All layers | |
+| | `sep` | | | | | |
+| 5 | Fill | `swatch` | C | colour / gradient / bitmap / vector | current | the flood takes the current Fill swatch (g. 40) |
+| 6 | Opacity | `slide` | C | 0–100% | 100 | |
+| 7 | Apply Line Style | `tgl` | C | on/off | off | uses the Line panel's current style |
+| | `sep` | | | | | |
+| 8 | Select on Create | `tgl` | A | on/off | on | |
+| 9 | Clean Curves | `btn` | D | — | — | tidies the new flood shape (g. 41) |
+
+### 7.14 Fill
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Fill Type | `drop` | A | None, Solid, Linear, Radial, Elliptical, Conical, Square, Three Colour, Four Colour, Mesh, Bitmap, Plasma, Vector | Linear | (g. 92, 102) |
+| 2 | Apply to | `radio` ×2 | A | Fill, Line | Fill | gradients apply to either |
+| | `sep` | | | | | |
+| 3 | Start Colour | `swatch` | C | colour + opacity | object colour | (g. 103) |
+| 4 | End Colour | `swatch` | C | colour + opacity | white | |
+| 5 | Mid stops | `btn` | B | opens the stop editor | — | add/delete/recolour stops (g. 104) |
+| 6 | Reverse | `btn` | B | — | — | |
+| 7 | Spread | `drop` | B | Pad, Repeat, Reflect | Pad | |
+| | `sep` | | | | | |
+| 8 | Scale | `spin` | B | 1–1000% | 100 | bitmap / plasma / vector only (g. 106) |
+| 9 | Spacing | `spin` | B | 1–1000% | 100 | vector only |
+| 10 | Rotation | `spin` | B | −180.0…180.0° | 0 | bitmap / vector only |
+| 11 | Recolour | `swatch` ×2 | C | ink, paper | — | vector only |
+| | `sep` | | | | | |
+| 12 | Copy Fill | `btn` | D | — | — | |
+| 13 | Paste Fill | `btn` | D | — | — | |
+| 14 | Reset Path | `btn` | D | — | — | back to the default fill path |
+
+### 7.15 Transparency
+
+Opacity is a property of colour; *transparency* is the object-level gradient or
+bitmap effect (g. 107, 110).
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Transparency Type | `drop` | A | None, Linear, Radial, Elliptical, Conical, Square, Three Colour, Four Colour, Bitmap | Linear |
+| 2 | Start Level | `slide` | B | 0–100% | 0 |
+| 3 | End Level | `slide` | B | 0–100% | 100 |
+| 4 | Mid stops | `btn` | B | opens the stop editor | — |
+| 5 | Reverse | `btn` | B | — | — |
+| 6 | Spread | `drop` | B | Pad, Repeat, Reflect | Pad |
+| 7 | Bitmap | `gallery` | B | bitmap transparency gallery | — |
+| 8 | Scale | `spin` | B | 1–1000% | 100 |
+| 9 | Rotation | `spin` | B | −180.0…180.0° | 0 |
+| 10 | Remove | `btn` | D | — | — |
+
+Bitmap transparency values are not editable along a path (g. 112): controls 2–6
+disable when the type is Bitmap.
+
+### 7.16 Brush
+
+Line Colour, Width and Opacity are the three the guide names explicitly
+(g. 57).
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Brush Category | `drop` | A | Document, Natural Media, Paint, Spray, Effects, Photo, Edge, My Brushes | Natural Media | mirrors the Brushes panel (g. 56) |
+| 2 | Brush | `gallery` | A | brushes in the category | first | |
+| | `sep` | | | | | |
+| 3 | Line Colour | `swatch` | C | colour | current | photo brushes recolour too (g. 57) |
+| 4 | Width | `slide` | C | 0.1–200 pt | 8 pt | |
+| 5 | Opacity | `slide` | C | 0–100% | 100 | |
+| | `sep` | | | | | |
+| 6 | Pressure Profile | `drop` | B | profiles from the Pressure panel | None | (g. 59) |
+| 7 | Smoothness | `slide` | B | 0–100 | 40 | |
+| 8 | Repeat | `drop` | B | Stretch, Repeat, Repeat to fit | Stretch | how the brush bitmap maps along the stroke |
+| | `sep` | | | | | |
+| 9 | Fill on Create | `tgl` | A | on/off | off | (g. 32) |
+| 10 | Select on Create | `tgl` | A | on/off | on | |
+| 11 | Clean Curves | `btn` | D | — | — | sel |
+
+### 7.17 Freeform Paint
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Mode | `radio` ×2 | A | Add, Subtract | Add | "add to"/augment (g. 89) |
+| 2 | Nib | `radio` ×3 | B | Circle, Square, Diamond | Circle | (g. 90) |
+| 3 | Width | `slide` | B | 1–200 px | 16 | |
+| 4 | Smoothness | `slide` | B | 0–100 | 40 | |
+| 5 | Fill | `swatch` | C | fill | current | new-object case only |
+| 6 | Line Colour | `swatch` | C | colour | current | |
+
+### 7.18 Erase
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Nib | `radio` ×3 | A | Circle, Square, Diamond | Circle | (g. 90) |
+| 2 | Width | `slide` | B | 1–200 px | 16 | |
+| 3 | Smoothness | `slide` | B | 0–100 | 40 | |
+| 4 | Scope | `drop` | B | Selected objects, Current layer, All layers | Selected objects | (g. 89) |
+| 5 | Close result | `tgl` | B | on/off | on | keeps erased shapes closed |
+
+### 7.19 Knife
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Cutting Profile | `drop` | A | Straight, Bump, Zigzag, Wave, Torn, Saw | Straight | (g. 88) |
+| 2 | Profile Scale | `spin` | B | 10–400% | 100 | non-straight profiles |
+| 3 | Smoothness | `slide` | B | 0–100 | 40 | how regular the freeform cut is (g. 88) |
+| 4 | Scope | `drop` | B | Selected objects, All objects | Selected objects | unselected objects are not split (g. 89) |
+| 5 | Close fragments | `tgl` | B | on/off | on | |
+| 6 | Keep both sides | `tgl` | B | on/off | on | off = click a fragment to discard it |
+
+### 7.20 Crop
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Mode | `radio` ×2 | A | Crop to Shape, Clip to Shape | Crop | crop is destructive to the frame, clip is live |
+| 2 | Fit | `drop` | B | None, Fit, Fill, Stretch | None | how content sits in the new frame |
+| 3 | Feather | `slide` | B | 0–100 px | 0 | |
+| 4 | Offset X | `spin` | B | length | 0 | content position inside the crop |
+| 5 | Offset Y | `spin` | B | length | 0 | |
+| 6 | Scale | `spin` | B | 1–1000% | 100 | |
+| 7 | Select Cropped Object | `btn` | D | — | — | reach the content inside the frame (g. 119) |
+| 8 | Release Crop | `btn` | D | — | — | |
+
+### 7.21 Blend
+
+The three options the guide names (g. 134) plus the surrounding set.
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Blend Steps | `spin` | B | 1–200 | 5 | smoothness of the morph |
+| 2 | Position Profile | `drop` | B | Linear, Ease In, Ease Out, Ease Both, Custom… | Linear | rate of transform |
+| 3 | Attribute Profile | `drop` | B | Linear, Ease In, Ease Out, Ease Both, Custom… | Linear | rate of the attribute blend |
+| 4 | Colour Blend Type | `drop` | B | RGB, HSL short, HSL long | RGB | colour distribution between the two objects |
+| 5 | Blend line | `tgl` | C | on/off | on | blend the line properties too |
+| 6 | Reverse | `btn` | D | — | — | |
+| 7 | Fit to Curve | `btn` | D | — | — | (g. 135) |
+| 8 | Release | `btn` | D | — | — | |
+
+### 7.22 Shadow
+
+The on-canvas node set is Shear X/Scale Y, Shear Y/Scale X, Reposition,
+Opacity, Lock Point and Blur (g. 132); each has a numeric equivalent here.
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Advanced | `tgl` | A | on/off | on | off = simple draggable shadow only (g. 133) |
+| 2 | Colour | `swatch` | C | colour | black | (g. 133) |
+| 3 | Opacity | `slide` | B | 0–100% | 60 | |
+| 4 | Blur | `slide` | B | 0–100 pt | 4 | |
+| 5 | Offset X | `spin` | B | length | 2 mm | |
+| 6 | Offset Y | `spin` | B | length | 2 mm | |
+| 7 | Shear X | `spin` | B | −89.0…89.0° | 0 | |
+| 8 | Shear Y | `spin` | B | −89.0…89.0° | 0 | |
+| 9 | Scale X | `spin` | B | 1–400% | 100 | |
+| 10 | Scale Y | `spin` | B | 1–400% | 100 | |
+| 11 | Lock Point | `tgl` | B | on/off | off | pins the shadow's anchor |
+| 12 | Remove Shadow | `btn` | D | — | — | double-click the object does the same (g. 133) |
+
+### 7.23 Replicate
+
+Two modes, always starting in Replicate (g. 71).
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Mode | `radio` ×2 | A | Replicate, Spacing | Replicate | |
+| 2 | Columns | `spin` | B | 1–200 | 1 | (g. 72) |
+| 3 | Rows | `spin` | B | 1–200 | 1 | |
+| 4 | H Spacing | `spin` | B | length, ≥0 | 0 | Spacing mode |
+| 5 | V Spacing | `spin` | B | length, ≥0 | 0 | |
+| 6 | Angle | `spin` | B | −180.0…180.0° | 0 | direction the copies run in |
+| 7 | Group result | `tgl` | B | on/off | on | |
+| 8 | Release | `btn` | D | — | — | turns the replication into plain objects |
+
+### 7.24 Clone Selection
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Count | `spin` | B | 1–200 | 1 |
+| 2 | Offset X | `spin` | B | length | 2 mm |
+| 3 | Offset Y | `spin` | B | length | 2 mm |
+| 4 | Rotate per copy | `spin` | B | −180.0…180.0° | 0 |
+| 5 | Scale per copy | `spin` | B | 1–400% | 100 |
+| 6 | Opacity per copy | `spin` | C | 1–100% | 100 |
+| 7 | Apply | `btn` | D | — | — |
+
+### 7.25 Dimension
+
+Sub-tool selection lives on this toolbar, exactly as the guide describes
+(g. 50): "click the respective tool from the Dimension context toolbar".
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Sub-tool | `radio` ×5 | A | Auto, Horizontal, Vertical, Slanted, Angular | Auto | (g. 50–51) |
+| | `sep` | | | | | |
+| 2 | Units | `drop` | B | document unit + all units | document | |
+| 3 | Precision | `spin` | B | 0–4 decimals | 2 | |
+| 4 | Show units | `tgl` | B | on/off | on | |
+| 5 | Prefix | `text` | B | free text | empty | |
+| 6 | Suffix | `text` | B | free text | empty | |
+| 7 | Label position | `drop` | B | Above, Centre (break the line), Below | Above | |
+| 8 | Label size | `spin` | B | 4–96 pt | 8 pt | |
+| 9 | Extension offset | `spin` | B | length | 2 mm | gap between object and extension line (g. 51) |
+| 10 | Extension overshoot | `spin` | B | length | 1 mm | |
+| 11 | Arrowheads | `drop` | C | 8 styles + none | solid arrow | |
+| | `sep` | | | | | |
+| 12 | Line Colour | `swatch` | C | colour | current | |
+| 13 | Line Width | `slide` | C | 0–20 pt, `Hairline` | 0.5 pt | |
+| | `sep` | | | | | |
+| 14 | Drawing Scale | `btn` | D | opens Drawing Scale | — | dimensions track the scale (g. 20) |
+
+### 7.26 Connector
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Connector Type | `radio` ×3 | A | Straight, Right-angle, Curved | Right-angle |
+| 2 | Route around objects | `tgl` | B | on/off | on |
+| 3 | Jump style | `drop` | B | None, Arc, Gap, Square | Arc |
+| 4 | Corner radius | `spin` | B | 0–20 px | 3 |
+| 5 | Start cap | `drop` | C | none + 12 arrowheads | none |
+| 6 | End cap | `drop` | C | none + 12 arrowheads | solid arrow |
+| 7 | Line Colour | `swatch` | C | colour | current |
+| 8 | Line Style | `drop` | C | Solid, Dash, Double | Solid |
+| 9 | Line Width | `slide` | C | 0–200 pt, `Hairline` | 1 pt |
+| 10 | Show connection points | `tgl` | D | on/off | on |
+
+### 7.27 Colour Picker
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Picker Type | `drop` | A | Point Sampler, Square Sampler, Circle Sampler, Gradient Sampler | Point Sampler | (g. 101) |
+| 2 | Picker Size | `spin` | B | 1–64 px | 5 | Square and Circle only |
+| 3 | Gradient Sensitivity | `slide` | B | 1–100 | 50 | Gradient Sampler only — level of detail sampled |
+| 4 | Sample from | `drop` | B | Document, Current layer, Screen | Document | screen sampling is point-only (g. 102) |
+| | `sep` | | | | | |
+| 5 | Apply to | `radio` ×3 | C | Line, Fill, Both | Fill | |
+| 6 | Picked Colour | `swatch` | C | read-only result | — | mirrors the Colour panel's Picked Colour |
+| 7 | Add to Document Palette | `btn` | D | — | — | (g. 102) |
+
+### 7.28 Artistic Text
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Font | `combo` | A | installed fonts, previewed in their own face | last used | |
+| 2 | Size | `combo` | A | 4–1638 pt | 24 pt | |
+| | `sep` | | | | | |
+| 3 | Bold | `tgl` | B | on/off | off | |
+| 4 | Italic | `tgl` | B | on/off | off | |
+| 5 | Underline | `split` | B | on/off; arrow: single, double, thick | off | |
+| 6 | Script | `radio` ×2 | B | Superscript, Subscript | none | |
+| 7 | OpenType features | `split` | B | ligatures, alternates, figures, fractions | per font | (g. 63) |
+| | `sep` | | | | | |
+| 8 | Align | `radio` ×4 | B | left, centre, right, justify | left | |
+| 9 | Tracking | `slide` | B | −200…+800 /1000 em | 0 | |
+| 10 | Leading | `slide` | B | 50–400% | 120% | |
+| 11 | Bullets / Numbering | `split` ×2 | B | list presets | none | |
+| 12 | Level | `btn` ×2 | B | promote, demote | — | |
+| | `sep` | | | | | |
+| 13 | Line Colour | `swatch` | C | colour | current | colour comes from the Colour or Swatch panel (g. 61) |
+| 14 | Fill | `swatch` | C | fill | current | |
+| | `sep` | | | | | |
+| 15 | Preset Text Paths | `split` | D | preset curves to flow along | none | (g. 64) |
+| 16 | Text Fitting | `drop` | D | None, Shrink to fit, Grow to fit | None | |
+| 17 | Edit Text window | `btn` | D | — | — | (g. 62) |
+| 18 | Convert to Curves | `btn` | D | — | — | (g. 63) |
+
+### 7.29 Frame Text
+
+All of §7.28, then after a `sep`:
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 19 | Columns | `spin` | B | 1–20 | 1 | |
+| 20 | Gutter | `spin` | B | length, ≥0 | 4 mm | |
+| 21 | Inset | `spin` | B | length, ≥0 | 1 mm | frame padding |
+| 22 | Vertical align | `radio` ×3 | B | top, middle, bottom | top | |
+| 23 | Wrap around objects | `tgl` | B | on/off | off | |
+| 24 | Link Frames | `btn` | D | — | — | flows overflow into the next frame |
+| 25 | Unlink | `btn` | D | — | — | |
+| 26 | Autofit | `drop` | D | None, Shrink text, Grow frame | None | |
+
+The overflow indicator is drawn on the frame itself (§12.4), not here.
+
+### 7.30 Insert Picture
+
+Tool-active row (before a picture exists):
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Placement | `drop` | A | Click for default size, Drag to size | Drag to size |
+| 2 | Link / Embed | `radio` ×2 | A | Linked, Embedded | Embedded |
+| 3 | Picture List | `gallery` | B | pending pictures from a multi-select import (g. 115) | — |
+| 4 | Browse… | `btn` | D | — | — |
+
+### 7.31 Filter Effects
+
+A button that opens the Filter Effects dialog (g. 129), but it also carries a
+live row when an object with effects is selected:
+
+| # | Control | Type | Zone | Values | Default |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Effect | `drop` | A | the object's effect stack, in order | topmost |
+| 2 | Enable | `tgl` | A | on/off | on |
+| 3 | Move up / down | `btn` ×2 | B | reorder the stack | — |
+| 4 | Parameter 1–3 | `slide` | B | per effect | per effect |
+| 5 | Edit… | `btn` | D | opens the full dialog | — |
+| 6 | Remove | `btn` | D | — | — |
+| 7 | Clear all | `btn` | D | — | — |
+
+### 7.32 Presentation Camera
+
+| # | Control | Type | Zone | Values | Default | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | Ratio | `drop` | A | 16:9, 4:3 | 16:9 | (g. 171) |
+| 2 | Insert Slide | `btn` | A | — | — | |
+| 3 | Delete Slide | `btn` | A | — | — | |
+| | `sep` | | | | | |
+| 4 | Transition | `drop` | B | Cut, Fade, Pan, Pan + Zoom | Pan + Zoom | (g. 172) |
+| 5 | Transition Time | `spin` | B | 0–10000 ms | 1000 | |
+| 6 | Hold Time | `spin` | B | 0–60000 ms | 2000 | |
+| 7 | Reveal | `drop` | B | All at once, Progressive, Layer by layer | All at once | (g. 168) |
+| 8 | Loop | `tgl` | B | on/off | off | |
+| | `sep` | | | | | |
+| 9 | Preview | `btn` | D | — | — | |
+| 10 | Export… | `btn` | D | video / Flash presets | — | (g. 151) |
+
+---
+
+## 8. Context toolbar — selection-type overlays
+
+Appended after a `sep` when the selection matches, regardless of the active
+tool. Each is at most six controls, because they are additive.
+
+| Selection | Appended controls |
+| --- | --- |
+| **Picture** | Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` · Reset Crop `btn` |
+| **Text object** | the full §7.28 row replaces Zone B/C of whatever tool is active |
+| **Group** | Enter Group `btn` · Ungroup `btn` · Objects `label` (count) |
+| **Multiple selection** | Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl` |
+| **Blend group** | Blend Steps `spin` · Reverse `btn` · Fit to Curve `btn` · Release `btn` |
+| **Replicate group** | Mode `radio`×2 · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn` |
+| **Stencil** | Lift Stencil `btn` (g. 138) · Opacity `slide` |
+| **Export overlay** | Export Name `text` (g. 166) · Export `btn` · Make Bitmap Fill `btn` · Make Vector Fill `btn` |
+| **Dimension line** | the §7.25 row, minus the sub-tool group |
+| **Curve / shape** | Close Curve `btn` · Convert to Curves `btn` · Create Contour `btn` · Join `split` (Add, Subtract, Intersect, Exclude, Divide) |
+
+---
+
+## 9. On-canvas object bar
+
+A small horizontal bar that appears **below the selection's bounding box** on
+the canvas, 24px tall, `--elev-1`, holding at most four buttons. The guide
+describes several commands living here rather than on a toolbar
+(g. 80 Group/Ungroup, g. 72 Replicate/Spacing, g. 138 Lift Stencil, g. 166
+Export).
+
+| Selection | Buttons |
+| --- | --- |
+| Multiple selection | Group |
+| Group | Ungroup · Enter Group |
+| Replicate group | Replicate · Spacing · Ungroup |
+| Stencil | Lift Stencil |
+| Export overlay | Export · Bitmap Fill · Vector Fill |
+| Blend group | Release |
+
+Rules: it never overlaps the status bar (it flips above the selection when there
+is no room below); it hides during a drag; it hides at zoom levels below 25%;
+and every command on it is also reachable from a menu, because it is a shortcut,
+not the only path.
+
+---
+
+## 10. Studio dock
+
+272px wide by default, right edge, full height between the context toolbar and
+the status bar.
+
+### 10.1 Structure
+
+Three stacked **panel groups**. Each group is a 24px tab strip plus a body.
+Groups are separated by a 4px draggable splitter.
+
+| Group | Default height | Tabs |
+| --- | --- | --- |
+| 1 — Colour | 196 | Colour · Swatch · Line · Transparency |
+| 2 — Assets | 236 | Brushes · Styles · Gallery · Stencils |
+| 3 — Document | flex, min 180 | Layers · Pages · Arrange · Align · Transform · Pressure |
+
+The **bottom dock** carries the wide, timeline-shaped panels, which the guide
+places at the bottom of the workspace (g. 144, 148, 172):
+
+| Mode | Bottom dock tabs | Default |
+| --- | --- | --- |
+| Drawing | Pages | collapsed |
+| Stopframe | Frames | open, 140 |
+| Keyframe | Storyboard · Easing · Actions | open, 140 |
+| Presentation | Slides | open, 140 |
+
+**Images** is not a dock panel: it lives inside the Photo Filters studio and is
+hidden there by default (g. 118).
+
+### 10.2 Tab strip
+
+- 24px tall, tabs are icon + label, 6px padding, minimum 28px.
+- When tabs do not fit, labels drop first (icon-only), then the strip gains
+  `‹ ›` scroll chevrons. Tabs never wrap.
+- The active tab uses the `checked` state; its body is the only one rendered.
+- Right-click a tab: Float, Close, Move to Group ▸, Reset Group.
+- Drag a tab: within the strip to reorder; onto another group's strip to move
+  it; onto the canvas to float it (§11).
+
+### 10.3 Panels
+
+Each panel is a 22px header (title + `act-menu` panel menu + `act-collapse`)
+then a body. Panel menus always include Reset Panel and Float.
+
+#### Colour — group 1, 196px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Line / Fill swatch pair | compound | overlapping swatches; click to bring one to the front; `act-link` links them; `act-swap` exchanges them; `act-none` sets None/Original (g. 95–96) |
+| Colour Picker | `btn` | point sampler, anywhere on screen (g. 102) |
+| Colour Model | `drop` | HSL Colour Wheel, HSL Colour Box, HSL Sliders, RGB Sliders, RGB Hex, CMYK Sliders, Tinting (g. 93) |
+| Model body | varies | wheel + saturation/lightness triangle; or box; or 3–4 labelled sliders with numeric fields; Tinting is a single −100…+100% shade/tint slider (g. 96) |
+| Hex | `text` | `#RRGGBB`, always present regardless of model |
+| Opacity | `slide` | 0–100% (g. 108) |
+| Blend Mode | `drop` | Normal + 15 modes (g. 97) |
+| Picked Colour | `swatch` | result of the Colour Picker tool (g. 101) |
+| Recent | row of `swatch` | last 12 colours used |
+
+#### Swatch — group 1, 196px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Line / Fill swatch pair | compound | as Colour |
+| Category | `radio` ×5 | Solid, Gradient, Bitmap, Plasma, Vector (g. 94, 104) |
+| Palette | `drop` | Document Palette, Standard RGB, Standard CMYK, themed palettes, My Palettes |
+| Swatch grid | grid | 18px cells, scrollable; drag a swatch onto an object to apply without selecting (g. 96) |
+| Add / Delete / Rename | `btn` ×3 | manage the current palette |
+| Palette menu | `act-menu` | New Palette, Duplicate, Import…, Export…, Palette Manager… |
+
+Automatic gradients (Linear, Radial, Elliptical, Conical) track the object's
+current colour (g. 103) and are the first four cells of the Gradient category.
+
+#### Line — group 1, 196px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Line Style | `radio` ×7 | None, Solid, Dash, Double, Calligraphic, Brush Stroke, Edge Effect (g. 98) |
+| Style variations | `drop` | dash patterns / double-line options / calligraphic nib, shown only for the relevant style (g. 99) |
+| Current brush | `swatch` + `btn` | shows the brush in use; opens the Brushes panel (g. 98) |
+| Width | `slide` | 0–200 pt, plus the literal `Hairline` (g. 100) |
+| Start cap / End cap | `drop` ×2 | none + 12 arrowheads (g. 99) |
+| Cap | `radio` ×3 | Butt, Round, Square |
+| Join | `radio` ×3 | Mitre, Round, Bevel |
+| Mitre limit | `spin` | 1–20 |
+| Align stroke | `radio` ×3 | Centre, Inside, Outside |
+| Pressure profile | `drop` | profiles from the Pressure panel |
+
+#### Transparency — group 1, 196px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Category | `radio` ×2 | Gradient, Bitmap (g. 110) |
+| Gallery | grid | 44px thumbnails, category drop-down above |
+| Level | `slide` | 0–100%, selected stop |
+| Remove | `btn` | clears the transparency |
+
+Dragging a thumbnail straight onto an object applies it without selecting
+first (g. 111).
+
+#### Brushes — group 2, 236px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Category | `drop` | Document, Natural Media, Paint, Spray, Effects, Photo, Edge, My Brushes (g. 56) |
+| Search | `text` | filters the gallery |
+| Gallery | grid | 44px stroke-preview thumbnails |
+| Add / Delete | `btn` ×2 | manage My Brushes |
+
+The Document category lists the brushes actually used in the drawing (g. 57).
+
+#### Styles — group 2, 236px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Category | `drop` | 3D, Bevels, Blurs, Edges, Shadows, Instant Effects, Textures, My Styles (g. 126, 130) |
+| Subcategory | `drop` | per category |
+| Gallery | grid | 44px thumbnails on a neutral preview shape |
+| Bevel & Emboss | `slide` | 0–100 (g. 128) |
+| Feather Edge | `slide` | 0–100 px (g. 128) |
+| Detach Style | `btn` | keeps the appearance, drops the style link |
+| Panel menu | `act-menu` | Add Style from Selection, Style Manager… (g. 126) |
+
+#### Gallery — group 2, 236px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Folder | `drop` | Clipart, Home, Office, School, ShapeArt, Web, My Designs (g. 52) |
+| Category | `drop` | per folder |
+| Search | `text` | |
+| Grid | grid | 64px thumbnails with names |
+| Add / Delete / Rename | `btn` ×3 | My Designs only (g. 53) |
+
+Drag a thumbnail onto the page to place it; drag an object onto My Designs to
+store it, which prompts for a name (g. 53).
+
+#### Stencils — group 2, 236px
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Category | `drop` | stencil categories (g. 136) |
+| Grid | grid | 64px thumbnails |
+| Add from Selection / Delete | `btn` ×2 | |
+
+#### Layers — group 3
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Edit All Layers | `tgl` | lets selections cross layers (g. 25) |
+| Layer list | tree | 20px rows: expander · visibility · lock · colour chip · name · object count |
+| Object tree | tree | expanding a layer lists its objects and groups, each selectable (g. 86) |
+| Add / Delete / Duplicate / Merge Down | `btn` ×4 | (g. 85) |
+| Layer Properties… | `btn` | paper texture, visibility, lock (g. 86) |
+| Panel menu | `act-menu` | Move Objects to Layer…, Select All on Layer, Reset Order |
+
+Drag a layer row to reorder; the bottom row is drawn first (g. 85).
+
+#### Pages — group 3, and the bottom dock
+
+| Control | Type | Values |
+| --- | --- | --- |
+| View | `radio` ×2 | Pages, Master Pages |
+| Thumbnail list | grid | 64px page thumbnails, numbered, drag to reorder (g. 21) |
+| Add / Duplicate / Delete | `btn` ×3 | (g. 22) |
+| Page Manager… | `btn` | bulk insert/delete (g. 22) |
+| Assign Master | `drop` | per page |
+
+#### Arrange — group 3
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Depth | `slide` | live Z-order within the layer; reorders as you drag (g. 83) |
+| Order | `btn` ×4 | Bring to Front, Forward One, Back One, Send to Back (g. 83) |
+| Join | `btn` ×5 | Add, Subtract, Intersect, Exclude, Divide (g. 77) |
+| Combine / Split | `btn` ×2 | |
+| Rotate | `split` | 30°, 45°, 60°, 90°, 180°, left/right; the button re-applies the chosen value (g. 74) |
+| Flip | `btn` ×2 | horizontal, vertical |
+| Convert to Curves | `btn` | (g. 48) |
+| Create Contour… | `btn` | (g. 78) |
+
+#### Align — group 3
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Align | `btn` ×6 | left, centre-h, right, top, centre-v, bottom (g. 81) |
+| Distribute | `btn` ×2 | horizontal, vertical |
+| Spaced | `tgl` + `spin` | fixed distance between objects (g. 82) |
+| Include Page | `tgl` | distribute relative to the page edges rather than the endmost objects (g. 82) |
+| Relative to | `drop` | Selection, Page, Margins, Last selected |
+
+#### Transform — group 3
+
+| Control | Type | Values |
+| --- | --- | --- |
+| X, Y | `spin` ×2 | position of the chosen anchor |
+| Anchor | 3×3 grid | which bounding-box point X/Y refer to |
+| W, H | `spin` ×2 | size |
+| Lock aspect | `tgl` | |
+| Rotation | `spin` | −180.0…180.0° |
+| Shear X, Shear Y | `spin` ×2 | −89.0…89.0° |
+| Scale line weights | `tgl` | |
+| Scale effects | `tgl` | |
+| Apply / Reset | `btn` ×2 | |
+
+#### Pressure — group 3
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Profile | `drop` | preset profiles + My Profiles (g. 59) |
+| Chart | editable curve | pressure along the stroke; drag points to edit |
+| Tablet input | `tgl` | use the tablet's real pressure instead of the profile |
+| Tilt | `tgl` | use tablet tilt |
+| Min / Max width | `spin` ×2 | 0–100% of the nominal width |
+| Save / Delete profile | `btn` ×2 | |
+
+#### Frames — bottom dock, Stopframe mode
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Frame strip | horizontal list | 64px thumbnails with number and duration, drag to reorder (g. 145) |
+| Insert / Clone / Delete | `btn` ×3 | (g. 144) |
+| Duration | `spin` | 10–60000 ms, per frame |
+| Onion Skinning | `split` | on/off; arrow: number of previous frames (g. 145) |
+| Preview | `btn` | opens the preview window (g. 146) |
+| Export | `btn` | animated GIF export (g. 153) |
+| Properties… | `btn` | frame name, onion-skin count (g. 144) |
+
+#### Storyboard — bottom dock, Keyframe mode
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Keyframe strip | horizontal list | 64px thumbnails, number, editable duration label (g. 150) |
+| Insert / Delete | `btn` ×2 | Insert opens a dialog: count, duration, location, blank (g. 149) |
+| Total duration | `label` | shown on the last keyframe |
+| Run Forward / Backward | `btn` ×2 | propagate objects through keyframes |
+| Tween | `tgl` | per object |
+| Preview | `split` | browser / player |
+
+#### Easing — bottom dock, Keyframe mode
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Attribute | `drop` | Position, Morph, Scale, Rotation, Skew, Colour, Transparency (g. 148) |
+| Envelope | editable curve | drag points to shape the change |
+| Preset | `drop` | Linear, Ease In, Ease Out, Ease Both, Bounce, Custom… |
+| Save / Delete | `btn` ×2 | |
+
+#### Actions — bottom dock, Keyframe mode
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Target | `drop` | selected object / keyframe (g. 148) |
+| Event | `drop` | MouseOver, MouseOut, Click, Frame Enter |
+| Action | `drop` | Go to URL, Go to Marker, Play, Stop |
+| Parameter | `text` | URL or marker name |
+| Add / Delete | `btn` ×2 | |
+
+#### Slides — bottom dock, Presentation mode
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Slide strip | horizontal list | 64px thumbnails in sequence (g. 171) |
+| Edit Slide… | `btn` | hold, transition and layer handling (g. 172) |
+| Transition | `drop` | per slide |
+| Hold | `spin` | ms |
+| Reveal | `drop` | All at once, Progressive, Layer by layer |
+| Delete | `btn` | `Del` also (g. 172) |
+
+#### Images — inside the Photo Filters studio
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Image list | horizontal strip | every photo in the drawing (g. 118) |
+| Show/hide | `tgl` | the strip is hidden by default |
+
+---
+
+## 11. Docking rules
+
+### 11.1 States
+
+A panel is in exactly one of four states:
+
+| State | Behaviour |
+| --- | --- |
+| **Tabbed** | one of several tabs in a group; only the active tab's body renders |
+| **Collapsed** | the group's body is hidden, tab strip stays; click a tab to expand |
+| **Floating** | its own always-on-top window with a 22px title bar, `--elev-2`, resizable from any edge, minimum 180×140 |
+| **Closed** | removed from the dock; re-added from View ▸ Studio |
+
+### 11.2 Dragging
+
+Dragging a panel's **tab** or a floating panel's **title bar** starts a dock
+drag. While dragging:
+
+- Drop zones highlight with a 2px `--accent` outline and a 20% accent wash.
+- Valid targets: a group's tab strip (join as a tab, with an insertion caret);
+  the top/bottom edge of a group (split into a new group); the dock's left edge
+  (new column, only if the dock is ≥ 380px wide); the bottom dock's tab strip;
+  anywhere else (float).
+- `Ctrl` while dragging suppresses docking — always float.
+- `Esc` cancels and returns the panel to where it started.
+
+The drop indicator is drawn in the chrome, not as a ghost window, so the layout
+change is obvious before the mouse is released.
+
+### 11.3 Collapse
+
+- Click the active tab again, or `act-collapse` in the panel header, to collapse
+  the group to its 24px tab strip.
+- Collapsing the whole dock (the 4px splitter's chevron, or `F4`) leaves a 26px
+  **rail** of vertical tab icons on the right edge. Clicking a rail icon opens
+  that panel as a temporary overlay panel over the canvas; clicking away closes
+  it again. This keeps panels reachable at 1024px width without permanently
+  losing 272px of canvas.
+
+### 11.4 Resize
+
+- The dock/canvas splitter is 4px with an 8px hit area, clamped to 220–480.
+- Group splitters are 4px; dragging one resizes the two adjacent groups and
+  never the others. Groups have a 24px minimum (tab strip only).
+- Double-clicking a splitter resets both adjacent groups to their default
+  heights.
+
+### 11.5 Saved layouts
+
+A **workspace** stores: dock width, group composition and order, each group's
+height, which tab is active per group, collapsed state, bottom-dock height and
+tabs, floating panel positions and sizes, and toolbar visibility.
+
+- Built-in workspaces: **Default**, **Drawing**, **Animation**, **Presentation**.
+  Built-ins are read-only; saving over one creates a copy.
+- View ▸ Workspace ▸ Save Current… / Manage…
+- Switching document mode (Drawing → Stopframe → Keyframe → Presentation)
+  switches to that mode's workspace **only on first entry**; after that the
+  per-mode layout the user left behind is restored.
+- The layout in effect at exit is restored at launch, independently of
+  Restore Last Session (g. 16), which is about documents, not layout.
+- Layouts are stored per user, not per document, so opening someone else's
+  drawing never rearranges your workspace.
+
+---
+
+## 12. Canvas area
+
+### 12.1 Rulers
+
+20px, origin at the page's top-left by default. Numerals in `--type-micro`,
+`--text-faint`. Tick density adapts to zoom: major every 10 units with a
+numeral, minor every 5, fine every 1 above 200% zoom.
+
+- Drag from a ruler to create a guide (g. 19).
+- Right-click a ruler: the unit list (g. 18), Guides Manager…, Set Origin Here,
+  Reset Origin, Hide Rulers.
+- Drag the corner box to move the origin; double-click it to reset.
+- A marker on each ruler tracks the pointer position.
+- Ruler units and page units diverge when a drawing scale is set (g. 20); the
+  ruler always shows ruler units.
+
+### 12.2 Page and pasteboard
+
+The page is `--page` with a 2px `--page-shadow` offset, margins drawn in
+`--margin-line`. The pasteboard extends 50% of the page size in every direction
+and objects may be parked on it. Multi-page documents show one page at a time;
+folded documents show the spread (g. 22).
+
+### 12.3 Grid, guides, snapping
+
+| Thing | Colour | Toggle |
+| --- | --- | --- |
+| Grid | `--grid`, every 5th `--grid-major` | View ▸ Grid |
+| Guides | `--guide` | View ▸ Guides (g. 19) |
+| Dynamic guides | `--guide-dynamic`, drawn only during a drag | View ▸ Dynamic Guides |
+
+Snapping targets are grid, guides, object edges/centres, page edges and margins,
+each independently toggled. Snap radius is 6px in **screen** space, so it does
+not change with zoom. Holding `Alt` suspends snapping during a drag.
+
+### 12.4 On-canvas furniture
+
+| Thing | Appearance |
+| --- | --- |
+| Selection box | 1px `--selection` |
+| Resize handles | 7px squares, `--handle-fill` with a 1px `--handle-stroke` |
+| Rotation handle | 9px circle above the top-centre handle |
+| Centre of rotation | 9px crosshair, draggable anywhere, even off the object (g. 74) |
+| Nodes | 5px squares coloured by type (tokens §3.8); control handles are 5px circles on 1px lines |
+| Smart Shape handles | 7px `--accent` diamonds on the shape edge, distinct from selection handles (g. 38) |
+| Fill path | 1px `--fill-path` line with 7px circular stop handles (g. 104) |
+| Shadow nodes | the six controls at g. 132, as 7px circles |
+| Dimension nodes | blue extension-line end nodes plus a label node (g. 52) |
+| Text overflow | a red ⊞ badge at the frame's bottom-right |
+| Replicate boundary | dashed `--accent` box with corner handles (g. 71) |
+| Presentation slide | shaded rectangle, number badge, and a drag-out link icon (g. 170) |
+
+### 12.5 Status bar
+
+24px, left to right:
+
+| Section | Contents |
+| --- | --- |
+| Cursor | `⌖ 142.0, 88.5 mm` — live position in ruler units, `--type-numeric` |
+| Selection | `W 64.0 × H 32.0 mm` when something is selected, blank otherwise |
+| Pages | First · Previous · `1 / 4` (editable) · Next · Last · Add Page (g. 21) |
+| View toggles | Grid · Guides · Snap — three `tgl`, icon only |
+| Zoom | Zoom Out · slider · Zoom In · `100%` `combo` · Fit Page (g. 22) |
+
+In Stopframe mode the Pages section is replaced by frame navigation and the
+current frame's name (g. 144).
+
+### 12.6 Hint bar
+
+22px, full width, `--text-muted`, 11px, 8px left padding, single line, ellipsised.
+
+Priority of what it shows:
+
+1. Text for the control under the pointer (from `index.json`'s `hint`).
+2. Otherwise, the active tool's current-step hint, which changes **during** an
+   operation: Pen shows "Click to place a node. Drag to curve the segment."
+   before the first click and "Click the first node to close the shape." once a
+   path is open.
+3. Otherwise, a one-line description of the selection: `Rounded square —
+   64.0 × 32.0 mm, layer "Background"`.
+4. Otherwise, empty.
+
+The right-hand 200px is a status slot for transient messages (autosave,
+background export) which clear after 4 seconds.
+
+---
+
+## 13. Modal studios
+
+Four full-window modal environments, each with the same frame: a 30px title
+bar, a left tool column, a central workspace, a right control stack, and an
+OK/Cancel footer.
+
+| Studio | Entry | Key controls |
+| --- | --- | --- |
+| **Cutout** | picture context toolbar (g. 115) | Output Type `drop` (alpha-edged / vector-cropped) · Keep Brush · Discard Brush · Brush Size `slide` · Grow Tolerance `slide` · Erase · Restore · Preview · Reset · Undo (g. 117) |
+| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · Images strip (g. 118) |
+| **AutoTrace** | picture context toolbar (g. 123) | profile (B/W, Logo, Photo) · per-profile sliders · colour palette (Logo) · preview (Photo) · Trace · Adjust ▸ Merge/Fill/Node · Accept |
+| **Print/PDF Preview** | File menu (g. 156) | Printer toolbar (printer `drop`, Print, Publish PDF) · Margins toolbar · Imposition toolbar with Imposition Mode `drop` · page marks toggles · page navigation · Close Preview |
+
+Modal studios do not use the context toolbar; they own the whole window.
+
+---
+
+## 14. Document modes
+
+| Mode | Differences |
+| --- | --- |
+| **Drawing** | the baseline described above |
+| **Stopframe** | bottom dock opens with Frames; status bar shows frame navigation; Insert menu gains Frame; export defaults to animated GIF (g. 143) |
+| **Keyframe** | bottom dock opens with Storyboard · Easing · Actions; objects gain keyframe state; Insert menu gains Keyframe (g. 147) |
+| **Presentation** | bottom dock opens with Slides; the Presentation Camera tool is pre-selected; page setup is driven by the slide ratio (g. 168) |
+
+Mode is a document property, set at creation or switched from the File menu
+(g. 143). Switching modes never discards objects.
+
+---
+
+## 15. High-DPI and scaling
+
+Covered by `docs/DESIGN-TOKENS.md` §2. The shell-specific consequences:
+
+- Every region metric in §2.2 goes through `scalePx()`, which multiplies by the
+  scale factor and rounds to the nearest even integer. Nothing hard-codes a
+  pixel value.
+- Icons are SVG and re-render at the target size; they are never bitmap-scaled.
+- The canvas renders at `devicePixelRatio` independently of chrome scale, so
+  chrome at 150% over a 2× canvas is fine.
+- Chrome scale changes (moving the window to a different-DPI monitor) relayout
+  immediately; they never require a restart.
+- The minimum window size scales too: 1024×700 at 100% is 1280×875 at 125%.
+
+---
+
+## 16. Open questions
+
+1. **Second toolbar row.** Some tools (Artistic Text, Fill, Dimension) have
+   enough controls to be tight at 1024px. The current answer is the overflow
+   chevron (§6.2). A user-enabled two-row context toolbar is the obvious
+   alternative. Decide after Phase 1 has a real text tool to measure.
+2. **Panel overlay vs. push.** §11.3's rail overlay panel floats over the
+   canvas. Pushing the canvas instead would avoid occlusion but makes the canvas
+   jump. Overlay is specified; worth revisiting with a real document open.
+3. **Smart Shape parameter naming.** §7.11 exposes up to three generic
+   parameter slots. Each shape needs its own labels and ranges; that table
+   belongs with the shape definitions in `packages/doc`, not here.
+4. **Tablet pressure and the context toolbar.** The Pressure panel is global
+   (g. 59), but per-tool pressure overrides may be wanted. Not specified.

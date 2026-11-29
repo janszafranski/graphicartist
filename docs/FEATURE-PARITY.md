@@ -12,6 +12,11 @@ the behaviour works in the app, not when the code exists.
 
 ## A. Application frame and chrome `P1`
 
+> Sections A and B are fully specified in `docs/UI-SPEC.md` — region metrics,
+> toolbar contents, the context toolbar for every tool, Studio panels and
+> docking rules. The boxes below stay unticked until the behaviour works in the
+> app; the spec is the thing you build against, not evidence that it is built.
+
 - [ ] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
 - [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom)
 - [ ] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI

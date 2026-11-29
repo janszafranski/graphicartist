@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Advanced" shape-rendering="geometricPrecision"><title>Advanced</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M4 2.5L4 13.5"/><path class="b" d="M8 2.5L8 13.5"/><path class="b" d="M12 2.5L12 13.5"/><circle class="af" cx="4" cy="5.5" r="1.8"/><circle class="af" cx="8" cy="9.5" r="1.8"/><circle class="af" cx="12" cy="6.5" r="1.8"/></svg>
