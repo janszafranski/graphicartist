@@ -10,10 +10,13 @@
 // remember to check. `ctest --test-dir app/build` runs it.
 
 #include "CanvasView.h"
+#include "ColourWidgets.h"
 #include "ContextBar.h"
 #include "Controls.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
+#include "Panels.h"
+#include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Curve.h"
@@ -22,6 +25,10 @@
 #include "render/Handles.h"
 
 #include <QAbstractButton>
+#include <QAction>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QSpinBox>
 #include <QColor>
 #include <QDebug>
 #include <QDir>
@@ -152,6 +159,16 @@ private slots:
     void standardToolbarButtonsRunTheirMenuItem();
     void thePencilSmoothnessSliderChangesTheFit();
 
+    // Fills, lines and colour — the Studio panels doing real work.
+    void theColourPanelPaintsTheSelection();
+    void theSwatchPanelAppliesSolidsAndGradients();
+    void theLinePanelDrivesEveryStrokeProperty();
+    void theTransparencyPanelRampsTheFill();
+    void theFillToolAimsAGradientOnTheCanvas();
+    void aGradientFillRendersAsARampOnTheCanvas();
+    void thePanelsFollowTheSelection();
+    void theInertPanelControlsAreTheOnesWeSaidTheyAre();
+
     void minimumWindowIsUsable();
     void windowRendersSomething();
 
@@ -162,6 +179,11 @@ private:
      *  rather than inheriting whatever the last one left behind. */
     void reset();
     QPointF screenFor(QPointF doc) const;
+    /** Draw one rectangle with the square tool and leave it selected. */
+    int drawARectangle(QRectF box = QRectF(100, 100, 200, 120));
+    /** A panel's control by its spec label, with the panel raised first. */
+    QWidget *panelControl(const QString &panel, const QString &label,
+                          const QString &member = QString());
 
     MainWindow *m_w = nullptr;
 };
@@ -1320,6 +1342,382 @@ void ShellTest::thePencilSmoothnessSliderChangesTheFit()
              qPrintable(QStringLiteral("%1 commands at 100, %2 at 0")
                                 .arg(loose.size())
                                 .arg(tight.size())));
+}
+
+// ----------------------------------------- fills, lines and colour panels ---
+
+int ShellTest::drawARectangle(QRectF box)
+{
+    m_w->selectTool(QStringLiteral("square"));
+    drag(m_w->canvas(), screenFor(box.topLeft()), screenFor(box.bottomRight()));
+    m_w->selectTool(QStringLiteral("pointer"));
+    const QVector<int> ids = Doc::allIds(m_w->editor()->doc());
+    if (ids.isEmpty())
+        return 0;
+    m_w->editor()->setSelection({ids.last()});
+    qApp->processEvents();
+    return ids.last();
+}
+
+QWidget *ShellTest::panelControl(const QString &panel, const QString &label,
+                                 const QString &member)
+{
+    m_w->studio()->showPanel(panel);
+    qApp->processEvents();
+    return m_w->studio()->control(panel, label, member);
+}
+
+void ShellTest::theColourPanelPaintsTheSelection()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+
+    // The wheel is a real widget and the test clicks it, rather than calling a
+    // setter and calling that a colour pick. Clicking the hue ring at 3 o'clock
+    // is hue 0 — red.
+    auto *body = qobject_cast<ColourBody *>(
+            panelControl(QStringLiteral("Colour"), QStringLiteral("Model body")));
+    QVERIFY(body);
+    QWidget *wheel = body->modelWidget();
+    QVERIFY(wheel);
+    QVERIFY(wheel->width() > 60 && wheel->height() > 60);
+
+    const qreal outer = qMin(wheel->width(), wheel->height()) / 2.0 - 2;
+    const qreal ring = qMax(10.0, outer * 0.18);
+    const QPoint at(int(wheel->width() / 2.0 + outer - ring / 2), wheel->height() / 2);
+    QTest::mouseClick(wheel, Qt::LeftButton, {}, at);
+    qApp->processEvents();
+
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->fill.kind, Doc::Paint::Solid);
+    QVERIFY2(n->fill.colour.hslHue() <= 6 || n->fill.colour.hslHue() >= 354,
+             qPrintable(QStringLiteral("clicking the ring at 3 o'clock gave %1")
+                                .arg(n->fill.colour.name())));
+
+    // The always-present Hex field is the same pick by another route.
+    auto *hex = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Colour"), QStringLiteral("Hex")));
+    QVERIFY(hex);
+    hex->setFocus();
+    hex->setCursorPosition(1);
+    QTest::keyClicks(hex, QStringLiteral("2255cc"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->fill.colour.rgb(),
+             QColor(0x22, 0x55, 0xcc).rgb());
+
+    // And one pick is one undo entry, not one per keystroke of the hex field.
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->fill.colour.rgb()
+            != QColor(0x22, 0x55, 0xcc).rgb());
+
+    shot(m_w, QStringLiteral("20-colour-panel"));
+}
+
+void ShellTest::theSwatchPanelAppliesSolidsAndGradients()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+
+    auto *grid = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
+    QVERIFY(grid);
+    // The Document Palette is the colours the drawing actually uses, so it has
+    // the rectangle's own fill in it.
+    QVERIFY2(grid->count() > 0, "the document palette came out empty");
+    const Doc::Paint first = grid->paints().first();
+    QCOMPARE(first.colour.rgb(), Doc::find(m_w->editor()->doc(), id)->fill.colour.rgb());
+
+    // A standard palette, then a cell from it.
+    auto *palette = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    QVERIFY(palette);
+    palette->setCurrentText(QStringLiteral("Greys"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 11);
+    grid->pick(10); // white
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->fill.colour.rgb(), QColor(Qt::white).rgb());
+
+    // The Gradient category turns the palette into ramps, and picking one
+    // gives the object a gradient fill.
+    auto *gradient = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Category"),
+                         QStringLiteral("Gradient")));
+    QVERIFY(gradient);
+    QTest::mouseClick(gradient, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(grid->count() >= 4);
+    QVERIFY(grid->paints().first().isGradient());
+    grid->pick(0);
+    qApp->processEvents();
+
+    const Doc::Paint fill = Doc::find(m_w->editor()->doc(), id)->fill;
+    QCOMPARE(fill.kind, Doc::Paint::Linear);
+    QCOMPARE(fill.stops.size(), 2);
+    shot(m_w, QStringLiteral("21-swatch-panel-gradients"));
+}
+
+void ShellTest::theLinePanelDrivesEveryStrokeProperty()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+    const auto stroke = [ed, id] { return Doc::find(ed->doc(), id)->stroke; };
+
+    // Width is in points and the document is in pixels of 1/96 inch, so 12pt
+    // must land as 16px and not as 12.
+    auto *width = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Width")));
+    QVERIFY(width);
+    // Typed, not set: each keystroke restyles the selection, which makes the
+    // panel sync itself — and a sync that wrote the field back would undo the
+    // keystroke that caused it. "12" would come out as "1" then "16.00".
+    width->setFocus();
+    width->selectAll();
+    QTest::keyClicks(width, QStringLiteral("12"));
+    qApp->processEvents();
+    QVERIFY2(width->text() == QStringLiteral("12"),
+             qPrintable(QStringLiteral("the field rewrote itself mid-typing: [%1]")
+                                .arg(width->text())));
+    QVERIFY2(qAbs(stroke().width - 16.0) < 0.01,
+             qPrintable(QStringLiteral("12pt came out as %1px").arg(stroke().width)));
+    width->clearFocus();
+
+    // The literal Hairline at the bottom of the range.
+    width->setText(QStringLiteral("Hairline"));
+    qApp->processEvents();
+    QVERIFY(stroke().hairline);
+
+    // Caps, joins and alignment, each a radio member clicked by name.
+    const auto clickMember = [this](const QString &label, const QString &member) {
+        auto *b = qobject_cast<QAbstractButton *>(
+                panelControl(QStringLiteral("Line"), label, member));
+        QVERIFY(b);
+        QTest::mouseClick(b, Qt::LeftButton);
+        qApp->processEvents();
+    };
+    clickMember(QStringLiteral("Cap"), QStringLiteral("Round"));
+    QCOMPARE(stroke().cap, Qt::RoundCap);
+    clickMember(QStringLiteral("Join"), QStringLiteral("Bevel"));
+    QCOMPARE(stroke().join, Qt::BevelJoin);
+    clickMember(QStringLiteral("Align stroke"), QStringLiteral("Inside"));
+    QCOMPARE(stroke().align, Doc::StrokeAlign::Inside);
+
+    // Mitre limit.
+    auto *mitre = qobject_cast<QSpinBox *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Mitre limit")));
+    QVERIFY(mitre);
+    mitre->setValue(7);
+    qApp->processEvents();
+    QVERIFY(qAbs(stroke().mitre - 7.0) < 0.01);
+
+    // Dash patterns, from the Style variations drop-down.
+    auto *variations = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Style variations")));
+    QVERIFY(variations);
+    QCOMPARE(variations->count(), Doc::Dashes::presets().size());
+    variations->setCurrentIndex(4); // Dash Dot
+    qApp->processEvents();
+    QCOMPARE(stroke().dash, Doc::Dashes::presets().at(4).pattern);
+
+    // "Start cap / End cap" is one row in the spec table and two drop-downs on
+    // screen, each with all thirteen line ends.
+    for (const QString &member : {QStringLiteral("Start cap"), QStringLiteral("End cap")}) {
+        auto *box = qobject_cast<QComboBox *>(
+                panelControl(QStringLiteral("Line"), QStringLiteral("Start cap / End cap"),
+                             member));
+        QVERIFY2(box, qPrintable(member));
+        QCOMPARE(box->count(), Doc::allArrows().size());
+        box->setCurrentIndex(int(Doc::allArrows().indexOf(Doc::Arrow::Concave)));
+        qApp->processEvents();
+    }
+    QCOMPARE(stroke().startArrow, Doc::Arrow::Concave);
+    QCOMPARE(stroke().endArrow, Doc::Arrow::Concave);
+
+    // Line Style ▸ None takes the stroke away altogether.
+    clickMember(QStringLiteral("Line Style"), QStringLiteral("None"));
+    QCOMPARE(stroke().paint.kind, Doc::Paint::None);
+    shot(m_w, QStringLiteral("22-line-panel"));
+}
+
+void ShellTest::theTransparencyPanelRampsTheFill()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    const QColor before = Doc::find(m_w->editor()->doc(), id)->fill.colour;
+
+    auto *gallery = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Transparency"), QStringLiteral("Gallery")));
+    QVERIFY(gallery);
+    QVERIFY(gallery->count() >= 4);
+    gallery->pick(0); // opaque to clear
+    qApp->processEvents();
+
+    const Doc::Paint fill = Doc::find(m_w->editor()->doc(), id)->fill;
+    QVERIFY(fill.isGradient());
+    // The object keeps its colour; only the alpha ramps. That is what makes a
+    // transparency gradient the same object as a colour gradient here.
+    QCOMPARE(fill.stops.first().colour.rgb(), before.rgb());
+    QCOMPARE(fill.stops.last().colour.rgb(), before.rgb());
+    QVERIFY(fill.stops.first().alpha > fill.stops.last().alpha);
+
+    auto *level = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Transparency"), QStringLiteral("Level")));
+    QVERIFY(level);
+    level->setText(QStringLiteral("40"));
+    qApp->processEvents();
+    QVERIFY(qAbs(Doc::find(m_w->editor()->doc(), id)->fill.alpha - 0.4) < 0.01);
+
+    auto *remove = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Transparency"), QStringLiteral("Remove")));
+    QVERIFY(remove);
+    QTest::mouseClick(remove, Qt::LeftButton);
+    qApp->processEvents();
+    for (const Doc::Stop &s : Doc::find(m_w->editor()->doc(), id)->fill.stops)
+        QCOMPARE(s.alpha, 1.0);
+    shot(m_w, QStringLiteral("23-transparency-panel"));
+}
+
+void ShellTest::theFillToolAimsAGradientOnTheCanvas()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 120, 240, 160));
+    QVERIFY(id);
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    // A gradient fill on the canvas, then the Fill tool, which is where a
+    // gradient is aimed.
+    canvas->setFillPaint(Doc::Paint::gradient(Doc::Paint::Linear, QColor(Qt::red),
+                                              QColor(Qt::blue)));
+    ed->setFill(canvas->fillPaint());
+    QVERIFY(m_w->selectTool(QStringLiteral("fill")));
+    qApp->processEvents();
+
+    QCOMPARE(canvas->gradientTarget(), id);
+    QPointF from, to;
+    QVERIFY(canvas->gradientHandles(&from, &to));
+
+    // Drag the whole axis out of the top-left corner to the bottom-right by
+    // dragging on the object: press applies the fill, the drag aims the ramp.
+    const int before = ed->undoStack()->index();
+    drag(canvas, screenFor(QPointF(140, 140)), screenFor(QPointF(340, 260)));
+    const Doc::Paint fill = Doc::find(ed->doc(), id)->fill;
+    QVERIFY(fill.isGradient());
+    // (140,140) and (340,260) inside a 240×160 box at (120,120) are ~(0.08,0.12)
+    // and ~(0.92,0.88) in bounding-box units.
+    QVERIFY2(qAbs(fill.from.x() - 0.083) < 0.03 && qAbs(fill.from.y() - 0.125) < 0.03,
+             qPrintable(QStringLiteral("from came out %1,%2")
+                                .arg(fill.from.x())
+                                .arg(fill.from.y())));
+    QVERIFY2(qAbs(fill.to.x() - 0.917) < 0.03 && qAbs(fill.to.y() - 0.875) < 0.03,
+             qPrintable(QStringLiteral("to came out %1,%2").arg(fill.to.x()).arg(fill.to.y())));
+    // The whole drag is one undo entry — the fill, then one merge-keyed axis.
+    QVERIFY2(ed->undoStack()->index() - before <= 2,
+             qPrintable(QStringLiteral("%1 undo entries for one drag")
+                                .arg(ed->undoStack()->index() - before)));
+
+    // And now the far handle can be picked up again on its own.
+    QVERIFY(canvas->gradientHandles(&from, &to));
+    drag(canvas, to, screenFor(QPointF(140, 260)));
+    const Doc::Paint aimed = Doc::find(ed->doc(), id)->fill;
+    QVERIFY2(qAbs(aimed.to.x() - 0.083) < 0.03, qPrintable(QString::number(aimed.to.x())));
+    QVERIFY(qAbs(aimed.from.x() - fill.from.x()) < 0.001); // the near end stayed put
+    shot(m_w, QStringLiteral("24-gradient-on-the-canvas"));
+}
+
+void ShellTest::aGradientFillRendersAsARampOnTheCanvas()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    canvas->setFillPaint(Doc::Paint::gradient(Doc::Paint::Linear, QColor(Qt::red),
+                                              QColor(Qt::blue)));
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 300)), screenFor(QPointF(500, 420)));
+    m_w->editor()->clearSelection();
+    qApp->processEvents();
+
+    const QImage shown = canvas->grab().toImage();
+    const QColor left = shown.pixelColor(screenFor(QPointF(110, 360)).toPoint());
+    const QColor right = shown.pixelColor(screenFor(QPointF(490, 360)).toPoint());
+    QVERIFY2(left.red() > 180 && left.blue() < 90, qPrintable(left.name()));
+    QVERIFY2(right.blue() > 180 && right.red() < 90, qPrintable(right.name()));
+    shot(m_w, QStringLiteral("25-gradient-rendered"));
+}
+
+void ShellTest::thePanelsFollowTheSelection()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    const int a = drawARectangle(QRectF(100, 100, 120, 80));
+    ed->setFill(Doc::Paint::solid(QColor(0x11, 0x99, 0x22)));
+    const int b = drawARectangle(QRectF(300, 100, 120, 80));
+    ed->setFill(Doc::Paint::solid(QColor(0xcc, 0x33, 0x66)));
+    QVERIFY(a && b && a != b);
+
+    auto *pair = qobject_cast<SwatchPair *>(
+            panelControl(QStringLiteral("Colour"), QStringLiteral("Line / Fill swatch pair")));
+    QVERIFY(pair);
+    QCOMPARE(pair->activePaint().colour.rgb(), QColor(0xcc, 0x33, 0x66).rgb());
+
+    ed->setSelection({a});
+    qApp->processEvents();
+    QCOMPARE(pair->activePaint().colour.rgb(), QColor(0x11, 0x99, 0x22).rgb());
+
+    // Bringing the line swatch to the front points the panel at the stroke.
+    auto *lineSwatch = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Colour"), QStringLiteral("Line / Fill swatch pair"),
+                         QStringLiteral("Line")));
+    QVERIFY(lineSwatch);
+    QTest::mouseClick(lineSwatch, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!pair->fillActive());
+    QCOMPARE(pair->activePaint().colour.rgb(),
+             Doc::find(ed->doc(), a)->stroke.paint.colour.rgb());
+
+    // A colour picked now goes to the line, not the fill.
+    auto *hex = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Colour"), QStringLiteral("Hex")));
+    QVERIFY(hex);
+    hex->setFocus();
+    hex->setCursorPosition(1);
+    QTest::keyClicks(hex, QStringLiteral("ff9900"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), a)->stroke.paint.colour.rgb(), QColor(0xff, 0x99, 0x00).rgb());
+    QCOMPARE(Doc::find(ed->doc(), a)->fill.colour.rgb(), QColor(0x11, 0x99, 0x22).rgb());
+}
+
+void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
+{
+    // Every control in these four panels is either connected to the document or
+    // on this list. Adding a control to the spec and forgetting to wire it then
+    // shows up here rather than as a widget that quietly does nothing.
+    for (const QString &panel : {QStringLiteral("Colour"), QStringLiteral("Swatch"),
+                                 QStringLiteral("Line"), QStringLiteral("Transparency")}) {
+        m_w->studio()->showPanel(panel);
+    }
+    qApp->processEvents();
+
+    const QMap<QString, QStringList> expected = {
+            {QStringLiteral("Colour"), {QStringLiteral("Blend Mode")}},
+            {QStringLiteral("Swatch"), {QStringLiteral("Palette menu")}},
+            {QStringLiteral("Line"),
+             {QStringLiteral("Pressure profile")}},
+            {QStringLiteral("Transparency"), {}},
+    };
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+        QStringList inert = m_w->panels()->inertLabels(it.key());
+        inert.sort();
+        QStringList want = it.value();
+        want.sort();
+        QCOMPARE(inert, want);
+    }
 }
 
 void ShellTest::minimumWindowIsUsable()

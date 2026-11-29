@@ -3,6 +3,8 @@
 //   illustration                              open the window
 //   illustration --theme dark                 dark theme
 //   illustration --tool pencil                start with a tool selected
+//   illustration --sample                     open with a drawing in it
+//   illustration --panel Colour               raise a Studio panel
 //   illustration --size 1440x900              window size
 //   illustration --screenshot out.png         render, save, exit (works headless
 //                                             under QT_QPA_PLATFORM=offscreen)
@@ -15,6 +17,7 @@
 #include "Controls.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
+#include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 
@@ -136,8 +139,8 @@ int main(int argc, char **argv)
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QStringLiteral("just a... ILLUSTRATION — a native vector drawing application.\n"
-                       "This build is the application shell: the chrome is real and driven "
-                       "by spec/ui-spec.json, but nothing draws yet."));
+                       "Shapes, curves, nodes, booleans, gradients, line styles, save and "
+                       "export all work; the chrome is driven by spec/ui-spec.json."));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -159,6 +162,11 @@ int main(int argc, char **argv)
                                        QStringLiteral("Print spec and icon coverage."));
     const QCommandLineOption listOpt({QStringLiteral("list-tools")},
                                      QStringLiteral("Print every selectable tool id."));
+    const QCommandLineOption sampleOpt({QStringLiteral("sample")},
+                                       QStringLiteral("Open with a sample drawing."));
+    const QCommandLineOption panelOpt({QStringLiteral("panel")},
+                                      QStringLiteral("Raise a Studio panel, e.g. Colour."),
+                                      QStringLiteral("name"));
     parser.addOption(themeOpt);
     parser.addOption(toolOpt);
     parser.addOption(sizeOpt);
@@ -166,6 +174,8 @@ int main(int argc, char **argv)
     parser.addOption(measureOpt);
     parser.addOption(reportOpt);
     parser.addOption(listOpt);
+    parser.addOption(sampleOpt);
+    parser.addOption(panelOpt);
     parser.process(app);
 
     QString error;
@@ -210,6 +220,15 @@ int main(int argc, char **argv)
     }
 
     window.show();
+    // After show(): fitting the page to the canvas needs the canvas to have a
+    // size, which it does not have until the window is laid out.
+    if (parser.isSet(sampleOpt))
+        window.loadSample();
+    if (parser.isSet(panelOpt) && !window.studio()->showPanel(parser.value(panelOpt))) {
+        err() << QStringLiteral("unknown panel \"%1\"\n").arg(parser.value(panelOpt))
+              << Qt::flush;
+        return 2;
+    }
 
     if (parser.isSet(reportOpt)) {
         // Build every context toolbar once so the icon coverage is complete.

@@ -4,6 +4,7 @@
 #include "ContextBar.h"
 #include "Controls.h"
 #include "IconLoader.h"
+#include "Panels.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
@@ -128,6 +129,18 @@ MainWindow::MainWindow(QWidget *parent)
 
     setCentralWidget(central);
 
+    // The Studio panels get their behaviour as they are built, because they are
+    // built lazily — there is no one moment at startup to do it in.
+    m_panels = new Panels(m_editor, m_canvas, m_studio, this);
+    m_panels->onHint = [this](const QString &text) { setHint(text); };
+    m_panels->onSelectTool = [this](const QString &id) { selectTool(id); };
+    m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
+        m_panels->wire(name, body);
+    };
+    // Each group's default tab was built inside the dock's own constructor,
+    // before the callback above existed, so those have to be caught up.
+    m_studio->announceBuiltPanels();
+
     // After the widgets exist: the View menu toggles them and the Studio
     // submenu is "one item per panel" (§10.1), which needs the dock built.
     buildMenus();
@@ -138,6 +151,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_editor, &Editor::changed, this, [this] {
         updateStatus();
         updateTitle();
+        m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
         // The Pointer tool's row is selection-dependent (§7.1), so the context
@@ -145,6 +159,7 @@ MainWindow::MainWindow(QWidget *parent)
         if (m_tool == QLatin1String("pointer"))
             rebuildContextToolbar(QStringLiteral("pointer"));
         updateStatus();
+        m_panels->sync();
     });
     updateTitle();
     updateStatus();
@@ -1024,6 +1039,43 @@ void MainWindow::loadSample()
     add(Shapes::make(QStringLiteral("heart"), QRectF(120, 640, 150, 140)),
         QColor(0xd0, 0x3f, 0x8e), QColor(0x1b, 0x20, 0x26), 1.5);
 
+    // One of each gradient kind, so a screenshot shows what §D actually does
+    // rather than six flat shapes.
+    const struct
+    {
+        Paint::Kind kind;
+        QRectF box;
+        QColor from;
+        QColor to;
+    } ramps[] = {{Paint::Linear, QRectF(90, 120, 240, 160), QColor(0x3f, 0x8e, 0xf0),
+                  QColor(0xbf, 0xe2, 0xff)},
+                 {Paint::Elliptical, QRectF(300, 230, 200, 200), QColor(0xf0, 0xa8, 0x3f),
+                  QColor(0xff, 0xf2, 0xd0)},
+                 {Paint::Conical, QRectF(430, 110, 170, 170), QColor(0xe0, 0x4f, 0x5f),
+                  QColor(0x5a, 0x3f, 0xd0)}};
+    for (int i = 0; i < 3; ++i) {
+        Paint g = Paint::gradient(ramps[i].kind, ramps[i].from, ramps[i].to);
+        if (ramps[i].kind == Paint::Linear) {
+            g.from = QPointF(0, 0);
+            g.to = QPointF(1, 1);
+        }
+        l.children[i].fill = g;
+    }
+    // A transparency ramp on the triangle: the same object, alpha only.
+    {
+        Paint t = Paint::gradient(Paint::Linear, QColor(0x4f, 0xc0, 0x8a),
+                                  QColor(0x4f, 0xc0, 0x8a));
+        t.stops = {Stop{0.0, QColor(0x4f, 0xc0, 0x8a), 1.0},
+                   Stop{1.0, QColor(0x4f, 0xc0, 0x8a), 0.1}};
+        l.children[3].fill = t;
+    }
+    // A dashed hairline on the spiral, and an inside-aligned heavy edge on the
+    // heart — the two stroke features that are invisible in a flat screenshot.
+    l.children[4].stroke.hairline = true;
+    l.children[4].stroke.dash = Dashes::presets().at(2).pattern;
+    l.children[5].stroke.width = 6;
+    l.children[5].stroke.align = StrokeAlign::Inside;
+
     Node line;
     line.type = NodeType::Line;
     line.name = QStringLiteral("Line");
@@ -1031,6 +1083,19 @@ void MainWindow::loadSample()
     line.p2 = QPointF(240, -90);
     line.fill = Paint::none();
     add(line, Qt::transparent, QColor(0x1b, 0x20, 0x26), 3);
+    l.children.last().stroke.startArrow = Arrow::Dot;
+    l.children.last().stroke.endArrow = Arrow::Concave;
+
+    Node dim;
+    dim.type = NodeType::Line;
+    dim.name = QStringLiteral("Measure");
+    dim.t = Geom::translate(90, 330);
+    dim.p2 = QPointF(240, 0);
+    dim.fill = Paint::none();
+    add(dim, Qt::transparent, QColor(0x5a, 0x3f, 0xd0), 1.5);
+    l.children.last().stroke.startArrow = Arrow::Bar;
+    l.children.last().stroke.endArrow = Arrow::Bar;
+    l.children.last().stroke.dash = Dashes::presets().at(4).pattern;
 
     reseedNextId(&d);
     m_editor->reset(d);
@@ -1043,7 +1108,9 @@ void MainWindow::chooseFillColour()
     const QColor c = QColorDialog::getColor(m_canvas->fillPaint().colour, this, tr("Fill"));
     if (!c.isValid())
         return;
-    m_canvas->setFillPaint(Paint::solid(c, m_canvas->fillPaint().alpha));
+    const Paint picked = Paint::solid(c, m_canvas->fillPaint().alpha);
+    m_canvas->setFillPaint(picked);
+    m_editor->setFill(picked);
     setHint(tr("Fill — %1").arg(c.name()));
 }
 
@@ -1055,6 +1122,7 @@ void MainWindow::chooseLineColour()
         return;
     s.paint = Paint::solid(c, s.paint.alpha);
     m_canvas->setStrokeStyle(s);
+    m_editor->setStrokePaint(s.paint);
     setHint(tr("Line — %1").arg(c.name()));
 }
 
@@ -1164,10 +1232,46 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     // --- appearance, wherever a row declares it ---
 
-    onSwatch("Line Colour", [ed](QColor c) { ed->setStrokePaint(Doc::Paint::solid(c)); });
-    onSwatch("Fill Colour", [canvas](QColor c) { canvas->setFillPaint(Doc::Paint::solid(c)); });
-    onSlide("Line Width", [ed](qreal v) { ed->setStrokeWidth(v); });
+    onSwatch("Line Colour", [ed, canvas](QColor c) {
+        ed->setStrokePaint(Doc::Paint::solid(c));
+        Doc::Stroke s = canvas->strokeStyle();
+        s.paint = Doc::Paint::solid(c);
+        canvas->setStrokeStyle(s);
+    });
+    onSwatch("Fill Colour", [ed, canvas](QColor c) {
+        ed->setFill(Doc::Paint::solid(c));
+        canvas->setFillPaint(Doc::Paint::solid(c));
+    });
+    // The field is in points — "0–200 pt" — and the document is in pixels of
+    // 1/96 inch, so this is a conversion and not a copy.
+    onSlide("Line Width", [ed, canvas](qreal pt) {
+        const qreal px = Geom::fromUnit(pt, Geom::Unit::Pt);
+        ed->setStrokeWidth(px);
+        Doc::Stroke s = canvas->strokeStyle();
+        s.width = px;
+        s.hairline = false;
+        canvas->setStrokeStyle(s);
+    });
     onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
+    // §7's Fill Type drop-down, where a row has one: the gradient kinds.
+    if (auto *fillType = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")))) {
+        connect(fillType, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
+            static const QHash<QString, Doc::Paint::Kind> kinds = {
+                    {QStringLiteral("None"), Doc::Paint::None},
+                    {QStringLiteral("Solid"), Doc::Paint::Solid},
+                    {QStringLiteral("Linear"), Doc::Paint::Linear},
+                    {QStringLiteral("Radial"), Doc::Paint::Radial},
+                    {QStringLiteral("Elliptical"), Doc::Paint::Elliptical},
+                    {QStringLiteral("Conical"), Doc::Paint::Conical}};
+            for (auto it = kinds.cbegin(); it != kinds.cend(); ++it) {
+                if (name.startsWith(it.key(), Qt::CaseInsensitive)) {
+                    ed->setFillGradientKind(it.value());
+                    return;
+                }
+            }
+            setHint(tr("Fill Type — \"%1\" is not implemented yet (FEATURE-PARITY §D)").arg(name));
+        });
+    }
 
     // --- the object actions of the Pointer row (§7.1) ---
 

@@ -48,29 +48,80 @@ QTransform transformFrom(const QJsonValue &v)
 QJsonObject paintJson(const Paint &p)
 {
     QJsonObject o;
-    if (p.kind == Paint::None) {
-        o.insert(QStringLiteral("kind"), QStringLiteral("none"));
+    o.insert(QStringLiteral("kind"), paintKindName(p.kind));
+    if (p.kind == Paint::None)
         return o;
-    }
-    o.insert(QStringLiteral("kind"), QStringLiteral("solid"));
-    o.insert(QStringLiteral("colour"), p.colour.name(QColor::HexRgb));
+    // A gradient still writes `colour`: it is the swatch a reader that does not
+    // understand gradients should fall back to, and §4's rule is that an older
+    // reader degrades rather than fails.
+    o.insert(QStringLiteral("colour"), p.effective().name(QColor::HexRgb));
     if (!qFuzzyCompare(p.alpha, 1.0))
         o.insert(QStringLiteral("alpha"), p.alpha);
+    if (!p.isGradient())
+        return o;
+
+    QJsonArray stops;
+    for (const Stop &s : p.stops) {
+        QJsonObject so;
+        so.insert(QStringLiteral("at"), s.at);
+        so.insert(QStringLiteral("colour"), s.colour.name(QColor::HexRgb));
+        if (!qFuzzyCompare(s.alpha, 1.0))
+            so.insert(QStringLiteral("alpha"), s.alpha);
+        stops.append(so);
+    }
+    o.insert(QStringLiteral("stops"), stops);
+    o.insert(QStringLiteral("from"), QJsonArray{p.from.x(), p.from.y()});
+    o.insert(QStringLiteral("to"), QJsonArray{p.to.x(), p.to.y()});
     return o;
+}
+
+QPointF pointFrom(const QJsonValue &v, QPointF fallback)
+{
+    const QJsonArray a = v.toArray();
+    if (a.size() != 2)
+        return fallback;
+    return QPointF(a.at(0).toDouble(), a.at(1).toDouble());
 }
 
 Paint paintFrom(const QJsonObject &o, const Paint &fallback)
 {
     if (o.isEmpty())
         return fallback;
-    if (o.value(QStringLiteral("kind")).toString() == QLatin1String("none"))
+    Paint::Kind kind = Paint::Solid;
+    // §4: an unknown kind from a newer writer reads as a solid of the colour it
+    // helpfully left behind, rather than as nothing at all.
+    paintKindFromName(o.value(QStringLiteral("kind")).toString(), &kind);
+    if (kind == Paint::None)
         return Paint::none();
+
     Paint p;
-    p.kind = Paint::Solid;
+    p.kind = kind;
     p.colour = QColor(o.value(QStringLiteral("colour")).toString(QStringLiteral("#000000")));
     if (!p.colour.isValid())
         p.colour = Qt::black;
     p.alpha = o.value(QStringLiteral("alpha")).toDouble(1.0);
+    if (!p.isGradient())
+        return p;
+
+    for (const QJsonValue &v : o.value(QStringLiteral("stops")).toArray()) {
+        const QJsonObject so = v.toObject();
+        Stop s;
+        s.at = so.value(QStringLiteral("at")).toDouble();
+        s.colour = QColor(so.value(QStringLiteral("colour")).toString());
+        if (!s.colour.isValid())
+            s.colour = Qt::black;
+        s.alpha = so.value(QStringLiteral("alpha")).toDouble(1.0);
+        p.stops.push_back(s);
+    }
+    if (p.stops.size() < 2) {
+        // A gradient with nothing to ramp between is not a gradient. Degrade to
+        // the solid it already carries instead of painting a guess.
+        p.kind = Paint::Solid;
+        p.stops.clear();
+        return p;
+    }
+    p.from = pointFrom(o.value(QStringLiteral("from")), p.from);
+    p.to = pointFrom(o.value(QStringLiteral("to")), p.to);
     return p;
 }
 
@@ -121,6 +172,18 @@ QJsonObject strokeJson(const Stroke &s)
             dash.append(d);
         o.insert(QStringLiteral("dash"), dash);
     }
+    // Everything below is written only when it differs from the default, so a
+    // plain stroke's JSON is exactly as small as it was before these existed.
+    if (s.hairline)
+        o.insert(QStringLiteral("hairline"), true);
+    if (!qFuzzyCompare(s.mitre, 4.0))
+        o.insert(QStringLiteral("mitre"), s.mitre);
+    if (s.startArrow != Arrow::None)
+        o.insert(QStringLiteral("startArrow"), arrowName(s.startArrow));
+    if (s.endArrow != Arrow::None)
+        o.insert(QStringLiteral("endArrow"), arrowName(s.endArrow));
+    if (s.align != StrokeAlign::Centre)
+        o.insert(QStringLiteral("align"), strokeAlignName(s.align));
     return o;
 }
 
@@ -131,11 +194,18 @@ Stroke strokeFrom(const QJsonObject &o)
         return s;
     s.paint = paintFrom(o.value(QStringLiteral("paint")).toObject(), s.paint);
     s.width = o.value(QStringLiteral("width")).toDouble(1.0);
+    s.hairline = o.value(QStringLiteral("hairline")).toBool(false);
     s.cap = capFrom(o.value(QStringLiteral("cap")).toString());
     s.join = joinFrom(o.value(QStringLiteral("join")).toString());
+    s.mitre = o.value(QStringLiteral("mitre")).toDouble(4.0);
     s.dash.clear();
     for (const QJsonValue &v : o.value(QStringLiteral("dash")).toArray())
         s.dash.push_back(v.toDouble());
+    // An arrowhead or an alignment this build does not know reads as the
+    // default rather than refusing the file (§4).
+    arrowFromName(o.value(QStringLiteral("startArrow")).toString(), &s.startArrow);
+    arrowFromName(o.value(QStringLiteral("endArrow")).toString(), &s.endArrow);
+    strokeAlignFromName(o.value(QStringLiteral("align")).toString(), &s.align);
     return s;
 }
 

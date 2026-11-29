@@ -2,6 +2,8 @@
 
 #include <QtMath>
 
+#include <algorithm>
+
 namespace Doc {
 
 QString nodeTypeName(NodeType t)
@@ -43,8 +45,35 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
 
 // ------------------------------------------------------------------ paint ---
 
+bool Stop::operator==(const Stop &o) const
+{
+    return qFuzzyCompare(at + 1, o.at + 1) && colour.rgb() == o.colour.rgb()
+            && qFuzzyCompare(alpha + 1, o.alpha + 1);
+}
+
+QColor Stop::effective() const
+{
+    QColor c = colour;
+    c.setAlphaF(qBound(0.0, alpha, 1.0));
+    return c;
+}
+
+bool Paint::operator==(const Paint &o) const
+{
+    if (kind != o.kind || !qFuzzyCompare(alpha + 1, o.alpha + 1))
+        return false;
+    if (!isGradient())
+        return colour.rgb() == o.colour.rgb();
+    return stops == o.stops && from == o.from && to == o.to;
+}
+
 QColor Paint::effective() const
 {
+    if (isGradient() && !stops.isEmpty()) {
+        QColor c = rampStops().first().effective();
+        c.setAlphaF(qBound(0.0, c.alphaF() * alpha, 1.0));
+        return c;
+    }
     QColor c = colour;
     c.setAlphaF(qBound(0.0, alpha, 1.0));
     return c;
@@ -66,11 +95,289 @@ Paint Paint::solid(const QColor &c, qreal a)
     return p;
 }
 
+Paint Paint::gradient(Kind kind, const QColor &a, const QColor &b)
+{
+    Paint p;
+    p.kind = kind < Linear ? Linear : kind;
+    p.colour = a;
+    p.stops = {Stop{0.0, a, a.alphaF()}, Stop{1.0, b, b.alphaF()}};
+    switch (p.kind) {
+    case Linear:
+        p.from = QPointF(0, 0.5);
+        p.to = QPointF(1, 0.5);
+        break;
+    case Radial:
+    case Elliptical:
+    case Conical:
+        // Centred, with the handle out to the right-hand edge: a radial ramp
+        // then reaches the sides of the bounding box exactly.
+        p.from = QPointF(0.5, 0.5);
+        p.to = QPointF(1, 0.5);
+        break;
+    default:
+        break;
+    }
+    return p;
+}
+
+Paint Paint::asGradient(Kind kind) const
+{
+    const QColor base = isGradient() && !stops.isEmpty() ? rampStops().first().colour
+                                                         : (kind == None ? Qt::black : colour);
+    // Tracking the object's current colour means the first stop is that colour;
+    // the second is the same hue taken to white, which reads as a highlight
+    // rather than as an arbitrary second colour.
+    QColor pale = base.lighter(185);
+    Paint out = gradient(kind, base, pale);
+    out.alpha = alpha;
+    if (isGradient()) {
+        out.stops = stops;
+        // Keep an axis the user has already dragged, unless the kind's own
+        // geometry means something different by it.
+        const bool radialFamily = kind != Linear;
+        const bool wasRadial = this->kind != Linear;
+        if (radialFamily == wasRadial) {
+            out.from = from;
+            out.to = to;
+        }
+    }
+    return out;
+}
+
+QVector<Stop> Paint::rampStops() const
+{
+    QVector<Stop> out = stops;
+    std::sort(out.begin(), out.end(),
+              [](const Stop &a, const Stop &b) { return a.at < b.at; });
+    if (out.isEmpty())
+        out.push_back(Stop{0.0, colour, 1.0});
+    if (out.size() == 1)
+        out.push_back(Stop{1.0, out.first().colour.lighter(185), out.first().alpha});
+    return out;
+}
+
+QBrush Paint::brush(const QRectF &bounds) const
+{
+    if (kind == None)
+        return QBrush(Qt::NoBrush);
+    if (kind == Solid)
+        return QBrush(effective());
+
+    // Bounding-box units to local coordinates. A zero-extent box (a flat line,
+    // a degenerate shape) has no bounding box to be relative to, so the paint
+    // falls back to its first stop rather than drawing nothing.
+    const QRectF b = bounds.normalized();
+    if (b.width() <= 0 || b.height() <= 0)
+        return QBrush(effective());
+    const auto toLocal = [&b](QPointF u) {
+        return QPointF(b.left() + u.x() * b.width(), b.top() + u.y() * b.height());
+    };
+    const QPointF c = toLocal(from);
+    const QPointF e = toLocal(to);
+
+    QGradient *g = nullptr;
+    switch (kind) {
+    case Linear:
+        g = new QLinearGradient(c, e);
+        break;
+    case Radial: {
+        const qreal r = std::hypot(e.x() - c.x(), e.y() - c.y());
+        g = new QRadialGradient(c, qMax(r, 1e-6));
+        break;
+    }
+    case Elliptical: {
+        // Qt has no elliptical gradient, so this is a circular one left in
+        // bounding-box space and squashed by Qt's ObjectMode — which is also
+        // exactly how SVG's objectBoundingBox radial gradient behaves on a
+        // box that is not square.
+        const qreal r = std::hypot(to.x() - from.x(), to.y() - from.y());
+        auto *rg = new QRadialGradient(from, qMax(r, 1e-6));
+        rg->setCoordinateMode(QGradient::ObjectMode);
+        g = rg;
+        break;
+    }
+    case Conical: {
+        const qreal angle = -std::atan2(e.y() - c.y(), e.x() - c.x()) * 180.0 / M_PI;
+        g = new QConicalGradient(c, angle);
+        break;
+    }
+    default:
+        break;
+    }
+    if (!g)
+        return QBrush(effective());
+
+    for (const Stop &s : rampStops()) {
+        QColor sc = s.effective();
+        sc.setAlphaF(qBound(0.0, sc.alphaF() * qBound(0.0, alpha, 1.0), 1.0));
+        g->setColorAt(qBound(0.0, s.at, 1.0), sc);
+    }
+    const QBrush out(*g);
+    delete g;
+    return out;
+}
+
+QString paintKindName(Paint::Kind k)
+{
+    switch (k) {
+    case Paint::None:
+        return QStringLiteral("none");
+    case Paint::Solid:
+        return QStringLiteral("solid");
+    case Paint::Linear:
+        return QStringLiteral("linear");
+    case Paint::Radial:
+        return QStringLiteral("radial");
+    case Paint::Elliptical:
+        return QStringLiteral("elliptical");
+    case Paint::Conical:
+        return QStringLiteral("conical");
+    }
+    return QStringLiteral("solid");
+}
+
+bool paintKindFromName(const QString &name, Paint::Kind *out)
+{
+    static const struct
+    {
+        const char *name;
+        Paint::Kind kind;
+    } table[] = {{"none", Paint::None},
+                 {"solid", Paint::Solid},
+                 {"linear", Paint::Linear},
+                 {"radial", Paint::Radial},
+                 {"elliptical", Paint::Elliptical},
+                 {"conical", Paint::Conical}};
+    for (const auto &e : table) {
+        if (name.compare(QLatin1String(e.name), Qt::CaseInsensitive) == 0) {
+            *out = e.kind;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------------------------------------------- stroke ---
+
+namespace {
+
+struct ArrowName
+{
+    Arrow a;
+    const char *name;
+};
+
+const ArrowName g_arrows[] = {{Arrow::None, "none"},
+                              {Arrow::Arrow, "arrow"},
+                              {Arrow::Triangle, "triangle"},
+                              {Arrow::Hollow, "hollow"},
+                              {Arrow::Concave, "concave"},
+                              {Arrow::Diamond, "diamond"},
+                              {Arrow::Square, "square"},
+                              {Arrow::Circle, "circle"},
+                              {Arrow::Dot, "dot"},
+                              {Arrow::Bar, "bar"},
+                              {Arrow::Fork, "fork"},
+                              {Arrow::Tail, "tail"},
+                              {Arrow::Inverted, "inverted"}};
+
+} // namespace
+
+QString arrowName(Arrow a)
+{
+    for (const ArrowName &e : g_arrows) {
+        if (e.a == a)
+            return QLatin1String(e.name);
+    }
+    return QStringLiteral("none");
+}
+
+bool arrowFromName(const QString &name, Arrow *out)
+{
+    for (const ArrowName &e : g_arrows) {
+        if (name.compare(QLatin1String(e.name), Qt::CaseInsensitive) == 0) {
+            *out = e.a;
+            return true;
+        }
+    }
+    return false;
+}
+
+QVector<Arrow> allArrows()
+{
+    QVector<Arrow> out;
+    for (const ArrowName &e : g_arrows)
+        out.push_back(e.a);
+    return out;
+}
+
+QString strokeAlignName(StrokeAlign a)
+{
+    switch (a) {
+    case StrokeAlign::Inside:
+        return QStringLiteral("inside");
+    case StrokeAlign::Outside:
+        return QStringLiteral("outside");
+    case StrokeAlign::Centre:
+        break;
+    }
+    return QStringLiteral("centre");
+}
+
+bool strokeAlignFromName(const QString &name, StrokeAlign *out)
+{
+    if (name.compare(QLatin1String("inside"), Qt::CaseInsensitive) == 0) {
+        *out = StrokeAlign::Inside;
+        return true;
+    }
+    if (name.compare(QLatin1String("outside"), Qt::CaseInsensitive) == 0) {
+        *out = StrokeAlign::Outside;
+        return true;
+    }
+    if (name.compare(QLatin1String("centre"), Qt::CaseInsensitive) == 0
+        || name.compare(QLatin1String("center"), Qt::CaseInsensitive) == 0) {
+        *out = StrokeAlign::Centre;
+        return true;
+    }
+    return false;
+}
+
 bool Stroke::operator==(const Stroke &o) const
 {
-    return paint == o.paint && qFuzzyCompare(width + 1, o.width + 1) && cap == o.cap
-            && join == o.join && dash == o.dash;
+    return paint == o.paint && qFuzzyCompare(width + 1, o.width + 1) && hairline == o.hairline
+            && cap == o.cap && join == o.join && qFuzzyCompare(mitre + 1, o.mitre + 1)
+            && dash == o.dash && startArrow == o.startArrow && endArrow == o.endArrow
+            && align == o.align;
 }
+
+namespace Dashes {
+
+const QVector<Preset> &presets()
+{
+    static const QVector<Preset> table = {
+            {QStringLiteral("Solid"), {}},
+            {QStringLiteral("Dot"), {1, 2}},
+            {QStringLiteral("Dash"), {4, 3}},
+            {QStringLiteral("Long Dash"), {8, 3}},
+            {QStringLiteral("Dash Dot"), {6, 3, 1, 3}},
+            {QStringLiteral("Dash Dot Dot"), {6, 3, 1, 3, 1, 3}},
+            {QStringLiteral("Sparse Dot"), {1, 5}},
+            {QStringLiteral("Fine Dash"), {2, 2}},
+    };
+    return table;
+}
+
+int indexOf(const QVector<qreal> &pattern)
+{
+    const QVector<Preset> &all = presets();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i).pattern == pattern)
+            return i;
+    }
+    return 0;
+}
+
+} // namespace Dashes
 
 // ------------------------------------------------------------------- node ---
 

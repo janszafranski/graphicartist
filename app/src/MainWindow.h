@@ -10,6 +10,7 @@
 class CanvasView;
 class ContextBar;
 class Editor;
+class Panels;
 class Ruler;
 class StudioDock;
 class QAction;
@@ -61,6 +62,8 @@ public:
     QString currentTool() const { return m_tool; }
     QToolButton *toolButton(const QString &slotId) const { return m_toolButtons.value(slotId); }
     ContextBar *contextToolbar() const { return m_contextToolbar; }
+    StudioDock *studio() const { return m_studio; }
+    Panels *panels() const { return m_panels; }
     CanvasView *canvas() const { return m_canvas; }
     QAction *menuAction(const QString &path) const { return m_actions.value(path); }
     /** A standard-toolbar control by its spec label, for the smoke test. */
@@ -100,6 +103,7 @@ private:
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
     StudioDock *m_studio = nullptr;
+    Panels *m_panels = nullptr;
     ContextBar *m_contextToolbar = nullptr;
     QLabel *m_hint = nullptr;
     QLabel *m_toolName = nullptr;

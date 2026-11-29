@@ -66,6 +66,17 @@ public:
     void fitWidth();
     void fitSelection();
 
+    // -------------------------------------------------- gradients on canvas ---
+
+    /** The node whose gradient axis the Fill tool is showing handles for, or 0.
+     *  That is the first selected node with a gradient fill, and only while the
+     *  Fill tool is active — a gradient is edited where it is drawn. */
+    int gradientTarget() const;
+
+    /** The axis's two ends in widget coordinates, for the handles and for the
+     *  test. Returns false when there is no gradient to show. */
+    bool gradientHandles(QPointF *from, QPointF *to) const;
+
     /** The style new shapes are created with, and what the Fill tool applies. */
     Doc::Paint fillPaint() const { return m_fill; }
     Doc::Stroke strokeStyle() const { return m_stroke; }
@@ -150,7 +161,9 @@ private:
         ZoomMarquee,
         PointMove,
         HandleMove,
-        PenHandle
+        PenHandle,
+        GradientFrom,
+        GradientTo
     };
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
@@ -170,6 +183,12 @@ private:
     /** Local-space points of a line or path node, for the node tool. */
     QVector<QPointF> editPoints(const Doc::Node &n) const;
     void setEditPoint(Doc::Node *n, int index, QPointF local) const;
+
+    /** Bounding-box units of the gradient target, both ways. A gradient axis is
+     *  stored relative to the object's own bounds (FORMATS §13), so dragging a
+     *  handle is a conversion in and out of that space. */
+    QPointF gradientUnitAt(QPointF docPt) const;
+    QPointF gradientDocAt(QPointF unit) const;
 
     /** The target's anchors, or empty if there is no path being edited. */
     QVector<Curve::Sub> targetCurve() const;

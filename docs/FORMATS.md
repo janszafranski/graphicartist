@@ -526,3 +526,166 @@ boolean between two curved shapes returns a polygonal approximation of the
 true result, with many more nodes than it needs. Good enough to use and
 honest to say: a proper curve-curve clipper is the fix, and nothing above the
 `Curve` namespace would have to change for it.
+
+## 13. Fills, lines, colour and transparency
+
+`FEATURE-PARITY.md` §D, implemented in `Doc::Paint`, `Doc::Stroke`,
+`render/Arrows` and the four Studio panels. The rules below are the ones that
+cost something to get wrong.
+
+### 13.1 A gradient's axis is in bounding-box units
+
+A `Paint` carries `from` and `to` as fractions of the object's own local
+bounds: `(0,0)` is the top-left of `Node::localBounds()` and `(1,1)` the
+bottom-right. Nothing stores a document-space axis.
+
+That one decision is what makes a gradient survive a move, a scale, a rotation
+and a file round-trip with nothing to recompute, and it maps 1:1 onto SVG's
+`gradientUnits="objectBoundingBox"`. The alternative — document-space
+endpoints — has to be transformed on every edit and gets out of step the first
+time it is missed.
+
+Four kinds, and what the axis means for each:
+
+| Kind | `from` | `to` |
+| --- | --- | --- |
+| `Linear` | start of the ramp | end of it |
+| `Radial` | the centre | sets the radius; circular |
+| `Elliptical` | the centre | the corner of the bounding ellipse |
+| `Conical` | the centre | sets the start angle |
+
+`Elliptical` is a circular gradient left in bounding-box space and squashed by
+Qt's `QGradient::ObjectMode`, which is also exactly what SVG's
+`objectBoundingBox` radial gradient does on a box that is not square.
+
+**Consequence worth stating:** a degenerate box — a flat line, a zero-height
+shape — has no bounding box to be relative to, so `Paint::brush()` falls back
+to the paint's first stop rather than drawing nothing.
+
+### 13.2 Transparency is the same object as colour
+
+A `Stop` carries `colour` **and** `alpha`. The Transparency panel edits the
+alphas, the Colour panel edits the colours, and both save, render and export
+through one code path. There is no second transparency mechanism, no parallel
+"transparency gradient" type, and nothing to keep in step.
+
+`Paint::alpha` multiplies the whole paint on top of the per-stop alphas, which
+is what the Transparency panel's Level slider drives.
+
+**Not implemented:** §10.3 says Level applies to the *selected stop*. There is
+no stop selection yet, so it applies to the paint. Bitmap transparency is not
+implemented at all and the panel's Bitmap category says so.
+
+### 13.3 A stroke is in the node's own local units
+
+Which means it **scales with the node's transform** — the right behaviour, and
+the source of a bug worth recording. `Shapes::make` used to put a smart
+shape's whole size in its transform and keep its geometry in a unit box, so a
+star drawn 170px across carried a scale of ~180 and painted its nominal 2px
+outline **360px wide**: a black blob the size of the page. Nothing caught it
+because no test and no screenshot had ever rendered a smart shape.
+
+Smart shapes now fit their geometry to the box and keep a plain translation in
+the transform, the way a rectangle always has. `everySmartShapePaintsInsideIts
+Box` renders all fourteen and holds the ink to the box the tool was dragged.
+
+### 13.4 Hairlines
+
+`Stroke::hairline` is one device pixel at any zoom — a cosmetic pen, not a very
+thin scaled width, and it cannot be expressed as a number in `width`. It goes
+out to SVG as `vector-effect="non-scaling-stroke"`, which is the same idea and
+round-trips.
+
+### 13.5 Dashes are ratios, SVG's are lengths
+
+`Stroke::dash` is in multiples of the line width, as Qt's `QPen` wants it. The
+SVG writer multiplies by the width and the reader divides by it. Keeping ratios
+is what makes a dashed hairline and a dashed 12pt rule look like the same
+pattern. `Doc::Dashes::presets()` is the closed set behind the Line panel's
+Style variations drop-down.
+
+### 13.6 Arrowheads
+
+Thirteen line ends (none plus the twelve of §10.3), each a **filled** path with
+its tip at the origin running back along −X, so placing one is a rotate and a
+translate. Hollow is a triangle with a triangle taken out of it rather than a
+stroked outline, so there is one paint path for all of them.
+
+`Arrows::tips()` answers the open ends of a node: nothing for a rectangle, an
+ellipse or a closed path; one pair per open subpath otherwise. The direction is
+the **tangent**, taken from the nearest control point, so a head on a curve
+follows the curve and not the chord.
+
+They go out to SVG as `<marker markerUnits="strokeWidth">`. A start marker's
+geometry is written rotated 180°, because `orient="auto"` points a start marker
+*along* the path — relying on SVG 2's `auto-start-reverse` instead would break
+in older renderers. Coming back in, only our own markers are recognised, by the
+`data-arrow` note the writer leaves: a marker from another editor is arbitrary
+artwork and there is no sound way to guess which of our thirteen it meant.
+
+**Soft spot.** The shaft is not trimmed back to the head, so a hollow head on a
+thick line shows the line through it.
+
+### 13.7 Stroke alignment
+
+Centre, Inside and Outside, drawn by **clipping** the stroke rather than
+offsetting any geometry: the stroke goes down at double width and half of it is
+clipped away, which puts the whole weight on one side of the outline. One clip
+and no path arithmetic. There is no SVG equivalent, so it goes out as
+`data-stroke-align` — ignored by other renderers, lossless for us.
+
+### 13.8 `.jai` additions
+
+All of §13 is additive to schema v1 and everything is written only when it
+differs from the default, so an unchanged document's bytes are unchanged.
+
+```jsonc
+"fill": {
+  "kind": "linear",            // none | solid | linear | radial | elliptical | conical
+  "colour": "#3f8ef0",         // a gradient still writes one: see below
+  "alpha": 0.9,
+  "stops": [{ "at": 0, "colour": "#3f8ef0" },
+            { "at": 1, "colour": "#f09e3f", "alpha": 0.25 }],
+  "from": [0.2, 0.3],
+  "to":   [0.85, 0.65]
+},
+"stroke": {
+  "paint": { ... }, "width": 2,
+  "hairline": true, "mitre": 11.5,
+  "startArrow": "diamond", "endArrow": "hollow",
+  "align": "outside"
+}
+```
+
+Two §4 rules carry through:
+
+- A gradient still writes `colour`. It is the swatch a reader that does not
+  understand gradients falls back to — an older reader degrades rather than
+  fails.
+- An unknown `kind`, arrowhead or alignment reads as the default rather than
+  refusing the file. A gradient that arrives with fewer than two stops is not a
+  gradient and degrades to the solid it already carries.
+
+### 13.9 SVG, coming in
+
+Two passes over the bytes before the main walk, because a reference can point
+forwards and a gradient can inherit from another one:
+
+- **Gradients.** `href` and `xlink:href` inheritance of stops and geometry,
+  bounded so a file that points two gradients at each other cannot spin. Before
+  SVG 2 the reference is spelled `xlink:href`, which a namespace-aware reader
+  only answers to by its namespace URI and not by the prefix — getting that
+  wrong silently ignores every gradient Inkscape and Illustrator write.
+- **Markers**, for the arrowheads above.
+
+`gradientUnits="userSpaceOnUse"` **cannot** be converted: our axis is relative
+to the object's bounds and a user-space axis would need to be resolved per
+object. It is read as the gradient's first colour and a warning says so, rather
+than placed wrongly.
+
+### 13.10 What §D still does not do
+
+Bitmap, plasma and vector pattern fills; the brush engine behind Line Style's
+Double, Calligraphic, Brush Stroke and Edge Effect; blend modes (the document
+model has no blend field, so the Colour panel's drop-down is inert and says
+so); graphic styles; pressure profiles.

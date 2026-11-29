@@ -558,49 +558,147 @@ void Editor::unlockAll()
     });
 }
 
-void Editor::setFill(const Paint &p)
+void Editor::styleSelection(const QString &what, const QString &mergeKey,
+                            const std::function<void(Node &)> &fn)
 {
     const QVector<int> ids = m_state.selection;
-    apply(QStringLiteral("Fill"), QString(), [&](Document &d, QVector<int> &) {
+    if (ids.isEmpty())
+        return;
+    // A group carries no paint of its own, so styling one has to reach its
+    // leaves or the click appears to do nothing.
+    std::function<void(Node &)> walk = [&](Node &n) {
+        if (n.type == NodeType::Group) {
+            for (Node &c : n.children)
+                walk(c);
+            return;
+        }
+        fn(n);
+    };
+    apply(what, mergeKey, [&](Document &d, QVector<int> &) {
         for (int id : ids) {
             if (Node *n = find(d, id))
-                n->fill = p;
+                walk(*n);
         }
     });
+}
+
+void Editor::setFill(const Paint &p)
+{
+    styleSelection(QStringLiteral("Fill"), QString(), [&p](Node &n) { n.fill = p; });
 }
 
 void Editor::setStrokePaint(const Paint &p)
 {
-    const QVector<int> ids = m_state.selection;
-    apply(QStringLiteral("Line colour"), QString(), [&](Document &d, QVector<int> &) {
-        for (int id : ids) {
-            if (Node *n = find(d, id))
-                n->stroke.paint = p;
-        }
-    });
+    styleSelection(QStringLiteral("Line colour"), QString(),
+                   [&p](Node &n) { n.stroke.paint = p; });
 }
 
 void Editor::setStrokeWidth(qreal w)
 {
-    const QVector<int> ids = m_state.selection;
-    apply(QStringLiteral("Line width"), QString(), [&](Document &d, QVector<int> &) {
-        for (int id : ids) {
-            if (Node *n = find(d, id))
-                n->stroke.width = qMax(0.0, w);
-        }
+    const qreal v = qMax(0.0, w);
+    styleSelection(QStringLiteral("Line width"), QString(), [v](Node &n) {
+        n.stroke.width = v;
+        n.stroke.hairline = false; // a width typed in is not a hairline
     });
 }
 
 void Editor::setOpacity(qreal opacity)
 {
-    const QVector<int> ids = m_state.selection;
     const qreal v = qBound(0.0, opacity, 1.0);
+    // Opacity is the one appearance property a group does own: fading a group
+    // as a unit is not the same as fading each child.
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
     apply(QStringLiteral("Opacity"), QStringLiteral("opacity"), [&](Document &d, QVector<int> &) {
         for (int id : ids) {
             if (Node *n = find(d, id))
                 n->opacity = v;
         }
     });
+}
+
+void Editor::mutateStroke(const QString &what, const QString &mergeKey,
+                          const std::function<void(Stroke &)> &fn)
+{
+    styleSelection(what, mergeKey, [&fn](Node &n) { fn(n.stroke); });
+}
+
+void Editor::mutateFill(const QString &what, const QString &mergeKey,
+                        const std::function<void(Paint &)> &fn)
+{
+    styleSelection(what, mergeKey, [&fn](Node &n) { fn(n.fill); });
+}
+
+void Editor::mutateNodes(const QString &what, const QString &mergeKey,
+                         const std::function<void(Node &)> &fn)
+{
+    styleSelection(what, mergeKey, fn);
+}
+
+void Editor::setFillGradientKind(Paint::Kind kind)
+{
+    styleSelection(QStringLiteral("Fill type"), QString(), [kind](Node &n) {
+        if (kind == Paint::None) {
+            n.fill = Paint::none();
+        } else if (kind == Paint::Solid) {
+            // Collapsing a ramp keeps the colour the object is showing at its
+            // start, which is the one the swatch was displaying.
+            n.fill = Paint::solid(n.fill.isGradient() ? n.fill.rampStops().first().colour
+                                                      : n.fill.colour,
+                                  n.fill.alpha);
+        } else {
+            n.fill = n.fill.asGradient(kind);
+        }
+    });
+}
+
+void Editor::setFillGradientAxis(QPointF from, QPointF to)
+{
+    styleSelection(QStringLiteral("Gradient axis"), QStringLiteral("gradient-axis"),
+                   [from, to](Node &n) {
+                       if (!n.fill.isGradient())
+                           return;
+                       n.fill.from = from;
+                       n.fill.to = to;
+                   });
+}
+
+void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAlpha)
+{
+    const qreal a0 = qBound(0.0, fromAlpha, 1.0);
+    const qreal a1 = qBound(0.0, toAlpha, 1.0);
+    styleSelection(QStringLiteral("Transparency"), QString(), [kind, a0, a1](Node &n) {
+        if (n.fill.kind == Paint::None)
+            return;
+        // Transparency is a ramp of the colour the object already has, not a
+        // second colour: both stops keep the fill's own colour.
+        const QColor c = n.fill.isGradient() ? n.fill.rampStops().first().colour : n.fill.colour;
+        Paint p = Paint::gradient(kind < Paint::Linear ? Paint::Linear : kind, c, c);
+        if (n.fill.isGradient()) {
+            p.from = n.fill.from;
+            p.to = n.fill.to;
+        }
+        p.stops = {Doc::Stop{0.0, c, a0}, Doc::Stop{1.0, c, a1}};
+        p.alpha = n.fill.alpha;
+        n.fill = p;
+    });
+}
+
+void Editor::clearTransparency()
+{
+    styleSelection(QStringLiteral("Remove transparency"), QString(), [](Node &n) {
+        n.fill.alpha = 1.0;
+        for (Doc::Stop &s : n.fill.stops)
+            s.alpha = 1.0;
+    });
+}
+
+const Node *Editor::firstSelected() const
+{
+    if (m_state.selection.isEmpty())
+        return nullptr;
+    return find(m_state.doc, m_state.selection.first());
 }
 
 void Editor::reorderSelection(Order o)

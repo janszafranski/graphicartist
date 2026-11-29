@@ -1,6 +1,7 @@
 #include "Svg.h"
 
 #include "doc/Shapes.h"
+#include "render/Arrows.h"
 
 #include <QFile>
 #include <QRegularExpression>
@@ -60,24 +61,181 @@ QString pathData(const QVector<PathCmd> &cmds)
     return out.join(QLatin1Char(' '));
 }
 
-void writePaint(QXmlStreamWriter *w, const Node &n)
+// --------------------------------------------------------------- the defs ---
+//
+// Gradients and arrowheads both have to live in <defs> and be referenced by id,
+// so the writer walks the document once to collect them before it writes
+// anything. Identical paints share one definition, which is what keeps a
+// hundred objects on the same gradient from writing a hundred ramps.
+
+/** A paint's identity as a string, so equal gradients collapse to one def. */
+QString paintKey(const Paint &p)
+{
+    QStringList bits{paintKindName(p.kind), num(p.from.x()), num(p.from.y()), num(p.to.x()),
+                     num(p.to.y())};
+    for (const Stop &s : p.stops)
+        bits << num(s.at) << s.colour.name(QColor::HexRgb) << num(s.alpha);
+    return bits.join(QLatin1Char('|'));
+}
+
+QString arrowKey(Arrow a, const QColor &c, bool start)
+{
+    return QStringLiteral("%1|%2|%3").arg(arrowName(a), c.name(QColor::HexRgb),
+                                          start ? QStringLiteral("s") : QStringLiteral("e"));
+}
+
+struct Defs
+{
+    QMap<QString, QString> gradientIds; // paintKey -> "grad1"
+    QMap<QString, Paint> gradients;     // id -> the paint
+    QMap<QString, QString> arrowIds;    // arrowKey -> "arrow1"
+    QMap<QString, Arrow> arrowShapes;
+    QMap<QString, QColor> arrowColours;
+    QMap<QString, bool> arrowStarts;
+
+    QString gradient(const Paint &p)
+    {
+        const QString key = paintKey(p);
+        if (!gradientIds.contains(key)) {
+            const QString id = QStringLiteral("grad%1").arg(gradientIds.size() + 1);
+            gradientIds.insert(key, id);
+            gradients.insert(id, p);
+        }
+        return gradientIds.value(key);
+    }
+
+    QString arrow(Arrow a, const QColor &c, bool start)
+    {
+        const QString key = arrowKey(a, c, start);
+        if (!arrowIds.contains(key)) {
+            const QString id = QStringLiteral("arrow%1").arg(arrowIds.size() + 1);
+            arrowIds.insert(key, id);
+            arrowShapes.insert(id, a);
+            arrowColours.insert(id, c);
+            arrowStarts.insert(id, start);
+        }
+        return arrowIds.value(key);
+    }
+};
+
+void collectDefs(const Node &n, Defs *defs)
+{
+    if (n.type == NodeType::Group) {
+        for (const Node &c : n.children)
+            collectDefs(c, defs);
+        return;
+    }
+    if (n.fill.isGradient() && n.type != NodeType::Line)
+        defs->gradient(n.fill);
+    if (n.stroke.paint.kind == Paint::None)
+        return;
+    if (n.stroke.paint.isGradient())
+        defs->gradient(n.stroke.paint);
+    const QColor head = n.stroke.paint.effective();
+    if (n.stroke.startArrow != Arrow::None)
+        defs->arrow(n.stroke.startArrow, head, true);
+    if (n.stroke.endArrow != Arrow::None)
+        defs->arrow(n.stroke.endArrow, head, false);
+}
+
+void writeGradient(QXmlStreamWriter *w, const QString &id, const Paint &p)
+{
+    const bool linear = p.kind == Paint::Linear;
+    // Conical has no SVG equivalent at all. Writing it as a linear ramp along
+    // the same axis is a visible approximation rather than a silent one: the
+    // colours and the direction survive, the sweep does not. FORMATS §13.
+    w->writeStartElement(linear || p.kind == Paint::Conical ? QStringLiteral("linearGradient")
+                                                            : QStringLiteral("radialGradient"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    w->writeAttribute(QStringLiteral("gradientUnits"), QStringLiteral("objectBoundingBox"));
+    if (linear || p.kind == Paint::Conical) {
+        w->writeAttribute(QStringLiteral("x1"), num(p.from.x()));
+        w->writeAttribute(QStringLiteral("y1"), num(p.from.y()));
+        w->writeAttribute(QStringLiteral("x2"), num(p.to.x()));
+        w->writeAttribute(QStringLiteral("y2"), num(p.to.y()));
+    } else {
+        const qreal r = std::hypot(p.to.x() - p.from.x(), p.to.y() - p.from.y());
+        w->writeAttribute(QStringLiteral("cx"), num(p.from.x()));
+        w->writeAttribute(QStringLiteral("cy"), num(p.from.y()));
+        w->writeAttribute(QStringLiteral("r"), num(qMax(r, 1e-6)));
+    }
+    w->writeAttribute(QStringLiteral("data-kind"), paintKindName(p.kind));
+    for (const Stop &s : p.stops) {
+        w->writeStartElement(QStringLiteral("stop"));
+        w->writeAttribute(QStringLiteral("offset"), num(s.at));
+        w->writeAttribute(QStringLiteral("stop-color"), s.colour.name(QColor::HexRgb));
+        if (!qFuzzyCompare(s.alpha, 1.0))
+            w->writeAttribute(QStringLiteral("stop-opacity"), num(s.alpha));
+        w->writeEndElement();
+    }
+    w->writeEndElement();
+}
+
+void writeMarker(QXmlStreamWriter *w, const QString &id, Arrow a, const QColor &colour, bool start)
+{
+    // markerUnits="strokeWidth" is SVG's own "scale with the line", so the
+    // geometry is defined at width 1 and the renderer does the scaling.
+    QPainterPath head = Arrows::path(a, 1.0);
+    if (start) {
+        // orient="auto" points a start marker *along* the path, i.e. into the
+        // shape. Turning the geometry round instead of relying on SVG 2's
+        // auto-start-reverse keeps the file working in older renderers.
+        head = QTransform().rotate(180).map(head);
+    }
+    const QRectF box = head.boundingRect().adjusted(-0.2, -0.2, 0.2, 0.2);
+
+    w->writeStartElement(QStringLiteral("marker"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    w->writeAttribute(QStringLiteral("markerUnits"), QStringLiteral("strokeWidth"));
+    w->writeAttribute(QStringLiteral("orient"), QStringLiteral("auto"));
+    w->writeAttribute(QStringLiteral("viewBox"),
+                      QStringLiteral("%1 %2 %3 %4")
+                              .arg(num(box.left()), num(box.top()), num(box.width()),
+                                   num(box.height())));
+    w->writeAttribute(QStringLiteral("refX"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("refY"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("markerWidth"), num(box.width()));
+    w->writeAttribute(QStringLiteral("markerHeight"), num(box.height()));
+    w->writeAttribute(QStringLiteral("data-arrow"), arrowName(a));
+
+    w->writeStartElement(QStringLiteral("path"));
+    w->writeAttribute(QStringLiteral("d"), pathData(Shapes::fromPainterPath(head)));
+    w->writeAttribute(QStringLiteral("fill"), colour.name(QColor::HexRgb));
+    if (head.fillRule() == Qt::OddEvenFill)
+        w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
+    w->writeEndElement();
+    w->writeEndElement();
+}
+
+QString paintRef(const Paint &p, Defs *defs)
+{
+    if (p.isGradient())
+        return QStringLiteral("url(#%1)").arg(defs->gradient(p));
+    return p.colour.name(QColor::HexRgb);
+}
+
+void writePaint(QXmlStreamWriter *w, const Node &n, Defs *defs)
 {
     if (n.type == NodeType::Line || n.fill.kind == Paint::None) {
         w->writeAttribute(QStringLiteral("fill"), QStringLiteral("none"));
     } else {
-        w->writeAttribute(QStringLiteral("fill"), n.fill.colour.name(QColor::HexRgb));
+        w->writeAttribute(QStringLiteral("fill"), paintRef(n.fill, defs));
         if (!qFuzzyCompare(n.fill.alpha, 1.0))
             w->writeAttribute(QStringLiteral("fill-opacity"), num(n.fill.alpha));
     }
 
-    if (n.stroke.paint.kind == Paint::None || n.stroke.width <= 0) {
+    if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline)) {
         w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
         return;
     }
-    w->writeAttribute(QStringLiteral("stroke"), n.stroke.paint.colour.name(QColor::HexRgb));
+    w->writeAttribute(QStringLiteral("stroke"), paintRef(n.stroke.paint, defs));
     if (!qFuzzyCompare(n.stroke.paint.alpha, 1.0))
         w->writeAttribute(QStringLiteral("stroke-opacity"), num(n.stroke.paint.alpha));
-    w->writeAttribute(QStringLiteral("stroke-width"), num(n.stroke.width));
+    w->writeAttribute(QStringLiteral("stroke-width"), num(n.stroke.hairline ? 1 : n.stroke.width));
+    if (n.stroke.hairline) {
+        // SVG's own name for a cosmetic stroke, and it round-trips.
+        w->writeAttribute(QStringLiteral("vector-effect"), QStringLiteral("non-scaling-stroke"));
+    }
     if (n.stroke.cap != Qt::FlatCap) {
         w->writeAttribute(QStringLiteral("stroke-linecap"),
                           n.stroke.cap == Qt::RoundCap ? QStringLiteral("round")
@@ -88,15 +246,32 @@ void writePaint(QXmlStreamWriter *w, const Node &n)
                           n.stroke.join == Qt::RoundJoin ? QStringLiteral("round")
                                                          : QStringLiteral("bevel"));
     }
+    if (!qFuzzyCompare(n.stroke.mitre, 4.0))
+        w->writeAttribute(QStringLiteral("stroke-miterlimit"), num(n.stroke.mitre));
     if (!n.stroke.dash.isEmpty()) {
+        const qreal unit = n.stroke.hairline ? 1 : n.stroke.width;
         QStringList d;
         for (qreal v : n.stroke.dash)
-            d << num(v * n.stroke.width); // SVG dashes are lengths, Qt's are ratios
+            d << num(v * unit); // SVG dashes are lengths, Qt's are ratios
         w->writeAttribute(QStringLiteral("stroke-dasharray"), d.join(QLatin1Char(' ')));
     }
+    if (n.stroke.startArrow != Arrow::None) {
+        w->writeAttribute(QStringLiteral("marker-start"),
+                          QStringLiteral("url(#%1)").arg(defs->arrow(
+                                  n.stroke.startArrow, n.stroke.paint.effective(), true)));
+    }
+    if (n.stroke.endArrow != Arrow::None) {
+        w->writeAttribute(QStringLiteral("marker-end"),
+                          QStringLiteral("url(#%1)").arg(defs->arrow(
+                                  n.stroke.endArrow, n.stroke.paint.effective(), false)));
+    }
+    // Stroke alignment has no SVG equivalent, so it goes out as our own
+    // attribute: other renderers ignore it, and our own files round-trip.
+    if (n.stroke.align != StrokeAlign::Centre)
+        w->writeAttribute(QStringLiteral("data-stroke-align"), strokeAlignName(n.stroke.align));
 }
 
-void writeNode(QXmlStreamWriter *w, const Node &n)
+void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs)
 {
     if (!n.visible)
         return;
@@ -109,7 +284,7 @@ void writeNode(QXmlStreamWriter *w, const Node &n)
         if (!n.t.isIdentity())
             w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
         for (const Node &c : n.children)
-            writeNode(w, c);
+            writeNode(w, c, defs);
         w->writeEndElement();
         return;
     case NodeType::Rect:
@@ -152,7 +327,7 @@ void writeNode(QXmlStreamWriter *w, const Node &n)
         w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
     if (!qFuzzyCompare(n.opacity, 1.0))
         w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
-    writePaint(w, n);
+    writePaint(w, n, defs);
     w->writeEndElement();
 }
 
@@ -396,6 +571,235 @@ QMap<QString, QString> splitStyle(const QString &style)
     return out;
 }
 
+// ------------------------------------------------------- gradients, coming in ---
+
+/** An SVG length that may be a percentage, as a 0–1 fraction. */
+qreal fraction(const QString &s, qreal fallback)
+{
+    const QString v = s.trimmed();
+    if (v.isEmpty())
+        return fallback;
+    bool ok = false;
+    if (v.endsWith(QLatin1Char('%'))) {
+        const qreal n = QStringView(v).left(v.size() - 1).toDouble(&ok);
+        return ok ? n / 100.0 : fallback;
+    }
+    const qreal n = v.toDouble(&ok);
+    return ok ? n : fallback;
+}
+
+struct GradRec
+{
+    bool radial = false;
+    bool userSpace = false;
+    QString href;
+    Paint::Kind kind = Paint::Linear;
+    QPointF from = QPointF(0, 0);
+    QPointF to = QPointF(1, 0);
+    bool coordsSet = false;
+    QVector<Stop> stops;
+};
+
+/** Gradient definitions, by id.
+ *
+ *  A gradient can be referenced before the `<defs>` that holds it, and it can
+ *  inherit its stops from another gradient through `href`, so this is a pass of
+ *  its own over the bytes rather than something the main walk can do inline. */
+QMap<QString, Paint> readGradients(const QByteArray &bytes, QStringList *warnings)
+{
+    QMap<QString, GradRec> recs;
+    QXmlStreamReader r(bytes);
+    while (!r.atEnd()) {
+        r.readNext();
+        if (!r.isStartElement())
+            continue;
+        const QString tag = r.name().toString();
+        const bool linear = tag == QLatin1String("linearGradient");
+        const bool radial = tag == QLatin1String("radialGradient");
+        if (!linear && !radial)
+            continue;
+
+        const QXmlStreamAttributes at = r.attributes();
+        const QString id = at.value(QStringLiteral("id")).toString();
+        GradRec rec;
+        rec.radial = radial;
+        rec.userSpace = at.value(QStringLiteral("gradientUnits")).toString()
+                == QLatin1String("userSpaceOnUse");
+        // SVG 2 spells it `href`; every file an editor wrote before that spells
+        // it `xlink:href`, which a namespace-aware reader only answers to by
+        // its namespace URI and not by the prefix.
+        rec.href = at.value(QStringLiteral("href")).toString();
+        if (rec.href.isEmpty()) {
+            rec.href = at.value(QStringLiteral("http://www.w3.org/1999/xlink"),
+                                QStringLiteral("href"))
+                               .toString();
+        }
+        if (rec.href.startsWith(QLatin1Char('#')))
+            rec.href = rec.href.mid(1);
+
+        if (radial) {
+            const qreal cx = fraction(at.value(QStringLiteral("cx")).toString(), 0.5);
+            const qreal cy = fraction(at.value(QStringLiteral("cy")).toString(), 0.5);
+            const qreal rad = fraction(at.value(QStringLiteral("r")).toString(), 0.5);
+            rec.from = QPointF(cx, cy);
+            rec.to = QPointF(cx + rad, cy);
+            // objectBoundingBox radial gradients are elliptical on a box that
+            // is not square, which is what our Elliptical kind means.
+            rec.kind = Paint::Elliptical;
+            rec.coordsSet = at.hasAttribute(QStringLiteral("cx"))
+                    || at.hasAttribute(QStringLiteral("cy"))
+                    || at.hasAttribute(QStringLiteral("r"));
+        } else {
+            rec.from = QPointF(fraction(at.value(QStringLiteral("x1")).toString(), 0),
+                               fraction(at.value(QStringLiteral("y1")).toString(), 0));
+            rec.to = QPointF(fraction(at.value(QStringLiteral("x2")).toString(), 1),
+                             fraction(at.value(QStringLiteral("y2")).toString(), 0));
+            rec.kind = Paint::Linear;
+            rec.coordsSet = at.hasAttribute(QStringLiteral("x1"))
+                    || at.hasAttribute(QStringLiteral("x2"));
+        }
+        // Our own writer leaves a note saying what the ramp really was, so a
+        // conical gradient survives our own round-trip even though SVG has no
+        // way to express one.
+        Paint::Kind declared = rec.kind;
+        if (paintKindFromName(at.value(QStringLiteral("data-kind")).toString(), &declared)
+            && declared >= Paint::Linear)
+            rec.kind = declared;
+
+        const QString end = tag;
+        while (!r.atEnd()) {
+            r.readNext();
+            if (r.isEndElement() && r.name() == end)
+                break;
+            if (!r.isStartElement() || r.name() != QLatin1String("stop"))
+                continue;
+            const QXmlStreamAttributes sa = r.attributes();
+            const QMap<QString, QString> style =
+                    splitStyle(sa.value(QStringLiteral("style")).toString());
+            const auto look = [&](const QString &name) -> QString {
+                if (style.contains(name))
+                    return style.value(name);
+                return sa.value(name).toString();
+            };
+            Stop s;
+            s.at = qBound(0.0, fraction(sa.value(QStringLiteral("offset")).toString(), 0), 1.0);
+            bool none = false;
+            s.colour = parseColour(look(QStringLiteral("stop-color")), &none);
+            if (none || !s.colour.isValid())
+                s.colour = Qt::black;
+            const QString op = look(QStringLiteral("stop-opacity"));
+            if (!op.isEmpty())
+                s.alpha = qBound(0.0, op.toDouble(), 1.0);
+            rec.stops.push_back(s);
+        }
+        if (!id.isEmpty())
+            recs.insert(id, rec);
+    }
+
+    // href inheritance: stops, and coordinates the child did not state. Bounded
+    // so a file that points two gradients at each other cannot spin.
+    for (int pass = 0; pass < 4; ++pass) {
+        bool changed = false;
+        for (auto it = recs.begin(); it != recs.end(); ++it) {
+            GradRec &rec = it.value();
+            if (rec.href.isEmpty() || !recs.contains(rec.href))
+                continue;
+            const GradRec parent = recs.value(rec.href);
+            if (rec.stops.isEmpty() && !parent.stops.isEmpty()) {
+                rec.stops = parent.stops;
+                changed = true;
+            }
+            if (!rec.coordsSet && parent.coordsSet && parent.radial == rec.radial) {
+                rec.from = parent.from;
+                rec.to = parent.to;
+                rec.coordsSet = true;
+                changed = true;
+            }
+            if (!parent.href.isEmpty() && parent.href != rec.href)
+                rec.href = parent.href;
+            else
+                rec.href.clear();
+        }
+        if (!changed)
+            break;
+    }
+
+    QMap<QString, Paint> out;
+    for (auto it = recs.cbegin(); it != recs.cend(); ++it) {
+        const GradRec &rec = it.value();
+        if (rec.stops.isEmpty()) {
+            if (warnings)
+                *warnings << QStringLiteral("gradient #%1 has no stops; ignored").arg(it.key());
+            continue;
+        }
+        if (rec.stops.size() == 1) {
+            out.insert(it.key(), Paint::solid(rec.stops.first().colour, rec.stops.first().alpha));
+            continue;
+        }
+        if (rec.userSpace) {
+            // Our axis is in bounding-box units and a user-space axis cannot be
+            // converted without knowing which object it is painting — which
+            // varies per object. The first stop is a defensible fallback; a
+            // wrong-looking ramp is not.
+            if (warnings)
+                *warnings << QStringLiteral(
+                                     "gradient #%1 uses gradientUnits=\"userSpaceOnUse\", which "
+                                     "this build cannot place; read as its first colour")
+                                     .arg(it.key());
+            out.insert(it.key(), Paint::solid(rec.stops.first().colour, rec.stops.first().alpha));
+            continue;
+        }
+        Paint p;
+        p.kind = rec.kind;
+        p.stops = rec.stops;
+        p.from = rec.from;
+        p.to = rec.to;
+        p.colour = rec.stops.first().colour;
+        out.insert(it.key(), p);
+    }
+    return out;
+}
+
+/** Arrowheads, by marker id.
+ *
+ *  Only our own markers are recognised, by the `data-arrow` note the writer
+ *  leaves: a marker from another editor is an arbitrary piece of artwork and
+ *  there is no sound way to guess which of our thirteen shapes it meant. */
+QMap<QString, Arrow> readMarkers(const QByteArray &bytes, QStringList *warnings)
+{
+    QMap<QString, Arrow> out;
+    QXmlStreamReader r(bytes);
+    while (!r.atEnd()) {
+        r.readNext();
+        if (!r.isStartElement() || r.name() != QLatin1String("marker"))
+            continue;
+        const QXmlStreamAttributes at = r.attributes();
+        const QString id = at.value(QStringLiteral("id")).toString();
+        Arrow a = Arrow::None;
+        if (arrowFromName(at.value(QStringLiteral("data-arrow")).toString(), &a)) {
+            if (!id.isEmpty())
+                out.insert(id, a);
+        } else if (warnings) {
+            *warnings << QStringLiteral("marker #%1 is not one of our arrowheads; line ends "
+                                        "dropped")
+                                 .arg(id);
+        }
+    }
+    return out;
+}
+
+/** The id inside `url(#thing)`, or empty. */
+QString urlRef(const QString &value)
+{
+    const QString v = value.trimmed();
+    if (!v.startsWith(QLatin1String("url(")) || !v.endsWith(QLatin1Char(')')))
+        return QString();
+    QString inner = v.mid(4, v.size() - 5).trimmed();
+    if (inner.startsWith(QLatin1Char('"')) || inner.startsWith(QLatin1Char('\'')))
+        inner = inner.mid(1, inner.size() - 2);
+    return inner.startsWith(QLatin1Char('#')) ? inner.mid(1) : QString();
+}
+
 } // namespace
 
 QTransform parseTransformList(const QString &spec)
@@ -596,6 +1000,24 @@ QByteArray write(const Document &d)
     if (!d.title.isEmpty())
         w.writeTextElement(QStringLiteral("title"), d.title);
 
+    // Collect first, write second: a reference cannot be emitted before the
+    // <defs> it points at without the file being invalid in a strict reader.
+    Defs defs;
+    for (const Layer &l : page->layers) {
+        for (const Node &n : l.children)
+            collectDefs(n, &defs);
+    }
+    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty()) {
+        w.writeStartElement(QStringLiteral("defs"));
+        for (auto it = defs.gradients.cbegin(); it != defs.gradients.cend(); ++it)
+            writeGradient(&w, it.key(), it.value());
+        for (auto it = defs.arrowShapes.cbegin(); it != defs.arrowShapes.cend(); ++it) {
+            writeMarker(&w, it.key(), it.value(), defs.arrowColours.value(it.key()),
+                        defs.arrowStarts.value(it.key()));
+        }
+        w.writeEndElement();
+    }
+
     for (const Layer &l : page->layers) {
         w.writeStartElement(QStringLiteral("g"));
         w.writeAttribute(QStringLiteral("id"), QStringLiteral("n%1").arg(l.id));
@@ -603,7 +1025,7 @@ QByteArray write(const Document &d)
         if (!l.visible)
             w.writeAttribute(QStringLiteral("display"), QStringLiteral("none"));
         for (const Node &n : l.children)
-            writeNode(&w, n);
+            writeNode(&w, n, &defs);
         w.writeEndElement();
     }
 
@@ -633,6 +1055,11 @@ bool save(const QString &path, const Document &d, QString *error)
 
 bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *warnings)
 {
+    // Two passes over the bytes before the walk: a reference can point forwards
+    // and a gradient can inherit from another one.
+    const QMap<QString, Paint> gradients = readGradients(bytes, warnings);
+    const QMap<QString, Arrow> markers = readMarkers(bytes, warnings);
+
     QXmlStreamReader r(bytes);
     Document d = Document::blank();
     Page &page = d.pages[0];
@@ -668,11 +1095,26 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
             return QString();
         };
 
+        /** A paint value: `url(#grad)` resolves against the gradients pass,
+         *  anything else is a colour. */
+        const auto paintOf = [&gradients](const QString &value, bool *none) {
+            const QString ref = urlRef(value);
+            if (!ref.isEmpty()) {
+                if (gradients.contains(ref)) {
+                    *none = false;
+                    return gradients.value(ref);
+                }
+                *none = true; // a reference to something we did not find
+                return Paint::none();
+            }
+            const QColor c = parseColour(value, none);
+            return *none ? Paint::none() : Paint::solid(c);
+        };
+
         const QString fill = look(QStringLiteral("fill"));
         if (!fill.isEmpty()) {
             bool none = false;
-            const QColor c = parseColour(fill, &none);
-            base.fill = none ? Paint::none() : Paint::solid(c);
+            base.fill = paintOf(fill, &none);
         }
         const QString fillOpacity = look(QStringLiteral("fill-opacity"));
         if (!fillOpacity.isEmpty() && base.fill.kind != Paint::None)
@@ -681,8 +1123,7 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
         const QString stroke = look(QStringLiteral("stroke"));
         if (!stroke.isEmpty()) {
             bool none = false;
-            const QColor c = parseColour(stroke, &none);
-            base.stroke.paint = none ? Paint::none() : Paint::solid(c);
+            base.stroke.paint = paintOf(stroke, &none);
             base.strokeSet = true;
         }
         const QString strokeOpacity = look(QStringLiteral("stroke-opacity"));
@@ -711,6 +1152,23 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
                     base.stroke.dash << v / base.stroke.width;
             }
         }
+        const QString mitre = look(QStringLiteral("stroke-miterlimit"));
+        if (!mitre.isEmpty())
+            base.stroke.mitre = qMax(1.0, mitre.toDouble());
+        // SVG's own name for a cosmetic stroke, which is what a hairline is.
+        if (look(QStringLiteral("vector-effect")) == QLatin1String("non-scaling-stroke"))
+            base.stroke.hairline = true;
+        StrokeAlign align = StrokeAlign::Centre;
+        if (strokeAlignFromName(look(QStringLiteral("data-stroke-align")), &align))
+            base.stroke.align = align;
+        const auto readMarker = [&](const QString &attr, Arrow *into) {
+            const QString ref = urlRef(look(attr));
+            if (!ref.isEmpty() && markers.contains(ref))
+                *into = markers.value(ref);
+        };
+        readMarker(QStringLiteral("marker-start"), &base.stroke.startArrow);
+        readMarker(QStringLiteral("marker-end"), &base.stroke.endArrow);
+
         const QString opacity = look(QStringLiteral("opacity"));
         if (!opacity.isEmpty())
             base.opacity = opacity.toDouble();

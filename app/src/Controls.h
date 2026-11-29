@@ -28,6 +28,10 @@ QStringList radioIcons(const QString &label, const QStringList &members);
 /** Member labels for a radio/drop control, parsed from its Values cell. */
 QStringList valueItems(const UiSpec::Control &c);
 
+/** Member labels for a multi-instance control: its own label split on " / "
+ *  when that accounts for every instance, otherwise its Values cell. */
+QStringList memberNames(const UiSpec::Control &c);
+
 /** A context-toolbar control, laid out horizontally and sized to its content.
  *  Panels supply their own label column, so they pass withLabel = false. */
 QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel = true);

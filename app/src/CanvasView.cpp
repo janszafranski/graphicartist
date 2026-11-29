@@ -258,20 +258,76 @@ void CanvasView::setTool(const QString &toolId)
     update();
 }
 
+// These two set the *default* style — what the next shape drawn will use, and
+// what the Fill tool applies. They deliberately do not touch the selection:
+// a caller that means to restyle what is selected says so through the Editor,
+// and doing both here produced two undo entries for one panel click.
 void CanvasView::setFillPaint(const Paint &p)
 {
     m_fill = p;
-    if (!m_editor->selection().isEmpty())
-        m_editor->setFill(p);
+    update();
 }
 
 void CanvasView::setStrokeStyle(const Stroke &s)
 {
     m_stroke = s;
-    if (!m_editor->selection().isEmpty()) {
-        m_editor->setStrokePaint(s.paint);
-        m_editor->setStrokeWidth(s.width);
+    update();
+}
+
+// ---------------------------------------------------- gradients on canvas ---
+
+int CanvasView::gradientTarget() const
+{
+    if (m_mode != Mode::Fill)
+        return 0;
+    for (int id : m_editor->selection()) {
+        const Node *n = Doc::find(m_editor->doc(), id);
+        if (n && n->fill.isGradient())
+            return id;
     }
+    return 0;
+}
+
+QPointF CanvasView::gradientUnitAt(QPointF docPt) const
+{
+    const int id = gradientTarget();
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n)
+        return QPointF();
+    const QRectF b = n->localBounds();
+    if (b.width() <= 0 || b.height() <= 0)
+        return QPointF();
+    bool ok = false;
+    const QTransform inv = Doc::worldTransform(m_editor->doc(), id).inverted(&ok);
+    if (!ok)
+        return QPointF();
+    const QPointF local = inv.map(docPt);
+    return QPointF((local.x() - b.left()) / b.width(), (local.y() - b.top()) / b.height());
+}
+
+QPointF CanvasView::gradientDocAt(QPointF unit) const
+{
+    const int id = gradientTarget();
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n)
+        return QPointF();
+    const QRectF b = n->localBounds();
+    const QPointF local(b.left() + unit.x() * b.width(), b.top() + unit.y() * b.height());
+    return Doc::worldTransform(m_editor->doc(), id).map(local);
+}
+
+bool CanvasView::gradientHandles(QPointF *from, QPointF *to) const
+{
+    const int id = gradientTarget();
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n)
+        return false;
+    const QRectF b = n->localBounds();
+    if (b.width() <= 0 || b.height() <= 0)
+        return false;
+    *from = screenAt(gradientDocAt(n->fill.from));
+    *to = screenAt(gradientDocAt(n->fill.to));
+    return true;
 }
 
 void CanvasView::applyStyle(Node *n) const
@@ -597,6 +653,26 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->setWorldTransform(QTransform());
     }
 
+    // The gradient axis, whenever the Fill tool has a gradient to aim. Drawn
+    // persistently rather than only while dragging: the handles are how it is
+    // picked up again.
+    QPointF gFrom, gTo;
+    if (gradientHandles(&gFrom, &gTo)) {
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 3));
+        p->drawLine(gFrom, gTo);
+        p->setPen(QPen(accent, 1.4));
+        p->drawLine(gFrom, gTo);
+        const QColor fillHandle = Tokens::colour(QStringLiteral("handle-fill"));
+        const QColor edge = Tokens::colour(QStringLiteral("handle-stroke"));
+        p->setPen(QPen(edge, 1.2));
+        p->setBrush(fillHandle);
+        p->drawEllipse(gFrom, 4.5, 4.5);
+        // The far end is square, so the two are told apart at a glance.
+        p->drawRect(QRectF(gTo.x() - 4, gTo.y() - 4, 8, 8));
+    }
+
     if (m_drag == Drag::Freehand && m_freehand.size() > 1) {
         p->setRenderHint(QPainter::Antialiasing, true);
         QPolygonF poly;
@@ -680,18 +756,46 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         const QImage shot = grab(QRect(pos.toPoint(), QSize(1, 1))).toImage();
         if (!shot.isNull()) {
             const QColor picked = shot.pixelColor(0, 0);
-            setFillPaint(Paint::solid(picked, m_fill.alpha));
+            const Paint p = Paint::solid(picked, m_fill.alpha);
+            setFillPaint(p);
+            if (!m_editor->selection().isEmpty())
+                m_editor->setFill(p);
             hint(QStringLiteral("Colour Picker — picked %1").arg(picked.name()));
         }
         return;
     }
 
     if (m_mode == Mode::Fill) {
+        // An existing gradient's handles come first: the Fill tool is where a
+        // gradient is aimed, and clicking its handle must not re-fill the
+        // object out from under the drag.
+        QPointF gFrom, gTo;
+        if (gradientHandles(&gFrom, &gTo)) {
+            if (QLineF(pos, gFrom).length() <= 7) {
+                m_drag = Drag::GradientFrom;
+                return;
+            }
+            if (QLineF(pos, gTo).length() <= 7) {
+                m_drag = Drag::GradientTo;
+                return;
+            }
+        }
+
         const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
         if (id) {
             m_editor->setSelection({id});
             m_editor->setFill(m_fill);
-            hint(QStringLiteral("Fill — applied %1").arg(m_fill.colour.name()));
+            if (m_fill.isGradient()) {
+                // Dragging after the click aims the ramp, from where the
+                // pointer went down to where it comes up.
+                m_drag = Drag::GradientTo;
+                const QPointF u = gradientUnitAt(doc);
+                m_editor->setFillGradientAxis(u, u);
+                hint(QStringLiteral("Fill — drag to aim the %1 gradient")
+                             .arg(Doc::paintKindName(m_fill.kind)));
+            } else {
+                hint(QStringLiteral("Fill — applied %1").arg(m_fill.colour.name()));
+            }
         }
         return;
     }
@@ -1082,6 +1186,28 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         return;
     }
 
+    case Drag::GradientFrom:
+    case Drag::GradientTo: {
+        const int id = gradientTarget();
+        const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+        if (!n)
+            break;
+        // Read the axis out before mutating: the Editor replaces the whole
+        // document on every edit, so `n` does not survive the next line.
+        const bool moveFrom = m_drag == Drag::GradientFrom;
+        const QPointF u = gradientUnitAt(doc);
+        const QPointF from = moveFrom ? u : n->fill.from;
+        const QPointF to = moveFrom ? n->fill.to : u;
+        m_editor->setFillGradientAxis(from, to);
+        hint(QStringLiteral("Fill — gradient axis %1,%2 → %3,%4")
+                     .arg(from.x(), 0, 'f', 2)
+                     .arg(from.y(), 0, 'f', 2)
+                     .arg(to.x(), 0, 'f', 2)
+                     .arg(to.y(), 0, 'f', 2));
+        update();
+        return;
+    }
+
     case Drag::None:
         break;
     }
@@ -1196,6 +1322,12 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         m_pointIndex = -1;
         m_pointNode = 0;
         m_dragAnchors.clear();
+        break;
+
+    case Drag::GradientFrom:
+    case Drag::GradientTo:
+        // Nothing to finish: every frame of the drag was one merge-keyed edit,
+        // so the whole drag is already a single undo entry.
         break;
 
     case Drag::None:

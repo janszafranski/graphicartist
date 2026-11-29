@@ -1,5 +1,7 @@
 #include "Scene.h"
 
+#include "Arrows.h"
+
 #include <QPainterPathStroker>
 #include <QtMath>
 
@@ -9,24 +11,71 @@ namespace Scene {
 
 namespace {
 
-QPen penFor(const Node &n)
+QPen penFor(const Node &n, const QRectF &bounds)
 {
-    if (n.stroke.paint.kind == Paint::None || n.stroke.width <= 0)
+    if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline))
         return QPen(Qt::NoPen);
-    QPen pen(n.stroke.paint.effective());
-    pen.setWidthF(n.stroke.width);
+    QPen pen(n.stroke.paint.brush(bounds), n.stroke.width);
+    // A hairline is one device pixel whatever the zoom, which is Qt's cosmetic
+    // pen — not a very thin scaled one, and not the same as width 0 either way.
+    pen.setWidthF(n.stroke.hairline ? 0 : n.stroke.width);
+    pen.setCosmetic(n.stroke.hairline);
     pen.setCapStyle(n.stroke.cap);
     pen.setJoinStyle(n.stroke.join);
+    pen.setMiterLimit(qMax(1.0, n.stroke.mitre));
     if (!n.stroke.dash.isEmpty())
         pen.setDashPattern(n.stroke.dash); // already in multiples of the width
     return pen;
 }
 
-QBrush brushFor(const Node &n)
+/** §10.3's Align stroke, as a clip. The stroke is drawn at double width and
+ *  half of it clipped away, which puts the whole weight on one side of the
+ *  outline without offsetting any geometry. */
+bool clipForAlign(QPainter *p, const Node &n, const QPainterPath &shape)
 {
-    if (n.fill.kind == Paint::None)
-        return QBrush(Qt::NoBrush);
-    return QBrush(n.fill.effective());
+    if (n.stroke.align == StrokeAlign::Centre || shape.isEmpty())
+        return false;
+    if (n.stroke.align == StrokeAlign::Inside) {
+        p->setClipPath(shape, Qt::IntersectClip);
+        return true;
+    }
+    QPainterPath outside;
+    const qreal pad = qMax(n.stroke.width, 1.0) * 4;
+    outside.addRect(shape.boundingRect().adjusted(-pad, -pad, pad, pad));
+    p->setClipPath(outside.subtracted(shape), Qt::IntersectClip);
+    return true;
+}
+
+void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
+{
+    if (n.stroke.startArrow == Arrow::None && n.stroke.endArrow == Arrow::None)
+        return;
+    if (n.stroke.paint.kind == Paint::None)
+        return;
+    const qreal w = n.stroke.hairline ? 1.0 : n.stroke.width;
+    if (w <= 0)
+        return;
+
+    p->save();
+    p->setPen(Qt::NoPen);
+    p->setBrush(n.stroke.paint.brush(bounds));
+    for (const Arrows::Tip &t : Arrows::tips(n)) {
+        const Arrow which = t.start ? n.stroke.startArrow : n.stroke.endArrow;
+        if (which == Arrow::None)
+            continue;
+        const QPainterPath head = Arrows::path(which, w);
+        if (head.isEmpty())
+            continue;
+        // Rotate the head's +X axis onto the outward tangent, then move it to
+        // the end point — in that order, which is what Geom::mul says.
+        const QTransform place = Geom::mul(Geom::translate(t.at.x(), t.at.y()),
+                                           Geom::rotate(qRadiansToDegrees(t.radians)));
+        p->save();
+        p->setWorldTransform(place, true);
+        p->drawPath(head);
+        p->restore();
+    }
+    p->restore();
 }
 
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity)
@@ -42,15 +91,44 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity)
         return;
     }
 
+    // Gradients are in bounding-box units, so every paint needs the node's own
+    // local bounds — which is also why this is read once and passed down.
+    const QRectF bounds = n.localBounds();
+    const QPainterPath shape = n.type == NodeType::Line ? QPainterPath() : n.path();
+
     p->save();
     p->setOpacity(alpha);
     p->setWorldTransform(world, false);
-    p->setPen(penFor(n));
-    p->setBrush(brushFor(n));
-    if (n.type == NodeType::Line)
-        p->drawLine(n.p1, n.p2);
-    else
-        p->drawPath(n.path());
+
+    // The fill goes down first and unclipped: an inside-aligned stroke must not
+    // take the fill with it.
+    if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
+        p->setPen(Qt::NoPen);
+        p->setBrush(n.fill.brush(bounds));
+        p->drawPath(shape);
+    }
+
+    const QPen pen = penFor(n, bounds);
+    if (pen.style() != Qt::NoPen) {
+        p->save();
+        const bool clipped = clipForAlign(p, n, shape);
+        p->setPen(pen);
+        p->setBrush(Qt::NoBrush);
+        if (clipped) {
+            // Double width, half clipped away: the visible edge then lands on
+            // the outline instead of straddling it.
+            QPen wide = pen;
+            wide.setWidthF(pen.widthF() * 2);
+            p->setPen(wide);
+        }
+        if (n.type == NodeType::Line)
+            p->drawLine(n.p1, n.p2);
+        else
+            p->drawPath(shape);
+        p->restore();
+    }
+
+    paintArrows(p, n, bounds);
     p->restore();
 }
 
@@ -67,7 +145,7 @@ qreal nodeScale(const QTransform &world)
 bool hitsGeometry(const Node &n, QPointF local, qreal tol)
 {
     const bool filled = n.fill.kind != Paint::None;
-    const qreal edge = tol + n.stroke.width / 2;
+    const qreal edge = tol + (n.stroke.hairline ? 1.0 : n.stroke.width) / 2;
 
     switch (n.type) {
     case NodeType::Rect: {

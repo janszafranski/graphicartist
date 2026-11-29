@@ -42,6 +42,7 @@ set(APP_SOURCES
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp
+    src/ColourWidgets.h src/ColourWidgets.cpp
     src/ContextBar.h src/ContextBar.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Doc.h src/doc/Doc.cpp
@@ -50,6 +51,7 @@ set(APP_SOURCES
     src/doc/Editor.h src/doc/Editor.cpp
     src/render/Viewport.h src/render/Viewport.cpp
     src/render/Scene.h src/render/Scene.cpp
+    src/render/Arrows.h src/render/Arrows.cpp
     src/render/Handles.h src/render/Handles.cpp
     src/render/Snapping.h src/render/Snapping.cpp
     src/io/Zip.h src/io/Zip.cpp
@@ -57,6 +59,7 @@ set(APP_SOURCES
     src/io/Svg.h src/io/Svg.cpp
     src/CanvasView.h src/CanvasView.cpp
     src/StudioDock.h src/StudioDock.cpp
+    src/Panels.h src/Panels.cpp
     src/MainWindow.h src/MainWindow.cpp)
 
 # The spec, the icons and the stylesheet are compiled in, so a target that has

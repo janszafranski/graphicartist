@@ -2,6 +2,7 @@
 
 #include "geom/Geom.h"
 
+#include <QBrush>
 #include <QColor>
 #include <QPainterPath>
 #include <QString>
@@ -24,36 +25,149 @@ enum class NodeType { Rect, Ellipse, Line, Path, Group };
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
 
-struct Paint
+/** One stop of a gradient: a position along the ramp, a colour, and its own
+ *  opacity.
+ *
+ *  Per-stop alpha is why a transparency gradient is the same object as a colour
+ *  gradient here rather than a second parallel mechanism — the Transparency
+ *  panel edits the stops' `alpha`, the Colour panel edits their `colour`, and
+ *  both save and export through one code path. */
+struct Stop
 {
-    enum Kind { None, Solid };
-    Kind kind = Solid;
-    QColor colour = QColor(0x3f, 0x8e, 0xf0);
+    qreal at = 0; // 0–1 along the ramp
+    QColor colour = Qt::black;
     qreal alpha = 1.0;
 
-    bool operator==(const Paint &o) const
-    {
-        return kind == o.kind && colour.rgb() == o.colour.rgb() && qFuzzyCompare(alpha + 1, o.alpha + 1);
-    }
+    bool operator==(const Stop &o) const;
+    bool operator!=(const Stop &o) const { return !(*this == o); }
+    QColor effective() const;
+};
+
+struct Paint
+{
+    // Order matters: everything from Linear up is a gradient, which isGradient()
+    // relies on and the file format does not — it writes names.
+    enum Kind { None, Solid, Linear, Radial, Elliptical, Conical };
+
+    Kind kind = Solid;
+    QColor colour = QColor(0x3f, 0x8e, 0xf0); // Solid
+    qreal alpha = 1.0;                        // multiplies the whole paint
+    QVector<Stop> stops;                      // a gradient has two or more
+
+    // The gradient's axis in **bounding-box units**: (0,0) is the top-left of
+    // the object's own local bounds and (1,1) the bottom-right. Storing it that
+    // way is what makes a gradient survive a move, a scale and a rotation with
+    // nothing to recompute, and it maps 1:1 onto SVG's objectBoundingBox.
+    //
+    //   Linear      from → to is the ramp's axis.
+    //   Radial      from is the centre; |to − from| the radius, circular.
+    //   Elliptical  from is the centre; to the corner of the bounding ellipse.
+    //   Conical     from is the centre; to sets the start angle.
+    QPointF from = QPointF(0, 0.5);
+    QPointF to = QPointF(1, 0.5);
+
+    bool isGradient() const { return kind >= Linear; }
+
+    bool operator==(const Paint &o) const;
     bool operator!=(const Paint &o) const { return !(*this == o); }
 
-    /** The colour with `alpha` folded in, for painting. */
+    /** The colour with `alpha` folded in, for painting a solid. A gradient
+     *  answers its first stop, so anything that wants one colour — a swatch
+     *  preview, the colour picker — gets a sensible one. */
     QColor effective() const;
+
     static Paint none();
     static Paint solid(const QColor &c, qreal a = 1.0);
+
+    /** A two-stop gradient of @a kind between @a a and @a b, with the axis the
+     *  spec's automatic gradients use for that kind. */
+    static Paint gradient(Kind kind, const QColor &a, const QColor &b);
+
+    /** The spec's "automatic gradients track the object's current colour"
+     *  (§10.3, Swatch): the same paint as a ramp of @a kind, from its own
+     *  colour to transparent-or-white, keeping any axis already set. */
+    Paint asGradient(Kind kind) const;
+
+    /** Stops sorted by position, with at least two entries, for painting and
+     *  for export. Never mutates; a gradient with one stop is a thing a file
+     *  can legally contain. */
+    QVector<Stop> rampStops() const;
+
+    /** The brush this paint makes over @a bounds — the object's local bounds,
+     *  which is what turns the bounding-box axis above into real coordinates.
+     *  One definition, so the canvas, the swatch previews, the PNG export and
+     *  the page thumbnails cannot disagree about what a gradient looks like. */
+    QBrush brush(const QRectF &bounds) const;
 };
+
+QString paintKindName(Paint::Kind k);
+bool paintKindFromName(const QString &name, Paint::Kind *out);
+
+/** The thirteen line ends of UI-SPEC §10.3 — none plus twelve arrowheads. The
+ *  shapes and the names are ours; see Render::arrowPath for the geometry. */
+enum class Arrow {
+    None,
+    Arrow,
+    Triangle,
+    Hollow,
+    Concave,
+    Diamond,
+    Square,
+    Circle,
+    Dot,
+    Bar,
+    Fork,
+    Tail,
+    Inverted
+};
+
+QString arrowName(Arrow a);
+bool arrowFromName(const QString &name, Arrow *out);
+/** Every arrowhead in menu order, for the Line panel's two drop-downs. */
+QVector<Arrow> allArrows();
+
+/** §10.3's Align stroke. Inside and Outside are drawn by clipping the stroke to
+ *  the fill shape, so they cost one clip and no path offsetting. */
+enum class StrokeAlign { Centre, Inside, Outside };
+
+QString strokeAlignName(StrokeAlign a);
+bool strokeAlignFromName(const QString &name, StrokeAlign *out);
 
 struct Stroke
 {
     Paint paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
     qreal width = 1.0; // document pixels, scaled with the object
+    /** §10.3's literal `Hairline`: one device pixel at any zoom, which is not
+     *  the same as width 0 scaled down and has to be a separate flag. */
+    bool hairline = false;
     Qt::PenCapStyle cap = Qt::FlatCap;
     Qt::PenJoinStyle join = Qt::MiterJoin;
+    qreal mitre = 4.0;   // SVG's default stroke-miterlimit
     QVector<qreal> dash; // in multiples of the width, as SVG and Qt both do
+    Arrow startArrow = Arrow::None;
+    Arrow endArrow = Arrow::None;
+    StrokeAlign align = StrokeAlign::Centre;
 
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
 };
+
+/** The dash patterns behind §10.3's "Style variations" drop-down. Lengths are
+ *  multiples of the line width, which is what keeps a dashed hairline and a
+ *  dashed 12pt rule looking like the same pattern. */
+namespace Dashes {
+
+struct Preset
+{
+    QString name;
+    QVector<qreal> pattern;
+};
+
+const QVector<Preset> &presets();
+/** The preset whose pattern matches, or 0 (Solid) when none does. */
+int indexOf(const QVector<qreal> &pattern);
+
+} // namespace Dashes
 
 /** One path command — the SVG subset, so import and export are both direct. */
 struct PathCmd

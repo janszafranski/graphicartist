@@ -106,10 +106,50 @@ public:
     void setSelectionLocked(bool locked);
     void unlockAll();
 
+    // ------------------------------------------------------- appearance ---
+    // Styling a group styles everything inside it, which is what a user who
+    // selected a group and clicked a swatch meant. All of these go through
+    // styleSelection(), so that rule is stated once.
+
     void setFill(const Doc::Paint &p);
     void setStrokePaint(const Doc::Paint &p);
     void setStrokeWidth(qreal w);
     void setOpacity(qreal opacity);
+
+    /** Edit each selected node's whole stroke in place — the Line panel's
+     *  width, caps, joins, mitre, dashes, arrowheads and alignment all arrive
+     *  through here rather than as a setter each. */
+    void mutateStroke(const QString &what, const QString &mergeKey,
+                      const std::function<void(Doc::Stroke &)> &fn);
+
+    /** Edit each selected node's fill in place. */
+    void mutateFill(const QString &what, const QString &mergeKey,
+                    const std::function<void(Doc::Paint &)> &fn);
+
+    /** Edit each selected leaf node — for the few appearance edits that touch
+     *  both the fill and the stroke, like swapping them. */
+    void mutateNodes(const QString &what, const QString &mergeKey,
+                     const std::function<void(Doc::Node &)> &fn);
+
+    /** Turn the selection's fill into a gradient of @a kind that tracks each
+     *  object's own current colour (UI-SPEC §10.3, Swatch). `Solid` collapses a
+     *  gradient back to its first stop. */
+    void setFillGradientKind(Doc::Paint::Kind kind);
+
+    /** Drag the gradient axis, in the object's own bounding-box units. One undo
+     *  entry per drag, by merge key. */
+    void setFillGradientAxis(QPointF from, QPointF to);
+
+    /** The Transparency panel: a gradient of transparency over the existing
+     *  colour, from @a fromAlpha to @a toAlpha. */
+    void applyTransparencyRamp(Doc::Paint::Kind kind, qreal fromAlpha, qreal toAlpha);
+
+    /** The Transparency panel's Remove: every stop back to opaque. */
+    void clearTransparency();
+
+    /** The first selected node, or nullptr — what the panels read to show the
+     *  selection's current values. */
+    const Doc::Node *firstSelected() const;
 
     enum class Order { Front, Forward, Backward, Back };
     void reorderSelection(Order o);
@@ -151,6 +191,11 @@ private:
     void apply(const QString &what, const QString &mergeKey,
                const std::function<void(Doc::Document &, QVector<int> &)> &fn);
     void restore(const State &s);
+
+    /** Run @a fn over every selected node and, for a group, over every leaf
+     *  inside it. One undo entry. */
+    void styleSelection(const QString &what, const QString &mergeKey,
+                        const std::function<void(Doc::Node &)> &fn);
 
     State m_state;
     QUndoStack m_undo;

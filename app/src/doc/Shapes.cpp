@@ -258,15 +258,24 @@ Node make(const QString &shapeId, const QRectF &box)
 
     n.type = NodeType::Path;
     n.evenOdd = unit.fillRule() == Qt::OddEvenFill;
-    n.cmds = fromPainterPath(unit);
 
-    // The unit box may be taller than 1 (the arc), so normalise to it and let
-    // the transform carry the real size.
+    // Fit the unit drawing to the box **in the geometry**, leaving the node's
+    // transform a plain translation.
+    //
+    // Putting the size in the transform instead looks tidier and is wrong: a
+    // stroke width is in the node's own local units and scales with its
+    // transform, so a star whose geometry was one unit across carried a scale
+    // of ~180 and drew its nominal 2px outline 360px wide. A rectangle has
+    // never had the problem because its size lives in `w`/`h`; this makes the
+    // smart shapes agree with it. Resizing later still scales the stroke,
+    // which is what resizing an object is supposed to do.
     const QRectF u = unit.boundingRect();
     const qreal sx = u.width() > 0 ? b.width() / u.width() : 1;
     const qreal sy = u.height() > 0 ? b.height() / u.height() : 1;
-    n.t = Geom::mul(Geom::translate(b.left(), b.top()),
-                    Geom::mul(Geom::scale(sx, sy), Geom::translate(-u.left(), -u.top())));
+    const QTransform fit =
+            Geom::mul(Geom::scale(sx, sy), Geom::translate(-u.left(), -u.top()));
+    n.cmds = fromPainterPath(fit.map(unit));
+    n.t = Geom::translate(b.left(), b.top());
 
     if (isOutlineOnly(shapeId)) {
         n.fill = Paint::none();

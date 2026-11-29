@@ -22,7 +22,7 @@ the behaviour works in the app, not when the code exists.
 - [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, cut/copy/paste, undo/redo, order, rotate and group are wired to their menu items and driven by the test; **Print, Publish PDF and Options are not**, so this stays unticked
 - [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
 - [x] Vertical Drawing toolbar, left edge, with flyout groups
-- [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout
+- [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout — tabbed and **resizable by splitter**, and raising a panel gives it room; floating, re-docking and saved layouts are not in
 - [ ] Status bar with cursor position, page/zoom controls, snapping toggles
 - [x] Hint bar: one-line contextual help for the hovered control or active tool
 - [ ] Startup screen: new / open recent / templates / learning links (p. 10)
@@ -73,17 +73,17 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [x] Join, break, reverse, average, align nodes — plus add/delete node, the three node types, and Clean Curves (FORMATS §12)
 - [x] Boolean operations: add, subtract, intersect, exclude (p. 75) — and Divide, Combine, Split. Curved operands come back flattened; see the soft spot in FORMATS §12
 - [ ] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78)
-- [ ] Hairlines and pressure-profiled strokes — freehand curve fitting with the Smoothness slider is in; pressure is not
+- [ ] Hairlines and pressure-profiled strokes — **hairlines are in** (one device pixel at any zoom, FORMATS §13.4) and freehand curve fitting with the Smoothness slider is in; pressure is not
 - [ ] Gallery of ready-made objects, drag onto page, add your own (p. 52)
 
 ## D. Fills, lines, colour, transparency `P3`
 
-- [ ] Fill types: solid, linear/radial/conical/three- and four-colour gradient, bitmap, plasma, vector pattern (p. 92, 102, 105, 106)
+- [ ] Fill types: solid, linear/radial/conical/three- and four-colour gradient, bitmap, plasma, vector pattern (p. 92, 102, 105, 106) — solid and **linear/radial/elliptical/conical** gradients with any number of stops are in, aimed on the canvas with the Fill tool (FORMATS §13.1); **bitmap, plasma and vector pattern are not**, and the Swatch panel's categories say so
 - [ ] Vector pattern library (brick, tile, dot, screen, line, hatch) with scale, spacing, rotation, recolour; custom patterns from drawn shapes (p. 106)
-- [ ] Line properties: weight, dash pattern, caps, joins, mitre, arrowheads, calligraphic, line brush (p. 97)
-- [ ] Opacity per object and per fill stop; transparency gradients (p. 107, 110)
-- [ ] Colour panel models: HSL wheel, HSL box, HSL sliders, RGB sliders, RGB hex, CMYK sliders, tinting
-- [ ] Swatch panel: document palette, standard palettes, themed palettes, custom swatches
+- [ ] Line properties: weight, dash pattern, caps, joins, mitre, arrowheads, calligraphic, line brush (p. 97) — weight (in points), hairline, 8 dash patterns, caps, joins, mitre, 12 arrowheads and stroke alignment are in and driven by the Line panel; **calligraphic and line brush are not**, and Line Style says so
+- [x] Opacity per object and per fill stop; transparency gradients (p. 107, 110) — one mechanism, not two: a transparency gradient is a gradient whose stops carry alpha (FORMATS §13.2). Per-*stop selection* is not in; Level applies to the paint
+- [x] Colour panel models: HSL wheel, HSL box, HSL sliders, RGB sliders, RGB hex, CMYK sliders, tinting
+- [x] Swatch panel: document palette, standard palettes, themed palettes, custom swatches — the document palette is computed from the drawing
 - [ ] Graphic styles panel, applied and detached, with Bevel & Emboss control (p. 126)
 
 ## E. Objects, layers, pages `P4`

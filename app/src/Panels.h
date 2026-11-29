@@ -1,0 +1,84 @@
+#pragma once
+
+#include "doc/Doc.h"
+
+#include <QHash>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <functional>
+
+class CanvasView;
+class Editor;
+class StudioDock;
+class QWidget;
+
+// Behaviour for the Studio panels of UI-SPEC §10.3 — Colour, Swatch, Line and
+// Transparency.
+//
+// The widgets themselves are generated from the spec's control tables, exactly
+// like the context toolbar's, and this is where they are connected to the
+// document. Everything is looked up by the spec label it was built from, so
+// reordering a panel table cannot connect the wrong control, and a control the
+// spec declares but nothing here wires stays visibly inert rather than
+// silently missing.
+//
+// Panel bodies are built lazily, so wire() runs once per panel the first time
+// it is shown, and sync() runs whenever the selection or the document changes.
+class Panels : public QObject
+{
+    Q_OBJECT
+public:
+    Panels(Editor *editor, CanvasView *canvas, StudioDock *dock, QObject *parent = nullptr);
+
+    /** Give one freshly built panel body its behaviour. */
+    void wire(const QString &panel, QWidget *body);
+
+    /** Show the selection's own values in whichever panels exist. */
+    void sync();
+
+    /** Whether the Colour panel is editing the fill or the line. */
+    bool fillActive() const { return m_fillActive; }
+
+    /** Panels that have been wired, for the tests. */
+    QStringList wired() const { return m_wired; }
+
+    /** Labels in @a panel that nothing here connected — "specified but inert",
+     *  as a number rather than a vibe. */
+    QStringList inertLabels(const QString &panel) const;
+
+    std::function<void(QString)> onHint;
+    /** Panels that pick up a tool — the Colour panel's picker — ask the window
+     *  rather than the canvas, so the tool column and the context toolbar
+     *  follow too. */
+    std::function<void(QString)> onSelectTool;
+
+private:
+    // The one rule for where a colour goes: the front swatch of the pair, or
+    // both when they are linked.
+    void applyPaint(const Doc::Paint &p);
+    void noteRecent(const QColor &c);
+    void rebuildSwatchGrid();
+    void rebuildMyPalette();
+    void hint(const QString &text);
+    /** Mark a spec label as connected, for inertLabels(). */
+    void claim(const QString &panel, const QString &label);
+
+    Editor *m_editor;
+    CanvasView *m_canvas;
+    StudioDock *m_dock;
+
+    bool m_fillActive = true;
+    bool m_linked = false;
+    QString m_swatchCategory = QStringLiteral("Solid");
+    QString m_palette = QStringLiteral("Document Palette");
+    QVector<QColor> m_recent;
+    QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
+    QColor m_picked = QColor(0x3f, 0x8e, 0xf0);
+    int m_dashPreset = 2; // "Dash", the one the Dash line style applies
+    QStringList m_wired;
+    QHash<QString, QStringList> m_claimed;
+    bool m_syncing = false;
+};

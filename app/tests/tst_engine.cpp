@@ -17,6 +17,7 @@
 #include "io/Jai.h"
 #include "io/Svg.h"
 #include "io/Zip.h"
+#include "render/Arrows.h"
 #include "render/Handles.h"
 #include "render/Scene.h"
 #include "render/Snapping.h"
@@ -128,7 +129,34 @@ Document kitchenSink()
     line.p2 = QPointF(80, -40);
     line.t = Geom::translate(30, 300);
     line.fill = Paint::none();
+    // Everything §13 added to a stroke, so the round trip covers it.
+    line.stroke.startArrow = Arrow::Diamond;
+    line.stroke.endArrow = Arrow::Hollow;
+    line.stroke.align = StrokeAlign::Outside;
+    line.stroke.mitre = 11.5;
+    line.stroke.hairline = true;
     l.children << line;
+
+    // A gradient of every kind, with a dragged axis and a transparent stop.
+    Node gradients;
+    gradients.id = d.takeId();
+    gradients.type = NodeType::Group;
+    gradients.name = QStringLiteral("Gradients");
+    int at = 0;
+    for (Paint::Kind kind :
+         {Paint::Linear, Paint::Radial, Paint::Elliptical, Paint::Conical}) {
+        Node g = rect(at * 60, 700, 50, 50);
+        g.id = d.takeId();
+        g.fill = Paint::gradient(kind, QColor(0x3f, 0x8e, 0xf0), QColor(0xf0, 0x9e, 0x3f));
+        g.fill.from = QPointF(0.2, 0.3);
+        g.fill.to = QPointF(0.85, 0.65);
+        g.fill.alpha = 0.9;
+        g.fill.stops.insert(1, Stop{0.45, QColor(0x20, 0xc0, 0x80), 0.25});
+        g.stroke.paint = Paint::gradient(Paint::Linear, Qt::black, Qt::white);
+        ++at;
+        gradients.children << g;
+    }
+    l.children << gradients;
 
     Node path;
     path.id = d.takeId();
@@ -219,8 +247,26 @@ private slots:
     void combineThenSplitReturnsTheOperands();
     void everyCurveEditIsOneUndoEntry();
 
+    // fills, lines and colour
+    void aGradientIsRelativeToItsBoundingBox();
+    void aGradientSurvivesAScaleUnchangedRelativeToTheShape();
+    void automaticGradientsTrackTheObjectsColour();
+    void aGradientWithOneStopDegradesToASolid();
+    void stylingAGroupReachesItsLeaves();
+    void opacityStaysOnTheGroupItself();
+    void transparencyRampsKeepTheObjectsColour();
+    void arrowheadsPointOutOfTheirOpenEnds();
+    void closedShapesHaveNoArrowheads();
+    void arrowheadsAreDrawnOnTheEndsOfALine();
+    void everyArrowheadHasGeometryThatFitsItsName();
+    void dashLengthsAreMultiplesOfTheLineWidth();
+    void strokeAlignmentKeepsTheStrokeOnOneSide();
+    void aHairlineIsOnePixelAtEveryZoom();
+    void lineWidthsAreInPointsNotPixels();
+
     // shapes
     void everySmartShapeHasGeometry();
+    void everySmartShapePaintsInsideItsBox();
 
     // snapping
     void snapsToGridAndGuides();
@@ -238,6 +284,11 @@ private slots:
     void svgPathGrammar();
     void svgQuadraticsConvertExactly();
     void svgArcsAreApproximatedAndSaidSo();
+    void svgWritesGradientsIntoDefsAndReadsThemBack();
+    void svgSharesOneDefinitionBetweenEqualGradients();
+    void svgArrowheadsRoundTripThroughMarkers();
+    void svgUserSpaceGradientsAreReadAsASolidAndSaidSo();
+    void svgGradientsInheritStopsThroughHref();
     void renderingTheSameSceneTwiceAtDifferentScales();
 };
 
@@ -1155,6 +1206,442 @@ void EngineTest::everyCurveEditIsOneUndoEntry()
     QCOMPARE(ed.undoStack()->index(), before + 1);
 }
 
+// ------------------------------------------------ fills, lines and colour ---
+
+namespace {
+
+/** The colour a gradient paints at a fraction along a rectangle, read out of a
+ *  real render rather than recomputed — so this tests what the screen gets. */
+QImage renderNode(const Node &n, QSize size)
+{
+    QImage img(size, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintNode(&p, n, QTransform());
+    p.end();
+    return img;
+}
+
+Node gradientRect(qreal w, qreal h, Paint::Kind kind)
+{
+    Node n = rect(0, 0, w, h);
+    n.id = 1;
+    n.fill = Paint::gradient(kind, QColor(Qt::red), QColor(Qt::blue));
+    n.stroke.paint = Paint::none();
+    return n;
+}
+
+} // namespace
+
+void EngineTest::aGradientIsRelativeToItsBoundingBox()
+{
+    // The axis is stored as (0,0.5) → (1,0.5), so it spans the box whatever
+    // the box's size — the whole point of bounding-box units (FORMATS §13).
+    const Node n = gradientRect(200, 40, Paint::Linear);
+    const QImage img = renderNode(n, QSize(200, 40));
+
+    const QColor left = img.pixelColor(2, 20);
+    const QColor middle = img.pixelColor(100, 20);
+    const QColor right = img.pixelColor(197, 20);
+    QVERIFY2(left.red() > 200 && left.blue() < 60, qPrintable(left.name()));
+    QVERIFY2(right.blue() > 200 && right.red() < 60, qPrintable(right.name()));
+    // And it is a ramp, not two halves.
+    QVERIFY(middle.red() > 80 && middle.red() < 180);
+    QVERIFY(middle.blue() > 80 && middle.blue() < 180);
+
+    // A vertical axis turns the same ramp through 90°.
+    Node down = n;
+    down.fill.from = QPointF(0.5, 0);
+    down.fill.to = QPointF(0.5, 1);
+    const QImage img2 = renderNode(down, QSize(200, 40));
+    QVERIFY(img2.pixelColor(100, 2).red() > 200);
+    QVERIFY(img2.pixelColor(100, 37).blue() > 200);
+}
+
+void EngineTest::aGradientSurvivesAScaleUnchangedRelativeToTheShape()
+{
+    // Scaling an object edits its transform, and a bounding-box gradient is
+    // defined against the local bounds — so the ramp has to come out of the
+    // scaled render in exactly the same place proportionally.
+    const Node small = gradientRect(100, 20, Paint::Linear);
+    Node big = small;
+    big.t = Geom::scale(2, 2);
+
+    const QImage a = renderNode(small, QSize(100, 20));
+    const QImage b = renderNode(big, QSize(200, 40));
+    for (qreal f : {0.1, 0.35, 0.5, 0.8}) {
+        const QColor ca = a.pixelColor(int(f * 99), 10);
+        const QColor cb = b.pixelColor(int(f * 199), 20);
+        QVERIFY2(qAbs(ca.red() - cb.red()) <= 4 && qAbs(ca.blue() - cb.blue()) <= 4,
+                 qPrintable(QStringLiteral("at %1: %2 vs %3")
+                                    .arg(f)
+                                    .arg(ca.name(), cb.name())));
+    }
+}
+
+void EngineTest::automaticGradientsTrackTheObjectsColour()
+{
+    // §10.3: an automatic gradient starts from the colour the object already
+    // has rather than from an arbitrary pair.
+    const Paint solid = Paint::solid(QColor(0x20, 0x80, 0x40));
+    const Paint linear = solid.asGradient(Paint::Linear);
+    QCOMPARE(linear.kind, Paint::Linear);
+    QCOMPARE(linear.rampStops().first().colour.rgb(), solid.colour.rgb());
+    QVERIFY(linear.rampStops().last().colour.lightness() > solid.colour.lightness());
+
+    // Changing kind within the radial family keeps an axis the user dragged;
+    // crossing between linear and radial does not, because the two mean
+    // different things by it.
+    Paint dragged = Paint::gradient(Paint::Radial, Qt::red, Qt::blue);
+    dragged.from = QPointF(0.25, 0.25);
+    dragged.to = QPointF(0.75, 0.4);
+    QCOMPARE(dragged.asGradient(Paint::Elliptical).from, QPointF(0.25, 0.25));
+    QCOMPARE(dragged.asGradient(Paint::Linear).from, QPointF(0, 0.5));
+}
+
+void EngineTest::aGradientWithOneStopDegradesToASolid()
+{
+    // A file can legally contain one, and a one-stop ramp is not a gradient.
+    Document d = Document::blank();
+    Node n = rect(0, 0, 40, 40);
+    n.id = d.takeId();
+    n.fill = Paint::gradient(Paint::Linear, Qt::red, Qt::blue);
+    n.fill.stops.removeLast();
+    d.pages[0].layers[0].children << n;
+
+    QString error;
+    const QByteArray bytes = Jai::write(d, {});
+    QVERIFY(!bytes.isEmpty());
+    Document back;
+    QVector<int> selection;
+    QStringList warnings;
+    QVERIFY2(Jai::read(bytes, &back, &selection, &error, &warnings), qPrintable(error));
+    const Node *read = find(back, n.id);
+    QVERIFY(read);
+    QCOMPARE(read->fill.kind, Paint::Solid);
+
+    // And rampStops() never hands a painter fewer than two, whatever is stored.
+    QCOMPARE(n.fill.rampStops().size(), 2);
+}
+
+void EngineTest::stylingAGroupReachesItsLeaves()
+{
+    Editor ed;
+    Document d = Document::blank();
+    Node group;
+    group.id = d.takeId();
+    group.type = NodeType::Group;
+    Node a = rect(0, 0, 10, 10);
+    a.id = d.takeId();
+    Node b = rect(20, 0, 10, 10);
+    b.id = d.takeId();
+    group.children << a << b;
+    d.pages[0].layers[0].children << group;
+    ed.reset(d);
+    ed.setSelection({group.id});
+
+    ed.setFill(Paint::solid(QColor(Qt::magenta)));
+    const Node *read = find(ed.doc(), a.id);
+    QVERIFY(read);
+    QCOMPARE(read->fill.colour.rgb(), QColor(Qt::magenta).rgb());
+    QCOMPARE(find(ed.doc(), b.id)->fill.colour.rgb(), QColor(Qt::magenta).rgb());
+    // One undo entry for the whole group, not one per child.
+    QCOMPARE(ed.undoStack()->count(), 1);
+}
+
+void EngineTest::opacityStaysOnTheGroupItself()
+{
+    // Fading a group as a unit is not the same as fading each child: two
+    // overlapping children at 50% each would show their own overlap.
+    Editor ed;
+    Document d = Document::blank();
+    Node group;
+    group.id = d.takeId();
+    group.type = NodeType::Group;
+    Node a = rect(0, 0, 10, 10);
+    a.id = d.takeId();
+    group.children << a;
+    d.pages[0].layers[0].children << group;
+    ed.reset(d);
+    ed.setSelection({group.id});
+
+    ed.setOpacity(0.5);
+    QCOMPARE(find(ed.doc(), group.id)->opacity, 0.5);
+    QCOMPARE(find(ed.doc(), a.id)->opacity, 1.0);
+}
+
+void EngineTest::transparencyRampsKeepTheObjectsColour()
+{
+    Editor ed;
+    Document d = Document::blank();
+    Node n = rect(0, 0, 40, 40);
+    n.id = d.takeId();
+    n.fill = Paint::solid(QColor(0x11, 0x77, 0x33));
+    d.pages[0].layers[0].children << n;
+    ed.reset(d);
+    ed.setSelection({n.id});
+
+    ed.applyTransparencyRamp(Paint::Linear, 1.0, 0.0);
+    const Paint after = find(ed.doc(), n.id)->fill;
+    QCOMPARE(after.kind, Paint::Linear);
+    QCOMPARE(after.stops.size(), 2);
+    // Both stops are the object's own colour; only the alpha ramps.
+    QCOMPARE(after.stops.first().colour.rgb(), QColor(0x11, 0x77, 0x33).rgb());
+    QCOMPARE(after.stops.last().colour.rgb(), QColor(0x11, 0x77, 0x33).rgb());
+    QCOMPARE(after.stops.first().alpha, 1.0);
+    QCOMPARE(after.stops.last().alpha, 0.0);
+
+    ed.clearTransparency();
+    for (const Stop &s : find(ed.doc(), n.id)->fill.stops)
+        QCOMPARE(s.alpha, 1.0);
+}
+
+void EngineTest::arrowheadsPointOutOfTheirOpenEnds()
+{
+    Node line;
+    line.type = NodeType::Line;
+    line.p1 = QPointF(0, 0);
+    line.p2 = QPointF(100, 0);
+    const QVector<Arrows::Tip> tips = Arrows::tips(line);
+    QCOMPARE(tips.size(), 2);
+    // The start points back the way the line came from, the end points on.
+    const Arrows::Tip &start = tips.at(0);
+    const Arrows::Tip &end = tips.at(1);
+    QVERIFY(start.start);
+    QVERIFY(!end.start);
+    QVERIFY(nearly(qAbs(start.radians), M_PI, 1e-9));
+    QVERIFY(nearly(end.radians, 0, 1e-9));
+
+    // On a curve the direction is the tangent, not the chord: a curve that
+    // leaves its first anchor straight down must report straight up at the
+    // start even though the next anchor is to the right.
+    Node path;
+    path.type = NodeType::Path;
+    path.cmds << cmd('M', QPointF(0, 0))
+              << cubic(QPointF(0, 50), QPointF(50, 100), QPointF(100, 100));
+    const QVector<Arrows::Tip> curved = Arrows::tips(path);
+    QCOMPARE(curved.size(), 2);
+    QVERIFY2(nearly(curved.at(0).radians, -M_PI / 2, 1e-9),
+             qPrintable(QString::number(curved.at(0).radians)));
+}
+
+void EngineTest::closedShapesHaveNoArrowheads()
+{
+    QVERIFY(Arrows::tips(rect(0, 0, 10, 10)).isEmpty());
+
+    Node ellipse;
+    ellipse.type = NodeType::Ellipse;
+    ellipse.w = ellipse.h = 20;
+    QVERIFY(Arrows::tips(ellipse).isEmpty());
+
+    Node ring;
+    ring.type = NodeType::Path;
+    ring.cmds << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0))
+              << cmd('L', QPointF(10, 10)) << cmd('Z');
+    QVERIFY(Arrows::tips(ring).isEmpty());
+
+    // Two subpaths, one closed and one open: only the open one has ends.
+    Node mixed = ring;
+    mixed.cmds << cmd('M', QPointF(40, 0)) << cmd('L', QPointF(60, 0));
+    QCOMPARE(Arrows::tips(mixed).size(), 2);
+}
+
+void EngineTest::arrowheadsAreDrawnOnTheEndsOfALine()
+{
+    // Geometry is not enough: the renderer has to put the head on the page, in
+    // the stroke's own colour, pointing the right way.
+    Node line;
+    line.id = 1;
+    line.type = NodeType::Line;
+    line.p1 = QPointF(14, 25);
+    line.p2 = QPointF(46, 25);
+    line.fill = Paint::none();
+    line.stroke.paint = Paint::solid(QColor(Qt::black));
+    line.stroke.width = 3;
+
+    // Well clear of the 3px-wide shaft, which only covers y 23.5–26.5.
+    // Inside the head but clear of the 3px shaft: a Triangle at width 3 is
+    // 9.6 long and 10.8 across its back, so 9px behind the tip it is ±5px wide.
+    const QPoint beyondEnd(37, 21);
+    const QPoint beyondStart(23, 21);
+    const auto inked = [](const Node &n, QPoint at) {
+        return renderNode(n, QSize(60, 50)).pixelColor(at).black() > 100;
+    };
+
+    QVERIFY(!inked(line, beyondEnd));
+    QVERIFY(!inked(line, beyondStart));
+
+    line.stroke.endArrow = Arrow::Triangle;
+    QVERIFY(inked(line, beyondEnd));
+    QVERIFY2(!inked(line, beyondStart), "the end arrowhead was drawn at the start too");
+
+    line.stroke.startArrow = Arrow::Triangle;
+    QVERIFY(inked(line, beyondStart));
+
+    // The head takes the stroke's colour, not the fill's.
+    line.stroke.paint = Paint::solid(QColor(Qt::red));
+    const QColor head = renderNode(line, QSize(60, 50)).pixelColor(beyondEnd);
+    QVERIFY2(head.red() > 180 && head.green() < 80, qPrintable(head.name()));
+}
+
+void EngineTest::everyArrowheadHasGeometryThatFitsItsName()
+{
+    const QVector<Arrow> all = Doc::allArrows();
+    QCOMPARE(all.size(), 13); // none + the twelve of §10.3
+    QVERIFY(Arrows::path(Arrow::None, 2).isEmpty());
+
+    QVector<QByteArray> drawn;
+    for (Arrow a : all) {
+        if (a == Arrow::None)
+            continue;
+        const QPainterPath p = Arrows::path(a, 2);
+        QVERIFY2(!p.isEmpty(), qPrintable(Doc::arrowName(a)));
+        const QRectF box = p.boundingRect();
+        // A head lives behind its tip. Bar is the one that straddles it — a
+        // tee on the end of a line is meant to — so the bound is half a line
+        // width rather than zero, which still catches a head drawn the wrong
+        // way round.
+        QVERIFY2(box.right() <= 1.0, qPrintable(Doc::arrowName(a)));
+        QVERIFY2(box.width() >= 1 && box.height() >= 1, qPrintable(Doc::arrowName(a)));
+        // And it scales with the line width.
+        QVERIFY(Arrows::path(a, 4).boundingRect().width() > box.width() * 1.5);
+
+        // Twelve heads in a drop-down are only useful if they are told apart on
+        // sight, so they are compared as *drawn pixels* and not as outlines —
+        // Hollow and Triangle share a bounding box and differ by a hole.
+        QImage img(48, 48, QImage::Format_Mono);
+        img.fill(0);
+        {
+            QPainter painter(&img);
+            painter.translate(44, 24);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::white);
+            painter.drawPath(Arrows::path(a, 4));
+        }
+        const QByteArray bits(reinterpret_cast<const char *>(img.constBits()),
+                              int(img.sizeInBytes()));
+        QVERIFY2(!drawn.contains(bits),
+                 qPrintable(QStringLiteral("%1 draws the same shape as another head")
+                                    .arg(Doc::arrowName(a))));
+        drawn.push_back(bits);
+
+        // Round-trips through its name, which is what the file format stores.
+        Arrow back = Arrow::None;
+        QVERIFY(Doc::arrowFromName(Doc::arrowName(a), &back));
+        QCOMPARE(back, a);
+    }
+}
+
+void EngineTest::dashLengthsAreMultiplesOfTheLineWidth()
+{
+    // Ours are ratios, SVG's are lengths, so the writer multiplies and the
+    // reader divides. A dashed hairline and a dashed 12pt rule then look like
+    // the same pattern.
+    Document d = Document::blank();
+    Node n = rect(0, 0, 100, 50);
+    n.id = d.takeId();
+    n.stroke.width = 4;
+    n.stroke.dash = {3, 1.5};
+    d.pages[0].layers[0].children << n;
+
+    const QByteArray svg = Svg::write(d);
+    QVERIFY2(svg.contains("stroke-dasharray=\"12 6\""), svg.constData());
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    const QVector<int> ids = allIds(back);
+    QCOMPARE(ids.size(), 1);
+    const QVector<qreal> dash = find(back, ids.first())->stroke.dash;
+    QCOMPARE(dash.size(), 2);
+    QVERIFY(nearly(dash.at(0), 3));
+    QVERIFY(nearly(dash.at(1), 1.5));
+
+    // The presets are a closed set the Line panel's drop-down reads, and the
+    // lookup has to find a pattern it was given back.
+    QCOMPARE(Dashes::indexOf({}), 0);
+    for (int i = 0; i < Dashes::presets().size(); ++i)
+        QCOMPARE(Dashes::indexOf(Dashes::presets().at(i).pattern), i);
+}
+
+void EngineTest::strokeAlignmentKeepsTheStrokeOnOneSide()
+{
+    // A centred stroke straddles the outline; inside and outside put the whole
+    // weight on one side of it. Measured on a real render, 10px either side of
+    // the shape's own edge.
+    Node n = rect(0, 0, 60, 60);
+    n.id = 1;
+    n.t = Geom::translate(20, 20);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::solid(QColor(Qt::black));
+    n.stroke.width = 8;
+
+    const auto inkOutside = [](const Node &node) {
+        const QImage img = renderNode(node, QSize(100, 100));
+        // 3px beyond the edge at x = 80: inked only when the stroke reaches out.
+        return img.pixelColor(83, 50).black() > 100;
+    };
+    const auto inkInside = [](const Node &node) {
+        const QImage img = renderNode(node, QSize(100, 100));
+        return img.pixelColor(77, 50).black() > 100;
+    };
+
+    n.stroke.align = StrokeAlign::Centre;
+    QVERIFY(inkOutside(n));
+    QVERIFY(inkInside(n));
+
+    n.stroke.align = StrokeAlign::Inside;
+    QVERIFY(!inkOutside(n));
+    QVERIFY(inkInside(n));
+
+    n.stroke.align = StrokeAlign::Outside;
+    QVERIFY(inkOutside(n));
+    QVERIFY(!inkInside(n));
+}
+
+void EngineTest::aHairlineIsOnePixelAtEveryZoom()
+{
+    // A hairline is not a very thin scaled width: it is one device pixel at any
+    // zoom, which is a cosmetic pen and has to be a flag of its own.
+    Node n;
+    n.id = 1;
+    n.type = NodeType::Line;
+    n.p1 = QPointF(25, 2);
+    n.p2 = QPointF(25, 48);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::solid(QColor(Qt::black));
+    n.stroke.hairline = true;
+
+    const auto thickness = [&n](qreal zoom) {
+        Node scaled = n;
+        scaled.t = Geom::scale(zoom, zoom);
+        const QImage img = renderNode(scaled, QSize(int(50 * zoom) + 4, int(50 * zoom) + 4));
+        int inked = 0;
+        for (int x = 0; x < img.width(); ++x) {
+            if (img.pixelColor(x, int(25 * zoom)).black() > 100)
+                ++inked;
+        }
+        return inked;
+    };
+    QCOMPARE(thickness(1.0), 1);
+    QCOMPARE(thickness(4.0), 1);
+
+    // The same line with a real width scales, which is the contrast.
+    n.stroke.hairline = false;
+    n.stroke.width = 1;
+    QCOMPARE(thickness(1.0), 1);
+    QVERIFY(thickness(4.0) >= 3);
+}
+
+void EngineTest::lineWidthsAreInPointsNotPixels()
+{
+    // The Line panel's and the context toolbar's width fields are in points —
+    // the spec says "0–200 pt" — and the document is in pixels of 1/96 inch.
+    QVERIFY(nearly(Geom::fromUnit(1, Geom::Unit::Pt), 96.0 / 72.0));
+    QVERIFY(nearly(Geom::toUnit(Geom::fromUnit(12, Geom::Unit::Pt), Geom::Unit::Pt), 12));
+}
+
 // ----------------------------------------------------------------- shapes ---
 
 void EngineTest::everySmartShapeHasGeometry()
@@ -1179,6 +1666,59 @@ void EngineTest::everySmartShapeHasGeometry()
     }
     QVERIFY(Shapes::isOutlineOnly(QStringLiteral("spiral")));
     QVERIFY(!Shapes::isOutlineOnly(QStringLiteral("star")));
+}
+
+void EngineTest::everySmartShapePaintsInsideItsBox()
+{
+    // A smart shape used to put its whole size in its *transform* and keep its
+    // geometry in a unit box. A stroke width is in local units and scales with
+    // the transform, so a star drawn 170px across carried a scale of 180 and
+    // painted its 2px outline 360px wide — a black blob the size of the page.
+    //
+    // Nothing caught it because no test and no screenshot had ever rendered a
+    // smart shape. This renders every one of them and holds the ink to the box
+    // the tool was dragged out.
+    const QRectF box(90, 70, 180, 150);
+    for (const QString &id : Shapes::known()) {
+        Node n = Shapes::make(id, box);
+        n.id = 1;
+        n.stroke.paint = Paint::solid(QColor(Qt::black));
+        n.stroke.width = 2;
+
+        QImage img(500, 500, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        {
+            QPainter p(&img);
+            Scene::paintNode(&p, n, QTransform());
+        }
+        QRect inked;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (img.pixelColor(x, y) == QColor(Qt::white))
+                    continue;
+                inked = inked.isNull() ? QRect(x, y, 1, 1) : inked.united(QRect(x, y, 1, 1));
+            }
+        }
+        QVERIFY2(!inked.isNull(), qPrintable(id));
+        // The stroke straddles the outline, so the ink may stand off the box by
+        // half the width plus a pixel of antialiasing — and no further.
+        const QRectF allowed = box.adjusted(-3, -3, 3, 3);
+        QVERIFY2(allowed.contains(QRectF(inked)),
+                 qPrintable(QStringLiteral("%1 asked for %2x%3 at %4,%5 and painted "
+                                           "%6x%7 at %8,%9")
+                                    .arg(id)
+                                    .arg(box.width())
+                                    .arg(box.height())
+                                    .arg(box.x())
+                                    .arg(box.y())
+                                    .arg(inked.width())
+                                    .arg(inked.height())
+                                    .arg(inked.x())
+                                    .arg(inked.y())));
+        // And it fills most of the box, so a shape cannot pass by painting a dot.
+        QVERIFY2(inked.width() > box.width() * 0.5 && inked.height() > box.height() * 0.5,
+                 qPrintable(id));
+    }
 }
 
 // ---------------------------------------------------------------- snapping ---
@@ -1510,6 +2050,174 @@ void EngineTest::svgArcsAreApproximatedAndSaidSo()
             q.cubicTo(c.c1, c.c2, c.p);
     }
     QVERIFY(q.pointAtPercent(0.5).y() > 40);
+}
+
+void EngineTest::svgWritesGradientsIntoDefsAndReadsThemBack()
+{
+    Document d = Document::blank();
+    Node a = rect(0, 0, 100, 60);
+    a.id = d.takeId();
+    a.fill = Paint::gradient(Paint::Linear, QColor(0x11, 0x22, 0x33), QColor(0xee, 0xdd, 0xcc));
+    a.fill.from = QPointF(0.1, 0.2);
+    a.fill.to = QPointF(0.9, 0.7);
+    a.fill.stops.insert(1, Stop{0.4, QColor(0x80, 0x40, 0x20), 0.5});
+
+    Node b = rect(140, 0, 80, 80);
+    b.id = d.takeId();
+    b.fill = Paint::gradient(Paint::Elliptical, QColor(Qt::green), QColor(Qt::yellow));
+
+    Node c = rect(240, 0, 80, 80);
+    c.id = d.takeId();
+    c.fill = Paint::gradient(Paint::Conical, QColor(Qt::cyan), QColor(Qt::magenta));
+
+    d.pages[0].layers[0].children << a << b << c;
+
+    const QByteArray svg = Svg::write(d);
+    QVERIFY2(svg.contains("<defs>"), svg.constData());
+    QVERIFY2(svg.contains("linearGradient"), svg.constData());
+    QVERIFY2(svg.contains("radialGradient"), svg.constData());
+    QVERIFY2(svg.contains("gradientUnits=\"objectBoundingBox\""), svg.constData());
+    QVERIFY2(svg.contains("fill=\"url(#grad1)\""), svg.constData());
+    // Three stops, one of them half transparent.
+    QVERIFY2(svg.contains("stop-opacity=\"0.5\""), svg.constData());
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    const QVector<int> ids = allIds(back);
+    QCOMPARE(ids.size(), 3);
+
+    const Paint readA = find(back, ids.at(0))->fill;
+    QCOMPARE(readA.kind, Paint::Linear);
+    QCOMPARE(readA.stops.size(), 3);
+    QVERIFY(nearly(readA.from, QPointF(0.1, 0.2), 1e-5));
+    QVERIFY(nearly(readA.to, QPointF(0.9, 0.7), 1e-5));
+    QCOMPARE(readA.stops.at(1).colour.rgb(), QColor(0x80, 0x40, 0x20).rgb());
+    QVERIFY(nearly(readA.stops.at(1).alpha, 0.5, 1e-5));
+
+    QCOMPARE(find(back, ids.at(1))->fill.kind, Paint::Elliptical);
+    // Conical has no SVG equivalent; our own note carries the kind back, and
+    // the approximation is only what another renderer sees.
+    QCOMPARE(find(back, ids.at(2))->fill.kind, Paint::Conical);
+}
+
+void EngineTest::svgSharesOneDefinitionBetweenEqualGradients()
+{
+    Document d = Document::blank();
+    const Paint shared = Paint::gradient(Paint::Linear, Qt::red, Qt::blue);
+    for (int i = 0; i < 5; ++i) {
+        Node n = rect(i * 30, 0, 20, 20);
+        n.id = d.takeId();
+        n.fill = shared;
+        d.pages[0].layers[0].children << n;
+    }
+    const QByteArray svg = Svg::write(d);
+    QCOMPARE(svg.count("<linearGradient"), 1);
+    QCOMPARE(svg.count("url(#grad1)"), 5);
+    QVERIFY(!svg.contains("grad2"));
+}
+
+void EngineTest::svgArrowheadsRoundTripThroughMarkers()
+{
+    Document d = Document::blank();
+    Node line;
+    line.id = d.takeId();
+    line.type = NodeType::Line;
+    line.p1 = QPointF(10, 10);
+    line.p2 = QPointF(200, 60);
+    line.fill = Paint::none();
+    line.stroke.width = 3;
+    line.stroke.startArrow = Arrow::Circle;
+    line.stroke.endArrow = Arrow::Concave;
+    line.stroke.align = StrokeAlign::Outside;
+    line.stroke.mitre = 9;
+    d.pages[0].layers[0].children << line;
+
+    const QByteArray svg = Svg::write(d);
+    QVERIFY2(svg.contains("<marker"), svg.constData());
+    QVERIFY2(svg.contains("markerUnits=\"strokeWidth\""), svg.constData());
+    QVERIFY2(svg.contains("marker-start=\"url(#arrow1)\""), svg.constData());
+    QVERIFY2(svg.contains("marker-end=\"url(#arrow2)\""), svg.constData());
+    QVERIFY2(svg.contains("stroke-miterlimit=\"9\""), svg.constData());
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    const Stroke s = find(back, allIds(back).first())->stroke;
+    QCOMPARE(s.startArrow, Arrow::Circle);
+    QCOMPARE(s.endArrow, Arrow::Concave);
+    QCOMPARE(s.align, StrokeAlign::Outside);
+    QVERIFY(nearly(s.mitre, 9));
+
+    // A hairline goes out as SVG's own non-scaling stroke and comes back.
+    Node hair = line;
+    hair.stroke.hairline = true;
+    Document h = Document::blank();
+    hair.id = h.takeId();
+    h.pages[0].layers[0].children << hair;
+    const QByteArray svg2 = Svg::write(h);
+    QVERIFY2(svg2.contains("vector-effect=\"non-scaling-stroke\""), svg2.constData());
+    Document back2;
+    QVERIFY(Svg::read(svg2, &back2, &error, &warnings));
+    QVERIFY(find(back2, allIds(back2).first())->stroke.hairline);
+}
+
+void EngineTest::svgUserSpaceGradientsAreReadAsASolidAndSaidSo()
+{
+    // Our axis is in bounding-box units and a user-space axis cannot be placed
+    // without knowing which object it is painting. Reading it as the first stop
+    // is defensible; reading it as a wrong-looking ramp is not.
+    const QByteArray svg = R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="500" y2="0">
+          <stop offset="0" stop-color="#ff0000"/>
+          <stop offset="1" stop-color="#0000ff"/>
+        </linearGradient>
+      </defs>
+      <g><rect width="100" height="50" fill="url(#g)"/></g>
+    </svg>)SVG";
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    const Paint fill = find(back, allIds(back).first())->fill;
+    QCOMPARE(fill.kind, Paint::Solid);
+    QCOMPARE(fill.colour.rgb(), QColor(Qt::red).rgb());
+    QVERIFY2(!warnings.filter(QStringLiteral("userSpaceOnUse")).isEmpty(),
+             qPrintable(warnings.join(QLatin1Char('|'))));
+}
+
+void EngineTest::svgGradientsInheritStopsThroughHref()
+{
+    // The idiom every SVG editor emits: one gradient holds the stops, another
+    // holds the geometry and points at it — and before SVG 2 the reference is
+    // spelled `xlink:href`, which only resolves through its namespace URI.
+    const QByteArray svg = R"SVG(<svg xmlns="http://www.w3.org/2000/svg"
+         xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200">
+      <defs>
+        <linearGradient id="stops">
+          <stop offset="0" stop-color="#ff0000"/>
+          <stop offset="1" stop-color="#00ff00"/>
+        </linearGradient>
+        <linearGradient id="use" xlink:href="#stops" x1="0" y1="0" x2="0" y2="1"/>
+      </defs>
+      <g><rect width="100" height="50" fill="url(#use)"/></g>
+    </svg>)SVG";
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    const Paint fill = find(back, allIds(back).first())->fill;
+    QCOMPARE(fill.kind, Paint::Linear);
+    QCOMPARE(fill.stops.size(), 2);
+    QCOMPARE(fill.stops.first().colour.rgb(), QColor(Qt::red).rgb());
+    QCOMPARE(fill.stops.last().colour.rgb(), QColor(Qt::green).rgb());
+    // Its own axis wins over the one it inherited from.
+    QVERIFY(nearly(fill.to, QPointF(0, 1), 1e-5));
 }
 
 void EngineTest::renderingTheSameSceneTwiceAtDifferentScales()

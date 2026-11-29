@@ -12,9 +12,10 @@ Linux, macOS and Windows, with a codebase we own.
 Phase 0 is done: reference capture, the UI spec, design tokens and the icon
 set. The native application builds and runs from that spec, **and it draws** —
 shapes, lines, freehand strokes and Bézier curves; node editing with handles;
-the boolean operations; select, move, scale and rotate; undo/redo; save and
-reopen `.jai`; export PNG and SVG. See the umbrella task JAN-126 and the
-`docs/` folder.
+the boolean operations; gradients, dashes, arrowheads and hairlines driven by
+live Colour, Swatch, Line and Transparency panels; select, move, scale and
+rotate; undo/redo; save and reopen `.jai`; export PNG and SVG. See the
+umbrella task JAN-126 and the `docs/` folder.
 
 ## Naming
 
@@ -59,9 +60,9 @@ tools/            build scripts and checks
 docs/             clean-room rules, parity checklist, UI spec, stack, reference
 ```
 
-Still to come, as Phase 1 continues: Béziers and B-splines, boolean
-operations, gradient and pattern fills, effects, text, layers and pages in the
-UI, and PDF/EPS interchange.
+Still to come, as Phase 1 continues: B-splines, pattern and bitmap fills, the
+brush engine, effects, text, layers and pages in the UI, and PDF/EPS
+interchange.
 
 ## Documents
 
@@ -135,6 +136,8 @@ Useful flags:
 ```
 ./app/build/illustration --theme dark
 ./app/build/illustration --tool pencil
+./app/build/illustration --sample                 # open with a drawing in it
+./app/build/illustration --panel Colour           # raise a Studio panel
 ./app/build/illustration --list-tools
 ./app/build/illustration --report                 # spec and icon coverage
 ./app/build/illustration --measure                # context-toolbar widths, as JSON
@@ -183,6 +186,15 @@ intersect, exclude, divide — plus combine and split; select, move, scale,
 rotate, delete, marquee select, group and ungroup, align and distribute,
 z-order, undo/redo, `.jai` save and reopen, and PNG and SVG export.
 
-What is not there yet is most of `docs/FEATURE-PARITY.md` — gradients and
-pattern fills, effects, text, pictures, layers and pages in the UI,
+**And it has appearance:** linear, radial, elliptical and conical gradients
+with any number of stops, aimed on the canvas by dragging with the Fill tool;
+transparency as alpha on those same stops; line weight in points, hairlines,
+eight dash patterns, caps, joins, mitre limit, twelve arrowheads and stroke
+alignment. Four of the Studio panels are live and drive all of it — Colour
+(seven colour models including an HSL wheel), Swatch (palettes, including one
+computed from the drawing itself), Line and Transparency. `docs/FORMATS.md`
+§13 is the written-down version.
+
+What is not there yet is most of `docs/FEATURE-PARITY.md` — pattern and bitmap
+fills, the brush engine, effects, text, pictures, layers and pages in the UI,
 animation, and print/PDF.

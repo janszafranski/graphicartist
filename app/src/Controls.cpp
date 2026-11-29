@@ -1,5 +1,6 @@
 #include "Controls.h"
 
+#include "ColourWidgets.h"
 #include "IconLoader.h"
 #include "Tokens.h"
 
@@ -158,9 +159,12 @@ QLabel *fieldLabel(const QString &text, QWidget *parent)
     return l;
 }
 
-/** A 26×26 icon button; falls back to initials when the set has no icon. */
+/** A 26×26 icon button; falls back to initials when the set has no icon.
+ *  @a name is what the initials are taken from, which for a radio member is
+ *  the member and not the run — seven buttons all reading "LS" because they
+ *  share the label "Line Style" is not a fallback, it is noise. */
 QToolButton *glyphButton(const QString &label, const QString &iconId, bool checkable,
-                         QWidget *parent)
+                         QWidget *parent, const QString &name = QString())
 {
     auto *b = new QToolButton(parent);
     const int side = tk("btn");
@@ -174,7 +178,7 @@ QToolButton *glyphButton(const QString &label, const QString &iconId, bool check
         b->setIconSize(QSize(tk("icon"), tk("icon")));
     } else {
         g_unmapped.insert(label);
-        b->setText(initials(label));
+        b->setText(initials(name.isEmpty() ? label : name));
         b->setProperty("initials", true);
     }
     return b;
@@ -259,6 +263,16 @@ QWidget *makeSlide(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     l->addWidget(edit);
     l->addWidget(arrow);
     return w;
+}
+
+/** Swatches that report a colour rather than choose one, so they must not open
+ *  a colour dialog: "Picked Colour" shows what the picker tool sampled, and
+ *  "Current brush" shows the brush in use and opens the Brushes panel. */
+bool swatchIsReadOnly(const QString &label)
+{
+    static const QStringList readOnly = {QStringLiteral("Picked Colour"),
+                                         QStringLiteral("Current brush")};
+    return readOnly.contains(label, Qt::CaseInsensitive);
 }
 
 /** `swatch`: a colour button that opens the colour dialog. */
@@ -365,6 +379,25 @@ QStringList valueItems(const UiSpec::Control &c)
     return out;
 }
 
+QStringList memberNames(const UiSpec::Control &c)
+{
+    const int n = qMax(1, c.count);
+    if (n > 1) {
+        // A label like "Start cap / End cap" or "Add / Delete / Rename" names
+        // its own members, and names them better than the Values cell — which
+        // for both of those is prose. Only used when the counts agree, so a
+        // label that merely happens to contain a slash cannot invent members.
+        const QStringList parts = c.label.split(QStringLiteral(" / "), Qt::SkipEmptyParts);
+        if (parts.size() == n) {
+            QStringList out;
+            for (const QString &p : parts)
+                out << p.trimmed();
+            return out;
+        }
+    }
+    return valueItems(c);
+}
+
 QFrame *separator(Qt::Orientation o, QWidget *parent)
 {
     auto *f = new QFrame(parent);
@@ -411,9 +444,10 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     if (t == QLatin1String("btn") || t == QLatin1String("tgl")) {
         auto *w = tag(row(parent, 0), c.label);
         const QString iconId = c.icon.isEmpty() ? iconForLabel(c.label) : c.icon;
-        const QStringList members = valueItems(c);
+        const QStringList members = memberNames(c);
         for (int i = 0; i < n; ++i) {
-            auto *b = glyphButton(c.label, iconId, t == QLatin1String("tgl"), w);
+            auto *b = glyphButton(c.label, iconId, t == QLatin1String("tgl"), w,
+                                  n > 1 ? members.value(i) : QString());
             tag(b, c.label, n > 1 ? members.value(i) : QString());
             b->setToolTip(tip);
             if (t == QLatin1String("tgl")
@@ -437,7 +471,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         const QString def = clean(c.defaultValue);
         for (int i = 0; i < n; ++i) {
             auto *b = glyphButton(QStringLiteral("%1 — %2").arg(c.label, members.at(i)),
-                                  icons.value(i), true, w);
+                                  icons.value(i), true, w, members.at(i));
             tag(b, c.label, members.at(i));
             b->setToolTip(tip);
             if (!def.isEmpty() && def.startsWith(members.at(i), Qt::CaseInsensitive))
@@ -478,21 +512,26 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         auto *w = tag(row(parent, tk("sp-2")), c.label);
         if (withLabel && needsLabel(c))
             w->layout()->addWidget(fieldLabel(c.label, w));
-        auto *box = tag(new QComboBox(w), c.label);
-        box->setEditable(t == QLatin1String("combo"));
-        box->setFixedHeight(tk("ctl-h"));
-        box->setToolTip(tip);
-        const QStringList items = valueItems(c);
-        box->addItems(items.isEmpty() ? QStringList{sampleValue(c)} : items);
-        // The Values cell is sometimes prose ("profile list from the Pressure
-        // panel") rather than a list; show the default instead of the prose.
-        const QString sample = sampleValue(c);
-        if (box->findText(sample) < 0)
-            box->insertItem(0, sample);
-        box->setCurrentIndex(box->findText(sample));
-        const int textWidth = box->fontMetrics().horizontalAdvance(box->currentText());
-        box->setFixedWidth(qBound(64, textWidth + 34, 160));
-        w->layout()->addWidget(box);
+        // `drop` ×2 is two drop-downs — "Start cap / End cap" is one control in
+        // the table and two controls on screen.
+        const QStringList members = n > 1 ? memberNames(c) : QStringList();
+        for (int i = 0; i < n; ++i) {
+            auto *box = tag(new QComboBox(w), c.label, members.value(i));
+            box->setEditable(t == QLatin1String("combo"));
+            box->setFixedHeight(tk("ctl-h"));
+            box->setToolTip(n > 1 ? QStringLiteral("%1 — %2").arg(members.value(i), tip) : tip);
+            const QStringList items = valueItems(c);
+            box->addItems(items.isEmpty() ? QStringList{sampleValue(c)} : items);
+            // The Values cell is sometimes prose ("profiles from the Pressure
+            // panel") rather than a list; show the default instead of the prose.
+            const QString sample = sampleValue(c);
+            if (box->findText(sample) < 0)
+                box->insertItem(0, sample);
+            box->setCurrentIndex(box->findText(sample));
+            const int textWidth = box->fontMetrics().horizontalAdvance(box->currentText());
+            box->setFixedWidth(qBound(64, textWidth + 34, 160));
+            w->layout()->addWidget(box);
+        }
         return w;
     }
 
@@ -526,16 +565,26 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
                                           QColor(QStringLiteral("#2f7d4f")),
                                           QColor(QStringLiteral("#e8c33a"))};
         auto *w = tag(row(parent, 2), c.label);
-        for (int i = 0; i < n; ++i)
-            w->layout()->addWidget(tag(makeSwatch(tip, palette[i % 4], w), c.label));
+        for (int i = 0; i < n; ++i) {
+            if (swatchIsReadOnly(c.label)) {
+                // A reporting swatch, not a chooser: a PaintSwatch, so the
+                // window can set what it shows and it repaints itself.
+                auto *s = new PaintSwatch(tk("swatch"), w);
+                s->setToolTip(tip);
+                s->setPaint(Doc::Paint::solid(palette[i % 4]));
+                w->layout()->addWidget(tag(s, c.label));
+            } else {
+                w->layout()->addWidget(tag(makeSwatch(tip, palette[i % 4], w), c.label));
+            }
+        }
         return w;
     }
 
     if (t == QLatin1String("text")) {
-        auto *w = row(parent, tk("sp-2"));
+        auto *w = tag(row(parent, tk("sp-2")), c.label);
         if (withLabel)
             w->layout()->addWidget(fieldLabel(c.label, w));
-        auto *edit = new QLineEdit(w);
+        auto *edit = tag(new QLineEdit(w), c.label);
         edit->setObjectName(QStringLiteral("field"));
         edit->setFixedSize(84, tk("ctl-h"));
         edit->setPlaceholderText(QStringLiteral("text"));
@@ -563,15 +612,46 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     return l;
 }
 
+int panelCellSize(const UiSpec::Control &c)
+{
+    // The spec states its own cell size — "18px cells", "44px thumbnails" — so
+    // the grid is sized from the table rather than from a second list here.
+    static const QRegularExpression px(QStringLiteral("(\\d+)\\s*px"));
+    const QRegularExpressionMatch m = px.match(c.values);
+    if (!m.hasMatch())
+        return 24;
+    return qBound(14, m.captured(1).toInt(), 96);
+}
+
 QWidget *makePanel(const UiSpec::Control &c, QWidget *parent)
 {
     const QString t = c.type;
 
+    // The four composites that have real behaviour behind them. Everything else
+    // still draws as its shape, so a specified-but-inert control stays visible
+    // rather than silently missing.
+    if (t == QLatin1String("compound")
+        && c.label.compare(QStringLiteral("Line / Fill swatch pair"), Qt::CaseInsensitive) == 0) {
+        return tag(new SwatchPair(parent), c.label);
+    }
+    if (t == QLatin1String("compound")
+        && c.label.compare(QStringLiteral("Model body"), Qt::CaseInsensitive) == 0) {
+        auto *body = new ColourBody(parent);
+        body->setMinimumHeight(104);
+        return tag(body, c.label);
+    }
+    if (t == QLatin1String("grid")) {
+        auto *grid = new PaintGrid(panelCellSize(c), parent);
+        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        grid->setMinimumHeight(panelCellSize(c) + 2);
+        return tag(grid, c.label);
+    }
+
     // The composite panel types from §1.1; drawn as their real shape, with no
     // content behind them yet.
-    if (t == QLatin1String("grid") || t == QLatin1String("strip")
-        || t == QLatin1String("curve") || t == QLatin1String("tree")
-        || t == QLatin1String("anchor") || t == QLatin1String("compound")) {
+    if (t == QLatin1String("strip") || t == QLatin1String("curve")
+        || t == QLatin1String("tree") || t == QLatin1String("anchor")
+        || t == QLatin1String("compound")) {
         auto *w = new QLabel(QStringLiteral("%1 · %2").arg(c.label, t), parent);
         w->setObjectName(QStringLiteral("placeholder"));
         w->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
@@ -586,13 +666,36 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent)
     }
 
     auto *w = new QWidget(parent);
+    auto *label = fieldLabel(c.label, w);
+    QWidget *body = makeContext(c, w, false);
+
+    // A control that will not fit beside its label in a 272px dock gets the
+    // label above it instead. Squeezing is not an option: that is the overlap
+    // bug the context toolbar already had.
+    body->ensurePolished();
+    const bool twoDrops = qMax(1, c.count) > 1
+            && (t == QLatin1String("drop") || t == QLatin1String("combo"));
+    const bool stacked = qMax(1, c.count) > 4 || twoDrops || body->sizeHint().width() > 170;
+    if (stacked) {
+        auto *l = new QVBoxLayout(w);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(tk("sp-1"));
+        l->addWidget(label);
+        auto *rowBox = new QHBoxLayout;
+        rowBox->setContentsMargins(0, 0, 0, 0);
+        rowBox->setSpacing(0);
+        rowBox->addWidget(body);
+        rowBox->addStretch();
+        l->addLayout(rowBox);
+        return w;
+    }
+
     auto *l = new QHBoxLayout(w);
     l->setContentsMargins(0, 0, 0, 0);
     l->setSpacing(tk("sp-2"));
-    auto *label = fieldLabel(c.label, w);
     label->setMinimumWidth(72);
     l->addWidget(label);
-    l->addWidget(makeContext(c, w, false));
+    l->addWidget(body);
     l->addStretch();
     return w;
 }
