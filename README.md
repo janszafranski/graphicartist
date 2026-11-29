@@ -62,6 +62,7 @@ node tools/lint-icons.mjs             # the docs/ICONS.md §6 checks
 node tools/icon-sheet.mjs             # assets/icons/contact-sheet.html
 node tools/build-ui-spec.mjs          # docs/UI-SPEC.md -> spec/ui-spec.json, and lint it
 node tools/build-context-toolbars.mjs # spec -> mockups/context-toolbars.html, measure every row
+node tools/build-standalone.mjs       # mockups -> mockups/standalone/, one self-contained file each
 ```
 
 Run them in that order; each later step reads what the earlier one wrote, and
@@ -72,3 +73,9 @@ Open in a browser (append `#dark` for the dark theme):
 - `mockups/shell.html` — the whole window at 1440×900.
 - `mockups/context-toolbars.html` — all 32 context toolbars at real metrics.
 - `assets/icons/contact-sheet.html` — the icon set at 16px and 32px.
+
+These link `mockups/tokens.css`, so a single one of them copied elsewhere
+renders unstyled. `mockups/standalone/` holds self-contained copies with every
+stylesheet inlined and a theme button instead of the `#dark` hash — start at
+`mockups/standalone/index.html`. Nothing in the mockups draws; they are
+pictures of the chrome, not the application.
