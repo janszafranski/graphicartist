@@ -147,8 +147,19 @@ export class App {
 
   /* ----------------------------------------------------------- viewport -- */
 
+  /** True once the user has chosen a zoom of their own. Until then the page
+   * stays fitted, so a window that the desktop maximises after launch still
+   * opens showing the whole page. */
+  #userChoseZoom = false;
+  #fitting = false;
+
+  get followsWindowSize(): boolean {
+    return !this.#userChoseZoom;
+  }
+
   setViewport(vp: Viewport): void {
     if (vp === this.viewport) return;
+    if (!this.#fitting && vp.zoom !== this.viewport.zoom) this.#userChoseZoom = true;
     this.viewport = vp;
     this.emit("viewport");
   }
@@ -156,7 +167,9 @@ export class App {
   fitPage(marginPx = 24): void {
     const page = this.store.doc.pages[this.store.doc.activePage];
     if (page === undefined) return;
+    this.#fitting = true;
     this.setViewport(fitRect(this.viewport, pageRect(page), marginPx));
+    this.#fitting = false;
   }
 
   setRotationCentre(at: { x: number; y: number } | null): void {

@@ -21,7 +21,7 @@ import {
   drawScene,
   drawSelectionFrame,
   frameHandles,
-  pageRect,
+  pasteboardRect,
   panBy,
   resizeViewport,
   rulerTicks,
@@ -29,6 +29,7 @@ import {
   selectionFrame,
   snapPoint,
   viewMatrix,
+  visibleRect,
   zoomAt,
 } from "@jai/render";
 import type { App } from "../app.js";
@@ -100,6 +101,9 @@ export const makeCanvasHost = (app: App): CanvasHost => {
     resizeCanvas(hRuler, hBox.width, hBox.height);
     resizeCanvas(vRuler, vBox.width, vBox.height);
     app.setViewport(resizeViewport(app.viewport, box.width, box.height));
+    // Until the user picks a zoom, the page follows the window — otherwise a
+    // desktop that maximises the window after launch leaves it half shown.
+    if (app.followsWindowSize && box.width > 0 && box.height > 0) app.fitPage();
     requestRender();
   };
 
@@ -459,18 +463,23 @@ export const makeCanvasHost = (app: App): CanvasHost => {
   });
   app.store.subscribe(() => requestRender());
 
-  // Clamp panning so the pasteboard cannot be lost off-screen entirely.
+  // Keep at least part of the pasteboard on screen, so a stray pan cannot
+  // leave the user staring at nothing.
+  //
+  // The rule is "the viewport must still overlap the pasteboard", not "the
+  // origin must lie in a fixed range". Those differ the moment the viewport
+  // is wider than the pasteboard: a fixed range then pulls a correctly
+  // centred page off centre, which is exactly what Fit Page had to fight.
   const clampPan = (): void => {
     const page = app.store.doc.pages[app.store.doc.activePage];
     if (page === undefined) return;
-    const r = pageRect(page);
+    const board = pasteboardRect(page);
     const vp = app.viewport;
-    const limitX = r.w * 1.5;
-    const limitY = r.h * 1.5;
+    const view = visibleRect(vp);
     const next = {
       ...vp,
-      originX: clamp(vp.originX, -limitX, r.w + limitX),
-      originY: clamp(vp.originY, -limitY, r.h + limitY),
+      originX: clamp(vp.originX, board.x - view.w + 1, board.x + board.w - 1),
+      originY: clamp(vp.originY, board.y - view.h + 1, board.y + board.h - 1),
     };
     if (next.originX !== vp.originX || next.originY !== vp.originY) app.setViewport(next);
   };

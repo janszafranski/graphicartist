@@ -38,6 +38,24 @@ export const makeStandardToolbar = (app: App): Region => {
     if (action !== undefined) base.action = () => action.run(app);
     if (label === "Undo") return { ...base, menu: () => historyMenu("undo") };
     if (label === "Redo") return { ...base, menu: () => historyMenu("redo") };
+    if (label === "Export") {
+      return {
+        ...base,
+        menu: () =>
+          [
+            ["Picture…", "file/export/picture"],
+            ["SVG…", "file/export/svg"],
+            ["Selection…", "file/export/selection"],
+          ].map(([n, id]) => {
+            const a = actionById(id as string);
+            return {
+              label: n as string,
+              disabled: a === undefined || !(a.enabled?.(app) ?? true),
+              run: () => a?.run(app),
+            };
+          }),
+      };
+    }
     if (label === "New") {
       return {
         ...base,

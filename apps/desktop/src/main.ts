@@ -4,9 +4,14 @@
  * chrome (UI spec §2.2), so the renderer draws its own caption buttons and
  * talks back through the preload bridge.
  */
-import { BrowserWindow, app, ipcMain, nativeTheme, shell } from "electron";
+import { BrowserWindow, app, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+
+// The workspace package is `@jai/desktop`; without this the user-data
+// directory would be a literal `@jai/desktop` path.
+app.setName("just-a-illustration");
 
 const isDev = process.env.JAI_DEV === "1";
 const DEV_URL = process.env.JAI_DEV_URL ?? "http://localhost:5273";
@@ -123,6 +128,69 @@ ipcMain.on("window:toggle-maximise", () => {
   else win.maximize();
 });
 ipcMain.handle("window:is-maximised", () => windowOf()?.isMaximized() ?? false);
+
+/* ------------------------------------------------------------------ files */
+
+/** File filters, keyed by what the renderer is asking for. */
+const FILTERS: Record<string, Electron.FileFilter[]> = {
+  jai: [{ name: "just a… ILLUSTRATION drawing", extensions: ["jai"] }],
+  svg: [{ name: "SVG", extensions: ["svg"] }],
+  png: [{ name: "PNG image", extensions: ["png"] }],
+};
+
+interface OpenResult {
+  path: string;
+  name: string;
+  bytes: Uint8Array;
+}
+
+ipcMain.handle("file:open", async (_e, kind: string): Promise<OpenResult | null> => {
+  const win = windowOf();
+  if (win === null) return null;
+  const result = await dialog.showOpenDialog(win, {
+    properties: ["openFile"],
+    filters: FILTERS[kind] ?? [],
+  });
+  const path = result.filePaths[0];
+  if (result.canceled || path === undefined) return null;
+  return { path, name: basename(path), bytes: await readFile(path) };
+});
+
+/** With `JAI_SAVE_DIR` set, saves and exports go straight into that folder
+ * under their suggested names instead of opening a dialog. That is what makes
+ * the application scriptable — `demo.mjs` uses it to produce real files
+ * through the real menu commands. */
+const SAVE_DIR = process.env.JAI_SAVE_DIR ?? null;
+
+ipcMain.handle(
+  "file:save",
+  async (
+    _e,
+    args: { path: string | null; suggested: string; kind: string; data: Uint8Array | string },
+  ): Promise<string | null> => {
+    const win = windowOf();
+    if (win === null) return null;
+    let target = args.path;
+    if (target === null && SAVE_DIR !== null) {
+      mkdirSync(SAVE_DIR, { recursive: true });
+      target = join(SAVE_DIR, args.suggested);
+    }
+    if (target === null) {
+      const result = await dialog.showSaveDialog(win, {
+        defaultPath: args.suggested,
+        filters: FILTERS[args.kind] ?? [],
+      });
+      if (result.canceled || result.filePath === "") return null;
+      target = result.filePath;
+    }
+    await writeFile(target, typeof args.data === "string" ? args.data : Buffer.from(args.data));
+    return target;
+  },
+);
+
+ipcMain.handle("file:reveal", (_e, path: string) => {
+  shell.showItemInFolder(path);
+});
 
 /* ------------------------------------------------------------ lifecycle -- */
 

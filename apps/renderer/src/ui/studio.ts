@@ -10,6 +10,7 @@ import type { SpecPanel } from "../spec.js";
 import { panelById, spec } from "../spec.js";
 import type { PanelBody } from "./panel-bodies.js";
 import { makePanelBody } from "./panel-bodies.js";
+import { popMenu } from "./controls.js";
 import { h, on, svgUse } from "./dom.js";
 import { panelIcon } from "./icons.js";
 import type { Region } from "./titlebar.js";
@@ -166,6 +167,25 @@ export const makeStudio = (app: App): Studio => {
     persistAndRender();
   };
 
+  const closeTab = (id: string, from: number): void => {
+    const source = layout.groups[from];
+    if (source === undefined) return;
+    source.tabs = source.tabs.filter((t) => t !== id);
+    if (source.active === id) source.active = source.tabs[0] ?? "";
+    persistAndRender();
+  };
+
+  /** Put every panel back where the spec says it belongs (§11.5). */
+  const resetToDefault = (): void => {
+    const fresh = defaultLayout();
+    layout.groups = fresh.groups;
+    layout.floating = fresh.floating;
+    layout.collapsed = fresh.collapsed;
+    layout.width = fresh.width;
+    persistAndRender();
+    app.emit("layout");
+  };
+
   const redockPanel = (id: string): void => {
     layout.floating = layout.floating.filter((f) => f.id !== id);
     const group = layout.groups[0];
@@ -222,21 +242,31 @@ export const makeStudio = (app: App): Studio => {
             h("span", { text: panel.name }),
           );
           on(tab, "pointerdown", (ev) => {
-            group.active = id;
-            persistAndRender();
-            // A press that then moves starts a tab drag.
+            // Re-rendering here would detach this element mid-gesture and
+            // strand the listeners below, so the tab is activated on release
+            // instead. A press that moves first becomes a drag.
             const start = { x: ev.clientX, y: ev.clientY };
+            let dragged = false;
+            const finish = (): void => {
+              offMove();
+              offUp();
+              offCancel();
+            };
             const offMove = on(window, "pointermove", (e) => {
+              if (dragged) return;
               if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) {
-                offMove();
-                offUp();
+                dragged = true;
+                finish();
                 beginTabDrag(id, gi, e);
               }
             });
             const offUp = on(window, "pointerup", () => {
-              offMove();
-              offUp();
+              finish();
+              if (dragged) return;
+              group.active = id;
+              persistAndRender();
             });
+            const offCancel = on(window, "pointercancel", finish);
           });
           on(tab, "pointerenter", () => app.setHoverHint(`${panel.name} panel`));
           on(tab, "pointerleave", () => app.setHoverHint(null));
@@ -250,7 +280,31 @@ export const makeStudio = (app: App): Studio => {
         );
         on(menuBtn, "click", () => {
           const active = group.active;
-          floatPanel(active, gi, window.innerWidth - 360, 120);
+          const panel = panelById(active);
+          popMenu(
+            menuBtn,
+            [
+              {
+                label: `Float ${panel?.name ?? "panel"}`,
+                run: () => floatPanel(active, gi, window.innerWidth - 360, 120),
+              },
+              {
+                label: `Close ${panel?.name ?? "panel"}`,
+                run: () => closeTab(active, gi),
+              },
+              { label: "", separator: true },
+              {
+                label: "Collapse Studio",
+                run: () => {
+                  layout.collapsed = true;
+                  persistAndRender();
+                  app.emit("layout");
+                },
+              },
+              { label: "Reset Layout", run: resetToDefault },
+            ],
+            "right",
+          );
         });
         strip.append(h("span", { class: "spacer" }), menuBtn);
 

@@ -5,11 +5,18 @@
  * greyed out rather than missing — UI spec §6.3's "disabled, not removed",
  * applied to the menus as well.
  */
-import { cmd, selectionBounds } from "@jai/doc";
+import { cmd, newEditorState, selectionBounds } from "@jai/doc";
 import type { Unit } from "@jai/geom";
 import { ALL_UNITS, matRotate, matScale, matTranslate, matChain, toPx } from "@jai/geom";
 import { centreOn, fitRect, fitWidth, pageRect, zoomStep } from "@jai/render";
 import type { App } from "./app.js";
+import {
+  exportPngFile,
+  exportSvgFile,
+  importSvgFile,
+  openDocument,
+  saveDocument,
+} from "./files.js";
 import { spec } from "./spec.js";
 
 export interface Action {
@@ -70,7 +77,12 @@ define({
   id: "file/new/drawing",
   label: "Drawing",
   shortcut: "Ctrl+N",
-  run: (app) => app.flash("New drawing — arriving with the file layer"),
+  run: (app) => {
+    app.store.load(newEditorState());
+    app.filePath = null;
+    app.fitPage();
+    app.flash("New drawing");
+  },
 });
 
 for (const id of ["stopframe-animation", "keyframe-animation", "presentation"] as const) {
@@ -81,6 +93,62 @@ for (const id of ["stopframe-animation", "keyframe-animation", "presentation"] a
     enabled: () => false,
   });
 }
+
+define({
+  id: "file/open",
+  label: "Open…",
+  shortcut: "Ctrl+O",
+  run: (app) => void openDocument(app),
+});
+
+define({
+  id: "file/save",
+  label: "Save",
+  shortcut: "Ctrl+S",
+  run: (app) => void saveDocument(app, false),
+});
+
+define({
+  id: "file/save-as",
+  label: "Save As…",
+  shortcut: "Ctrl+Shift+S",
+  run: (app) => void saveDocument(app, true),
+});
+
+define({
+  id: "file/import/svg",
+  label: "SVG",
+  run: (app) => void importSvgFile(app),
+});
+
+define({
+  id: "file/export/picture",
+  label: "Picture…",
+  run: (app) => void exportPngFile(app, { dpi: 300, transparent: false }),
+});
+
+define({
+  id: "file/export/svg",
+  label: "SVG…",
+  run: (app) => void exportSvgFile(app, "page"),
+});
+
+define({
+  id: "file/export/selection",
+  label: "Selection…",
+  run: (app) => void exportSvgFile(app, "selection"),
+  enabled: hasSelection,
+});
+
+define({
+  id: "file/close",
+  label: "Close",
+  run: (app) => {
+    app.store.load(newEditorState());
+    app.filePath = null;
+    app.fitPage();
+  },
+});
 
 /* -------------------------------------------------------------------- Edit */
 
@@ -373,7 +441,7 @@ export const STANDARD_TOOLBAR_ACTIONS: Readonly<Record<string, string>> = {
   Save: "file/save",
   Print: "file/print",
   "Publish PDF": "file/publish-pdf",
-  Export: "file/export",
+  Export: "file/export/picture",
   Cut: "edit/cut",
   Copy: "edit/copy",
   Paste: "edit/paste",

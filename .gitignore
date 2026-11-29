@@ -9,3 +9,4 @@ mockups/standalone/
 
 # CMake build tree for the native app
 app/build/
+release/
