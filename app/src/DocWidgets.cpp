@@ -88,13 +88,32 @@ LayerTree::LayerTree(QWidget *parent)
     connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (m_filling || !item)
             return;
+        // Read the row now, emit once the stack has unwound.
+        //
+        // Acting on this signal changes the document; the panel then syncs and
+        // setPage() clear()s every row — including this one, which is still
+        // inside its own QTreeWidgetItem::setData(). Deleting it there left
+        // setData() writing to freed memory and killed the application on the
+        // way out of a visibility tick. Queuing the emission is the same
+        // remedy ContextBar::clear() applies to a button that changes the
+        // selection from its own clicked().
         const int id = idOf(item);
-        if (column == 0)
-            Q_EMIT visibilityChanged(id, item->checkState(0) == Qt::Checked);
-        else if (column == 1)
-            Q_EMIT lockChanged(id, item->checkState(1) == Qt::Checked);
-        else if (column == 2)
-            Q_EMIT nameChanged(id, item->text(2));
+        m_notifying = item;
+        const bool visible = item->checkState(0) == Qt::Checked;
+        const bool locked = item->checkState(1) == Qt::Checked;
+        const QString name = item->text(2);
+        QMetaObject::invokeMethod(
+                this,
+                [this, column, id, visible, locked, name] {
+                    if (column == 0)
+                        Q_EMIT visibilityChanged(id, visible);
+                    else if (column == 1)
+                        Q_EMIT lockChanged(id, locked);
+                    else if (column == 2)
+                        Q_EMIT nameChanged(id, name);
+                },
+                Qt::QueuedConnection);
+        m_notifying = nullptr;
     });
 }
 
@@ -104,6 +123,15 @@ void LayerTree::setPage(const Page &p)
     if (signature == m_shown)
         return;
     m_shown = signature;
+    // clear() below deletes every row. If one of them is mid-setData() we are
+    // about to free it underneath Qt, which is what used to kill the
+    // application on a visibility tick — intermittently, because it only
+    // faults when the allocator reuses the block before setData() is done with
+    // it. The itemChanged handler queues its emission precisely so this cannot
+    // happen; the counter is here so a test can say so rather than wait for a
+    // crash that shows up 5 runs in 8.
+    if (m_notifying)
+        ++m_reentrantRebuilds;
     m_filling = true;
     clear();
     // Top of the stack first: a layer panel reads the way the drawing stacks.
@@ -156,10 +184,21 @@ ObjectTree::ObjectTree(QWidget *parent)
     connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (m_filling || !item)
             return;
-        if (column == 0)
-            Q_EMIT visibilityChanged(idOf(item), item->checkState(0) == Qt::Checked);
-        else if (column == 1)
-            Q_EMIT nameChanged(idOf(item), item->text(1));
+        // Queued for the reason spelled out in LayerTree's constructor:
+        // setLayer() deletes this row while it is still inside its own
+        // setData().
+        const int id = idOf(item);
+        const bool visible = item->checkState(0) == Qt::Checked;
+        const QString name = item->text(1);
+        QMetaObject::invokeMethod(
+                this,
+                [this, column, id, visible, name] {
+                    if (column == 0)
+                        Q_EMIT visibilityChanged(id, visible);
+                    else if (column == 1)
+                        Q_EMIT nameChanged(id, name);
+                },
+                Qt::QueuedConnection);
     });
 }
 
@@ -226,7 +265,13 @@ PageList::PageList(int thumbWidth, QWidget *parent)
     connect(this, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
         if (m_filling || !item)
             return;
-        Q_EMIT nameChanged(item->data(Qt::UserRole + 1).toInt(), item->text());
+        // Queued for the reason spelled out in LayerTree's constructor:
+        // refill() deletes this row while it is still inside its own
+        // setData().
+        const int id = item->data(Qt::UserRole + 1).toInt();
+        const QString name = item->text();
+        QMetaObject::invokeMethod(
+                this, [this, id, name] { Q_EMIT nameChanged(id, name); }, Qt::QueuedConnection);
     });
 }
 

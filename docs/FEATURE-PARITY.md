@@ -114,11 +114,11 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## G. Pictures and raster `P5`
 
-- [ ] Import pictures, linked or embedded (p. 114)
-- [ ] Cutout — background removal with keep/remove brushes and edge feather (p. 115)
-- [ ] Photo Filters: non-destructive filter stack incl. Vibrance, Split Tone, Tilt Shift, Clarity, vignette with position/size, gradient-mask blending, clone brush (p. 118)
-- [ ] AutoTrace: bitmap to editable vectors, with tracing presets (p. 121)
-- [ ] Pressure panel + graphics-tablet pressure and tilt; simulated pressure profiles (p. 58)
+- [x] Import pictures, linked or embedded (p. 114)
+- [ ] Cutout — background removal with keep/remove brushes and edge feather (p. 115) — keep/remove brushes, the mask, undo and the vector-cropped output are in and driven; the Feather slider is built and applied but nothing drives it, so this is not a tick yet
+- [ ] Photo Filters: non-destructive filter stack incl. Vibrance, Split Tone, Tilt Shift, Clarity, vignette with position/size, gradient-mask blending, clone brush (p. 118) — the stack, its non-destructiveness and all the named filters bar one are in; **clone brush** is not, so the box stays open
+- [x] AutoTrace: bitmap to editable vectors, with tracing presets (p. 121)
+- [ ] Pressure panel + graphics-tablet pressure and tilt; simulated pressure profiles (p. 58) — nothing behind this yet; it wants `QTabletEvent`
 
 ## H. Effects `P6`
 

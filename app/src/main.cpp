@@ -133,6 +133,20 @@ void printReport()
 
 int main(int argc, char **argv)
 {
+    // --version is answered before QApplication exists, because QApplication
+    // aborts outright when there is no platform plugin. Asking a headless
+    // machine what version the binary is — a packaging script, a CI job, the
+    // thing the version is *for* — got an abort and an empty line instead of
+    // an answer. Same text QCommandLineParser's version option would print.
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray arg(argv[i]);
+        if (arg == "--version" || arg == "-v") {
+            out() << QStringLiteral("just a... ILLUSTRATION ")
+                  << QString::fromLatin1(App::kVersion) << Qt::endl;
+            return 0;
+        }
+    }
+
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("just a... ILLUSTRATION"));
     QApplication::setApplicationVersion(QString::fromLatin1(App::kVersion));

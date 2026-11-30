@@ -3026,12 +3026,12 @@ void ShellTest::theLayersPanelDrivesTheLayerStack()
     // is re-fetched each time: the panel rebuilds the tree when the stack
     // changes, so a pointer held across an edit is not safe to reuse.
     //
-    // Re-fetching is also why each row is checked before it is used. A stale
-    // panel hands back fewer rows than the document has layers, and the bare
-    // topLevelItem(n)->... that used to be here turned that into a segfault
-    // inside QTreeWidgetItem::setCheckState — which tells you nothing. This
-    // suite saw exactly that once, under the font-combo stall fixed in this
-    // commit, and it has not recurred since. If it does, it fails here by name.
+    // Re-fetching is also why each row is checked before it is used, and why
+    // reentrantRebuilds() is asserted below. Ticking the box used to segfault
+    // the suite about five runs in eight: acting on itemChanged changes the
+    // document, the panel syncs, and setPage() freed this very row while it
+    // was still inside its own setData(). It only faulted when the allocator
+    // reused the block in time, which is why it looked like a flake.
     const auto row = [tree](int n) -> QTreeWidgetItem * {
         QTreeWidgetItem *item = tree->topLevelItem(n);
         if (!item) {
@@ -3061,6 +3061,15 @@ void ShellTest::theLayersPanelDrivesTheLayerStack()
     first->setText(2, QStringLiteral("Overlay"));
     qApp->processEvents();
     QCOMPARE(m_w->editor()->doc().layer()->name, QStringLiteral("Overlay"));
+
+    // Three ticks and a rename above, and not one of them rebuilt the panel
+    // from inside a row's own setData(). This is the assertion that replaces
+    // the intermittent segfault.
+    QVERIFY2(tree->reentrantRebuilds() == 0,
+             qPrintable(QStringLiteral("the Layers panel rebuilt itself %1 time(s) while a row "
+                                       "was inside its own setData(), freeing that row — the "
+                                       "itemChanged handler must queue its emission")
+                                .arg(tree->reentrantRebuilds())));
 
     // The panel menu reorders layers and moves objects between them.
     auto *panelMenu = qobject_cast<QToolButton *>(

@@ -1209,3 +1209,73 @@ lands over the photograph it came from even when that photograph is rotated.
 Nothing is traced until Trace is pressed. Tracing a photograph is seconds of
 work, so it does not happen on every slider move; the studio says so in its
 footer, and a test asserts the result is empty before the button is used.
+
+---
+
+## 18. Three widget traps this build has already paid for
+
+Not format rules — Qt ones. Each of these cost a debugging session, and each is
+the kind of thing that comes back the next time somebody adds a control.
+
+### 18.1 A per-item font in an item view costs a font engine per item
+
+`QListView` asks the delegate for a size hint **per item**, and a distinct
+`QFont` per item means a distinct font engine per item. The Font drop sets
+`Qt::FontRole` on every family so each name previews in its own face, which is
+the one thing that makes a font list usable — and on a machine with 746
+families, laying that view out ran `FT_New_Face` 746 times.
+
+That is not a one-off cost at startup. Re-parenting a widget re-resolves its
+font, which sends `QEvent::FontChange`, which relayouts the item view — and
+`ContextBar::clear()` re-parents every control on every row rebuild. So
+*leaving a text tool* re-loaded every font on the machine. Six row swaps took
+36 seconds; with `setUniformItemSizes(true)` they take about 40ms, because the
+view then asks for one size hint and only the visible rows ever load a face.
+
+The trade is that a family taller than the first one is clipped rather than
+growing its row. Every preview is set to the same point size, so the spread is
+small, and the alternative is a freeze.
+
+**Rule:** a view whose items carry their own fonts gets uniform item sizes.
+
+### 18.2 Do not delete an item inside its own notification
+
+`QTreeWidgetItem::setCheckState` calls `setData`, which emits `dataChanged` and
+therefore `QTreeWidget::itemChanged` — and `setData` is **not finished** when
+that emission returns. Acting on `itemChanged` changed the document, which
+synced the panel, which called `LayerTree::setPage`, whose `clear()` freed the
+very row that was still inside `setData`. The application then died on the way
+out of a visibility tick.
+
+It only *faulted* when the allocator reused the block in time, so it presented
+as a flake — five runs in eight — and it was invisible to AddressSanitizer,
+because both the free and the bad read happen inside the system
+`libQt6Widgets.so`, which is not instrumented, and ASAN's quarantine keeps the
+block mapped so it does not fault either. What found it was a counter:
+`LayerTree::reentrantRebuilds()` increments when `setPage` is entered while one
+of its own items is mid-`setData`, and the test asserts it stays 0. That turns
+a 5-in-8 crash into a deterministic named failure.
+
+The remedy is the one `ContextBar::clear()` already documents for a button that
+changes the selection from its own `clicked()`: **read the row, then emit
+queued**, so the stack has unwound before anything can delete it. `LayerTree`,
+`ObjectTree` and `PageList` all do this.
+
+**Rule:** if a signal's handler can rebuild the thing that emitted it, the
+emission is queued.
+
+### 18.3 A checkable menu item over document state has to be read back
+
+`CanvasView::showGrid()` is backed by `doc().grid.visible` — the grid lives in
+the **document**, so it is saved, and undo moves it. The View menu's checkable
+items were set once from a hard-coded initial value and never read back, so a
+new document, an opened file or an undo past the change left the tick saying one
+thing and the document doing another, and the next click appeared to do nothing.
+`MainWindow::syncViewToggles()` now reflects the document-backed ones — Grid and
+the four Snap items — on every `Editor::changed`, with signals blocked so
+reflecting a value cannot write it back or push an undo entry for a tick nobody
+clicked. The widget-backed ones (rulers, hint bar, margins, guides) are owned by
+the window and need no sync.
+
+**Rule:** a control's state has exactly one home. If that home is the document,
+the control is a view of it and has to be refreshed like one.

@@ -32,6 +32,11 @@ public:
 
     int currentLayerId() const;
 
+    /** How many times setPage() has been entered while one of our own items was
+     *  still inside its own setData() — i.e. how many times a rebuild has
+     *  deleted the row that was notifying us. Must stay 0; see setPage(). */
+    int reentrantRebuilds() const { return m_reentrantRebuilds; }
+
 Q_SIGNALS:
     void layerActivated(int layerId);
     void visibilityChanged(int layerId, bool visible);
@@ -40,6 +45,11 @@ Q_SIGNALS:
 
 private:
     bool m_filling = false;
+    // The item currently inside its own setData(), if any, and a count of the
+    // times a rebuild landed while one was. Both exist so the invariant in
+    // setPage() can be asserted rather than hoped for.
+    QTreeWidgetItem *m_notifying = nullptr;
+    int m_reentrantRebuilds = 0;
     // What is already on screen. The panels sync on every document change,
     // including every frame of a drag, and a rebuild would delete the row the
     // user is mid-rename in. So an unchanged stack is left alone.
