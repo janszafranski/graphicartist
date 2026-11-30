@@ -931,7 +931,7 @@ tool. Each is at most six controls, because they are additive.
 
 | Selection | Appended controls |
 | --- | --- |
-| **Picture** | Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` · Reset Crop `btn` |
+| **Picture** | Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` (Embedded, Linked) · Reset Crop `btn` |
 | **Text object** | the full §7.28 row replaces Zone B/C of whatever tool is active |
 | **Group** | Enter Group `btn` · Ungroup `btn` · Objects `label` (count) |
 | **Multiple selection** | Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl` |

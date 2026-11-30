@@ -627,7 +627,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }
 
     if (t == QLatin1String("gallery")) {
-        auto *b = new QToolButton(parent);
+        auto *b = tag(new QToolButton(parent), c.label);
         b->setObjectName(QStringLiteral("gallery"));
         b->setFixedSize(74, tk("ctl-h"));
         b->setToolTip(tip);

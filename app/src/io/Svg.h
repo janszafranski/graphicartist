@@ -20,8 +20,14 @@ QByteArray write(const Doc::Document &d);
 bool save(const QString &path, const Doc::Document &d, QString *error);
 
 /** Read an SVG into a fresh single-page document. Anything unsupported is
- *  skipped and named in @a warnings rather than guessed at. */
-bool read(const QByteArray &bytes, Doc::Document *out, QString *error, QStringList *warnings);
+ *  skipped and named in @a warnings rather than guessed at.
+ *
+ *  @a baseDir resolves a relative `<image href>`: an SVG and the photographs
+ *  it links sit next to each other, so the only interpretation that survives
+ *  moving the pair is "relative to the file", and that is a fact only the
+ *  caller has. Empty leaves such a reference as it was written. */
+bool read(const QByteArray &bytes, Doc::Document *out, QString *error, QStringList *warnings,
+          const QString &baseDir = QString());
 
 bool load(const QString &path, Doc::Document *out, QString *error, QStringList *warnings);
 

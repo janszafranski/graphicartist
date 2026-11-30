@@ -3,8 +3,11 @@
 #include "geom/Geom.h"
 
 #include <QBrush>
+#include <QByteArray>
 #include <QColor>
+#include <QMap>
 #include <QPainterPath>
+#include <QSize>
 #include <QString>
 #include <QTransform>
 #include <QVector>
@@ -20,7 +23,7 @@
 // still reports a clean 120 × 80 in the Transform fields.
 namespace Doc {
 
-enum class NodeType { Rect, Ellipse, Line, Path, Text, Group };
+enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group };
 
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
@@ -316,6 +319,90 @@ bool scriptFromName(const QString &name, CharFmt::Script *out);
 QString bulletName(ParaFmt::Bullet b);
 bool bulletFromName(const QString &name, ParaFmt::Bullet *out);
 
+// ---------------------------------------------------------------- pictures ---
+// UI-SPEC §7.30 (Insert Picture), §8's Picture overlay and §13's three raster
+// studios; FORMATS §16.
+
+/** One entry of a picture's filter stack — the Photo Filters studio (§13).
+ *
+ *  The **stack** is stored, never its result, which is what "non-destructive"
+ *  means in practice: deleting a filter from a reopened file gets the original
+ *  pixels back, because nothing ever wrote to the source asset. The price is
+ *  that the stack is re-run whenever a parameter moves, which is why
+ *  Raster::processed caches on Picture::digest(). */
+struct Filter
+{
+    QString id; // one of Raster::filters()
+    bool enabled = true;
+
+    /** Only the parameters that differ from the declared default. A QMap, not
+     *  a QHash: the `.jai` writer iterates it, and a reproducible file needs a
+     *  deterministic order. */
+    QMap<QString, qreal> params;
+
+    /** Gradient-mask blending (g. 120): the filter fades in across the picture
+     *  instead of applying flat. The axis is in the picture's own
+     *  bounding-box units, exactly like a gradient's (FORMATS §13), so it
+     *  survives a crop and a resize with nothing to recompute. */
+    enum Mask { Whole, Linear, Radial };
+    Mask mask = Whole;
+    QPointF maskFrom = QPointF(0, 0);
+    QPointF maskTo = QPointF(1, 0);
+    bool maskInvert = false;
+
+    bool operator==(const Filter &o) const;
+    bool operator!=(const Filter &o) const { return !(*this == o); }
+
+    /** The parameter's value, or the declared default when it is not set. */
+    qreal param(const QString &id) const;
+};
+
+QString filterMaskName(Filter::Mask m);
+bool filterMaskFromName(const QString &name, Filter::Mask *out);
+
+/** A placed raster image. The node's `w` × `h` is the frame it occupies on the
+ *  page, exactly as for a rect, so every transform, alignment and placement
+ *  operation in the application already works on one. */
+struct Picture
+{
+    /** §7.30 #2. A linked picture reads `source` at paint time, so editing the
+     *  file on disk updates the drawing; an embedded one carries its bytes in
+     *  the document and keeps `source` only for the Images strip and Replace. */
+    bool linked = false;
+    QString source;
+
+    /** Key into Document::assets for an embedded picture's encoded bytes.
+     *  Content-addressed, so the same photo placed twice is stored once. */
+    QString asset;
+
+    QSize pixelSize; // the source's own dimensions, for the Images strip
+    qreal dpi = 96;
+
+    /** The part of the source that shows, in image units: (0,0)–(1,1) is all
+     *  of it. Cropping edits this and the node's w × h together, which is what
+     *  leaves the remaining pixels exactly where they were on the page. */
+    QRectF crop = QRectF(0, 0, 1, 1);
+
+    /** §7.20 #3, in document pixels. The crop edge fades out over this
+     *  distance. */
+    qreal feather = 0;
+
+    /** The Cutout studio's result (§13): an alpha mask over the **source**,
+     *  as an asset key. Over the source rather than over the crop, so
+     *  cropping after a cutout does not invalidate it. */
+    QString mask;
+
+    QVector<Filter> filters;
+
+    bool operator==(const Picture &o) const;
+    bool operator!=(const Picture &o) const { return !(*this == o); }
+
+    /** A digest of everything that changes the pixels — the source, the crop,
+     *  the mask and the whole stack. The render cache is keyed on it, so two
+     *  copies of one photo with the same filters decode and process once. */
+    QByteArray digest() const;
+};
+
 /** One path command — the SVG subset, so import and export are both direct. */
 struct PathCmd
 {
@@ -347,6 +434,15 @@ struct Node
     bool evenOdd = true;
     // text
     TextBody text;
+    // picture — the frame is w × h, like a rect's
+    Picture pic;
+
+    /** §7.20's Clip to Shape: a local-space outline the node is drawn through,
+     *  empty for none. Live and reversible, which is the whole distinction the
+     *  Crop tool's two modes draw — Crop to Shape edits the picture's own crop
+     *  rect and cannot be undone except by Release Crop, while a clip leaves
+     *  every pixel and every child where it was. Applies to a group too. */
+    QVector<PathCmd> clip;
 
     Paint fill;
     Stroke stroke;
@@ -358,6 +454,9 @@ struct Node
 
     /** The outline in local space. Empty for a group. */
     QPainterPath path() const;
+
+    /** The clip outline in local space, or an empty path for no clip. */
+    QPainterPath clipPath() const;
 
     /** Local bounds, stroke excluded. A group unions its mapped children. */
     QRectF localBounds() const;
@@ -469,6 +568,19 @@ struct Document
     /** The Layers panel's Edit All Layers. View state: it decides what
      *  hit-testing will pick up, not what the drawing contains. */
     bool editAllLayers = true;
+
+    /** Embedded binary assets — the encoded bytes of every embedded picture
+     *  and every cutout mask — keyed by a content hash of the bytes
+     *  themselves. Content-addressed for two reasons: placing one photo twice
+     *  stores it once, and an undo snapshot of a drawing full of photographs
+     *  copies a QMap of shared QByteArrays rather than the pixels (FORMATS
+     *  §16.2). In the file they are separate zip entries, not base64 inside
+     *  document.json. */
+    QMap<QString, QByteArray> assets;
+
+    /** Drop assets no picture references any more. Called on save, not on
+     *  every edit: an undone delete has to be able to bring its pixels back. */
+    void collectAssets();
 
     bool operator==(const Document &o) const;
     bool operator!=(const Document &o) const { return !(*this == o); }

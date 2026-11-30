@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Rotate" shape-rendering="geometricPrecision"><title>Rotate</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M3 8a5 5 0 1 1 2 4"/><path class="af" d="M1.2 6.4 4.8 6.4 3 9.5z"/><circle class="af" cx="8" cy="8" r="1.4"/></svg>

@@ -1,7 +1,10 @@
 #include "Doc.h"
 
+#include "Raster.h"
 #include "TextLayout.h"
 
+#include <QCryptographicHash>
+#include <QSet>
 #include <QStringList>
 #include <QtMath>
 
@@ -22,6 +25,8 @@ QString nodeTypeName(NodeType t)
         return QStringLiteral("path");
     case NodeType::Text:
         return QStringLiteral("text");
+    case NodeType::Picture:
+        return QStringLiteral("picture");
     case NodeType::Group:
         return QStringLiteral("group");
     }
@@ -39,6 +44,7 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
                  {"line", NodeType::Line},
                  {"path", NodeType::Path},
                  {"text", NodeType::Text},
+                 {"picture", NodeType::Picture},
                  {"group", NodeType::Group}};
     for (const auto &e : table) {
         if (name == QLatin1String(e.name)) {
@@ -538,6 +544,95 @@ TextBody TextBody::of(const QString &text, const CharFmt &fmt)
     return b;
 }
 
+// ---------------------------------------------------------------- pictures ---
+
+bool Filter::operator==(const Filter &o) const
+{
+    return id == o.id && enabled == o.enabled && params == o.params && mask == o.mask
+            && maskFrom == o.maskFrom && maskTo == o.maskTo && maskInvert == o.maskInvert;
+}
+
+qreal Filter::param(const QString &key) const
+{
+    const auto it = params.constFind(key);
+    return it != params.constEnd() ? *it : Raster::defaultParam(id, key);
+}
+
+QString filterMaskName(Filter::Mask m)
+{
+    switch (m) {
+    case Filter::Whole:
+        return QStringLiteral("whole");
+    case Filter::Linear:
+        return QStringLiteral("linear");
+    case Filter::Radial:
+        return QStringLiteral("radial");
+    }
+    return QStringLiteral("whole");
+}
+
+bool filterMaskFromName(const QString &name, Filter::Mask *out)
+{
+    if (name == QLatin1String("whole")) {
+        *out = Filter::Whole;
+        return true;
+    }
+    if (name == QLatin1String("linear")) {
+        *out = Filter::Linear;
+        return true;
+    }
+    if (name == QLatin1String("radial")) {
+        *out = Filter::Radial;
+        return true;
+    }
+    return false;
+}
+
+bool Picture::operator==(const Picture &o) const
+{
+    return linked == o.linked && source == o.source && asset == o.asset
+            && pixelSize == o.pixelSize && qFuzzyCompare(dpi + 1, o.dpi + 1) && crop == o.crop
+            && qFuzzyCompare(feather + 1, o.feather + 1) && mask == o.mask
+            && filters == o.filters;
+}
+
+QByteArray Picture::digest() const
+{
+    // Everything that changes the pixels, and nothing that does not: the frame
+    // size is deliberately absent, because scaling a picture on the page does
+    // not re-run its filter stack. The feather does depend on the frame and is
+    // folded in by the caller (Raster::processed).
+    QCryptographicHash h(QCryptographicHash::Sha1);
+    h.addData(linked ? QByteArrayLiteral("L") : QByteArrayLiteral("E"));
+    h.addData(source.toUtf8());
+    h.addData(asset.toUtf8());
+    h.addData(mask.toUtf8());
+    const auto num = [&h](qreal v) {
+        const double d = v;
+        h.addData(QByteArray(reinterpret_cast<const char *>(&d), sizeof d));
+    };
+    num(crop.x());
+    num(crop.y());
+    num(crop.width());
+    num(crop.height());
+    for (const Filter &f : filters) {
+        if (!f.enabled)
+            continue;
+        h.addData(f.id.toUtf8());
+        for (auto it = f.params.cbegin(); it != f.params.cend(); ++it) {
+            h.addData(it.key().toUtf8());
+            num(it.value());
+        }
+        h.addData(filterMaskName(f.mask).toUtf8());
+        num(f.maskFrom.x());
+        num(f.maskFrom.y());
+        num(f.maskTo.x());
+        num(f.maskTo.y());
+        h.addData(f.maskInvert ? QByteArrayLiteral("i") : QByteArrayLiteral("-"));
+    }
+    return h.result();
+}
+
 // ------------------------------------------------------------------- node ---
 
 bool Node::operator==(const Node &o) const
@@ -545,7 +640,7 @@ bool Node::operator==(const Node &o) const
     if (id != o.id || type != o.type || name != o.name || t != o.t || visible != o.visible
         || locked != o.locked || !qFuzzyCompare(opacity + 1, o.opacity + 1))
         return false;
-    if (fill != o.fill || stroke != o.stroke)
+    if (fill != o.fill || stroke != o.stroke || clip != o.clip)
         return false;
     switch (type) {
     case NodeType::Rect:
@@ -563,10 +658,58 @@ bool Node::operator==(const Node &o) const
         // text node compares both of those as well as the body.
         return text == o.text && cmds == o.cmds
                 && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
+    case NodeType::Picture:
+        return pic == o.pic && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
     case NodeType::Group:
         return children == o.children;
     }
     return true;
+}
+
+namespace {
+
+/** The SVG command subset as a Qt path. Shared by Node::path() and
+ *  Node::clipPath(), which differ only in which command list they read. */
+QPainterPath pathOfCmds(const QVector<PathCmd> &cmds, bool evenOdd)
+{
+    QPainterPath p;
+    p.setFillRule(evenOdd ? Qt::OddEvenFill : Qt::WindingFill);
+    for (const PathCmd &c : cmds) {
+        switch (c.k) {
+        case 'M':
+            p.moveTo(c.p);
+            break;
+        case 'L':
+            if (p.elementCount() == 0)
+                p.moveTo(c.p);
+            else
+                p.lineTo(c.p);
+            break;
+        case 'C':
+            if (p.elementCount() == 0)
+                p.moveTo(c.p);
+            else
+                p.cubicTo(c.c1, c.c2, c.p);
+            break;
+        case 'Z':
+            p.closeSubpath();
+            break;
+        default:
+            break;
+        }
+    }
+    return p;
+}
+
+} // namespace
+
+QPainterPath Node::clipPath() const
+{
+    if (clip.isEmpty())
+        return QPainterPath();
+    QPainterPath p = pathOfCmds(clip, true);
+    p.closeSubpath();
+    return p;
 }
 
 QPainterPath Node::path() const
@@ -587,31 +730,12 @@ QPainterPath Node::path() const
         p.lineTo(p2);
         break;
     case NodeType::Path:
-        p.setFillRule(evenOdd ? Qt::OddEvenFill : Qt::WindingFill);
-        for (const PathCmd &c : cmds) {
-            switch (c.k) {
-            case 'M':
-                p.moveTo(c.p);
-                break;
-            case 'L':
-                if (p.elementCount() == 0)
-                    p.moveTo(c.p);
-                else
-                    p.lineTo(c.p);
-                break;
-            case 'C':
-                if (p.elementCount() == 0)
-                    p.moveTo(c.p);
-                else
-                    p.cubicTo(c.c1, c.c2, c.p);
-                break;
-            case 'Z':
-                p.closeSubpath();
-                break;
-            default:
-                break;
-            }
-        }
+        p = pathOfCmds(cmds, evenOdd);
+        break;
+    case NodeType::Picture:
+        // The frame. A picture strokes and clips like a rect, which is what
+        // gets it the Line panel and the Crop tool for nothing.
+        p.addRect(QRectF(0, 0, w, h));
         break;
     case NodeType::Text:
         // The glyph outline, so a text object fills, strokes, exports and
@@ -635,7 +759,7 @@ QRectF Node::localBounds() const
         }
         return box;
     }
-    if (type == NodeType::Rect || type == NodeType::Ellipse)
+    if (type == NodeType::Rect || type == NodeType::Ellipse || type == NodeType::Picture)
         return QRectF(0, 0, w, h);
     if (type == NodeType::Line)
         return QRectF(p1, p2).normalized();
@@ -687,7 +811,34 @@ bool Document::operator==(const Document &o) const
     return schema == o.schema && title == o.title && units == o.units
             && drawingScale == o.drawingScale && activePage == o.activePage && grid == o.grid
             && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
-            && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster;
+            && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
+            && assets == o.assets;
+}
+
+void Document::collectAssets()
+{
+    QSet<QString> live;
+    const auto walk = [&live](const QVector<Node> &nodes, const auto &self) -> void {
+        for (const Node &n : nodes) {
+            if (n.type == NodeType::Picture) {
+                if (!n.pic.asset.isEmpty())
+                    live.insert(n.pic.asset);
+                if (!n.pic.mask.isEmpty())
+                    live.insert(n.pic.mask);
+            }
+            self(n.children, self);
+        }
+    };
+    for (const QVector<Page> *list : {&pages, &masters}) {
+        for (const Page &p : *list) {
+            for (const Layer &l : p.layers)
+                walk(l.children, walk);
+        }
+    }
+    for (const QString &key : assets.keys()) {
+        if (!live.contains(key))
+            assets.remove(key);
+    }
 }
 
 Document Document::blank()

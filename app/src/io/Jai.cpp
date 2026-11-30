@@ -345,6 +345,138 @@ TextBody textBodyFrom(const QJsonObject &o)
     return b;
 }
 
+// ---------------------------------------------------------------- pictures ---
+
+QJsonObject filterJson(const Filter &f)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), f.id);
+    if (!f.enabled)
+        o.insert(QStringLiteral("enabled"), false);
+    QJsonObject params;
+    for (auto it = f.params.cbegin(); it != f.params.cend(); ++it)
+        params.insert(it.key(), it.value());
+    if (!params.isEmpty())
+        o.insert(QStringLiteral("params"), params);
+    if (f.mask != Filter::Whole) {
+        o.insert(QStringLiteral("mask"), filterMaskName(f.mask));
+        o.insert(QStringLiteral("maskFrom"),
+                 QJsonArray{f.maskFrom.x(), f.maskFrom.y()});
+        o.insert(QStringLiteral("maskTo"), QJsonArray{f.maskTo.x(), f.maskTo.y()});
+    }
+    if (f.maskInvert)
+        o.insert(QStringLiteral("maskInvert"), true);
+    return o;
+}
+
+Filter filterFrom(const QJsonObject &o)
+{
+    Filter f;
+    f.id = o.value(QStringLiteral("id")).toString();
+    f.enabled = o.value(QStringLiteral("enabled")).toBool(true);
+    const QJsonObject params = o.value(QStringLiteral("params")).toObject();
+    for (auto it = params.constBegin(); it != params.constEnd(); ++it)
+        f.params.insert(it.key(), it.value().toDouble());
+    filterMaskFromName(o.value(QStringLiteral("mask")).toString(), &f.mask);
+    f.maskFrom = pointFrom(o.value(QStringLiteral("maskFrom")), f.maskFrom);
+    f.maskTo = pointFrom(o.value(QStringLiteral("maskTo")), f.maskTo);
+    f.maskInvert = o.value(QStringLiteral("maskInvert")).toBool(false);
+    return f;
+}
+
+QJsonObject pictureJson(const Picture &p)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("linked"), p.linked);
+    if (!p.source.isEmpty())
+        o.insert(QStringLiteral("source"), p.source);
+    if (!p.asset.isEmpty())
+        o.insert(QStringLiteral("asset"), p.asset);
+    if (!p.pixelSize.isEmpty()) {
+        o.insert(QStringLiteral("pixelWidth"), p.pixelSize.width());
+        o.insert(QStringLiteral("pixelHeight"), p.pixelSize.height());
+    }
+    if (!qFuzzyCompare(p.dpi, 96.0))
+        o.insert(QStringLiteral("dpi"), p.dpi);
+    if (p.crop != QRectF(0, 0, 1, 1)) {
+        o.insert(QStringLiteral("crop"),
+                 QJsonArray{p.crop.x(), p.crop.y(), p.crop.width(), p.crop.height()});
+    }
+    if (p.feather > 0)
+        o.insert(QStringLiteral("feather"), p.feather);
+    if (!p.mask.isEmpty())
+        o.insert(QStringLiteral("mask"), p.mask);
+    if (!p.filters.isEmpty()) {
+        QJsonArray fs;
+        for (const Filter &f : p.filters)
+            fs.append(filterJson(f));
+        o.insert(QStringLiteral("filters"), fs);
+    }
+    return o;
+}
+
+Picture pictureFrom(const QJsonObject &o)
+{
+    Picture p;
+    p.linked = o.value(QStringLiteral("linked")).toBool(false);
+    p.source = o.value(QStringLiteral("source")).toString();
+    p.asset = o.value(QStringLiteral("asset")).toString();
+    p.pixelSize = QSize(o.value(QStringLiteral("pixelWidth")).toInt(),
+                        o.value(QStringLiteral("pixelHeight")).toInt());
+    p.dpi = o.value(QStringLiteral("dpi")).toDouble(96);
+    const QJsonArray crop = o.value(QStringLiteral("crop")).toArray();
+    if (crop.size() == 4) {
+        p.crop = QRectF(crop.at(0).toDouble(), crop.at(1).toDouble(), crop.at(2).toDouble(),
+                        crop.at(3).toDouble());
+    }
+    p.feather = o.value(QStringLiteral("feather")).toDouble(0);
+    p.mask = o.value(QStringLiteral("mask")).toString();
+    for (const QJsonValue &v : o.value(QStringLiteral("filters")).toArray())
+        p.filters.push_back(filterFrom(v.toObject()));
+    return p;
+}
+
+QJsonArray cmdsJson(const QVector<PathCmd> &cmds)
+{
+    QJsonArray out;
+    for (const PathCmd &c : cmds) {
+        QJsonObject e;
+        e.insert(QStringLiteral("k"), QString(QChar(c.k)));
+        if (c.k == 'C') {
+            e.insert(QStringLiteral("x1"), c.c1.x());
+            e.insert(QStringLiteral("y1"), c.c1.y());
+            e.insert(QStringLiteral("x2"), c.c2.x());
+            e.insert(QStringLiteral("y2"), c.c2.y());
+        }
+        if (c.k != 'Z') {
+            e.insert(QStringLiteral("x"), c.p.x());
+            e.insert(QStringLiteral("y"), c.p.y());
+        }
+        out.append(e);
+    }
+    return out;
+}
+
+QVector<PathCmd> cmdsFrom(const QJsonArray &a)
+{
+    QVector<PathCmd> out;
+    out.reserve(a.size());
+    for (const QJsonValue &v : a) {
+        const QJsonObject e = v.toObject();
+        PathCmd c;
+        const QString k = e.value(QStringLiteral("k")).toString();
+        c.k = k.isEmpty() ? 'M' : k.at(0).toLatin1();
+        c.c1 = QPointF(e.value(QStringLiteral("x1")).toDouble(),
+                       e.value(QStringLiteral("y1")).toDouble());
+        c.c2 = QPointF(e.value(QStringLiteral("x2")).toDouble(),
+                       e.value(QStringLiteral("y2")).toDouble());
+        c.p = QPointF(e.value(QStringLiteral("x")).toDouble(),
+                      e.value(QStringLiteral("y")).toDouble());
+        out.push_back(c);
+    }
+    return out;
+}
+
 QJsonObject nodeJson(const Node &n);
 
 QJsonArray nodesJson(const QVector<Node> &nodes)
@@ -395,23 +527,7 @@ QJsonObject nodeJson(const Node &n)
         o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
         break;
     case NodeType::Path: {
-        QJsonArray cmds;
-        for (const PathCmd &c : n.cmds) {
-            QJsonObject e;
-            e.insert(QStringLiteral("k"), QString(QChar(c.k)));
-            if (c.k == 'C') {
-                e.insert(QStringLiteral("x1"), c.c1.x());
-                e.insert(QStringLiteral("y1"), c.c1.y());
-                e.insert(QStringLiteral("x2"), c.c2.x());
-                e.insert(QStringLiteral("y2"), c.c2.y());
-            }
-            if (c.k != 'Z') {
-                e.insert(QStringLiteral("x"), c.p.x());
-                e.insert(QStringLiteral("y"), c.p.y());
-            }
-            cmds.append(e);
-        }
-        o.insert(QStringLiteral("commands"), cmds);
+        o.insert(QStringLiteral("commands"), cmdsJson(n.cmds));
         o.insert(QStringLiteral("fillRule"),
                  n.evenOdd ? QStringLiteral("evenodd") : QStringLiteral("nonzero"));
         o.insert(QStringLiteral("fill"), paintJson(n.fill));
@@ -424,33 +540,25 @@ QJsonObject nodeJson(const Node &n)
             o.insert(QStringLiteral("w"), n.w);
             o.insert(QStringLiteral("h"), n.h);
         }
-        if (n.text.flow == TextBody::OnPath) {
-            QJsonArray cmds;
-            for (const PathCmd &c : n.cmds) {
-                QJsonObject e;
-                e.insert(QStringLiteral("k"), QString(QChar(c.k)));
-                if (c.k == 'C') {
-                    e.insert(QStringLiteral("x1"), c.c1.x());
-                    e.insert(QStringLiteral("y1"), c.c1.y());
-                    e.insert(QStringLiteral("x2"), c.c2.x());
-                    e.insert(QStringLiteral("y2"), c.c2.y());
-                }
-                if (c.k != 'Z') {
-                    e.insert(QStringLiteral("x"), c.p.x());
-                    e.insert(QStringLiteral("y"), c.p.y());
-                }
-                cmds.append(e);
-            }
-            o.insert(QStringLiteral("commands"), cmds);
-        }
+        if (n.text.flow == TextBody::OnPath)
+            o.insert(QStringLiteral("commands"), cmdsJson(n.cmds));
         o.insert(QStringLiteral("fill"), paintJson(n.fill));
         o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
         break;
     }
+    case NodeType::Picture:
+        o.insert(QStringLiteral("w"), n.w);
+        o.insert(QStringLiteral("h"), n.h);
+        o.insert(QStringLiteral("picture"), pictureJson(n.pic));
+        o.insert(QStringLiteral("fill"), paintJson(n.fill));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
     case NodeType::Group:
         o.insert(QStringLiteral("children"), nodesJson(n.children));
         break;
     }
+    if (!n.clip.isEmpty())
+        o.insert(QStringLiteral("clip"), cmdsJson(n.clip));
     return o;
 }
 
@@ -504,21 +612,7 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
         break;
     case NodeType::Path:
-        for (const QJsonValue &cv : o.value(QStringLiteral("commands")).toArray()) {
-            const QJsonObject c = cv.toObject();
-            const QString k = c.value(QStringLiteral("k")).toString();
-            if (k.isEmpty())
-                continue;
-            PathCmd cmd;
-            cmd.k = k.at(0).toLatin1();
-            cmd.c1 = QPointF(c.value(QStringLiteral("x1")).toDouble(),
-                             c.value(QStringLiteral("y1")).toDouble());
-            cmd.c2 = QPointF(c.value(QStringLiteral("x2")).toDouble(),
-                             c.value(QStringLiteral("y2")).toDouble());
-            cmd.p = QPointF(c.value(QStringLiteral("x")).toDouble(),
-                            c.value(QStringLiteral("y")).toDouble());
-            n.cmds.push_back(cmd);
-        }
+        n.cmds = cmdsFrom(o.value(QStringLiteral("commands")).toArray());
         n.evenOdd = o.value(QStringLiteral("fillRule")).toString() != QLatin1String("nonzero");
         n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
         n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
@@ -527,28 +621,22 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         n.text = textBodyFrom(o.value(QStringLiteral("text")).toObject());
         n.w = o.value(QStringLiteral("w")).toDouble();
         n.h = o.value(QStringLiteral("h")).toDouble();
-        for (const QJsonValue &cv : o.value(QStringLiteral("commands")).toArray()) {
-            const QJsonObject c = cv.toObject();
-            const QString k = c.value(QStringLiteral("k")).toString();
-            if (k.isEmpty())
-                continue;
-            PathCmd cmd;
-            cmd.k = k.at(0).toLatin1();
-            cmd.c1 = QPointF(c.value(QStringLiteral("x1")).toDouble(),
-                             c.value(QStringLiteral("y1")).toDouble());
-            cmd.c2 = QPointF(c.value(QStringLiteral("x2")).toDouble(),
-                             c.value(QStringLiteral("y2")).toDouble());
-            cmd.p = QPointF(c.value(QStringLiteral("x")).toDouble(),
-                            c.value(QStringLiteral("y")).toDouble());
-            n.cmds.push_back(cmd);
-        }
+        n.cmds = cmdsFrom(o.value(QStringLiteral("commands")).toArray());
         n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        break;
+    case NodeType::Picture:
+        n.w = o.value(QStringLiteral("w")).toDouble();
+        n.h = o.value(QStringLiteral("h")).toDouble();
+        n.pic = pictureFrom(o.value(QStringLiteral("picture")).toObject());
+        n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint::none());
         n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
         break;
     case NodeType::Group:
         n.children = nodesFrom(o.value(QStringLiteral("children")).toArray(), warnings);
         break;
     }
+    n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
     *out = n;
     return true;
 }
@@ -650,15 +738,34 @@ QByteArray write(const Document &d, const QVector<int> &selection)
     for (int id : selection)
         sel.append(idString(id));
 
+    // Embedded pictures go in as their own zip entries rather than as base64
+    // inside document.json: the JSON stays readable, and an unzip gets the
+    // original photographs back as files (FORMATS §16.2). Unreferenced assets
+    // are dropped here and only here — an undone delete has to be able to
+    // bring its pixels back, so nothing collects during an edit.
+    Document saved = d;
+    saved.collectAssets();
+
+    QJsonArray index;
+    QVector<QPair<QString, QByteArray>> assetEntries;
+    for (auto it = saved.assets.cbegin(); it != saved.assets.cend(); ++it) {
+        const QString path = QStringLiteral("assets/%1").arg(it.key());
+        index.append(QJsonObject{{QStringLiteral("key"), it.key()},
+                                 {QStringLiteral("path"), path},
+                                 {QStringLiteral("bytes"), it.value().size()}});
+        assetEntries.push_back({path, it.value()});
+    }
+
     QVector<QPair<QString, QByteArray>> entries;
     entries.push_back({QStringLiteral("meta.json"),
                        QJsonDocument(meta).toJson(QJsonDocument::Compact)});
     entries.push_back({QStringLiteral("document.json"),
-                       QJsonDocument(documentJson(d)).toJson(QJsonDocument::Compact)});
+                       QJsonDocument(documentJson(saved)).toJson(QJsonDocument::Compact)});
     entries.push_back({QStringLiteral("selection.json"),
                        QJsonDocument(sel).toJson(QJsonDocument::Compact)});
     entries.push_back({QStringLiteral("assets/index.json"),
-                       QJsonDocument(QJsonArray()).toJson(QJsonDocument::Compact)});
+                       QJsonDocument(index).toJson(QJsonDocument::Compact)});
+    entries += assetEntries;
     return Zip::write(entries);
 }
 
@@ -718,6 +825,17 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
     d.snap.radius = s.value(QStringLiteral("radius")).toDouble(7);
     d.guidesVisible = o.value(QStringLiteral("guidesVisible")).toBool(true);
     d.nextId = o.value(QStringLiteral("nextId")).toInt(1);
+
+    // Assets come from the zip entries themselves, not from assets/index.json.
+    // The index is a convenience for anything reading the archive by hand; the
+    // entries are the truth, so a file whose index is stale still opens with
+    // its pictures.
+    for (auto it = parts.cbegin(); it != parts.cend(); ++it) {
+        static const QString prefix = QStringLiteral("assets/");
+        if (!it.key().startsWith(prefix) || it.key() == QStringLiteral("assets/index.json"))
+            continue;
+        d.assets.insert(it.key().mid(prefix.size()), it.value());
+    }
 
     const auto pageFrom = [&warnings](const QJsonObject &po) {
         Page p;

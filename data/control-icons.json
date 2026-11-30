@@ -51,7 +51,7 @@
     "copy fill": "std-copy",
     "paste fill": "std-paste",
     "release": "act-remove",
-    "release crop": "act-remove",
+    "release crop": "pic-reset-crop",
     "remove": "act-remove",
     "remove shadow": "act-remove",
     "clear all": "act-remove",
@@ -106,17 +106,17 @@
     "shape": "tool-smart-shape",
     "picked colour": "tool-colour-picker",
     "fill": "tool-fill",
-    "cutout…": "act-cutout",
+    "cutout…": "pic-cutout",
     "line style": "line-style",
-    "photo filters…": "act-photo-filters",
-    "autotrace": "act-autotrace",
+    "photo filters…": "pic-filters",
+    "autotrace": "pic-autotrace",
     "lift stencil": "act-lift-stencil",
     "export": "std-export",
     "join": "bool-add",
     "make bitmap fill": "tool-fill",
     "make vector fill": "tool-fill",
-    "replace…": "act-duplicate",
-    "reset crop": "act-reset",
+    "replace…": "pic-replace",
+    "reset crop": "pic-reset-crop",
     "replicate": "tool-replicate",
     "spacing": "act-spacing",
     "objects": "panel-layers"
@@ -209,7 +209,17 @@
     "script": [
       "text-superscript",
       "text-subscript"
-    ]
+    ],
+    "mode": {
+      "crop to shape": "mode-crop-shape",
+      "clip to shape": "mode-clip-shape",
+      "add": "mode-add",
+      "subtract": "mode-subtract",
+      "rotate": "mode-rotate",
+      "shear": "mode-shear",
+      "replicate": "mode-replicate-count",
+      "spacing": "mode-replicate-spacing"
+    }
   },
   "textAlign": [
     "text-align-left",

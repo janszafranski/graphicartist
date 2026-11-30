@@ -285,25 +285,25 @@ void Panels::wire(const QString &panel, QWidget *body)
     // The same small vocabulary of lookups the context toolbar's wiring uses.
     const auto button = [dock, &panel](const char *label, const char *member = nullptr) {
         return qobject_cast<QAbstractButton *>(
-                dock->control(panel, QLatin1String(label),
-                              member ? QString(QLatin1String(member)) : QString()));
+                dock->control(panel, QString::fromUtf8(label),
+                              member ? QString(QString::fromUtf8(member)) : QString()));
     };
     const auto combo = [dock, &panel](const char *label, const char *member = nullptr) {
         return qobject_cast<QComboBox *>(
-                dock->control(panel, QLatin1String(label),
-                              member ? QString(QLatin1String(member)) : QString()));
+                dock->control(panel, QString::fromUtf8(label),
+                              member ? QString(QString::fromUtf8(member)) : QString()));
     };
     const auto field = [dock, &panel](const char *label) {
-        return qobject_cast<QLineEdit *>(dock->control(panel, QLatin1String(label)));
+        return qobject_cast<QLineEdit *>(dock->control(panel, QString::fromUtf8(label)));
     };
     const auto spin = [dock, &panel](const char *label) {
-        return qobject_cast<QSpinBox *>(dock->control(panel, QLatin1String(label)));
+        return qobject_cast<QSpinBox *>(dock->control(panel, QString::fromUtf8(label)));
     };
     const auto onClick = [this, &panel](QAbstractButton *b, const char *label,
                                         std::function<void()> run) {
         if (!b)
             return;
-        claim(panel, QLatin1String(label));
+        claim(panel, QString::fromUtf8(label));
         connect(b, &QAbstractButton::clicked, this, [run] { run(); });
     };
     const auto onPick = [this, &button, &onClick](const char *label, const char *member,
@@ -315,7 +315,7 @@ void Panels::wire(const QString &panel, QWidget *body)
         auto *edit = field(label);
         if (!edit)
             return;
-        claim(panel, QLatin1String(label));
+        claim(panel, QString::fromUtf8(label));
         connect(edit, &QLineEdit::textChanged, this, [this, run](const QString &text) {
             if (m_syncing)
                 return;
@@ -495,7 +495,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             m_canvas->setStrokeStyle(s);
         });
         for (const char *member : {"Double", "Calligraphic", "Brush Stroke", "Edge Effect"}) {
-            const QString name = QLatin1String(member);
+            const QString name = QString::fromUtf8(member);
             onPick("Line Style", member, [this, name] {
                 hint(tr("Line Style — %1 is not implemented yet (FEATURE-PARITY §D)").arg(name));
             });
@@ -650,7 +650,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             sync();
         });
         for (const char *member : {"Gradient", "Bitmap"}) {
-            const QString name = QLatin1String(member);
+            const QString name = QString::fromUtf8(member);
             onPick("Category", member, [this, name] {
                 if (name == QLatin1String("Bitmap"))
                     hint(tr("Transparency — bitmap transparency is not implemented yet "
@@ -667,15 +667,15 @@ void Panels::wire(const QString &panel, QWidget *body)
     const QString panelName = panel;
     const auto dspin = [dock, panelName](const char *label, const char *member = nullptr) {
         return qobject_cast<QDoubleSpinBox *>(
-                dock->control(panelName, QLatin1String(label),
-                              member ? QString(QLatin1String(member)) : QString()));
+                dock->control(panelName, QString::fromUtf8(label),
+                              member ? QString(QString::fromUtf8(member)) : QString()));
     };
     const auto onToggle = [this, &button, &panel](const char *label,
                                                   std::function<void(bool)> run) {
         auto *b = button(label);
         if (!b)
             return;
-        claim(panel, QLatin1String(label));
+        claim(panel, QString::fromUtf8(label));
         b->setCheckable(true);
         connect(b, &QAbstractButton::toggled, this, [run](bool on) { run(on); });
     };
@@ -804,7 +804,7 @@ void Panels::wire(const QString &panel, QWidget *body)
 
     if (panel == QLatin1String("Pages")) {
         for (const char *member : {"Pages", "Master Pages"}) {
-            const bool masters = QLatin1String(member) == QLatin1String("Master Pages");
+            const bool masters = QString::fromUtf8(member) == QLatin1String("Master Pages");
             onPick("View", member, [this, ed, masters] {
                 if (masters && ed->doc().masters.isEmpty())
                     ed->addMaster(); // nothing to show otherwise
@@ -1024,12 +1024,12 @@ void Panels::wire(const QString &panel, QWidget *body)
             auto *box = dspin(label, member);
             if (!box)
                 return;
-            claim(panel, QLatin1String(label));
+            claim(panel, QString::fromUtf8(label));
             connect(box, &QDoubleSpinBox::valueChanged, this, [this, geometry, member](qreal) {
                 if (m_syncing)
                     return;
                 const auto f = geometry();
-                const QString which = QLatin1String(member);
+                const QString which = QString::fromUtf8(member);
                 if (which == QLatin1String("X") || which == QLatin1String("Y")) {
                     m_editor->setPlacementPos(QPointF(f.x, f.y), m_anchor);
                 } else {
@@ -1162,7 +1162,7 @@ void Panels::sync()
         const auto showArrow = [&](const char *member, Arrow a) {
             if (auto *box = qobject_cast<QComboBox *>(
                         m_dock->control(line, QStringLiteral("Start cap / End cap"),
-                                        QLatin1String(member))))
+                                        QString::fromUtf8(member))))
                 box->setCurrentIndex(qMax(0, int(all.indexOf(a))));
         };
         showArrow("Start cap", stroke.startArrow);
@@ -1173,7 +1173,7 @@ void Panels::sync()
         }
         const auto check = [&](const char *label, const char *member, bool on) {
             if (auto *b = qobject_cast<QAbstractButton *>(
-                        m_dock->control(line, QLatin1String(label), QLatin1String(member))))
+                        m_dock->control(line, QString::fromUtf8(label), QString::fromUtf8(member))))
                 b->setChecked(on);
         };
         check("Cap", "Butt", stroke.cap == Qt::FlatCap);
@@ -1251,8 +1251,8 @@ void Panels::sync()
         const int decimals = qMax(1, Geom::unitPrecision(u));
         const auto show = [&](const char *label, const char *member, qreal value, bool unit) {
             auto *box = qobject_cast<QDoubleSpinBox *>(
-                    m_dock->control(transform, QLatin1String(label),
-                                    member ? QString(QLatin1String(member)) : QString()));
+                    m_dock->control(transform, QString::fromUtf8(label),
+                                    member ? QString(QString::fromUtf8(member)) : QString()));
             // Never rewrite the field being typed into: that was the Line
             // panel's "1.002" defect, and the fix belongs everywhere.
             if (!box || box->hasFocus())

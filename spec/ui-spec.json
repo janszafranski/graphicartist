@@ -6305,42 +6305,48 @@
       "selection": "Picture",
       "id": "picture",
       "kind": "append",
-      "raw": "Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` · Reset Crop `btn`",
+      "raw": "Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` (Embedded, Linked) · Reset Crop `btn`",
       "controls": [
         {
           "label": "Cutout…",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Cutout… `btn` (g. 115)"
         },
         {
           "label": "Photo Filters…",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Photo Filters… `btn` (g. 118)"
         },
         {
           "label": "AutoTrace",
           "type": "split",
           "count": 1,
+          "values": "B/W, Logo, Photo",
           "raw": "AutoTrace `split` (B/W, Logo, Photo) (g. 121)"
         },
         {
           "label": "Replace…",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Replace… `btn`"
         },
         {
           "label": "Link/Embed",
           "type": "drop",
           "count": 1,
-          "raw": "Link/Embed `drop`"
+          "values": "Embedded, Linked",
+          "raw": "Link/Embed `drop` (Embedded, Linked)"
         },
         {
           "label": "Reset Crop",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Reset Crop `btn`"
         }
       ]
@@ -6362,18 +6368,21 @@
           "label": "Enter Group",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Enter Group `btn`"
         },
         {
           "label": "Ungroup",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Ungroup `btn`"
         },
         {
           "label": "Objects",
           "type": "label",
           "count": 1,
+          "values": null,
           "raw": "Objects `label` (count)"
         }
       ]
@@ -6388,24 +6397,28 @@
           "label": "Group",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Group `btn`"
         },
         {
           "label": "Align",
           "type": "radio",
           "count": 6,
+          "values": null,
           "raw": "Align `radio`×6"
         },
         {
           "label": "Distribute",
           "type": "btn",
           "count": 2,
+          "values": null,
           "raw": "Distribute `btn`×2"
         },
         {
           "label": "Smart Sizing",
           "type": "tgl",
           "count": 1,
+          "values": null,
           "raw": "Smart Sizing `tgl`"
         }
       ]
@@ -6420,24 +6433,28 @@
           "label": "Blend Steps",
           "type": "spin",
           "count": 1,
+          "values": null,
           "raw": "Blend Steps `spin`"
         },
         {
           "label": "Reverse",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Reverse `btn`"
         },
         {
           "label": "Fit to Curve",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Fit to Curve `btn`"
         },
         {
           "label": "Release",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Release `btn`"
         }
       ]
@@ -6452,30 +6469,35 @@
           "label": "Mode",
           "type": "radio",
           "count": 2,
+          "values": null,
           "raw": "Mode `radio`×2"
         },
         {
           "label": "Columns",
           "type": "spin",
           "count": 1,
+          "values": null,
           "raw": "Columns `spin`"
         },
         {
           "label": "Rows",
           "type": "spin",
           "count": 1,
+          "values": null,
           "raw": "Rows `spin`"
         },
         {
           "label": "Spacing",
           "type": "spin",
           "count": 2,
+          "values": null,
           "raw": "Spacing `spin`×2"
         },
         {
           "label": "Release",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Release `btn`"
         }
       ]
@@ -6490,12 +6512,14 @@
           "label": "Lift Stencil",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Lift Stencil `btn` (g. 138)"
         },
         {
           "label": "Opacity",
           "type": "slide",
           "count": 1,
+          "values": null,
           "raw": "Opacity `slide`"
         }
       ]
@@ -6510,24 +6534,28 @@
           "label": "Export Name",
           "type": "text",
           "count": 1,
+          "values": null,
           "raw": "Export Name `text` (g. 166)"
         },
         {
           "label": "Export",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Export `btn`"
         },
         {
           "label": "Make Bitmap Fill",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Make Bitmap Fill `btn`"
         },
         {
           "label": "Make Vector Fill",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Make Vector Fill `btn`"
         }
       ]
@@ -6549,24 +6577,28 @@
           "label": "Close Curve",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Close Curve `btn`"
         },
         {
           "label": "Convert to Curves",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Convert to Curves `btn`"
         },
         {
           "label": "Create Contour",
           "type": "btn",
           "count": 1,
+          "values": null,
           "raw": "Create Contour `btn`"
         },
         {
           "label": "Join",
           "type": "split",
           "count": 1,
+          "values": "Add, Subtract, Intersect, Exclude, Divide",
           "raw": "Join `split` (Add, Subtract, Intersect, Exclude, Divide)"
         }
       ]
@@ -7698,6 +7730,6 @@
     "panels": 20,
     "panelControls": 117,
     "overlays": 10,
-    "icons": 206
+    "icons": 219
   }
 }

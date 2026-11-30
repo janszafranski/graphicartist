@@ -1218,6 +1218,84 @@
     "hint": "The picture is stored inside the drawing"
   },
   {
+    "name": "mode-crop-shape",
+    "category": "mode",
+    "label": "Crop to shape",
+    "hint": "Trims the frame to the shape; what is outside is gone until Release Crop"
+  },
+  {
+    "name": "mode-clip-shape",
+    "category": "mode",
+    "label": "Clip to shape",
+    "hint": "Hides what is outside the shape; the object stays whole underneath"
+  },
+  {
+    "name": "mode-add",
+    "category": "mode",
+    "label": "Add",
+    "hint": "Unites the operands into one shape"
+  },
+  {
+    "name": "mode-subtract",
+    "category": "mode",
+    "label": "Subtract",
+    "hint": "Takes the upper operand out of the lower one"
+  },
+  {
+    "name": "mode-rotate",
+    "category": "mode",
+    "label": "Rotate",
+    "hint": "Drag rotates the object about its centre"
+  },
+  {
+    "name": "mode-shear",
+    "category": "mode",
+    "label": "Shear",
+    "hint": "Drag slants the object"
+  },
+  {
+    "name": "mode-replicate-count",
+    "category": "mode",
+    "label": "Replicate by count",
+    "hint": "The grid is given as a number of rows and columns"
+  },
+  {
+    "name": "mode-replicate-spacing",
+    "category": "mode",
+    "label": "Replicate by spacing",
+    "hint": "The grid is given as the gap between copies"
+  },
+  {
+    "name": "pic-cutout",
+    "category": "act",
+    "label": "Cutout",
+    "hint": "Opens the Cutout studio to remove a background"
+  },
+  {
+    "name": "pic-filters",
+    "category": "act",
+    "label": "Photo Filters",
+    "hint": "Opens the Photo Filters studio"
+  },
+  {
+    "name": "pic-autotrace",
+    "category": "act",
+    "label": "AutoTrace",
+    "hint": "Traces the picture into editable curves"
+  },
+  {
+    "name": "pic-replace",
+    "category": "act",
+    "label": "Replace picture",
+    "hint": "Shows a different file in the same frame"
+  },
+  {
+    "name": "pic-reset-crop",
+    "category": "act",
+    "label": "Reset crop",
+    "hint": "Gives the whole picture back"
+  },
+  {
     "name": "apply-both",
     "category": "mode",
     "label": "Apply to line and fill",

@@ -56,6 +56,17 @@ struct ContextToolbar
     QVector<Control> controls;
 };
 
+/** §8's selection-type overlays: controls appended to whatever row is showing
+ *  when the selection matches. `selection` is the spec's own wording — the
+ *  Picture overlay's is literally "Picture". */
+struct SelectionOverlay
+{
+    QString id;
+    QString selection;
+    QString kind; // "append" | "replace"
+    QVector<Control> controls;
+};
+
 struct MenuItem
 {
     QString kind; // "item" | "submenu" | "sep"
@@ -103,6 +114,8 @@ const QVector<Menu> &menus();
 const QVector<Control> &standardToolbar();
 const QVector<ToolSlot> &drawingToolbar();
 const QVector<ContextToolbar> &contextToolbars();
+const QVector<SelectionOverlay> &selectionOverlays();
+const SelectionOverlay *selectionOverlay(const QString &id);
 const QVector<DockGroup> &dockGroups();
 const QVector<Panel> &panels();
 

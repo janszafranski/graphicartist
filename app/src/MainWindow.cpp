@@ -6,20 +6,25 @@
 #include "IconLoader.h"
 #include "Panels.h"
 #include "StudioDock.h"
+#include "Studios.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
 #include "doc/Editor.h"
+#include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
+#include "doc/Trace.h"
 #include "io/Jai.h"
 #include "io/Svg.h"
+#include "render/Scene.h"
 
 #include <QAbstractButton>
 #include <QCloseEvent>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QListView>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -31,10 +36,12 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QIcon>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QSet>
@@ -151,6 +158,16 @@ MainWindow::MainWindow(QWidget *parent)
     // before the callback above existed, so those have to be caught up.
     m_studio->announceBuiltPanels();
 
+    // The two replaceable hooks, with their real behaviour as the default. A
+    // test swaps them out; nothing else does.
+    pictureChooser = [this] {
+        return QFileDialog::getOpenFileNames(
+                this, tr("Insert Picture"), QString(),
+                tr("Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff *.webp);;"
+                   "All files (*)"));
+    };
+    studioRunner = [](QDialog *dlg) { return dlg->exec() == QDialog::Accepted; };
+
     // After the widgets exist: the View menu toggles them and the Studio
     // submenu is "one item per panel" (§10.1), which needs the dock built.
     buildMenus();
@@ -163,13 +180,19 @@ MainWindow::MainWindow(QWidget *parent)
         updateTitle();
         syncPointerGeometry();
         syncTextRow();
+        syncViewToggles();
         m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
-        // The Pointer tool's row is selection-dependent (§7.1), so the context
-        // toolbar has to be rebuilt when the selection comes and goes.
-        if (m_tool == QLatin1String("pointer"))
-            rebuildContextToolbar(QStringLiteral("pointer"));
+        // Two things make the row selection-dependent: §7.1's two Pointer
+        // variants, and §8's overlays, which append to whatever row is
+        // showing. The overlay is compared rather than rebuilt blindly —
+        // rebuilding on every click would throw away a field being typed into.
+        const QString overlay = overlayForSelection();
+        if (m_tool == QLatin1String("pointer") || overlay != m_overlay) {
+            m_overlay = overlay;
+            rebuildContextToolbar(m_tool);
+        }
         syncTextRow();
         updateStatus();
         m_panels->sync();
@@ -302,6 +325,12 @@ void MainWindow::wireMenus()
                  saveTo(p);
          }},
         {"File ▸ Close", QKeySequence::Close, [this] { newDocument(); }},
+        {"File ▸ Import ▸ Picture…", {},
+         [this] {
+             const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
+             if (!paths.isEmpty())
+                 importPicture(paths.first(), !m_canvas->pictureEmbeds());
+         }},
         {"File ▸ Import ▸ SVG", {},
          [this] {
              const QString p = QFileDialog::getOpenFileName(this, tr("Import SVG"), QString(),
@@ -441,6 +470,29 @@ void MainWindow::wireMenus()
         {"Arrange ▸ Move to Layer…", {}, [this] { moveSelectionToLayer(); }},
 
         // ---------------------------------------------------------- insert ---
+        {"Insert ▸ Picture…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I),
+         [this] {
+             const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
+             if (paths.isEmpty())
+                 return;
+             // More than one file goes to the Insert Picture tool's pending
+             // list (§7.30 #3) instead of landing in a stack on the page.
+             if (paths.size() > 1) {
+                 m_canvas->setPendingPictures(paths);
+                 selectTool(QStringLiteral("insert-picture"));
+                 setHint(tr("%1 pictures to place — click or drag on the page for each")
+                                 .arg(paths.size()));
+                 return;
+             }
+             importPicture(paths.first(), !m_canvas->pictureEmbeds());
+         }},
+        {"Insert ▸ Picture from Scanner…", {},
+         [this] {
+             // No scanner backend, and pretending otherwise with a dialog that
+             // finds nothing would be worse than saying so.
+             setHint(tr("Picture from Scanner — no scanner backend in this build "
+                        "(FEATURE-PARITY §G)"));
+         }},
         {"Insert ▸ Artistic Text", {},
          [this] { selectTool(QStringLiteral("artistic-text")); }},
         {"Insert ▸ Frame Text", {}, [this] { selectTool(QStringLiteral("frame-text")); }},
@@ -508,6 +560,51 @@ void MainWindow::wireMenus()
         {"Format ▸ Bullets and Numbering…", {}, [this] { bulletsDialog(); }},
         {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
         {"Format ▸ Line…", {}, [this] { chooseLineColour(); }},
+        {"Format ▸ Convert to Picture", {},
+         [this] {
+             if (m_editor->selection().isEmpty()) {
+                 setHint(tr("Convert to Picture — select something first"));
+                 return;
+             }
+             // Render exactly what is selected at the document's own
+             // resolution, through the same scene walk as the screen, then put
+             // it back as an embedded picture in the same place.
+             const QRectF box = Doc::worldBounds(m_editor->doc(), m_editor->selection());
+             if (box.isEmpty()) {
+                 setHint(tr("Convert to Picture — the selection has no area"));
+                 return;
+             }
+             // 2× so the raster still holds up at 200%, which is where a
+             // flattened object is first noticed.
+             const qreal scale = 2.0;
+             QImage img(qMax(1, qRound(box.width() * scale)),
+                        qMax(1, qRound(box.height() * scale)),
+                        QImage::Format_ARGB32_Premultiplied);
+             img.fill(Qt::transparent);
+             {
+                 QPainter p(&img);
+                 p.setRenderHint(QPainter::Antialiasing, true);
+                 const QTransform base = Geom::mul(Geom::scale(scale, scale),
+                                                   Geom::translate(-box.x(), -box.y()));
+                 for (int id : m_editor->selection()) {
+                     const Node *n = Doc::find(m_editor->doc(), id);
+                     if (!n)
+                         continue;
+                     Scene::paintNode(&p, *n, Geom::mul(base,
+                                                        Doc::parentTransform(m_editor->doc(),
+                                                                             id)),
+                                      &m_editor->doc());
+                 }
+             }
+             const int id = m_editor->insertImage(img, box, tr("Picture"));
+             if (!id) {
+                 setHint(tr("Convert to Picture — could not build the image"));
+                 return;
+             }
+             setHint(tr("Converted to a %1 × %2 px embedded picture")
+                             .arg(img.width())
+                             .arg(img.height()));
+         }},
         {"Format ▸ Convert to Curves", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q),
          [this] {
              const int n = m_editor->convertSelectionToCurves();
@@ -516,6 +613,14 @@ void MainWindow::wireMenus()
          }},
 
         // ----------------------------------------------------------- tools ---
+        {"Tools ▸ Cutout…", {}, [this] { openCutout(); }},
+        {"Tools ▸ Photo Filters…", {}, [this] { openPhotoFilters(); }},
+        {"Tools ▸ AutoTrace ▸ B/W", {},
+         [this] { openAutoTrace(QStringLiteral("B/W")); }},
+        {"Tools ▸ AutoTrace ▸ Logo", {},
+         [this] { openAutoTrace(QStringLiteral("Logo")); }},
+        {"Tools ▸ AutoTrace ▸ Photo", {},
+         [this] { openAutoTrace(QStringLiteral("Photo")); }},
         {"Tools ▸ Measurement Units ▸ Millimetres", {},
          [ed] { ed->setUnits(Geom::Unit::Mm); }},
         {"Tools ▸ Measurement Units ▸ Centimetres", {},
@@ -576,14 +681,22 @@ void MainWindow::wireMenus()
     syncUndo();
 
     // The checkable View items.
+    // `state` is set for the toggles whose state lives in the document rather
+    // than in a widget. Those have to be read back — a new document, an opened
+    // file or an undo past the change leaves the tick saying one thing and the
+    // document doing another. The widget-backed ones (rulers, hint bar,
+    // margins, guides) are owned by the window and keep whatever they are set
+    // to, so they only need their initial value.
     struct Toggle
     {
         const char *path;
         bool initial;
         std::function<void(bool)> apply;
+        std::function<bool()> state = nullptr;
     };
     const QVector<Toggle> toggles = {
-        {"View ▸ Grid", true, [this](bool on) { m_canvas->setShowGrid(on); }},
+        {"View ▸ Grid", true, [this](bool on) { m_canvas->setShowGrid(on); },
+         [this] { return m_canvas->showGrid(); }},
         {"View ▸ Margins", true, [this](bool on) { m_canvas->setShowMargins(on); }},
         {"View ▸ Guides", true, [this](bool on) { m_canvas->setShowGuides(on); }},
         {"View ▸ Rulers", true,
@@ -597,25 +710,29 @@ void MainWindow::wireMenus()
              Snap s = m_editor->doc().snap;
              s.toGrid = on;
              m_editor->setSnap(s);
-         }},
+         },
+         [this] { return m_editor->doc().snap.toGrid; }},
         {"View ▸ Snap to Guides", true,
          [this](bool on) {
              Snap s = m_editor->doc().snap;
              s.toGuides = on;
              m_editor->setSnap(s);
-         }},
+         },
+         [this] { return m_editor->doc().snap.toGuides; }},
         {"View ▸ Snap to Objects", true,
          [this](bool on) {
              Snap s = m_editor->doc().snap;
              s.toObjects = on;
              m_editor->setSnap(s);
-         }},
+         },
+         [this] { return m_editor->doc().snap.toObjects; }},
         {"View ▸ Dynamic Guides", true,
          [this](bool on) {
              Snap s = m_editor->doc().snap;
              s.enabled = on;
              m_editor->setSnap(s);
-         }},
+         },
+         [this] { return m_editor->doc().snap.enabled; }},
     };
     for (const Toggle &t : toggles) {
         QAction *a = m_actions.value(QString::fromUtf8(t.path));
@@ -631,7 +748,10 @@ void MainWindow::wireMenus()
                                                            : QStringLiteral("off")));
         });
         a->setChecked(t.initial);
+        if (t.state)
+            m_viewToggles.push_back({a, t.state});
     }
+    syncViewToggles();
 
     // The discrete zoom steps.
     for (const QString &label : {QStringLiteral("25%"), QStringLiteral("50%"),
@@ -948,6 +1068,8 @@ QWidget *MainWindow::buildHintBar()
 
 void MainWindow::setHint(const QString &text)
 {
+    if (qEnvironmentVariableIsSet("ILLUSTRATION_TRACE_HINTS"))
+        qWarning().noquote() << "hint:" << text;
     if (m_hint)
         m_hint->setText(text);
 }
@@ -1118,6 +1240,170 @@ bool MainWindow::importSvg(const QString &path)
                     ? tr("Imported %1").arg(QFileInfo(path).fileName())
                     : tr("Imported %1 — %2")
                               .arg(QFileInfo(path).fileName(), warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+// ---------------------------------------------------------------- pictures ---
+
+int MainWindow::importPicture(const QString &path, bool linked)
+{
+    QString error;
+    // Centred on the page at its natural size: Insert ▸ Picture… is the "just
+    // put it on the page" route, and the Insert Picture tool is the one that
+    // places by hand.
+    QPointF at(0, 0);
+    if (const Page *p = m_editor->doc().page()) {
+        QSizeF natural(0, 0);
+        Document probe = m_editor->doc();
+        Picture probed;
+        if (Raster::load(&probe, path, linked, &probed, &natural, nullptr))
+            at = QPointF((p->width - natural.width()) / 2, (p->height - natural.height()) / 2);
+    }
+    const int id = m_editor->insertPicture(path, linked, QRectF(), at, &error);
+    if (!id) {
+        setHint(error.isEmpty() ? tr("Could not place %1").arg(QFileInfo(path).fileName())
+                                : error);
+        return 0;
+    }
+    const Node *n = Doc::find(m_editor->doc(), id);
+    setHint(tr("Placed %1 — %2 × %3 px, %4")
+                    .arg(QFileInfo(path).fileName())
+                    .arg(n ? n->pic.pixelSize.width() : 0)
+                    .arg(n ? n->pic.pixelSize.height() : 0)
+                    .arg(linked ? tr("linked") : tr("embedded")));
+    return id;
+}
+
+int MainWindow::studioTarget(QImage *source, QString *why)
+{
+    const int id = m_editor->firstSelectedPicture();
+    if (!id) {
+        if (why)
+            *why = tr("select a picture first");
+        return 0;
+    }
+    const Node *n = Doc::find(m_editor->doc(), id);
+    const QImage src = n ? Raster::source(&m_editor->doc(), n->pic) : QImage();
+    if (src.isNull()) {
+        if (why)
+            *why = tr("the picture's pixels could not be read");
+        return 0;
+    }
+    if (source)
+        *source = src;
+    return id;
+}
+
+void MainWindow::syncViewToggles()
+{
+    // Signals blocked: this reflects what the document says, so running the
+    // apply lambda would write the value straight back and, for anything
+    // document-backed, push an undo entry for a tick nobody clicked.
+    for (const QPair<QAction *, std::function<bool()>> &t : m_viewToggles) {
+        QSignalBlocker block(t.first);
+        t.first->setChecked(t.second());
+    }
+}
+
+bool MainWindow::openCutout()
+{
+    QImage src;
+    QString why;
+    const int id = studioTarget(&src, &why);
+    if (!id) {
+        setHint(tr("Cutout — %1").arg(why));
+        return false;
+    }
+    CutoutStudio studio(src, this);
+    if (!studioRunner(&studio))
+        return false;
+    const QImage mask = studio.mask();
+    if (mask.isNull()) {
+        setHint(tr("Cutout — nothing was painted, so nothing changed"));
+        return false;
+    }
+    const bool vector = studio.output() == CutoutStudio::Output::VectorCropped;
+    if (!m_editor->applyCutout(id, mask, vector)) {
+        setHint(tr("Cutout — could not apply the mask"));
+        return false;
+    }
+    setHint(vector ? tr("Cutout applied as a vector crop — the Node tool can edit the edge")
+                   : tr("Cutout applied — Release Crop or undo puts the background back"));
+    return true;
+}
+
+bool MainWindow::openPhotoFilters()
+{
+    QImage src;
+    QString why;
+    const int id = studioTarget(&src, &why);
+    if (!id) {
+        setHint(tr("Photo Filters — %1").arg(why));
+        return false;
+    }
+    const Node *n = Doc::find(m_editor->doc(), id);
+
+    // §10.3's Images strip: every other photograph in the drawing, which is
+    // what the strip is for — moving between them without leaving the studio.
+    QVector<QImage> others;
+    for (int other : Doc::allIds(m_editor->doc())) {
+        if (other == id)
+            continue;
+        const Node *o = Doc::find(m_editor->doc(), other);
+        if (!o || o->type != NodeType::Picture)
+            continue;
+        const QImage img = Raster::source(&m_editor->doc(), o->pic);
+        if (!img.isNull())
+            others.push_back(img);
+    }
+
+    FilterStudio studio(src, n->pic.filters, others, this);
+    if (!studioRunner(&studio))
+        return false;
+    const QVector<Filter> stack = studio.stack();
+    m_editor->mutatePicture(tr("Photo Filters"), QString(),
+                            [&stack](Picture &p) { p.filters = stack; });
+    setHint(tr("Photo Filters — %1 filter(s); deleting one gets the original pixels back")
+                    .arg(stack.size()));
+    return true;
+}
+
+bool MainWindow::openAutoTrace(const QString &profile)
+{
+    QImage src;
+    QString why;
+    const int id = studioTarget(&src, &why);
+    if (!id) {
+        setHint(tr("AutoTrace — %1").arg(why));
+        return false;
+    }
+    const Node *n = Doc::find(m_editor->doc(), id);
+    const QRectF frame(0, 0, n->w, n->h);
+
+    TraceStudio studio(src, this);
+    Trace::Profile which = Trace::Profile::Logo;
+    if (Trace::profileFromName(profile, &which))
+        studio.setProfile(which);
+    if (!studioRunner(&studio))
+        return false;
+    if (studio.result().isEmpty()) {
+        setHint(tr("AutoTrace — press Trace first; nothing was traced"));
+        return false;
+    }
+
+    // Built from the studio's own options, so what lands on the page is what
+    // the preview showed. Positioned in the picture's local frame and then
+    // given the picture's transform, so a rotated photograph's trace is
+    // rotated with it.
+    Node group = Trace::node(src, studio.options(), frame);
+    group.t = Geom::mul(n->t, group.t);
+    const int traced = m_editor->addTracedGroup(id, group);
+    if (!traced) {
+        setHint(tr("AutoTrace — could not place the result"));
+        return false;
+    }
+    setHint(tr("AutoTrace — %1 region(s) as editable curves, over the picture")
+                    .arg(group.children.size()));
     return true;
 }
 
@@ -1300,7 +1586,7 @@ void MainWindow::wirePointerGeometry()
     // also what the X/Y readout means.
     const auto box = [this](const char *label) {
         return qobject_cast<QDoubleSpinBox *>(
-                m_contextToolbar->control(QLatin1String(label), QLatin1String("")));
+                m_contextToolbar->control(QString::fromUtf8(label), QLatin1String("")));
     };
     const auto length = [this](QDoubleSpinBox *b, qreal fallback) {
         return b ? Geom::fromUnit(b->value(), m_editor->doc().units) : fallback;
@@ -1352,7 +1638,7 @@ void MainWindow::syncPointerGeometry()
     const int decimals = qMax(1, Geom::unitPrecision(u));
     const auto show = [&](const char *label, qreal value, bool isLength) {
         auto *b = qobject_cast<QDoubleSpinBox *>(
-                m_contextToolbar->control(QLatin1String(label), QLatin1String("")));
+                m_contextToolbar->control(QString::fromUtf8(label), QLatin1String("")));
         // The field being typed into is never rewritten — the Line panel's
         // "1.002" defect, and the rule belongs here too.
         if (!b || b->hasFocus())
@@ -1456,8 +1742,52 @@ void MainWindow::rebuildContextToolbar(const QString &toolId)
         return;
     }
 
-    m_contextToolbar->setControls(rowControls(spec));
+    QVector<UiSpec::Control> controls = rowControls(spec);
+    m_overlay = overlayForSelection();
+
+    // §8: the selection-type overlay is appended after a separator, whatever
+    // tool is active. The text overlay is the exception the spec itself makes —
+    // it *replaces* the row rather than appending to it, and that is done by
+    // swapping to §7.28's row in selectTool rather than here.
+    if (const UiSpec::SelectionOverlay *overlay = UiSpec::selectionOverlay(overlayForSelection())) {
+        UiSpec::Control sep;
+        sep.isSeparator = true;
+        controls.push_back(sep);
+        controls += overlay->controls;
+    }
+
+    m_contextToolbar->setControls(controls);
     wireContextToolbar(spec->tool);
+}
+
+QString MainWindow::overlayForSelection() const
+{
+    const QVector<int> &sel = m_editor->selection();
+    if (sel.isEmpty())
+        return QString();
+    if (sel.size() > 1)
+        return QStringLiteral("multiple-selection");
+
+    const Node *n = Doc::find(m_editor->doc(), sel.first());
+    if (!n)
+        return QString();
+    switch (n->type) {
+    case NodeType::Picture:
+        return QStringLiteral("picture");
+    case NodeType::Group:
+        return QStringLiteral("group");
+    case NodeType::Path:
+    case NodeType::Rect:
+    case NodeType::Ellipse:
+    case NodeType::Line:
+        return QStringLiteral("curve-shape");
+    case NodeType::Text:
+        // §8 says the text overlay replaces zones B and C of whatever row is
+        // showing, which the text rows already do. Appending it as well would
+        // put every text control on screen twice.
+        return QString();
+    }
+    return QString();
 }
 
 void MainWindow::wireContextToolbar(const QString &rowTool)
@@ -1472,8 +1802,8 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     const auto button = [bar](const char *label, const char *member = nullptr) {
         return qobject_cast<QAbstractButton *>(
-                bar->control(QLatin1String(label),
-                             member ? QLatin1String(member) : QLatin1String("")));
+                bar->control(QString::fromUtf8(label),
+                             member ? QString::fromUtf8(member) : QLatin1String("")));
     };
     const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
         if (b)
@@ -1485,7 +1815,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     };
     /** A `slide`'s field, read as a number when the user commits it. */
     const auto onSlide = [this, bar](const char *label, std::function<void(qreal)> run) {
-        auto *edit = qobject_cast<QLineEdit *>(bar->control(QLatin1String(label)));
+        auto *edit = qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
         if (!edit)
             return;
         connect(edit, &QLineEdit::textChanged, this, [run](const QString &text) {
@@ -1499,7 +1829,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
      *  in its `colour` property. Slots run in connection order, so this one —
      *  connected after construction — sees the colour the user just picked. */
     const auto onSwatch = [this, bar](const char *label, std::function<void(QColor)> run) {
-        auto *b = qobject_cast<QAbstractButton *>(bar->control(QLatin1String(label)));
+        auto *b = qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
         if (!b)
             return;
         connect(b, &QAbstractButton::clicked, this, [b, run] {
@@ -1621,12 +1951,233 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
 
+    // --- pictures: §7.30, §7.20 and §8's Picture overlay ---
+    wirePictureRows(rowTool);
+
     // --- the text rows (§§7.28–7.29) ---
     wireTextRow(rowTool);
     syncTextRow(); // the row opens showing what is actually selected
     if (rowTool == QLatin1String("pencil")) {
         if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Smoothness"))))
             edit->setText(QString::number(qRound(canvas->pencilSmoothness())));
+    }
+}
+
+// ---------------------------------------------------------- picture rows ---
+
+void MainWindow::wirePictureRows(const QString &rowTool)
+{
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+
+    const auto button = [bar](const char *label, const char *member = nullptr) {
+        return qobject_cast<QAbstractButton *>(
+                bar->control(QString::fromUtf8(label),
+                             member ? QString::fromUtf8(member) : QLatin1String("")));
+    };
+    const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
+        if (b)
+            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    };
+    const auto combo = [bar](const char *label) {
+        return qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)));
+    };
+
+    // --- §8's Picture overlay: appended to whatever row is showing ----------
+
+    onClick(button("Cutout…"), [this] { openCutout(); });
+    onClick(button("Photo Filters…"), [this] { openPhotoFilters(); });
+    onClick(button("Replace…"), [this] {
+        const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
+        if (paths.isEmpty())
+            return;
+        QString error;
+        if (!m_editor->replacePicture(paths.first(), !m_canvas->pictureEmbeds(), &error))
+            setHint(error);
+        else
+            setHint(tr("Replaced — the filter stack carried over, the crop did not"));
+    });
+    onClick(button("Reset Crop"), [this] {
+        m_editor->releaseCrop();
+        setHint(tr("Reset Crop — the whole picture is back"));
+    });
+    // The AutoTrace split: the button traces with the Logo profile, the arrow
+    // picks one. Each menu entry is a profile, so they go through one handler.
+    onClick(button("AutoTrace"), [this] { openAutoTrace(QStringLiteral("Logo")); });
+    for (const char *profile : {"B/W", "Logo", "Photo"}) {
+        if (QAction *a = bar->action(QStringLiteral("AutoTrace"),
+                                     QString::fromUtf8(profile))) {
+            const QString name = QString::fromUtf8(profile);
+            connect(a, &QAction::triggered, this, [this, name] { openAutoTrace(name); });
+        }
+    }
+    if (QComboBox *link = combo("Link/Embed")) {
+        // The two items come from the spec’s own Values list, so the index is
+        // read back by text rather than assumed: a reordered list in
+        // docs/UI-SPEC.md must not silently invert what this does.
+        const int linkedAt = link->findText(tr("Linked"), Qt::MatchFixedString);
+        const int id = ed->firstSelectedPicture();
+        const Node *n = id ? Doc::find(ed->doc(), id) : nullptr;
+        QSignalBlocker block(link);
+        link->setCurrentIndex(n && n->pic.linked ? qMax(0, linkedAt)
+                                                 : (linkedAt == 0 ? 1 : 0));
+        block.unblock();
+        connect(link, &QComboBox::currentIndexChanged, this, [this, linkedAt](int i) {
+            QString error;
+            const bool linked = i == linkedAt;
+            if (!m_editor->setPictureLinked(linked, &error))
+                setHint(error);
+            else
+                setHint(linked ? tr("Linked — the drawing now reads the file on disk")
+                               : tr("Embedded — the pixels are inside the drawing"));
+        });
+    }
+    // §8's Enter Group and the curve overlay's Join, which the Pointer row
+    // does not carry.
+    onClick(button("Enter Group"), [this, ed] {
+        if (!ed->enterGroup())
+            setHint(tr("Enter Group — select a single group first"));
+    });
+    static const QVector<QPair<const char *, Editor::Boolean>> joins = {
+            {"Add", Editor::Boolean::Unite},
+            {"Subtract", Editor::Boolean::Subtract},
+            {"Intersect", Editor::Boolean::Intersect},
+            {"Exclude", Editor::Boolean::Exclude},
+            {"Divide", Editor::Boolean::Divide}};
+    for (const auto &join : joins) {
+        if (QAction *a = bar->action(QStringLiteral("Join"), QString::fromUtf8(join.first))) {
+            const Editor::Boolean op = join.second;
+            connect(a, &QAction::triggered, this, [ed, op] { ed->booleanSelection(op); });
+        }
+    }
+    onClick(button("Join"), [ed] { ed->booleanSelection(Editor::Boolean::Unite); });
+
+    // --- §7.30, the Insert Picture tool's own row --------------------------
+
+    if (rowTool == QLatin1String("insert-picture")) {
+        if (QComboBox *placement = combo("Placement")) {
+            QSignalBlocker block(placement);
+            placement->setCurrentIndex(canvas->picturePlacement() == CanvasView::Placement::Drag
+                                               ? 1
+                                               : 0);
+            block.unblock();
+            connect(placement, &QComboBox::currentIndexChanged, this, [canvas](int i) {
+                canvas->setPicturePlacement(i == 1 ? CanvasView::Placement::Drag
+                                                   : CanvasView::Placement::Click);
+            });
+        }
+        // The radio run's two members, which set what the *next* placement
+        // does — not what is already on the page.
+        if (auto *linked = button("Link / Embed", "Linked")) {
+            linked->setChecked(!canvas->pictureEmbeds());
+            connect(linked, &QAbstractButton::clicked, this,
+                    [canvas] { canvas->setPictureEmbeds(false); });
+        }
+        if (auto *embedded = button("Link / Embed", "Embedded")) {
+            embedded->setChecked(canvas->pictureEmbeds());
+            connect(embedded, &QAbstractButton::clicked, this,
+                    [canvas] { canvas->setPictureEmbeds(true); });
+        }
+        onClick(button("Browse…"), [this] {
+            const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
+            if (paths.isEmpty())
+                return;
+            m_canvas->setPendingPictures(paths);
+            setHint(paths.size() == 1
+                            ? tr("Click or drag on the page to place %1")
+                                      .arg(QFileInfo(paths.first()).fileName())
+                            : tr("%1 pictures to place — one click or drag each")
+                                      .arg(paths.size()));
+        });
+        // §7.30 #3's Picture List: a `gallery`, so a QToolButton whose menu
+        // holds the pending files in the order they will be placed, each with
+        // its own thumbnail. Choosing one moves it to the head of the queue —
+        // the one thing a queue needs to be more than a read-out. Disabled
+        // when there is nothing to place, rather than showing an empty menu.
+        if (auto *list = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Picture List")))) {
+            const QStringList pending = canvas->pendingPictures();
+            auto *menu = list->menu();
+            if (!menu) {
+                menu = new QMenu(list);
+                list->setMenu(menu);
+            }
+            menu->clear();
+            for (int i = 0; i < pending.size(); ++i) {
+                const QString path = pending.at(i);
+                QAction *a = menu->addAction(QFileInfo(path).fileName());
+                a->setProperty("specLabel", QStringLiteral("Picture List"));
+                a->setProperty("specMember", QFileInfo(path).fileName());
+                QPixmap thumb(path);
+                if (!thumb.isNull())
+                    a->setIcon(QIcon(thumb.scaled(tk("icon") * 2, tk("icon") * 2,
+                                                  Qt::KeepAspectRatio,
+                                                  Qt::SmoothTransformation)));
+                connect(a, &QAction::triggered, this, [this, path] {
+                    QStringList queue = m_canvas->pendingPictures();
+                    queue.removeAll(path);
+                    queue.prepend(path);
+                    m_canvas->setPendingPictures(queue);
+                    setHint(tr("%1 is next — click or drag on the page")
+                                    .arg(QFileInfo(path).fileName()));
+                });
+            }
+            list->setText(pending.isEmpty()
+                                  ? tr("nothing to place")
+                                  : tr("%1 (%2)")
+                                            .arg(QFileInfo(pending.first()).fileName())
+                                            .arg(pending.size()));
+            list->setEnabled(!pending.isEmpty());
+        }
+    }
+
+    // --- §7.20, the Crop tool ----------------------------------------------
+
+    if (rowTool == QLatin1String("crop")) {
+        if (auto *crop = button("Mode", "Crop to Shape")) {
+            crop->setChecked(canvas->cropMode() == CanvasView::CropMode::Crop);
+            connect(crop, &QAbstractButton::clicked, this, [this, canvas] {
+                canvas->setCropMode(CanvasView::CropMode::Crop);
+                setHint(tr("Crop to Shape — drag over a picture; Release Crop puts it back"));
+            });
+        }
+        if (auto *clip = button("Mode", "Clip to Shape")) {
+            clip->setChecked(canvas->cropMode() == CanvasView::CropMode::Clip);
+            connect(clip, &QAbstractButton::clicked, this, [this, canvas] {
+                canvas->setCropMode(CanvasView::CropMode::Clip);
+                setHint(tr("Clip to Shape — drag over anything; the object stays whole"));
+            });
+        }
+        if (auto *feather = qobject_cast<QLineEdit *>(
+                    bar->control(QStringLiteral("Feather")))) {
+            const int id = ed->firstSelectedPicture();
+            const Node *n = id ? Doc::find(ed->doc(), id) : nullptr;
+            feather->setText(QString::number(n ? qRound(n->pic.feather) : 0));
+            connect(feather, &QLineEdit::textChanged, this, [this](const QString &text) {
+                bool ok = false;
+                const qreal v = text.toDouble(&ok);
+                if (ok)
+                    m_editor->mutatePicture(tr("Feather"), QStringLiteral("feather"),
+                                            [v](Picture &p) { p.feather = qBound(0.0, v, 100.0); });
+            });
+        }
+        onClick(button("Release Crop"), [this] {
+            m_editor->releaseCrop();
+            setHint(tr("Release Crop — the whole picture is back and the clip is off"));
+        });
+        onClick(button("Select Cropped Object"), [this, ed] {
+            const int id = ed->firstSelectedPicture();
+            if (!id) {
+                setHint(tr("Select Cropped Object — no cropped picture is selected"));
+                return;
+            }
+            // The content *is* the node here: a crop narrows the picture's own
+            // crop rect rather than putting it inside a frame object, so this
+            // selects the picture and says so rather than pretending to dig
+            // into a container that does not exist.
+            ed->setSelection({id});
+            setHint(tr("The picture is the object — a crop is stored on it, not in a frame"));
+        });
     }
 }
 
@@ -1643,17 +2194,17 @@ void MainWindow::wireTextRow(const QString &rowTool)
 
     const auto button = [bar](const char *label, const char *member = nullptr) {
         return qobject_cast<QAbstractButton *>(
-                bar->control(QLatin1String(label),
-                             member ? QLatin1String(member) : QLatin1String("")));
+                bar->control(QString::fromUtf8(label),
+                             member ? QString::fromUtf8(member) : QLatin1String("")));
     };
     const auto combo = [bar](const char *label) {
-        return qobject_cast<QComboBox *>(bar->control(QLatin1String(label)));
+        return qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)));
     };
     const auto slide = [bar](const char *label) {
-        return qobject_cast<QLineEdit *>(bar->control(QLatin1String(label)));
+        return qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
     };
     const auto spin = [bar](const char *label) {
-        return bar->control(QLatin1String(label), QLatin1String(""));
+        return bar->control(QString::fromUtf8(label), QLatin1String(""));
     };
     /** Character formatting, guarded against the sync that follows it. */
     const auto charFmt = [this, canvas](const char *what,
@@ -1684,7 +2235,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
     /** A `split`'s arrow menu, so a prose Values cell can be replaced by the
      *  presets the row actually offers. */
     const auto setSplitItems = [bar](const char *label, const QStringList &items) {
-        QAction *first = bar->action(QLatin1String(label), QString());
+        QAction *first = bar->action(QString::fromUtf8(label), QString());
         auto *menu = first ? qobject_cast<QMenu *>(first->parent()) : nullptr;
         if (!menu || menu->property("itemsFilled").toBool())
             return;
@@ -1694,7 +2245,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             QAction *a = menu->addAction(item);
             // The same two properties the generated controls carry, so
             // ContextBar::action() finds these exactly as it finds those.
-            a->setProperty("specLabel", QLatin1String(label));
+            a->setProperty("specLabel", QString::fromUtf8(label));
             a->setProperty("specMember", item);
         }
     };
@@ -1719,12 +2270,35 @@ void MainWindow::wireTextRow(const QString &rowTool)
                 // "previewed in their own face" — the one thing that makes a
                 // font list usable rather than a list of names.
                 QFont f(families.at(i));
-                f.setPointSizeF(font().pointSizeF() + 1);
+                // The window font is set in pixels from the tokens, and a
+                // pixel-sized QFont answers -1 for its point size — so asking
+                // for "one point bigger" set every preview to 0 and Qt
+                // warned about it 40 times a row build.
+                if (font().pointSizeF() > 0)
+                    f.setPointSizeF(font().pointSizeF() + 1);
+                else
+                    f.setPixelSize(qMax(1, font().pixelSize() + 1));
                 box->setItemData(i, f, Qt::FontRole);
             }
             box->setMaxVisibleItems(24);
             box->setInsertPolicy(QComboBox::NoInsert);
             box->setFixedWidth(148);
+            // Each item carrying its own face is what makes the list usable,
+            // and it is also a trap: QListView asks the delegate for a size
+            // hint per item, and a distinct font per item means a distinct
+            // font engine per item — FT_New_Face once for all 700-odd
+            // families. That happens on every layout of the item view, and
+            // re-parenting the combo (which every context-row rebuild does,
+            // §6.2) re-resolves its font and relayouts the view. The row was
+            // taking minutes to swap away from a text tool.
+            //
+            // Uniform item sizes means one size hint for the whole list, and
+            // only the ~24 visible rows ever load a face. The trade is that a
+            // family taller than the first one is clipped rather than growing
+            // its row; every preview is set to the same point size, so the
+            // spread is small, and a freeze is the worse of the two.
+            if (auto *view = qobject_cast<QListView *>(box->view()))
+                view->setUniformItemSizes(true);
         }
         connect(box, &QComboBox::currentTextChanged, this,
                 [charFmt](const QString &family) {
@@ -2010,7 +2584,7 @@ void MainWindow::syncTextRow()
     if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Size"))))
         box->setCurrentText(QString::number(f.size, 'g', 4));
     const auto check = [bar](const char *label, bool on) {
-        if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QLatin1String(label)))) {
+        if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)))) {
             if (b->isCheckable())
                 b->setChecked(on);
         }
@@ -2020,7 +2594,7 @@ void MainWindow::syncTextRow()
     check("Underline", f.underline != Doc::CharFmt::NoUnderline);
     const auto member = [bar](const char *label, const char *m) {
         return qobject_cast<QAbstractButton *>(
-                bar->control(QLatin1String(label), QLatin1String(m)));
+                bar->control(QString::fromUtf8(label), QString::fromUtf8(m)));
     };
     if (auto *b = member("Script", "Superscript"))
         b->setChecked(f.script == Doc::CharFmt::Super);
@@ -2059,7 +2633,7 @@ void MainWindow::syncTextRow()
                 : (n->text.fit == Doc::TextBody::GrowFrame ? QStringLiteral("Grow")
                                                            : QStringLiteral("None"));
         for (const char *label : {"Text Fitting", "Autofit"}) {
-            if (auto *box = qobject_cast<QComboBox *>(bar->control(QLatin1String(label)))) {
+            if (auto *box = qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)))) {
                 for (int i = 0; i < box->count(); ++i) {
                     if (box->itemText(i).startsWith(fit)) {
                         box->setCurrentIndex(i);

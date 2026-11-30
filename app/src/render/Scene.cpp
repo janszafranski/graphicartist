@@ -2,6 +2,7 @@
 
 #include "Arrows.h"
 
+#include "doc/Raster.h"
 #include "doc/TextLayout.h"
 
 #include <QPainterPathStroker>
@@ -80,6 +81,27 @@ void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
     p->restore();
 }
 
+/** A picture's pixels, into its frame. The image is already cropped, cut out,
+ *  filtered and feathered by the time it gets here — Raster owns all of that —
+ *  so this is the one place the raster pipeline touches the renderer. */
+void paintPicture(QPainter *p, const Node &n, const Document *d)
+{
+    const QRectF frame(0, 0, n.w, n.h);
+    const QImage img = Raster::processed(d, n.pic, frame.size());
+    if (img.isNull()) {
+        // A linked picture whose file has gone. Drawn rather than skipped: a
+        // silently empty frame is indistinguishable from a bug.
+        p->setPen(QPen(QColor(0xc0, 0x39, 0x2b), 0));
+        p->setBrush(QColor(0xc0, 0x39, 0x2b, 24));
+        p->drawRect(frame);
+        p->drawLine(frame.topLeft(), frame.bottomRight());
+        p->drawLine(frame.topRight(), frame.bottomLeft());
+        return;
+    }
+    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p->drawImage(frame, img);
+}
+
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
               const Document *d)
 {
@@ -89,8 +111,19 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     const qreal alpha = opacity * qBound(0.0, n.opacity, 1.0);
 
     if (n.type == NodeType::Group) {
+        // A group's clip is in the group's own local space, so it has to be set
+        // under `world` and before the children — which is also why the clip
+        // lives on the node rather than being a property of the picture.
+        const QPainterPath clip = n.clipPath();
+        if (!clip.isEmpty()) {
+            p->save();
+            p->setWorldTransform(world, false);
+            p->setClipPath(clip, Qt::IntersectClip);
+        }
         for (const Node &c : n.children)
             paintOne(p, c, world, alpha, d);
+        if (!clip.isEmpty())
+            p->restore();
         return;
     }
 
@@ -108,6 +141,9 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     p->setOpacity(alpha);
     p->setWorldTransform(world, false);
 
+    if (const QPainterPath clip = n.clipPath(); !clip.isEmpty())
+        p->setClipPath(clip, Qt::IntersectClip);
+
     // The fill goes down first and unclipped: an inside-aligned stroke must not
     // take the fill with it. Glyphs are filled by exactly this code, which is
     // what gets text a gradient fill for free.
@@ -116,6 +152,12 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
         p->setBrush(n.fill.brush(bounds));
         p->drawPath(shape);
     }
+
+    // Pixels sit between the fill and the stroke: the fill shows through a
+    // cut-out or a transparent PNG as a backdrop, and the outline the Line
+    // panel gives a photograph is drawn on top of it rather than under it.
+    if (n.type == NodeType::Picture)
+        paintPicture(p, n, d);
 
     const QPen pen = penFor(n, bounds);
     if (pen.style() != Qt::NoPen) {
@@ -197,6 +239,12 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol)
         // frame can be picked up at all. Artistic text and text on a path are
         // hit by their inked box, for the same reason.
         return TextLayout::bounds(n).adjusted(-edge, -edge, edge, edge).contains(local);
+    case NodeType::Picture:
+        // The frame, not the opaque pixels. A cut-out photograph is still
+        // grabbable by the empty corner it used to fill, which is deliberate:
+        // the alternative is an object you can see a handle of and cannot
+        // click (FORMATS §16.5).
+        return QRectF(0, 0, n.w, n.h).adjusted(-edge, -edge, edge, edge).contains(local);
     case NodeType::Group:
         break;
     }

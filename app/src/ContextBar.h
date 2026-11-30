@@ -4,6 +4,7 @@
 
 #include <QStringList>
 #include <QVector>
+#include <QSet>
 #include <QWidget>
 
 class QHBoxLayout;
@@ -57,6 +58,13 @@ public:
      *  inert" is a list rather than a vibe. */
     QStringList controlLabels() const;
 
+    /** Labels that something has successfully looked up through control() or
+     *  action() since this row was built. The wiring runs during the build, so
+     *  a label missing from this set is a control nobody could reach — which
+     *  is how a lookup that silently fails (a UTF-8 label asked for as Latin-1,
+     *  say) becomes a test failure rather than a widget that does nothing. */
+    QStringList claimedLabels() const;
+
 protected:
     void resizeEvent(QResizeEvent *e) override;
     /** The popup hands its borrowed widgets back when it closes. */
@@ -79,6 +87,7 @@ private:
     QToolButton *m_chevron = nullptr;
     QVector<Item> m_items;
     QStringList m_collapsed;
+    mutable QSet<QString> m_claimed;
     QWidget *m_popup = nullptr;
     bool m_laying = false;
 };

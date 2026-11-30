@@ -928,7 +928,7 @@ QVector<Paint> paints(const QString &name, const QVector<QColor> &document)
     for (int i = 0; i < steps; ++i)
         hues.push_back(QColor::fromHslF(qreal(i) / steps, 0.72, 0.5));
 
-    if (name == QLatin1String("Themed — Warm")) {
+    if (name == QStringLiteral("Themed — Warm")) {
         QVector<QColor> warm;
         for (const QColor &c : hues) {
             const qreal h = c.hslHueF();
@@ -939,7 +939,7 @@ QVector<Paint> paints(const QString &name, const QVector<QColor> &document)
             warm.push_back(QColor::fromHslF(0.08, 0.5, 0.2 + 0.15 * i));
         return ramp(warm, {0.28, 0.44, 0.6, 0.78});
     }
-    if (name == QLatin1String("Themed — Cool")) {
+    if (name == QStringLiteral("Themed — Cool")) {
         QVector<QColor> cool;
         for (const QColor &c : hues) {
             const qreal h = c.hslHueF();

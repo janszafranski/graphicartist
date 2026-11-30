@@ -332,6 +332,27 @@ function readContextToolbars() {
 
 // ------------------------------------------------- overlays and object bar ---
 
+// A §8 segment carries two kinds of parenthetical: a guide reference —
+// "(g. 115)" — and the control's own value list — "(B/W, Logo, Photo)". The
+// §7 tables have a Values column to put the second in; §8 has only prose, so
+// it has to be read out of the cell. Dropping it was silent: a `split` with
+// no values builds an arrow menu holding one disabled entry, and a `drop`
+// with no values builds a combo holding one placeholder, so everything
+// looked present and nothing could be wired to it.
+function overlayValues(seg, type) {
+  // Only the types that have members: "Objects `label` (count)" describes its
+  // own content, it does not list values.
+  if (!['split', 'drop', 'combo', 'radio'].includes(type)) return null;
+  const after = seg.slice(seg.lastIndexOf('`') + 1);
+  for (const m of after.matchAll(/\(([^)]*)\)/g)) {
+    const inner = m[1].trim();
+    if (/^g\.\s*\d/.test(inner)) continue; // a guide reference
+    if (!inner) continue;
+    return inner;
+  }
+  return null;
+}
+
 function readOverlays() {
   const t = tableOf('8');
   return t.rows
@@ -362,6 +383,7 @@ function readOverlays() {
               .trim(),
             type: code(seg)[0] ?? null,
             count: p.count,
+            values: overlayValues(seg, code(seg)[0] ?? null),
             raw: seg,
           };
         }),

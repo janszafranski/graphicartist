@@ -1599,6 +1599,132 @@ const ICONS = {
     ],
   ],
 
+  /* The `Mode` runs. Four different rows declare a control called "Mode" —
+   * Crop, Shape Builder, Rotate and Replicate — so these are keyed by member
+   * rather than by the run's label, and each pair has to be legible against
+   * the other members of its own run rather than against all six. */
+  "mode-crop-shape": [
+    "mode",
+    "Crop to shape",
+    "Trims the frame to the shape; what is outside is gone until Release Crop",
+    [
+      p("b", "M4.5 1.5v10h10"),
+      p("b", "M1.5 4.5h10v10"),
+      l("a", 1.5, 14.5, 14.5, 1.5),
+    ],
+  ],
+  "mode-clip-shape": [
+    "mode",
+    "Clip to shape",
+    "Hides what is outside the shape; the object stays whole underneath",
+    [
+      r("a", 2, 2, 12, 12, 0, DASH),
+      r("b", 5.5, 5.5, 8, 8, 1),
+      p("af", "M6.5 6.5h6v6h-6z"),
+    ],
+  ],
+  "mode-add": [
+    "mode",
+    "Add",
+    "Unites the operands into one shape",
+    [c("b", 6, 8, 4), c("b", 10, 8, 4), p("af", "M6 4.2A4 4 0 0 1 6 11.8 4 4 0 0 1 6 4.2z")],
+  ],
+  "mode-subtract": [
+    "mode",
+    "Subtract",
+    "Takes the upper operand out of the lower one",
+    [c("b", 6, 8, 4), c("a", 10, 8, 4, DASH), p("af", "M4.4 4.9A4 4 0 0 0 4.4 11.1z")],
+  ],
+  "mode-rotate": [
+    "mode",
+    "Rotate",
+    "Drag rotates the object about its centre",
+    [p("b", "M3 8a5 5 0 1 1 2 4"), p("af", "M1.2 6.4 4.8 6.4 3 9.5z"), c("af", 8, 8, 1.4)],
+  ],
+  "mode-shear": [
+    "mode",
+    "Shear",
+    "Drag slants the object",
+    [p("b", "M5.5 3.5h8l-3 9h-8z"), l("a", 2.5, 12.5, 5.5, 3.5, DASH)],
+  ],
+
+  "mode-replicate-count": [
+    "mode",
+    "Replicate by count",
+    "The grid is given as a number of rows and columns",
+    [
+      r("b", 2.5, 2.5, 4, 4),
+      r("b", 9.5, 2.5, 4, 4),
+      r("b", 2.5, 9.5, 4, 4),
+      r("af", 9.5, 9.5, 4, 4),
+    ],
+  ],
+  "mode-replicate-spacing": [
+    "mode",
+    "Replicate by spacing",
+    "The grid is given as the gap between copies",
+    [
+      r("b", 1.5, 5.5, 4, 5),
+      r("b", 10.5, 5.5, 4, 5),
+      l("a", 6.5, 8, 9.5, 8),
+      p("af", "M6.5 6.5 6.5 9.5 5 8z"),
+      p("af", "M9.5 6.5 9.5 9.5 11 8z"),
+    ],
+  ],
+
+  /* The three raster studios of §13, reached from §8's Picture overlay. */
+  "pic-cutout": [
+    "act",
+    "Cutout",
+    "Opens the Cutout studio to remove a background",
+    [
+      p("b", "M3 3 8 8.5"),
+      p("b", "M13 3 8 8.5"),
+      c("b", 5, 12, 2.2),
+      c("b", 11, 12, 2.2),
+      c("af", 8, 8.5, 1.2),
+    ],
+  ],
+  "pic-filters": [
+    "act",
+    "Photo Filters",
+    "Opens the Photo Filters studio",
+    [r("b", 2.5, 3.5, 11, 9, 1), c("af", 5.8, 7, 1.8), c("a", 9.2, 9.5, 2.6)],
+  ],
+  "pic-autotrace": [
+    "act",
+    "AutoTrace",
+    "Traces the picture into editable curves",
+    [
+      p("b", "M2.5 12.5C2.5 5 13.5 11 13.5 3.5"),
+      r("af", 1, 11, 3, 3),
+      r("af", 12, 2, 3, 3),
+      c("a", 8, 8.4, 1.4),
+    ],
+  ],
+  "pic-replace": [
+    "act",
+    "Replace picture",
+    "Shows a different file in the same frame",
+    [
+      r("b", 2.5, 3.5, 11, 9, 1),
+      p("bf", "M3.5 11.5 6.5 7.5 9 10.5 10.5 9 12.5 11.5z"),
+      p("a", "M9.5 1.5h4.5v4.5"),
+      l("a", 14, 1.5, 9.5, 6),
+    ],
+  ],
+  "pic-reset-crop": [
+    "act",
+    "Reset crop",
+    "Gives the whole picture back",
+    [
+      r("a", 2, 2, 12, 12, 0, DASH),
+      r("b", 5.5, 5.5, 5, 5),
+      l("a", 5.5, 5.5, 2, 2),
+      l("a", 10.5, 10.5, 14, 14),
+    ],
+  ],
+
   "apply-both": [
     "mode",
     "Apply to line and fill",

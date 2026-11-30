@@ -1,0 +1,129 @@
+#pragma once
+
+#include "Doc.h"
+
+#include <QImage>
+#include <QSizeF>
+#include <QString>
+#include <QVector>
+
+// Raster pictures and the photo-filter pipeline — docs/FORMATS.md §16.
+//
+// Two rules hold the whole of section G together:
+//
+//   · **nothing writes to the source.** A crop, a cutout and a filter stack are
+//     all stored as instructions over the original bytes, which is what makes
+//     them reversible after a save-and-reopen rather than only inside one
+//     session's undo stack. The Cutout and Photo Filters studios therefore have
+//     a Reset that genuinely resets.
+//   · **the result is cached, the instructions are stored.** processed() is
+//     called once per paint per picture, so it keys a small LRU on
+//     Picture::digest() — which is why a parameter drag in the studio re-runs
+//     the stack and a pan does not.
+namespace Raster {
+
+// ----------------------------------------------------------- declarations ---
+
+/** One parameter of a filter. The studio's control stack is generated from
+ *  these, so adding a filter adds its controls with no UI code. */
+struct Param
+{
+    QString id;
+    QString label;
+    qreal min = 0;
+    qreal max = 100;
+    qreal def = 0;
+    qreal step = 1;
+};
+
+/** A filter's declaration: its name, which tab of the studio it appears on,
+ *  and its parameters. */
+struct Decl
+{
+    QString id;
+    QString label;
+    QString group; // "Adjustments" | "Effects"
+    QVector<Param> params;
+};
+
+/** Every filter, in the order the studio lists them. */
+const QVector<Decl> &filters();
+const Decl *filter(const QString &id);
+
+/** The declared default for one parameter, or 0 when either is unknown. This
+ *  is what Doc::Filter::param() falls back to, so a filter stored with only
+ *  the parameters the user moved still reads complete. */
+qreal defaultParam(const QString &filterId, const QString &paramId);
+
+/** A filter with its declared defaults and no mask. */
+Doc::Filter make(const QString &filterId);
+
+// ------------------------------------------------------------- the pixels ---
+
+/** The source pixels, undecorated: a linked picture read from disk, an
+ *  embedded one decoded from @a d's asset store. A null image means the source
+ *  could not be read, which is a state the renderer draws rather than hides. */
+QImage source(const Doc::Document *d, const Doc::Picture &pic);
+
+/** The source with the cutout mask, the crop and the enabled filters applied —
+ *  what goes on the page. @a frame is the node's w × h, needed only to turn
+ *  the feather from document pixels into source pixels. */
+QImage processed(const Doc::Document *d, const Doc::Picture &pic,
+                 const QSizeF &frame = QSizeF());
+
+/** One filter over @a img in place, mask included. */
+void apply(QImage *img, const Doc::Filter &f);
+
+/** A Gaussian-ish blur by three box passes. Separable and in place; @a radius
+ *  is in pixels and 0 is a no-op. Exposed because the Cutout studio feathers
+ *  its mask with it. */
+void blur(QImage *img, qreal radius);
+
+// ------------------------------------------------------------- the assets ---
+
+/** Put @a bytes in @a d's asset store and answer its key. Content-addressed,
+ *  so storing the same bytes twice stores them once. */
+QString store(Doc::Document *d, const QByteArray &bytes, const QString &extension);
+
+/** Encode @a img as PNG and store it. */
+QString storeImage(Doc::Document *d, const QImage &img);
+
+/** Read @a path into a picture, @a linked or embedded, sized at its natural
+ *  size in document pixels. False with @a error set when the file is not an
+ *  image this build can decode. */
+bool load(Doc::Document *d, const QString &path, bool linked, Doc::Picture *out,
+          QSizeF *naturalSize, QString *error);
+
+/** Natural size in document pixels: the pixel size at the image's own dpi,
+ *  which is what "insert at 100%" has to mean for a photograph. */
+QSizeF naturalSize(const Doc::Picture &pic);
+
+// ------------------------------------------------------------- the cutout ---
+
+/** One dab of a Cutout brush, in source-image pixel coordinates. */
+struct Dab
+{
+    QPointF at;
+    qreal radius = 12;
+    bool keep = true;
+};
+
+/** The Cutout studio's mask: an 8-bit alpha image the size of the source,
+ *  grown out from the keep and discard dabs by colour similarity.
+ *
+ *  @a tolerance is the studio's Grow Tolerance, 0–100: 0 paints only what the
+ *  brush covered, 100 floods the whole connected region of similar colour.
+ *  @a feather softens the result's edge by that many pixels.
+ *
+ *  Pixels neither run reached stay **opaque**, so a cutout with one discard
+ *  stroke removes a background and leaves everything else — which is the way
+ *  round that makes a single stroke useful. */
+QImage cutoutMask(const QImage &source, const QVector<Dab> &dabs, qreal tolerance,
+                  qreal feather);
+
+// -------------------------------------------------------------- the cache ---
+
+void clearCache();
+int cacheCount();
+
+} // namespace Raster

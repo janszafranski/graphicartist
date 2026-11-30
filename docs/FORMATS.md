@@ -996,3 +996,216 @@ option we set three calls earlier.
 - **Pasting formatted text** from another application. Ctrl+V takes plain text,
   which is said out loud rather than dropping formatting silently.
 - **Text as a clipping shape**, and effects on text, which wait on §H.
+
+---
+
+## 16. Pictures and raster
+
+Section G. A placed photograph, the two things that cut it down (crop and
+cutout), and the filter stack that colours it. The whole section rests on one
+rule, and every decision below is a consequence of it:
+
+> **Nothing ever writes to the source pixels.** A crop, a cutout mask and a
+> filter stack are stored as instructions *over* the original bytes. That is
+> what makes them reversible after a save and a reopen rather than only inside
+> one session's undo stack — and it is why the studios can have a Reset that
+> genuinely resets.
+
+The price is paid at paint time: the stack has to be re-run to know what the
+picture looks like. §16.6 is how that is made affordable.
+
+### 16.1 The model
+
+A picture is a `Node` of type `Picture`. Its frame on the page is the node's
+`w` × `h`, exactly like a rect's, which is the reason every transform,
+alignment, distribution, layer and page operation in the application already
+works on one — none of them was changed for section G.
+
+`Doc::Picture` holds only what is particular to a raster:
+
+| | |
+| --- | --- |
+| `linked`, `source` | a linked picture reads `source` at paint time, so editing the file on disk updates the drawing. An embedded one carries its bytes in the document and keeps `source` for the Images strip and for Replace. |
+| `asset` | key into `Document::assets` for an embedded picture's encoded bytes. |
+| `pixelSize`, `dpi` | the source's own dimensions. `naturalSize()` resolves them into document pixels, which is what "insert at 100%" has to mean for a photograph. |
+| `crop` | the part of the source that shows, in **image units**: `(0,0)-(1,1)` is all of it. |
+| `feather` | §7.20 #3, in document pixels. The crop edge fades out over this distance. |
+| `mask` | the Cutout studio's result: an alpha mask over the **source**, as an asset key. |
+| `filters` | the Photo Filters stack, in application order. |
+
+Two of those are worth their own paragraph.
+
+**`crop` is in image units, and cropping composes.** `Editor::cropSelection`
+maps the dragged rectangle into the picture's *own* frame — through the inverse
+world transform, so a rotated photograph crops along its own edges rather than
+along the screen's — then narrows `crop` as a sub-rectangle of the old one and
+moves `w`, `h` and the transform's translation to match. Composing rather than
+replacing is what lets a crop be cropped again; moving the translation to where
+the kept pixels already were is what stops a crop from looking like a move.
+`releaseCrop` inverts it by dividing the frame back out, so the kept part does
+not shift.
+
+**`mask` is over the source, not over the crop.** Cropping after a cutout
+therefore does not invalidate it, and the two can be applied in either order.
+
+### 16.2 Assets are content-addressed
+
+`Document::assets` is a `QMap<QString, QByteArray>` keyed by a hash of the bytes
+themselves. Content-addressed for two reasons, and both of them matter in
+practice:
+
+- placing one photograph twice stores it once;
+- an undo snapshot of a drawing full of photographs copies a map of **shared**
+  `QByteArray`s rather than the pixels. The command stack is snapshot-based
+  (§4), so without this a 20-megapixel import would have made every subsequent
+  edit cost 80 MB.
+
+`collectAssets()` drops assets nothing references. It runs **on save, not on
+every edit** — an undone delete has to be able to bring its pixels back.
+
+### 16.3 Clip is not crop
+
+`Node::clip` is a local-space outline the node is drawn through, empty for none.
+It applies to any node, including a group, and it changes no geometry at all.
+
+That is the whole of the Crop tool's two modes (§7.20 #1):
+
+| | Crop to Shape | Clip to Shape |
+| --- | --- | --- |
+| What it edits | the picture's own `crop`, plus `w`, `h` and the translation | `clip` only |
+| What it works on | a picture | anything, picture or not |
+| Reversible by | Release Crop | Release Crop |
+| Geometry after | smaller | **byte-identical** |
+
+A test asserts that last row exactly rather than approximately, because "live"
+is precisely the claim that the object was not touched.
+
+### 16.4 The filter stack
+
+`Doc::Filter` stores a filter's `id`, whether it is `enabled`, and **only the
+parameters that differ from the declared default** — `Filter::param()` falls
+back to `Raster::defaultParam`, so a stack written by an older build reads
+complete. The parameter map is a `QMap`, not a `QHash`: the `.jai` writer
+iterates it, and a reproducible file needs a deterministic order.
+
+Filters are **declared**, not coded into the UI: `Raster::filters()` returns a
+table of `Decl`s, each with its group, label and `Param` list, and the studio's
+control stack is generated from it. Adding a filter adds its controls with no
+interface code — the same move as the context toolbar being generated from §7.
+
+Gradient-mask blending (a filter that fades in across the picture instead of
+applying flat) stores its axis in the picture's own bounding-box units, exactly
+like a gradient's (§13). So it survives a crop, a resize and a rotation with
+nothing to recompute.
+
+### 16.5 The cutout
+
+`Raster::cutoutMask` floods out from the keep and discard dabs by colour
+similarity. Two decisions in it are not obvious and both were chosen
+deliberately:
+
+- **Every dab is seeded before the flood runs**, rather than one stroke being
+  grown at a time. Where a keep run and a discard run meet they then stop at
+  each other, instead of whichever ran first taking the whole region.
+- **Pixels neither run reached stay opaque.** One discard stroke therefore
+  removes a background and leaves everything else, which is the way round that
+  makes a single stroke useful.
+
+The studio's Output Type picks what is stored, and the two options are not a
+quality setting:
+
+- *Alpha-edged* stores the mask as an asset and sets `Picture::mask`.
+- *Vector-cropped* traces the mask's edge (§17, with the B/W profile and no
+  smoothing to speak of — this is a cut line, not a drawing) and stores it as
+  `Node::clip`. The edge is then editable with the Node tool.
+
+### 16.6 Caching, and what is derived
+
+Three things are **derived, not stored**, for the same reason node types and
+text overflow are (§12.1, §15.1): state that is computed cannot go stale.
+
+- the processed pixels — source, mask, crop, feather and the enabled filters;
+- the natural size, from `pixelSize` and `dpi`;
+- a picture's hit-test outline, which is just its frame.
+
+`Raster::processed()` is called once per picture per paint, so it keys a small
+LRU cache on `Picture::digest()` — a hash of everything that changes the
+pixels. `digest()` deliberately **excludes the frame size**, so scaling a
+picture on the page does not re-run its filter stack; the scale is applied by
+the painter. The consequence to know about: a parameter drag in the studio
+re-runs the stack, which is the point, and panning does not.
+
+### 16.7 In the files
+
+**`.jai`.** Assets are separate zip entries under `assets/<key>`, not base64
+inside `document.json` — so unzipping a drawing gets the original photographs
+back as files. The reader takes assets from the zip entries themselves rather
+than from an index, which means an entry added by hand is picked up and a
+stale index cannot disagree with the archive. Picture state is a `picture`
+object on the node, and every field is omitted at its default: an uncropped,
+unmasked, unfiltered picture writes three keys.
+
+**SVG out.** A picture becomes an `<image>` carrying the **processed** pixels
+as a data URI, not the source. SVG has no way to express our filter stack, and
+a reader that ignored it would show a different picture from the one on the
+page. A linked picture writes its path instead, which is the one case where
+SVG's model and ours agree.
+
+**SVG in.** `href` and `xlink:href`, the same two spellings as a gradient's and
+for the same reason — SVG 2 says one, everything written before it says the
+other, and a namespace-aware reader only answers to the second by its namespace
+URI.
+
+### 16.8 Convert to Picture
+
+`Format ▸ Convert to Picture` flattens the selection to an embedded raster in
+the same box the shape occupied. It renders at **2×** and stores the pixel size,
+which is the one decision worth pinning down: a 1:1 flatten looks soft the
+moment you zoom to 200%.
+
+### 16.9 What §G still does not do
+
+- **The clone brush and the retouch tools** in the Photo Filters studio.
+  Retouching edits pixels rather than a description of an edit, so it is the
+  one genuinely destructive thing in section G; `FilterStudio::retouched()`
+  exists and answers separately, and nothing calls it yet.
+- **Tilt Shift and Split Tone** are declared and parameterised but blur and
+  tone flat rather than along an axis.
+- **Per-layer and per-page picture resolution** on export — everything exports
+  at the document's own scale.
+- **Tablet pressure and the Pressure panel** (§G's fifth line) belong to the
+  brush engine, not to pictures, and are not in.
+
+---
+
+## 17. AutoTrace
+
+Bitmap to editable vectors. One pipeline, and §13's three profiles differ only
+in how its first stage reduces the image and how hard the last two smooth:
+
+1. **Reduce** to a small set of flat colours — a luminance threshold for B/W, a
+   median-cut palette for Logo and Photo. Photo blurs first, so a noisy
+   photograph does not become ten thousand islands.
+2. **Trace** each colour's region boundaries by marching squares. Every
+   boundary is walked on the lattice *between* pixels rather than through their
+   centres, which is what leaves no gaps between neighbouring regions — the
+   failure mode that makes a traced logo show the page through its own seams.
+3. **Simplify** each polygon with Douglas–Peucker, so a 4,000-point staircase
+   becomes a few dozen corners.
+4. **Fit** curves through what is left, with the same fitter the Pencil uses.
+   That is why a traced edge is editable with the Node tool and looks like
+   something that was drawn.
+
+`cornerAngle` is the parameter that earns its place: a vertex turning by more
+than it is treated as a **corner** and fitted as one rather than smoothed
+through. Without it the right angles of a rectangular region come out rounded
+and the traced shape bulges past the pixels it came from.
+
+Regions are emitted **largest first**, so a background sits behind the detail it
+surrounds with no z-order pass. `Trace::node()` returns them as one group sized
+to the picture's frame and carrying the picture's own transform, so the result
+lands over the photograph it came from even when that photograph is rotated.
+
+Nothing is traced until Trace is pressed. Tracing a photograph is seconds of
+work, so it does not happen on every slider move; the studio says so in its
+footer, and a test asserts the result is empty before the button is used.

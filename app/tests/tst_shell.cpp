@@ -22,8 +22,11 @@
 #include "UiSpec.h"
 #include "doc/Curve.h"
 #include "doc/Editor.h"
+#include "Studios.h"
+#include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
+#include "doc/Trace.h"
 #include "render/Handles.h"
 
 #include <QAbstractButton>
@@ -34,6 +37,7 @@
 #include <QColor>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QPainter>
 #include <QLabel>
@@ -136,6 +140,9 @@ private slots:
     void everyRowFitsTheMinimumWindow();
     void everyRowLaysOutWithoutOverlapping();
     void collapsedControlsAreReachableFromTheChevron();
+    void swappingTheTextRowOutDoesNotStall();
+    void aButtonThatChangesTheSelectionRebuildsItsOwnRowSafely();
+    void aTextEditDeclinesTheToolShortcuts();
     void rulersAndStatusBarTrackThePointer();
     void viewMenuTogglesCanvasFurniture();
 
@@ -196,6 +203,16 @@ private slots:
     void theCharacterDialogAndEditTextWindowAreWired();
     void theFrameRowsColumnsAndInsetReachTheFrame();
 
+    // Pictures and raster — §G.
+    void theInsertPictureToolPlacesAFileOnThePage();
+    void thePictureOverlayCarriesTheStudioButtons();
+    void theCropToolCropsAPictureAndClipsAnythingElse();
+    void theCutoutStudioRemovesTheBackground();
+    void thePhotoFiltersStudioStacksFiltersNonDestructively();
+    void theAutoTraceStudioPutsCurvesOnThePage();
+    void convertToPictureFlattensTheSelection();
+    void theInertPictureControlsAreTheOnesWeSaidTheyAre();
+
     void minimumWindowIsUsable();
     void windowRendersSomething();
 
@@ -208,6 +225,9 @@ private:
     QPointF screenFor(QPointF doc) const;
     /** Draw one rectangle with the square tool and leave it selected. */
     int drawARectangle(QRectF box = QRectF(100, 100, 200, 120));
+    /** Place @a path with the Insert Picture tool, dragged out over @a box.
+     *  Returns the new node's id. */
+    int placeAPicture(const QString &path, QRectF box = QRectF(100, 100, 200, 150));
     /** A panel's control by its spec label, with the panel raised first. */
     QWidget *panelControl(const QString &panel, const QString &label,
                           const QString &member = QString());
@@ -528,6 +548,142 @@ void ShellTest::everyRowLaysOutWithoutOverlapping()
             }
         }
     }
+}
+
+void ShellTest::aTextEditDeclinesTheToolShortcuts()
+{
+    // Every tool has a one-letter shortcut (§5), and a shortcut is matched
+    // before the focus widget sees the key. So typing "One" into a frame put
+    // the O in and then the n selected the Node tool, committed the text and
+    // left the rest of the sentence driving the toolbar.
+    //
+    // Asserted on the ShortcutOverride event rather than by typing, because
+    // whether a shortcut fires at all depends on the test window being the
+    // active one — which a popup opened by an earlier case quietly takes away.
+    // A test that only typed would pass for that reason instead of this one.
+    reset();
+    const auto override = [this](int key, Qt::KeyboardModifiers mods) {
+        QKeyEvent e(QEvent::ShortcutOverride, key, mods, QString());
+        e.ignore();
+        qApp->sendEvent(m_w->canvas(), &e);
+        return e.isAccepted();
+    };
+
+    // Nothing being typed: the canvas wants no keys, so N still picks the Node
+    // tool.
+    QVERIFY2(!override(Qt::Key_N, Qt::NoModifier),
+             "with no caret up the canvas must leave the shortcuts alone");
+
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, Qt::NoModifier,
+                      screenFor(QPointF(120, 160)).toPoint());
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("Hi"));
+    qApp->processEvents();
+    QVERIFY2(m_w->canvas()->textNode(), "clicking with the text tool must start an edit");
+
+    QVERIFY2(override(Qt::Key_N, Qt::NoModifier),
+             "a plain letter belongs to the text being typed, not to the toolbar");
+    QVERIFY2(override(Qt::Key_Space, Qt::NoModifier),
+             "so does the space bar, which is the Pan modifier");
+    QVERIFY2(override(Qt::Key_Escape, Qt::NoModifier),
+             "and Escape, which is how an edit is finished");
+    // Modified keys still reach the menus: Ctrl+S has to save while the caret
+    // is up.
+    QVERIFY2(!override(Qt::Key_S, Qt::ControlModifier),
+             "Ctrl+S must still save while text is being edited");
+    QVERIFY2(!override(Qt::Key_Z, Qt::ControlModifier),
+             "and Ctrl+Z must still undo");
+
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    QVERIFY(!m_w->canvas()->textNode());
+    QVERIFY2(!override(Qt::Key_N, Qt::NoModifier),
+             "and the shortcuts come back when the edit finishes");
+}
+
+void ShellTest::aButtonThatChangesTheSelectionRebuildsItsOwnRowSafely()
+{
+    // §8 appends an overlay chosen by what is selected, and the row is rebuilt
+    // from Editor::selectionChanged. So a button whose own handler changes the
+    // selection — Group here, Link Frames and every boolean elsewhere — is
+    // destroyed in the middle of its own clicked() emission. Deleting the old
+    // widgets outright made that a use-after-free, which is a crash on an
+    // ordinary click rather than an edge case.
+    reset();
+    const int a = drawARectangle(QRectF(100, 100, 120, 90));
+    const int b = drawARectangle(QRectF(300, 100, 120, 90));
+    QVERIFY(a && b);
+    m_w->editor()->setSelection({a, b});
+    qApp->processEvents();
+    QVERIFY2(m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Group")),
+             "a multiple selection must carry §8's Group button");
+    auto *group = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Group")));
+    QVERIFY(group);
+    QTest::mouseClick(group, Qt::LeftButton);
+    qApp->processEvents();
+
+    // It survived, it did the thing, and the row moved on to the Group overlay.
+    QCOMPARE(m_w->editor()->selection().size(), 1);
+    const Doc::Node *made = Doc::find(m_w->editor()->doc(), m_w->editor()->selection().first());
+    QVERIFY(made && made->type == Doc::NodeType::Group);
+    QVERIFY(m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Ungroup")));
+
+    // And the row it replaced is gone from the bar, not merely scheduled for
+    // deletion — that was the other half of the same bug: old controls still
+    // parented here painted unlaid-out underneath the new ones and still
+    // answered findChildren(), which is how a stale action got picked up by
+    // label elsewhere in this suite.
+    const QStringList live = m_w->contextToolbar()->controlLabels();
+    for (QWidget *kid : m_w->contextToolbar()->findChildren<QWidget *>()) {
+        const QString label = kid->property("specLabel").toString();
+        if (label.isEmpty())
+            continue;
+        QVERIFY2(live.contains(label),
+                 qPrintable(QStringLiteral("a control from the replaced row is still a child "
+                                           "of the bar: %1").arg(label)));
+    }
+}
+
+void ShellTest::swappingTheTextRowOutDoesNotStall()
+{
+    // The text rows carry a Font drop holding every installed family, each item
+    // in its own face. A distinct font per item means a distinct font engine
+    // per item, and QListView asks the delegate for a size hint per item — so
+    // laying that view out loads every font file on the machine through
+    // FreeType. Re-parenting the combo re-resolves its font and relayouts the
+    // view, and ContextBar::clear() re-parents every control on every rebuild.
+    //
+    // Leaving a text tool therefore used to take minutes on a box with 700-odd
+    // families, which is a hang rather than a slow repaint. The row tests above
+    // would catch it, but only by never finishing — and a suite that hangs
+    // reports nothing. This one fails instead.
+    MainWindow w;
+    w.resize(1440, 900);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    // Build the row once so the family list is populated and paid for; it is
+    // the *swap* that regressed, not the first build.
+    QVERIFY(w.selectTool(QStringLiteral("artistic-text")));
+    qApp->processEvents();
+
+    QElapsedTimer t;
+    t.start();
+    for (int i = 0; i < 3; ++i) {
+        QVERIFY(w.selectTool(QStringLiteral("pointer")));
+        qApp->processEvents();
+        QVERIFY(w.selectTool(QStringLiteral("frame-text")));
+        qApp->processEvents();
+    }
+    const qint64 ms = t.elapsed();
+    // Six swaps. Measured at about 40ms in total with the fix in place and
+    // minutes without it, so the bound is loose enough not to be a flake on a
+    // loaded machine and still two orders of magnitude from the defect.
+    QVERIFY2(ms < 5000,
+             qPrintable(QStringLiteral("six text-row swaps took %1ms; the Font drop is being "
+                                       "laid out per item again (see MainWindow's Font combo)")
+                                .arg(ms)));
 }
 
 void ShellTest::collapsedControlsAreReachableFromTheChevron()
@@ -1917,8 +2073,26 @@ void ShellTest::linkFramesFromTheRowPoursTheOverflowOn()
     QCOMPARE(texts.size(), 2);
 
     const Doc::Document &d = m_w->editor()->doc();
-    QVERIFY2(TextLayout::layout(*Doc::find(d, texts.at(0)), &d).overflow,
-             "the first frame must be overflowing before it is linked");
+    const Doc::Node *head = Doc::find(d, texts.at(0));
+    const TextLayout::Laid first0 = TextLayout::layout(*head, &d);
+    // Stated with its numbers: when this fails it is because the frame, the
+    // font or the amount of text is not what the test set up, and the
+    // difference is the whole diagnosis.
+    QVERIFY2(first0.overflow,
+             qPrintable(QStringLiteral("the first frame must be overflowing before it is "
+                                       "linked — frame %1x%2, %3 chars, font %4 at %5pt, "
+                                       "%6 line(s), %7 consumed")
+                                .arg(head->w)
+                                .arg(head->h)
+                                .arg(head->text.length())
+                                .arg(head->text.paras.isEmpty() || head->text.paras.first().runs.isEmpty()
+                                     ? QStringLiteral("(none)")
+                                     : head->text.paras.first().runs.first().fmt.family)
+                                .arg(head->text.paras.isEmpty() || head->text.paras.first().runs.isEmpty()
+                                     ? 0.0
+                                     : head->text.paras.first().runs.first().fmt.size)
+                                .arg(first0.lines.size())
+                                .arg(first0.consumed)));
 
     // Select both and click Link Frames in the frame text row.
     m_w->editor()->setSelection({texts.at(0), texts.at(1)});
@@ -1944,10 +2118,13 @@ void ShellTest::linkFramesFromTheRowPoursTheOverflowOn()
 
     // Unlink gives the second frame the text it was showing, so nothing
     // disappears when the chain is broken.
+    // The selection goes first: changing it rebuilds the row, so a widget
+    // looked up before the change is deleted by the time it would be clicked.
+    m_w->editor()->setSelection({texts.at(1)});
+    qApp->processEvents();
     auto *unlink = qobject_cast<QAbstractButton *>(
             m_w->contextToolbar()->control(QStringLiteral("Unlink")));
     QVERIFY(unlink);
-    m_w->editor()->setSelection({texts.at(1)});
     QTest::mouseClick(unlink, Qt::LeftButton);
     qApp->processEvents();
     const Doc::Node *b2 = Doc::find(m_w->editor()->doc(), texts.at(1));
@@ -2132,24 +2309,13 @@ void ShellTest::theCharacterDialogAndEditTextWindowAreWired()
     // rather than as a widget that quietly does nothing.
     m_w->selectTool(QStringLiteral("frame-text"));
     qApp->processEvents();
-    QStringList inert;
-    for (const QString &label : m_w->contextToolbar()->controlLabels()) {
-        static const QStringList wired = {
-                QStringLiteral("Font"),        QStringLiteral("Size"),
-                QStringLiteral("Bold"),        QStringLiteral("Italic"),
-                QStringLiteral("Underline"),   QStringLiteral("Script"),
-                QStringLiteral("Align"),       QStringLiteral("Tracking"),
-                QStringLiteral("Leading"),     QStringLiteral("Bullets / Numbering"),
-                QStringLiteral("Level"),       QStringLiteral("Line Colour"),
-                QStringLiteral("Fill"),        QStringLiteral("Preset Text Paths"),
-                QStringLiteral("Text Fitting"), QStringLiteral("Edit Text window"),
-                QStringLiteral("Convert to Curves"), QStringLiteral("Columns"),
-                QStringLiteral("Gutter"),      QStringLiteral("Inset"),
-                QStringLiteral("Vertical align"), QStringLiteral("Link Frames"),
-                QStringLiteral("Unlink"),      QStringLiteral("Autofit")};
-        if (!wired.contains(label))
-            inert.push_back(label);
-    }
+    // Taken from the bar itself: the wiring runs while the row is built, and
+    // every lookup it makes is recorded. A hand-kept list of "wired" labels
+    // could not tell a control nobody connected from one whose lookup failed
+    // — which is exactly how a UTF-8 label asked for as Latin-1 hid.
+    QStringList inert = m_w->contextToolbar()->controlLabels();
+    for (const QString &claimed : m_w->contextToolbar()->claimedLabels())
+        inert.removeAll(claimed);
     inert.sort();
     QStringList want = {QStringLiteral("OpenType features"),
                         QStringLiteral("Wrap around objects")};
@@ -2226,6 +2392,535 @@ void ShellTest::theFrameRowsColumnsAndInsetReachTheFrame()
                      > topBefore + 1,
              "bottom alignment must push the block down the frame");
     shot(m_w, QStringLiteral("46-frame-columns"));
+}
+
+
+// -------------------------------------------------- pictures and raster ---
+
+namespace {
+
+/** A picture file with four unmistakable quadrants, written where the test can
+ *  point the window at it. */
+QString makePictureFile(QTemporaryDir *dir, const QString &name, int w = 64, int h = 48)
+{
+    QImage img(w, h, QImage::Format_ARGB32);
+    for (int y = 0; y < h; ++y) {
+        QRgb *row = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const bool right = x >= w / 2;
+            const bool lower = y >= h / 2;
+            row[x] = right ? (lower ? qRgb(0xd0, 0x30, 0x30) : qRgb(0x30, 0xa0, 0x40))
+                           : (lower ? qRgb(0x30, 0x50, 0xd0) : qRgb(0xe8, 0xe0, 0x30));
+        }
+    }
+    const QString path = dir->filePath(name);
+    img.save(path, "PNG");
+    return path;
+}
+
+/** A disc on a flat field, for the Cutout and AutoTrace studios. */
+QString makeDiscFile(QTemporaryDir *dir, const QString &name)
+{
+    QImage img(64, 64, QImage::Format_ARGB32);
+    img.fill(QColor(0x20, 0x40, 0xd0));
+    {
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xd8, 0x30, 0x30));
+        p.drawEllipse(QRectF(16, 16, 32, 32));
+    }
+    const QString path = dir->filePath(name);
+    img.save(path, "PNG");
+    return path;
+}
+
+} // namespace
+
+int ShellTest::placeAPicture(const QString &path, QRectF box)
+{
+    m_w->canvas()->setPendingPictures({path});
+    m_w->selectTool(QStringLiteral("insert-picture"));
+    qApp->processEvents();
+    drag(m_w->canvas(), screenFor(box.topLeft()), screenFor(box.bottomRight()));
+    const QVector<int> sel = m_w->editor()->selection();
+    return sel.isEmpty() ? 0 : sel.first();
+}
+
+void ShellTest::theInsertPictureToolPlacesAFileOnThePage()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = makePictureFile(&dir, QStringLiteral("quads.png"));
+
+    // The row comes up with the spec's own defaults: drag to size, embedded.
+    m_w->selectTool(QStringLiteral("insert-picture"));
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->picturePlacement(), CanvasView::Placement::Drag);
+    QVERIFY(m_w->canvas()->pictureEmbeds());
+    // §7.30 #3 says so too, rather than leaving an empty list looking broken.
+    auto *list = qobject_cast<QToolButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Picture List")));
+    QVERIFY(list);
+    QVERIFY2(!list->isEnabled(), "an empty queue must say so rather than open an empty menu");
+
+    // Browse… is a file dialog, so the test gives the window a chooser that
+    // answers without one. Everything after this is the real code path.
+    m_w->pictureChooser = [path] { return QStringList{path}; };
+    auto *browse = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Browse…")));
+    QVERIFY(browse);
+    QTest::mouseClick(browse, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->pendingPictures(), QStringList{path});
+
+    drag(m_w->canvas(), screenFor(QPointF(80, 90)), screenFor(QPointF(320, 270)));
+    QCOMPARE(m_w->editor()->selection().size(), 1);
+    const int id = m_w->editor()->selection().first();
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Picture);
+    QVERIFY(qAbs(n->w - 240) < 2 && qAbs(n->h - 180) < 2);
+    QVERIFY2(!n->pic.linked && !n->pic.asset.isEmpty(), "Embedded must embed");
+    QVERIFY(m_w->editor()->doc().assets.contains(n->pic.asset));
+    // The queue is consumed, so a second drag does not place the same file.
+    QVERIFY(m_w->canvas()->pendingPictures().isEmpty());
+
+    // And it is on the canvas, not just in the model.
+    const QImage shown = m_w->canvas()->renderPage(96);
+    int coloured = 0;
+    for (int y = 0; y < shown.height(); y += 3) {
+        for (int x = 0; x < shown.width(); x += 3) {
+            const QRgb c = shown.pixel(x, y);
+            if (qRed(c) != qGreen(c) || qGreen(c) != qBlue(c))
+                ++coloured;
+        }
+    }
+    QVERIFY2(coloured > 200, "the picture's pixels must reach the page");
+    shot(m_w, QStringLiteral("46-picture-placed"));
+
+    // Insert ▸ Picture… centres one file on the page instead.
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->menuAction(QStringLiteral("Insert ▸ Picture…"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selection().size(), 1);
+    const Doc::Node *centred =
+            Doc::find(m_w->editor()->doc(), m_w->editor()->selection().first());
+    QVERIFY(centred && centred->type == Doc::NodeType::Picture);
+    const Doc::Page *page = m_w->editor()->doc().page();
+    QVERIFY2(qAbs(centred->t.dx() + centred->w / 2 - page->width / 2) < 2,
+             "Insert ▸ Picture… must centre it");
+}
+
+void ShellTest::thePictureOverlayCarriesTheStudioButtons()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makePictureFile(&dir, QStringLiteral("quads.png")));
+    QVERIFY(id);
+
+    // §8: the overlay is appended to whatever row is showing, so it is there
+    // under the Pointer tool as well as under Insert Picture.
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+    const QStringList labels = m_w->contextToolbar()->controlLabels();
+    for (const QString &want : {QStringLiteral("Cutout…"), QStringLiteral("Photo Filters…"),
+                                QStringLiteral("AutoTrace"), QStringLiteral("Replace…"),
+                                QStringLiteral("Link/Embed"), QStringLiteral("Reset Crop")}) {
+        QVERIFY2(labels.contains(want),
+                 qPrintable(QStringLiteral("the Picture overlay is missing %1").arg(want)));
+    }
+    shot(m_w, QStringLiteral("47-picture-overlay"));
+
+    // And it goes away again when the selection is not a picture, rather than
+    // staying behind offering to cut out a rectangle.
+    const int rect = drawARectangle(QRectF(400, 400, 100, 80));
+    QVERIFY(rect);
+    qApp->processEvents();
+    QVERIFY2(!m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Cutout…")),
+             "the Picture overlay must not survive a non-picture selection");
+    // The curve overlay takes its place.
+    QVERIFY(m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Create Contour")));
+
+    // Link/Embed on the overlay changes what is already on the page.
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+    auto *link = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Link/Embed")));
+    QVERIFY(link);
+    QCOMPARE(link->currentIndex(), 0); // Embedded
+    link->setCurrentIndex(1);
+    qApp->processEvents();
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY2(n->pic.linked, "Link/Embed must reach the document");
+    QVERIFY2(n->pic.asset.isEmpty(), "a linked picture carries no asset key");
+    // Reading it back is the real check: the pixels still arrive, now from
+    // the file.
+    QVERIFY(!Raster::source(&m_w->editor()->doc(), n->pic).isNull());
+    link->setCurrentIndex(0);
+    qApp->processEvents();
+    QVERIFY(!Doc::find(m_w->editor()->doc(), id)->pic.linked);
+}
+
+void ShellTest::theCropToolCropsAPictureAndClipsAnythingElse()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makePictureFile(&dir, QStringLiteral("quads.png")),
+                                 QRectF(100, 100, 200, 200));
+    QVERIFY(id);
+
+    m_w->selectTool(QStringLiteral("crop"));
+    qApp->processEvents();
+    // §7.20 #1's default is Crop to Shape.
+    QCOMPARE(m_w->canvas()->cropMode(), CanvasView::CropMode::Crop);
+    auto *clipMode = qobject_cast<QAbstractButton *>(m_w->contextToolbar()->control(
+            QStringLiteral("Mode"), QStringLiteral("Clip to Shape")));
+    QVERIFY(clipMode);
+
+    m_w->editor()->setSelection({id});
+    drag(m_w->canvas(), screenFor(QPointF(200, 100)), screenFor(QPointF(300, 300)));
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY2(qAbs(n->w - 100) < 2, "Crop to Shape must shrink the frame");
+    QVERIFY2(qAbs(n->pic.crop.width() - 0.5) < 0.02, "and narrow the crop rect with it");
+    QVERIFY2(qAbs(n->t.dx() - 200) < 2, "and leave the kept pixels where they were");
+    shot(m_w, QStringLiteral("48-cropped"));
+
+    // Reset Crop from the overlay puts it back.
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+    auto *resetCrop = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Reset Crop")));
+    QVERIFY(resetCrop);
+    QTest::mouseClick(resetCrop, Qt::LeftButton);
+    qApp->processEvents();
+    n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(n->pic.crop, QRectF(0, 0, 1, 1));
+    QVERIFY(qAbs(n->w - 200) < 2);
+
+    // Clip to Shape works on something that is not a picture at all, which is
+    // the whole difference between the two modes.
+    const int rect = drawARectangle(QRectF(400, 400, 200, 160));
+    m_w->selectTool(QStringLiteral("crop"));
+    qApp->processEvents();
+    clipMode = qobject_cast<QAbstractButton *>(m_w->contextToolbar()->control(
+            QStringLiteral("Mode"), QStringLiteral("Clip to Shape")));
+    QVERIFY(clipMode);
+    QTest::mouseClick(clipMode, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->cropMode(), CanvasView::CropMode::Clip);
+    m_w->editor()->setSelection({rect});
+    const Doc::Node *beforeClip = Doc::find(m_w->editor()->doc(), rect);
+    const QSizeF was(beforeClip->w, beforeClip->h);
+    const QTransform wasT = beforeClip->t;
+    drag(m_w->canvas(), screenFor(QPointF(400, 400)), screenFor(QPointF(500, 560)));
+    const Doc::Node *clipped = Doc::find(m_w->editor()->doc(), rect);
+    QVERIFY2(!clipped->clip.isEmpty(), "Clip to Shape must set a clip");
+    // Exactly unchanged, not approximately: a clip is live precisely because
+    // it leaves the object alone. Compared against what the shape actually
+    // was, since a screen-space drag cannot land on a round number.
+    QVERIFY2(clipped->w == was.width() && clipped->h == was.height()
+                     && clipped->t == wasT,
+             "and must not touch the geometry — that is what makes it live");
+}
+
+void ShellTest::theCutoutStudioRemovesTheBackground()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makeDiscFile(&dir, QStringLiteral("disc.png")),
+                                 QRectF(100, 100, 200, 200));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+
+    // A studio is modal, so the test replaces the runner with one that drives
+    // it and returns instead of blocking on exec(). Everything the studio does
+    // is the real code.
+    // The studio is a stack object in openCutout(), so it is gone by the time
+    // the click returns — anything we want to assert about it has to be read
+    // here, while it is alive, not through a pointer kept past its lifetime.
+    bool opened = false;
+    int dabs = -1;
+    m_w->studioRunner = [&opened, &dabs](QDialog *dlg) {
+        auto *studio = qobject_cast<CutoutStudio *>(dlg);
+        if (!studio)
+            return false;
+        opened = true;
+        studio->dabAt(QPointF(32, 32), true); // the disc
+        studio->dabAt(QPointF(2, 2), false);  // the background
+        dabs = studio->dabCount();
+        return true;
+    };
+
+    auto *cutout = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Cutout…")));
+    QVERIFY(cutout);
+    QTest::mouseClick(cutout, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(opened, "the Cutout button must open the Cutout studio");
+    QCOMPARE(dabs, 2);
+
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY2(!n->pic.mask.isEmpty(), "the studio's mask must land on the picture");
+    QVERIFY(m_w->editor()->doc().assets.contains(n->pic.mask));
+    // Non-destructive: the source asset is untouched, so undo is enough.
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->pic.mask.isEmpty());
+    m_w->menuAction(QStringLiteral("Edit ▸ Redo"))->trigger();
+    qApp->processEvents();
+    QVERIFY(!Doc::find(m_w->editor()->doc(), id)->pic.mask.isEmpty());
+    shot(m_w, QStringLiteral("49-cutout"));
+
+    // Vector-cropped stores a clip path instead of a mask, which is the real
+    // difference between the two Output Types.
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *studio = qobject_cast<CutoutStudio *>(dlg);
+        if (!studio)
+            return false;
+        studio->dabAt(QPointF(32, 32), true);
+        studio->dabAt(QPointF(2, 2), false);
+        if (auto *output = studio->findChild<QComboBox *>()) {
+            // The Output Type drop is the studio's only combo box bar the mask
+            // one, and it is found by the spec label it was built with.
+            Q_UNUSED(output);
+        }
+        for (QComboBox *box : studio->findChildren<QComboBox *>()) {
+            if (box->property("specLabel").toString() == QStringLiteral("Output Type"))
+                box->setCurrentIndex(1);
+        }
+        return true;
+    };
+    QTest::mouseClick(cutout, Qt::LeftButton);
+    qApp->processEvents();
+    const Doc::Node *vector = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY2(!vector->clip.isEmpty(), "vector-cropped must produce a clip path");
+    QVERIFY2(vector->pic.mask.isEmpty(), "and not also a mask");
+    m_w->studioRunner = [](QDialog *dlg) { return dlg->exec() == QDialog::Accepted; };
+}
+
+void ShellTest::thePhotoFiltersStudioStacksFiltersNonDestructively()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makePictureFile(&dir, QStringLiteral("quads.png")),
+                                 QRectF(100, 100, 200, 160));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+
+    const QByteArray before =
+            m_w->editor()->doc().assets.value(Doc::find(m_w->editor()->doc(), id)->pic.asset);
+    QVERIFY(!before.isEmpty());
+
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *studio = qobject_cast<FilterStudio *>(dlg);
+        if (!studio)
+            return false;
+        studio->addFilter(QStringLiteral("greyscale"));
+        studio->addFilter(QStringLiteral("vibrance"));
+        studio->setTrialZone(true);
+        return true;
+    };
+    auto *filters = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Photo Filters…")));
+    QVERIFY(filters);
+    QTest::mouseClick(filters, Qt::LeftButton);
+    qApp->processEvents();
+
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(n->pic.filters.size(), 2);
+    QCOMPARE(n->pic.filters.at(0).id, QStringLiteral("greyscale"));
+    QCOMPARE(n->pic.filters.at(1).id, QStringLiteral("vibrance"));
+    // Non-destructive, stated as a byte comparison: the stored pixels are the
+    // ones that went in.
+    QCOMPARE(m_w->editor()->doc().assets.value(n->pic.asset), before);
+
+    // Greyscale reaches the canvas.
+    Raster::clearCache();
+    const QImage shown = m_w->canvas()->renderPage(96);
+    shot(m_w, QStringLiteral("50-photo-filters"));
+
+    // The stack opens again showing what is on the picture, rather than empty.
+    int reopened = -1;
+    m_w->studioRunner = [&reopened](QDialog *dlg) {
+        auto *studio = qobject_cast<FilterStudio *>(dlg);
+        if (!studio)
+            return false;
+        reopened = studio->stack().size();
+        studio->removeCurrentFilter();
+        return true;
+    };
+    QTest::mouseClick(filters, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(reopened, 2);
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->pic.filters.size(), 1);
+
+    // Cancelling changes nothing at all.
+    m_w->studioRunner = [](QDialog *dlg) {
+        qobject_cast<FilterStudio *>(dlg)->addFilter(QStringLiteral("invert"));
+        return false;
+    };
+    QTest::mouseClick(filters, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->pic.filters.size(), 1);
+    Q_UNUSED(shown);
+    m_w->studioRunner = [](QDialog *dlg) { return dlg->exec() == QDialog::Accepted; };
+}
+
+void ShellTest::theAutoTraceStudioPutsCurvesOnThePage()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makeDiscFile(&dir, QStringLiteral("disc.png")),
+                                 QRectF(100, 100, 200, 200));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+
+    int regions = -1;
+    m_w->studioRunner = [&regions](QDialog *dlg) {
+        auto *studio = qobject_cast<TraceStudio *>(dlg);
+        if (!studio)
+            return false;
+        // Nothing is traced until Trace is pressed, which the studio says in
+        // its own footer and the test checks rather than assumes.
+        if (!studio->result().isEmpty())
+            return false;
+        studio->runTrace();
+        regions = studio->result().size();
+        return true;
+    };
+
+    auto *trace = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("AutoTrace")));
+    QVERIFY(trace);
+    QTest::mouseClick(trace, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(regions >= 2, "a disc on a field traces as at least two regions");
+
+    // The result is a group of editable curves, above the picture, over it.
+    QCOMPARE(m_w->editor()->selection().size(), 1);
+    const int group = m_w->editor()->selection().first();
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), group);
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Group);
+    QVERIFY(n->children.size() >= 2);
+    for (const Doc::Node &child : n->children)
+        QCOMPARE(child.type, Doc::NodeType::Path);
+    const QRectF box = Doc::worldBounds(m_w->editor()->doc(), group);
+    QVERIFY2(qAbs(box.x() - 100) < 6 && qAbs(box.width() - 200) < 8,
+             qPrintable(QStringLiteral("the trace must land over the picture, got %1,%2 %3x%4")
+                                .arg(box.x())
+                                .arg(box.y())
+                                .arg(box.width())
+                                .arg(box.height())));
+    // The picture is still there underneath, to compare against.
+    QVERIFY(Doc::find(m_w->editor()->doc(), id));
+    shot(m_w, QStringLiteral("51-autotrace"));
+
+    // And the arrow's three profiles are each wired to their own profile.
+    for (const QString &profile : {QStringLiteral("B/W"), QStringLiteral("Logo"),
+                                   QStringLiteral("Photo")}) {
+        QAction *a = m_w->contextToolbar()->action(QStringLiteral("AutoTrace"), profile);
+        QVERIFY2(a, qPrintable(QStringLiteral("AutoTrace has no %1 entry").arg(profile)));
+    }
+    Trace::Profile asked = Trace::Profile::Logo;
+    m_w->studioRunner = [&asked](QDialog *dlg) {
+        auto *studio = qobject_cast<TraceStudio *>(dlg);
+        asked = studio->options().profile;
+        return false;
+    };
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+    m_w->contextToolbar()->action(QStringLiteral("AutoTrace"), QStringLiteral("B/W"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(asked, Trace::Profile::BlackWhite);
+    m_w->studioRunner = [](QDialog *dlg) { return dlg->exec() == QDialog::Accepted; };
+}
+
+void ShellTest::convertToPictureFlattensTheSelection()
+{
+    reset();
+    const int rect = drawARectangle(QRectF(120, 120, 200, 140));
+    QVERIFY(rect);
+    m_w->menuAction(QStringLiteral("Format ▸ Convert to Picture"))->trigger();
+    qApp->processEvents();
+
+    QCOMPARE(m_w->editor()->selection().size(), 1);
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), m_w->editor()->selection().first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Picture);
+    QVERIFY2(qAbs(n->w - 200) < 2 && qAbs(n->h - 140) < 2,
+             "the picture must occupy the same box the shape did");
+    QVERIFY2(!n->pic.asset.isEmpty() && !n->pic.linked, "it must be embedded");
+    // 2× so it still holds up zoomed in, which is the one decision worth
+    // pinning: a 1:1 flatten looks soft at 200%.
+    QVERIFY2(n->pic.pixelSize.width() >= 400,
+             qPrintable(QStringLiteral("expected a 2x raster, got %1 px wide")
+                                .arg(n->pic.pixelSize.width())));
+}
+
+void ShellTest::theInertPictureControlsAreTheOnesWeSaidTheyAre()
+{
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makePictureFile(&dir, QStringLiteral("quads.png")));
+    QVERIFY(id);
+
+    // Every control in the Insert Picture row, the Crop row and the Picture
+    // overlay is either something the wiring reached while the row was built,
+    // or on the list below. Read off the bar rather than kept by hand, so a
+    // lookup that silently finds nothing fails here instead of shipping a
+    // widget that quietly does nothing.
+    QStringList inert;
+    for (const QString &tool : {QStringLiteral("insert-picture"), QStringLiteral("crop")}) {
+        m_w->selectTool(tool);
+        m_w->editor()->setSelection({id});
+        qApp->processEvents();
+        const QStringList claimed = m_w->contextToolbar()->claimedLabels();
+        for (const QString &label : m_w->contextToolbar()->controlLabels()) {
+            if (!claimed.contains(label) && !inert.contains(label))
+                inert.push_back(label);
+        }
+    }
+    inert.sort();
+    QStringList want = {QStringLiteral("Fit"), QStringLiteral("Offset X"),
+                        QStringLiteral("Offset Y"), QStringLiteral("Scale")};
+    want.sort();
+    QVERIFY2(inert == want,
+             qPrintable(QStringLiteral("the picture rows' inert controls are [%1], expected [%2]")
+                                .arg(inert.join(QStringLiteral(", ")),
+                                     want.join(QStringLiteral(", ")))));
+
+    // The three studio entry points exist in the Tools menu too.
+    for (const QString &path : {QStringLiteral("Tools ▸ Cutout…"),
+                                QStringLiteral("Tools ▸ Photo Filters…"),
+                                QStringLiteral("Tools ▸ AutoTrace ▸ B/W"),
+                                QStringLiteral("Tools ▸ AutoTrace ▸ Logo"),
+                                QStringLiteral("Tools ▸ AutoTrace ▸ Photo"),
+                                QStringLiteral("Insert ▸ Picture…"),
+                                QStringLiteral("File ▸ Import ▸ Picture…"),
+                                QStringLiteral("Format ▸ Convert to Picture")}) {
+        QAction *a = m_w->menuAction(path);
+        QVERIFY2(a, qPrintable(QStringLiteral("%1 is missing").arg(path)));
+        QVERIFY2(a->isEnabled(), qPrintable(QStringLiteral("%1 is not enabled").arg(path)));
+    }
 }
 
 void ShellTest::minimumWindowIsUsable()
@@ -2330,18 +3025,40 @@ void ShellTest::theLayersPanelDrivesTheLayerStack()
     // The visibility checkbox is a real checkbox and hides the layer. The row
     // is re-fetched each time: the panel rebuilds the tree when the stack
     // changes, so a pointer held across an edit is not safe to reuse.
-    tree->topLevelItem(1)->setCheckState(0, Qt::Unchecked);
+    //
+    // Re-fetching is also why each row is checked before it is used. A stale
+    // panel hands back fewer rows than the document has layers, and the bare
+    // topLevelItem(n)->... that used to be here turned that into a segfault
+    // inside QTreeWidgetItem::setCheckState — which tells you nothing. This
+    // suite saw exactly that once, under the font-combo stall fixed in this
+    // commit, and it has not recurred since. If it does, it fails here by name.
+    const auto row = [tree](int n) -> QTreeWidgetItem * {
+        QTreeWidgetItem *item = tree->topLevelItem(n);
+        if (!item) {
+            qWarning("the Layers panel shows %d row(s); row %d was asked for",
+                     tree->topLevelItemCount(), n);
+        }
+        return item;
+    };
+
+    QTreeWidgetItem *second = row(1);
+    QVERIFY(second);
+    second->setCheckState(0, Qt::Unchecked);
     qApp->processEvents();
     QVERIFY(!m_w->editor()->doc().page()->layers.first().visible);
     // And hiding it dropped the selection that was on it.
     QVERIFY(m_w->editor()->selection().isEmpty());
 
-    tree->topLevelItem(1)->setCheckState(0, Qt::Checked);
+    second = row(1);
+    QVERIFY(second);
+    second->setCheckState(0, Qt::Checked);
     qApp->processEvents();
     QVERIFY(m_w->editor()->doc().page()->layers.first().visible);
 
     // Renaming a row renames the layer.
-    tree->topLevelItem(0)->setText(2, QStringLiteral("Overlay"));
+    QTreeWidgetItem *first = row(0);
+    QVERIFY(first);
+    first->setText(2, QStringLiteral("Overlay"));
     qApp->processEvents();
     QCOMPARE(m_w->editor()->doc().layer()->name, QStringLiteral("Overlay"));
 

@@ -61,13 +61,35 @@ void ContextBar::clear()
         m_popup->deleteLater();
         m_popup = nullptr;
     }
+    // The old controls are handed to a hidden, parentless scrap widget and
+    // deleted with it on the next turn of the event loop.
+    //
+    // Not deleted outright: a row is rebuilt from Editor::selectionChanged, so
+    // a button whose own handler changes the selection — Group, Link Frames,
+    // every boolean — would be destroyed inside its own clicked() emission and
+    // leave QAbstractButton finishing the click on freed memory.
+    //
+    // Not merely deleteLater()d either, which is the mistake §F had to undo:
+    // widgets still parented here went on painting underneath the new row,
+    // unlaid-out, and still answered findChildren(). Re-parenting solves both —
+    // they are invisible immediately because the scrap is never shown, and they
+    // are no longer our children.
+    QWidget *scrap = nullptr;
     while (QLayoutItem *item = m_layout->takeAt(0)) {
-        if (item->widget() != m_chevron)
-            delete item->widget();
+        if (QWidget *w = item->widget(); w && w != m_chevron) {
+            if (!scrap) {
+                scrap = new QWidget;
+                scrap->hide();
+            }
+            w->setParent(scrap);
+        }
         delete item;
     }
+    if (scrap)
+        scrap->deleteLater();
     m_items.clear();
     m_collapsed.clear();
+    m_claimed.clear();
 }
 
 void ContextBar::setControls(const QVector<UiSpec::Control> &controls)
@@ -145,11 +167,15 @@ QWidget *ContextBar::control(const QString &label, const QString &member) const
         // Children first: the container carries the same label, and the caller
         // wants the thing that can be clicked.
         for (QWidget *kid : it.w->findChildren<QWidget *>()) {
-            if (matches(kid))
+            if (matches(kid)) {
+                m_claimed.insert(kid->property("specLabel").toString());
                 return kid;
+            }
         }
-        if (member.isEmpty() && matches(it.w))
+        if (member.isEmpty() && matches(it.w)) {
+            m_claimed.insert(it.w->property("specLabel").toString());
             return it.w;
+        }
     }
     return nullptr;
 }
@@ -162,8 +188,10 @@ QAction *ContextBar::action(const QString &label, const QString &member) const
         for (QAction *a : it.w->findChildren<QAction *>()) {
             if (a->property("specLabel").toString().compare(label, Qt::CaseInsensitive) != 0)
                 continue;
-            if (a->property("specMember").toString().startsWith(member, Qt::CaseInsensitive))
+            if (a->property("specMember").toString().startsWith(member, Qt::CaseInsensitive)) {
+                m_claimed.insert(a->property("specLabel").toString());
                 return a;
+            }
         }
     }
     return nullptr;
@@ -177,6 +205,13 @@ QStringList ContextBar::controlLabels() const
         if (!label.isEmpty() && !out.contains(label))
             out << label;
     }
+    return out;
+}
+
+QStringList ContextBar::claimedLabels() const
+{
+    QStringList out(m_claimed.cbegin(), m_claimed.cend());
+    out.sort();
     return out;
 }
 

@@ -1,7 +1,11 @@
 #include "Editor.h"
 
+#include "Raster.h"
 #include "TextLayout.h"
+#include "Trace.h"
 
+#include <QFileInfo>
+#include <QImage>
 #include <QUndoCommand>
 #include <QtMath>
 
@@ -848,6 +852,420 @@ bool Editor::fitTextToPath()
         done = true;
     });
     return done;
+}
+
+// ---------------------------------------------------------------- pictures ---
+
+namespace {
+
+/** A node ready to hold @a pic in a @a w × @a h frame. Neither a fill nor a
+ *  stroke by default: a picture that arrived with the shape tools' blue fill
+ *  over it would look like a bug, and one with an outline is a decision. */
+Node pictureNode(const Picture &pic, qreal w, qreal h, const QString &name)
+{
+    Node n;
+    n.type = NodeType::Picture;
+    n.name = name;
+    n.w = w;
+    n.h = h;
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    return n;
+}
+
+/** The first picture in @a nodes, depth first — so a group opens a studio on
+ *  the photograph inside it rather than refusing. */
+int findPicture(const QVector<Node> &nodes)
+{
+    for (const Node &n : nodes) {
+        if (n.type == NodeType::Picture)
+            return n.id;
+        if (const int inner = findPicture(n.children))
+            return inner;
+    }
+    return 0;
+}
+
+} // namespace
+
+int Editor::insertPicture(const QString &path, bool linked, const QRectF &frame, QPointF at,
+                          QString *error)
+{
+    // Loaded against the live document first, because embedding stores the
+    // bytes as an asset and apply() would otherwise snapshot a document that
+    // does not have them yet.
+    Document probe = m_state.doc;
+    Picture pic;
+    QSizeF natural;
+    if (!Raster::load(&probe, path, linked, &pic, &natural, error))
+        return 0;
+
+    const QString name = QFileInfo(path).completeBaseName();
+    const QRectF box = frame.isValid() && frame.width() > 1 && frame.height() > 1
+            ? frame
+            : QRectF(at, natural);
+    Node n = pictureNode(pic, box.width(), box.height(), name);
+    n.t = Geom::translate(box.x(), box.y());
+
+    const QMap<QString, QByteArray> assets = probe.assets;
+    int newId = 0;
+    apply(tr("Insert Picture"), QString(), [&](Document &d, QVector<int> &sel) {
+        Layer *l = d.layer();
+        if (!l || l->locked)
+            return;
+        d.assets = assets;
+        Node copy = n;
+        copy.id = d.takeId();
+        l->children.push_back(copy);
+        newId = copy.id;
+        sel = {copy.id};
+    });
+    return newId;
+}
+
+int Editor::insertImage(const QImage &img, const QRectF &frame, const QString &name)
+{
+    if (img.isNull())
+        return 0;
+    Document probe = m_state.doc;
+    Picture pic;
+    pic.pixelSize = img.size();
+    pic.asset = Raster::storeImage(&probe, img);
+    if (pic.asset.isEmpty())
+        return 0;
+
+    const QRectF box = frame.isValid() ? frame : QRectF(QPointF(0, 0), QSizeF(img.size()));
+    Node n = pictureNode(pic, box.width(), box.height(), name);
+    n.t = Geom::translate(box.x(), box.y());
+
+    const QMap<QString, QByteArray> assets = probe.assets;
+    int newId = 0;
+    apply(name.isEmpty() ? tr("Insert Picture") : name, QString(),
+          [&](Document &d, QVector<int> &sel) {
+              Layer *l = d.layer();
+              if (!l || l->locked)
+                  return;
+              d.assets = assets;
+              Node copy = n;
+              copy.id = d.takeId();
+              l->children.push_back(copy);
+              newId = copy.id;
+              sel = {copy.id};
+          });
+    return newId;
+}
+
+bool Editor::replacePicture(const QString &path, bool linked, QString *error)
+{
+    const int id = firstSelectedPicture();
+    if (!id) {
+        if (error)
+            *error = tr("no picture is selected");
+        return false;
+    }
+    Document probe = m_state.doc;
+    Picture pic;
+    QSizeF natural;
+    if (!Raster::load(&probe, path, linked, &pic, &natural, error))
+        return false;
+
+    const QMap<QString, QByteArray> assets = probe.assets;
+    bool done = false;
+    apply(tr("Replace Picture"), QString(), [&](Document &d, QVector<int> &) {
+        Node *n = find(d, id);
+        if (!n || n->locked)
+            return;
+        d.assets = assets;
+        // The filter stack carries over — it is a list of adjustments, not a
+        // record of these pixels. The crop and the cutout mask do not: both are
+        // in the old image's units and would mean something different here.
+        pic.filters = n->pic.filters;
+        n->pic = pic;
+        done = true;
+    });
+    return done;
+}
+
+bool Editor::setPictureLinked(bool linked, QString *error)
+{
+    const int id = firstSelectedPicture();
+    const Node *node = id ? find(m_state.doc, id) : nullptr;
+    if (!node) {
+        if (error)
+            *error = tr("no picture is selected");
+        return false;
+    }
+    if (node->pic.linked == linked)
+        return true;
+    if (linked && node->pic.source.isEmpty()) {
+        if (error)
+            *error = tr("this picture has no file to link to");
+        return false;
+    }
+
+    Document probe = m_state.doc;
+    Picture next = node->pic;
+    if (linked) {
+        // The bytes stay in the store until the next save collects them, so
+        // undoing this does not have to re-read the file.
+        next.linked = true;
+        next.asset.clear();
+    } else {
+        Picture reread;
+        QSizeF natural;
+        if (!Raster::load(&probe, next.source, false, &reread, &natural, error))
+            return false;
+        next.linked = false;
+        next.asset = reread.asset;
+    }
+
+    const QMap<QString, QByteArray> assets = probe.assets;
+    bool done = false;
+    apply(linked ? tr("Link Picture") : tr("Embed Picture"), QString(),
+          [&](Document &d, QVector<int> &) {
+              Node *n = find(d, id);
+              if (!n || n->locked)
+                  return;
+              d.assets = assets;
+              n->pic = next;
+              done = true;
+          });
+    return done;
+}
+
+void Editor::mutatePicture(const QString &what, const QString &mergeKey,
+                           const std::function<void(Picture &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    apply(what, mergeKey, [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->locked)
+                continue;
+            if (n->type == NodeType::Picture) {
+                fn(n->pic);
+            } else {
+                // Reach inside a group, so selecting a group and moving a
+                // slider does what the Styles panels already do.
+                for (Node &c : n->children) {
+                    if (c.type == NodeType::Picture && !c.locked)
+                        fn(c.pic);
+                }
+            }
+        }
+    });
+}
+
+bool Editor::cropSelection(const QRectF &docRect)
+{
+    const int id = firstSelectedPicture();
+    if (!id || !docRect.isValid() || docRect.width() < 1 || docRect.height() < 1)
+        return false;
+
+    bool done = false;
+    apply(tr("Crop"), QString(), [&](Document &d, QVector<int> &) {
+        Node *n = find(d, id);
+        if (!n || n->locked || n->w <= 0 || n->h <= 0)
+            return;
+        // Into the picture's own frame, so a rotated photograph crops along its
+        // own edges rather than along the screen's.
+        bool ok = false;
+        const QTransform inv = worldTransform(d, id).inverted(&ok);
+        if (!ok)
+            return;
+        const QRectF local = inv.mapRect(docRect).intersected(QRectF(0, 0, n->w, n->h));
+        if (local.width() < 1 || local.height() < 1)
+            return;
+
+        // The new crop is a sub-rectangle of the old one, in image units, so
+        // cropping twice composes instead of resetting.
+        const QRectF old = n->pic.crop;
+        n->pic.crop = QRectF(old.x() + local.x() / n->w * old.width(),
+                             old.y() + local.y() / n->h * old.height(),
+                             local.width() / n->w * old.width(),
+                             local.height() / n->h * old.height());
+        // Move the frame to what is left, and put the transform's translation
+        // where the kept pixels already were — which is what stops a crop from
+        // looking like a move.
+        n->t = Geom::mul(n->t, Geom::translate(local.x(), local.y()));
+        n->w = local.width();
+        n->h = local.height();
+        done = true;
+    });
+    return done;
+}
+
+bool Editor::clipSelection(const QRectF &docRect)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty() || !docRect.isValid())
+        return false;
+
+    bool done = false;
+    apply(tr("Clip to Shape"), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->locked)
+                continue;
+            bool ok = false;
+            const QTransform inv = worldTransform(d, id).inverted(&ok);
+            if (!ok)
+                continue;
+            const QRectF local = inv.mapRect(docRect);
+            QPainterPath p;
+            p.addRect(local);
+            n->clip = Curve::fromPainterPath(p);
+            done = true;
+        }
+    });
+    return done;
+}
+
+void Editor::releaseCrop()
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    apply(tr("Release Crop"), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->locked)
+                continue;
+            n->clip.clear();
+            if (n->type != NodeType::Picture)
+                continue;
+            // Give the frame back the pixels the crop had taken off, measured
+            // in the frame's own units so the kept part does not move.
+            const QRectF crop = n->pic.crop;
+            if (crop == QRectF(0, 0, 1, 1) || crop.width() <= 0 || crop.height() <= 0)
+                continue;
+            const qreal fullW = n->w / crop.width();
+            const qreal fullH = n->h / crop.height();
+            n->t = Geom::mul(n->t,
+                             Geom::translate(-crop.x() * fullW, -crop.y() * fullH));
+            n->w = fullW;
+            n->h = fullH;
+            n->pic.crop = QRectF(0, 0, 1, 1);
+        }
+    });
+}
+
+bool Editor::applyCutout(int id, const QImage &mask, bool vectorCropped)
+{
+    const Node *node = find(m_state.doc, id);
+    if (!node || node->type != NodeType::Picture || mask.isNull())
+        return false;
+
+    QVector<PathCmd> clip;
+    QString asset;
+    Document probe = m_state.doc;
+    if (vectorCropped) {
+        // The mask's own edge, traced. Two colours and no smoothing to speak
+        // of: this is a cut line, not a drawing, and a smoothed one would let
+        // background back in along the curve.
+        Trace::Options opt;
+        opt.profile = Trace::Profile::BlackWhite;
+        opt.threshold = 128;
+        opt.minArea = 3;
+        opt.smoothness = 30;
+        const QVector<Trace::Region> traced =
+                Trace::regions(mask.convertToFormat(QImage::Format_ARGB32), opt);
+        // The kept region is the white one; the discarded background is black.
+        const Trace::Region *keep = nullptr;
+        for (const Trace::Region &r : traced) {
+            if (r.colour.lightness() > 128 && (!keep || r.area > keep->area))
+                keep = &r;
+        }
+        if (!keep)
+            return false;
+        // Mask pixels into the node's frame, so the clip lands on the picture.
+        const qreal sx = node->w / qMax(1, mask.width());
+        const qreal sy = node->h / qMax(1, mask.height());
+        for (PathCmd c : keep->cmds) {
+            c.c1 = QPointF(c.c1.x() * sx, c.c1.y() * sy);
+            c.c2 = QPointF(c.c2.x() * sx, c.c2.y() * sy);
+            c.p = QPointF(c.p.x() * sx, c.p.y() * sy);
+            clip.push_back(c);
+        }
+    } else {
+        asset = Raster::storeImage(&probe, mask);
+        if (asset.isEmpty())
+            return false;
+    }
+
+    const QMap<QString, QByteArray> assets = probe.assets;
+    bool done = false;
+    apply(tr("Cutout"), QString(), [&](Document &d, QVector<int> &) {
+        Node *n = find(d, id);
+        if (!n || n->locked)
+            return;
+        d.assets = assets;
+        if (vectorCropped) {
+            n->clip = clip;
+            n->pic.mask.clear();
+        } else {
+            n->pic.mask = asset;
+            n->clip.clear();
+        }
+        done = true;
+    });
+    return done;
+}
+
+int Editor::addTracedGroup(int pictureId, const Node &group)
+{
+    if (group.children.isEmpty())
+        return 0;
+    const NodeRef ref = locate(m_state.doc, pictureId);
+    if (!ref.isValid())
+        return 0;
+
+    int newId = 0;
+    apply(tr("AutoTrace"), QString(), [&](Document &d, QVector<int> &sel) {
+        const NodeRef at = locate(d, pictureId);
+        if (!at.isValid())
+            return;
+        QVector<Page> &list = at.master ? d.masters : d.pages;
+        if (at.page >= list.size())
+            return;
+        Layer &layer = list[at.page].layers[at.layer];
+        if (layer.locked)
+            return;
+        Node copy = group;
+        // Fresh ids for the group and everything in it, allocated inside the
+        // command so undo rolls the counter back with them.
+        copy.id = d.takeId();
+        const auto reid = [&d](Node &n, const auto &self) -> void {
+            for (Node &c : n.children) {
+                c.id = d.takeId();
+                self(c, self);
+            }
+        };
+        reid(copy, reid);
+        // Immediately above the picture, which is where a trace belongs: the
+        // photograph stays underneath to compare against.
+        layer.children.insert(qMin(at.path.first() + 1, layer.children.size()), copy);
+        newId = copy.id;
+        sel = {copy.id};
+    });
+    return newId;
+}
+
+int Editor::firstSelectedPicture() const
+{
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (!n)
+            continue;
+        if (n->type == NodeType::Picture)
+            return id;
+        if (const int inner = findPicture(n->children))
+            return inner;
+    }
+    return 0;
 }
 
 void Editor::setSelectionLocked(bool locked)

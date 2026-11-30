@@ -7,6 +7,7 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include <QStringList>
 #include <QWidget>
 
 class QTimer;
@@ -133,6 +134,31 @@ public:
      *  baseline of @a preset — "arch", "arc", "circle" or "wave". */
     bool applyTextPathPreset(const QString &preset);
 
+    // ------------------------------------------------------- pictures ---
+
+    /** §7.30 #1's two placement modes. Drag sizes the frame; Click drops the
+     *  picture at its natural size. */
+    enum class Placement { Drag, Click };
+    void setPicturePlacement(Placement p) { m_placement = p; }
+    Placement picturePlacement() const { return m_placement; }
+
+    /** §7.30 #3's Picture List: the files the tool will place, in order. Each
+     *  placement consumes the first, so a multi-select import is placed one
+     *  click at a time rather than all on top of each other. */
+    void setPendingPictures(const QStringList &paths);
+    QStringList pendingPictures() const { return m_pending; }
+
+    /** §7.30 #2. Applies to the next placement, not to what is already on the
+     *  page — that is §8's Link/Embed. */
+    void setPictureEmbeds(bool embed) { m_pictureEmbed = embed; }
+    bool pictureEmbeds() const { return m_pictureEmbed; }
+
+    /** §7.20 #1. Crop edits the picture's own crop rectangle; Clip puts a live
+     *  outline on whatever is selected, picture or not. */
+    enum class CropMode { Crop, Clip };
+    void setCropMode(CropMode m) { m_cropMode = m; }
+    CropMode cropMode() const { return m_cropMode; }
+
     /** The Pencil tool's Smoothness slider, 0–100 (§7.4). */
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
@@ -172,6 +198,8 @@ Q_SIGNALS:
     void zoomChanged(qreal zoom);
 
 protected:
+    /** Only for QEvent::ShortcutOverride — see the implementation. */
+    bool event(QEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
@@ -185,7 +213,8 @@ protected:
 
 private:
     enum class Mode {
-        Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker, Text
+        Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
+        Text, Picture, Crop
     };
     enum class Drag {
         None,
@@ -227,6 +256,10 @@ private:
     void moveCaret(int to, bool extend);
     /** A new text object at @a doc, in the current text format. */
     int createTextAt(QPointF docPt, const QRectF &frame);
+
+    /** Place the next pending picture into @a box, or at its natural size when
+     *  the box is a click rather than a drag. Consumes the list's head. */
+    void placePicture(const QRectF &box);
 
     void applyStyle(Doc::Node *n) const;
     void finishPen(bool close);
@@ -297,6 +330,11 @@ private:
     bool m_caretVisible = true;
     QTimer *m_blink = nullptr;
     Doc::CharFmt m_charFmt;
+
+    Placement m_placement = Placement::Drag;
+    QStringList m_pending;        // §7.30 #3's Picture List
+    bool m_pictureEmbed = true;   // §7.30 #2
+    CropMode m_cropMode = CropMode::Crop;
 
     Doc::Paint m_fill = Doc::Paint::solid(QColor(0x3f, 0x8e, 0xf0));
     Doc::Stroke m_stroke;

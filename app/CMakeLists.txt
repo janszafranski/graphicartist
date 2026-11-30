@@ -64,9 +64,12 @@ set(APP_SOURCES
     src/ColourWidgets.h src/ColourWidgets.cpp
     src/DocWidgets.h src/DocWidgets.cpp
     src/ContextBar.h src/ContextBar.cpp
+    src/Studios.h src/Studios.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Doc.h src/doc/Doc.cpp
     src/doc/Curve.h src/doc/Curve.cpp
+    src/doc/Raster.h src/doc/Raster.cpp
+    src/doc/Trace.h src/doc/Trace.cpp
     src/doc/TextLayout.h src/doc/TextLayout.cpp
     src/doc/Shapes.h src/doc/Shapes.cpp
     src/doc/Editor.h src/doc/Editor.cpp

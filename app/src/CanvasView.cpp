@@ -5,6 +5,7 @@
 #include "doc/TextLayout.h"
 #include "render/Scene.h"
 
+#include <QFileInfo>
 #include <QHash>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -245,6 +246,8 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("colour-picker"), Mode::Picker},
         {QStringLiteral("artistic-text"), Mode::Text},
         {QStringLiteral("frame-text"), Mode::Text},
+        {QStringLiteral("insert-picture"), Mode::Picture},
+        {QStringLiteral("crop"), Mode::Crop},
     };
 
     if (direct.contains(toolId)) {
@@ -271,6 +274,8 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Line:
     case Mode::Pencil:
     case Mode::Pen:
+    case Mode::Picture:
+    case Mode::Crop:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Text:
@@ -353,6 +358,46 @@ bool CanvasView::gradientHandles(QPointF *from, QPointF *to) const
     *from = screenAt(gradientDocAt(n->fill.from));
     *to = screenAt(gradientDocAt(n->fill.to));
     return true;
+}
+
+// --------------------------------------------------------------- pictures ---
+
+void CanvasView::setPendingPictures(const QStringList &paths)
+{
+    m_pending = paths;
+    update();
+}
+
+void CanvasView::placePicture(const QRectF &box)
+{
+    if (m_pending.isEmpty()) {
+        hint(QStringLiteral("Insert Picture — choose a file with Browse… first"));
+        return;
+    }
+    const QString path = m_pending.first();
+    // A box smaller than a couple of pixels was a click, not a drag, whichever
+    // mode the toolbar is in — so Click placement is the fallback as well as a
+    // setting, and a mis-drag does not produce an invisible picture.
+    const bool sized = m_placement == Placement::Drag && box.width() > 2 && box.height() > 2;
+    QString error;
+    const int id = m_editor->insertPicture(path, !m_pictureEmbed,
+                                           sized ? box : QRectF(), box.topLeft(), &error);
+    if (!id) {
+        hint(error.isEmpty() ? QStringLiteral("Insert Picture — could not place that file")
+                             : error);
+        return;
+    }
+    m_pending.removeFirst();
+    const Node *n = Doc::find(m_editor->doc(), id);
+    hint(m_pending.isEmpty()
+                 ? QStringLiteral("Placed %1 at %2 × %3")
+                           .arg(QFileInfo(path).fileName())
+                           .arg(qRound(n ? n->w : 0))
+                           .arg(qRound(n ? n->h : 0))
+                 : QStringLiteral("Placed %1 — %2 more to place")
+                           .arg(QFileInfo(path).fileName())
+                           .arg(m_pending.size()));
+    update();
 }
 
 void CanvasView::applyStyle(Node *n) const
@@ -661,7 +706,30 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawRect(r);
     }
 
-    if (m_drag == Drag::Create) {
+    if (m_drag == Drag::Create && (m_mode == Mode::Picture || m_mode == Mode::Crop)) {
+        // Both of these drag a rectangle whose *edges* are the answer, so they
+        // are drawn as a marquee rather than as a preview object. The crop also
+        // dims what the drag is about to throw away, which is the one thing
+        // that makes a destructive gesture legible before you let go.
+        const QRectF r(screenAt(m_pressDoc), screenAt(m_dragDoc));
+        if (m_mode == Mode::Crop) {
+            const int sel = m_editor->selection().isEmpty() ? 0 : m_editor->selection().first();
+            if (sel) {
+                QPainterPath outside;
+                outside.addRect(rect());
+                QPainterPath keep;
+                keep.addRect(r.normalized());
+                p->setPen(Qt::NoPen);
+                p->setBrush(QColor(0, 0, 0, 90));
+                p->drawPath(outside.subtracted(keep));
+            }
+        }
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 2));
+        p->drawRect(r.normalized());
+        p->setPen(QPen(accent, 1, Qt::DashLine));
+        p->drawRect(r.normalized());
+    } else if (m_drag == Drag::Create) {
         p->setRenderHint(QPainter::Antialiasing, true);
         Node preview;
         if (m_mode == Mode::Line) {
@@ -865,7 +933,8 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
-    if (m_mode == Mode::Shape || m_mode == Mode::Line) {
+    if (m_mode == Mode::Shape || m_mode == Mode::Line || m_mode == Mode::Picture
+        || m_mode == Mode::Crop) {
         m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
         m_dragDoc = m_pressDoc;
         m_drag = Drag::Create;
@@ -1344,6 +1413,26 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 
     case Drag::Create: {
         const QRectF box = QRectF(m_pressDoc, m_dragDoc).normalized();
+        if (m_mode == Mode::Picture) {
+            placePicture(box);
+            break;
+        }
+        if (m_mode == Mode::Crop) {
+            if (box.width() < 2 || box.height() < 2) {
+                hint(QStringLiteral("Crop — drag a rectangle over the selected object"));
+                break;
+            }
+            const bool ok = m_cropMode == CropMode::Crop ? m_editor->cropSelection(box)
+                                                         : m_editor->clipSelection(box);
+            hint(ok ? (m_cropMode == CropMode::Crop
+                               ? QStringLiteral("Cropped — Release Crop puts it back")
+                               : QStringLiteral("Clipped — the object is whole underneath"))
+                    : QStringLiteral("Crop — select an object first%1")
+                              .arg(m_cropMode == CropMode::Crop
+                                           ? QStringLiteral(" (Crop to Shape needs a picture)")
+                                           : QString()));
+            break;
+        }
         if (m_mode == Mode::Text) {
             // A frame too small to hold a line of text is a mis-drag, so it
             // becomes a default-sized frame rather than an unusable sliver.
@@ -1535,6 +1624,30 @@ void CanvasView::wheelEvent(QWheelEvent *e)
         return;
     }
     zoomBy(dy > 0 ? 1.15 : 1 / 1.15, pos);
+}
+
+bool CanvasView::event(QEvent *e)
+{
+    // While text is being edited the canvas owns the keyboard.
+    //
+    // Every tool has a one-letter shortcut (§5), and a shortcut is matched
+    // before the focus widget ever sees the key. So typing "One" into a frame
+    // put the O in and then the n selected the Node tool, which committed the
+    // text and left the rest of the sentence driving the toolbar. Declining the
+    // shortcut here is how QLineEdit and QTextEdit keep their own keys, and it
+    // is the only thing that makes on-canvas typing work in a window that is
+    // actually active.
+    //
+    // Modified keys are deliberately still let through, so Ctrl+S saves and
+    // Ctrl+Z undoes while the caret is up.
+    if (e->type() == QEvent::ShortcutOverride && m_textNode) {
+        auto *k = static_cast<QKeyEvent *>(e);
+        if (!(k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            e->accept();
+            return true;
+        }
+    }
+    return QWidget::event(e);
 }
 
 void CanvasView::keyPressEvent(QKeyEvent *e)

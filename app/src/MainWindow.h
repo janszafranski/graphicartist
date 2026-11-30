@@ -3,9 +3,12 @@
 #include "Tokens.h"
 
 #include <QHash>
+#include <QDialog>
 #include <QMainWindow>
 #include <QMap>
 #include <QString>
+
+#include <functional>
 
 class CanvasView;
 class ContextBar;
@@ -52,6 +55,27 @@ public:
     bool exportSvg(const QString &path);
     bool importSvg(const QString &path);
 
+    // ------------------------------------------------------------ pictures ---
+    // UI-SPEC §7.30, §8's Picture overlay and §13's three raster studios.
+
+    /** Import @a path and place it with the Insert Picture tool's current
+     *  settings, or at its natural size when no frame is being dragged.
+     *  Returns the new node's id, or 0. */
+    int importPicture(const QString &path, bool linked = false);
+
+    /** §8's studio buttons. Each returns false when nothing is selected that
+     *  they can work on, or when the studio was cancelled. */
+    bool openCutout();
+    bool openPhotoFilters();
+    bool openAutoTrace(const QString &profile);
+
+    /** How the window asks for picture files, and how it runs a modal studio.
+     *  Both are replaceable so the GUI test can drive Insert ▸ Picture… and
+     *  all three studios without a modal dialog blocking the run — a studio
+     *  that can only be driven by a human hand is a studio with no test. */
+    std::function<QStringList()> pictureChooser;
+    std::function<bool(QDialog *)> studioRunner;
+
     /** A handful of shapes, for screenshots and for the smoke test: the window
      *  with an empty page proves less than the window with a drawing in it. */
     void loadSample();
@@ -95,6 +119,14 @@ private:
     void updateStatus();
     void updateTitle();
     bool confirmDiscard();
+    /** The §7.30 and §7.20 rows, and §8's Picture overlay. */
+    void wirePictureRows(const QString &rowTool);
+    /** §8: which selection-type overlay applies right now, or empty. */
+    QString overlayForSelection() const;
+    /** The picture under the studio buttons, with its decoded source. 0 when
+     *  there is none; @a why then says so. */
+    int studioTarget(QImage *source, QString *why);
+
     void chooseFillColour();
     void chooseLineColour();
     /** Arrange ▸ Move to Layer…: pick a layer on the active page. */
@@ -117,6 +149,9 @@ private:
     void bulletsDialog();
     /** Show the selection's geometry in those fields. */
     void syncPointerGeometry();
+    /** Put the checkable View items back in step with the document, which is
+     *  where the grid and the snapping flags actually live. */
+    void syncViewToggles();
 
     Editor *m_editor = nullptr;
     CanvasView *m_canvas = nullptr;
@@ -132,9 +167,13 @@ private:
     QLabel *m_pageLabel = nullptr;
     QComboBox *m_zoomBox = nullptr;
     QString m_tool;
+    QString m_overlay; // §8: the overlay the row was last built with
     bool m_syncingRow = false; // guards the Pointer row's own fields
     QMap<QString, QToolButton *> m_toolButtons;
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
     QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
+    // The checkable View items whose state is document-backed, with the reader
+    // that answers what the document currently says. See syncViewToggles().
+    QVector<QPair<QAction *, std::function<bool()>>> m_viewToggles;
 };

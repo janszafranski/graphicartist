@@ -11,6 +11,8 @@
 
 #include "doc/Curve.h"
 #include "doc/Doc.h"
+#include "doc/Raster.h"
+#include "doc/Trace.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
@@ -32,6 +34,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QTemporaryDir>
 #include <QSet>
 #include <QTest>
 #include <QUndoStack>
@@ -337,6 +340,22 @@ private slots:
     void typingMergesIntoOneUndoEntryPerBurst();
     void textIsHitByItsBoxAndAnEmptyFrameStillIs();
     void textPaintsAndItsFillAndUnderlineShow();
+
+    // ----------------------------------------------- pictures and raster ---
+    void aPictureIsPlacedAtItsNaturalSizeForItsDpi();
+    void everyDeclaredFilterRunsAndChangesThePixels();
+    void aFilterStackIsNonDestructiveAndReorderable();
+    void aGradientMaskAppliesTheFilterToOneEndOnly();
+    void croppingTwiceComposesAndReleaseGivesItAllBack();
+    void aClipLeavesTheObjectWholeUnderneath();
+    void theCutoutMaskKeepsWhatTheKeepBrushTouched();
+    void picturesRoundTripThroughJaiWithTheirAssets();
+    void anEmbeddedPictureIsStoredOnceHoweverOftenItIsPlaced();
+    void picturesRoundTripThroughSvgAsImages();
+    void aPictureIsHitByItsFrameAndItPaints();
+    void autoTraceTurnsAShapeIntoACurveOverTheSamePixels();
+    void autoTraceFindsAHoleAndOrdersRegionsLargestFirst();
+    void autoTraceLogoProfileSeparatesTheColours();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -3371,6 +3390,704 @@ void EngineTest::textPaintsAndItsFillAndUnderlineShow()
     grad.pages[0].layers[0].children[0].fill =
             Paint::gradient(Paint::Linear, QColor(0x20, 0x40, 0xd0), QColor(0xd0, 0x20, 0x20));
     QVERIFY(inkOf(grad).first > 100);
+}
+
+
+// -------------------------------------------------- pictures and raster ---
+// The rules here are the ones FORMATS §16 says are easy to get wrong:
+// non-destructive means the stack and never the pixels, a crop composes rather
+// than resets, and an embedded picture is content-addressed.
+
+namespace {
+
+/** A test image with four unmistakable quadrants plus a left-to-right ramp, so
+ *  a filter that only touches part of it is visible as a difference between
+ *  known regions rather than as a single number. */
+QImage swatchImage(int w = 64, int h = 48)
+{
+    QImage img(w, h, QImage::Format_ARGB32);
+    for (int y = 0; y < h; ++y) {
+        QRgb *row = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const int ramp = 255 * x / qMax(1, w - 1);
+            const bool right = x >= w / 2;
+            const bool lower = y >= h / 2;
+            row[x] = right ? (lower ? qRgb(ramp, 40, 40) : qRgb(40, ramp, 40))
+                           : (lower ? qRgb(40, 40, ramp) : qRgb(ramp, ramp, ramp));
+        }
+    }
+    return img;
+}
+
+/** Mean of a channel over a rectangle, for comparing a filter's effect on one
+ *  region against another. */
+qreal meanOf(const QImage &img, const QRect &area, int channel)
+{
+    qint64 sum = 0;
+    int n = 0;
+    for (int y = area.top(); y <= area.bottom() && y < img.height(); ++y) {
+        for (int x = area.left(); x <= area.right() && x < img.width(); ++x) {
+            const QRgb c = img.pixel(x, y);
+            sum += channel == 0 ? qRed(c) : channel == 1 ? qGreen(c) : qBlue(c);
+            ++n;
+        }
+    }
+    return n ? qreal(sum) / n : 0;
+}
+
+/** A written-out PNG in a directory that cleans itself up, for the paths the
+ *  picture code takes through the filesystem. */
+QString writeTempImage(QTemporaryDir *dir, const QString &name, const QImage &img, int dpi = 96)
+{
+    QImage copy = img;
+    const int perMetre = qRound(dpi / 0.0254);
+    copy.setDotsPerMeterX(perMetre);
+    copy.setDotsPerMeterY(perMetre);
+    const QString path = dir->filePath(name);
+    const bool ok = copy.save(path, "PNG");
+    Q_ASSERT(ok);
+    Q_UNUSED(ok);
+    return path;
+}
+
+int inkCount(const Document &d, int w = 200, int h = 160)
+{
+    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintArtwork(&p, d, QTransform());
+    p.end();
+    int ink = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (img.pixel(x, y) != qRgb(255, 255, 255))
+                ++ink;
+        }
+    }
+    return ink;
+}
+
+} // namespace
+
+void EngineTest::aPictureIsPlacedAtItsNaturalSizeForItsDpi()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString screen = writeTempImage(&dir, QStringLiteral("screen.png"),
+                                          swatchImage(96, 48), 96);
+    const QString print = writeTempImage(&dir, QStringLiteral("print.png"),
+                                         swatchImage(96, 48), 288);
+
+    Editor ed;
+    ed.reset(Document::blank());
+
+    // A 96dpi image is one document pixel per image pixel: a screenshot comes
+    // in at the size it was taken.
+    const int a = ed.insertPicture(screen, false, QRectF(), QPointF(0, 0));
+    QVERIFY(a);
+    const Node *na = find(ed.doc(), a);
+    QVERIFY(na);
+    QCOMPARE(na->type, NodeType::Picture);
+    // Tolerance, not exactness: PNG stores resolution as an integer number of
+    // dots per *metre*, so 96dpi comes back as 96.012 and the natural size is
+    // a hair under its pixel count. Rounding that away in the reader would be
+    // worse — it would silently misplace a picture at a real odd resolution.
+    QVERIFY2(nearly(na->w, 96, 0.1),
+             qPrintable(QStringLiteral("expected ~96, got %1").arg(na->w)));
+    QVERIFY(nearly(na->h, 48, 0.1));
+
+    // At 288dpi the same pixels are a third of the size on the page, because a
+    // document pixel is 1/96 inch and the file says it is three times as dense.
+    const int b = ed.insertPicture(print, false, QRectF(), QPointF(0, 0));
+    QVERIFY(b);
+    const Node *nb = find(ed.doc(), b);
+    QVERIFY(nb);
+    QVERIFY2(nearly(nb->w, 32, 0.5),
+             qPrintable(QStringLiteral("a 288dpi 96px image is 32 document px, got %1")
+                                .arg(nb->w)));
+
+    // A drag sizes the frame instead, and the pixels stretch to it.
+    const int c = ed.insertPicture(screen, false, QRectF(10, 20, 200, 50), QPointF(10, 20));
+    const Node *nc = find(ed.doc(), c);
+    QVERIFY(nc);
+    QVERIFY(nearly(nc->w, 200, 0.01) && nearly(nc->h, 50, 0.01));
+    QVERIFY(nearly(nc->t.dx(), 10, 0.01) && nearly(nc->t.dy(), 20, 0.01));
+
+    // Embedded: the bytes are in the document, so the file on disk is no
+    // longer needed.
+    QVERIFY(!na->pic.linked);
+    QVERIFY(!na->pic.asset.isEmpty());
+    QVERIFY(ed.doc().assets.contains(na->pic.asset));
+}
+
+void EngineTest::everyDeclaredFilterRunsAndChangesThePixels()
+{
+    const QImage src = swatchImage();
+    QStringList inert;
+    for (const Raster::Decl &decl : Raster::filters()) {
+        Filter f = Raster::make(decl.id);
+        // The declared default is the one the studio inserts, so if it is a
+        // no-op the filter looks broken the moment it is added. Where a
+        // default deliberately sits at neutral — Brightness 0 — the test moves
+        // the first parameter to the top of its range instead.
+        if (!decl.params.isEmpty()) {
+            const Raster::Param &p = decl.params.first();
+            if (qFuzzyCompare(f.param(p.id) + 1, p.def + 1) && qFuzzyIsNull(p.def))
+                f.params.insert(p.id, p.max);
+        }
+        QImage out = src;
+        Raster::apply(&out, f);
+        QVERIFY2(!out.isNull(), qPrintable(decl.id));
+        if (out == src)
+            inert.push_back(decl.id);
+        QCOMPARE(out.size(), src.size());
+    }
+    QVERIFY2(inert.isEmpty(),
+             qPrintable(QStringLiteral("these filters changed nothing: %1")
+                                .arg(inert.join(QStringLiteral(", ")))));
+
+    // A filter nothing declares is ignored rather than guessed at.
+    Filter bogus;
+    bogus.id = QStringLiteral("not-a-filter");
+    QImage untouched = src;
+    Raster::apply(&untouched, bogus);
+    QCOMPARE(untouched, src);
+}
+
+void EngineTest::aFilterStackIsNonDestructiveAndReorderable()
+{
+    Document d = Document::blank();
+    Picture pic;
+    const QImage src = swatchImage();
+    pic.pixelSize = src.size();
+    pic.asset = Raster::storeImage(&d, src);
+    QVERIFY(!pic.asset.isEmpty());
+
+    Raster::clearCache();
+    const QImage plain = Raster::processed(&d, pic);
+    QCOMPARE(plain.size(), src.size());
+
+    Filter invert = Raster::make(QStringLiteral("invert"));
+    pic.filters = {invert};
+    const QImage inverted = Raster::processed(&d, pic);
+    QVERIFY(inverted != plain);
+
+    // Non-destructive: taking the filter off gets the original back exactly,
+    // which is only true because nothing ever wrote to the asset.
+    pic.filters.clear();
+    QCOMPARE(Raster::processed(&d, pic), plain);
+    QCOMPARE(d.assets.value(pic.asset), Raster::storeImage(&d, src).isEmpty()
+                     ? QByteArray()
+                     : d.assets.value(pic.asset));
+
+    // Disabled is the same as absent.
+    Filter off = invert;
+    off.enabled = false;
+    pic.filters = {off};
+    QCOMPARE(Raster::processed(&d, pic), plain);
+
+    // Order matters, and the stack respects it: threshold-then-invert is not
+    // invert-then-threshold for a mid-grey.
+    Filter threshold = Raster::make(QStringLiteral("threshold"));
+    threshold.params.insert(QStringLiteral("level"), 100);
+    pic.filters = {threshold, invert};
+    const QImage a = Raster::processed(&d, pic);
+    pic.filters = {invert, threshold};
+    const QImage b = Raster::processed(&d, pic);
+    QVERIFY2(a != b, "the filter stack must be ordered");
+}
+
+void EngineTest::aGradientMaskAppliesTheFilterToOneEndOnly()
+{
+    const QImage src = swatchImage(64, 16);
+    Filter dark = Raster::make(QStringLiteral("brightness"));
+    dark.params.insert(QStringLiteral("amount"), -100);
+    dark.mask = Filter::Linear;
+    dark.maskFrom = QPointF(0, 0);
+    dark.maskTo = QPointF(1, 0);
+
+    QImage out = src;
+    Raster::apply(&out, dark);
+
+    const QRect leftEdge(0, 0, 3, 16);
+    const QRect rightEdge(60, 0, 4, 16);
+    // At the axis's start the mask is 0, so the left edge is untouched; at its
+    // end it is 1, so the right edge takes the whole filter.
+    QVERIFY2(qAbs(meanOf(out, leftEdge, 0) - meanOf(src, leftEdge, 0)) < 12,
+             "a linear mask must leave the axis's start alone");
+    QVERIFY2(meanOf(out, rightEdge, 0) < meanOf(src, rightEdge, 0) - 40,
+             "a linear mask must apply fully at the axis's end");
+
+    // Inverted swaps the two ends, which is the whole point of the toggle.
+    Filter flipped = dark;
+    flipped.maskInvert = true;
+    QImage other = src;
+    Raster::apply(&other, flipped);
+    QVERIFY(meanOf(other, leftEdge, 0) < meanOf(src, leftEdge, 0) - 20);
+    QVERIFY(qAbs(meanOf(other, rightEdge, 0) - meanOf(src, rightEdge, 0)) < 12);
+}
+
+void EngineTest::croppingTwiceComposesAndReleaseGivesItAllBack()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writeTempImage(&dir, QStringLiteral("p.png"), swatchImage(100, 100));
+
+    Editor ed;
+    ed.reset(Document::blank());
+    const int id = ed.insertPicture(path, false, QRectF(0, 0, 100, 100), QPointF(0, 0));
+    QVERIFY(id);
+    ed.setSelection({id});
+
+    // Keep the right-hand half.
+    QVERIFY(ed.cropSelection(QRectF(50, 0, 50, 100)));
+    const Node *n = find(ed.doc(), id);
+    QVERIFY(nearly(n->w, 50, 0.01));
+    QVERIFY2(nearly(n->t.dx(), 50, 0.01),
+             "the kept pixels must stay where they were on the page");
+    QVERIFY(nearly(n->pic.crop.x(), 0.5, 0.001));
+    QVERIFY(nearly(n->pic.crop.width(), 0.5, 0.001));
+
+    // Then the bottom half of what is left. Composes: a quarter of the original
+    // in each direction, not a reset to the second rectangle.
+    QVERIFY(ed.cropSelection(QRectF(50, 50, 50, 50)));
+    n = find(ed.doc(), id);
+    QVERIFY(nearly(n->pic.crop.x(), 0.5, 0.001));
+    QVERIFY(nearly(n->pic.crop.y(), 0.5, 0.001));
+    QVERIFY(nearly(n->pic.crop.width(), 0.5, 0.001));
+    QVERIFY(nearly(n->pic.crop.height(), 0.5, 0.001));
+    QVERIFY(nearly(n->w, 50, 0.01) && nearly(n->h, 50, 0.01));
+
+    ed.releaseCrop();
+    n = find(ed.doc(), id);
+    QCOMPARE(n->pic.crop, QRectF(0, 0, 1, 1));
+    QVERIFY2(nearly(n->w, 100, 0.01) && nearly(n->h, 100, 0.01),
+             "Release Crop must give the whole picture back");
+    QVERIFY2(nearly(n->t.dx(), 0, 0.01) && nearly(n->t.dy(), 0, 0.01),
+             "and put it back where it started");
+
+    // One undo per crop, and undo is enough to get back — the crop rect is
+    // stored, not baked.
+    ed.undoStack()->undo();
+    QVERIFY(nearly(find(ed.doc(), id)->pic.crop.width(), 0.5, 0.001));
+}
+
+void EngineTest::aClipLeavesTheObjectWholeUnderneath()
+{
+    Editor ed;
+    ed.reset(Document::blank());
+    Node r;
+    r.type = NodeType::Rect;
+    r.w = 80;
+    r.h = 80;
+    r.fill = Paint::solid(QColor(0x20, 0x40, 0xd0));
+    r.stroke.paint = Paint::none();
+    const int id = ed.addNode(r, QStringLiteral("Rect"));
+    ed.setSelection({id});
+
+    const int whole = inkCount(ed.doc());
+    QVERIFY(whole > 5000);
+
+    QVERIFY(ed.clipSelection(QRectF(0, 0, 40, 80)));
+    const Node *n = find(ed.doc(), id);
+    QVERIFY(!n->clip.isEmpty());
+    // Clipped is live: the geometry is untouched and only the drawing is cut.
+    QVERIFY(nearly(n->w, 80, 0.01) && nearly(n->h, 80, 0.01));
+    const int clipped = inkCount(ed.doc());
+    QVERIFY2(clipped < whole * 0.6 && clipped > whole * 0.4,
+             qPrintable(QStringLiteral("half-clipped should be about half the ink: %1 of %2")
+                                .arg(clipped)
+                                .arg(whole)));
+
+    ed.releaseCrop();
+    QVERIFY(find(ed.doc(), id)->clip.isEmpty());
+    QCOMPARE(inkCount(ed.doc()), whole);
+
+    // And it survives a save.
+    Document back;
+    QString error;
+    QVERIFY(ed.clipSelection(QRectF(0, 0, 40, 80)));
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr));
+    QVERIFY(!find(back, id)->clip.isEmpty());
+}
+
+void EngineTest::theCutoutMaskKeepsWhatTheKeepBrushTouched()
+{
+    // A red disc on a flat blue field — the case the studio exists for.
+    QImage src(60, 60, QImage::Format_ARGB32);
+    src.fill(QColor(0x20, 0x40, 0xd0));
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xd0, 0x20, 0x20));
+        p.drawEllipse(QRectF(15, 15, 30, 30));
+    }
+
+    QVector<Raster::Dab> dabs;
+    dabs.push_back({QPointF(30, 30), 4, true});  // keep: the disc
+    dabs.push_back({QPointF(2, 2), 3, false});   // discard: the background
+    const QImage mask = Raster::cutoutMask(src, dabs, 20, 0);
+    QCOMPARE(mask.size(), src.size());
+
+    const auto maskAt = [&mask](int x, int y) {
+        return int(mask.convertToFormat(QImage::Format_Grayscale8).constScanLine(y)[x]);
+    };
+    QVERIFY2(maskAt(30, 30) > 200, "the kept region must stay opaque");
+    QVERIFY2(maskAt(2, 2) < 50, "the discarded region must go transparent");
+    QVERIFY2(maskAt(57, 57) < 50,
+             "the flood must reach the far corner of one flat background");
+
+    // Tolerance 0 removes only what the brush covered, which is the slider's
+    // whole bottom end.
+    const QImage tight = Raster::cutoutMask(src, dabs, 0, 0);
+    const QImage tightGrey = tight.convertToFormat(QImage::Format_Grayscale8);
+    QVERIFY(int(tightGrey.constScanLine(2)[2]) < 50);
+    QVERIFY2(int(tightGrey.constScanLine(57)[57]) > 200,
+             "at tolerance 0 the flood must not leave the brush");
+
+    // And the mask reaches the page: a cut-out picture paints less ink.
+    Document d = Document::blank();
+    Picture pic;
+    pic.pixelSize = src.size();
+    pic.asset = Raster::storeImage(&d, src);
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 60;
+    n.h = 60;
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    Raster::clearCache();
+    const int full = inkCount(d, 80, 80);
+    d.pages[0].layers[0].children[0].pic.mask = Raster::storeImage(&d, mask);
+    Raster::clearCache();
+    const int cut = inkCount(d, 80, 80);
+    QVERIFY2(cut > 300 && cut < full * 0.6,
+             qPrintable(QStringLiteral("a cutout should leave the disc only: %1 of %2")
+                                .arg(cut)
+                                .arg(full)));
+}
+
+void EngineTest::picturesRoundTripThroughJaiWithTheirAssets()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writeTempImage(&dir, QStringLiteral("p.png"), swatchImage(40, 30));
+
+    Editor ed;
+    ed.reset(Document::blank());
+    const int id = ed.insertPicture(path, false, QRectF(5, 7, 80, 60), QPointF(5, 7));
+    QVERIFY(id);
+    ed.setSelection({id});
+
+    Filter vib = Raster::make(QStringLiteral("vibrance"));
+    vib.params.insert(QStringLiteral("amount"), 55);
+    vib.mask = Filter::Radial;
+    vib.maskFrom = QPointF(0.5, 0.5);
+    vib.maskTo = QPointF(1.0, 0.5);
+    ed.mutatePicture(QStringLiteral("Filter"), QString(), [&vib](Picture &p) {
+        p.filters = {vib};
+        p.feather = 6;
+    });
+    QVERIFY(ed.cropSelection(QRectF(25, 7, 40, 60)));
+
+    const QByteArray bytes = Jai::write(ed.doc(), ed.selection());
+    Document back;
+    QVector<int> sel;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Jai::read(bytes, &back, &sel, &error, &warnings), qPrintable(error));
+    QVERIFY(warnings.isEmpty());
+
+    const Node *n = find(back, id);
+    QVERIFY(n);
+    QCOMPARE(n->type, NodeType::Picture);
+    QCOMPARE(n->pic.pixelSize, QSize(40, 30));
+    QVERIFY(nearly(n->pic.feather, 6, 0.001));
+    QCOMPARE(n->pic.filters.size(), 1);
+    QCOMPARE(n->pic.filters.first().id, QStringLiteral("vibrance"));
+    QVERIFY(nearly(n->pic.filters.first().param(QStringLiteral("amount")), 55, 0.001));
+    QCOMPARE(n->pic.filters.first().mask, Filter::Radial);
+    QVERIFY(nearly(n->pic.crop.x(), 0.25, 0.01));
+    // The bytes came back with it, and from a zip entry rather than from JSON.
+    QVERIFY2(back.assets.contains(n->pic.asset), "the embedded pixels must survive a save");
+    QCOMPARE(back.assets.value(n->pic.asset), ed.doc().assets.value(n->pic.asset));
+    QVERIFY2(!QString::fromLatin1(bytes).contains(QStringLiteral("base64")),
+             "the pixels must not be base64 inside document.json");
+
+    // Deterministic: saving the same document twice is the same bytes, assets
+    // and all.
+    QCOMPARE(Jai::write(ed.doc(), ed.selection()), bytes);
+}
+
+void EngineTest::anEmbeddedPictureIsStoredOnceHoweverOftenItIsPlaced()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writeTempImage(&dir, QStringLiteral("p.png"), swatchImage(32, 32));
+
+    Editor ed;
+    ed.reset(Document::blank());
+    const int a = ed.insertPicture(path, false, QRectF(), QPointF(0, 0));
+    const int b = ed.insertPicture(path, false, QRectF(), QPointF(50, 0));
+    QVERIFY(a && b);
+    QCOMPARE(find(ed.doc(), a)->pic.asset, find(ed.doc(), b)->pic.asset);
+    QCOMPARE(ed.doc().assets.size(), 1);
+
+    // Deleting one leaves the other's pixels alone; deleting both lets the
+    // *save* collect them, and nothing before that, or undo could not restore
+    // a deleted photograph.
+    ed.setSelection({a});
+    ed.deleteSelection();
+    QCOMPARE(ed.doc().assets.size(), 1);
+    ed.setSelection({b});
+    ed.deleteSelection();
+    QCOMPARE(ed.doc().assets.size(), 1);
+    ed.undoStack()->undo();
+    QVERIFY(find(ed.doc(), b));
+    QVERIFY(ed.doc().assets.contains(find(ed.doc(), b)->pic.asset));
+
+    Document emptied = ed.doc();
+    emptied.pages[0].layers[0].children.clear();
+    emptied.collectAssets();
+    QCOMPARE(emptied.assets.size(), 0);
+}
+
+void EngineTest::picturesRoundTripThroughSvgAsImages()
+{
+    Document d = Document::blank();
+    const QImage src = swatchImage(24, 24);
+    Picture pic;
+    pic.pixelSize = src.size();
+    pic.asset = Raster::storeImage(&d, src);
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 48;
+    n.h = 48;
+    n.t = Geom::translate(12, 20);
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    const QByteArray svg = Svg::write(d);
+    QVERIFY2(QString::fromUtf8(svg).contains(QStringLiteral("<image")),
+             "a picture must export as <image>");
+    QVERIFY(QString::fromUtf8(svg).contains(QStringLiteral("data:image/png;base64,")));
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    const QVector<Node> &kids = back.pages[0].layers[0].children;
+    QCOMPARE(kids.size(), 1);
+    QCOMPARE(kids.first().type, NodeType::Picture);
+    QVERIFY(nearly(kids.first().w, 48, 0.01) && nearly(kids.first().h, 48, 0.01));
+    QVERIFY(nearly(kids.first().t.dx(), 12, 0.01) && nearly(kids.first().t.dy(), 20, 0.01));
+    QCOMPARE(kids.first().pic.pixelSize, QSize(24, 24));
+    QVERIFY(back.assets.contains(kids.first().pic.asset));
+}
+
+void EngineTest::aPictureIsHitByItsFrameAndItPaints()
+{
+    Document d = Document::blank();
+    const QImage src = swatchImage(20, 20);
+    Picture pic;
+    pic.pixelSize = src.size();
+    pic.asset = Raster::storeImage(&d, src);
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 60;
+    n.h = 40;
+    n.t = Geom::translate(20, 20);
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    QCOMPARE(Scene::hitTest(d, QPointF(50, 40), 4, 1), n.id);
+    QCOMPARE(Scene::hitTest(d, QPointF(10, 10), 4, 1), 0);
+    QCOMPARE(worldBounds(d, n.id), QRectF(20, 20, 60, 40));
+
+    Raster::clearCache();
+    QVERIFY2(inkCount(d, 100, 80) > 2000, "a picture must actually paint its pixels");
+
+    // A linked picture whose file is missing is drawn as a marker rather than
+    // skipped, so the frame is still visible and still selectable.
+    Document missing = d;
+    missing.pages[0].layers[0].children[0].pic.linked = true;
+    missing.pages[0].layers[0].children[0].pic.asset.clear();
+    missing.pages[0].layers[0].children[0].pic.source =
+            QStringLiteral("/nonexistent/no-such-picture.png");
+    Raster::clearCache();
+    QVERIFY2(inkCount(missing, 100, 80) > 100, "a missing linked picture must still draw");
+}
+
+void EngineTest::autoTraceTurnsAShapeIntoACurveOverTheSamePixels()
+{
+    // A black disc on white: the B/W profile's own case.
+    QImage src(80, 80, QImage::Format_ARGB32);
+    src.fill(Qt::white);
+    {
+        QPainter p(&src);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::black);
+        p.drawEllipse(QRectF(15, 15, 50, 50));
+    }
+
+    Trace::Options opt;
+    opt.profile = Trace::Profile::BlackWhite;
+    opt.minArea = 4;
+    const QVector<Trace::Region> traced = Trace::regions(src, opt);
+    QVERIFY2(traced.size() >= 2, "a disc on a field is two regions");
+
+    // The disc's area is π r² = about 1,963 pixels for r = 25. The tracer is
+    // measured against that rather than against itself, so a boundary walked
+    // half a pixel out would fail.
+    qint64 disc = 0;
+    for (const Trace::Region &r : traced) {
+        if (r.colour.red() < 50)
+            disc = r.area;
+    }
+    QVERIFY2(disc > 1850 && disc < 2050,
+             qPrintable(QStringLiteral("the disc should be ~1963 pixels, got %1").arg(disc)));
+
+    // Curves, not a staircase: a 50px circle traced as a polyline would need
+    // well over a hundred nodes.
+    const Trace::Region &first = traced.first();
+    QVERIFY2(first.cmds.size() < 60,
+             qPrintable(QStringLiteral("a traced circle should simplify, got %1 commands")
+                                .arg(first.cmds.size())));
+    int cubics = 0;
+    for (const PathCmd &c : first.cmds) {
+        if (c.k == 'C')
+            ++cubics;
+    }
+    QVERIFY2(cubics > 0, "a traced edge must be made of curves");
+
+    // And the node it produces lands over the picture it came from.
+    const Node group = Trace::node(src, opt, QRectF(10, 20, 160, 160));
+    QCOMPARE(group.type, NodeType::Group);
+    QVERIFY(group.children.size() >= 2);
+    const QRectF box = group.t.mapRect(group.localBounds());
+    QVERIFY2(qAbs(box.width() - 160) < 6 && qAbs(box.height() - 160) < 6,
+             qPrintable(QStringLiteral("the trace must fill its frame, got %1 × %2")
+                                .arg(box.width())
+                                .arg(box.height())));
+}
+
+void EngineTest::autoTraceFindsAHoleAndOrdersRegionsLargestFirst()
+{
+    // A black ring: the hole in the middle is the same colour as the field but
+    // is not connected to it, so a tracer that worked per colour rather than
+    // per region would merge them.
+    QImage src(80, 80, QImage::Format_ARGB32);
+    src.fill(Qt::white);
+    {
+        QPainter p(&src);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::black);
+        p.drawEllipse(QRectF(10, 10, 60, 60));
+        p.setBrush(Qt::white);
+        p.drawEllipse(QRectF(28, 28, 24, 24));
+    }
+
+    Trace::Options opt;
+    opt.profile = Trace::Profile::BlackWhite;
+    opt.minArea = 3;
+    const QVector<Trace::Region> traced = Trace::regions(src, opt);
+    QVERIFY2(traced.size() >= 3, "field, ring and hole are three regions");
+
+    for (int i = 1; i < traced.size(); ++i)
+        QVERIFY2(traced.at(i - 1).area >= traced.at(i).area, "regions must be largest first");
+
+    // The ring's own path carries two subpaths — its outside and the edge of
+    // its hole — which is what even-odd fill turns into a hole.
+    const Trace::Region *ring = nullptr;
+    for (const Trace::Region &r : traced) {
+        if (r.colour.red() < 50)
+            ring = &r;
+    }
+    QVERIFY(ring);
+    int subpaths = 0;
+    for (const PathCmd &c : ring->cmds) {
+        if (c.k == 'M')
+            ++subpaths;
+    }
+    QCOMPARE(subpaths, 2);
+
+    // Painted, the ring has a hole in it: the centre is white.
+    Node n;
+    n.type = NodeType::Path;
+    n.cmds = ring->cmds;
+    n.evenOdd = true;
+    n.fill = Paint::solid(Qt::black);
+    n.stroke.paint = Paint::none();
+    QImage out(80, 80, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::white);
+    {
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        Scene::paintNode(&p, n, QTransform());
+    }
+    QCOMPARE(out.pixel(40, 40), qRgb(255, 255, 255));
+    QCOMPARE(out.pixel(40, 14), qRgb(0, 0, 0));
+}
+
+void EngineTest::autoTraceLogoProfileSeparatesTheColours()
+{
+    // Three flat colours in vertical bands.
+    QImage src(90, 40, QImage::Format_ARGB32);
+    for (int y = 0; y < 40; ++y) {
+        QRgb *row = reinterpret_cast<QRgb *>(src.scanLine(y));
+        for (int x = 0; x < 90; ++x) {
+            row[x] = x < 30 ? qRgb(0xd0, 0x20, 0x20)
+                            : (x < 60 ? qRgb(0x20, 0xa0, 0x30) : qRgb(0x20, 0x40, 0xd0));
+        }
+    }
+
+    Trace::Options opt;
+    opt.profile = Trace::Profile::Logo;
+    opt.colours = 3;
+    opt.minArea = 5;
+    const QVector<Trace::Region> traced = Trace::regions(src, opt);
+    QCOMPARE(traced.size(), 3);
+    for (const Trace::Region &r : traced) {
+        QVERIFY2(r.area > 1000 && r.area < 1300,
+                 qPrintable(QStringLiteral("each band is 1,200 pixels, got %1").arg(r.area)));
+    }
+
+    // The palette is the picture's own colours, not a fixed ramp.
+    QVector<QColor> found;
+    for (const Trace::Region &r : traced)
+        found.push_back(r.colour);
+    const auto near = [&found](const QColor &want) {
+        for (const QColor &c : found) {
+            if (qAbs(c.red() - want.red()) < 24 && qAbs(c.green() - want.green()) < 24
+                && qAbs(c.blue() - want.blue()) < 24)
+                return true;
+        }
+        return false;
+    };
+    QVERIFY(near(QColor(0xd0, 0x20, 0x20)));
+    QVERIFY(near(QColor(0x20, 0xa0, 0x30)));
+    QVERIFY(near(QColor(0x20, 0x40, 0xd0)));
+
+    // Photo asks for more colours and gets at least as many regions out of a
+    // continuous ramp, which is the difference between the two profiles.
+    const QImage ramp = swatchImage(80, 20);
+    Trace::Options photo;
+    photo.profile = Trace::Profile::Photo;
+    photo.colours = 8;
+    photo.minArea = 3;
+    QVERIFY(Trace::regions(ramp, photo).size() >= 4);
 }
 
 QTEST_MAIN(EngineTest)

@@ -4,6 +4,7 @@
 #include "Doc.h"
 
 #include <QHash>
+#include <QImage>
 #include <QObject>
 #include <QSet>
 #include <QUndoStack>
@@ -152,6 +153,65 @@ public:
 
     /** The first selected text object, or 0. */
     int firstSelectedText() const;
+
+    // --------------------------------------------------------- pictures ---
+    // UI-SPEC §7.30, §7.20 and §8's Picture overlay. Everything here goes
+    // through the same apply() as the rest, so a filter added in the Photo
+    // Filters studio is one undo entry like any other edit.
+
+    /** Insert @a path as a picture filling @a frame — or, when @a frame is too
+     *  small to have been a deliberate drag, at the image's natural size with
+     *  its top-left at @a at. That is §7.30 #1's two placement modes. Returns
+     *  the new node's id, or 0 with @a error set. */
+    int insertPicture(const QString &path, bool linked, const QRectF &frame, QPointF at,
+                      QString *error = nullptr);
+
+    /** Insert an image we generated rather than read — the AutoTrace studio's
+     *  preview, a pasted bitmap. Always embedded; there is no file to link. */
+    int insertImage(const QImage &img, const QRectF &frame, const QString &name);
+
+    /** §8's Replace…: the selected picture keeps its frame and its filters and
+     *  shows different pixels. The crop is reset, because a crop is in the old
+     *  image's units and silently means something else in the new one. */
+    bool replacePicture(const QString &path, bool linked, QString *error = nullptr);
+
+    /** §8's Link/Embed. Embedding reads the file in; linking drops the bytes
+     *  and keeps the path, and refuses when there is no path to keep. */
+    bool setPictureLinked(bool linked, QString *error = nullptr);
+
+    /** Edit each selected picture's own record. */
+    void mutatePicture(const QString &what, const QString &mergeKey,
+                       const std::function<void(Doc::Picture &)> &fn);
+
+    /** §7.20's Crop to Shape: @a docRect becomes the picture's new frame, and
+     *  its crop rect is narrowed so the pixels that remain do not move. The
+     *  rectangle is in document coordinates; a rotated picture is cropped in
+     *  its own frame, which is what dragging its handles means. */
+    bool cropSelection(const QRectF &docRect);
+
+    /** §7.20's Clip to Shape: the same rectangle as a live clip, which works
+     *  on any object and leaves every pixel where it was. */
+    bool clipSelection(const QRectF &docRect);
+
+    /** §7.20 #8 / §8's Reset Crop: the whole picture back, and any clip off. */
+    void releaseCrop();
+
+    /** The Cutout studio's result on picture @a id.
+     *
+     *  `alpha-edged` stores @a mask as an asset and hangs it on the picture, so
+     *  the cut is soft and reversible. `vector-cropped` traces the mask's edge
+     *  into the node's clip path instead and stores no mask — which is the real
+     *  difference between §13's two Output Types rather than a quality
+     *  setting. */
+    bool applyCutout(int id, const QImage &mask, bool vectorCropped);
+
+    /** AutoTrace's Accept: @a group goes in immediately above picture @a id, in
+     *  the same layer, already positioned over it by the studio. */
+    int addTracedGroup(int pictureId, const Doc::Node &group);
+
+    /** The first selected picture node's id, or 0 — including one inside a
+     *  selected group, so clicking a group and opening a studio works. */
+    int firstSelectedPicture() const;
 
     void setSelectionLocked(bool locked);
     void unlockAll();

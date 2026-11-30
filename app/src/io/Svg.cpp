@@ -1,10 +1,15 @@
 #include "Svg.h"
 
+#include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "render/Arrows.h"
 
+#include <QBuffer>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QXmlStreamReader>
@@ -343,6 +348,45 @@ void writeText(QXmlStreamWriter *w, const Node &n, const QString &id, Defs *defs
     w->writeEndElement();
 }
 
+/** A picture as an `<image>` carrying the **processed** pixels as a data URI.
+ *
+ *  Deliberately the processed ones, not the source plus a description of the
+ *  crop and the filter stack: SVG has no vocabulary for Vibrance or Split Tone,
+ *  and a reader that ignored them would show a different picture from the one
+ *  on our canvas. So the exported file looks right everywhere and the editable
+ *  stack lives in `.jai`, which is the format that promises to be lossless
+ *  (FORMATS §16.4). */
+void writeImage(QXmlStreamWriter *w, const Node &n, const QString &id, const Document *doc)
+{
+    const QImage img = Raster::processed(doc, n.pic, QSizeF(n.w, n.h));
+    w->writeStartElement(QStringLiteral("image"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    if (!n.name.isEmpty())
+        w->writeAttribute(QStringLiteral("data-name"), n.name);
+    w->writeAttribute(QStringLiteral("width"), num(n.w));
+    w->writeAttribute(QStringLiteral("height"), num(n.h));
+    if (!n.t.isIdentity())
+        w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+    if (!qFuzzyCompare(n.opacity, 1.0))
+        w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+    // Pixels do not stretch to fit a frame of another aspect ratio: our crop
+    // already decided what shows, so the frame and the image agree by
+    // construction and `none` is the honest declaration of that.
+    w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+    if (!img.isNull()) {
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+        w->writeAttribute(QStringLiteral("href"),
+                          QStringLiteral("data:image/png;base64,")
+                                  + QString::fromLatin1(png.toBase64()));
+    } else if (n.pic.linked) {
+        w->writeAttribute(QStringLiteral("href"), n.pic.source);
+    }
+    w->writeEndElement();
+}
+
 void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc)
 {
     if (!n.visible)
@@ -392,6 +436,9 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         break;
     case NodeType::Text:
         writeText(w, n, id, defs, doc);
+        return;
+    case NodeType::Picture:
+        writeImage(w, n, id, doc);
         return;
     }
 
@@ -1128,7 +1175,8 @@ bool save(const QString &path, const Document &d, QString *error)
     return true;
 }
 
-bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *warnings)
+bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *warnings,
+          const QString &baseDir)
 {
     // Two passes over the bytes before the walk: a reference can point forwards
     // and a gradient can inherit from another one.
@@ -1631,6 +1679,58 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
             if (n.name.isEmpty())
                 n.name = tag == QLatin1String("polygon") ? QStringLiteral("Polygon")
                                                          : QStringLiteral("Polyline");
+        } else if (tag == QLatin1String("image")) {
+            // Same two spellings as a gradient's href, and for the same reason:
+            // SVG 2 says `href`, everything written before it says `xlink:href`,
+            // and a namespace-aware reader only answers to the second one by
+            // its namespace URI rather than by its prefix.
+            QString href = at.value(QStringLiteral("href")).toString();
+            if (href.isEmpty()) {
+                href = at.value(QStringLiteral("http://www.w3.org/1999/xlink"),
+                                QStringLiteral("href"))
+                               .toString();
+            }
+            n.type = NodeType::Picture;
+            n.w = f("width");
+            n.h = f("height");
+            n.t = Geom::mul(n.t, Geom::translate(f("x"), f("y")));
+            n.fill = Paint::none();
+            n.stroke.paint = Paint::none();
+
+            static const QString dataPrefix = QStringLiteral("data:");
+            if (href.startsWith(dataPrefix)) {
+                const int comma = href.indexOf(QLatin1Char(','));
+                const QString head = href.left(comma);
+                const QByteArray body = href.mid(comma + 1).toLatin1();
+                const QByteArray bytes = head.contains(QLatin1String(";base64"))
+                        ? QByteArray::fromBase64(body)
+                        : QByteArray::fromPercentEncoding(body);
+                QImage probe;
+                if (comma > 0 && probe.loadFromData(bytes)) {
+                    n.pic.pixelSize = probe.size();
+                    n.pic.asset = Raster::store(&d, bytes, QStringLiteral("png"));
+                } else if (warnings) {
+                    warnings->append(QStringLiteral("could not decode an inline <image>"));
+                }
+            } else if (!href.isEmpty()) {
+                // A relative href is relative to the file it came from, which is
+                // the only interpretation that survives moving the pair.
+                n.pic.linked = true;
+                n.pic.source = QFileInfo(href).isAbsolute() || baseDir.isEmpty()
+                        ? href
+                        : QDir(baseDir).absoluteFilePath(href);
+                QImage probe(n.pic.source);
+                n.pic.pixelSize = probe.size();
+            }
+            if (n.w <= 0 || n.h <= 0) {
+                // No frame stated: fall back to the pixels' own size, which is
+                // what a bare <image> means in practice.
+                const QSizeF natural = Raster::naturalSize(n.pic);
+                n.w = n.w > 0 ? n.w : natural.width();
+                n.h = n.h > 0 ? n.h : natural.height();
+            }
+            if (n.name.isEmpty())
+                n.name = QStringLiteral("Picture");
         } else if (tag == QLatin1String("path")) {
             n.type = NodeType::Path;
             n.cmds = parsePathData(at.value(QStringLiteral("d")).toString(), warnings);
@@ -1698,7 +1798,7 @@ bool load(const QString &path, Document *out, QString *error, QStringList *warni
             *error = f.errorString();
         return false;
     }
-    return read(f.readAll(), out, error, warnings);
+    return read(f.readAll(), out, error, warnings, QFileInfo(path).absolutePath());
 }
 
 } // namespace Svg

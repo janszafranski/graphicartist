@@ -12,6 +12,7 @@ QVector<UiSpec::Menu> g_menus;
 QVector<UiSpec::Control> g_standard;
 QVector<UiSpec::ToolSlot> g_drawing;
 QVector<UiSpec::ContextToolbar> g_context;
+QVector<UiSpec::SelectionOverlay> g_overlays;
 QVector<UiSpec::DockGroup> g_dockGroups;
 QVector<UiSpec::Panel> g_panels;
 
@@ -127,6 +128,26 @@ bool load(QString *error)
         g_context.push_back(t);
     }
 
+    for (const QJsonValue &v : root.value(QStringLiteral("selectionOverlays")).toArray()) {
+        const QJsonObject o = v.toObject();
+        SelectionOverlay s;
+        s.id = str(o, "id");
+        s.selection = str(o, "selection");
+        s.kind = str(o, "kind");
+        for (const QJsonValue &c : o.value(QStringLiteral("controls")).toArray()) {
+            Control control = readControl(c.toObject());
+            // §8's overlay tables state no zone, because an overlay is
+            // secondary to whatever tool is active. Zone C puts them in front
+            // of the row's own D buttons in the collapse order and behind
+            // everything in A and B, which is the reading of "appended" that
+            // keeps the active tool's controls on screen.
+            if (control.zone.isEmpty())
+                control.zone = QStringLiteral("C");
+            s.controls << control;
+        }
+        g_overlays.push_back(s);
+    }
+
     const QJsonObject dock = root.value(QStringLiteral("dock")).toObject();
     for (const QJsonValue &v : dock.value(QStringLiteral("groups")).toArray()) {
         const QJsonObject o = v.toObject();
@@ -182,6 +203,20 @@ const QVector<ToolSlot> &drawingToolbar()
 {
     return g_drawing;
 }
+const QVector<SelectionOverlay> &selectionOverlays()
+{
+    return g_overlays;
+}
+
+const SelectionOverlay *selectionOverlay(const QString &id)
+{
+    for (const SelectionOverlay &o : g_overlays) {
+        if (o.id == id)
+            return &o;
+    }
+    return nullptr;
+}
+
 const QVector<ContextToolbar> &contextToolbars()
 {
     return g_context;
