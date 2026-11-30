@@ -846,3 +846,148 @@ file should not decide that the next person to open it is editing masters.
   has Move Up/Down; pages move from `Insert ▸ Page` and the panel menu.
 - **Scale effects**, because there are no effects yet.
 - A master is assigned per page, and there is no per-layer master.
+
+## 15. Text
+
+UI-SPEC §§7.28–7.29 describe the controls. This is what is behind them.
+
+### 15.1 Three things are derived, not stored
+
+The same argument as node types in §12.1: state that is computed cannot go
+stale, so none of these is in the document.
+
+| Not stored | Computed by |
+| --- | --- |
+| Where a linked frame's text starts | laying out the frames before it in the chain |
+| Whether a frame overflows | laying it out |
+| The glyph outline | `TextLayout::outline`, on demand |
+
+The cost is real and is stated in §15.6: a text node is laid out several times
+per frame rather than once.
+
+### 15.2 The model
+
+```
+Node { type: Text, text: TextBody, w, h, cmds }
+
+TextBody {
+  flow:   Artistic | Frame | OnPath
+  paras:  [ { fmt: ParaFmt, runs: [ { text, fmt: CharFmt } ] } ]
+  fit:    NoFit | ShrinkText | GrowFrame
+  columns, gutter, inset, vAlign, wrap      // Frame
+  next, prev                                 // Frame — the chain
+  pathStart, pathAbove                       // OnPath
+}
+```
+
+- `CharFmt` is family, size in points, bold, italic, underline (none / single /
+  double / thick), script (baseline / super / sub) and tracking in thousandths
+  of an em. A run is a stretch of characters sharing one.
+- `ParaFmt` is align, leading percent, space before and after, left indent,
+  list level and bullet kind.
+- **The flow decides what the rest of the node means.** For `Frame`, `w × h` is
+  the frame, exactly as for a rect. For `OnPath`, `cmds` is the baseline — so a
+  text-on-a-path node *is* a path node that paints glyphs along itself, and
+  needs no second object and no link between two.
+- **A linked story's text lives in the head** — the frame whose `prev` is 0. A
+  continuation frame holds no paragraphs of its own, which is why the text can
+  never get out of step between frames. Resolving a continuation therefore
+  needs the document, which is why `Scene::paintOne` takes one.
+
+### 15.3 One flat index
+
+Every caret position, selection and range edit is a single integer: the index
+into the body's characters with paragraphs joined by `\n`. The alternative — a
+(paragraph, run, offset) triple threaded through every call — is three chances
+to be inconsistent instead of none.
+
+Every edit converts the body to one format per character (`TextLayout::flatten`),
+does the work on plain vectors, and folds the runs back up, merging adjacent
+equal formats. `insert`, `erase`, `applyChar` and `applyPara` are then obviously
+correct at the cost of being O(n) per keystroke, which is the right trade for
+objects this size.
+
+Two rules that are easy to get wrong and are pinned by tests:
+
+- **Typing inherits the format before the caret**, falling back to the one
+  after. Typing at the end of a bold word continues bold.
+- **Erasing across a paragraph break keeps the first paragraph's formatting.**
+  Backspace at the start of a centred paragraph joins it to the one above and
+  the result is the one above's alignment, not the one you were standing in.
+
+### 15.4 Layout
+
+`QTextLayout` breaks the lines and answers the cursor positions; everything
+else — where the lines go, the alignment offset, the columns, the vertical
+alignment, justification — is ours, so the geometry does not depend on a Qt
+option we set three calls earlier.
+
+- **Artistic text** does not wrap. It breaks only where a newline was typed, and
+  aligns each line against its own widest line, because that is the only width
+  it has. Justify therefore reads as left.
+- **Frame text** wraps to the column width, `(w − 2·inset − (cols−1)·gutter) /
+  cols`, fills a column top to bottom, then moves to the next, then overflows.
+  Vertical alignment moves each column's block as a unit.
+- **Justification** hands the slack out between words, one segment per word.
+  The gaps are the spaces *between* words: counting a line's trailing space —
+  which word wrapping leaves there most of the time — leaves every justified
+  line one share short of the measure.
+- **A frame too short for one line still shows that line**, overhanging, and
+  reports overflow. Text that silently vanished would be worse, and in a chain
+  a frame that consumed nothing would stall the story for every frame after it.
+- **Text on a path** places one segment per character by arc length, each with
+  its own angle from `QPainterPath::angleAtPercent`, and is centred on its own
+  advance so it sits square on the curve.
+- **Fitting.** `ShrinkText` scales every character's size down until it fits —
+  a layout decision, so nothing in the document changes and the stored sizes
+  are untouched. `GrowFrame` makes the frame taller, which *is* a document
+  change, so it happens in `Editor::reflowText` after the edit and lands in
+  undo with it. On a path, both fit the path's length instead.
+
+### 15.5 On the page and in the files
+
+- **Painting.** A text node's outline is a `QPainterPath` of its glyphs, so the
+  fill, the gradient, the stroke, the alignment-clipped stroke and the opacity
+  are the *same code* as for any other shape. Text with a gradient fill is free
+  rather than a feature.
+- **Convert to Curves** hands over that same outline, so the shape on the page
+  does not move by a pixel. The result is wound, not even-odd: an even-odd 'o'
+  has no hole.
+- **`.jai`** writes the body as `paragraphs` → `runs`, with defaults omitted.
+  The chain is written both ways but **rebuilt from `next` on read**, so a file
+  whose two directions disagree still loads as one consistent chain.
+- **SVG** exports real `<text>`, not outlines: it stays editable and searchable
+  elsewhere. One absolutely placed span per format run, so a reader that breaks
+  lines differently still puts every glyph where we did. On import, the spans of
+  a text group are folded back into **one** object — an SVG we wrote reopens as
+  the object it left as. Run-level formatting does not survive that trip: each
+  line takes its first span's format.
+
+### 15.6 Known soft spots
+
+- **The em is quantised.** `QFont`'s pixel size is an integer and its point size
+  resolves against a device DPI we do not control, so shaping happens at four
+  times the size and the result is divided down. That puts the quantisation at a
+  quarter of a document pixel — 1/384 inch — at any size, rather than a whole
+  pixel.
+- **Text is laid out several times per paint**: once for the bounds, once for
+  the outline, once for the decorations. A cache keyed on the body would fix it
+  and nothing above `TextLayout` would notice.
+- **Superscript and subscript are drawn**, by shrinking the glyphs and shifting
+  the baseline. The line height does not account for the shift, so a superscript
+  at tight leading can reach into the line above.
+- **A chain is resolved by laying out its predecessors**, so the Nth frame of a
+  story costs N layouts. Chains are short; a long one would want the start index
+  cached per edit.
+
+### 15.7 What §F still does not do
+
+- **OpenType features** (§7.28 #7) — ligatures, alternates, figures, fractions.
+  The control is there and says so.
+- **Wrap around objects** (§7.29 #23). Same.
+- **Numbered lists** draw the bullet kinds but no numeral.
+- **Text styles** (Format ▸ Text Style) — there is no named-style mechanism yet;
+  it belongs with graphic styles in §H.
+- **Pasting formatted text** from another application. Ctrl+V takes plain text,
+  which is said out loud rather than dropping formatting silently.
+- **Text as a clipping shape**, and effects on text, which wait on §H.

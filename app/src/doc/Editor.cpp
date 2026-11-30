@@ -1,5 +1,7 @@
 #include "Editor.h"
 
+#include "TextLayout.h"
+
 #include <QUndoCommand>
 #include <QtMath>
 
@@ -336,6 +338,27 @@ int Editor::convertSelectionToCurves()
                     convert(c);
                 return;
             }
+            if (n.type == NodeType::Text) {
+                // Text converts to its own glyph outline — the same path the
+                // renderer was already filling, so the shape does not change.
+                // The document is passed in because a linked frame's text
+                // depends on the frames before it (§15.2).
+                const QVector<PathCmd> cmds =
+                        Curve::fromPainterPath(TextLayout::outline(n, &d));
+                if (cmds.isEmpty())
+                    return;
+                if (Node *prev = n.text.prev ? find(d, n.text.prev) : nullptr)
+                    prev->text.next = n.text.next;
+                if (Node *next = n.text.next ? find(d, n.text.next) : nullptr)
+                    next->text.prev = n.text.prev;
+                n.type = NodeType::Path;
+                n.cmds = cmds;
+                n.evenOdd = false; // glyph counters are wound, not even-odd
+                n.text = TextBody();
+                n.w = n.h = 0;
+                ++changed;
+                return;
+            }
             if (Curve::toCurves(&n))
                 ++changed;
         };
@@ -540,6 +563,291 @@ void Editor::splitSelection()
         if (!made.isEmpty())
             sel = made;
     });
+}
+
+// ------------------------------------------------------------------- text ---
+
+void Editor::reflowText(Document &d, int id)
+{
+    // Grow frame (§7.29 #26) is the one fit that changes the document rather
+    // than the layout, so it is applied here, after the edit, over the whole
+    // chain. Shrink text is a layout decision and needs nothing stored.
+    for (int frame : TextLayout::storyChain(d, id)) {
+        Node *n = find(d, frame);
+        if (!n || n->type != NodeType::Text || n->text.flow != TextBody::Frame)
+            continue;
+        if (n->text.fit != TextBody::GrowFrame)
+            continue;
+        if (n->text.next)
+            continue; // a frame with somewhere to overflow to does not grow
+        for (int i = 0; i < 40; ++i) {
+            if (!TextLayout::layout(*n, &d).overflow)
+                break;
+            n->h = n->h * 1.1 + 1;
+        }
+    }
+}
+
+void Editor::editText(int id, const QString &what, const QString &mergeKey,
+                      const std::function<void(TextBody &)> &fn)
+{
+    apply(what, mergeKey, [&](Document &d, QVector<int> &) {
+        Node *n = find(d, id);
+        if (!n || n->type != NodeType::Text || n->locked)
+            return;
+        fn(n->text);
+        TextLayout::normalise(&n->text);
+        reflowText(d, id);
+    });
+}
+
+void Editor::mutateTextNode(int id, const QString &what,
+                            const std::function<void(Node &)> &fn)
+{
+    apply(what, QString(), [&](Document &d, QVector<int> &) {
+        Node *n = find(d, id);
+        if (!n || n->type != NodeType::Text || n->locked)
+            return;
+        fn(*n);
+        TextLayout::normalise(&n->text);
+        reflowText(d, id);
+    });
+}
+
+void Editor::insertText(int id, int at, const QString &text, const QString &mergeKey)
+{
+    if (text.isEmpty())
+        return;
+    editText(id, tr("Type"), mergeKey,
+             [at, &text](TextBody &b) { TextLayout::insert(&b, at, text); });
+}
+
+void Editor::eraseText(int id, int from, int to, const QString &mergeKey)
+{
+    editText(id, tr("Delete Text"), mergeKey,
+             [from, to](TextBody &b) { TextLayout::erase(&b, from, to); });
+}
+
+void Editor::styleText(int id, int from, int to, const QString &what,
+                       const std::function<void(CharFmt &)> &fn)
+{
+    editText(id, what, QString(),
+             [from, to, &fn](TextBody &b) { TextLayout::applyChar(&b, from, to, fn); });
+}
+
+void Editor::styleTextPara(int id, int from, int to, const QString &what,
+                           const std::function<void(ParaFmt &)> &fn)
+{
+    editText(id, what, QString(),
+             [from, to, &fn](TextBody &b) { TextLayout::applyPara(&b, from, to, fn); });
+}
+
+namespace {
+
+/** Every text node in @a n, including the ones inside groups. */
+void collectText(Node &n, const std::function<void(Node &)> &fn)
+{
+    if (n.type == NodeType::Group) {
+        for (Node &c : n.children)
+            collectText(c, fn);
+        return;
+    }
+    if (n.type == NodeType::Text)
+        fn(n);
+}
+
+} // namespace
+
+void Editor::styleSelectedText(const QString &what,
+                               const std::function<void(CharFmt &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    apply(what, QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->locked)
+                continue;
+            collectText(*n, [&fn](Node &t) {
+                TextLayout::applyChar(&t.text, 0, 0, fn); // an empty range is "all"
+            });
+        }
+        for (int id : ids)
+            reflowText(d, id);
+    });
+}
+
+void Editor::styleSelectedTextPara(const QString &what,
+                                   const std::function<void(ParaFmt &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    apply(what, QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->locked)
+                continue;
+            collectText(*n, [&fn](Node &t) { TextLayout::applyPara(&t.text, 0, 0, fn); });
+        }
+        for (int id : ids)
+            reflowText(d, id);
+    });
+}
+
+void Editor::mutateSelectedText(const QString &what, const std::function<void(Node &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    apply(what, QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->locked)
+                continue;
+            collectText(*n, fn);
+        }
+        for (int id : ids)
+            reflowText(d, id);
+    });
+}
+
+int Editor::firstSelectedText() const
+{
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (n && n->type == NodeType::Text)
+            return id;
+    }
+    return 0;
+}
+
+bool Editor::linkTextFrames()
+{
+    QVector<int> frames;
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (n && n->type == NodeType::Text && n->text.flow == TextBody::Frame)
+            frames.push_back(id);
+    }
+    if (frames.size() < 2)
+        return false;
+
+    bool linked = false;
+    apply(tr("Link Frames"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i + 1 < frames.size(); ++i) {
+            Node *a = find(d, frames.at(i));
+            Node *b = find(d, frames.at(i + 1));
+            if (!a || !b || a->locked || b->locked)
+                continue;
+            // A frame that already holds a story of its own, or that is
+            // already somebody's continuation, is not available: linking it
+            // would silently throw text away.
+            if (a->text.next || b->text.prev || b->id == a->id)
+                continue;
+            if (TextLayout::storyChain(d, b->id).contains(a->id))
+                continue; // would close a loop
+            a->text.next = b->id;
+            b->text.prev = a->id;
+            // The continuation holds no text of its own: the story lives in
+            // the head (§15.2). Anything already typed into it would be
+            // unreachable, so it is not quietly dropped — it is appended.
+            if (b->text.length() > 0) {
+                Node *head = find(d, TextLayout::storyHead(d, b->id));
+                if (head) {
+                    const QString tail = b->text.plain();
+                    TextLayout::insert(&head->text, head->text.length(),
+                                       QLatin1String("\n") + tail,
+                                       &b->text.paras.first().runs.first().fmt);
+                }
+            }
+            b->text.paras = {TextPara{{TextRun{}}, ParaFmt()}};
+            linked = true;
+        }
+        if (linked && !frames.isEmpty())
+            reflowText(d, frames.first());
+    });
+    return linked;
+}
+
+void Editor::unlinkTextFrames()
+{
+    const QVector<int> ids = m_state.selection;
+    apply(tr("Unlink"), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->type != NodeType::Text || n->locked)
+                continue;
+            // Unlinking keeps the text it was showing, so nothing disappears:
+            // the frame becomes the head of a story of its own.
+            const TextLayout::Laid laid = TextLayout::layout(*n, &d);
+            if (n->text.prev) {
+                const Node *head = find(d, TextLayout::storyHead(d, id));
+                const QString mine =
+                        head ? head->text.plain().mid(laid.start, laid.consumed) : QString();
+                const CharFmt fmt =
+                        TextLayout::formatAt(head ? head->text : n->text, laid.start);
+                if (Node *p = find(d, n->text.prev))
+                    p->text.next = 0;
+                n->text.prev = 0;
+                n->text.paras = TextBody::of(mine, fmt).paras;
+            }
+            if (Node *nx = find(d, n->text.next)) {
+                nx->text.prev = 0;
+                n->text.next = 0;
+            }
+        }
+        for (int id : ids)
+            reflowText(d, id);
+    });
+}
+
+bool Editor::fitTextToPath()
+{
+    int textId = 0, pathId = 0;
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (!n)
+            continue;
+        if (!textId && n->type == NodeType::Text)
+            textId = id;
+        else if (!pathId && (n->type == NodeType::Path || n->type == NodeType::Line))
+            pathId = id;
+    }
+    if (!textId || !pathId)
+        return false;
+
+    bool done = false;
+    apply(tr("Fit Text to Path"), QString(), [&](Document &d, QVector<int> &sel) {
+        Node *t = find(d, textId);
+        Node *p = find(d, pathId);
+        if (!t || !p || t->locked)
+            return;
+        // The curve becomes the text node's own baseline, which is what makes
+        // text-on-a-path a text node rather than a pair of linked objects
+        // (§15.4). It is taken into the text's local space first, so the shape
+        // does not jump.
+        Node copy = *p;
+        Curve::toCurves(&copy);
+        bool ok = false;
+        const QTransform inv = t->t.inverted(&ok);
+        const QTransform into = ok ? Geom::mul(inv, p->t) : p->t;
+        QVector<PathCmd> cmds = copy.cmds;
+        for (PathCmd &c : cmds) {
+            c.c1 = into.map(c.c1);
+            c.c2 = into.map(c.c2);
+            c.p = into.map(c.p);
+        }
+        t->cmds = cmds;
+        t->text.flow = TextBody::OnPath;
+        t->w = t->h = 0;
+
+        // The curve itself is consumed: leaving it behind would put an
+        // invisible duplicate under the text.
+        const NodeRef ref = locate(d, pathId);
+        if (ref.isValid() && ref.path.size() == 1) {
+            Page &page = (ref.master ? d.masters : d.pages)[ref.page];
+            page.layers[ref.layer].children.remove(ref.path.first());
+        }
+        sel = {textId};
+        done = true;
+    });
+    return done;
 }
 
 void Editor::setSelectionLocked(bool locked)

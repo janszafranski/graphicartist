@@ -1,6 +1,7 @@
 #include "Svg.h"
 
 #include "doc/Shapes.h"
+#include "doc/TextLayout.h"
 #include "render/Arrows.h"
 
 #include <QFile>
@@ -8,7 +9,10 @@
 #include <QSaveFile>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
+#include <QFontMetricsF>
 #include <QtMath>
+
+#include <algorithm>
 
 using namespace Doc;
 
@@ -271,7 +275,75 @@ void writePaint(QXmlStreamWriter *w, const Node &n, Defs *defs)
         w->writeAttribute(QStringLiteral("data-stroke-align"), strokeAlignName(n.stroke.align));
 }
 
-void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs)
+/** Font attributes for one run, written on the element that carries its
+ *  glyphs. Sizes go out in user units — the document's own pixels — so the
+ *  text lands where we laid it out rather than where the reader's idea of a
+ *  point happens to put it. */
+void writeFontAttrs(QXmlStreamWriter *w, const CharFmt &f)
+{
+    w->writeAttribute(QStringLiteral("font-family"),
+                      f.family.isEmpty() ? TextLayout::defaultFamily() : f.family);
+    w->writeAttribute(QStringLiteral("font-size"), num(TextLayout::emPixels(f)));
+    if (f.bold)
+        w->writeAttribute(QStringLiteral("font-weight"), QStringLiteral("bold"));
+    if (f.italic)
+        w->writeAttribute(QStringLiteral("font-style"), QStringLiteral("italic"));
+    if (f.underline != CharFmt::NoUnderline)
+        w->writeAttribute(QStringLiteral("text-decoration"), QStringLiteral("underline"));
+    if (!qFuzzyIsNull(f.tracking)) {
+        w->writeAttribute(QStringLiteral("letter-spacing"),
+                          num(TextLayout::emPixels(f) * f.tracking / 1000.0));
+    }
+}
+
+/** Text goes out as real `<text>`, not as outlines: it stays editable in
+ *  another editor, and it stays searchable. The positions are ours — one
+ *  absolutely placed span per format run — so a reader that breaks lines
+ *  differently still puts every glyph where we did (FORMATS §15.5). */
+void writeText(QXmlStreamWriter *w, const Node &n, const QString &id, Defs *defs,
+               const Document *doc)
+{
+    const TextLayout::Laid laid = TextLayout::layout(n, doc);
+    w->writeStartElement(QStringLiteral("g"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    if (!n.name.isEmpty())
+        w->writeAttribute(QStringLiteral("data-name"), n.name);
+    if (!n.t.isIdentity())
+        w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+    if (!qFuzzyCompare(n.opacity, 1.0))
+        w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+    w->writeAttribute(QStringLiteral("data-text-flow"), textFlowName(n.text.flow));
+    if (n.text.flow == TextBody::Frame) {
+        w->writeAttribute(QStringLiteral("data-frame"),
+                          QStringLiteral("%1 %2").arg(num(n.w), num(n.h)));
+    }
+
+    for (const TextLayout::Line &L : laid.lines) {
+        for (const TextLayout::Segment &seg : L.segments) {
+            if (seg.text.isEmpty())
+                continue;
+            w->writeStartElement(QStringLiteral("text"));
+            if (qFuzzyIsNull(seg.angle)) {
+                w->writeAttribute(QStringLiteral("x"), num(seg.pos.x()));
+                w->writeAttribute(QStringLiteral("y"), num(seg.pos.y()));
+            } else {
+                // A glyph on a path has its own angle, which no x/y pair can
+                // carry, so the span is placed by a transform instead.
+                w->writeAttribute(QStringLiteral("transform"),
+                                  matrixAttr(Geom::mul(Geom::translate(seg.pos.x(), seg.pos.y()),
+                                                       Geom::rotate(seg.angle))));
+            }
+            w->writeAttribute(QStringLiteral("xml:space"), QStringLiteral("preserve"));
+            writeFontAttrs(w, seg.fmt);
+            writePaint(w, n, defs);
+            w->writeCharacters(seg.text);
+            w->writeEndElement();
+        }
+    }
+    w->writeEndElement();
+}
+
+void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc)
 {
     if (!n.visible)
         return;
@@ -284,7 +356,7 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs)
         if (!n.t.isIdentity())
             w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
         for (const Node &c : n.children)
-            writeNode(w, c, defs);
+            writeNode(w, c, defs, doc);
         w->writeEndElement();
         return;
     case NodeType::Rect:
@@ -318,6 +390,9 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs)
         if (n.evenOdd)
             w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
         break;
+    case NodeType::Text:
+        writeText(w, n, id, defs, doc);
+        return;
     }
 
     w->writeAttribute(QStringLiteral("id"), id);
@@ -1025,7 +1100,7 @@ QByteArray write(const Document &d)
         if (!l.visible)
             w.writeAttribute(QStringLiteral("display"), QStringLiteral("none"));
         for (const Node &n : l.children)
-            writeNode(&w, n, &defs);
+            writeNode(&w, n, &defs, &d);
         w.writeEndElement();
     }
 
@@ -1177,6 +1252,156 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
         return base;
     };
 
+    /** Font attributes off one element, cascading over @a base. */
+    const auto fontOf = [](const QXmlStreamAttributes &at, CharFmt base) {
+        const QMap<QString, QString> style =
+                splitStyle(at.value(QStringLiteral("style")).toString());
+        const auto look = [&](const QString &name) -> QString {
+            if (style.contains(name))
+                return style.value(name);
+            if (at.hasAttribute(name))
+                return at.value(name).toString();
+            return QString();
+        };
+        const QString family = look(QStringLiteral("font-family"));
+        if (!family.isEmpty()) {
+            // A font-family list is a fallback chain; the first name is the one
+            // we would use anyway, and quotes are the CSS spelling.
+            base.family = family.split(QLatin1Char(',')).first().trimmed();
+            base.family.remove(QLatin1Char('\''));
+            base.family.remove(QLatin1Char('"'));
+        }
+        const QString size = look(QStringLiteral("font-size"));
+        if (!size.isEmpty()) {
+            // User units are document pixels; a pt or px suffix is explicit.
+            QString v = size.trimmed();
+            qreal mult = 72.0 / 96.0; // user units -> points
+            if (v.endsWith(QLatin1String("pt"))) {
+                v.chop(2);
+                mult = 1.0;
+            } else if (v.endsWith(QLatin1String("px"))) {
+                v.chop(2);
+            }
+            bool ok = false;
+            const qreal n = v.toDouble(&ok);
+            if (ok && n > 0)
+                base.size = n * mult;
+        }
+        const QString weight = look(QStringLiteral("font-weight"));
+        if (!weight.isEmpty()) {
+            bool numeric = false;
+            const int n = weight.toInt(&numeric);
+            base.bold = numeric ? n >= 600 : weight == QLatin1String("bold");
+        }
+        const QString slant = look(QStringLiteral("font-style"));
+        if (!slant.isEmpty())
+            base.italic = slant == QLatin1String("italic") || slant == QLatin1String("oblique");
+        const QString deco = look(QStringLiteral("text-decoration"));
+        if (!deco.isEmpty()) {
+            base.underline = deco.contains(QLatin1String("underline")) ? CharFmt::Single
+                                                                       : CharFmt::NoUnderline;
+        }
+        const QString track = look(QStringLiteral("letter-spacing"));
+        if (!track.isEmpty()) {
+            bool ok = false;
+            const qreal px = track.toDouble(&ok);
+            const qreal em = TextLayout::emPixels(base);
+            if (ok && em > 0)
+                base.tracking = px / em * 1000.0;
+        }
+        return base;
+    };
+
+    /** One placed span of characters, as the file put it. */
+    struct Span
+    {
+        QPointF pos;
+        CharFmt fmt;
+        QString text;
+    };
+
+    /** Consume a `<text>` or a whole text `<g>` and fold its spans back into
+     *  one text object — one object, not one per span, so an SVG we wrote
+     *  reopens as the single object it left as. Run-level formatting does not
+     *  survive the trip: each line takes its first span's format (§15.5). */
+    const auto readTextInto = [&](QVector<Span> *spans, CharFmt base) {
+        int depth = 1;
+        while (!r.atEnd()) {
+            r.readNext();
+            if (r.isEndElement()) {
+                if (--depth == 0)
+                    return;
+                continue;
+            }
+            if (!r.isStartElement())
+                continue;
+            const QString tag = r.name().toString();
+            if (tag == QLatin1String("text") || tag == QLatin1String("tspan")) {
+                const QXmlStreamAttributes sa = r.attributes();
+                const CharFmt fmt = fontOf(sa, base);
+                QPointF at(0, 0);
+                Scanner sx(sa.value(QStringLiteral("x")).toString());
+                Scanner sy(sa.value(QStringLiteral("y")).toString());
+                qreal vx = 0, vy = 0;
+                if (sx.number(&vx))
+                    at.setX(vx);
+                if (sy.number(&vy))
+                    at.setY(vy);
+                if (sa.hasAttribute(QStringLiteral("transform"))) {
+                    const QTransform st =
+                            parseTransformList(sa.value(QStringLiteral("transform")).toString());
+                    at = st.map(at);
+                }
+                const QString txt =
+                        r.readElementText(QXmlStreamReader::IncludeChildElements);
+                if (!txt.isEmpty())
+                    spans->push_back(Span{at, fmt, txt});
+                continue; // readElementText already consumed the end element
+            }
+            ++depth;
+        }
+    };
+
+    /** Spans to a text body: same baseline means same line. */
+    const auto bodyFromSpans = [](QVector<Span> spans, QPointF *originOut, qreal *ascentOut) {
+        std::sort(spans.begin(), spans.end(), [](const Span &a, const Span &b) {
+            if (!qFuzzyCompare(a.pos.y() + 1000, b.pos.y() + 1000))
+                return a.pos.y() < b.pos.y();
+            return a.pos.x() < b.pos.x();
+        });
+        TextBody body;
+        qreal minX = 0, firstY = 0, ascent = 0;
+        bool first = true;
+        for (int i = 0; i < spans.size();) {
+            int j = i;
+            TextPara para;
+            QString text;
+            while (j < spans.size()
+                   && qFuzzyCompare(spans.at(j).pos.y() + 1000, spans.at(i).pos.y() + 1000)) {
+                text += spans.at(j).text;
+                ++j;
+            }
+            para.runs.push_back(TextRun{text, spans.at(i).fmt});
+            body.paras.push_back(para);
+            if (first) {
+                minX = spans.at(i).pos.x();
+                firstY = spans.at(i).pos.y();
+                ascent = QFontMetricsF(TextLayout::shapingFont(spans.at(i).fmt)).ascent()
+                        / TextLayout::oversample();
+                first = false;
+            } else {
+                minX = qMin(minX, spans.at(i).pos.x());
+            }
+            i = j;
+        }
+        if (body.paras.isEmpty())
+            body.paras.push_back(TextPara{{TextRun{}}, ParaFmt()});
+        // The file places a baseline; our local origin is the block's top-left.
+        *originOut = QPointF(minX, firstY - ascent);
+        *ascentOut = ascent;
+        return body;
+    };
+
     while (!r.atEnd()) {
         r.readNext();
         if (r.isEndElement()) {
@@ -1224,6 +1449,96 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
         if (tag == QLatin1String("defs") || tag == QLatin1String("style")
             || tag == QLatin1String("metadata")) {
             r.skipCurrentElement();
+            continue;
+        }
+
+        // Text — either a group we wrote, or another editor's bare <text>.
+        if (tag == QLatin1String("text")
+            || (tag == QLatin1String("g")
+                && at.hasAttribute(QStringLiteral("data-text-flow")))) {
+            QVector<Span> spans;
+            const CharFmt base = fontOf(at, CharFmt());
+            if (tag == QLatin1String("text")) {
+                // The element itself carries the first span.
+                QPointF pos;
+                Scanner sx(at.value(QStringLiteral("x")).toString());
+                Scanner sy(at.value(QStringLiteral("y")).toString());
+                qreal vx = 0, vy = 0;
+                if (sx.number(&vx))
+                    pos.setX(vx);
+                if (sy.number(&vy))
+                    pos.setY(vy);
+                QString own;
+                int inner = 1;
+                while (!r.atEnd()) {
+                    r.readNext();
+                    if (r.isEndElement()) {
+                        if (--inner == 0)
+                            break;
+                        continue;
+                    }
+                    if (r.isCharacters() && inner == 1) {
+                        own += r.text().toString();
+                        continue;
+                    }
+                    if (!r.isStartElement())
+                        continue;
+                    if (r.name() == QLatin1String("tspan")) {
+                        const QXmlStreamAttributes sa = r.attributes();
+                        const CharFmt fmt = fontOf(sa, base);
+                        QPointF sp = pos;
+                        Scanner tx(sa.value(QStringLiteral("x")).toString());
+                        Scanner ty(sa.value(QStringLiteral("y")).toString());
+                        qreal a = 0, b = 0;
+                        if (tx.number(&a))
+                            sp.setX(a);
+                        if (ty.number(&b))
+                            sp.setY(b);
+                        const QString txt =
+                                r.readElementText(QXmlStreamReader::IncludeChildElements);
+                        if (!txt.isEmpty())
+                            spans.push_back(Span{sp, fmt, txt});
+                        continue;
+                    }
+                    ++inner;
+                }
+                if (!own.trimmed().isEmpty())
+                    spans.push_back(Span{pos, base, own});
+            } else {
+                readTextInto(&spans, base);
+            }
+            if (spans.isEmpty())
+                continue;
+
+            QPointF origin;
+            qreal ascent = 0;
+            Node n;
+            n.id = d.takeId();
+            n.type = NodeType::Text;
+            n.text = bodyFromSpans(spans, &origin, &ascent);
+            TextBody::Flow flow = TextBody::Artistic;
+            textFlowFromName(at.value(QStringLiteral("data-text-flow")).toString(), &flow);
+            // A frame or a path we cannot reconstruct reads as artistic text:
+            // the characters and their place on the page are what matter, and
+            // claiming a frame we have no size for would be worse than honest.
+            Scanner fs(at.value(QStringLiteral("data-frame")).toString());
+            qreal fw = 0, fh = 0;
+            if (flow == TextBody::Frame && fs.number(&fw) && fs.number(&fh) && fw > 0) {
+                n.text.flow = TextBody::Frame;
+                n.w = fw;
+                n.h = fh;
+                origin = QPointF(0, 0); // a frame's spans are already inside it
+            }
+            n.name = at.value(QStringLiteral("data-name")).toString();
+            if (n.name.isEmpty())
+                n.name = QStringLiteral("Text");
+            n.t = Geom::mul(t, Geom::translate(origin.x(), origin.y()));
+            n.fill = style.fill;
+            n.stroke = style.stroke;
+            if (!style.strokeSet)
+                n.stroke.paint = Paint::none(); // SVG text defaults to fill only
+            n.opacity = style.opacity;
+            levels.last().push_back(n);
             continue;
         }
 

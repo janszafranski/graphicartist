@@ -2,12 +2,16 @@
 
 #include "Tokens.h"
 #include "doc/Shapes.h"
+#include "doc/TextLayout.h"
 #include "render/Scene.h"
 
 #include <QHash>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QtMath>
 
@@ -167,6 +171,17 @@ CanvasView::CanvasView(Editor *editor, QWidget *parent)
     connect(m_editor, &Editor::changed, this, [this] { update(); });
     m_stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
     m_stroke.width = 1;
+    m_charFmt.family = TextLayout::defaultFamily();
+
+    // The caret blinks at the platform's own rate so it reads as a caret and
+    // not as a drawn line that happens to be thin.
+    m_blink = new QTimer(this);
+    m_blink->setInterval(530);
+    connect(m_blink, &QTimer::timeout, this, [this] {
+        m_caretVisible = !m_caretVisible;
+        if (m_textNode)
+            update();
+    });
 }
 
 QRect CanvasView::pageRect() const
@@ -205,6 +220,11 @@ void CanvasView::setTool(const QString &toolId)
 {
     if (m_penActive)
         finishPen(false);
+    // Changing tool commits whatever was being typed. A caret left behind
+    // under a different tool is a caret that eats the next keystroke.
+    if (m_textNode && toolId != QLatin1String("artistic-text")
+        && toolId != QLatin1String("frame-text"))
+        endTextEdit();
 
     m_toolId = toolId;
     m_shapeId.clear();
@@ -223,6 +243,8 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("b-spline"), Mode::Pen},
         {QStringLiteral("fill"), Mode::Fill},
         {QStringLiteral("colour-picker"), Mode::Picker},
+        {QStringLiteral("artistic-text"), Mode::Text},
+        {QStringLiteral("frame-text"), Mode::Text},
     };
 
     if (direct.contains(toolId)) {
@@ -250,6 +272,9 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Pencil:
     case Mode::Pen:
         setCursor(Qt::CrossCursor);
+        break;
+    case Mode::Text:
+        setCursor(Qt::IBeamCursor);
         break;
     default:
         setCursor(Qt::ArrowCursor);
@@ -443,6 +468,7 @@ void CanvasView::paintEvent(QPaintEvent *)
         }
     }
 
+    paintTextFurniture(&p); // 9 — chrome, so it never reaches an export
     paintToolOverlay(&p); // 9
 }
 
@@ -800,6 +826,45 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
+    // A click inside the text being edited moves the caret, whatever tool is
+    // active — otherwise the caret and the pointer disagree about where you
+    // are typing.
+    if (m_textNode) {
+        const int hit = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        if (hit == m_textNode) {
+            const int at = textIndexAt(pos);
+            moveCaret(at, e->modifiers() & Qt::ShiftModifier);
+            m_drag = Drag::TextSelect;
+            return;
+        }
+        // Outside it: commit, then let the press fall through to the tool so
+        // one click both finishes the text and starts the next thing.
+        endTextEdit();
+    }
+
+    if (m_mode == Mode::Text) {
+        const int hit = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const Node *n = hit ? Doc::find(m_editor->doc(), hit) : nullptr;
+        if (n && n->type == NodeType::Text && !n->locked) {
+            m_editor->setSelection({hit});
+            beginTextEdit(hit, 0);
+            moveCaret(textIndexAt(pos), false);
+            return;
+        }
+        if (m_toolId == QLatin1String("frame-text")) {
+            // A frame is dragged out, like a rectangle: its size is the point.
+            m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
+            m_dragDoc = m_pressDoc;
+            m_drag = Drag::Create;
+            return;
+        }
+        // Artistic text has no frame, so one click is enough.
+        const int id = createTextAt(doc, QRectF());
+        if (id)
+            beginTextEdit(id, 0);
+        return;
+    }
+
     if (m_mode == Mode::Shape || m_mode == Mode::Line) {
         m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
         m_dragDoc = m_pressDoc;
@@ -976,6 +1041,14 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
 
 void CanvasView::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_drag == Drag::TextSelect) {
+        moveCaret(textIndexAt(e->position()), true);
+        m_lastPos = e->position();
+        if (onPointerMoved)
+            onPointerMoved(e->position().toPoint());
+        return;
+    }
+
     const QPointF pos = e->position();
     m_lastPos = pos;
     const QPointF doc = docAt(pos);
@@ -1196,6 +1269,9 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         return;
     }
 
+    case Drag::TextSelect:
+        break; // handled at the top of this function, before the switch
+
     case Drag::GradientFrom:
     case Drag::GradientTo: {
         const int id = gradientTarget();
@@ -1268,6 +1344,20 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 
     case Drag::Create: {
         const QRectF box = QRectF(m_pressDoc, m_dragDoc).normalized();
+        if (m_mode == Mode::Text) {
+            // A frame too small to hold a line of text is a mis-drag, so it
+            // becomes a default-sized frame rather than an unusable sliver.
+            QRectF frame = box;
+            const qreal minW = TextLayout::emPixels(m_charFmt) * 6;
+            const qreal minH = TextLayout::emPixels(m_charFmt) * 1.6;
+            if (frame.width() < minW || frame.height() < minH)
+                frame = QRectF(m_pressDoc, QSizeF(qMax(frame.width(), minW * 2),
+                                                  qMax(frame.height(), minH * 3)));
+            const int id = createTextAt(frame.topLeft(), frame);
+            if (id)
+                beginTextEdit(id, 0);
+            break;
+        }
         if (m_mode == Mode::Line) {
             if (QLineF(m_pressDoc, m_dragDoc).length() > 0.5) {
                 Node n;
@@ -1334,6 +1424,9 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         m_dragAnchors.clear();
         break;
 
+    case Drag::TextSelect:
+        break;
+
     case Drag::GradientFrom:
     case Drag::GradientTo:
         // Nothing to finish: every frame of the drag was one merge-keyed edit,
@@ -1356,6 +1449,24 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
         finishPen(false);
         return;
     }
+    // Double-clicking inside text selects the word under the pointer.
+    if (m_textNode) {
+        const Node *t = Doc::find(m_editor->doc(), m_textNode);
+        if (t) {
+            const QString plain = t->text.plain();
+            const int at = qBound(0, textIndexAt(e->position()), plain.size());
+            int from = at, to = at;
+            while (from > 0 && !plain.at(from - 1).isSpace())
+                --from;
+            while (to < plain.size() && !plain.at(to).isSpace())
+                ++to;
+            m_anchor = from;
+            m_caret = to;
+            ++m_typeSeq;
+            update();
+            return;
+        }
+    }
     // Double-clicking a group enters it by selecting the descendant under the
     // pointer, which is how a vector editor is expected to behave.
     const QPointF doc = docAt(e->position());
@@ -1377,6 +1488,14 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
         }
     }
     const Node *n = Doc::find(m_editor->doc(), id);
+    // Double-clicking text edits it, from any tool. That is how a text object
+    // is reached without first finding the text tool.
+    if (n && n->type == NodeType::Text && !n->locked) {
+        m_editor->setSelection({id});
+        beginTextEdit(id, 0);
+        moveCaret(textIndexAt(e->position()), false);
+        return;
+    }
     if (n && n->type == NodeType::Group) {
         for (int i = n->children.size() - 1; i >= 0; --i) {
             const QTransform world = worldTransform(m_editor->doc(), id);
@@ -1420,6 +1539,11 @@ void CanvasView::wheelEvent(QWheelEvent *e)
 
 void CanvasView::keyPressEvent(QKeyEvent *e)
 {
+    // The caret owns the keyboard while it exists: nudging the object with the
+    // arrow keys while typing into it would be unusable.
+    if (m_textNode && textKeyPress(e))
+        return;
+
     const qreal step = (e->modifiers() & Qt::ShiftModifier) ? 10 : 1;
     switch (e->key()) {
     case Qt::Key_Space:
@@ -1829,6 +1953,466 @@ void CanvasView::setEditPoint(Node *n, int index, QPointF local) const
 }
 
 // ----------------------------------------------------------------- export ---
+
+// -------------------------------------------------------------- the text ---
+
+int CanvasView::createTextAt(QPointF docPt, const QRectF &frame)
+{
+    Node n;
+    n.type = NodeType::Text;
+    n.text = TextBody::of(QString(), m_charFmt);
+    if (frame.isNull()) {
+        n.name = QStringLiteral("Artistic Text");
+        n.text.flow = TextBody::Artistic;
+        n.t = Geom::translate(docPt.x(), docPt.y());
+    } else {
+        n.name = QStringLiteral("Frame Text");
+        n.text.flow = TextBody::Frame;
+        n.t = Geom::translate(frame.left(), frame.top());
+        n.w = frame.width();
+        n.h = frame.height();
+    }
+    // Text is filled and not stroked: a 1px outline round every glyph at 24pt
+    // is not what anyone means by "draw some text".
+    n.fill = Paint::solid(m_stroke.paint.kind == Paint::None ? QColor(0x1b, 0x20, 0x26)
+                                                            : m_stroke.paint.colour);
+    n.stroke.paint = Paint::none();
+    const int id = m_editor->addNode(n, frame.isNull() ? QStringLiteral("Artistic Text")
+                                                       : QStringLiteral("Frame Text"));
+    return id;
+}
+
+void CanvasView::beginTextEdit(int id, int at)
+{
+    const Node *n = Doc::find(m_editor->doc(), id);
+    if (!n || n->type != NodeType::Text || n->locked)
+        return;
+    if (m_textNode && m_textNode != id)
+        endTextEdit();
+    m_textNode = id;
+    m_caret = m_anchor = qBound(0, at, n->text.length());
+    ++m_typeSeq;
+    m_caretVisible = true;
+    m_charFmt = TextLayout::formatAt(n->text, m_caret);
+    m_blink->start();
+    setFocus();
+    hint(QStringLiteral("Text — type to edit. Escape finishes; an empty text object is "
+                        "discarded."));
+    update();
+}
+
+void CanvasView::endTextEdit()
+{
+    if (!m_textNode)
+        return;
+    const int id = m_textNode;
+    m_textNode = 0;
+    m_caret = m_anchor = 0;
+    m_blink->stop();
+    // Artistic text with no characters would be invisible and unselectable, so
+    // it goes rather than being left on the page as a trap. An empty *frame* is
+    // a different thing: it has a box you can see and click, and §7.29's Link
+    // Frames needs an empty one to pour the overflow into.
+    const Node *n = Doc::find(m_editor->doc(), id);
+    if (n && n->type == NodeType::Text && n->text.flow == TextBody::Artistic
+        && n->text.length() == 0) {
+        m_editor->setSelection({id});
+        m_editor->deleteSelection();
+    }
+    update();
+}
+
+QPointF CanvasView::textLocalAt(QPointF pos) const
+{
+    if (!m_textNode)
+        return QPointF();
+    const QTransform world = Geom::mul(m_vp.matrix(), worldTransform(m_editor->doc(), m_textNode));
+    bool ok = false;
+    const QTransform inv = world.inverted(&ok);
+    return ok ? inv.map(pos) : QPointF();
+}
+
+int CanvasView::textIndexAt(QPointF pos) const
+{
+    const Node *n = m_textNode ? Doc::find(m_editor->doc(), m_textNode) : nullptr;
+    if (!n)
+        return 0;
+    return TextLayout::indexAt(*n, textLocalAt(pos), &m_editor->doc());
+}
+
+void CanvasView::moveCaret(int to, bool extend)
+{
+    const Node *n = m_textNode ? Doc::find(m_editor->doc(), m_textNode) : nullptr;
+    if (!n)
+        return;
+    m_caret = qBound(0, to, n->text.length());
+    if (!extend)
+        m_anchor = m_caret;
+    ++m_typeSeq; // a caret move ends the typing burst
+    m_caretVisible = true;
+    m_blink->start();
+    m_charFmt = TextLayout::formatAt(n->text, m_caret);
+    update();
+}
+
+void CanvasView::textEraseSelection()
+{
+    if (m_caret == m_anchor)
+        return;
+    const int lo = qMin(m_caret, m_anchor);
+    m_editor->eraseText(m_textNode, lo, qMax(m_caret, m_anchor));
+    m_caret = m_anchor = lo;
+}
+
+void CanvasView::textType(const QString &text)
+{
+    if (!m_textNode || text.isEmpty())
+        return;
+    textEraseSelection();
+    const QString key = QStringLiteral("type-%1-%2").arg(m_textNode).arg(m_typeSeq);
+    m_editor->insertText(m_textNode, m_caret, text, key);
+    m_caret += text.size();
+    m_anchor = m_caret;
+    m_caretVisible = true;
+    m_blink->start();
+}
+
+bool CanvasView::textKeyPress(QKeyEvent *e)
+{
+    const Node *n = Doc::find(m_editor->doc(), m_textNode);
+    if (!n || n->type != NodeType::Text) {
+        endTextEdit(); // the object went away under us
+        return false;
+    }
+    const int len = n->text.length();
+    const bool shift = e->modifiers() & Qt::ShiftModifier;
+    const bool ctrl = e->modifiers() & Qt::ControlModifier;
+    const QString plain = n->text.plain();
+
+    // Lines, for the up/down keys. The caret keeps its x across a line change,
+    // which is what makes paging through a paragraph with the arrows work.
+    const TextLayout::Laid laid = TextLayout::layout(*n, &m_editor->doc());
+
+    switch (e->key()) {
+    case Qt::Key_Escape:
+        endTextEdit();
+        return true;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        textType(QStringLiteral("\n"));
+        return true;
+    case Qt::Key_Backspace:
+        if (m_caret != m_anchor) {
+            textEraseSelection();
+        } else if (m_caret > 0) {
+            m_editor->eraseText(m_textNode, m_caret - 1, m_caret,
+                                QStringLiteral("erase-%1-%2").arg(m_textNode).arg(m_typeSeq));
+            m_caret = m_anchor = m_caret - 1;
+        }
+        update();
+        return true;
+    case Qt::Key_Delete:
+        if (m_caret != m_anchor) {
+            textEraseSelection();
+        } else if (m_caret < len) {
+            m_editor->eraseText(m_textNode, m_caret, m_caret + 1,
+                                QStringLiteral("erase-%1-%2").arg(m_textNode).arg(m_typeSeq));
+        }
+        update();
+        return true;
+    case Qt::Key_Left:
+        moveCaret(m_caret - 1, shift);
+        return true;
+    case Qt::Key_Right:
+        moveCaret(m_caret + 1, shift);
+        return true;
+    case Qt::Key_Home:
+    case Qt::Key_End: {
+        const int li = TextLayout::lineOf(laid, m_caret);
+        if (li < 0)
+            return true;
+        const TextLayout::Line &L = laid.lines.at(li);
+        moveCaret(e->key() == Qt::Key_Home ? L.start : L.start + L.length, shift);
+        return true;
+    }
+    case Qt::Key_Up:
+    case Qt::Key_Down: {
+        const int li = TextLayout::lineOf(laid, m_caret);
+        const int next = li + (e->key() == Qt::Key_Up ? -1 : 1);
+        if (li < 0 || next < 0 || next >= laid.lines.size()) {
+            moveCaret(e->key() == Qt::Key_Up ? 0 : len, shift);
+            return true;
+        }
+        QLineF here;
+        if (!TextLayout::caret(*n, m_caret, &here, &m_editor->doc()))
+            return true;
+        const TextLayout::Line &L = laid.lines.at(next);
+        moveCaret(TextLayout::indexAt(*n, QPointF(here.x1(), L.baseline), &m_editor->doc()),
+                  shift);
+        return true;
+    }
+    case Qt::Key_A:
+        if (ctrl) {
+            m_anchor = 0;
+            m_caret = len;
+            ++m_typeSeq;
+            update();
+            return true;
+        }
+        break;
+    case Qt::Key_C:
+    case Qt::Key_X:
+        if (ctrl && m_caret != m_anchor) {
+            const int lo = qMin(m_caret, m_anchor);
+            QGuiApplication::clipboard()->setText(plain.mid(lo, qAbs(m_caret - m_anchor)));
+            if (e->key() == Qt::Key_X) {
+                textEraseSelection();
+                update();
+            }
+            return true;
+        }
+        break;
+    case Qt::Key_V:
+        if (ctrl) {
+            // Plain text only: pasting formatting from another application is
+            // not something this build can honestly claim to do.
+            const QString text = QGuiApplication::clipboard()->text();
+            if (!text.isEmpty()) {
+                ++m_typeSeq;
+                textType(text);
+                ++m_typeSeq;
+            }
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
+
+    // Anything that produced characters is typing. Ctrl combinations are not:
+    // they belong to the menus.
+    if (!ctrl && !e->text().isEmpty() && e->text().at(0).isPrint()) {
+        textType(e->text());
+        update();
+        return true;
+    }
+    return false;
+}
+
+void CanvasView::applyTextFormat(const QString &what,
+                                 const std::function<void(Doc::CharFmt &)> &fn)
+{
+    // The style the *next* object gets follows the toolbar too, so clicking
+    // Bold with nothing selected means "bold from now on".
+    fn(m_charFmt);
+    ++m_typeSeq;
+    if (m_textNode) {
+        const int lo = qMin(m_caret, m_anchor);
+        const int hi = qMax(m_caret, m_anchor);
+        m_editor->styleText(m_textNode, lo, hi, what, fn);
+        return;
+    }
+    if (m_editor->firstSelectedText())
+        m_editor->styleSelectedText(what, fn);
+}
+
+void CanvasView::applyTextParaFormat(const QString &what,
+                                     const std::function<void(Doc::ParaFmt &)> &fn)
+{
+    ++m_typeSeq;
+    if (m_textNode) {
+        const int lo = qMin(m_caret, m_anchor);
+        const int hi = qMax(m_caret, m_anchor);
+        m_editor->styleTextPara(m_textNode, lo, hi, what, fn);
+        return;
+    }
+    if (m_editor->firstSelectedText())
+        m_editor->styleSelectedTextPara(what, fn);
+}
+
+Doc::CharFmt CanvasView::currentTextFormat() const
+{
+    if (m_textNode) {
+        if (const Node *n = Doc::find(m_editor->doc(), m_textNode))
+            return TextLayout::formatAt(n->text, qMin(m_caret, m_anchor));
+    }
+    if (const int id = m_editor->firstSelectedText()) {
+        if (const Node *n = Doc::find(m_editor->doc(), id))
+            return TextLayout::formatAt(n->text, 0);
+    }
+    return m_charFmt;
+}
+
+Doc::ParaFmt CanvasView::currentTextParaFormat() const
+{
+    if (m_textNode) {
+        if (const Node *n = Doc::find(m_editor->doc(), m_textNode))
+            return TextLayout::paraFormatAt(n->text, qMin(m_caret, m_anchor));
+    }
+    if (const int id = m_editor->firstSelectedText()) {
+        if (const Node *n = Doc::find(m_editor->doc(), id))
+            return TextLayout::paraFormatAt(n->text, 0);
+    }
+    return ParaFmt();
+}
+
+bool CanvasView::applyTextPathPreset(const QString &preset)
+{
+    const int id = m_textNode ? m_textNode : m_editor->firstSelectedText();
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n)
+        return false;
+
+    // The preset is sized to the text it has to carry, so the words do not
+    // bunch up at one end of a curve that knows nothing about them.
+    Node measure = *n;
+    measure.text.flow = TextBody::Artistic;
+    const qreal width = qMax(TextLayout::bounds(measure).width(), 32.0);
+    const qreal h = width * 0.22;
+
+    QVector<PathCmd> cmds;
+    const auto moveTo = [&cmds](QPointF p) {
+        PathCmd c;
+        c.k = 'M';
+        c.p = p;
+        cmds.push_back(c);
+    };
+    const auto curveTo = [&cmds](QPointF c1, QPointF c2, QPointF p) {
+        PathCmd c;
+        c.k = 'C';
+        c.c1 = c1;
+        c.c2 = c2;
+        c.p = p;
+        cmds.push_back(c);
+    };
+
+    if (preset == QLatin1String("arch")) {
+        moveTo(QPointF(0, 0));
+        curveTo(QPointF(width / 3, -h * 2), QPointF(width * 2 / 3, -h * 2), QPointF(width, 0));
+    } else if (preset == QLatin1String("arc")) {
+        moveTo(QPointF(0, 0));
+        curveTo(QPointF(width / 3, h * 2), QPointF(width * 2 / 3, h * 2), QPointF(width, 0));
+    } else if (preset == QLatin1String("wave")) {
+        moveTo(QPointF(0, 0));
+        curveTo(QPointF(width / 6, -h * 1.6), QPointF(width / 3, -h * 1.6), QPointF(width / 2, 0));
+        curveTo(QPointF(width * 2 / 3, h * 1.6), QPointF(width * 5 / 6, h * 1.6),
+                QPointF(width, 0));
+    } else if (preset == QLatin1String("circle")) {
+        // A circle whose circumference is the text's own length, so the words
+        // go all the way round exactly once.
+        const qreal r = width / (2 * M_PI);
+        const qreal k = r * 0.5523; // the usual four-arc cubic constant
+        moveTo(QPointF(0, r));
+        curveTo(QPointF(-k, r), QPointF(-r, k), QPointF(-r, 0));
+        curveTo(QPointF(-r, -k), QPointF(-k, -r), QPointF(0, -r));
+        curveTo(QPointF(k, -r), QPointF(r, -k), QPointF(r, 0));
+        curveTo(QPointF(r, k), QPointF(k, r), QPointF(0, r));
+    } else {
+        return false;
+    }
+
+    // One undo entry: the flow and the baseline are one change, and stepping
+    // back through half of it would leave a text node with no path.
+    m_editor->mutateTextNode(id, QStringLiteral("Text Path"), [&cmds](Node &t) {
+        t.text.flow = TextBody::OnPath;
+        t.cmds = cmds;
+        t.w = t.h = 0;
+    });
+    update();
+    return true;
+}
+
+void CanvasView::paintTextFurniture(QPainter *p)
+{
+    const Document &d = m_editor->doc();
+    const Page *page = d.page();
+    if (!page)
+        return;
+
+    // Every frame on the page, so an empty one is visible and an overflowing
+    // one says so (§12.4). This is chrome: it is drawn after the artwork and
+    // never reaches an export.
+    std::function<void(const Node &, const QTransform &)> visit;
+    visit = [&](const Node &n, const QTransform &parent) {
+        const QTransform world = Geom::mul(parent, n.t);
+        if (n.type == NodeType::Group) {
+            for (const Node &c : n.children)
+                visit(c, world);
+            return;
+        }
+        if (n.type != NodeType::Text)
+            return;
+        const QTransform screen = Geom::mul(m_vp.matrix(), world);
+
+        if (n.text.flow == TextBody::Frame) {
+            const QPolygonF box = screen.map(QPolygonF(QRectF(0, 0, n.w, n.h)));
+            p->setBrush(Qt::NoBrush);
+            p->setPen(QPen(Tokens::colour(QStringLiteral("guide-dynamic")), 1, Qt::DotLine));
+            p->drawPolygon(box);
+            if (n.text.columns > 1) {
+                // The column rules, so the gutter is something you can see
+                // rather than a number in a panel.
+                const qreal inner = n.w - 2 * n.text.inset;
+                const qreal colW = (inner - (n.text.columns - 1) * n.text.gutter)
+                        / n.text.columns;
+                for (int c = 1; c < n.text.columns; ++c) {
+                    const qreal x = n.text.inset + c * (colW + n.text.gutter) - n.text.gutter / 2;
+                    p->drawLine(screen.map(QPointF(x, n.text.inset)),
+                                screen.map(QPointF(x, n.h - n.text.inset)));
+                }
+            }
+            if (TextLayout::layout(n, &d).overflow) {
+                // The red badge of §12.4: this frame has more text than it can
+                // show, and Link Frames is what it wants.
+                const QPointF at = screen.map(QPointF(n.w, n.h));
+                const QRectF badge(at.x() - 13, at.y() - 13, 12, 12);
+                p->setPen(QPen(Tokens::colour(QStringLiteral("danger")), 1));
+                p->setBrush(Tokens::colour(QStringLiteral("danger")));
+                p->drawRect(badge);
+                p->setPen(QPen(Qt::white, 1));
+                p->drawLine(badge.center() - QPointF(3, 0), badge.center() + QPointF(3, 0));
+                p->drawLine(badge.center() - QPointF(0, 3), badge.center() + QPointF(0, 3));
+                p->drawRect(badge.adjusted(2, 2, -2, -2));
+            }
+        } else if (n.text.flow == TextBody::OnPath && m_textNode == n.id) {
+            // While the text is being edited, its baseline is worth seeing.
+            Node base = n;
+            base.type = NodeType::Path;
+            p->setBrush(Qt::NoBrush);
+            p->setPen(QPen(Tokens::colour(QStringLiteral("fill-path")), 1, Qt::DashLine));
+            p->drawPath(screen.map(base.path()));
+        }
+    };
+    for (const Layer &l : page->layers) {
+        if (!l.visible)
+            continue;
+        for (const Node &n : l.children)
+            visit(n, QTransform());
+    }
+
+    if (!m_textNode)
+        return;
+    const Node *n = Doc::find(d, m_textNode);
+    if (!n || n->type != NodeType::Text)
+        return;
+    const QTransform screen = Geom::mul(m_vp.matrix(), worldTransform(d, m_textNode));
+
+    if (m_caret != m_anchor) {
+        const QPainterPath sel =
+                TextLayout::selectionShape(*n, qMin(m_caret, m_anchor), qMax(m_caret, m_anchor), &d);
+        QColor wash = Tokens::colour(QStringLiteral("selection"));
+        wash.setAlphaF(0.28);
+        p->setPen(Qt::NoPen);
+        p->setBrush(wash);
+        p->drawPath(screen.map(sel));
+    }
+
+    QLineF bar;
+    if (m_caretVisible && TextLayout::caret(*n, m_caret, &bar, &d)) {
+        p->setPen(QPen(Tokens::colour(QStringLiteral("selection")), 1.5));
+        p->drawLine(screen.map(bar));
+    }
+}
 
 QImage CanvasView::renderPage(qreal dpi, bool transparent) const
 {

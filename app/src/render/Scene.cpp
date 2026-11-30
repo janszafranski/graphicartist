@@ -2,6 +2,8 @@
 
 #include "Arrows.h"
 
+#include "doc/TextLayout.h"
+
 #include <QPainterPathStroker>
 #include <QtMath>
 
@@ -78,7 +80,8 @@ void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
     p->restore();
 }
 
-void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity)
+void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
+              const Document *d)
 {
     if (!n.visible || n.opacity <= 0)
         return;
@@ -87,21 +90,27 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity)
 
     if (n.type == NodeType::Group) {
         for (const Node &c : n.children)
-            paintOne(p, c, world, alpha);
+            paintOne(p, c, world, alpha, d);
         return;
     }
 
     // Gradients are in bounding-box units, so every paint needs the node's own
     // local bounds — which is also why this is read once and passed down.
-    const QRectF bounds = n.localBounds();
-    const QPainterPath shape = n.type == NodeType::Line ? QPainterPath() : n.path();
+    const QRectF bounds = n.type == NodeType::Text ? TextLayout::bounds(n, d) : n.localBounds();
+    // Text is the one type whose outline depends on more than the node: a
+    // continuation frame cannot know where its text starts without the frames
+    // before it, which is why the document comes this far down (FORMATS §15.2).
+    const QPainterPath shape = n.type == NodeType::Line
+            ? QPainterPath()
+            : (n.type == NodeType::Text ? TextLayout::outline(n, d) : n.path());
 
     p->save();
     p->setOpacity(alpha);
     p->setWorldTransform(world, false);
 
     // The fill goes down first and unclipped: an inside-aligned stroke must not
-    // take the fill with it.
+    // take the fill with it. Glyphs are filled by exactly this code, which is
+    // what gets text a gradient fill for free.
     if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
         p->setPen(Qt::NoPen);
         p->setBrush(n.fill.brush(bounds));
@@ -183,6 +192,11 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol)
         stroker.setWidth(qMax(0.01, 2 * edge));
         return stroker.createStroke(path).contains(local);
     }
+    case NodeType::Text:
+        // A frame is hit anywhere inside it, which is the only way an empty
+        // frame can be picked up at all. Artistic text and text on a path are
+        // hit by their inked box, for the same reason.
+        return TextLayout::bounds(n).adjusted(-edge, -edge, edge, edge).contains(local);
     case NodeType::Group:
         break;
     }
@@ -226,7 +240,7 @@ void paintPage(QPainter *p, const Document &d, const Page &page, const QTransfor
             if (!l.visible)
                 continue;
             for (const Node &n : l.children)
-                paintOne(p, n, host, 1.0);
+                paintOne(p, n, host, 1.0, &d);
         }
     };
     // The master is underneath, which is the whole point of one.
@@ -244,9 +258,9 @@ void paintArtwork(QPainter *p, const Document &d, const QTransform &base)
     }
 }
 
-void paintNode(QPainter *p, const Node &n, const QTransform &base)
+void paintNode(QPainter *p, const Node &n, const QTransform &base, const Document *d)
 {
-    paintOne(p, n, Geom::mul(p->worldTransform(), base), 1.0);
+    paintOne(p, n, Geom::mul(p->worldTransform(), base), 1.0, d);
 }
 
 int hitTest(const Document &d, QPointF docPt, qreal screenTolerance, qreal zoom)

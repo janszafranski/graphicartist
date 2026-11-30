@@ -20,7 +20,7 @@
 // still reports a clean 120 × 80 in the Transform fields.
 namespace Doc {
 
-enum class NodeType { Rect, Ellipse, Line, Path, Group };
+enum class NodeType { Rect, Ellipse, Line, Path, Text, Group };
 
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
@@ -169,6 +169,153 @@ int indexOf(const QVector<qreal> &pattern);
 
 } // namespace Dashes
 
+// ------------------------------------------------------------------- text ---
+// UI-SPEC §§7.28–7.29 and FORMATS §15. Three things are deliberately *not*
+// stored and are derived instead, for the same reason node types are not
+// stored (§12): state that is computed cannot go stale.
+//
+//   · where a linked frame's text starts — computed by laying out the frames
+//     before it in the chain;
+//   · whether a frame overflows — a result of laying it out;
+//   · the text's outline — built from the layout on demand.
+
+/** Character formatting: §7.28 #1–7, 9. One of these covers a run of
+ *  characters; a paragraph is a list of runs, which is what makes "bold this
+ *  word" expressible rather than only "bold this text object". */
+struct CharFmt
+{
+    /** Empty means the layout's default family, resolved at layout time. A
+     *  saved file always names one, so reopening it cannot silently restyle. */
+    QString family;
+    qreal size = 24;    // points, §7.28's 4–1638
+    bool bold = false;
+    bool italic = false;
+
+    /** §7.28 #5 — the toggle plus its arrow's three variants. */
+    enum Underline { NoUnderline, Single, Double, Thick };
+    Underline underline = NoUnderline;
+
+    /** §7.28 #6. Both are drawn by shrinking the glyphs and shifting the
+     *  baseline; neither asks the font for real superior figures. */
+    enum Script { Baseline, Super, Sub };
+    Script script = Baseline;
+
+    /** §7.28 #9, in thousandths of an em so the value survives a size change. */
+    qreal tracking = 0;
+
+    bool operator==(const CharFmt &o) const;
+    bool operator!=(const CharFmt &o) const { return !(*this == o); }
+};
+
+/** Paragraph formatting: §7.28 #8, 10–12. */
+struct ParaFmt
+{
+    enum Align { Left, Centre, Right, Justify };
+    Align align = Left;
+    qreal leading = 120; // percent of the line's natural height, §7.28's 50–400
+    qreal spaceBefore = 0, spaceAfter = 0; // document pixels
+    qreal indent = 0;                      // left indent, document pixels
+    int level = 0;                          // §7.28 #12's promote/demote
+
+    enum Bullet { NoBullet, Disc, Circle, Square, Number };
+    Bullet bullet = NoBullet;
+
+    bool operator==(const ParaFmt &o) const;
+    bool operator!=(const ParaFmt &o) const { return !(*this == o); }
+};
+
+struct TextRun
+{
+    QString text;
+    CharFmt fmt;
+
+    bool operator==(const TextRun &o) const { return text == o.text && fmt == o.fmt; }
+};
+
+struct TextPara
+{
+    QVector<TextRun> runs;
+    ParaFmt fmt;
+
+    bool operator==(const TextPara &o) const { return runs == o.runs && fmt == o.fmt; }
+
+    /** The paragraph's characters with the run boundaries dropped. */
+    QString plain() const;
+    int length() const;
+};
+
+/** A text object's body. The flow decides what the geometry means, and it is
+ *  the one field that changes which of the others are read at all. */
+struct TextBody
+{
+    enum Flow {
+        Artistic, /**< §7.28: a free line of text. Breaks only where you typed
+                   *   a newline, and the node's transform scales the glyphs. */
+        Frame,    /**< §7.29: text poured into a box of w × h, wrapped, in
+                   *   columns, overflowing into `nextFrame`. */
+        OnPath    /**< Fit Text to a Path: the node's own `cmds` are the path,
+                   *   so a text-on-a-path node *is* a path node that paints
+                   *   glyphs along itself (FORMATS §15.4). */
+    };
+
+    /** §7.28 #16 Text Fitting and §7.29 #26 Autofit, which are the same two
+     *  choices read against different geometry. */
+    enum Fit { NoFit, ShrinkText, GrowFrame };
+
+    /** §7.29 #22. */
+    enum VAlign { Top, Middle, Bottom };
+
+    Flow flow = Artistic;
+    QVector<TextPara> paras;
+    Fit fit = NoFit;
+
+    // --- Frame only. The frame's size is w × h on the node, like a rect's. ---
+    int columns = 1;
+    qreal gutter = 15.118; // 4mm
+    qreal inset = 3.780;   // 1mm
+    VAlign vAlign = Top;
+    bool wrap = false; // §7.29 #23 — specified, see FEATURE-PARITY §F
+
+    /** The chain. The story's text lives in the head — the frame whose `prev`
+     *  is 0 — and a continuation frame holds no paragraphs of its own. Where it
+     *  starts is therefore a question about the frames before it, which is why
+     *  nothing stores a character offset. */
+    int next = 0;
+    int prev = 0;
+
+    // --- OnPath only. ---
+    qreal pathStart = 0; // 0–1 along the path's length
+    bool pathAbove = true;
+
+    bool operator==(const TextBody &o) const;
+    bool operator!=(const TextBody &o) const { return !(*this == o); }
+
+    /** The whole body as one string, paragraphs joined by '\n'. The flat index
+     *  this produces is what the caret, the selection and every range edit are
+     *  expressed in — one coordinate rather than a (paragraph, run, offset)
+     *  triple threaded through every call. */
+    QString plain() const;
+    int length() const;
+
+    /** A single-paragraph body of @a text in @a fmt. */
+    static TextBody of(const QString &text, const CharFmt &fmt = CharFmt());
+};
+
+QString textFlowName(TextBody::Flow f);
+bool textFlowFromName(const QString &name, TextBody::Flow *out);
+QString textFitName(TextBody::Fit f);
+bool textFitFromName(const QString &name, TextBody::Fit *out);
+QString textAlignName(ParaFmt::Align a);
+bool textAlignFromName(const QString &name, ParaFmt::Align *out);
+QString textVAlignName(TextBody::VAlign v);
+bool textVAlignFromName(const QString &name, TextBody::VAlign *out);
+QString underlineName(CharFmt::Underline u);
+bool underlineFromName(const QString &name, CharFmt::Underline *out);
+QString scriptName(CharFmt::Script s);
+bool scriptFromName(const QString &name, CharFmt::Script *out);
+QString bulletName(ParaFmt::Bullet b);
+bool bulletFromName(const QString &name, ParaFmt::Bullet *out);
+
 /** One path command — the SVG subset, so import and export are both direct. */
 struct PathCmd
 {
@@ -195,9 +342,11 @@ struct Node
     qreal w = 0, h = 0, rx = 0;
     // line
     QPointF p1, p2;
-    // path
+    // path — and the baseline path of a text-on-a-path node
     QVector<PathCmd> cmds;
     bool evenOdd = true;
+    // text
+    TextBody text;
 
     Paint fill;
     Stroke stroke;

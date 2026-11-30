@@ -857,7 +857,7 @@ Sub-tool selection lives on this toolbar, exactly as the guide describes
 | 13 | Line Colour | `swatch` | C | colour | current | colour comes from the Colour or Swatch panel (g. 61) |
 | 14 | Fill | `swatch` | C | fill | current | |
 | | `sep` | | | | | |
-| 15 | Preset Text Paths | `split` | D | preset curves to flow along | none | (g. 64) |
+| 15 | Preset Text Paths | `split` | D | arch, arc, circle, wave | none | the button fits the text to a curve selected alongside it; the arrow picks a preset instead (g. 64) |
 | 16 | Text Fitting | `drop` | D | None, Shrink to fit, Grow to fit | None | |
 | 17 | Edit Text window | `btn` | D | — | — | (g. 62) |
 | 18 | Convert to Curves | `btn` | D | — | — | (g. 63) |

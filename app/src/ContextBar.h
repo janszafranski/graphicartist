@@ -8,6 +8,7 @@
 
 class QHBoxLayout;
 class QToolButton;
+class QAction;
 
 // The context toolbar strip, with the collapse behaviour of UI-SPEC §6.2.
 //
@@ -46,8 +47,14 @@ public:
      *  position means a reordered row cannot connect the wrong thing. */
     QWidget *control(const QString &label, const QString &member = QString()) const;
 
-    /** Labels of every control in the row that nothing has wired. The tests
-     *  read it, so "specified but inert" is a number rather than a vibe. */
+    /** The QAction behind a `split`'s arrow menu entry — the one part of a
+     *  generated control that is not a widget and so cannot be reached by
+     *  control() above. */
+    QAction *action(const QString &label, const QString &member) const;
+
+    /** Every control's spec label, in row order and de-duplicated. The tests
+     *  subtract the ones they know are wired from this, so "specified but
+     *  inert" is a list rather than a vibe. */
     QStringList controlLabels() const;
 
 protected:

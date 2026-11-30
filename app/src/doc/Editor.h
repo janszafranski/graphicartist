@@ -106,6 +106,53 @@ public:
     /** Arrange ▸ Split: the inverse — one node per subpath. */
     void splitSelection();
 
+    // ------------------------------------------------------------- text ---
+    // Every text edit goes through editText(), which reflows the whole linked
+    // chain and applies Autofit afterwards. "The frames stay consistent" is
+    // then a property of the single entry point rather than a rule each caller
+    // has to remember — the same argument as apply() and undo.
+
+    void editText(int id, const QString &what, const QString &mergeKey,
+                  const std::function<void(Doc::TextBody &)> &fn);
+
+    /** One text object's whole node — the frame's size, its columns, its
+     *  autofit. Reflows the chain afterwards, like editText(). */
+    void mutateTextNode(int id, const QString &what, const std::function<void(Doc::Node &)> &fn);
+
+    /** Type @a text in at flat index @a at. Pass a merge key to collapse a
+     *  typing burst into one undo entry. */
+    void insertText(int id, int at, const QString &text, const QString &mergeKey = QString());
+    void eraseText(int id, int from, int to, const QString &mergeKey = QString());
+
+    /** Character formatting over a flat range; an empty range means the whole
+     *  body, which is what a toolbar click with no text selected means. */
+    void styleText(int id, int from, int to, const QString &what,
+                   const std::function<void(Doc::CharFmt &)> &fn);
+    void styleTextPara(int id, int from, int to, const QString &what,
+                       const std::function<void(Doc::ParaFmt &)> &fn);
+
+    /** The same, over every selected text object — including the ones inside a
+     *  selected group. */
+    void styleSelectedText(const QString &what, const std::function<void(Doc::CharFmt &)> &fn);
+    void styleSelectedTextPara(const QString &what,
+                               const std::function<void(Doc::ParaFmt &)> &fn);
+    /** Frame settings — columns, inset, autofit — over the selection. */
+    void mutateSelectedText(const QString &what,
+                            const std::function<void(Doc::Node &)> &fn);
+
+    /** §7.29 #24: the second selected frame takes the first's overflow.
+     *  Refuses a cycle and refuses a frame that already has a predecessor. */
+    bool linkTextFrames();
+    /** §7.29 #25: break the selection's frames out of their chains. */
+    void unlinkTextFrames();
+
+    /** Fit Text to a Path: the selected text object rides the selected curve,
+     *  which becomes the text node's own baseline. */
+    bool fitTextToPath();
+
+    /** The first selected text object, or 0. */
+    int firstSelectedText() const;
+
     void setSelectionLocked(bool locked);
     void unlockAll();
 
@@ -317,6 +364,10 @@ private:
      *  inside it. One undo entry. */
     void styleSelection(const QString &what, const QString &mergeKey,
                         const std::function<void(Doc::Node &)> &fn);
+
+    /** Autofit, applied to the chain @a id belongs to. Called by every text
+     *  edit, so Grow frame cannot be left half-applied. */
+    static void reflowText(Doc::Document &d, int id);
 
     State m_state;
     QUndoStack m_undo;

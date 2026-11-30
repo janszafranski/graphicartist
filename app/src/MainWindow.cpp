@@ -10,15 +10,20 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
+#include "doc/TextLayout.h"
 #include "io/Jai.h"
 #include "io/Svg.h"
 
 #include <QAbstractButton>
 #include <QCloseEvent>
+#include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFontDatabase>
+#include <QFormLayout>
 #include <QInputDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -29,8 +34,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QSet>
+#include <QSpinBox>
 #include <QShortcut>
 #include <QToolButton>
 #include <QUndoStack>
@@ -154,6 +161,7 @@ MainWindow::MainWindow(QWidget *parent)
         updateStatus();
         updateTitle();
         syncPointerGeometry();
+        syncTextRow();
         m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
@@ -161,6 +169,7 @@ MainWindow::MainWindow(QWidget *parent)
         // toolbar has to be rebuilt when the selection comes and goes.
         if (m_tool == QLatin1String("pointer"))
             rebuildContextToolbar(QStringLiteral("pointer"));
+        syncTextRow();
         updateStatus();
         m_panels->sync();
     });
@@ -431,6 +440,9 @@ void MainWindow::wireMenus()
         {"Arrange ▸ Move to Layer…", {}, [this] { moveSelectionToLayer(); }},
 
         // ---------------------------------------------------------- insert ---
+        {"Insert ▸ Artistic Text", {},
+         [this] { selectTool(QStringLiteral("artistic-text")); }},
+        {"Insert ▸ Frame Text", {}, [this] { selectTool(QStringLiteral("frame-text")); }},
         {"Insert ▸ Layer", {},
          [this, ed] {
              ed->addLayer();
@@ -490,6 +502,9 @@ void MainWindow::wireMenus()
          }},
 
         // ---------------------------------------------------------- format ---
+        {"Format ▸ Character…", {}, [this] { characterDialog(); }},
+        {"Format ▸ Paragraph…", {}, [this] { paragraphDialog(); }},
+        {"Format ▸ Bullets and Numbering…", {}, [this] { bulletsDialog(); }},
         {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
         {"Format ▸ Line…", {}, [this] { chooseLineColour(); }},
         {"Format ▸ Convert to Curves", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q),
@@ -1187,6 +1202,66 @@ void MainWindow::loadSample()
     l.children.last().stroke.endArrow = Arrow::Bar;
     l.children.last().stroke.dash = Dashes::presets().at(4).pattern;
 
+    // §F: artistic text with a gradient fill, a frame of wrapped text that
+    // overflows, and a line of text riding a curve — the three flows, so a
+    // screenshot shows what text does rather than that it exists.
+    CharFmt base;
+    base.family = TextLayout::defaultFamily();
+
+    Node title;
+    title.type = NodeType::Text;
+    title.name = QStringLiteral("Artistic Text");
+    title.t = Geom::translate(90, 40);
+    CharFmt big = base;
+    big.size = 44;
+    big.bold = true;
+    title.text = TextBody::of(QStringLiteral("just a… ILLUSTRATION"), big);
+    title.stroke.paint = Paint::none();
+    Paint ink = Paint::gradient(Paint::Linear, QColor(0x1b, 0x20, 0x26), QColor(0x3f, 0x8e, 0xf0));
+    ink.from = QPointF(0, 0);
+    ink.to = QPointF(1, 0);
+    title.id = d.takeId();
+    title.fill = ink;
+    l.children.push_back(title);
+
+    Node frame;
+    frame.type = NodeType::Text;
+    frame.name = QStringLiteral("Frame Text");
+    frame.t = Geom::translate(600, 330);
+    frame.w = 150;
+    frame.h = 190;
+    CharFmt body = base;
+    body.size = 11;
+    frame.text = TextBody::of(
+            QStringLiteral("Frame text wraps to the column it is poured into, in as many "
+                           "columns as you ask for, and says so when there is more of it "
+                           "than the frame can show. The red badge at the corner is the "
+                           "overflow indicator; Link Frames pours the rest into the next "
+                           "frame along."),
+            body);
+    frame.text.flow = TextBody::Frame;
+    for (TextPara &para : frame.text.paras)
+        para.fmt.align = ParaFmt::Justify;
+    frame.fill = Paint::solid(QColor(0x1b, 0x20, 0x26));
+    frame.stroke.paint = Paint::none();
+    frame.id = d.takeId();
+    l.children.push_back(frame);
+
+    Node curved;
+    curved.type = NodeType::Text;
+    curved.name = QStringLiteral("Text on a Path");
+    curved.t = Geom::translate(120, 820);
+    CharFmt arc = base;
+    arc.size = 26;
+    curved.text = TextBody::of(QStringLiteral("text can ride a curve"), arc);
+    curved.text.flow = TextBody::OnPath;
+    curved.cmds = {PathCmd{'M', {}, {}, QPointF(0, 60)},
+                   PathCmd{'C', QPointF(130, -70), QPointF(300, -70), QPointF(420, 60)}};
+    curved.fill = Paint::solid(QColor(0x5a, 0x3f, 0xd0));
+    curved.stroke.paint = Paint::none();
+    curved.id = d.takeId();
+    l.children.push_back(curved);
+
     reseedNextId(&d);
     m_editor->reset(d);
     m_canvas->fitPage();
@@ -1542,10 +1617,632 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- the Pencil's fitting (§7.4) ---
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
+
+    // --- the text rows (§§7.28–7.29) ---
+    wireTextRow(rowTool);
+    syncTextRow(); // the row opens showing what is actually selected
     if (rowTool == QLatin1String("pencil")) {
         if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Smoothness"))))
             edit->setText(QString::number(qRound(canvas->pencilSmoothness())));
     }
+}
+
+// ------------------------------------------------------------- text rows ---
+
+void MainWindow::wireTextRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("artistic-text") && rowTool != QLatin1String("frame-text"))
+        return;
+
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+
+    const auto button = [bar](const char *label, const char *member = nullptr) {
+        return qobject_cast<QAbstractButton *>(
+                bar->control(QLatin1String(label),
+                             member ? QLatin1String(member) : QLatin1String("")));
+    };
+    const auto combo = [bar](const char *label) {
+        return qobject_cast<QComboBox *>(bar->control(QLatin1String(label)));
+    };
+    const auto slide = [bar](const char *label) {
+        return qobject_cast<QLineEdit *>(bar->control(QLatin1String(label)));
+    };
+    const auto spin = [bar](const char *label) {
+        return bar->control(QLatin1String(label), QLatin1String(""));
+    };
+    /** Character formatting, guarded against the sync that follows it. */
+    const auto charFmt = [this, canvas](const char *what,
+                                        std::function<void(Doc::CharFmt &)> fn) {
+        if (m_syncingRow)
+            return;
+        canvas->applyTextFormat(tr(what), fn);
+        syncTextRow();
+    };
+    const auto paraFmt = [this, canvas](const char *what,
+                                        std::function<void(Doc::ParaFmt &)> fn) {
+        if (m_syncingRow)
+            return;
+        canvas->applyTextParaFormat(tr(what), fn);
+        syncTextRow();
+    };
+
+    /** Replace a generated control's placeholder items once. A Values cell
+     *  that is prose — "installed fonts, previewed in their own face" — is
+     *  parsed into items like any list, so counting them is not a reliable
+     *  "has this been filled in yet"; a property is. */
+    const auto fillOnce = [](QWidget *w) {
+        if (!w || w->property("itemsFilled").toBool())
+            return false;
+        w->setProperty("itemsFilled", true);
+        return true;
+    };
+    /** A `split`'s arrow menu, so a prose Values cell can be replaced by the
+     *  presets the row actually offers. */
+    const auto setSplitItems = [bar](const char *label, const QStringList &items) {
+        QAction *first = bar->action(QLatin1String(label), QString());
+        auto *menu = first ? qobject_cast<QMenu *>(first->parent()) : nullptr;
+        if (!menu || menu->property("itemsFilled").toBool())
+            return;
+        menu->setProperty("itemsFilled", true);
+        menu->clear();
+        for (const QString &item : items) {
+            QAction *a = menu->addAction(item);
+            // The same two properties the generated controls carry, so
+            // ContextBar::action() finds these exactly as it finds those.
+            a->setProperty("specLabel", QLatin1String(label));
+            a->setProperty("specMember", item);
+        }
+    };
+
+    // Two of the splits have prose in their Values cell — it describes the
+    // control rather than listing items — so they get the items the row really
+    // offers, before anything connects to them. Preset Text Paths does not
+    // need this: §7.28 #15 names its four presets, so the generated menu is
+    // already right.
+    setSplitItems("Underline", {QStringLiteral("single"), QStringLiteral("double"),
+                                QStringLiteral("thick")});
+    setSplitItems("Bullets / Numbering", {QStringLiteral("none"), QStringLiteral("disc"),
+                                          QStringLiteral("circle"), QStringLiteral("square")});
+
+    // --- #1 Font: the installed families, each drawn in its own face -------
+    if (auto *box = combo("Font")) {
+        if (fillOnce(box)) {
+            box->clear();
+            const QStringList families = QFontDatabase::families();
+            box->addItems(families);
+            for (int i = 0; i < families.size(); ++i) {
+                // "previewed in their own face" — the one thing that makes a
+                // font list usable rather than a list of names.
+                QFont f(families.at(i));
+                f.setPointSizeF(font().pointSizeF() + 1);
+                box->setItemData(i, f, Qt::FontRole);
+            }
+            box->setMaxVisibleItems(24);
+            box->setInsertPolicy(QComboBox::NoInsert);
+            box->setFixedWidth(148);
+        }
+        connect(box, &QComboBox::currentTextChanged, this,
+                [charFmt](const QString &family) {
+                    if (family.isEmpty())
+                        return;
+                    charFmt("Font", [family](Doc::CharFmt &f) { f.family = family; });
+                });
+    }
+
+    // --- #2 Size ----------------------------------------------------------
+    if (auto *box = combo("Size")) {
+        if (fillOnce(box)) {
+            box->clear();
+            for (int pt : {4, 6, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72,
+                           96, 144})
+                box->addItem(QString::number(pt));
+            box->setFixedWidth(62);
+        }
+        connect(box, &QComboBox::currentTextChanged, this, [charFmt](const QString &text) {
+            bool ok = false;
+            const qreal pt = text.toDouble(&ok);
+            if (!ok)
+                return;
+            const qreal clamped = qBound(4.0, pt, 1638.0); // §7.28 #2
+            charFmt("Size", [clamped](Doc::CharFmt &f) { f.size = clamped; });
+        });
+    }
+
+    // --- #3–6 the character toggles --------------------------------------
+    if (auto *b = button("Bold")) {
+        connect(b, &QAbstractButton::toggled, this,
+                [charFmt](bool on) { charFmt("Bold", [on](Doc::CharFmt &f) { f.bold = on; }); });
+    }
+    if (auto *b = button("Italic")) {
+        connect(b, &QAbstractButton::toggled, this, [charFmt](bool on) {
+            charFmt("Italic", [on](Doc::CharFmt &f) { f.italic = on; });
+        });
+    }
+    if (auto *b = button("Underline")) {
+        b->setCheckable(true);
+        connect(b, &QAbstractButton::toggled, this, [charFmt](bool on) {
+            charFmt("Underline", [on](Doc::CharFmt &f) {
+                f.underline = on ? Doc::CharFmt::Single : Doc::CharFmt::NoUnderline;
+            });
+        });
+    }
+    for (const auto &pair : {std::make_pair("single", Doc::CharFmt::Single),
+                             std::make_pair("double", Doc::CharFmt::Double),
+                             std::make_pair("thick", Doc::CharFmt::Thick)}) {
+        if (auto *a = bar->action(QStringLiteral("Underline"), QLatin1String(pair.first))) {
+            const Doc::CharFmt::Underline u = pair.second;
+            connect(a, &QAction::triggered, this, [charFmt, u] {
+                charFmt("Underline", [u](Doc::CharFmt &f) { f.underline = u; });
+            });
+        }
+    }
+    for (const auto &pair : {std::make_pair("Superscript", Doc::CharFmt::Super),
+                             std::make_pair("Subscript", Doc::CharFmt::Sub)}) {
+        if (auto *b = button("Script", pair.first)) {
+            const Doc::CharFmt::Script sc = pair.second;
+            connect(b, &QAbstractButton::clicked, this, [charFmt, sc](bool on) {
+                // The run's default is "none", so clicking the active member
+                // again turns it off rather than being a no-op.
+                charFmt("Script", [sc, on](Doc::CharFmt &f) {
+                    f.script = on ? sc : Doc::CharFmt::Baseline;
+                });
+            });
+        }
+    }
+
+    // --- #8 Align, #9 Tracking, #10 Leading ------------------------------
+    for (const auto &pair : {std::make_pair("left", Doc::ParaFmt::Left),
+                             std::make_pair("centre", Doc::ParaFmt::Centre),
+                             std::make_pair("right", Doc::ParaFmt::Right),
+                             std::make_pair("justify", Doc::ParaFmt::Justify)}) {
+        if (auto *b = button("Align", pair.first)) {
+            const Doc::ParaFmt::Align a = pair.second;
+            connect(b, &QAbstractButton::clicked, this, [paraFmt, a] {
+                paraFmt("Align", [a](Doc::ParaFmt &p) { p.align = a; });
+            });
+        }
+    }
+    if (auto *e = slide("Tracking")) {
+        connect(e, &QLineEdit::textChanged, this, [charFmt](const QString &text) {
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (!ok)
+                return;
+            const qreal t = qBound(-200.0, v, 800.0);
+            charFmt("Tracking", [t](Doc::CharFmt &f) { f.tracking = t; });
+        });
+    }
+    if (auto *e = slide("Leading")) {
+        connect(e, &QLineEdit::textChanged, this, [paraFmt](const QString &text) {
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (!ok)
+                return;
+            const qreal l = qBound(50.0, v, 400.0);
+            paraFmt("Leading", [l](Doc::ParaFmt &p) { p.leading = l; });
+        });
+    }
+
+    // --- #11 Bullets, #12 Level ------------------------------------------
+    static const QVector<QPair<QString, Doc::ParaFmt::Bullet>> kBullets = {
+            {QStringLiteral("none"), Doc::ParaFmt::NoBullet},
+            {QStringLiteral("disc"), Doc::ParaFmt::Disc},
+            {QStringLiteral("circle"), Doc::ParaFmt::Circle},
+            {QStringLiteral("square"), Doc::ParaFmt::Square}};
+    for (const auto &pair : kBullets) {
+        if (auto *a = bar->action(QStringLiteral("Bullets / Numbering"), pair.first)) {
+            const Doc::ParaFmt::Bullet b = pair.second;
+            connect(a, &QAction::triggered, this, [paraFmt, b] {
+                paraFmt("Bullets", [b](Doc::ParaFmt &p) { p.bullet = b; });
+            });
+        }
+    }
+    if (auto *b = button("Bullets / Numbering")) {
+        connect(b, &QAbstractButton::clicked, this, [paraFmt] {
+            // The button itself toggles the simplest list on and off; the
+            // arrow picks which kind.
+            paraFmt("Bullets", [](Doc::ParaFmt &p) {
+                p.bullet = p.bullet == Doc::ParaFmt::NoBullet ? Doc::ParaFmt::Disc
+                                                              : Doc::ParaFmt::NoBullet;
+            });
+        });
+    }
+    for (const auto &pair : {std::make_pair("promote", -1), std::make_pair("demote", 1)}) {
+        if (auto *b = button("Level", pair.first)) {
+            const int delta = pair.second;
+            connect(b, &QAbstractButton::clicked, this, [paraFmt, delta] {
+                // A level is an indent you can count: promote and demote move
+                // it by one em of the paragraph's own measure.
+                paraFmt("Level", [delta](Doc::ParaFmt &p) {
+                    const int was = p.level;
+                    p.level = qBound(0, p.level + delta, 8);
+                    p.indent = qMax(0.0, p.indent + (p.level - was) * 24.0);
+                });
+            });
+        }
+    }
+
+    // --- #14 Fill: the row calls it "Fill", not "Fill Colour" ------------
+    if (auto *b = button("Fill")) {
+        connect(b, &QAbstractButton::clicked, this, [b, ed, canvas] {
+            const QColor c = b->property("colour").value<QColor>();
+            if (!c.isValid())
+                return;
+            ed->setFill(Doc::Paint::solid(c));
+            canvas->setFillPaint(Doc::Paint::solid(c));
+        });
+    }
+
+    // --- #15 Preset Text Paths, #16 Text Fitting, #17 Edit Text ----------
+    if (auto *b = button("Preset Text Paths")) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            // A curve selected alongside the text is the path the user already
+            // drew; only when there is none does a preset make sense.
+            if (ed->fitTextToPath()) {
+                setHint(tr("Fit Text to Path — the selected curve is now the text's baseline"));
+                return;
+            }
+            if (m_canvas->applyTextPathPreset(QStringLiteral("arch")))
+                setHint(tr("Preset Text Paths — arch. The arrow has the other presets."));
+            else
+                setHint(tr("Preset Text Paths — select a text object first"));
+        });
+    }
+    for (const char *preset : {"arch", "arc", "circle", "wave"}) {
+        if (auto *a = bar->action(QStringLiteral("Preset Text Paths"), QLatin1String(preset))) {
+            const QString which = QLatin1String(preset);
+            connect(a, &QAction::triggered, this, [this, which] {
+                if (m_canvas->applyTextPathPreset(which))
+                    setHint(tr("Preset Text Paths — %1").arg(which));
+            });
+        }
+    }
+    if (auto *box = combo("Text Fitting")) {
+        connect(box, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
+            if (m_syncingRow)
+                return;
+            const Doc::TextBody::Fit fit = name.startsWith(QLatin1String("Shrink"))
+                    ? Doc::TextBody::ShrinkText
+                    : (name.startsWith(QLatin1String("Grow")) ? Doc::TextBody::GrowFrame
+                                                              : Doc::TextBody::NoFit);
+            const int id = m_canvas->textNode() ? m_canvas->textNode() : ed->firstSelectedText();
+            if (!id)
+                return;
+            ed->editText(id, tr("Text Fitting"), QString(),
+                         [fit](Doc::TextBody &b) { b.fit = fit; });
+        });
+    }
+    if (auto *b = button("Edit Text window"))
+        connect(b, &QAbstractButton::clicked, this, [this] { editTextWindow(); });
+
+    if (rowTool != QLatin1String("frame-text"))
+        return;
+
+    // --- §7.29: the frame's own controls ---------------------------------
+    /** A frame setting, applied to the frame being edited or to the selection.
+     *  The frame being edited wins: the caret is the more specific answer to
+     *  "which frame did you mean". */
+    const auto onFrame = [this, ed](const char *what, std::function<void(Doc::Node &)> fn) {
+        if (m_syncingRow)
+            return;
+        if (const int id = m_canvas->textNode())
+            ed->mutateTextNode(id, tr(what), fn);
+        else
+            ed->mutateSelectedText(tr(what), fn);
+    };
+
+    if (auto *box = qobject_cast<QSpinBox *>(spin("Columns"))) {
+        connect(box, &QSpinBox::valueChanged, this, [onFrame](int v) {
+            onFrame("Columns", [v](Doc::Node &n) { n.text.columns = qBound(1, v, 20); });
+        });
+    }
+    for (const auto &pair : {std::make_pair("Gutter", true), std::make_pair("Inset", false)}) {
+        auto *box = qobject_cast<QDoubleSpinBox *>(spin(pair.first));
+        if (!box)
+            continue;
+        const bool isGutter = pair.second;
+        // The field is a length in the document's units; the document is in
+        // pixels of 1/96 inch. A copy here would be a 72/96 error.
+        connect(box, &QDoubleSpinBox::valueChanged, this, [this, onFrame, isGutter](qreal v) {
+            const qreal px = Geom::fromUnit(v, m_editor->doc().units);
+            onFrame(isGutter ? "Gutter" : "Inset", [px, isGutter](Doc::Node &n) {
+                if (isGutter)
+                    n.text.gutter = qMax(0.0, px);
+                else
+                    n.text.inset = qMax(0.0, px);
+            });
+        });
+    }
+    for (const auto &pair : {std::make_pair("top", Doc::TextBody::Top),
+                             std::make_pair("middle", Doc::TextBody::Middle),
+                             std::make_pair("bottom", Doc::TextBody::Bottom)}) {
+        if (auto *b = button("Vertical align", pair.first)) {
+            const Doc::TextBody::VAlign v = pair.second;
+            connect(b, &QAbstractButton::clicked, this, [onFrame, v] {
+                onFrame("Vertical Align", [v](Doc::Node &n) { n.text.vAlign = v; });
+            });
+        }
+    }
+    if (auto *b = button("Link Frames")) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            if (ed->linkTextFrames())
+                setHint(tr("Link Frames — overflow now pours into the next frame"));
+            else
+                setHint(tr("Link Frames — select two frames; the second must be empty"));
+        });
+    }
+    if (auto *b = button("Unlink")) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            ed->unlinkTextFrames();
+            setHint(tr("Unlink — each frame keeps the text it was showing"));
+        });
+    }
+    if (auto *box = combo("Autofit")) {
+        connect(box, &QComboBox::currentTextChanged, this, [this, onFrame](const QString &name) {
+            const Doc::TextBody::Fit fit = name.startsWith(QLatin1String("Shrink"))
+                    ? Doc::TextBody::ShrinkText
+                    : (name.startsWith(QLatin1String("Grow")) ? Doc::TextBody::GrowFrame
+                                                              : Doc::TextBody::NoFit);
+            onFrame("Autofit", [fit](Doc::Node &n) { n.text.fit = fit; });
+        });
+    }
+}
+
+void MainWindow::syncTextRow()
+{
+    if (m_tool != QLatin1String("artistic-text") && m_tool != QLatin1String("frame-text"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    const Doc::CharFmt f = m_canvas->currentTextFormat();
+    const Doc::ParaFmt p = m_canvas->currentTextParaFormat();
+
+    m_syncingRow = true; // the fields write back, so the sync must not look like typing
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Font")))) {
+        const int at = box->findText(f.family.isEmpty() ? TextLayout::defaultFamily() : f.family);
+        if (at >= 0)
+            box->setCurrentIndex(at);
+    }
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Size"))))
+        box->setCurrentText(QString::number(f.size, 'g', 4));
+    const auto check = [bar](const char *label, bool on) {
+        if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QLatin1String(label)))) {
+            if (b->isCheckable())
+                b->setChecked(on);
+        }
+    };
+    check("Bold", f.bold);
+    check("Italic", f.italic);
+    check("Underline", f.underline != Doc::CharFmt::NoUnderline);
+    const auto member = [bar](const char *label, const char *m) {
+        return qobject_cast<QAbstractButton *>(
+                bar->control(QLatin1String(label), QLatin1String(m)));
+    };
+    if (auto *b = member("Script", "Superscript"))
+        b->setChecked(f.script == Doc::CharFmt::Super);
+    if (auto *b = member("Script", "Subscript"))
+        b->setChecked(f.script == Doc::CharFmt::Sub);
+    static const char *aligns[] = {"left", "centre", "right", "justify"};
+    for (int i = 0; i < 4; ++i) {
+        if (auto *b = member("Align", aligns[i]))
+            b->setChecked(int(p.align) == i);
+    }
+    if (auto *e = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Tracking"))))
+        e->setText(QString::number(qRound(f.tracking)));
+    if (auto *e = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Leading"))))
+        e->setText(QString::number(qRound(p.leading)));
+
+    const int id = m_canvas->textNode() ? m_canvas->textNode() : m_editor->firstSelectedText();
+    const Doc::Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (n && n->type == Doc::NodeType::Text) {
+        if (auto *box = qobject_cast<QSpinBox *>(
+                    bar->control(QStringLiteral("Columns"), QString())))
+            box->setValue(n->text.columns);
+        const Geom::Unit u = m_editor->doc().units;
+        if (auto *box = qobject_cast<QDoubleSpinBox *>(
+                    bar->control(QStringLiteral("Gutter"), QString())))
+            box->setValue(Geom::toUnit(n->text.gutter, u));
+        if (auto *box = qobject_cast<QDoubleSpinBox *>(
+                    bar->control(QStringLiteral("Inset"), QString())))
+            box->setValue(Geom::toUnit(n->text.inset, u));
+        static const char *vAligns[] = {"top", "middle", "bottom"};
+        for (int i = 0; i < 3; ++i) {
+            if (auto *b = member("Vertical align", vAligns[i]))
+                b->setChecked(int(n->text.vAlign) == i);
+        }
+        const QString fit = n->text.fit == Doc::TextBody::ShrinkText
+                ? QStringLiteral("Shrink")
+                : (n->text.fit == Doc::TextBody::GrowFrame ? QStringLiteral("Grow")
+                                                           : QStringLiteral("None"));
+        for (const char *label : {"Text Fitting", "Autofit"}) {
+            if (auto *box = qobject_cast<QComboBox *>(bar->control(QLatin1String(label)))) {
+                for (int i = 0; i < box->count(); ++i) {
+                    if (box->itemText(i).startsWith(fit)) {
+                        box->setCurrentIndex(i);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    m_syncingRow = false;
+}
+
+void MainWindow::editTextWindow()
+{
+    const int id = m_canvas->textNode() ? m_canvas->textNode() : m_editor->firstSelectedText();
+    const Doc::Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n || n->type != Doc::NodeType::Text) {
+        setHint(tr("Edit Text — select a text object first"));
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Edit Text"));
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *edit = new QPlainTextEdit(n->text.plain(), &dlg);
+    edit->setMinimumSize(420, 240);
+    // The window shows the characters, not the formatting: it is for getting a
+    // lot of text in, and saying so is better than losing runs silently.
+    auto *note = new QLabel(tr("Characters only — formatting is kept as it is."), &dlg);
+    note->setObjectName(QStringLiteral("hint"));
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(edit);
+    lay->addWidget(note);
+    lay->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    const QString text = edit->toPlainText();
+    const Doc::CharFmt keep = TextLayout::formatAt(n->text, 0);
+    const Doc::ParaFmt keepPara = TextLayout::paraFormatAt(n->text, 0);
+    m_editor->editText(id, tr("Edit Text"), QString(), [&text, keep, keepPara](Doc::TextBody &b) {
+        const Doc::TextBody made = Doc::TextBody::of(text, keep);
+        b.paras = made.paras;
+        for (Doc::TextPara &para : b.paras)
+            para.fmt = keepPara;
+    });
+    setHint(tr("Edit Text — %1 character(s)").arg(text.size()));
+}
+
+void MainWindow::characterDialog()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Character"));
+    auto *form = new QFormLayout;
+    const Doc::CharFmt now = m_canvas->currentTextFormat();
+
+    auto *family = new QComboBox(&dlg);
+    family->addItems(QFontDatabase::families());
+    family->setCurrentText(now.family.isEmpty() ? TextLayout::defaultFamily() : now.family);
+    auto *size = new QDoubleSpinBox(&dlg);
+    size->setRange(4, 1638);
+    size->setDecimals(1);
+    size->setSuffix(QStringLiteral(" pt"));
+    size->setValue(now.size);
+    auto *bold = new QCheckBox(tr("Bold"), &dlg);
+    bold->setChecked(now.bold);
+    auto *italic = new QCheckBox(tr("Italic"), &dlg);
+    italic->setChecked(now.italic);
+    auto *underline = new QComboBox(&dlg);
+    underline->addItems({tr("None"), tr("Single"), tr("Double"), tr("Thick")});
+    underline->setCurrentIndex(int(now.underline));
+    auto *script = new QComboBox(&dlg);
+    script->addItems({tr("Normal"), tr("Superscript"), tr("Subscript")});
+    script->setCurrentIndex(int(now.script));
+    auto *tracking = new QDoubleSpinBox(&dlg);
+    tracking->setRange(-200, 800);
+    tracking->setSuffix(QStringLiteral(" /1000 em"));
+    tracking->setValue(now.tracking);
+
+    form->addRow(tr("Font"), family);
+    form->addRow(tr("Size"), size);
+    form->addRow(QString(), bold);
+    form->addRow(QString(), italic);
+    form->addRow(tr("Underline"), underline);
+    form->addRow(tr("Script"), script);
+    form->addRow(tr("Tracking"), tracking);
+
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    m_canvas->applyTextFormat(tr("Character"), [&](Doc::CharFmt &f) {
+        f.family = family->currentText();
+        f.size = size->value();
+        f.bold = bold->isChecked();
+        f.italic = italic->isChecked();
+        f.underline = Doc::CharFmt::Underline(underline->currentIndex());
+        f.script = Doc::CharFmt::Script(script->currentIndex());
+        f.tracking = tracking->value();
+    });
+    syncTextRow();
+}
+
+void MainWindow::paragraphDialog()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Paragraph"));
+    const Doc::ParaFmt now = m_canvas->currentTextParaFormat();
+    const Geom::Unit u = m_editor->doc().units;
+
+    auto *align = new QComboBox(&dlg);
+    align->addItems({tr("Left"), tr("Centre"), tr("Right"), tr("Justify")});
+    align->setCurrentIndex(int(now.align));
+    auto *leading = new QDoubleSpinBox(&dlg);
+    leading->setRange(50, 400);
+    leading->setSuffix(QStringLiteral(" %"));
+    leading->setValue(now.leading);
+    const auto lengthBox = [&dlg, u](qreal px) {
+        auto *b = new QDoubleSpinBox(&dlg);
+        b->setRange(0, 1000);
+        b->setDecimals(2);
+        b->setSuffix(QStringLiteral(" %1").arg(Geom::unitSuffix(u)));
+        b->setValue(Geom::toUnit(px, u));
+        return b;
+    };
+    auto *before = lengthBox(now.spaceBefore);
+    auto *after = lengthBox(now.spaceAfter);
+    auto *indent = lengthBox(now.indent);
+
+    auto *form = new QFormLayout;
+    form->addRow(tr("Align"), align);
+    form->addRow(tr("Leading"), leading);
+    form->addRow(tr("Space before"), before);
+    form->addRow(tr("Space after"), after);
+    form->addRow(tr("Left indent"), indent);
+
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+
+    m_canvas->applyTextParaFormat(tr("Paragraph"), [&](Doc::ParaFmt &p) {
+        p.align = Doc::ParaFmt::Align(align->currentIndex());
+        p.leading = leading->value();
+        p.spaceBefore = Geom::fromUnit(before->value(), u);
+        p.spaceAfter = Geom::fromUnit(after->value(), u);
+        p.indent = Geom::fromUnit(indent->value(), u);
+    });
+    syncTextRow();
+}
+
+void MainWindow::bulletsDialog()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Bullets and Numbering"));
+    const Doc::ParaFmt now = m_canvas->currentTextParaFormat();
+    auto *kind = new QComboBox(&dlg);
+    kind->addItems({tr("None"), tr("Disc"), tr("Circle"), tr("Square"), tr("Numbered")});
+    kind->setCurrentIndex(int(now.bullet));
+    auto *form = new QFormLayout;
+    form->addRow(tr("List"), kind);
+    auto *note = new QLabel(tr("Numbered lists draw no numeral yet — FEATURE-PARITY §F."), &dlg);
+    note->setObjectName(QStringLiteral("hint"));
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(note);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    lay->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    m_canvas->applyTextParaFormat(tr("Bullets and Numbering"), [kind](Doc::ParaFmt &p) {
+        p.bullet = Doc::ParaFmt::Bullet(kind->currentIndex());
+    });
 }
 
 QMap<QString, int> MainWindow::contextZoneWidths(const QString &rowId)
@@ -1615,6 +2312,12 @@ bool MainWindow::selectTool(const QString &toolId)
                                    "close, Escape cancels.")},
         {QStringLiteral("fill"), tr("Click an object to fill it with the current colour.")},
         {QStringLiteral("colour-picker"), tr("Click anywhere to pick that colour as the fill.")},
+        {QStringLiteral("artistic-text"),
+         tr("Click to place a line of text and type. Click existing text to edit it; Escape "
+            "finishes.")},
+        {QStringLiteral("frame-text"),
+         tr("Drag out a frame and type. Text that does not fit shows a red badge — Link Frames "
+            "pours it into the next frame.")},
     };
 
     if (hints.contains(toolId)) {

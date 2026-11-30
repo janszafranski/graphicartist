@@ -23,6 +23,7 @@
 #include "doc/Curve.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
+#include "doc/TextLayout.h"
 #include "render/Handles.h"
 
 #include <QAbstractButton>
@@ -183,6 +184,17 @@ private slots:
     void enterGroupFromTheArrangeMenu();
     void theClipboardMenuItemsDoTheirJob();
     void theArrangePanelOrdersAndFlips();
+
+    // Text.
+    void theArtisticTextToolTypesOnTheCanvas();
+    void anEmptyTextObjectIsDiscardedOnEscape();
+    void theFrameTextToolDragsAFrameAndPoursTextIntoIt();
+    void linkFramesFromTheRowPoursTheOverflowOn();
+    void theTextRowDrivesTheCharacterFormatting();
+    void aTextSelectionIsFormattedOnItsOwn();
+    void textRidesAPresetPathFromTheRow();
+    void theCharacterDialogAndEditTextWindowAreWired();
+    void theFrameRowsColumnsAndInsetReachTheFrame();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -603,6 +615,11 @@ void ShellTest::viewMenuTogglesCanvasFurniture()
 void ShellTest::reset()
 {
     m_w->editor()->reset(Doc::Document::blank());
+    // The text tools remember the last format used — "bold from now on" — so
+    // a case that drew bold text would otherwise hand bold to the next one.
+    Doc::CharFmt fresh;
+    fresh.family = TextLayout::defaultFamily();
+    m_w->canvas()->setTextFormat(fresh);
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
@@ -1745,6 +1762,470 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
                                     .arg(it.key(), inert.join(QStringLiteral(", ")),
                                          want.join(QStringLiteral(", ")))));
     }
+}
+
+
+// -------------------------------------------------------------------- text ---
+
+namespace {
+
+/** The first text node in the document, or 0. */
+int firstText(const Doc::Document &d)
+{
+    for (int id : Doc::allIds(d)) {
+        if (const Doc::Node *n = Doc::find(d, id); n && n->type == Doc::NodeType::Text)
+            return id;
+    }
+    return 0;
+}
+
+QString textOf(const Doc::Document &d, int id)
+{
+    const Doc::Node *n = Doc::find(d, id);
+    return n ? n->text.plain() : QString();
+}
+
+} // namespace
+
+void ShellTest::theArtisticTextToolTypesOnTheCanvas()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QCOMPARE(m_w->currentTool(), QStringLiteral("artistic-text"));
+
+    // One click places the caret; typing goes into the document.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(80, 140)).toPoint());
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY2(id, "clicking with the text tool must create a text object");
+    QCOMPARE(m_w->canvas()->textNode(), id);
+
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("Hello"));
+    qApp->processEvents();
+    QCOMPARE(textOf(m_w->editor()->doc(), id), QStringLiteral("Hello"));
+    QCOMPARE(m_w->canvas()->textCaret(), 5);
+    shot(m_w, QStringLiteral("40-artistic-text-typed"));
+
+    // Return starts a paragraph, and the object grows taller for it.
+    const qreal oneLine = Doc::worldBounds(m_w->editor()->doc(), id).height();
+    QTest::keyClick(m_w->canvas(), Qt::Key_Return);
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("world"));
+    qApp->processEvents();
+    QCOMPARE(textOf(m_w->editor()->doc(), id), QStringLiteral("Hello\nworld"));
+    QVERIFY(Doc::worldBounds(m_w->editor()->doc(), id).height() > oneLine * 1.6);
+
+    // Backspace deletes backwards, and the whole burst is one undo entry.
+    QTest::keyClick(m_w->canvas(), Qt::Key_Backspace);
+    qApp->processEvents();
+    QCOMPARE(textOf(m_w->editor()->doc(), id), QStringLiteral("Hello\nworl"));
+
+    // Escape finishes: the caret goes and the object stays.
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->textNode(), 0);
+    QVERIFY(Doc::find(m_w->editor()->doc(), id));
+
+    // Double-clicking it with the Pointer gets back in, from any tool.
+    m_w->selectTool(QStringLiteral("pointer"));
+    const QPointF centre = Doc::worldBounds(m_w->editor()->doc(), id).center();
+    QTest::mouseDClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(centre).toPoint());
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->textNode(), id);
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+}
+
+void ShellTest::anEmptyTextObjectIsDiscardedOnEscape()
+{
+    reset();
+    const int before = Doc::allIds(m_w->editor()->doc()).size();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(90, 90)).toPoint());
+    qApp->processEvents();
+    QVERIFY(firstText(m_w->editor()->doc()));
+
+    // Nothing was typed, so there is nothing to keep: an invisible,
+    // unselectable object left on the page would be a trap.
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), before);
+    QCOMPARE(m_w->canvas()->textNode(), 0);
+}
+
+void ShellTest::theFrameTextToolDragsAFrameAndPoursTextIntoIt()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("frame-text"));
+    // Big enough for 24pt — the spec's default size — to wrap several times.
+    const QRectF box(60, 120, 320, 220);
+    drag(m_w->canvas(), screenFor(box.topLeft()), screenFor(box.bottomRight()));
+    qApp->processEvents();
+
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY2(id, "dragging with the frame text tool must create a frame");
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(int(n->text.flow), int(Doc::TextBody::Frame));
+    QVERIFY(qAbs(n->w - box.width()) < 2);
+    QVERIFY(qAbs(n->h - box.height()) < 2);
+    // The frame is the object's box, whatever is in it — that is what makes an
+    // empty frame selectable.
+    QCOMPARE(Doc::worldBounds(m_w->editor()->doc(), id).size().toSize(),
+             QSizeF(n->w, n->h).toSize());
+
+    QTest::keyClicks(m_w->canvas(),
+                     QStringLiteral("The quick brown fox jumps over the lazy dog and keeps "
+                                    "going well past the bottom of this frame."));
+    qApp->processEvents();
+    const Doc::Node *after = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY(after->text.length() > 60);
+    // It wrapped: more than one line, and the frame did not change size.
+    const TextLayout::Laid laid = TextLayout::layout(*after, &m_w->editor()->doc());
+    QVERIFY(laid.lines.size() > 1);
+    QCOMPARE(after->w, n->w);
+    shot(m_w, QStringLiteral("41-frame-text"));
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+}
+
+void ShellTest::linkFramesFromTheRowPoursTheOverflowOn()
+{
+    reset();
+    // Two frames side by side, the first deliberately too small for the text.
+    // Both are dragged larger than the tool's minimum, so neither is resized
+    // out from under the test and the second lands clear of the first.
+    m_w->selectTool(QStringLiteral("frame-text"));
+    drag(m_w->canvas(), screenFor(QPointF(40, 100)), screenFor(QPointF(280, 210)));
+    QTest::keyClicks(m_w->canvas(),
+                     QStringLiteral("One two three four five six seven eight nine ten eleven "
+                                    "twelve thirteen fourteen fifteen sixteen seventeen."));
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    const int first = firstText(m_w->editor()->doc());
+    QVERIFY(first);
+
+    m_w->selectTool(QStringLiteral("frame-text"));
+    drag(m_w->canvas(), screenFor(QPointF(330, 100)), screenFor(QPointF(570, 210)));
+    // An empty frame survives Escape — §7.29's Link Frames needs one to pour
+    // the overflow into, so only empty *artistic* text is discarded.
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+
+    QVector<int> texts;
+    for (int id : Doc::allIds(m_w->editor()->doc())) {
+        if (const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+            n && n->type == Doc::NodeType::Text)
+            texts.push_back(id);
+    }
+    QCOMPARE(texts.size(), 2);
+
+    const Doc::Document &d = m_w->editor()->doc();
+    QVERIFY2(TextLayout::layout(*Doc::find(d, texts.at(0)), &d).overflow,
+             "the first frame must be overflowing before it is linked");
+
+    // Select both and click Link Frames in the frame text row.
+    m_w->editor()->setSelection({texts.at(0), texts.at(1)});
+    m_w->selectTool(QStringLiteral("frame-text"));
+    qApp->processEvents();
+    auto *link = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Link Frames")));
+    QVERIFY2(link, "the frame text row must have a Link Frames button");
+    QTest::mouseClick(link, Qt::LeftButton);
+    qApp->processEvents();
+
+    const Doc::Node *a = Doc::find(m_w->editor()->doc(), texts.at(0));
+    const Doc::Node *b = Doc::find(m_w->editor()->doc(), texts.at(1));
+    QCOMPARE(a->text.next, b->id);
+    QCOMPARE(b->text.prev, a->id);
+    // The second frame now shows the first's overflow, and holds no text of
+    // its own: the story lives in the head.
+    QCOMPARE(b->text.length(), 0);
+    const TextLayout::Laid lb = TextLayout::layout(*b, &m_w->editor()->doc());
+    QVERIFY(lb.consumed > 0);
+    QCOMPARE(lb.start, TextLayout::layout(*a, &m_w->editor()->doc()).consumed);
+    shot(m_w, QStringLiteral("42-linked-frames"));
+
+    // Unlink gives the second frame the text it was showing, so nothing
+    // disappears when the chain is broken.
+    auto *unlink = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Unlink")));
+    QVERIFY(unlink);
+    m_w->editor()->setSelection({texts.at(1)});
+    QTest::mouseClick(unlink, Qt::LeftButton);
+    qApp->processEvents();
+    const Doc::Node *b2 = Doc::find(m_w->editor()->doc(), texts.at(1));
+    QCOMPARE(b2->text.prev, 0);
+    QVERIFY2(b2->text.length() > 0, "unlinking must keep the text the frame was showing");
+}
+
+void ShellTest::theTextRowDrivesTheCharacterFormatting()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(80, 160)).toPoint());
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("formatting"));
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY(id);
+
+    ContextBar *bar = m_w->contextToolbar();
+    const auto fmtOf = [this, id] {
+        return TextLayout::formatAt(Doc::find(m_w->editor()->doc(), id)->text, 1);
+    };
+
+    // The font list is the installed families, each previewed in its own face.
+    auto *fontBox = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Font")));
+    QVERIFY2(fontBox, "the text row must have a Font combo");
+    QVERIFY2(fontBox->count() > 10, "the Font combo must list the installed families");
+    QVERIFY2(fontBox->itemData(3, Qt::FontRole).isValid(),
+             "§7.28 #1: every family must be previewed in its own face");
+
+    // Bold and Italic.
+    auto *bold = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Bold")));
+    QVERIFY(bold);
+    QVERIFY(bold->isCheckable());
+    QVERIFY(!fmtOf().bold);
+    QTest::mouseClick(bold, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(fmtOf().bold, "Bold must reach the text");
+    QVERIFY2(bold->isChecked(), "and the button must show it");
+
+    auto *italic = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Italic")));
+    QVERIFY(italic);
+    QTest::mouseClick(italic, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(fmtOf().italic);
+
+    // Size, through the editable combo.
+    auto *sizeBox = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Size")));
+    QVERIFY(sizeBox);
+    sizeBox->setCurrentText(QStringLiteral("36"));
+    qApp->processEvents();
+    QCOMPARE(fmtOf().size, 36.0);
+
+    // Underline, and its arrow's three variants.
+    auto *under = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Underline")));
+    QVERIFY(under);
+    QTest::mouseClick(under, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(int(fmtOf().underline), int(Doc::CharFmt::Single));
+    QAction *dbl = bar->action(QStringLiteral("Underline"), QStringLiteral("double"));
+    QVERIFY2(dbl, "the Underline split's arrow must offer its variants");
+    dbl->trigger();
+    qApp->processEvents();
+    QCOMPARE(int(fmtOf().underline), int(Doc::CharFmt::Double));
+
+    // Tracking, in thousandths of an em, visibly changes the width.
+    const qreal before = Doc::worldBounds(m_w->editor()->doc(), id).width();
+    auto *tracking = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Tracking")));
+    QVERIFY(tracking);
+    tracking->setText(QStringLiteral("200"));
+    qApp->processEvents();
+    QCOMPARE(fmtOf().tracking, 200.0);
+    QVERIFY2(Doc::worldBounds(m_w->editor()->doc(), id).width() > before + 4,
+             "tracking must space the glyphs out, not just store a number");
+
+    // Paragraph alignment, and the row reads it back.
+    QAbstractButton *centre = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Align"), QStringLiteral("centre")));
+    QVERIFY(centre);
+    QTest::mouseClick(centre, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(int(TextLayout::paraFormatAt(Doc::find(m_w->editor()->doc(), id)->text, 0).align),
+             int(Doc::ParaFmt::Centre));
+    shot(m_w, QStringLiteral("43-text-row"));
+
+    // The row follows the selection: leaving and reselecting shows the same
+    // state rather than the row's defaults.
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    qApp->processEvents();
+    auto *boldAgain = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Bold")));
+    QVERIFY(boldAgain);
+    QVERIFY2(boldAgain->isChecked(), "the row must open showing the selection's own format");
+    auto *sizeAgain = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Size")));
+    QCOMPARE(sizeAgain->currentText(), QStringLiteral("36"));
+}
+
+void ShellTest::aTextSelectionIsFormattedOnItsOwn()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(80, 200)).toPoint());
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("hello world"));
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY(id);
+
+    // Shift-Left five times selects "world" from the end.
+    for (int i = 0; i < 5; ++i)
+        QTest::keyClick(m_w->canvas(), Qt::Key_Left, Qt::ShiftModifier);
+    qApp->processEvents();
+    QVERIFY(m_w->canvas()->hasTextSelection());
+    QCOMPARE(m_w->canvas()->textCaret(), 6);
+    QCOMPARE(m_w->canvas()->textAnchor(), 11);
+
+    auto *bold = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Bold")));
+    QVERIFY(bold);
+    QTest::mouseClick(bold, Qt::LeftButton);
+    qApp->processEvents();
+
+    // Only the selected characters changed: the object now has two runs.
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(n->text.plain(), QStringLiteral("hello world"));
+    QCOMPARE(n->text.paras.first().runs.size(), 2);
+    QVERIFY(!TextLayout::formatAt(n->text, 1).bold);
+    QVERIFY(TextLayout::formatAt(n->text, 8).bold);
+    shot(m_w, QStringLiteral("44-text-selection-bold"));
+
+    // Home and End move the caret within the line, and clear the selection.
+    QTest::keyClick(m_w->canvas(), Qt::Key_Home);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->textCaret(), 0);
+    QVERIFY(!m_w->canvas()->hasTextSelection());
+    QTest::keyClick(m_w->canvas(), Qt::Key_End);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->textCaret(), 11);
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+}
+
+void ShellTest::textRidesAPresetPathFromTheRow()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(120, 260)).toPoint());
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("around the bend"));
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY(id);
+
+    m_w->editor()->setSelection({id});
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    qApp->processEvents();
+    QAction *arch = m_w->contextToolbar()->action(QStringLiteral("Preset Text Paths"),
+                                                  QStringLiteral("arch"));
+    QVERIFY2(arch, "§7.28 #15 must offer its presets");
+    arch->trigger();
+    qApp->processEvents();
+
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(int(n->text.flow), int(Doc::TextBody::OnPath));
+    QVERIFY2(!n->cmds.isEmpty(), "the preset must give the text a baseline of its own");
+    // The glyphs now turn with the curve rather than sitting on one line.
+    const TextLayout::Laid laid = TextLayout::layout(*n, &m_w->editor()->doc());
+    QCOMPARE(laid.lines.size(), 1);
+    qreal spread = 0;
+    for (const TextLayout::Segment &s : laid.lines.first().segments)
+        spread = qMax(spread, qAbs(s.angle - laid.lines.first().segments.first().angle));
+    QVERIFY2(spread > 15, "text on an arch must follow it");
+    shot(m_w, QStringLiteral("45-text-on-a-path"));
+}
+
+void ShellTest::theCharacterDialogAndEditTextWindowAreWired()
+{
+    reset();
+    // Every control in the two text rows is either connected to the document
+    // or on this list. A new control that nobody wired then shows up here
+    // rather than as a widget that quietly does nothing.
+    m_w->selectTool(QStringLiteral("frame-text"));
+    qApp->processEvents();
+    QStringList inert;
+    for (const QString &label : m_w->contextToolbar()->controlLabels()) {
+        static const QStringList wired = {
+                QStringLiteral("Font"),        QStringLiteral("Size"),
+                QStringLiteral("Bold"),        QStringLiteral("Italic"),
+                QStringLiteral("Underline"),   QStringLiteral("Script"),
+                QStringLiteral("Align"),       QStringLiteral("Tracking"),
+                QStringLiteral("Leading"),     QStringLiteral("Bullets / Numbering"),
+                QStringLiteral("Level"),       QStringLiteral("Line Colour"),
+                QStringLiteral("Fill"),        QStringLiteral("Preset Text Paths"),
+                QStringLiteral("Text Fitting"), QStringLiteral("Edit Text window"),
+                QStringLiteral("Convert to Curves"), QStringLiteral("Columns"),
+                QStringLiteral("Gutter"),      QStringLiteral("Inset"),
+                QStringLiteral("Vertical align"), QStringLiteral("Link Frames"),
+                QStringLiteral("Unlink"),      QStringLiteral("Autofit")};
+        if (!wired.contains(label))
+            inert.push_back(label);
+    }
+    inert.sort();
+    QStringList want = {QStringLiteral("OpenType features"),
+                        QStringLiteral("Wrap around objects")};
+    want.sort();
+    QVERIFY2(inert == want,
+             qPrintable(QStringLiteral("the text rows' inert controls are [%1], expected [%2]")
+                                .arg(inert.join(QStringLiteral(", ")),
+                                     want.join(QStringLiteral(", ")))));
+
+    // Format ▸ Character… and Format ▸ Paragraph… exist and are connected.
+    for (const QString &path : {QStringLiteral("Format ▸ Character…"),
+                                QStringLiteral("Format ▸ Paragraph…"),
+                                QStringLiteral("Format ▸ Bullets and Numbering…"),
+                                QStringLiteral("Insert ▸ Artistic Text"),
+                                QStringLiteral("Insert ▸ Frame Text")}) {
+        QAction *a = m_w->menuAction(path);
+        QVERIFY2(a, qPrintable(QStringLiteral("%1 is missing").arg(path)));
+        QVERIFY2(a->isEnabled(), qPrintable(QStringLiteral("%1 is not enabled").arg(path)));
+    }
+    // Insert ▸ Frame Text picks the tool up, which is the one of the five that
+    // can be checked without opening a modal dialog.
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->menuAction(QStringLiteral("Insert ▸ Artistic Text"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->currentTool(), QStringLiteral("artistic-text"));
+}
+
+void ShellTest::theFrameRowsColumnsAndInsetReachTheFrame()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("frame-text"));
+    drag(m_w->canvas(), screenFor(QPointF(60, 120)), screenFor(QPointF(400, 300)));
+    QTest::keyClicks(m_w->canvas(),
+                     QStringLiteral("Columns and insets and vertical alignment, with enough "
+                                    "words to make the wrapping visible when they change."));
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY(id);
+    m_w->editor()->setSelection({id});
+    m_w->selectTool(QStringLiteral("frame-text"));
+    qApp->processEvents();
+
+    ContextBar *bar = m_w->contextToolbar();
+    const auto node = [this, id] { return Doc::find(m_w->editor()->doc(), id); };
+    const int linesBefore = TextLayout::layout(*node(), &m_w->editor()->doc()).lines.size();
+
+    auto *columns = qobject_cast<QSpinBox *>(
+            bar->control(QStringLiteral("Columns"), QString()));
+    QVERIFY2(columns, "§7.29 #19 must be a spin box");
+    columns->setValue(3);
+    qApp->processEvents();
+    QCOMPARE(node()->text.columns, 3);
+    QVERIFY2(TextLayout::layout(*node(), &m_w->editor()->doc()).lines.size() > linesBefore,
+             "three columns must wrap more than one");
+
+    // The length fields are in the document's units, not in pixels.
+    auto *inset = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Inset"), QString()));
+    QVERIFY(inset);
+    inset->setValue(5.0); // 5 mm
+    qApp->processEvents();
+    QVERIFY2(qAbs(node()->text.inset - Geom::fromUnit(5.0, m_w->editor()->doc().units)) < 0.01,
+             "a length field must be converted, not copied");
+
+    auto *bottom = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Vertical align"), QStringLiteral("bottom")));
+    QVERIFY(bottom);
+    const qreal topBefore =
+            TextLayout::layout(*node(), &m_w->editor()->doc()).lines.first().rect.top();
+    QTest::mouseClick(bottom, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(int(node()->text.vAlign), int(Doc::TextBody::Bottom));
+    QVERIFY2(TextLayout::layout(*node(), &m_w->editor()->doc()).lines.first().rect.top()
+                     > topBefore + 1,
+             "bottom alignment must push the block down the frame");
+    shot(m_w, QStringLiteral("46-frame-columns"));
 }
 
 void ShellTest::minimumWindowIsUsable()

@@ -5821,10 +5821,10 @@
           "type": "split",
           "count": 1,
           "zone": "D",
-          "values": "preset curves to flow along",
+          "values": "arch, arc, circle, wave",
           "default": "none",
           "defaultStated": true,
-          "notes": "(g. 64)",
+          "notes": "the button fits the text to a curve selected alongside it; the arrow picks a preset instead (g. 64)",
           "selectionOnly": false
         },
         {

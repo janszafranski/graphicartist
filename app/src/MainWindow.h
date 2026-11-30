@@ -103,6 +103,18 @@ private:
     /** The Pointer row's X/Y/W/H/Rotation/Shear fields — the same arithmetic as
      *  the Transform panel, against the selection's top-left. */
     void wirePointerGeometry();
+    /** §§7.28–7.29: the two text rows. Kept apart from wireContextToolbar()
+     *  because they are 26 controls and they all need their state read back
+     *  from the selection, which no other row does. */
+    void wireTextRow(const QString &rowTool);
+    void syncTextRow();
+    /** §7.28 #17's Edit Text window: the whole object as plain text, for when
+     *  typing on the canvas is the wrong tool for the job. */
+    void editTextWindow();
+    /** Format ▸ Character… and Format ▸ Paragraph…. */
+    void characterDialog();
+    void paragraphDialog();
+    void bulletsDialog();
     /** Show the selection's geometry in those fields. */
     void syncPointerGeometry();
 

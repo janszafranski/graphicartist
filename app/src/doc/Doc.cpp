@@ -1,5 +1,8 @@
 #include "Doc.h"
 
+#include "TextLayout.h"
+
+#include <QStringList>
 #include <QtMath>
 
 #include <algorithm>
@@ -17,6 +20,8 @@ QString nodeTypeName(NodeType t)
         return QStringLiteral("line");
     case NodeType::Path:
         return QStringLiteral("path");
+    case NodeType::Text:
+        return QStringLiteral("text");
     case NodeType::Group:
         return QStringLiteral("group");
     }
@@ -33,6 +38,7 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
                  {"ellipse", NodeType::Ellipse},
                  {"line", NodeType::Line},
                  {"path", NodeType::Path},
+                 {"text", NodeType::Text},
                  {"group", NodeType::Group}};
     for (const auto &e : table) {
         if (name == QLatin1String(e.name)) {
@@ -379,6 +385,159 @@ int indexOf(const QVector<qreal> &pattern)
 
 } // namespace Dashes
 
+// ------------------------------------------------------------------- text ---
+
+namespace {
+
+/** The name tables are written once and read both ways, so a name that saves
+ *  is a name that loads. */
+template<typename T>
+struct Named
+{
+    const char *name;
+    T value;
+};
+
+template<typename T, size_t N>
+QString nameOf(const Named<T> (&table)[N], T v)
+{
+    for (const auto &e : table) {
+        if (e.value == v)
+            return QString::fromLatin1(e.name);
+    }
+    return QString::fromLatin1(table[0].name);
+}
+
+template<typename T, size_t N>
+bool valueOf(const Named<T> (&table)[N], const QString &name, T *out)
+{
+    for (const auto &e : table) {
+        if (name.compare(QLatin1String(e.name), Qt::CaseInsensitive) == 0) {
+            *out = e.value;
+            return true;
+        }
+    }
+    return false;
+}
+
+const Named<TextBody::Flow> kFlows[] = {{"artistic", TextBody::Artistic},
+                                        {"frame", TextBody::Frame},
+                                        {"path", TextBody::OnPath}};
+const Named<TextBody::Fit> kFits[] = {{"none", TextBody::NoFit},
+                                      {"shrink", TextBody::ShrinkText},
+                                      {"grow", TextBody::GrowFrame}};
+const Named<ParaFmt::Align> kAligns[] = {{"left", ParaFmt::Left},
+                                         {"centre", ParaFmt::Centre},
+                                         {"right", ParaFmt::Right},
+                                         {"justify", ParaFmt::Justify}};
+const Named<TextBody::VAlign> kVAligns[] = {{"top", TextBody::Top},
+                                            {"middle", TextBody::Middle},
+                                            {"bottom", TextBody::Bottom}};
+const Named<CharFmt::Underline> kUnderlines[] = {{"none", CharFmt::NoUnderline},
+                                                 {"single", CharFmt::Single},
+                                                 {"double", CharFmt::Double},
+                                                 {"thick", CharFmt::Thick}};
+const Named<CharFmt::Script> kScripts[] = {{"baseline", CharFmt::Baseline},
+                                           {"super", CharFmt::Super},
+                                           {"sub", CharFmt::Sub}};
+const Named<ParaFmt::Bullet> kBullets[] = {{"none", ParaFmt::NoBullet},
+                                           {"disc", ParaFmt::Disc},
+                                           {"circle", ParaFmt::Circle},
+                                           {"square", ParaFmt::Square},
+                                           {"number", ParaFmt::Number}};
+
+} // namespace
+
+QString textFlowName(TextBody::Flow f) { return nameOf(kFlows, f); }
+bool textFlowFromName(const QString &n, TextBody::Flow *out) { return valueOf(kFlows, n, out); }
+QString textFitName(TextBody::Fit f) { return nameOf(kFits, f); }
+bool textFitFromName(const QString &n, TextBody::Fit *out) { return valueOf(kFits, n, out); }
+QString textAlignName(ParaFmt::Align a) { return nameOf(kAligns, a); }
+bool textAlignFromName(const QString &n, ParaFmt::Align *out) { return valueOf(kAligns, n, out); }
+QString textVAlignName(TextBody::VAlign v) { return nameOf(kVAligns, v); }
+bool textVAlignFromName(const QString &n, TextBody::VAlign *out)
+{
+    return valueOf(kVAligns, n, out);
+}
+QString underlineName(CharFmt::Underline u) { return nameOf(kUnderlines, u); }
+bool underlineFromName(const QString &n, CharFmt::Underline *out)
+{
+    return valueOf(kUnderlines, n, out);
+}
+QString scriptName(CharFmt::Script s) { return nameOf(kScripts, s); }
+bool scriptFromName(const QString &n, CharFmt::Script *out) { return valueOf(kScripts, n, out); }
+QString bulletName(ParaFmt::Bullet b) { return nameOf(kBullets, b); }
+bool bulletFromName(const QString &n, ParaFmt::Bullet *out) { return valueOf(kBullets, n, out); }
+
+bool CharFmt::operator==(const CharFmt &o) const
+{
+    return family == o.family && qFuzzyCompare(size + 1, o.size + 1) && bold == o.bold
+            && italic == o.italic && underline == o.underline && script == o.script
+            && qFuzzyCompare(tracking + 1, o.tracking + 1);
+}
+
+bool ParaFmt::operator==(const ParaFmt &o) const
+{
+    return align == o.align && qFuzzyCompare(leading + 1, o.leading + 1)
+            && qFuzzyCompare(spaceBefore + 1, o.spaceBefore + 1)
+            && qFuzzyCompare(spaceAfter + 1, o.spaceAfter + 1)
+            && qFuzzyCompare(indent + 1, o.indent + 1) && level == o.level && bullet == o.bullet;
+}
+
+QString TextPara::plain() const
+{
+    QString s;
+    for (const TextRun &r : runs)
+        s += r.text;
+    return s;
+}
+
+int TextPara::length() const
+{
+    int n = 0;
+    for (const TextRun &r : runs)
+        n += r.text.size();
+    return n;
+}
+
+bool TextBody::operator==(const TextBody &o) const
+{
+    return flow == o.flow && paras == o.paras && fit == o.fit && columns == o.columns
+            && qFuzzyCompare(gutter + 1, o.gutter + 1) && qFuzzyCompare(inset + 1, o.inset + 1)
+            && vAlign == o.vAlign && wrap == o.wrap && next == o.next && prev == o.prev
+            && qFuzzyCompare(pathStart + 1, o.pathStart + 1) && pathAbove == o.pathAbove;
+}
+
+QString TextBody::plain() const
+{
+    QStringList out;
+    out.reserve(paras.size());
+    for (const TextPara &p : paras)
+        out.push_back(p.plain());
+    return out.join(QLatin1Char('\n'));
+}
+
+int TextBody::length() const
+{
+    int n = paras.isEmpty() ? 0 : paras.size() - 1; // the newlines between them
+    for (const TextPara &p : paras)
+        n += p.length();
+    return n;
+}
+
+TextBody TextBody::of(const QString &text, const CharFmt &fmt)
+{
+    TextBody b;
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        TextPara p;
+        p.runs.push_back(TextRun{line, fmt});
+        b.paras.push_back(p);
+    }
+    if (b.paras.isEmpty())
+        b.paras.push_back(TextPara{{TextRun{QString(), fmt}}, ParaFmt()});
+    return b;
+}
+
 // ------------------------------------------------------------------- node ---
 
 bool Node::operator==(const Node &o) const
@@ -399,6 +558,11 @@ bool Node::operator==(const Node &o) const
         return p1 == o.p1 && p2 == o.p2;
     case NodeType::Path:
         return cmds == o.cmds && evenOdd == o.evenOdd;
+    case NodeType::Text:
+        // A frame's size is w × h and a text path's baseline is in cmds, so a
+        // text node compares both of those as well as the body.
+        return text == o.text && cmds == o.cmds
+                && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
     case NodeType::Group:
         return children == o.children;
     }
@@ -449,6 +613,12 @@ QPainterPath Node::path() const
             }
         }
         break;
+    case NodeType::Text:
+        // The glyph outline, so a text object fills, strokes, exports and
+        // converts to curves through exactly the same code as a path. The cost
+        // (FORMATS §15.6) is that this re-shapes the text on every call.
+        p = TextLayout::outline(*this);
+        break;
     case NodeType::Group:
         break;
     }
@@ -469,6 +639,8 @@ QRectF Node::localBounds() const
         return QRectF(0, 0, w, h);
     if (type == NodeType::Line)
         return QRectF(p1, p2).normalized();
+    if (type == NodeType::Text)
+        return TextLayout::bounds(*this);
     return path().boundingRect();
 }
 

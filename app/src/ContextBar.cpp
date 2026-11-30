@@ -154,6 +154,21 @@ QWidget *ContextBar::control(const QString &label, const QString &member) const
     return nullptr;
 }
 
+QAction *ContextBar::action(const QString &label, const QString &member) const
+{
+    for (const Item &it : m_items) {
+        if (!it.w)
+            continue;
+        for (QAction *a : it.w->findChildren<QAction *>()) {
+            if (a->property("specLabel").toString().compare(label, Qt::CaseInsensitive) != 0)
+                continue;
+            if (a->property("specMember").toString().startsWith(member, Qt::CaseInsensitive))
+                return a;
+        }
+    }
+    return nullptr;
+}
+
 QStringList ContextBar::controlLabels() const
 {
     QStringList out;

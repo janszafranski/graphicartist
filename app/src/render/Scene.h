@@ -23,7 +23,11 @@ void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);
 void paintPage(QPainter *p, const Doc::Document &d, const Doc::Page &page,
                const QTransform &base);
 
-void paintNode(QPainter *p, const Doc::Node &n, const QTransform &base);
+/** One node on its own — a swatch preview, a drag preview. @a d is needed only
+ *  by a linked text frame, which cannot know where its text starts without the
+ *  frames before it. */
+void paintNode(QPainter *p, const Doc::Node &n, const QTransform &base,
+               const Doc::Document *d = nullptr);
 
 /** The front-most node under @a docPt, or 0.
  *  @a screenTolerance is in screen pixels and is divided by the zoom and by the

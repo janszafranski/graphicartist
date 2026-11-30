@@ -13,9 +13,10 @@ Phase 0 is done: reference capture, the UI spec, design tokens and the icon
 set. The native application builds and runs from that spec, **and it draws** —
 shapes, lines, freehand strokes and Bézier curves; node editing with handles;
 the boolean operations; gradients, dashes, arrowheads and hairlines driven by
-live Colour, Swatch, Line and Transparency panels; select, move, scale and
-rotate; undo/redo; save and reopen `.jai`; export PNG and SVG. See the
-umbrella task JAN-126 and the `docs/` folder.
+live Colour, Swatch, Line and Transparency panels; layers, pages and master
+pages; artistic and frame text typed on the canvas, in linked frames or riding
+a curve; select, move, scale and rotate; undo/redo; save and reopen `.jai`;
+export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
 
 ## Naming
 
@@ -61,7 +62,7 @@ docs/             clean-room rules, parity checklist, UI spec, stack, reference
 ```
 
 Still to come, as Phase 1 continues: B-splines, pattern and bitmap fills, the
-brush engine, effects, text, layers and pages in the UI, and PDF/EPS
+brush engine, effects, pictures and raster, animation, and PDF/EPS
 interchange.
 
 ## Documents
@@ -206,5 +207,18 @@ page, the margins or one chosen object, with spaced distribution. Five more
 Studio panels are live — Layers, Pages, Arrange, Align and Transform.
 `docs/FORMATS.md` §14 is the written-down version.
 
+**And it has text:** artistic text typed straight onto the canvas and frame
+text poured into a box you drag out, with wrapping, columns, a gutter and an
+inset, vertical alignment, and a red badge on a frame holding more than it can
+show — Link Frames pours the rest into the next frame along. Character
+formatting by run, so one word can be bold: family from the installed font
+list previewed in its own face, size, bold, italic, four underlines,
+superscript and subscript, and tracking. Paragraph alignment including real
+justification, leading, indents and bullets. Text rides a curve you drew or one
+of four presets, and converts to curves with the glyphs landing exactly where
+they were drawn. Text takes gradients and strokes through the same code as any
+other shape, and exports to SVG as real `<text>` rather than outlines.
+`docs/FORMATS.md` §15 is the written-down version.
+
 What is not there yet is most of `docs/FEATURE-PARITY.md` — pattern and bitmap
-fills, the brush engine, effects, text, pictures, animation, and print/PDF.
+fills, the brush engine, effects, pictures, animation, and print/PDF.

@@ -100,11 +100,17 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## F. Text `P4`
 
-- [ ] Artistic text and frame text; on-canvas editing (p. 60)
-- [ ] Character and paragraph controls; font list with previews
-- [ ] Fit text to a path (p. 63)
-- [ ] Flow text in a shape, linked frames, overflow indicator
-- [ ] Text as curves; text with fills, strokes, effects, contours
+- [x] Artistic text and frame text; on-canvas editing (p. 60)
+- [x] Character and paragraph controls; font list with previews — **except
+      OpenType features (§7.28 #7)**, which is specified and says so; the two
+      rows' only other inert control is Wrap around objects
+- [x] Fit text to a path (p. 63) — a selected curve, or one of four presets
+- [ ] Flow text in a shape, linked frames, overflow indicator — **linked frames
+      and the overflow badge are in and driven by the test; flowing text inside
+      an arbitrary *shape* is not**, so this stays unticked
+- [ ] Text as curves; text with fills, strokes, effects, contours — curves,
+      fills (including gradients) and strokes are in; **effects and contours
+      wait on §H**
 
 ## G. Pictures and raster `P5`
 

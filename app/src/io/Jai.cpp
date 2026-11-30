@@ -209,6 +209,141 @@ Stroke strokeFrom(const QJsonObject &o)
     return s;
 }
 
+
+// ------------------------------------------------------------------- text ---
+// Defaults are omitted on write and restored on read, as everywhere else here,
+// which is what keeps a plain line of text a short object in the file.
+
+QJsonObject charFmtJson(const CharFmt &f)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("family"), f.family);
+    o.insert(QStringLiteral("size"), f.size);
+    if (f.bold)
+        o.insert(QStringLiteral("bold"), true);
+    if (f.italic)
+        o.insert(QStringLiteral("italic"), true);
+    if (f.underline != CharFmt::NoUnderline)
+        o.insert(QStringLiteral("underline"), underlineName(f.underline));
+    if (f.script != CharFmt::Baseline)
+        o.insert(QStringLiteral("script"), scriptName(f.script));
+    if (!qFuzzyIsNull(f.tracking))
+        o.insert(QStringLiteral("tracking"), f.tracking);
+    return o;
+}
+
+CharFmt charFmtFrom(const QJsonObject &o)
+{
+    CharFmt f;
+    f.family = o.value(QStringLiteral("family")).toString();
+    f.size = o.value(QStringLiteral("size")).toDouble(24);
+    f.bold = o.value(QStringLiteral("bold")).toBool(false);
+    f.italic = o.value(QStringLiteral("italic")).toBool(false);
+    underlineFromName(o.value(QStringLiteral("underline")).toString(), &f.underline);
+    scriptFromName(o.value(QStringLiteral("script")).toString(), &f.script);
+    f.tracking = o.value(QStringLiteral("tracking")).toDouble(0);
+    return f;
+}
+
+QJsonObject textBodyJson(const TextBody &b)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("flow"), textFlowName(b.flow));
+    if (b.fit != TextBody::NoFit)
+        o.insert(QStringLiteral("fit"), textFitName(b.fit));
+
+    QJsonArray paras;
+    for (const TextPara &p : b.paras) {
+        QJsonObject po;
+        if (p.fmt.align != ParaFmt::Left)
+            po.insert(QStringLiteral("align"), textAlignName(p.fmt.align));
+        if (!qFuzzyCompare(p.fmt.leading, 120.0))
+            po.insert(QStringLiteral("leading"), p.fmt.leading);
+        if (!qFuzzyIsNull(p.fmt.spaceBefore))
+            po.insert(QStringLiteral("spaceBefore"), p.fmt.spaceBefore);
+        if (!qFuzzyIsNull(p.fmt.spaceAfter))
+            po.insert(QStringLiteral("spaceAfter"), p.fmt.spaceAfter);
+        if (!qFuzzyIsNull(p.fmt.indent))
+            po.insert(QStringLiteral("indent"), p.fmt.indent);
+        if (p.fmt.level)
+            po.insert(QStringLiteral("level"), p.fmt.level);
+        if (p.fmt.bullet != ParaFmt::NoBullet)
+            po.insert(QStringLiteral("bullet"), bulletName(p.fmt.bullet));
+        QJsonArray runs;
+        for (const TextRun &r : p.runs) {
+            QJsonObject ro = charFmtJson(r.fmt);
+            ro.insert(QStringLiteral("text"), r.text);
+            runs.append(ro);
+        }
+        po.insert(QStringLiteral("runs"), runs);
+        paras.append(po);
+    }
+    o.insert(QStringLiteral("paragraphs"), paras);
+
+    if (b.flow == TextBody::Frame) {
+        if (b.columns != 1)
+            o.insert(QStringLiteral("columns"), b.columns);
+        o.insert(QStringLiteral("gutter"), b.gutter);
+        o.insert(QStringLiteral("inset"), b.inset);
+        if (b.vAlign != TextBody::Top)
+            o.insert(QStringLiteral("vAlign"), textVAlignName(b.vAlign));
+        if (b.wrap)
+            o.insert(QStringLiteral("wrap"), true);
+        // The chain is written both ways. Only `next` is load-bearing — `prev`
+        // is rebuilt from it on read — but writing both makes a hand-inspected
+        // file say what it means.
+        if (b.next)
+            o.insert(QStringLiteral("next"), idString(b.next));
+        if (b.prev)
+            o.insert(QStringLiteral("prev"), idString(b.prev));
+    }
+    if (b.flow == TextBody::OnPath) {
+        if (!qFuzzyIsNull(b.pathStart))
+            o.insert(QStringLiteral("pathStart"), b.pathStart);
+        if (!b.pathAbove)
+            o.insert(QStringLiteral("pathAbove"), false);
+    }
+    return o;
+}
+
+TextBody textBodyFrom(const QJsonObject &o)
+{
+    TextBody b;
+    textFlowFromName(o.value(QStringLiteral("flow")).toString(), &b.flow);
+    textFitFromName(o.value(QStringLiteral("fit")).toString(), &b.fit);
+    for (const QJsonValue &pv : o.value(QStringLiteral("paragraphs")).toArray()) {
+        const QJsonObject po = pv.toObject();
+        TextPara p;
+        textAlignFromName(po.value(QStringLiteral("align")).toString(), &p.fmt.align);
+        p.fmt.leading = po.value(QStringLiteral("leading")).toDouble(120);
+        p.fmt.spaceBefore = po.value(QStringLiteral("spaceBefore")).toDouble(0);
+        p.fmt.spaceAfter = po.value(QStringLiteral("spaceAfter")).toDouble(0);
+        p.fmt.indent = po.value(QStringLiteral("indent")).toDouble(0);
+        p.fmt.level = po.value(QStringLiteral("level")).toInt(0);
+        bulletFromName(po.value(QStringLiteral("bullet")).toString(), &p.fmt.bullet);
+        for (const QJsonValue &rv : po.value(QStringLiteral("runs")).toArray()) {
+            const QJsonObject ro = rv.toObject();
+            p.runs.push_back(TextRun{ro.value(QStringLiteral("text")).toString(),
+                                     charFmtFrom(ro)});
+        }
+        if (p.runs.isEmpty())
+            p.runs.push_back(TextRun{});
+        b.paras.push_back(p);
+    }
+    if (b.paras.isEmpty())
+        b.paras.push_back(TextPara{{TextRun{}}, ParaFmt()});
+    b.columns = qBound(1, o.value(QStringLiteral("columns")).toInt(1), 20);
+    b.gutter = o.value(QStringLiteral("gutter")).toDouble(15.118);
+    b.inset = o.value(QStringLiteral("inset")).toDouble(3.780);
+    textVAlignFromName(o.value(QStringLiteral("vAlign")).toString(), &b.vAlign);
+    b.wrap = o.value(QStringLiteral("wrap")).toBool(false);
+    b.next = idValue(o.value(QStringLiteral("next")).toString());
+    b.prev = idValue(o.value(QStringLiteral("prev")).toString());
+    b.pathStart = o.value(QStringLiteral("pathStart")).toDouble(0);
+    b.pathAbove = o.value(QStringLiteral("pathAbove")).toBool(true);
+    return b;
+}
+
 QJsonObject nodeJson(const Node &n);
 
 QJsonArray nodesJson(const QVector<Node> &nodes)
@@ -278,6 +413,35 @@ QJsonObject nodeJson(const Node &n)
         o.insert(QStringLiteral("commands"), cmds);
         o.insert(QStringLiteral("fillRule"),
                  n.evenOdd ? QStringLiteral("evenodd") : QStringLiteral("nonzero"));
+        o.insert(QStringLiteral("fill"), paintJson(n.fill));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    }
+    case NodeType::Text: {
+        o.insert(QStringLiteral("text"), textBodyJson(n.text));
+        if (n.text.flow == TextBody::Frame) {
+            o.insert(QStringLiteral("w"), n.w);
+            o.insert(QStringLiteral("h"), n.h);
+        }
+        if (n.text.flow == TextBody::OnPath) {
+            QJsonArray cmds;
+            for (const PathCmd &c : n.cmds) {
+                QJsonObject e;
+                e.insert(QStringLiteral("k"), QString(QChar(c.k)));
+                if (c.k == 'C') {
+                    e.insert(QStringLiteral("x1"), c.c1.x());
+                    e.insert(QStringLiteral("y1"), c.c1.y());
+                    e.insert(QStringLiteral("x2"), c.c2.x());
+                    e.insert(QStringLiteral("y2"), c.c2.y());
+                }
+                if (c.k != 'Z') {
+                    e.insert(QStringLiteral("x"), c.p.x());
+                    e.insert(QStringLiteral("y"), c.p.y());
+                }
+                cmds.append(e);
+            }
+            o.insert(QStringLiteral("commands"), cmds);
+        }
         o.insert(QStringLiteral("fill"), paintJson(n.fill));
         o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
         break;
@@ -355,6 +519,28 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
             n.cmds.push_back(cmd);
         }
         n.evenOdd = o.value(QStringLiteral("fillRule")).toString() != QLatin1String("nonzero");
+        n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        break;
+    case NodeType::Text:
+        n.text = textBodyFrom(o.value(QStringLiteral("text")).toObject());
+        n.w = o.value(QStringLiteral("w")).toDouble();
+        n.h = o.value(QStringLiteral("h")).toDouble();
+        for (const QJsonValue &cv : o.value(QStringLiteral("commands")).toArray()) {
+            const QJsonObject c = cv.toObject();
+            const QString k = c.value(QStringLiteral("k")).toString();
+            if (k.isEmpty())
+                continue;
+            PathCmd cmd;
+            cmd.k = k.at(0).toLatin1();
+            cmd.c1 = QPointF(c.value(QStringLiteral("x1")).toDouble(),
+                             c.value(QStringLiteral("y1")).toDouble());
+            cmd.c2 = QPointF(c.value(QStringLiteral("x2")).toDouble(),
+                             c.value(QStringLiteral("y2")).toDouble());
+            cmd.p = QPointF(c.value(QStringLiteral("x")).toDouble(),
+                            c.value(QStringLiteral("y")).toDouble());
+            n.cmds.push_back(cmd);
+        }
         n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
         n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
         break;
@@ -580,6 +766,33 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
                 warnings->append(QStringLiteral("page \"%1\" references an unknown master")
                                          .arg(p.name));
             p.master = 0;
+        }
+    }
+
+    // The text chains are rebuilt from `next` rather than trusted: `prev` is
+    // derived state (FORMATS §15.1), so a file whose two directions disagree
+    // loads as whatever `next` says and nothing dangles.
+    {
+        const QVector<int> ids = allIds(d);
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->type != NodeType::Text)
+                continue;
+            n->text.prev = 0;
+        }
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->type != NodeType::Text || !n->text.next)
+                continue;
+            Node *nx = find(d, n->text.next);
+            if (!nx || nx->type != NodeType::Text || nx->text.prev || nx->id == n->id) {
+                if (warnings)
+                    warnings->append(
+                            QStringLiteral("dropped a text frame link that does not resolve"));
+                n->text.next = 0;
+                continue;
+            }
+            nx->text.prev = n->id;
         }
     }
 

@@ -13,6 +13,7 @@
 #include "doc/Doc.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
+#include "doc/TextLayout.h"
 #include "geom/Geom.h"
 #include "io/Jai.h"
 #include "io/Svg.h"
@@ -310,6 +311,23 @@ private slots:
     void aligningToThePageUsesThePageBox();
     void spacedDistributionEqualisesTheGaps();
     void enterGroupResolvesAClickInsideTheGroup();
+
+    // text
+    void artisticTextMeasuresItsOwnBlock();
+    void theCaretAndTheHitTestAgree();
+    void characterFormattingAppliesToARangeOnly();
+    void insertAndEraseWorkInFlatIndices();
+    void frameTextWrapsAndSaysWhenItOverflows();
+    void linkedFramesSplitOneStoryWithNothingLostOrRepeated();
+    void autofitEitherShrinksTheTextOrGrowsTheFrame();
+    void paragraphAlignmentMovesTheLines();
+    void textOnAPathRidesTheCurve();
+    void textRoundTripsThroughJai();
+    void textRoundTripsThroughSvgAsRealText();
+    void convertingTextToCurvesKeepsTheShape();
+    void typingMergesIntoOneUndoEntryPerBurst();
+    void textIsHitByItsBoxAndAnEmptyFrameStillIs();
+    void textPaintsAndItsFillAndUnderlineShow();
 };
 
 // ------------------------------------------------------------------- geom ---
@@ -2747,6 +2765,567 @@ void EngineTest::enterGroupResolvesAClickInsideTheGroup()
     // Only a single group can be entered.
     ed.setSelection({});
     QVERIFY(!ed.enterGroup());
+}
+
+
+// ------------------------------------------------------------------- text ---
+
+namespace {
+
+/** An artistic text node at the origin. The family is named explicitly so the
+ *  test measures a known face rather than whatever this machine calls its
+ *  default. */
+Node textNode(const QString &text, qreal size = 24)
+{
+    Node n;
+    n.type = NodeType::Text;
+    n.name = QStringLiteral("Text");
+    CharFmt f;
+    f.family = TextLayout::defaultFamily();
+    f.size = size;
+    n.text = TextBody::of(text, f);
+    n.fill = Paint::solid(Qt::black);
+    n.stroke.paint = Paint::none();
+    return n;
+}
+
+Node frameNode(const QString &text, qreal w, qreal h, qreal size = 12)
+{
+    Node n = textNode(text, size);
+    n.name = QStringLiteral("Frame Text");
+    n.text.flow = TextBody::Frame;
+    n.w = w;
+    n.h = h;
+    return n;
+}
+
+} // namespace
+
+void EngineTest::artisticTextMeasuresItsOwnBlock()
+{
+    const Node a = textNode(QStringLiteral("Hamburgefonstiv"));
+    const QRectF box = TextLayout::bounds(a);
+    QVERIFY(box.width() > 0);
+    QVERIFY(box.height() > 0);
+
+    // More characters is wider; a bigger size is both wider and taller.
+    QVERIFY(TextLayout::bounds(textNode(QStringLiteral("Hamburgefonstiv!!!"))).width()
+            > box.width());
+    const QRectF big = TextLayout::bounds(textNode(QStringLiteral("Hamburgefonstiv"), 48));
+    QVERIFY(big.width() > box.width() * 1.8);
+    QVERIFY(big.height() > box.height() * 1.8);
+
+    // A newline is a paragraph, and the second one sits below the first.
+    const TextLayout::Laid two = TextLayout::layout(textNode(QStringLiteral("one\ntwo")));
+    QCOMPARE(two.lines.size(), 2);
+    QVERIFY(two.lines.at(1).baseline > two.lines.at(0).baseline);
+    // Nothing is lost between the two coordinate systems: the block's box
+    // starts at the origin, like a rect's.
+    QVERIFY(nearly(TextLayout::bounds(textNode(QStringLiteral("x"))).topLeft(), QPointF(0, 0),
+                   0.75));
+}
+
+void EngineTest::theCaretAndTheHitTestAgree()
+{
+    const Node a = textNode(QStringLiteral("hello world"));
+    const int len = a.text.length();
+    QCOMPARE(len, 11);
+
+    // Caret positions march to the right, one per character, and the last one
+    // lands at the end of the ink.
+    qreal last = -1e9;
+    for (int i = 0; i <= len; ++i) {
+        QLineF bar;
+        QVERIFY(TextLayout::caret(a, i, &bar));
+        QVERIFY2(bar.x1() > last, qPrintable(QStringLiteral("caret %1 went backwards").arg(i)));
+        last = bar.x1();
+    }
+    QVERIFY(qAbs(last - TextLayout::bounds(a).right()) < 4);
+
+    // Clicking where the caret is gets that index back. This is the loop the
+    // on-canvas editing actually runs: click, then type at the caret.
+    for (int i = 0; i <= len; ++i) {
+        QLineF bar;
+        QVERIFY(TextLayout::caret(a, i, &bar));
+        const QPointF mid((bar.x1() + bar.x2()) / 2, (bar.y1() + bar.y2()) / 2);
+        QCOMPARE(TextLayout::indexAt(a, mid), i);
+    }
+}
+
+void EngineTest::characterFormattingAppliesToARangeOnly()
+{
+    Node a = textNode(QStringLiteral("hello world"));
+    TextLayout::applyChar(&a.text, 6, 11, [](CharFmt &f) { f.bold = true; });
+
+    // The characters are untouched; only the runs changed.
+    QCOMPARE(a.text.plain(), QStringLiteral("hello world"));
+    QCOMPARE(a.text.paras.size(), 1);
+    QCOMPARE(a.text.paras.first().runs.size(), 2);
+    QCOMPARE(a.text.paras.first().runs.at(0).text, QStringLiteral("hello "));
+    QVERIFY(!a.text.paras.first().runs.at(0).fmt.bold);
+    QCOMPARE(a.text.paras.first().runs.at(1).text, QStringLiteral("world"));
+    QVERIFY(a.text.paras.first().runs.at(1).fmt.bold);
+
+    // Bold is wider than regular in the same face, so the layout changed too —
+    // the run is not just bookkeeping.
+    Node plain = textNode(QStringLiteral("hello world"));
+    QVERIFY(TextLayout::bounds(a).width() > TextLayout::bounds(plain).width());
+
+    // An empty range means the whole body, which is what a toolbar click with
+    // no text selected has to mean.
+    TextLayout::applyChar(&a.text, 0, 0, [](CharFmt &f) { f.italic = true; });
+    QCOMPARE(a.text.paras.first().runs.size(), 2);
+    for (const TextRun &r : a.text.paras.first().runs)
+        QVERIFY(r.fmt.italic);
+}
+
+void EngineTest::insertAndEraseWorkInFlatIndices()
+{
+    Node a = textNode(QStringLiteral("hello"));
+    TextLayout::insert(&a.text, 5, QStringLiteral(" world"));
+    QCOMPARE(a.text.plain(), QStringLiteral("hello world"));
+    QCOMPARE(a.text.length(), 11);
+
+    // A newline splits the paragraph, and the flat index counts it.
+    TextLayout::insert(&a.text, 5, QStringLiteral("\n"));
+    QCOMPARE(a.text.paras.size(), 2);
+    QCOMPARE(a.text.plain(), QStringLiteral("hello\n world"));
+    QCOMPARE(a.text.length(), 12);
+
+    // Erasing across the break merges the paragraphs again, and the merged one
+    // keeps the first's formatting.
+    a.text.paras[0].fmt.align = ParaFmt::Right;
+    a.text.paras[1].fmt.align = ParaFmt::Centre;
+    TextLayout::erase(&a.text, 5, 6);
+    QCOMPARE(a.text.paras.size(), 1);
+    QCOMPARE(a.text.plain(), QStringLiteral("hello world"));
+    QCOMPARE(int(a.text.paras.first().fmt.align), int(ParaFmt::Right));
+
+    // Typing into a bold run inherits bold — the format before the caret.
+    TextLayout::applyChar(&a.text, 0, 5, [](CharFmt &f) { f.bold = true; });
+    TextLayout::insert(&a.text, 5, QStringLiteral("!"));
+    QVERIFY(TextLayout::formatAt(a.text, 6).bold);
+    QCOMPARE(a.text.plain(), QStringLiteral("hello! world"));
+}
+
+void EngineTest::frameTextWrapsAndSaysWhenItOverflows()
+{
+    const QString prose = QStringLiteral(
+            "The quick brown fox jumps over the lazy dog, and then does it again at some "
+            "length so that there is plenty here to wrap.");
+
+    const TextLayout::Laid wide = TextLayout::layout(frameNode(prose, 600, 400));
+    const TextLayout::Laid narrow = TextLayout::layout(frameNode(prose, 200, 400));
+    QVERIFY(wide.lines.size() >= 2);
+    QVERIFY2(narrow.lines.size() > wide.lines.size(), "a narrower frame must wrap more");
+    QVERIFY(!wide.overflow);
+    QVERIFY(!narrow.overflow);
+    // Every character is accounted for, in order, with none repeated.
+    QCOMPARE(wide.consumed, prose.size());
+
+    // A frame with room for one line cannot show the rest, and says so.
+    const TextLayout::Laid tight = TextLayout::layout(frameNode(prose, 200, 44));
+    QVERIFY(tight.overflow);
+    QVERIFY(tight.consumed > 0);
+    QVERIFY(tight.consumed < prose.size());
+
+    // Columns divide the width, so the same text wraps more in two columns.
+    Node two = frameNode(prose, 600, 400);
+    two.text.columns = 2;
+    QVERIFY(TextLayout::layout(two).lines.size() > wide.lines.size());
+
+    // A frame too short for even one line still shows that line, overhanging,
+    // and says it overflowed. Showing nothing would lose the text — and in a
+    // chain it would stall the story for every frame after it.
+    const TextLayout::Laid sliver = TextLayout::layout(frameNode(prose, 200, 8));
+    QVERIFY(sliver.overflow);
+    QCOMPARE(sliver.lines.size(), 1);
+    QVERIFY(sliver.consumed > 0);
+
+    // An inset takes width away as well.
+    Node inset = frameNode(prose, 200, 400);
+    inset.text.inset = 40;
+    QVERIFY(TextLayout::layout(inset).lines.size() > narrow.lines.size());
+}
+
+void EngineTest::linkedFramesSplitOneStoryWithNothingLostOrRepeated()
+{
+    const QString prose = QStringLiteral(
+            "One two three four five six seven eight nine ten eleven twelve thirteen "
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty.");
+
+    Document d = Document::blank();
+    Node a = frameNode(prose, 180, 50);
+    Node b = frameNode(QString(), 180, 50);
+    a.t = Geom::translate(20, 20);
+    b.t = Geom::translate(220, 20);
+    a.id = d.takeId();
+    b.id = d.takeId();
+    a.text.next = b.id;
+    b.text.prev = a.id;
+    b.text.paras = {TextPara{{TextRun{}}, ParaFmt()}};
+    d.pages[0].layers[0].children << a << b;
+
+    const Node *na = find(d, a.id);
+    const Node *nb = find(d, b.id);
+    const TextLayout::Laid la = TextLayout::layout(*na, &d);
+    const TextLayout::Laid lb = TextLayout::layout(*nb, &d);
+
+    QVERIFY(la.overflow);                 // it had more than it could show
+    QCOMPARE(la.start, 0);
+    // The second frame starts exactly where the first stopped. Nothing stores
+    // that number — it is laid out (FORMATS §15.1), which is the whole point.
+    QCOMPARE(lb.start, la.consumed);
+    QVERIFY(lb.consumed > 0);
+
+    // The characters the two frames show, concatenated, are a prefix of the
+    // story, in order — so nothing is dropped and nothing is drawn twice.
+    const QString shown = prose.mid(la.start, la.consumed) + prose.mid(lb.start, lb.consumed);
+    QCOMPARE(shown, prose.left(la.consumed + lb.consumed));
+
+    // A continuation frame holds no text of its own.
+    QCOMPARE(nb->text.length(), 0);
+
+    // Typing into the head reflows the continuation: it now starts later.
+    Editor ed;
+    ed.reset(d);
+    ed.insertText(a.id, 0, QStringLiteral("Zero "));
+    const TextLayout::Laid after = TextLayout::layout(*find(ed.doc(), b.id), &ed.doc());
+    QVERIFY(after.start != lb.start || after.consumed != lb.consumed);
+}
+
+void EngineTest::autofitEitherShrinksTheTextOrGrowsTheFrame()
+{
+    const QString prose = QStringLiteral(
+            "Enough words here to overflow a small frame several times over, which is "
+            "exactly what autofit is for.");
+
+    // Shrink text: a layout decision, so nothing in the document changes.
+    Node shrink = frameNode(prose, 200, 60);
+    QVERIFY(TextLayout::layout(shrink).overflow);
+    shrink.text.fit = TextBody::ShrinkText;
+    const TextLayout::Laid fitted = TextLayout::layout(shrink);
+    QVERIFY(!fitted.overflow);
+    QVERIFY(fitted.fitScale < 1.0);
+    QCOMPARE(shrink.text.paras.first().runs.first().fmt.size, 12.0); // untouched
+
+    // Grow frame: a document change, so it goes through the Editor and lands
+    // in undo like everything else.
+    Editor ed;
+    Document d = Document::blank();
+    Node grow = frameNode(prose, 200, 60);
+    grow.text.fit = TextBody::GrowFrame;
+    grow.id = d.takeId();
+    d.pages[0].layers[0].children << grow;
+    ed.reset(d);
+    const qreal was = find(ed.doc(), grow.id)->h;
+    ed.insertText(grow.id, 0, QStringLiteral("!"));
+    const Node *after = find(ed.doc(), grow.id);
+    QVERIFY2(after->h > was, "Grow frame must make the frame taller");
+    QVERIFY(!TextLayout::layout(*after, &ed.doc()).overflow);
+    ed.undoStack()->undo();
+    QCOMPARE(find(ed.doc(), grow.id)->h, was);
+}
+
+void EngineTest::paragraphAlignmentMovesTheLines()
+{
+    const QString prose = QStringLiteral("short line\nand a rather longer line of text here");
+
+    const auto firstLineLeft = [&prose](ParaFmt::Align a, bool frame) {
+        Node n = frame ? frameNode(prose, 400, 300) : textNode(prose);
+        for (TextPara &p : n.text.paras)
+            p.fmt.align = a;
+        const TextLayout::Laid laid = TextLayout::layout(n);
+        return laid.lines.isEmpty() ? 0.0 : laid.lines.first().rect.left();
+    };
+
+    // Artistic text has no frame, so it aligns against its own widest line.
+    const qreal left = firstLineLeft(ParaFmt::Left, false);
+    const qreal centre = firstLineLeft(ParaFmt::Centre, false);
+    const qreal right = firstLineLeft(ParaFmt::Right, false);
+    QVERIFY(centre > left + 1);
+    QVERIFY(right > centre + 1);
+
+    // Frame text aligns against the column.
+    QVERIFY(firstLineLeft(ParaFmt::Centre, true) > firstLineLeft(ParaFmt::Left, true) + 1);
+
+    // Justify stretches every line but a paragraph's last to the full measure,
+    // which is why it needs one segment per word.
+    Node just = frameNode(QStringLiteral("The quick brown fox jumps over the lazy dog again "
+                                         "and again until it wraps twice over."),
+                          220, 300);
+    for (TextPara &p : just.text.paras)
+        p.fmt.align = ParaFmt::Justify;
+    const TextLayout::Laid laid = TextLayout::layout(just);
+    QVERIFY(laid.lines.size() >= 3);
+    QVERIFY(laid.lines.first().segments.size() > 1); // split at the spaces
+    const qreal measure = 220 - 2 * just.text.inset;
+    const TextLayout::Segment &lastWord = laid.lines.first().segments.last();
+    const qreal end = lastWord.pos.x() + lastWord.caretX.last();
+    QVERIFY2(qAbs(end - (just.text.inset + measure)) < 6,
+             qPrintable(QStringLiteral("justified line ends at %1, measure ends at %2")
+                                .arg(end)
+                                .arg(just.text.inset + measure)));
+}
+
+void EngineTest::textOnAPathRidesTheCurve()
+{
+    Node n = textNode(QStringLiteral("riding"));
+    n.text.flow = TextBody::OnPath;
+    // A quarter circle, so the angle has to change along it.
+    n.cmds = {cmd('M', QPointF(0, 100)),
+              cubic(QPointF(0, 45), QPointF(45, 0), QPointF(100, 0))};
+
+    const TextLayout::Laid laid = TextLayout::layout(n);
+    QCOMPARE(laid.lines.size(), 1);
+    const QVector<TextLayout::Segment> &segs = laid.lines.first().segments;
+    QCOMPARE(segs.size(), 6); // one per character, each with its own angle
+
+    Node asPath = n;
+    asPath.type = NodeType::Path;
+    const QPainterPath base = asPath.path();
+    qreal spread = 0;
+    for (const TextLayout::Segment &s : segs) {
+        // Every glyph sits on the curve, within its own half-advance.
+        qreal best = 1e9;
+        for (int i = 0; i <= 200; ++i)
+            best = qMin(best, QLineF(s.pos, base.pointAtPercent(i / 200.0)).length());
+        QVERIFY2(best < 12, qPrintable(QStringLiteral("glyph '%1' is %2 off the curve")
+                                               .arg(s.text)
+                                               .arg(best)));
+        spread = qMax(spread, qAbs(s.angle - segs.first().angle));
+    }
+    QVERIFY2(spread > 30, "the glyphs must turn with the curve, not sit at one angle");
+
+    // The characters run along the curve in order.
+    for (int i = 1; i < segs.size(); ++i)
+        QCOMPARE(segs.at(i).start, segs.at(i - 1).start + 1);
+}
+
+void EngineTest::textRoundTripsThroughJai()
+{
+    Document d = Document::blank();
+    Node a = textNode(QStringLiteral("formatted text"));
+    TextLayout::applyChar(&a.text, 0, 9, [](CharFmt &f) {
+        f.bold = true;
+        f.underline = CharFmt::Double;
+        f.tracking = 42;
+        f.script = CharFmt::Super;
+    });
+    a.text.paras[0].fmt.align = ParaFmt::Justify;
+    a.text.paras[0].fmt.leading = 175;
+    a.text.paras[0].fmt.bullet = ParaFmt::Square;
+    a.text.paras[0].fmt.indent = 12;
+    a.t = Geom::mul(Geom::translate(40, 50), Geom::rotate(12));
+    a.id = d.takeId();
+
+    Node f = frameNode(QStringLiteral("frame story"), 180, 90);
+    f.text.columns = 3;
+    f.text.gutter = 9;
+    f.text.inset = 5;
+    f.text.vAlign = TextBody::Middle;
+    f.text.fit = TextBody::ShrinkText;
+    f.id = d.takeId();
+    Node g = frameNode(QString(), 180, 90);
+    g.id = d.takeId();
+    f.text.next = g.id;
+    g.text.prev = f.id;
+
+    Node p = textNode(QStringLiteral("on a path"));
+    p.text.flow = TextBody::OnPath;
+    p.text.pathStart = 0.1;
+    p.text.pathAbove = false;
+    p.cmds = {cmd('M', QPointF(0, 0)), cubic(QPointF(30, -30), QPointF(60, 30), QPointF(90, 0))};
+    p.id = d.takeId();
+
+    d.pages[0].layers[0].children << a << f << g << p;
+
+    QString err;
+    QStringList warnings;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &err, &warnings), qPrintable(err));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+    QVERIFY2(back == d, "a text document must reopen identical");
+
+    // The chain is rebuilt from `next`, so a file whose two directions
+    // disagree still loads as one consistent chain rather than dangling.
+    Document broken = d;
+    broken.pages[0].layers[0].children[2].text.prev = 9999;
+    QVERIFY2(Jai::read(Jai::write(broken, {}), &back, nullptr, &err, &warnings), qPrintable(err));
+    QCOMPARE(back.pages[0].layers[0].children.at(2).text.prev,
+             back.pages[0].layers[0].children.at(1).id);
+}
+
+void EngineTest::textRoundTripsThroughSvgAsRealText()
+{
+    Document d = Document::blank();
+    Node a = textNode(QStringLiteral("Round trip\nsecond line"));
+    a.t = Geom::translate(60, 80);
+    a.id = d.takeId();
+    d.pages[0].layers[0].children << a;
+
+    QString err;
+    const QByteArray svg = Svg::write(d);
+    QVERIFY(!svg.isEmpty());
+    // Real <text>, not outlines: it stays editable and searchable elsewhere.
+    QVERIFY2(svg.contains("<text"), "text must export as <text>");
+    QVERIFY2(svg.contains("Round trip"), "the characters must be in the file");
+    QVERIFY2(!svg.contains("data-text-flow=\"\""), "the flow must be named");
+
+    Document back;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &err, &warnings), qPrintable(err));
+    const QVector<int> ids = allIds(back);
+    int texts = 0;
+    const Node *got = nullptr;
+    for (int id : ids) {
+        if (const Node *n = find(back, id); n && n->type == NodeType::Text) {
+            ++texts;
+            got = n;
+        }
+    }
+    // One object back, not one per run: an SVG we wrote reopens as the object
+    // it left as (FORMATS §15.5).
+    QCOMPARE(texts, 1);
+    QVERIFY(got);
+    QCOMPARE(got->text.plain(), QStringLiteral("Round trip\nsecond line"));
+    // And it lands where it was, within a pixel or so of the original.
+    QVERIFY2(nearly(worldBounds(back, got->id).topLeft(), worldBounds(d, a.id).topLeft(), 2.0),
+             "imported text must land where it was exported from");
+}
+
+void EngineTest::convertingTextToCurvesKeepsTheShape()
+{
+    Editor ed;
+    Document d = Document::blank();
+    Node a = textNode(QStringLiteral("glyphs"));
+    a.id = d.takeId();
+    d.pages[0].layers[0].children << a;
+    ed.reset(d);
+
+    // The *ink* is what must not move. A text object's box is its line box,
+    // which includes the leading; a path's box is the glyphs themselves.
+    const QRectF beforeInk =
+            TextLayout::outline(*find(ed.doc(), a.id), &ed.doc()).boundingRect();
+    ed.setSelection({a.id});
+    QCOMPARE(ed.convertSelectionToCurves(), 1);
+
+    const Node *now = find(ed.doc(), a.id);
+    QVERIFY(now);
+    QCOMPARE(int(now->type), int(NodeType::Path));
+    QVERIFY(!now->cmds.isEmpty());
+    QCOMPARE(now->text.length(), 0);
+    // The outline the renderer was already filling is the path we now hold, so
+    // the shape on the page does not move at all.
+    const QRectF afterInk = now->path().boundingRect();
+    QVERIFY2(nearly(beforeInk.topLeft(), afterInk.topLeft(), 0.01)
+                     && qAbs(beforeInk.width() - afterInk.width()) < 0.01
+                     && qAbs(beforeInk.height() - afterInk.height()) < 0.01,
+             qPrintable(QStringLiteral("ink %1,%2 %3x%4 became %5,%6 %7x%8")
+                                .arg(beforeInk.x())
+                                .arg(beforeInk.y())
+                                .arg(beforeInk.width())
+                                .arg(beforeInk.height())
+                                .arg(afterInk.x())
+                                .arg(afterInk.y())
+                                .arg(afterInk.width())
+                                .arg(afterInk.height())));
+    // Glyph counters are wound, not even-odd: an even-odd 'o' would be solid.
+    QVERIFY(!now->evenOdd);
+}
+
+void EngineTest::typingMergesIntoOneUndoEntryPerBurst()
+{
+    Editor ed;
+    Document d = Document::blank();
+    Node a = textNode(QString());
+    a.id = d.takeId();
+    d.pages[0].layers[0].children << a;
+    ed.reset(d);
+
+    const QString key = QStringLiteral("type-%1-0").arg(a.id);
+    for (int i = 0; i < 5; ++i)
+        ed.insertText(a.id, i, QString(QChar('a' + i)), key);
+    QCOMPARE(find(ed.doc(), a.id)->text.plain(), QStringLiteral("abcde"));
+    QCOMPARE(ed.undoStack()->count(), 1); // one burst, one undo entry
+
+    // A new key starts a new entry — that is what a caret move does.
+    ed.insertText(a.id, 5, QStringLiteral("!"), QStringLiteral("type-%1-1").arg(a.id));
+    QCOMPARE(ed.undoStack()->count(), 2);
+    ed.undoStack()->undo();
+    QCOMPARE(find(ed.doc(), a.id)->text.plain(), QStringLiteral("abcde"));
+    ed.undoStack()->undo();
+    QCOMPARE(find(ed.doc(), a.id)->text.length(), 0);
+}
+
+void EngineTest::textIsHitByItsBoxAndAnEmptyFrameStillIs()
+{
+    Document d = Document::blank();
+    Node a = textNode(QStringLiteral("hit me"));
+    a.t = Geom::translate(100, 100);
+    a.id = d.takeId();
+    Node empty = frameNode(QString(), 120, 60);
+    empty.t = Geom::translate(300, 100);
+    empty.id = d.takeId();
+    d.pages[0].layers[0].children << a << empty;
+
+    const QRectF box = worldBounds(d, a.id);
+    QCOMPARE(Scene::hitTest(d, box.center(), 4, 1.0), a.id);
+    QCOMPARE(Scene::hitTest(d, box.center() + QPointF(0, 400), 4, 1.0), 0);
+    // An empty frame has no ink at all, and still has to be selectable —
+    // otherwise a frame you just drew is unreachable.
+    QCOMPARE(Scene::hitTest(d, QPointF(360, 130), 4, 1.0), empty.id);
+}
+
+void EngineTest::textPaintsAndItsFillAndUnderlineShow()
+{
+    Document d = Document::blank();
+    d.pages[0].width = 300;
+    d.pages[0].height = 120;
+    Node a = textNode(QStringLiteral("ink"), 48);
+    a.t = Geom::translate(10, 10);
+    a.fill = Paint::solid(QColor(0xd0, 0x20, 0x20));
+    a.id = d.takeId();
+    d.pages[0].layers[0].children << a;
+
+    const auto inkOf = [&d](const Document &doc) {
+        QImage img(300, 120, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        Scene::paintArtwork(&p, doc, QTransform());
+        p.end();
+        int ink = 0;
+        bool red = false;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QRgb c = img.pixel(x, y);
+                if (c != qRgb(255, 255, 255)) {
+                    ++ink;
+                    if (qRed(c) > 150 && qGreen(c) < 100)
+                        red = true;
+                }
+            }
+        }
+        return QPair<int, bool>(ink, red);
+    };
+
+    const QPair<int, bool> plain = inkOf(d);
+    QVERIFY2(plain.first > 100, "text must actually paint");
+    QVERIFY2(plain.second, "text must take the node's fill, not a hard-coded black");
+
+    // An underline is ink that is not a glyph, so it has to add some.
+    Document under = d;
+    TextLayout::applyChar(&under.pages[0].layers[0].children[0].text, 0, 0,
+                          [](CharFmt &f) { f.underline = CharFmt::Single; });
+    QVERIFY2(inkOf(under).first > plain.first, "an underline must add ink");
+
+    // A gradient fill reaches the glyphs through the same paint path as any
+    // other shape, which is the point of outlining them.
+    Document grad = d;
+    grad.pages[0].layers[0].children[0].fill =
+            Paint::gradient(Paint::Linear, QColor(0x20, 0x40, 0xd0), QColor(0xd0, 0x20, 0x20));
+    QVERIFY(inkOf(grad).first > 100);
 }
 
 QTEST_MAIN(EngineTest)

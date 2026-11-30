@@ -491,7 +491,10 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }
 
     if (t == QLatin1String("split")) {
-        auto *w = row(parent, 0);
+        // Tagged like every other container: an untagged one drops the control
+        // out of ContextBar::controlLabels(), which is what the coverage test
+        // counts — so a split nobody wired would not show up as missing.
+        auto *w = tag(row(parent, 0), c.label);
         for (int i = 0; i < n; ++i) {
             auto *b = glyphButton(c.label, c.icon.isEmpty() ? iconForLabel(c.label) : c.icon,
                                   false, w);

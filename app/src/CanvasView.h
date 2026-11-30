@@ -9,6 +9,8 @@
 
 #include <QWidget>
 
+class QTimer;
+
 #include <functional>
 
 // The canvas: §12 of the UI spec, and the frame order in FORMATS §9.
@@ -97,6 +99,40 @@ public:
     void closePenCurve();
     bool penActive() const { return m_penActive; }
 
+    // -------------------------------------------------------- the text ---
+    // The caret lives here rather than on the document: it is a view concern,
+    // and putting it in the snapshot would make moving the caret undoable.
+
+    /** The text object being edited on canvas, or 0. */
+    int textNode() const { return m_textNode; }
+    int textCaret() const { return m_caret; }
+    int textAnchor() const { return m_anchor; }
+    bool hasTextSelection() const { return m_textNode && m_caret != m_anchor; }
+
+    /** Start editing @a id with the caret at flat index @a at. */
+    void beginTextEdit(int id, int at);
+    /** Stop editing. An object with no characters in it is removed, because a
+     *  text object you cannot see is a trap. */
+    void endTextEdit();
+
+    /** The style the next text object is created with, and what the text tools
+     *  apply when nothing is selected. */
+    Doc::CharFmt textFormat() const { return m_charFmt; }
+    void setTextFormat(const Doc::CharFmt &f) { m_charFmt = f; }
+
+    /** Character formatting from a toolbar: the selected characters when there
+     *  is a selection, the whole object being edited, or every selected text
+     *  object — in that order, which is what the user means in each case. */
+    void applyTextFormat(const QString &what, const std::function<void(Doc::CharFmt &)> &fn);
+    void applyTextParaFormat(const QString &what, const std::function<void(Doc::ParaFmt &)> &fn);
+    /** The format the toolbar should be showing. */
+    Doc::CharFmt currentTextFormat() const;
+    Doc::ParaFmt currentTextParaFormat() const;
+
+    /** Preset Text Paths (§7.28 #15): give the selected text a ready-made
+     *  baseline of @a preset — "arch", "arc", "circle" or "wave". */
+    bool applyTextPathPreset(const QString &preset);
+
     /** The Pencil tool's Smoothness slider, 0–100 (§7.4). */
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
@@ -148,7 +184,9 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
 
 private:
-    enum class Mode { Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker };
+    enum class Mode {
+        Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker, Text
+    };
     enum class Drag {
         None,
         Marquee,
@@ -163,7 +201,8 @@ private:
         HandleMove,
         PenHandle,
         GradientFrom,
-        GradientTo
+        GradientTo,
+        TextSelect
     };
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
@@ -174,6 +213,20 @@ private:
     void paintGuides(QPainter *p);
     void paintToolOverlay(QPainter *p);
     void paintNodePoints(QPainter *p);
+    void paintTextFurniture(QPainter *p);
+
+    /** Local coordinates of the text object being edited. */
+    QPointF textLocalAt(QPointF pos) const;
+    /** The flat index under the pointer, for a click or a drag. */
+    int textIndexAt(QPointF pos) const;
+    /** Insert at the caret, replacing the selection. One undo entry per burst. */
+    void textType(const QString &s);
+    void textEraseSelection();
+    /** True when the key was consumed by the text being edited. */
+    bool textKeyPress(QKeyEvent *e);
+    void moveCaret(int to, bool extend);
+    /** A new text object at @a doc, in the current text format. */
+    int createTextAt(QPointF docPt, const QRectF &frame);
 
     void applyStyle(Doc::Node *n) const;
     void finishPen(bool close);
@@ -233,6 +286,17 @@ private:
     QVector<QPointF> m_dragAnchors; // anchor positions at pointer-down
     QPointF m_panOrigin;
     bool m_spaceDown = false;
+
+    int m_textNode = 0;
+    int m_caret = 0;
+    int m_anchor = 0;
+    /** Bumped whenever a typing burst should end — a caret move, a click, a
+     *  format change. The merge key carries it, so undo steps back one burst
+     *  at a time instead of one character or the whole session. */
+    int m_typeSeq = 0;
+    bool m_caretVisible = true;
+    QTimer *m_blink = nullptr;
+    Doc::CharFmt m_charFmt;
 
     Doc::Paint m_fill = Doc::Paint::solid(QColor(0x3f, 0x8e, 0xf0));
     Doc::Stroke m_stroke;
