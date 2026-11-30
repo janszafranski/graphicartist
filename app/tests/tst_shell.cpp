@@ -322,6 +322,38 @@ void ShellTest::everyToolIsReachableByClick()
 
     m_w->selectTool(QStringLiteral("pencil"));
     shot(m_w, QStringLiteral("02-pencil-clicked"));
+
+    // Which tools still admit to being unimplemented, as a list rather than a
+    // vibe. A tool that gains behaviour and keeps the fallback hint tells the
+    // user it does nothing while it works — Filter Effects did exactly that
+    // through the whole of §H — and one that loses its behaviour but keeps a
+    // confident hint is worse. Both directions fail here.
+    QStringList claimsUnimplemented;
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        if (!m_w->selectTool(t.tool))
+            continue;
+        if (m_w->hintText().contains(QStringLiteral("not implemented yet")))
+            claimsUnimplemented << t.tool;
+    }
+    claimsUnimplemented.sort();
+    claimsUnimplemented.removeDuplicates();
+    QStringList want = {QStringLiteral("blend"),
+                        QStringLiteral("brush"),
+                        QStringLiteral("b-spline"),
+                        QStringLiteral("clone-selection"),
+                        QStringLiteral("connector"),
+                        QStringLiteral("dimension"),
+                        QStringLiteral("erase"),
+                        QStringLiteral("flood"),
+                        QStringLiteral("freeform-paint"),
+                        QStringLiteral("knife"),
+                        QStringLiteral("presentation-camera"),
+                        QStringLiteral("replicate"),
+                        QStringLiteral("shadow"),
+                        QStringLiteral("shape-builder"),
+                        QStringLiteral("transparency")};
+    want.sort();
+    QCOMPARE(claimsUnimplemented, want);
 }
 
 void ShellTest::everyShortcutSelectsItsTool()

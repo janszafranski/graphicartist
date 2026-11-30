@@ -3254,6 +3254,14 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("frame-text"),
          tr("Drag out a frame and type. Text that does not fit shows a red badge — Link Frames "
             "pours it into the next frame.")},
+        {QStringLiteral("crop"),
+         tr("Drag a handle to crop the selected picture. Nothing is thrown away — drag back out "
+            "to recover it.")},
+        {QStringLiteral("insert-picture"),
+         tr("Click to place the picture at its own size, or drag out a frame to fit it to.")},
+        {QStringLiteral("filter-effects"),
+         tr("Pick an effect and set its parameters, or Edit… for the whole stack. The eye "
+            "switches one off without losing its settings.")},
     };
 
     if (hints.contains(toolId)) {
