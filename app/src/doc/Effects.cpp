@@ -76,16 +76,23 @@ QMap<Kind, QVector<Param>> buildSchemas()
     // Drop shadow's first three are what §7.31's row exposes without opening
     // the dialog, so blur, distance and angle come first — "contoured" and
     // "variable intensity" (g. 128) are the two after them.
+    //
+    // The angle is the direction the shadow *mass* moves, and 0° is to the
+    // right with angles increasing anticlockwise, so the default 315° drops it
+    // down and to the right: light from over your left shoulder, which is the
+    // convention every other drawing application follows and the one a user
+    // will not have to correct on the first shadow they add. (The guide does
+    // not fix a convention for this, so it is our choice rather than parity.)
     s[Kind::DropShadow] = {len(QStringLiteral("blur"), QStringLiteral("Blur"), 100, 6),
                            len(QStringLiteral("distance"), QStringLiteral("Distance"), 200, 5),
-                           deg(QStringLiteral("angle"), QStringLiteral("Angle"), 135),
+                           deg(QStringLiteral("angle"), QStringLiteral("Angle"), 315),
                            pct(QStringLiteral("opacity"), QStringLiteral("Opacity"), 50),
                            pct(QStringLiteral("intensity"), QStringLiteral("Intensity"), 0),
                            pct(QStringLiteral("contour"), QStringLiteral("Contour"), 0)};
 
     s[Kind::InnerShadow] = {len(QStringLiteral("blur"), QStringLiteral("Blur"), 100, 5),
                             len(QStringLiteral("distance"), QStringLiteral("Distance"), 100, 4),
-                            deg(QStringLiteral("angle"), QStringLiteral("Angle"), 135),
+                            deg(QStringLiteral("angle"), QStringLiteral("Angle"), 315),
                             pct(QStringLiteral("opacity"), QStringLiteral("Opacity"), 60)};
 
     s[Kind::OuterGlow] = {len(QStringLiteral("radius"), QStringLiteral("Radius"), 100, 8),
