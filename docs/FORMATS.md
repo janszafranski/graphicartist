@@ -147,7 +147,7 @@ A ZIP container:
 
 ```
 document.json      the document (below)
-meta.json          format version, schema version, application, timestamps
+meta.json          format name, schema version, application name and version
 selection.json     the selection at save time
 assets/index.json  id, name and mime for each embedded binary
 assets/<id>        the binaries themselves
@@ -156,6 +156,11 @@ assets/<id>        the binaries themselves
 ZIP rather than one JSON file so an embedded picture does not have to be
 base64-inflated into the document, and so a later version can add parts an
 older reader simply ignores.
+
+`meta.json`'s `appVersion` is the writing build's version string — decade.year
++month-increment, `docs/VERSIONING.md`. It is a **breadcrumb only**: a reader
+must decide what it can read from `schema`, which is an integer, and must never
+branch on `appVersion`. Two builds of the same schema are interchangeable.
 
 **Fix the entry timestamps** (to the ZIP epoch, 1980-01-01) so saving the
 same document twice produces the same bytes. Note that ZIP cannot represent

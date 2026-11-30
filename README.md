@@ -26,6 +26,19 @@ GRAPHICSapp"**, in the product and in every document. That rename is a single
 sweep at the end, not a running change — doing it now would churn every doc
 and every screenshot while the app is still being built.
 
+## Versioning
+
+**`2.611-01`** — decade, year and month, then the release count within that
+month — the scheme recorded on 2026-11-30 while JAN-127 was in flight. So this
+is the first November 2026 build; `2.611-02` is the second, and `2.612-01` the
+first of December.
+
+`VERSION` at the repo root is the single source of truth: CMake reads it, the
+binary reports it with `--version`, and every saved `.jai` records it. Use
+`node tools/version.mjs --bump` rather than editing the file. The full rules —
+and why this is a date stamp and not a compatibility promise — are in
+`docs/VERSIONING.md`.
+
 ## Stack decision
 
 **A native program: C++17 + Qt 6 Widgets.** One compiled binary, no web
@@ -91,6 +104,7 @@ node tools/build-context-toolbars.mjs # spec -> mockups/context-toolbars.html, m
 node tools/build-standalone.mjs       # mockups -> mockups/standalone/, one self-contained file each
 node tools/build-tokens.mjs           # mockups/tokens.css -> spec/tokens.json, flattened per theme
 node tools/check-native-layout.mjs    # hold the spec to the app's real layout (needs the app built)
+node tools/version.mjs --check        # VERSION is D.YMM-NN and not dated in the future
 ```
 
 Run them in that order; each later step reads what the earlier one wrote, and

@@ -1,5 +1,6 @@
 #include "Jai.h"
 
+#include "Version.h"
 #include "Zip.h"
 
 #include <QFile>
@@ -634,10 +635,15 @@ QJsonObject documentJson(const Document &d)
 
 QByteArray write(const Document &d, const QVector<int> &selection)
 {
+    // `schema` is what a reader must understand; `appVersion` is only ever a
+    // breadcrumb for a human reading a file that misbehaves — nothing branches
+    // on it, so it cannot become a second, informal compatibility rule. It is
+    // the build's version string, decade.year+month-increment (VERSIONING.md).
     const QJsonObject meta{
             {QStringLiteral("format"), QStringLiteral("just-a-illustration")},
             {QStringLiteral("schema"), kSchema},
             {QStringLiteral("application"), QStringLiteral("just a… ILLUSTRATION")},
+            {QStringLiteral("appVersion"), QString::fromLatin1(App::kVersion)},
     };
 
     QJsonArray sel;

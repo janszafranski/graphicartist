@@ -1,6 +1,7 @@
 // just a... ILLUSTRATION — native application entry point.
 //
 //   illustration                              open the window
+//   illustration --version                    print the version, e.g. 2.611-01
 //   illustration --theme dark                 dark theme
 //   illustration --tool pencil                start with a tool selected
 //   illustration --sample                     open with a drawing in it
@@ -20,6 +21,7 @@
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "Version.h"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -103,6 +105,7 @@ void printReport()
             if (!c.isSeparator)
                 ++controls;
     }
+    out() << QStringLiteral("version          %1\n").arg(QString::fromLatin1(App::kVersion));
     out() << QStringLiteral("menus            %1\n").arg(UiSpec::menus().size());
     out() << QStringLiteral("standard toolbar %1 entries\n").arg(UiSpec::standardToolbar().size());
     out() << QStringLiteral("drawing toolbar  %1 slots\n").arg(UiSpec::drawingToolbar().size());
@@ -132,7 +135,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("just a... ILLUSTRATION"));
-    QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QApplication::setApplicationVersion(QString::fromLatin1(App::kVersion));
     QApplication::setOrganizationName(QStringLiteral("just a... ILLUSTRATION"));
     QApplication::setDesktopFileName(QStringLiteral("illustration"));
 

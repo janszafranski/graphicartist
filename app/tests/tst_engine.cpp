@@ -24,8 +24,14 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "Version.h"
+
+#include <QFile>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTest>
 #include <QUndoStack>
@@ -205,6 +211,9 @@ class EngineTest : public QObject
     Q_OBJECT
 
 private slots:
+    // version
+    void theBuiltVersionIsTheOneInTheVersionFile();
+
     // geom
     void multiplicationOrderIsNFirst();
     void decomposeRoundTrips_data();
@@ -329,6 +338,42 @@ private slots:
     void textIsHitByItsBoxAndAnEmptyFrameStillIs();
     void textPaintsAndItsFillAndUnderlineShow();
 };
+
+// ---------------------------------------------------------------- version ---
+
+// docs/VERSIONING.md: decade.year+month-increment, fixed width, and the file at
+// the repo root is the only place it is written down. A build directory that
+// did not notice a bumped VERSION would otherwise ship — and stamp into every
+// saved document — a number that is not the project's.
+void EngineTest::theBuiltVersionIsTheOneInTheVersionFile()
+{
+    const QString version = QString::fromLatin1(App::kVersion);
+    const QRegularExpression shape(QStringLiteral("^\\d\\.\\d(0[1-9]|1[0-2])-\\d\\d$"));
+    QVERIFY2(shape.match(version).hasMatch(),
+             qPrintable(QStringLiteral("\"%1\" is not D.YMM-NN, e.g. 2.611-01").arg(version)));
+
+    // Fixed width is what makes a plain string comparison order releases, so
+    // check the ordering the scheme promises rather than only its shape.
+    QVERIFY(QStringLiteral("2.611-01") < QStringLiteral("2.611-02"));
+    QVERIFY(QStringLiteral("2.611-02") < QStringLiteral("2.612-01"));
+    QVERIFY(QStringLiteral("2.612-01") < QStringLiteral("3.001-01"));
+
+    QFile file(QStringLiteral(QT_TESTCASE_SOURCEDIR "/../VERSION"));
+    if (!file.exists())
+        QSKIP("no source tree here, so there is nothing to compare the build against");
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString onDisk = QString::fromUtf8(file.readAll()).trimmed();
+    QCOMPARE(version, onDisk);
+
+    // The same string reaches a saved document, which is the one place a user
+    // can ever find out which build wrote a file.
+    QString error;
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(kitchenSink(), {}), &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const QJsonObject meta =
+            QJsonDocument::fromJson(parts.value(QStringLiteral("meta.json"))).object();
+    QCOMPARE(meta.value(QStringLiteral("appVersion")).toString(), onDisk);
+}
 
 // ------------------------------------------------------------------- geom ---
 

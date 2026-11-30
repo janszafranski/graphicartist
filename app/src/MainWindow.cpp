@@ -8,6 +8,7 @@
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "Version.h"
 #include "doc/Editor.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
@@ -528,11 +529,13 @@ void MainWindow::wireMenus()
          [this] {
              QMessageBox::about(
                      this, tr("About"),
-                     tr("<b>just a… ILLUSTRATION</b><br>A native vector drawing application.<br>"
-                        "Qt %1 · C++17 · no web runtime.<br><br>"
+                     tr("<b>just a… ILLUSTRATION</b><br>Version %1<br>"
+                        "A native vector drawing application.<br>"
+                        "Qt %2 · C++17 · no web runtime.<br><br>"
                         "The window, the menus and all 32 context toolbars are generated from "
                         "docs/UI-SPEC.md.")
-                             .arg(QLatin1String(qVersion())));
+                             .arg(QString::fromLatin1(App::kVersion),
+                                  QLatin1String(qVersion())));
          }},
     };
 

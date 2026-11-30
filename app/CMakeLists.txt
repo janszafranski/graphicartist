@@ -1,11 +1,29 @@
 cmake_minimum_required(VERSION 3.21)
-project(illustration VERSION 0.1.0 LANGUAGES CXX)
 
 # just a... ILLUSTRATION — the native desktop application.
 #
 # Qt 6 Widgets, C++17, no web runtime. The UI spec and the icon set are compiled
 # into the binary as Qt resources, so the executable needs nothing from the
 # source tree at run time.
+
+# The version is decade.year+month-increment — see docs/VERSIONING.md. The file
+# at the repo root is the only place it is written down; this reads it rather
+# than keeping a second copy that can disagree. CMake's own `project(VERSION)`
+# takes digits and dots only, so the increment becomes a third component there;
+# APP_VERSION is the string a human ever sees.
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../VERSION APP_VERSION)
+string(STRIP "${APP_VERSION}" APP_VERSION)
+if(NOT APP_VERSION MATCHES "^([0-9])\\.([0-9])([0-9][0-9])-([0-9][0-9])$")
+    message(FATAL_ERROR
+        "VERSION is \"${APP_VERSION}\", which is not D.YMM-NN (e.g. 2.611-01).\n"
+        "  node tools/version.mjs --check")
+endif()
+set(APP_VERSION_CMAKE "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}${CMAKE_MATCH_3}.${CMAKE_MATCH_4}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/../VERSION)
+
+project(illustration VERSION ${APP_VERSION_CMAKE} LANGUAGES CXX)
+message(STATUS "version ${APP_VERSION}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +56,7 @@ message(STATUS "embedding ${ICON_COUNT} icons")
 # smoke test compile the same list, so the test cannot drift onto a different
 # copy of the code than the one that ships.
 set(APP_SOURCES
+    src/Version.h
     src/Tokens.h src/Tokens.cpp
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
@@ -80,6 +99,7 @@ function(illustration_add_resources target)
         BASE ${CMAKE_CURRENT_SOURCE_DIR}/resources
         FILES resources/app.qss)
     target_include_directories(${target} PRIVATE src)
+    target_compile_definitions(${target} PRIVATE APP_VERSION="${APP_VERSION}")
 endfunction()
 
 qt_add_executable(illustration src/main.cpp ${APP_SOURCES})

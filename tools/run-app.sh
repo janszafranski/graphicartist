@@ -23,6 +23,7 @@ esac
 # The window is generated from the spec, so the spec builds first.
 node tools/build-ui-spec.mjs >/dev/null
 node tools/build-tokens.mjs >/dev/null
+node tools/version.mjs --check >/dev/null
 
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
 cmake --build app/build
