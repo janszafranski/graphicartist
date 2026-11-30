@@ -7,6 +7,7 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Editor.h"
+#include "doc/Styles.h"
 #include "render/Arrows.h"
 
 #include <QAbstractButton>
@@ -269,6 +270,54 @@ void Panels::rebuildMyPalette()
 {
     if (m_palette == QLatin1String("My Palette"))
         rebuildSwatchGrid();
+}
+
+void Panels::rebuildStyleGallery()
+{
+    const QString panel = QStringLiteral("Styles");
+    if (!m_wired.contains(panel))
+        return;
+    // The library plus whatever the document carries, so My Styles is populated
+    // by the file rather than by application settings (FORMATS §20).
+    const QVector<Doc::Style> all = Styles::available(m_editor->doc().styles);
+    const QStringList categories = Styles::categories(all);
+    if (m_styleCategory.isEmpty() || !categories.contains(m_styleCategory))
+        m_styleCategory = categories.value(0);
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    if (auto *box = qobject_cast<QComboBox *>(
+                m_dock->control(panel, QStringLiteral("Category")))) {
+        QStringList shown;
+        for (int i = 0; i < box->count(); ++i)
+            shown << box->itemText(i);
+        if (shown != categories) {
+            box->clear();
+            box->addItems(categories);
+        }
+        box->setCurrentText(m_styleCategory);
+    }
+
+    QStringList subs = Styles::subcategories(all, m_styleCategory);
+    subs.prepend(QStringLiteral("All"));
+    if (auto *box = qobject_cast<QComboBox *>(
+                m_dock->control(panel, QStringLiteral("Subcategory")))) {
+        QStringList shown;
+        for (int i = 0; i < box->count(); ++i)
+            shown << box->itemText(i);
+        if (shown != subs) {
+            box->clear();
+            box->addItems(subs);
+        }
+        box->setCurrentText(m_styleSubcategory.isEmpty() ? QStringLiteral("All")
+                                                         : m_styleSubcategory);
+    }
+    m_syncing = wasSyncing;
+
+    if (auto *grid = qobject_cast<StyleGrid *>(
+                m_dock->control(panel, QStringLiteral("Gallery")))) {
+        grid->setStyles(Styles::inCategory(all, m_styleCategory, m_styleSubcategory));
+    }
 }
 
 // ------------------------------------------------------------------ wiring ---
@@ -948,7 +997,11 @@ void Panels::wire(const QString &panel, QWidget *body)
         }
         if (auto *b = qobject_cast<QAbstractButton *>(
                     dock->control(panel, QStringLiteral("Create Contour…")))) {
-            b->setToolTip(tr("Create Contour… — not implemented yet (FEATURE-PARITY §C)"));
+            connect(b, &QAbstractButton::clicked, this, [this] {
+                if (onMenuCommand)
+                    onMenuCommand(QStringLiteral("Tools ▸ Create Contour…"));
+            });
+            claim(panel, QStringLiteral("Create Contour…"));
         }
     }
 
@@ -990,6 +1043,79 @@ void Panels::wire(const QString &panel, QWidget *body)
                     m_relative = Editor::Relative::Selection;
             });
         }
+    }
+
+    // ------------------------------------------------- Styles (§10.3, §H) ---
+
+    if (panel == QLatin1String("Styles")) {
+        if (auto *grid = qobject_cast<StyleGrid *>(
+                    dock->control(panel, QStringLiteral("Gallery")))) {
+            claim(panel, QStringLiteral("Gallery"));
+            connect(grid, &StyleGrid::styleChosen, this, [this, ed](const Doc::Style &s) {
+                if (ed->selection().isEmpty()) {
+                    hint(tr("%1 — select an object first").arg(s.name));
+                    return;
+                }
+                ed->applyStyle(s);
+                hint(tr("Applied \"%1\" — Detach Style keeps the look and drops the name")
+                             .arg(s.name));
+            });
+        }
+        if (auto *box = combo("Category")) {
+            claim(panel, QStringLiteral("Category"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_styleCategory = text;
+                m_styleSubcategory.clear(); // a new category's subcategories are its own
+                rebuildStyleGallery();
+            });
+        }
+        if (auto *box = combo("Subcategory")) {
+            claim(panel, QStringLiteral("Subcategory"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_styleSubcategory =
+                        text == QStringLiteral("All") ? QString() : text;
+                rebuildStyleGallery();
+            });
+        }
+        // The two sliders are not styles: they add, replace or remove exactly
+        // one Bevel and one Feather in whatever stack the object already has,
+        // so they compose with a style rather than overwriting it.
+        onField("Bevel & Emboss", [ed](qreal v) { ed->setBevelAmount(v); });
+        onField("Feather Edge", [ed](qreal v) { ed->setFeatherEdge(v); });
+        onPick("Detach Style", nullptr, [this, ed] {
+            ed->detachStyle();
+            hint(tr("Detached — the appearance is unchanged, the style link is gone"));
+        });
+        if (auto *b = qobject_cast<QToolButton *>(
+                    dock->control(panel, QStringLiteral("Panel menu")))) {
+            claim(panel, QStringLiteral("Panel menu"));
+            auto *menu = new QMenu(b);
+            connect(menu->addAction(tr("Add Style from Selection")), &QAction::triggered, this,
+                    [this, ed] {
+                        if (!ed->firstSelected()) {
+                            hint(tr("Add Style from Selection — select an object first"));
+                            return;
+                        }
+                        const QString name =
+                                tr("My Style %1").arg(ed->doc().styles.size() + 1);
+                        ed->addStyleFromSelection(name);
+                        m_styleCategory = QStringLiteral("My Styles");
+                        m_styleSubcategory.clear();
+                        hint(tr("\"%1\" is in My Styles, and travels with the document")
+                                     .arg(name));
+                        sync();
+                    });
+            QAction *manager = menu->addAction(tr("Style Manager…"));
+            manager->setEnabled(false);
+            manager->setToolTip(tr("Style Manager — specified, not implemented yet"));
+            b->setMenu(menu);
+            b->setPopupMode(QToolButton::InstantPopup);
+        }
+        rebuildStyleGallery();
     }
 
     if (panel == QLatin1String("Transform")) {
@@ -1044,7 +1170,8 @@ void Panels::wire(const QString &panel, QWidget *body)
                                 w = h * was.w / was.h;
                         }
                     }
-                    m_editor->setPlacementSize(w, h, m_anchor, m_scaleLineWeights);
+                    m_editor->setPlacementSize(w, h, m_anchor, m_scaleLineWeights,
+                                               m_scaleEffects);
                 }
                 sync();
             });
@@ -1083,14 +1210,16 @@ void Panels::wire(const QString &panel, QWidget *body)
         onToggle("Scale line weights", [this](bool on) { m_scaleLineWeights = on; });
         if (auto *b = button("Scale line weights"))
             b->setChecked(m_scaleLineWeights);
-        if (auto *b = button("Scale effects")) {
-            b->setToolTip(tr("Scale effects — there are no effects yet "
-                             "(FEATURE-PARITY §H)"));
-        }
+        // §H exists now, so this is a real toggle rather than a note. On is the
+        // default because the renderer scales effects with the object anyway;
+        // off is the setting that costs work (Editor::setPlacementSize).
+        onToggle("Scale effects", [this](bool on) { m_scaleEffects = on; });
+        if (auto *b = button("Scale effects"))
+            b->setChecked(m_scaleEffects);
         onPick("Apply / Reset", "Apply", [this, geometry] {
             const auto f = geometry();
             m_editor->setPlacementPos(QPointF(f.x, f.y), m_anchor);
-            m_editor->setPlacementSize(f.w, f.h, m_anchor, m_scaleLineWeights);
+            m_editor->setPlacementSize(f.w, f.h, m_anchor, m_scaleLineWeights, m_scaleEffects);
             sync();
         });
         onPick("Apply / Reset", "Reset", [this] { sync(); });
@@ -1275,6 +1404,28 @@ void Panels::sync()
         if (auto *pad = qobject_cast<AnchorPad *>(
                     m_dock->control(transform, QStringLiteral("Anchor"))))
             pad->setAnchor(int(m_anchor));
+    }
+
+    if (m_wired.contains(QStringLiteral("Styles"))) {
+        const QString styles = QStringLiteral("Styles");
+        // The two sliders read the object's own stack, not the style's: the
+        // point of them is to adjust what is there.
+        showText(qobject_cast<QLineEdit *>(
+                         m_dock->control(styles, QStringLiteral("Bevel & Emboss"))),
+                 QString::number(node ? qRound(Styles::bevelAmount(*node)) : 0));
+        showText(qobject_cast<QLineEdit *>(
+                         m_dock->control(styles, QStringLiteral("Feather Edge"))),
+                 QString::number(node ? qRound(Styles::featherEdge(*node)) : 0));
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    m_dock->control(styles, QStringLiteral("Detach Style")))) {
+            // Detach is meaningless on an object with no style link, and a
+            // button that always looks available is a button that lies.
+            b->setEnabled(node && !node->style.isEmpty());
+            b->setToolTip(node && !node->style.isEmpty()
+                                  ? tr("Detach \"%1\" — keeps the appearance").arg(node->style)
+                                  : tr("Detach Style — this object has no style link"));
+        }
+        rebuildStyleGallery();
     }
 
     m_syncing = false;

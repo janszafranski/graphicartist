@@ -75,7 +75,7 @@ docs/             clean-room rules, parity checklist, UI spec, stack, reference
 ```
 
 Still to come, as Phase 1 continues: B-splines, pattern and bitmap fills, the
-brush engine, effects, pictures and raster, animation, and PDF/EPS
+brush engine, blends and stencils, animation, and PDF/EPS
 interchange.
 
 ## Documents
@@ -234,5 +234,28 @@ they were drawn. Text takes gradients and strokes through the same code as any
 other shape, and exports to SVG as real `<text>` rather than outlines.
 `docs/FORMATS.md` §15 is the written-down version.
 
-What is not there yet is most of `docs/FEATURE-PARITY.md` — pattern and bitmap
-fills, the brush engine, effects, pictures, animation, and print/PDF.
+**And it handles pictures:** import linked or embedded, placed at the image's
+own size for its DPI or dragged out to a frame; crop and a live clip that
+leaves every pixel where it was; the Cutout studio's keep and discard brushes;
+a non-destructive Photo Filters stack you can reorder and switch off; and
+AutoTrace, which turns a bitmap into editable curves through three profiles.
+`docs/FORMATS.md` §§16–17 are the written-down version.
+
+**And it has effects:** a live, re-editable, reorderable stack per object —
+drop shadow (contoured and variable-intensity), inner shadow, outer and inner
+glow, bevel, emboss, blur, feather with cutoff and a directional gradient,
+outline, colour fill, reflection with ripple, Trail, and a 3D effect carrying
+lighting, five bevel profiles, texture and pattern depth. Nothing is baked:
+switching an effect off restores exactly the artwork that was underneath it.
+Driven from the Filter Effects dialog, from §7.31's context row, or from
+Format ▸ Filter Effects…. Plus **graphic styles** — 40-odd of them across the
+eight categories, with a gallery whose thumbnails are rendered by the same
+scene walk that draws the canvas, Add Style from Selection, and Detach Style.
+And **Create Contour**, which is the opposite of an effect: it makes real
+tiered copies of an object, inside or outside, that you can then select and
+colour — on text too, following the letters rather than the box.
+`docs/FORMATS.md` §§19–20 are the written-down version.
+
+What is not there yet is the rest of `docs/FEATURE-PARITY.md` — pattern and
+bitmap fills, the brush engine, blends, stencils, Instant 3D, animation, and
+print/PDF.

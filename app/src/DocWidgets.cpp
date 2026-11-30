@@ -2,6 +2,7 @@
 
 #include "IconLoader.h"
 #include "Tokens.h"
+#include "doc/Styles.h"
 #include "render/Scene.h"
 
 #include <QGridLayout>
@@ -358,6 +359,78 @@ void PageList::refill()
             setCurrentItem(item);
     }
     m_filling = false;
+}
+
+// ----------------------------------------------------------- style grid ---
+
+StyleGrid::StyleGrid(int cell, QWidget *parent)
+    : QListWidget(parent)
+    , m_cell(qBound(24, cell, 96))
+{
+    setViewMode(QListView::IconMode);
+    setFlow(QListView::LeftToRight);
+    setWrapping(true);
+    setResizeMode(QListView::Adjust);
+    setMovement(QListView::Static);
+    setIconSize(QSize(m_cell, m_cell));
+    setGridSize(QSize(m_cell + 10, m_cell + 10));
+    setSpacing(2);
+    setUniformItemSizes(true);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setMinimumHeight(m_cell * 2 + 16);
+    setWordWrap(false);
+
+    connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        const int row = this->row(item);
+        if (const Style *s = styleAt(row))
+            Q_EMIT styleChosen(*s);
+    });
+}
+
+const Style *StyleGrid::styleAt(int index) const
+{
+    if (index < 0 || index >= m_styles.size())
+        return nullptr;
+    return &m_styles.at(index);
+}
+
+void StyleGrid::setStyles(const QVector<Style> &styles)
+{
+    // Rendering a gallery means running every style's whole effect stack, so
+    // an unchanged list is left alone — the same rule the page thumbnails
+    // follow, and for the same reason: the panels sync on every document
+    // change, including every frame of a drag.
+    if (styles == m_shown && count() == styles.size())
+        return;
+    m_shown = styles;
+    m_styles = styles;
+
+    clear();
+    for (const Style &s : styles) {
+        auto *item = new QListWidgetItem(QString(), this);
+        item->setToolTip(s.subcategory.isEmpty()
+                                 ? s.name
+                                 : QStringLiteral("%1 — %2").arg(s.name, s.subcategory));
+        item->setData(Qt::UserRole, s.name);
+
+        const qreal dpr = devicePixelRatioF();
+        QPixmap pm(QSize(m_cell, m_cell) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            // Inset by a quarter, so a style whose whole point is what it does
+            // outside the shape — a glow, a shadow, a reflection — has room to
+            // show it rather than being clipped at the thumbnail edge.
+            const qreal inset = m_cell * 0.22;
+            const Node preview = Styles::previewNode(
+                    s, QSizeF(m_cell - inset * 2, (m_cell - inset * 2) * 0.72));
+            Scene::paintNode(&p, preview,
+                             Geom::translate(inset, m_cell / 2.0 - (m_cell - inset * 2) * 0.36));
+        }
+        item->setIcon(QIcon(pm));
+    }
 }
 
 // ------------------------------------------------------------ anchor pad ---

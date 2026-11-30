@@ -72,7 +72,14 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [x] Convert shape to editable curves (p. 48)
 - [x] Join, break, reverse, average, align nodes — plus add/delete node, the three node types, and Clean Curves (FORMATS §12)
 - [x] Boolean operations: add, subtract, intersect, exclude (p. 75) — and Divide, Combine, Split. Curved operands come back flattened; see the soft spot in FORMATS §12
-- [ ] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78)
+- [ ] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78) —
+      **Tools ▸ Create Contour… is in** and driven by the test from all three of
+      its entry points, with the guide's own five settings: Difference (three
+      named sizes, a percentage or an exact measure), Number of steps,
+      Alignment inside/outside, and Join with a Mitre limit. The **greyscale
+      ramp is not**: every step takes the original's style unchanged, so the
+      tier is concentric rather than graduated. One short of the line, so no
+      tick (FORMATS §19.6)
 - [ ] Hairlines and pressure-profiled strokes — **hairlines are in** (one device pixel at any zoom, FORMATS §13.4) and freehand curve fitting with the Smoothness slider is in; pressure is not
 - [ ] Gallery of ready-made objects, drag onto page, add your own (p. 52)
 
@@ -89,7 +96,7 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 ## E. Objects, layers, pages `P4`
 
 - [x] Copy/paste/cut/delete, paste in place, paste format (p. 66) — Paste Special is not in
-- [ ] Resize with/without proportion, scale line weights and effects option (p. 67) — resize, proportion and **scale line weights** are in and driven by the test; the **effects** half has nothing behind it until §H, so this stays unticked
+- [x] Resize with/without proportion, scale line weights and effects option (p. 67) — the effects half landed with §H; Scale effects divides the stack's length parameters back out (FORMATS §19.5)
 - [x] Rotate, shear, flip; proportional multi-object transform (p. 68, 73) — shear is x-shear only; see `docs/FORMATS.md` §14.3
 - [x] Group / ungroup / enter group
 - [x] Align and distribute panel (p. 81)
@@ -108,9 +115,11 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [ ] Flow text in a shape, linked frames, overflow indicator — **linked frames
       and the overflow badge are in and driven by the test; flowing text inside
       an arbitrary *shape* is not**, so this stays unticked
-- [ ] Text as curves; text with fills, strokes, effects, contours — curves,
-      fills (including gradients) and strokes are in; **effects and contours
-      wait on §H**
+- [x] Text as curves; text with fills, strokes, effects, contours — all four,
+      and for one reason: a text object's outline *is* a path (FORMATS §15.3),
+      so the effect stack, the gradient fill, the aligned stroke and
+      Tools ▸ Create Contour… are the same code they are for any other shape
+      rather than four text-shaped special cases
 
 ## G. Pictures and raster `P5`
 
@@ -122,9 +131,10 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## H. Effects `P6`
 
-- [ ] 2D filter effects: drop shadow (incl. contoured/variable intensity), inner shadow, glow, bevel, emboss, blur, feather (with cutoff and directional/gradient feather), outline, colour fill, reflection with ripple, Trail (p. 128)
-- [ ] 3D filter effects: lighting, bevel profiles, texture, pattern depth (p. 129)
-- [ ] Effects are a live, re-editable, reorderable stack per object
+- [x] 2D filter effects: drop shadow (incl. contoured/variable intensity), inner shadow, glow, bevel, emboss, blur, feather (with cutoff and directional/gradient feather), outline, colour fill, reflection with ripple, Trail (p. 128)
+- [x] 3D filter effects: lighting, bevel profiles, texture, pattern depth (p. 129) — one `3D` effect carries all four, because they are four knobs on one shaded height map (FORMATS §19.2). The texture is procedural noise; g. 129's texture *library* is not in
+- [x] Effects are a live, re-editable, reorderable stack per object — the Filter Effects dialog, §7.31's row and Format ▸ Filter Effects…, all driven end to end
+- [x] Graphic styles: the eight §10.3 categories, the gallery, Add Style from Selection, Detach Style, and Format ▸ Graphic Style ▸
 - [ ] Blends between two objects, step count and ramp (p. 133)
 - [ ] Stencils panel (p. 136)
 - [ ] Instant 3D-style on-canvas manipulation; perspective and envelope/mesh warp

@@ -15,9 +15,13 @@ namespace Svg {
 /** `width`/`height` in millimetres, `viewBox` in document pixels — the file
  *  then opens at the right physical size in a browser *and* re-imports with no
  *  scale factor. One `<g>` per layer; ids round-trip. */
-QByteArray write(const Doc::Document &d);
+/** @a warnings collects what could not be expressed — §H's effect stack is
+ *  only partly a filter chain, and eight of the thirteen kinds have no SVG
+ *  equivalent. They are left out and named rather than approximated. */
+QByteArray write(const Doc::Document &d, QStringList *warnings = nullptr);
 
-bool save(const QString &path, const Doc::Document &d, QString *error);
+bool save(const QString &path, const Doc::Document &d, QString *error,
+          QStringList *warnings = nullptr);
 
 /** Read an SVG into a fresh single-page document. Anything unsupported is
  *  skipped and named in @a warnings rather than guessed at.

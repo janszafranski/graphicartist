@@ -900,10 +900,21 @@ live row when an object with effects is selected:
 | 1 | Effect | `drop` | A | the object's effect stack, in order | topmost |
 | 2 | Enable | `tgl` | A | on/off | on |
 | 3 | Move up / down | `btn` ×2 | B | reorder the stack | — |
-| 4 | Parameter 1–3 | `slide` | B | per effect | per effect |
+| 4 | Parameter 1–3 | `slide` ×3 | B | per effect | per effect |
 | 5 | Edit… | `btn` | D | opens the full dialog | — |
 | 6 | Remove | `btn` | D | — | — |
 | 7 | Clear all | `btn` | D | — | — |
+
+Control 4 is three sliders, not one — a row that promises "Parameter 1–3" and
+builds a single field is a row that lies. Each takes the next parameter of the
+effect chosen in control 1, and both its label and its range come from that
+effect's own parameter schema; a selected effect with fewer than three
+parameters hides the spare sliders rather than showing dead ones.
+
+Selecting the tool shows this row rather than opening the dialog on the spot:
+the whole reason the row exists is that the common edits — switch an effect
+off, nudge its blur, reorder two — should not need a modal window. Control 5
+is the way to the dialog, as is Format ▸ Filter Effects….
 
 ### 7.32 Presentation Camera
 

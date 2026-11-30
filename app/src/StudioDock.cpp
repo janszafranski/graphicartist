@@ -238,7 +238,7 @@ QWidget *StudioDock::panelBody(const QString &name, QWidget *parent)
         l->addWidget(new QLabel(QStringLiteral("%1 — not in the spec").arg(name), body));
     } else {
         for (const UiSpec::Control &c : spec->controls)
-            l->addWidget(Controls::makePanel(c, body));
+            l->addWidget(Controls::makePanel(c, body, name));
     }
     l->addStretch();
 

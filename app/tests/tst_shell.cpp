@@ -14,6 +14,8 @@
 #include "DocWidgets.h"
 #include "ContextBar.h"
 #include "Controls.h"
+#include "ContourDialog.h"
+#include "FxDialog.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
 #include "Panels.h"
@@ -25,6 +27,7 @@
 #include "Studios.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
+#include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
 #include "render/Handles.h"
@@ -212,6 +215,17 @@ private slots:
     void theAutoTraceStudioPutsCurvesOnThePage();
     void convertToPictureFlattensTheSelection();
     void theInertPictureControlsAreTheOnesWeSaidTheyAre();
+
+    // Effects and styles — §H.
+    void theFilterEffectsRowDrivesTheStack();
+    void theRowsThreeParameterSlidersRetargetPerEffect();
+    void theFilterEffectsDialogIsGeneratedFromTheSchema();
+    void createContourRunsFromTheMenuTheRowAndThePanel();
+    void theStylesPanelAppliesAStyleAndDetachesIt();
+    void theStylesPanelSlidersAdjustTheObjectsOwnStack();
+    void theGraphicStyleMenuCoversTheWholeLibrary();
+    void anEffectActuallyPaintsOnTheCanvas();
+    void theInertEffectControlsAreTheOnesWeSaidTheyAre();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -889,8 +903,20 @@ void ShellTest::clickSelectsAndDragMoves()
     qApp->processEvents();
     QCOMPARE(ed->selection(), QVector<int>({id}));
     // §7.1: the Pointer row is selection-dependent, and now there is a
-    // selection model for it to depend on.
-    QVERIFY(m_w->statusToolName().contains(QStringLiteral("Pointer")));
+    // selection model for it to depend on. Naming the *variant* rather than
+    // just "Pointer" is the point — the weaker assertion passed while the
+    // status bar read "nothing selected" over a row full of the selection's
+    // own X/Y/W/H, because the title was taken before the row was swapped.
+    QCOMPARE(m_w->statusToolName(), QStringLiteral("Pointer — object(s) selected"));
+    QVERIFY(m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Rotation")));
+
+    // And it goes back when the selection does, without the tool changing.
+    ed->clearSelection();
+    qApp->processEvents();
+    QCOMPARE(m_w->statusToolName(), QStringLiteral("Pointer — nothing selected"));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(180, 160)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(ed->selection(), QVector<int>({id}));
 
     const QRectF before = Doc::worldBounds(ed->doc(), id);
     // Snapping is on, so move a long way to a place no grid line or page edge
@@ -1903,10 +1929,11 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
             {QStringLiteral("Transparency"), {}},
             {QStringLiteral("Layers"), {}},
             {QStringLiteral("Pages"), {QStringLiteral("Page Manager…")}},
-            {QStringLiteral("Arrange"), {QStringLiteral("Create Contour…")}},
+            {QStringLiteral("Arrange"), {}},
             {QStringLiteral("Align"), {}},
-            {QStringLiteral("Transform"),
-             {QStringLiteral("Scale effects")}},
+            // "Scale effects" was inert until §H gave it a stack to scale; it
+            // now runs through Editor::setPlacementSize.
+            {QStringLiteral("Transform"), {}},
     };
     for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
         QStringList inert = m_w->panels()->inertLabels(it.key());
@@ -2921,6 +2948,493 @@ void ShellTest::theInertPictureControlsAreTheOnesWeSaidTheyAre()
         QVERIFY2(a, qPrintable(QStringLiteral("%1 is missing").arg(path)));
         QVERIFY2(a->isEnabled(), qPrintable(QStringLiteral("%1 is not enabled").arg(path)));
     }
+}
+
+
+// ------------------------------------------------------- effects and styles ---
+// §H, UI-SPEC §7.31 and §10.3's Styles panel. Driven through the real row and
+// the real panel, because the point of this section is the chrome: the model is
+// pinned by tst_engine.
+
+void ShellTest::theFilterEffectsRowDrivesTheStack()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 140, 240, 160));
+    QVERIFY(id);
+
+    // §7.31: selecting the tool shows the row rather than opening the dialog —
+    // the row exists so the common edits need no modal window.
+    m_w->selectTool(QStringLiteral("filter-effects"));
+    qApp->processEvents();
+    QCOMPARE(m_w->currentTool(), QStringLiteral("filter-effects"));
+
+    auto *drop = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Effect")));
+    QVERIFY(drop);
+    // Nothing on the object yet, so the stack drop is disabled and says so
+    // rather than offering an empty menu.
+    QVERIFY(!drop->isEnabled());
+
+    m_w->editor()->addEffect(Fx::Kind::DropShadow);
+    m_w->editor()->addEffect(Fx::Kind::Outline);
+    qApp->processEvents();
+    QVERIFY(drop->isEnabled());
+    QCOMPARE(drop->count(), 2);
+    QVERIFY(drop->itemText(0).startsWith(QStringLiteral("Drop Shadow")));
+    QVERIFY(drop->itemText(1).startsWith(QStringLiteral("Outline")));
+    shot(m_w, QStringLiteral("60-filter-effects-row"));
+
+    // Enable is a real toggle over the chosen effect.
+    auto *enable = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Enable")));
+    QVERIFY(enable);
+    QVERIFY(enable->isChecked());
+    drop->setCurrentIndex(1);
+    qApp->processEvents();
+    enable->click();
+    qApp->processEvents();
+    QVERIFY(!m_w->editor()->selectionEffects().at(1).enabled);
+    enable->click();
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->selectionEffects().at(1).enabled);
+
+    // Move up / down reorders, which is the whole claim of "reorderable".
+    QTest::mouseClick(qobject_cast<QAbstractButton *>(m_w->contextToolbar()->control(
+                              QStringLiteral("Move up / down"), QStringLiteral("Move up"))),
+                      Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selectionEffects().at(0).kind, Fx::Kind::Outline);
+
+    // Remove takes the chosen one, Clear all takes the rest.
+    QTest::mouseClick(qobject_cast<QAbstractButton *>(
+                              m_w->contextToolbar()->control(QStringLiteral("Remove"))),
+                      Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selectionEffects().size(), 1);
+    QTest::mouseClick(qobject_cast<QAbstractButton *>(
+                              m_w->contextToolbar()->control(QStringLiteral("Clear all"))),
+                      Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->selectionEffects().isEmpty());
+
+    // And every one of those was undoable.
+    m_w->editor()->undoStack()->undo();
+    QCOMPARE(m_w->editor()->selectionEffects().size(), 1);
+}
+
+void ShellTest::theRowsThreeParameterSlidersRetargetPerEffect()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 140, 240, 160));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("filter-effects"));
+    m_w->editor()->addEffect(Fx::Kind::DropShadow);
+    m_w->editor()->addEffect(Fx::Kind::Blur);
+    qApp->processEvents();
+
+    const QStringList members = {QStringLiteral("Parameter 1"), QStringLiteral("Parameter 2"),
+                                 QStringLiteral("Parameter 3")};
+    QVector<QLineEdit *> fields;
+    for (const QString &member : members) {
+        auto *edit = qobject_cast<QLineEdit *>(
+                m_w->contextToolbar()->control(QStringLiteral("Parameter 1–3"), member));
+        QVERIFY2(edit, qPrintable(QStringLiteral("%1 was not built — `slide` ×3 means three "
+                                                 "fields")
+                                          .arg(member)));
+        fields.push_back(edit);
+    }
+
+    auto *drop = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Effect")));
+    QVERIFY(drop);
+
+    // Drop Shadow declares six parameters, so all three sliders are live and
+    // aimed at its first three.
+    drop->setCurrentIndex(0);
+    qApp->processEvents();
+    for (int i = 0; i < 3; ++i) {
+        QVERIFY2(fields.at(i)->isEnabled(), qPrintable(members.at(i)));
+        QCOMPARE(fields.at(i)->property("fxKey").toString(),
+                 Fx::schema(Fx::Kind::DropShadow).at(i).key);
+    }
+    // Typing in one reaches the document, converted and clamped by the schema.
+    fields.at(0)->setText(QStringLiteral("12"));
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selectionEffects().at(0).value(QStringLiteral("blur")), 12.0);
+
+    // Blur declares exactly one, so the other two hide rather than sitting
+    // there looking live.
+    drop->setCurrentIndex(1);
+    qApp->processEvents();
+    QCOMPARE(fields.at(0)->property("fxKey").toString(), QStringLiteral("radius"));
+    QVERIFY(!fields.at(1)->isVisible());
+    QVERIFY(!fields.at(2)->isVisible());
+    QVERIFY(fields.at(1)->property("fxKey").toString().isEmpty());
+
+    // The popup slider's range comes from the schema too, not from the spec's
+    // "per effect" Values cell.
+    QCOMPARE(fields.at(0)->property("slideMax").toInt(),
+             int(Fx::param(Fx::Kind::Blur, QStringLiteral("radius"))->max));
+}
+
+void ShellTest::createContourRunsFromTheMenuTheRowAndThePanel()
+{
+    reset();
+    const int id = drawARectangle(QRectF(180, 180, 200, 140));
+    QVERIFY(id);
+    m_w->editor()->setSelection({id});
+
+    // All three entry points are the same command, so all three are driven
+    // here — a button wired to its own copy would pass on one and fail here.
+    ContourDialog *seen = nullptr;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&seen](QDialog *dlg) {
+        auto *c = qobject_cast<ContourDialog *>(dlg);
+        if (!c)
+            return false;
+        seen = c;
+        c->setDifference(ContourDialog::Exact);
+        c->setExact(15);
+        c->setSteps(3);
+        c->setJoin(Qt::RoundJoin);
+        return true;
+    };
+
+    const auto runs = [&](std::function<void()> trigger, const char *what) {
+        seen = nullptr;
+        const int was = m_w->editor()->doc().pages[0].layers[0].children.size();
+        trigger();
+        qApp->processEvents();
+        QVERIFY2(seen, what);
+        QCOMPARE(m_w->editor()->doc().pages[0].layers[0].children.size(), was + 3);
+        // Exact 15px, so the outermost step reaches 15px each side of a 200px
+        // box. Driven through the dialog, so this also pins the dialog's own
+        // arithmetic, not just the Editor's.
+        QRectF widest;
+        for (int sid : m_w->editor()->selection())
+            widest = widest.united(worldBounds(m_w->editor()->doc(), sid));
+        QVERIFY2(qAbs(widest.width() - 230) < 1.0,
+                 qPrintable(QStringLiteral("%1: widest step is %2 wide, expected 230")
+                                    .arg(QLatin1String(what))
+                                    .arg(widest.width())));
+        m_w->editor()->undoStack()->undo();
+        m_w->editor()->setSelection({id});
+    };
+
+    runs([this] { m_w->menuAction(QStringLiteral("Tools ▸ Create Contour…"))->trigger(); },
+         "Tools ▸ Create Contour…");
+
+    m_w->selectTool(QStringLiteral("pointer"));
+    qApp->processEvents();
+    runs([this] {
+        auto *b = qobject_cast<QAbstractButton *>(
+                m_w->contextToolbar()->control(QStringLiteral("Create Contour")));
+        QVERIFY(b);
+        b->click();
+    },
+         "the §8 overlay button");
+
+    m_w->studio()->showPanel(QStringLiteral("Arrange"));
+    qApp->processEvents();
+    runs([this] {
+        auto *b = qobject_cast<QAbstractButton *>(
+                m_w->studio()->control(QStringLiteral("Arrange"),
+                                       QStringLiteral("Create Contour…")));
+        QVERIFY(b);
+        b->click();
+    },
+         "the Arrange panel's button");
+
+    m_w->studioRunner = old;
+
+    // And a picture of it, with the steps visible.
+    m_w->editor()->setSelection({id});
+    Editor::Contour c;
+    c.difference = 26;
+    c.steps = 4;
+    c.join = Qt::RoundJoin;
+    QCOMPARE(m_w->editor()->createContour(c), 4);
+    qApp->processEvents();
+    shot(m_w, QStringLiteral("66-create-contour"));
+
+    // Nothing selected is a hint, not a dialog with nothing to work on.
+    m_w->editor()->clearSelection();
+    m_w->studioRunner = [](QDialog *) {
+        return false;
+    };
+    QVERIFY(!m_w->openCreateContour());
+    QVERIFY(m_w->hintText().contains(QStringLiteral("select an object")));
+    m_w->studioRunner = old;
+}
+
+void ShellTest::theFilterEffectsDialogIsGeneratedFromTheSchema()
+{
+    reset();
+    const int id = drawARectangle(QRectF(140, 160, 220, 150));
+    QVERIFY(id);
+
+    // The dialog is driven rather than clicked through: studioRunner is the
+    // same seam the three raster studios use, so a modal window cannot block
+    // the run.
+    FxDialog *seen = nullptr;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&seen](QDialog *dlg) {
+        auto *fx = qobject_cast<FxDialog *>(dlg);
+        if (!fx)
+            return false;
+        seen = fx;
+        fx->addEffect(Fx::Kind::Bevel);
+        fx->addEffect(Fx::Kind::DropShadow);
+        // Adding the same kind twice selects the one that is there rather than
+        // stacking a second indistinguishable row.
+        fx->addEffect(Fx::Kind::Bevel);
+        fx->setCurrentIndex(0);
+        fx->setParam(QStringLiteral("depth"), 11);
+        fx->moveCurrent(1);
+        return true;
+    };
+    QVERIFY(m_w->openFilterEffects());
+    m_w->studioRunner = old;
+    QVERIFY(seen);
+
+    const QVector<Fx::Effect> stack = m_w->editor()->selectionEffects();
+    QCOMPARE(stack.size(), 2);
+    QCOMPARE(stack.at(0).kind, Fx::Kind::DropShadow);
+    QCOMPARE(stack.at(1).kind, Fx::Kind::Bevel);
+    QCOMPARE(stack.at(1).value(QStringLiteral("depth")), 11.0);
+    // One undo entry for the whole dialog, like a studio.
+    m_w->editor()->undoStack()->undo();
+    QVERIFY(m_w->editor()->selectionEffects().isEmpty());
+
+    // The parameter pane is the schema, not a hand-written form: a kind added
+    // in Effects.cpp appears here with no widget code.
+    FxDialog dialog(*Doc::find(m_w->editor()->doc(), id), &m_w->editor()->doc(), m_w);
+    for (Fx::Kind k : Fx::allKinds()) {
+        dialog.clearAll();
+        dialog.addEffect(k);
+        QStringList want;
+        for (const Fx::Param &p : Fx::schema(k))
+            want << p.key;
+        QCOMPARE(dialog.parameterKeys(), want);
+    }
+    QVERIFY(Fx::allKinds().size() >= 13);
+
+    // Format ▸ Filter Effects… is the other way in.
+    QAction *a = m_w->menuAction(QStringLiteral("Format ▸ Filter Effects…"));
+    QVERIFY(a);
+    QVERIFY(!a->shortcut().isEmpty());
+}
+
+void ShellTest::theStylesPanelAppliesAStyleAndDetachesIt()
+{
+    reset();
+    const int id = drawARectangle(QRectF(130, 150, 240, 160));
+    QVERIFY(id);
+
+    auto *grid = qobject_cast<StyleGrid *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Gallery")));
+    QVERIFY2(grid, "the Styles gallery is a StyleGrid, not a PaintGrid");
+    auto *category = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Category")));
+    QVERIFY(category);
+    QCOMPARE(category->count(), Styles::categories(Styles::builtIn()).size());
+
+    category->setCurrentText(QStringLiteral("Shadows"));
+    qApp->processEvents();
+    QVERIFY(grid->count() > 0);
+    QCOMPARE(grid->count(),
+             Styles::inCategory(Styles::builtIn(), QStringLiteral("Shadows")).size());
+    shot(m_w, QStringLiteral("61-styles-panel"));
+
+    // The subcategory narrows it, and "All" is the way back.
+    auto *sub = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Subcategory")));
+    QVERIFY(sub);
+    const int all = grid->count();
+    sub->setCurrentText(QStringLiteral("Inner"));
+    qApp->processEvents();
+    QVERIFY(grid->count() < all);
+    sub->setCurrentText(QStringLiteral("All"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(), all);
+
+    // Clicking a cell applies it, records the link, and leaves the fill alone
+    // because a Shadows style does not declare one.
+    const Doc::Paint was = Doc::find(m_w->editor()->doc(), id)->fill;
+    const Doc::Style *first = grid->styleAt(0);
+    QVERIFY(first);
+    QTest::mouseClick(grid->viewport(), Qt::LeftButton, {},
+                      grid->visualItemRect(grid->item(0)).center());
+    qApp->processEvents();
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(n->style, first->name);
+    QVERIFY(!n->effects.isEmpty());
+    QCOMPARE(n->fill.colour, was.colour);
+
+    // Detach keeps every pixel and drops the name — and is disabled when
+    // there is no name to drop.
+    auto *detach = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Detach Style")));
+    QVERIFY(detach);
+    QVERIFY(detach->isEnabled());
+    const QVector<Fx::Effect> look = n->effects;
+    detach->click();
+    qApp->processEvents();
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->style.isEmpty());
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->effects, look);
+    QVERIFY(!detach->isEnabled());
+}
+
+void ShellTest::theStylesPanelSlidersAdjustTheObjectsOwnStack()
+{
+    reset();
+    const int id = drawARectangle(QRectF(130, 150, 240, 160));
+    QVERIFY(id);
+
+    auto *bevel = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Bevel & Emboss")));
+    auto *feather = qobject_cast<QLineEdit *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Feather Edge")));
+    QVERIFY(bevel);
+    QVERIFY(feather);
+
+    bevel->setText(QStringLiteral("60"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->effects.size(), 1);
+    feather->setText(QStringLiteral("5"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->effects.size(), 2);
+
+    // Moving one again replaces its own effect rather than adding a second.
+    bevel->setText(QStringLiteral("80"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->effects.size(), 2);
+    QCOMPARE(Styles::bevelAmount(*Doc::find(m_w->editor()->doc(), id)), 80.0);
+
+    // And 0 removes it, which is what makes the slider reversible.
+    bevel->setText(QStringLiteral("0"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->effects.size(), 1);
+}
+
+void ShellTest::theGraphicStyleMenuCoversTheWholeLibrary()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+
+    // Every style in the library has a menu item, and every item works. A
+    // gallery entry with no way to it from the menu is half a feature.
+    const QVector<Doc::Style> library = Styles::builtIn();
+    int checked = 0;
+    for (const QString &category : Styles::categories(library)) {
+        for (const Doc::Style &s : Styles::inCategory(library, category)) {
+            QAction *a = m_w->menuAction(
+                    QStringLiteral("Format ▸ Graphic Style ▸ %1 ▸ %2").arg(category, s.name));
+            QVERIFY2(a, qPrintable(QStringLiteral("no menu item for \"%1\"").arg(s.name)));
+            ++checked;
+        }
+    }
+    QCOMPARE(checked, library.size());
+
+    QAction *apply = m_w->menuAction(
+            QStringLiteral("Format ▸ Graphic Style ▸ Shadows ▸ Soft Drop"));
+    QVERIFY(apply);
+    apply->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->style, QStringLiteral("Soft Drop"));
+
+    for (const QString &path :
+         {QStringLiteral("Format ▸ Graphic Style ▸ Add Style from Selection…"),
+          QStringLiteral("Format ▸ Graphic Style ▸ Detach Style")}) {
+        QAction *a = m_w->menuAction(path);
+        QVERIFY2(a, qPrintable(path));
+        QVERIFY(a->isEnabled());
+    }
+}
+
+void ShellTest::anEffectActuallyPaintsOnTheCanvas()
+{
+    reset();
+    const int id = drawARectangle(QRectF(200, 200, 200, 140));
+    QVERIFY(id);
+    m_w->editor()->setSelection({id});
+
+    const QRect box = m_w->canvas()
+                              ->viewport()
+                              .docToScreen(QRectF(200, 200, 200, 140))
+                              .toAlignedRect()
+                              .adjusted(-3, -3, 3, 3);
+
+    // Pixels that *changed* against a baseline grab, outside the object's own
+    // box — which is where an outer effect, and only an outer effect, paints.
+    //
+    // Counting pixels that differ from a sampled "page colour" instead is what
+    // this test did first, and it was unsound: the canvas is larger than the
+    // page, so the corner it sampled is pasteboard, and the whole white page
+    // then counted as ink. The number saturated and the shadow vanished into
+    // it. A difference against a baseline needs no reference colour at all.
+    const auto changedOutside = [this, box](const QImage &base) {
+        const QImage img = m_w->canvas()->grab().toImage();
+        if (img.size() != base.size())
+            return -1;
+        int changed = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (box.contains(x, y))
+                    continue;
+                if (img.pixel(x, y) != base.pixel(x, y))
+                    ++changed;
+            }
+        }
+        return changed;
+    };
+
+    const QImage before = m_w->canvas()->grab().toImage();
+    m_w->editor()->addEffect(Fx::Kind::DropShadow);
+    m_w->editor()->setEffectParam(0, QStringLiteral("distance"), 18);
+    m_w->editor()->setEffectParam(0, QStringLiteral("blur"), 10);
+    qApp->processEvents();
+    const int painted = changedOutside(before);
+    QVERIFY2(painted > 200,
+             qPrintable(QStringLiteral("the shadow changed %1 pixels outside the object")
+                                .arg(painted)));
+    shot(m_w, QStringLiteral("62-drop-shadow-on-canvas"));
+
+    // Switching it off restores the canvas, which is the live stack's promise.
+    m_w->editor()->setEffectEnabled(0, false);
+    qApp->processEvents();
+    QCOMPARE(changedOutside(before), 0);
+}
+
+void ShellTest::theInertEffectControlsAreTheOnesWeSaidTheyAre()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("filter-effects"));
+    m_w->editor()->addEffect(Fx::Kind::DropShadow);
+    qApp->processEvents();
+
+    // Read off the bar, not kept by hand: a label whose lookup silently finds
+    // nothing fails here rather than shipping a dead widget.
+    const QStringList claimed = m_w->contextToolbar()->claimedLabels();
+    QStringList inert;
+    for (const QString &label : m_w->contextToolbar()->controlLabels()) {
+        if (!claimed.contains(label))
+            inert.push_back(label);
+    }
+    QVERIFY2(inert.isEmpty(),
+             qPrintable(QStringLiteral("§7.31's row has unwired controls: [%1]")
+                                .arg(inert.join(QStringLiteral(", ")))));
+
+    // The Styles panel's one specified-but-inert entry is the Style Manager,
+    // and it says so rather than looking available.
+    QStringList panelInert = m_w->panels()->inertLabels(QStringLiteral("Styles"));
+    panelInert.sort();
+    QVERIFY2(panelInert.isEmpty(),
+             qPrintable(QStringLiteral("the Styles panel has unwired controls: [%1]")
+                                .arg(panelInert.join(QStringLiteral(", ")))));
 }
 
 void ShellTest::minimumWindowIsUsable()

@@ -107,6 +107,28 @@ public:
     /** Arrange ▸ Split: the inverse — one node per subpath. */
     void splitSelection();
 
+    /** Tools ▸ Create Contour… (g. 78): concentric copies of the selection,
+     *  evenly spread between the original and the outermost (Outside) or
+     *  innermost (Inside) contour.
+     *
+     *  Outside contours go *behind* the original and Inside ones in *front*,
+     *  which is the only stacking that leaves every step visible: an outside
+     *  contour is larger than the original and would hide it, an inside one
+     *  is smaller and would be hidden by it.
+     *
+     *  `join` and `mitre` are the stroker's, so Bevelled/Round/Sharp mean here
+     *  exactly what they mean on a line (§D) rather than approximately. */
+    struct Contour
+    {
+        qreal difference = 12; // document px between the original and the last step
+        int steps = 1;         // 1..50
+        bool inside = false;
+        Qt::PenJoinStyle join = Qt::MiterJoin;
+        qreal mitre = 4;
+    };
+    /** Returns how many contour objects were made. */
+    int createContour(const Contour &c);
+
     // ------------------------------------------------------------- text ---
     // Every text edit goes through editText(), which reflows the whole linked
     // chain and applies Autofit afterwards. "The frames stay consistent" is
@@ -261,6 +283,52 @@ public:
      *  selection's current values. */
     const Doc::Node *firstSelected() const;
 
+    // ------------------------------------------------------- effects (§H) ---
+    // UI-SPEC §7.31 and FORMATS §19. Unlike every other appearance edit, these
+    // deliberately do **not** reach into a group's leaves: a drop shadow on a
+    // group is one shadow cast by the whole group, not one per child. Applying
+    // a style is the same — it goes on the object you selected.
+
+    /** The first selected object's stack — what §7.31's row and the Filter
+     *  Effects dialog display. */
+    QVector<Fx::Effect> selectionEffects() const;
+
+    /** Replace the whole stack on every selected object. The dialog's OK. */
+    void setSelectionEffects(const QVector<Fx::Effect> &stack, const QString &what);
+
+    /** Append an effect of @a k to every selected object that does not already
+     *  have one. Returns the index it landed at in the first selection, so the
+     *  caller can show it. */
+    int addEffect(Fx::Kind k);
+
+    /** The four stack operations, by index into the first selection's stack.
+     *  An object whose stack is shorter is left alone rather than guessed at —
+     *  which is why §7.31's Effect drop lists the *first* selection's stack. */
+    void removeEffect(int index);
+    void moveEffect(int index, int delta);
+    void setEffectEnabled(int index, bool on);
+    void clearEffects();
+
+    /** One parameter, by schema key. Pass a merge key so a slider drag is one
+     *  undo entry rather than forty. */
+    void setEffectParam(int index, const QString &key, qreal value,
+                        const QString &mergeKey = QString());
+    void setEffectColour(int index, const QColor &c);
+
+    // -------------------------------------------------------- styles (§H) ---
+
+    /** Write @a s onto every selected object and record the link. */
+    void applyStyle(const Doc::Style &s);
+    /** §10.3's Detach Style: drop the name, keep every pixel. */
+    void detachStyle();
+    /** §10.3's Add Style from Selection — stored in the document (FORMATS §20),
+     *  replacing a style of the same name. Returns false with nothing selected. */
+    bool addStyleFromSelection(const QString &name);
+    /** The Styles panel's two sliders, which adjust the object's own stack
+     *  rather than applying a style. */
+    void setBevelAmount(qreal amount);
+    void setFeatherEdge(qreal pixels);
+
     enum class Order { Front, Forward, Backward, Back };
     void reorderSelection(Order o);
 
@@ -322,7 +390,11 @@ public:
      *  @a scaleLineWeights off divides the stroke width back out, so the
      *  outline keeps its weight while the shape changes size — the §10.3
      *  toggle, and the reason resizing is not just a matrix multiply. */
-    void setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights);
+    /** @a scaleEffects is §E's "scale effects" option. Off divides the effect
+     *  stack's length parameters back out, because the renderer scales them
+     *  with the object by default. */
+    void setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights,
+                          bool scaleEffects = true);
 
     /** Rotate to an absolute angle about @a anchor. */
     void setPlacementRotation(qreal degrees, Anchor anchor);
@@ -424,6 +496,11 @@ private:
      *  inside it. One undo entry. */
     void styleSelection(const QString &what, const QString &mergeKey,
                         const std::function<void(Doc::Node &)> &fn);
+
+    /** The same over the selected nodes *only*, never their children. Effects
+     *  and styles go through here; see the §H section above for why. */
+    void mutateSelectedTop(const QString &what, const QString &mergeKey,
+                           const std::function<void(Doc::Node &)> &fn);
 
     /** Autofit, applied to the chain @a id belongs to. Called by every text
      *  edit, so Grow frame cannot be left half-applied. */

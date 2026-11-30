@@ -54,6 +54,10 @@ public:
      *  rather than the canvas, so the tool column and the context toolbar
      *  follow too. */
     std::function<void(QString)> onSelectTool;
+    /** A panel control that duplicates a menu item runs the menu item, rather
+     *  than a second copy of the command — the rule the standard toolbar
+     *  already follows (§4). The argument is a spec menu path. */
+    std::function<void(QString)> onMenuCommand;
 
 private:
     // The one rule for where a colour goes: the front swatch of the pair, or
@@ -62,6 +66,9 @@ private:
     void noteRecent(const QColor &c);
     void rebuildSwatchGrid();
     void rebuildMyPalette();
+    /** The Styles gallery for the current category and subcategory, built from
+     *  the library plus the document's own My Styles. */
+    void rebuildStyleGallery();
     void hint(const QString &text);
     /** Mark a spec label as connected, for inertLabels(). */
     void claim(const QString &panel, const QString &label);
@@ -87,6 +94,10 @@ private:
     Editor::Anchor m_anchor = Editor::Anchor::TopLeft;
     bool m_lockAspect = false;
     bool m_scaleLineWeights = true;
+    bool m_scaleEffects = true;
+    // The Styles panel's two drop-downs. Panel state, not document state.
+    QString m_styleCategory;
+    QString m_styleSubcategory;
     int m_rotateStep = 90; // the Arrange panel's Rotate split button
 
     QStringList m_wired;

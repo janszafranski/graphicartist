@@ -1279,3 +1279,221 @@ the window and need no sync.
 
 **Rule:** a control's state has exactly one home. If that home is the document,
 the control is a view of it and has to be refreshed like one.
+
+---
+
+## 19. Effects
+
+FEATURE-PARITY §H, UI-SPEC §7.31. `app/src/doc/Effects.{h,cpp}`.
+
+An object carries `QVector<Fx::Effect> effects`, applied in order, bottom of the
+list first. Nothing is ever baked into the geometry or the pixels: the stack is
+run on the way to the screen on every repaint. That is what makes "live,
+re-editable, reorderable" true rather than aspirational — switching an effect
+off restores *exactly* the artwork that was underneath it, byte for byte, and
+reordering two effects is `QVector::move`.
+
+### 19.1 Parameters are a schema, not fields
+
+Each kind declares its parameters — key, label, range, default, suffix, and
+whether the value is a length — and an `Effect` carries a **sparse map** of
+only the ones that differ from their default.
+
+Three things follow, and they are the reason for the design:
+
+- **The UI is generated.** The Filter Effects dialog's parameter pane and
+  §7.31's three Parameter sliders are built from `Fx::schema()`. Adding a kind
+  in `Effects.cpp` puts it in the dialog, in the row, in the file format and in
+  the style library with no widget code to write.
+- **A range cannot disagree with its slider**, because there is one statement
+  of it. `Effect::set()` is the only way in and it clamps, so a corrupt file, a
+  wild drag or an arithmetic slip cannot reach the renderer with a blur radius
+  of ten thousand and freeze the window.
+- **Forward compatibility is per parameter.** A file written by a later build
+  loses only the parameters this one has never heard of, not the whole effect.
+  An effect of an unknown *kind* is dropped with a warning that names it.
+
+`isLength` is the load-bearing column. A parameter marked true is a document
+length and is multiplied by the render scale; one in degrees or per cent is not.
+Get it wrong and a shadow stops scaling with its object — which looks like the
+shadow detaching as you zoom, and is invisible to any test that renders at 1:1.
+
+### 19.2 The thirteen kinds
+
+Twelve 2D (g. 128) and one 3D (g. 129).
+
+| Kind | Built from |
+| --- | --- |
+| Drop Shadow | blurred alpha, offset, tinted — plus Contour and Intensity, which are g. 128's "contoured" and "variable intensity" |
+| Inner Shadow | the *inverse* alpha, offset, blurred, clipped back to the object |
+| Outer Glow / Inner Glow | the same pair with no offset and a gain |
+| Bevel | a height map from the distance field, lit |
+| Emboss | the same lighting over a flattened fill — that is the whole difference |
+| Blur | the box-blur primitive |
+| Feather | the distance field as an alpha ramp, with Cutoff and a directional Gradient |
+| Outline | the distance field thresholded at the width |
+| Colour Fill | the colour at the object's own alpha |
+| Reflection | the layer mirrored about its bottom edge, faded, optionally rippled |
+| Trail | N offset copies with falling opacity (g. 128's Trail) |
+| 3D | one shaded height map with a bevel profile, lighting, texture and pattern depth — g. 129's four knobs are four knobs on one surface, not four passes |
+
+The 3D effect is deliberately one kind rather than four. Lighting, bevel
+profile, texture and pattern depth all perturb or shade the same height field;
+splitting them would mean four passes that each rebuild it and then fight over
+the result.
+
+### 19.3 Two primitives, and why they are exact
+
+Everything above is built from two:
+
+- **`Fx::blur`** — a separable three-pass box blur with the standard Gaussian
+  decomposition, over all four premultiplied channels. O(pixels), not
+  O(pixels × radius). It conserves ink and holds its centre; a half-pixel drift
+  per pass is what makes a shadow crawl.
+- **`Fx::distanceField`** — an exact signed Euclidean distance field
+  (Felzenszwalb's separable squared-distance transform), negative inside.
+
+The distance field is exact on purpose. The cheap substitute — blur the alpha
+and threshold it — gives Outline a width that depends on the shape's curvature
+and gives Bevel a height map that bands. A separable *max* is cheaper still and
+gives a square outline on a round shape. Being exact here is what makes
+Outline, Feather, Bevel and 3D all one mechanism.
+
+### 19.4 How the renderer applies a stack
+
+`Scene::paintEffects` is one wrapper, not a change to every paint call:
+
+1. the node's painted local bounds — geometry **plus** stroke and arrowheads;
+2. `Fx::padding(stack, size)`, in document units, generous by design: a shadow
+   clipped by its own layer is a visible defect, an over-wide layer only costs
+   memory. Reflection is the one effect whose reach depends on the object's own
+   height, which is why padding takes the size;
+3. rasterise the node *without* its effects into that padded layer, in device
+   pixels;
+4. run the stack at a scale of (the object's world scale × the device pixel
+   ratio), so a 6px shadow is 6 document pixels at any zoom and crisp on a 2×
+   display;
+5. composite the result back in base space at the object's own opacity — the
+   whole composite, so a half-transparent object fades *with* its shadow rather
+   than showing the shadow through itself.
+
+Two decisions worth stating:
+
+- **Hit-testing ignores effects.** You grab the object, never its shadow. A
+  30px glow that could be clicked would put a dead zone round every object in
+  the drawing.
+- **An effect on a group belongs to the group.** This is the one appearance
+  edit that deliberately does *not* reach a group's leaves: a drop shadow on a
+  group is one shadow cast by the whole group, not one per child. Everything
+  else in `Editor` goes through `styleSelection()`, which recurses; effects and
+  styles go through `mutateSelectedTop()`, which does not.
+
+### 19.5 Scale effects
+
+The renderer multiplies an effect length by the object's world scale, so a
+resize scales the shadow **whether or not you asked**. That makes §E's "scale
+effects" option the inverse of the line-weight one: on is free, off is the
+branch with work to do, and it divides the stack's length parameters back out
+inside the same undo entry as the resize.
+
+### 19.6 Known soft spots
+
+- **SVG export is partial, and says so.** Five kinds map — Blur →
+  `feGaussianBlur`, Drop Shadow and Outer Glow → `feDropShadow`, Colour Fill →
+  `feFlood`/`feComposite`/`feMerge`, Outline → `feMorphology` with a *square*
+  kernel, which is an approximation of our round one. The other eight are left
+  out and named in the export's warnings. An effect silently missing from an
+  export is the kind of thing nobody notices until the printer has run.
+- **A big effect at a deep zoom can ask for a layer the machine will not
+  allocate.** Past 64 megapixels the object is drawn without its effects:
+  wrong, but the kind of wrong you can see and recover from, which a failed
+  allocation is not.
+- **One of each kind per object.** Two drop shadows is a thing somebody might
+  want one day; it is also the most likely way to add one by accident, and the
+  stack list cannot tell them apart.
+- **PNG export goes through the same scene walk**, so effects are in it — but
+  at the export's scale, which means a 300dpi export runs every stack at ~3×
+  and is correspondingly slower.
+- The 3D effect's texture is value noise, not a loadable pattern; g. 129's
+  texture *library* is not in.
+
+### 19.7 Contours
+
+Tools ▸ Create Contour… (g. 78) is in `Editor::createContour`, and it is *not*
+an effect: it makes real objects you can then select, move and colour, which is
+what the guide says it is for. Three entry points — the Tools menu, §8's
+curve/shape overlay and the Arrange panel — and all three run the one command,
+the panel's by triggering the menu action rather than keeping a second copy.
+
+**It is a vector offset, not the §19.3 distance field.** The distance field
+works on a raster layer and would give back pixels; a contour has to be an
+editable curve. So the offset is `QPainterPathStroker` with a width of twice
+the distance, united with the outline (outside) or subtracted from it (inside).
+That buys the guide's Join and Mitre settings exactly rather than
+approximately, because they are the stroker's own. It inherits Qt's clipper,
+so — as with the booleans in §12 — a curved outline comes back flattened.
+
+Three decisions worth stating:
+
+- **Stacking is forced, not a preference.** Outside contours go behind the
+  original and inside ones in front, each tier ordered widest-furthest-away. A
+  wider shape covers a narrower one, so any other order makes steps the user
+  paid for invisible. Both directions are one loop in the source; the ordering
+  is pinned by a test, having been wrong the first time.
+- **The style travels, the effects do not.** An effect is sized for the object
+  it was authored on, and a 20px bevel copied onto an outline 48px larger is a
+  worse guess than no bevel.
+- **Difference is relative by default.** Small/Medium/Large are 2%, 6% and 12%
+  of the object's smaller side, so they mean the same thing visually on a 40px
+  star and a 400px one. The dialog shows the resulting distance in px, because
+  "Medium" is otherwise unguessable.
+
+Text contours come free: a text node's `path()` is its glyph outline (§15.3),
+so the contour follows the letters, counters and all, rather than the layout
+box — checked by subpath count rather than claimed.
+
+**The greyscale ramp is not in.** The guide describes the tiers as running
+through levels of greyscale; here every step takes the original's style
+unchanged, so the result is concentric rather than graduated. None of the
+dialog's five documented settings governs colour, so adding one would be
+invention; it is left out and FEATURE-PARITY §C stays unticked for it.
+
+---
+
+## 20. Graphic styles
+
+UI-SPEC §10.3's Styles panel, Format ▸ Graphic Style. `app/src/doc/Styles.{h,cpp}`.
+
+**A style is a recipe, not a link.** Applying one writes its fill, its stroke
+and its effects onto the object and records the name in `Node::style`, and that
+is all the link ever is.
+
+Three things follow:
+
+- **Detach Style clears one string** and changes nothing you can see. That is
+  the honest implementation of a button whose label promises exactly that.
+- **A drawing opened in a build with a different style library still looks
+  right**, because the appearance is in the object, not in a table the file
+  depends on.
+- **Editing a styled object does not have to decide whether it is
+  "overriding"** anything. There is no override; there is a name and some
+  paint.
+
+The three `sets` flags — fill, stroke, effects — are what make a style
+composable: a Shadows style leaves the colour alone, a Textures style leaves
+the effects alone. In the file the *presence of the key is the flag*, so the
+two cannot disagree.
+
+### 20.1 My Styles lives in the document
+
+`Document::styles`, not application settings. Deliberately: a drawing you send
+someone arrives with the styles it uses, and there is no hidden per-machine
+state for a style to disappear into. A document cannot invent a ninth category
+— whatever it says, its styles land in My Styles.
+
+### 20.2 The panel's two sliders are not styles
+
+Bevel & Emboss and Feather Edge are *adjustments*: each owns exactly one effect
+in the object's stack, replacing it rather than adding a second, and 0 removes
+it. So they compose with a style instead of overwriting one, and they are
+reversible by dragging back to zero.

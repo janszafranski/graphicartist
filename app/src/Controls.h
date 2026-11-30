@@ -36,8 +36,12 @@ QStringList memberNames(const UiSpec::Control &c);
  *  Panels supply their own label column, so they pass withLabel = false. */
 QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel = true);
 
-/** A Studio-panel control: label above or beside its widget. */
-QWidget *makePanel(const UiSpec::Control &c, QWidget *parent);
+/** A Studio-panel control: label above or beside its widget.
+ *
+ *  @a panel is the panel's spec name. Several panels declare a `grid` called
+ *  "Gallery" and they are not the same control, so the few composites that
+ *  have real behaviour are matched on the pair rather than on the label alone. */
+QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &panel = QString());
 
 QFrame *separator(Qt::Orientation o, QWidget *parent);
 

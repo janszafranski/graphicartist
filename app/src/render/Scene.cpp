@@ -2,11 +2,15 @@
 
 #include "Arrows.h"
 
+#include "doc/Effects.h"
 #include "doc/Raster.h"
 #include "doc/TextLayout.h"
 
+#include <QPaintDevice>
 #include <QPainterPathStroker>
 #include <QtMath>
+
+#include <cmath>
 
 using namespace Doc;
 
@@ -103,10 +107,119 @@ void paintPicture(QPainter *p, const Node &n, const Document *d)
 }
 
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
+              const Document *d);
+
+/** Local bounds including everything the node actually puts ink on: the stroke
+ *  straddles the outline and an arrowhead sticks out past the end. The effect
+ *  layer is sized from this, so getting it wrong clips the artwork itself
+ *  rather than just the effect. */
+QRectF paintedLocalBounds(const Node &n, const Document *d)
+{
+    QRectF r = n.type == NodeType::Text ? TextLayout::bounds(n, d) : n.localBounds();
+    const qreal sw = n.stroke.paint.kind == Paint::None
+            ? 0.0
+            : (n.stroke.hairline ? 1.0 : qMax(0.0, n.stroke.width));
+    const bool arrows = n.stroke.startArrow != Arrow::None || n.stroke.endArrow != Arrow::None;
+    const qreal pad = sw + (arrows ? sw * 4 : 0.0) + 1.0;
+    return r.adjusted(-pad, -pad, pad, pad);
+}
+
+/** §H's effect stack. The node is rasterised once into a padded offscreen
+ *  layer, the stack is run over it, and the result is composited back in base
+ *  space — which is why the whole thing is one wrapper rather than a change to
+ *  every paint call.
+ *
+ *  Two decisions worth knowing:
+ *
+ *  · **The layer is in device pixels, not document pixels.** Effect parameters
+ *    are document lengths multiplied by the object's own world scale and the
+ *    display's pixel ratio, so a 6px shadow is 6 document pixels at any zoom
+ *    and is crisp on a 2× screen. A shadow that stopped scaling with the zoom
+ *    would visibly detach from its object.
+ *  · **Hit-testing ignores effects.** You grab the object, never its shadow;
+ *    an effect is appearance, and a glow you cannot see the edge of would
+ *    otherwise be a 20px dead zone around everything. */
+void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
+                  const Document *d)
+{
+    const QTransform world = Geom::mul(base, n.t);
+    const QRectF local = paintedLocalBounds(n, d);
+    if (local.isEmpty())
+        return;
+
+    const Geom::Decomposed dec = Geom::decompose(world);
+    const qreal worldScale = std::sqrt(qAbs(dec.scaleX * dec.scaleY));
+    const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1.0;
+    if (worldScale <= 1e-6 || dpr <= 0)
+        return;
+
+    const QMarginsF pad = Fx::padding(n.effects, local.size());
+    const QRectF art = Geom::mapRect(world, local);
+    const QRectF boxF = art.adjusted(-pad.left() * worldScale, -pad.top() * worldScale,
+                                     pad.right() * worldScale, pad.bottom() * worldScale);
+    const QRect box = boxF.toAlignedRect();
+    const QSize pixels = QSize(int(std::ceil(box.width() * dpr)),
+                               int(std::ceil(box.height() * dpr)));
+    if (pixels.width() < 1 || pixels.height() < 1)
+        return;
+
+    // A deep zoom into a big glow can ask for a layer larger than the machine
+    // will allocate. Drawing the object without its effects is wrong, but it is
+    // the kind of wrong you can see and recover from; a failed allocation is
+    // not.
+    constexpr qint64 kMaxPixels = 64ll * 1024 * 1024;
+    if (qint64(pixels.width()) * pixels.height() > kMaxPixels) {
+        Node bare = n;
+        bare.effects.clear();
+        paintOne(p, bare, base, opacity, d);
+        return;
+    }
+
+    QImage layer(pixels, QImage::Format_ARGB32_Premultiplied);
+    if (layer.isNull()) {
+        Node bare = n;
+        bare.effects.clear();
+        paintOne(p, bare, base, opacity, d);
+        return;
+    }
+    layer.setDevicePixelRatio(dpr);
+    layer.fill(Qt::transparent);
+
+    {
+        QPainter lp(&layer);
+        lp.setRenderHint(QPainter::Antialiasing, true);
+        lp.setRenderHint(QPainter::TextAntialiasing, true);
+        Node bare = n;
+        bare.effects.clear();
+        // The object's own opacity is applied to the *composite*, not inside
+        // the layer: a half-transparent object fades with its shadow rather
+        // than showing its shadow through itself.
+        bare.opacity = 1.0;
+        const QTransform into = Geom::mul(Geom::scale(dpr, dpr),
+                                          Geom::mul(Geom::translate(-box.x(), -box.y()), base));
+        paintOne(&lp, bare, into, 1.0, d);
+    }
+
+    const QRectF artInLayer((art.x() - box.x()) * dpr, (art.y() - box.y()) * dpr,
+                            art.width() * dpr, art.height() * dpr);
+    Fx::apply(layer, n.effects, worldScale * dpr, artInLayer);
+
+    p->save();
+    p->setWorldTransform(QTransform(), false);
+    p->setOpacity(opacity * qBound(0.0, n.opacity, 1.0));
+    p->drawImage(QPointF(box.topLeft()), layer);
+    p->restore();
+}
+
+void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
               const Document *d)
 {
     if (!n.visible || n.opacity <= 0)
         return;
+    if (Fx::active(n.effects)) {
+        paintEffects(p, n, base, opacity, d);
+        return;
+    }
     const QTransform world = Geom::mul(base, n.t);
     const qreal alpha = opacity * qBound(0.0, n.opacity, 1.0);
 

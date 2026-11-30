@@ -69,6 +69,16 @@ public:
     bool openPhotoFilters();
     bool openAutoTrace(const QString &profile);
 
+    /** §7.31's Filter Effects dialog (g. 129) — Format ▸ Filter Effects…, the
+     *  row's Edit… button, or the tool. Not a §13 studio: it edits one
+     *  object's effect stack, not its pixels. Returns false when nothing is
+     *  selected or the dialog was cancelled. */
+    bool openFilterEffects();
+
+    /** Tools ▸ Create Contour… (g. 78), and the §8 curve/shape overlay's
+     *  button. Returns false when nothing is selected or it was cancelled. */
+    bool openCreateContour();
+
     /** How the window asks for picture files, and how it runs a modal studio.
      *  Both are replaceable so the GUI test can drive Insert ▸ Picture… and
      *  all three studios without a modal dialog blocking the run — a studio
@@ -140,6 +150,12 @@ private:
      *  from the selection, which no other row does. */
     void wireTextRow(const QString &rowTool);
     void syncTextRow();
+    /** §7.31's row. Kept apart from wireContextToolbar() for the same reason
+     *  the text rows are: its three Parameter sliders are retargeted from the
+     *  chosen effect's schema every time the selection or the choice changes,
+     *  which no other row does. */
+    void wireEffectsRow(const QString &rowTool);
+    void syncEffectsRow();
     /** §7.28 #17's Edit Text window: the whole object as plain text, for when
      *  typing on the canvas is the wrong tool for the job. */
     void editTextWindow();

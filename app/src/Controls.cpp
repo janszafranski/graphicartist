@@ -214,56 +214,73 @@ QWidget *makeSlide(const UiSpec::Control &c, QWidget *parent, bool withLabel)
 {
     auto *w = tag(row(parent, 0), c.label);
     auto *l = qobject_cast<QHBoxLayout *>(w->layout());
-
-    auto *edit = tag(new QLineEdit(sampleValue(c), w), c.label);
-    edit->setFixedSize(fieldWidth(c.values, c.type), tk("ctl-h"));
-    edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    edit->setObjectName(QStringLiteral("field"));
-
-    const QString unit = unitOf(c.values);
-    if (!unit.isEmpty()) {
-        auto *u = new QLabel(unit, edit);
-        u->setObjectName(QStringLiteral("unit"));
-        auto *el = new QHBoxLayout(edit);
-        el->setContentsMargins(0, 0, 4, 0);
-        el->addStretch();
-        el->addWidget(u);
-        edit->setTextMargins(0, 0, u->sizeHint().width() + 2, 0);
-    }
-
-    auto *arrow = new QToolButton(w);
-    arrow->setObjectName(QStringLiteral("slideArrow"));
-    arrow->setFixedSize(tk("btn-split"), tk("ctl-h"));
-    arrow->setArrowType(Qt::DownArrow);
-    arrow->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
-
-    int lo = 0;
-    int hi = 100;
-    parseRange(c.values, &lo, &hi);
-
-    QObject::connect(arrow, &QToolButton::clicked, arrow, [arrow, edit, lo, hi] {
-        auto *popup = new QFrame(arrow, Qt::Popup);
-        popup->setObjectName(QStringLiteral("slidePopup"));
-        popup->setFrameShape(QFrame::StyledPanel);
-        popup->setAttribute(Qt::WA_DeleteOnClose);
-        auto *pl = new QHBoxLayout(popup);
-        pl->setContentsMargins(8, 6, 8, 6);
-        auto *slider = new QSlider(Qt::Horizontal, popup);
-        slider->setRange(lo, hi);
-        slider->setValue(qBound(lo, qRound(edit->text().toDouble()), hi));
-        slider->setFixedWidth(140);
-        pl->addWidget(slider);
-        QObject::connect(slider, &QSlider::valueChanged, edit, [edit](int v) {
-            edit->setText(QString::number(v));
-        });
-        popup->move(arrow->mapToGlobal(QPoint(0, arrow->height())));
-        popup->show();
-    });
+    // `slide` ×N is N fields, exactly as `spin` ×2 and `drop` ×2 are. This
+    // honoured its count in neither direction until §7.31 asked for three.
+    const int n = qMax(1, c.count);
+    const QStringList members = n > 1 ? Controls::memberNames(c) : QStringList();
 
     if (withLabel && needsLabel(c))
         l->addWidget(fieldLabel(c.label, w));
-    l->addWidget(edit);
-    l->addWidget(arrow);
+
+    const QString unit = unitOf(c.values);
+    int specLo = 0;
+    int specHi = 100;
+    parseRange(c.values, &specLo, &specHi);
+
+    for (int i = 0; i < n; ++i) {
+        auto *edit = tag(new QLineEdit(sampleValue(c), w), c.label, members.value(i));
+        edit->setFixedSize(fieldWidth(c.values, c.type), tk("ctl-h"));
+        edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        edit->setObjectName(QStringLiteral("field"));
+        // The popup slider reads its range from the field rather than from a
+        // captured constant, so a row whose range depends on the selection —
+        // §7.31's parameters, which are whatever the chosen effect declares —
+        // can retarget it without rebuilding the control.
+        edit->setProperty("slideMin", specLo);
+        edit->setProperty("slideMax", specHi);
+        if (n > 1)
+            edit->setToolTip(QStringLiteral("%1 — %2").arg(members.value(i), clean(c.values)));
+
+        if (!unit.isEmpty()) {
+            auto *u = new QLabel(unit, edit);
+            u->setObjectName(QStringLiteral("unit"));
+            auto *el = new QHBoxLayout(edit);
+            el->setContentsMargins(0, 0, 4, 0);
+            el->addStretch();
+            el->addWidget(u);
+            edit->setTextMargins(0, 0, u->sizeHint().width() + 2, 0);
+        }
+
+        auto *arrow = new QToolButton(w);
+        arrow->setObjectName(QStringLiteral("slideArrow"));
+        arrow->setFixedSize(tk("btn-split"), tk("ctl-h"));
+        arrow->setArrowType(Qt::DownArrow);
+        arrow->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+
+        QObject::connect(arrow, &QToolButton::clicked, arrow, [arrow, edit] {
+            const int lo = edit->property("slideMin").toInt();
+            const int hi = qMax(lo + 1, edit->property("slideMax").toInt());
+            auto *popup = new QFrame(arrow, Qt::Popup);
+            popup->setObjectName(QStringLiteral("slidePopup"));
+            popup->setFrameShape(QFrame::StyledPanel);
+            popup->setAttribute(Qt::WA_DeleteOnClose);
+            auto *pl = new QHBoxLayout(popup);
+            pl->setContentsMargins(8, 6, 8, 6);
+            auto *slider = new QSlider(Qt::Horizontal, popup);
+            slider->setRange(lo, hi);
+            slider->setValue(qBound(lo, qRound(edit->text().toDouble()), hi));
+            slider->setFixedWidth(140);
+            pl->addWidget(slider);
+            QObject::connect(slider, &QSlider::valueChanged, edit, [edit](int v) {
+                edit->setText(QString::number(v));
+            });
+            popup->move(arrow->mapToGlobal(QPoint(0, arrow->height())));
+            popup->show();
+        });
+
+        l->addWidget(edit);
+        l->addWidget(arrow);
+    }
     return w;
 }
 
@@ -399,6 +416,23 @@ QStringList memberNames(const UiSpec::Control &c)
             for (const QString &p : parts)
                 out << p.trimmed();
             return out;
+        }
+        // "Parameter 1–3" names its three members as a range rather than as a
+        // list, which is how a table says it when the members are numbered.
+        // Only when the range's length is the count, so "Line Style 1–2" with
+        // a count of 5 cannot invent members.
+        static const QRegularExpression numbered(
+                QStringLiteral("^(.*?)\\s*(\\d+)\\s*[–-]\\s*(\\d+)$"));
+        const QRegularExpressionMatch m = numbered.match(c.label);
+        if (m.hasMatch()) {
+            const int from = m.captured(2).toInt();
+            const int to = m.captured(3).toInt();
+            if (to >= from && to - from + 1 == n) {
+                QStringList out;
+                for (int i = from; i <= to; ++i)
+                    out << QStringLiteral("%1 %2").arg(m.captured(1).trimmed()).arg(i);
+                return out;
+            }
         }
     }
     return valueItems(c);
@@ -656,7 +690,7 @@ int panelCellSize(const UiSpec::Control &c)
     return qBound(14, m.captured(1).toInt(), 96);
 }
 
-QWidget *makePanel(const UiSpec::Control &c, QWidget *parent)
+QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &panel)
 {
     const QString t = c.type;
 
@@ -684,6 +718,15 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent)
         return tag(new PageList(panelCellSize(c), parent), c.label);
     if (t == QLatin1String("anchor"))
         return tag(new AnchorPad(parent), c.label);
+
+    // The Styles gallery renders whole objects, not paints, so it is its own
+    // widget — matched on the panel as well as the label, because Brushes and
+    // Gallery also declare a grid called "Gallery".
+    if (t == QLatin1String("grid") && panel == QStringLiteral("Styles")) {
+        auto *grid = new StyleGrid(panelCellSize(c), parent);
+        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        return tag(grid, c.label);
+    }
 
     if (t == QLatin1String("grid")) {
         auto *grid = new PaintGrid(panelCellSize(c), parent);

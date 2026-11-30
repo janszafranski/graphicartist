@@ -1,11 +1,13 @@
 #include "Editor.h"
 
 #include "Raster.h"
+#include "Styles.h"
 #include "TextLayout.h"
 #include "Trace.h"
 
 #include <QFileInfo>
 #include <QImage>
+#include <QPainterPathStroker>
 #include <QUndoCommand>
 #include <QtMath>
 
@@ -567,6 +569,96 @@ void Editor::splitSelection()
         if (!made.isEmpty())
             sel = made;
     });
+}
+
+int Editor::createContour(const Contour &c)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return 0;
+    const int steps = qBound(1, c.steps, 50);
+    const qreal difference = qAbs(c.difference);
+    if (difference < 0.01)
+        return 0;
+
+    int made = 0;
+    apply(QStringLiteral("Create Contour"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<int> result;
+        for (int id : ids) {
+            const Node *src = find(d, id);
+            if (!src || src->type == NodeType::Group)
+                continue;
+            // World geometry, for the same reason the booleans bake theirs: a
+            // contour is an offset by a distance on the page, and a distance on
+            // the page has no meaning in a scaled object's local space.
+            const QPainterPath world = worldTransform(d, id).map(src->path());
+            if (world.isEmpty())
+                continue;
+
+            int at = -1;
+            QVector<Node> *list = parentList(d, id, &at);
+            if (!list)
+                continue;
+            const Node base = *src;
+
+            QVector<Node> tier;
+            for (int i = 1; i <= steps; ++i) {
+                const qreal dist = difference * i / steps;
+                QPainterPathStroker stroker;
+                // The stroker makes a ribbon centred on the outline, so a
+                // ribbon 2·dist wide reaches dist to each side of it.
+                stroker.setWidth(dist * 2);
+                stroker.setJoinStyle(c.join);
+                stroker.setMiterLimit(c.mitre);
+                stroker.setCapStyle(Qt::FlatCap);
+                const QPainterPath ribbon = stroker.createStroke(world);
+                const QPainterPath p = c.inside ? world.subtracted(ribbon)
+                                                : world.united(ribbon);
+                if (p.isEmpty())
+                    break; // an inside contour eats the shape and then has nothing left
+
+                Node n = base;
+                n.type = NodeType::Path;
+                n.name = tr("Contour %1").arg(i);
+                n.cmds = Curve::fromPainterPath(p);
+                n.evenOdd = p.fillRule() == Qt::OddEvenFill;
+                n.t = QTransform();
+                n.clip.clear();
+                n.children.clear();
+                // An effect is sized for the object it was authored on; copying
+                // it onto a larger outline is a worse guess than not copying it.
+                n.effects.clear();
+                n.style.clear();
+                n.id = d.takeId();
+                tier.push_back(n);
+            }
+            if (tier.isEmpty())
+                continue;
+
+            // `tier` runs by increasing distance from the original, so tier[0]
+            // is the narrowest outside contour and the *widest* inside one.
+            //
+            // Index 0 of the child list is the back, and a wider shape covers a
+            // narrower one, so the widest step has to be furthest from the eye
+            // or the tiering is invisible:
+            //
+            //   outside   [ widest … narrowest, original ]
+            //   inside    [ original, widest … narrowest ]
+            //
+            // Outside grows away from the original and inside shrinks towards
+            // the front, which is why one loop direction serves both: a fixed
+            // insertion point at `at` reverses the tier, an advancing one at
+            // `at + 1 + i` preserves it.
+            for (int i = 0; i < tier.size(); ++i)
+                list->insert(c.inside ? at + 1 + i : at, tier[i]);
+            for (const Node &n : tier)
+                result.push_back(n.id);
+            made += tier.size();
+        }
+        if (!result.isEmpty())
+            sel = result;
+    });
+    return made;
 }
 
 // ------------------------------------------------------------------- text ---
@@ -1435,6 +1527,167 @@ const Node *Editor::firstSelected() const
     return find(m_state.doc, m_state.selection.first());
 }
 
+// ----------------------------------------------------------- effects (§H) ---
+
+QVector<Fx::Effect> Editor::selectionEffects() const
+{
+    const Node *n = firstSelected();
+    return n ? n->effects : QVector<Fx::Effect>();
+}
+
+/** Every selected node itself — not its leaves. The one place the "styling a
+ *  group reaches its children" rule is deliberately not applied, because an
+ *  effect on a group is one effect over the composited group. */
+void Editor::mutateSelectedTop(const QString &what, const QString &mergeKey,
+                               const std::function<void(Node &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    apply(what, mergeKey, [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            if (Node *n = find(d, id))
+                fn(*n);
+        }
+    });
+}
+
+void Editor::setSelectionEffects(const QVector<Fx::Effect> &stack, const QString &what)
+{
+    mutateSelectedTop(what, QString(), [&stack](Node &n) { n.effects = stack; });
+}
+
+int Editor::addEffect(Fx::Kind k)
+{
+    if (m_state.selection.isEmpty())
+        return -1;
+    mutateSelectedTop(QStringLiteral("Add %1").arg(Fx::kindLabel(k)), QString(), [k](Node &n) {
+        for (const Fx::Effect &e : n.effects) {
+            // One of each kind. Two drop shadows on one object is a thing
+            // somebody might want one day; it is also the most likely way to
+            // add one by accident, and the stack list cannot tell them apart.
+            if (e.kind == k)
+                return;
+        }
+        n.effects.push_back(Fx::Effect::make(k));
+    });
+    const QVector<Fx::Effect> now = selectionEffects();
+    for (int i = now.size() - 1; i >= 0; --i) {
+        if (now.at(i).kind == k)
+            return i;
+    }
+    return -1;
+}
+
+void Editor::removeEffect(int index)
+{
+    if (index < 0)
+        return;
+    mutateSelectedTop(QStringLiteral("Remove effect"), QString(), [index](Node &n) {
+        if (index < n.effects.size())
+            n.effects.remove(index);
+    });
+}
+
+void Editor::moveEffect(int index, int delta)
+{
+    if (index < 0 || delta == 0)
+        return;
+    mutateSelectedTop(QStringLiteral("Reorder effects"), QString(), [index, delta](Node &n) {
+        const int to = index + delta;
+        if (index >= n.effects.size() || to < 0 || to >= n.effects.size())
+            return;
+        n.effects.move(index, to);
+    });
+}
+
+void Editor::setEffectEnabled(int index, bool on)
+{
+    if (index < 0)
+        return;
+    mutateSelectedTop(on ? QStringLiteral("Enable effect") : QStringLiteral("Disable effect"),
+                      QString(), [index, on](Node &n) {
+                          if (index < n.effects.size())
+                              n.effects[index].enabled = on;
+                      });
+}
+
+void Editor::clearEffects()
+{
+    mutateSelectedTop(QStringLiteral("Clear effects"), QString(),
+                      [](Node &n) { n.effects.clear(); });
+}
+
+void Editor::setEffectParam(int index, const QString &key, qreal value, const QString &mergeKey)
+{
+    if (index < 0)
+        return;
+    mutateSelectedTop(QStringLiteral("Effect parameter"), mergeKey,
+                      [index, &key, value](Node &n) {
+                          if (index < n.effects.size())
+                              n.effects[index].set(key, value);
+                      });
+}
+
+void Editor::setEffectColour(int index, const QColor &c)
+{
+    if (index < 0 || !c.isValid())
+        return;
+    mutateSelectedTop(QStringLiteral("Effect colour"), QString(), [index, &c](Node &n) {
+        if (index < n.effects.size())
+            n.effects[index].colour = c;
+    });
+}
+
+// ------------------------------------------------------------ styles (§H) ---
+
+void Editor::applyStyle(const Style &s)
+{
+    mutateSelectedTop(QStringLiteral("Apply %1").arg(s.name), QString(),
+                      [&s](Node &n) { Styles::applyTo(n, s); });
+}
+
+void Editor::detachStyle()
+{
+    mutateSelectedTop(QStringLiteral("Detach Style"), QString(),
+                      [](Node &n) { n.style.clear(); });
+}
+
+bool Editor::addStyleFromSelection(const QString &name)
+{
+    const Node *n = firstSelected();
+    if (!n || name.isEmpty())
+        return false;
+    const Style s = Styles::fromNode(*n, name);
+    const int id = n->id;
+    apply(QStringLiteral("Add Style"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.styles.size(); ++i) {
+            if (d.styles.at(i).name == name) {
+                d.styles[i] = s;
+                if (Node *node = find(d, id))
+                    node->style = name;
+                return;
+            }
+        }
+        d.styles.push_back(s);
+        if (Node *node = find(d, id))
+            node->style = name;
+    });
+    return true;
+}
+
+void Editor::setBevelAmount(qreal amount)
+{
+    mutateSelectedTop(QStringLiteral("Bevel & Emboss"), QStringLiteral("style-bevel"),
+                      [amount](Node &n) { Styles::setBevelAmount(n, amount); });
+}
+
+void Editor::setFeatherEdge(qreal pixels)
+{
+    mutateSelectedTop(QStringLiteral("Feather Edge"), QStringLiteral("style-feather"),
+                      [pixels](Node &n) { Styles::setFeatherEdge(n, pixels); });
+}
+
 void Editor::reorderSelection(Order o)
 {
     const QVector<int> ids = m_state.selection;
@@ -1805,7 +2058,8 @@ void Editor::setPlacementPos(QPointF pos, Anchor anchor)
     nudgeSelection(Geom::translate(delta.x(), delta.y()), tr("Move"));
 }
 
-void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights)
+void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights,
+                              bool scaleEffects)
 {
     const Placement now = placement(anchor);
     if (!now.valid || now.w <= 1e-9 || now.h <= 1e-9 || w <= 0 || h <= 0)
@@ -1832,17 +2086,34 @@ void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWei
     const QString key = QStringLiteral("placement-size-%1").arg(++m_gestureSeq);
     nudgeSelection(Geom::about(m, now.pos), tr("Resize"), key);
 
+    // The geometric mean, so a non-uniform resize does not pick an axis.
+    const qreal factor = std::sqrt(qAbs(sx * sy));
+    if (factor <= 1e-9 || qFuzzyCompare(factor, 1.0))
+        return;
+
     if (!scaleLineWeights) {
         // The stroke width is in local units, so it has just been multiplied by
-        // the scale. Divide it back out — the geometric mean, so a non-uniform
-        // resize does not pick an axis.
-        const qreal back = std::sqrt(qAbs(sx * sy));
-        if (back > 1e-9 && !qFuzzyCompare(back, 1.0)) {
-            styleSelection(tr("Resize"), key, [back](Node &n) {
-                if (!n.stroke.hairline)
-                    n.stroke.width /= back;
-            });
-        }
+        // the scale. Divide it back out.
+        styleSelection(tr("Resize"), key, [factor](Node &n) {
+            if (!n.stroke.hairline)
+                n.stroke.width /= factor;
+        });
+    }
+
+    // §E's "scale effects" option, and the opposite problem: an effect
+    // parameter is a *document* length that the renderer multiplies by the
+    // object's world scale, so a resize scales the shadow whether you asked it
+    // to or not. Off therefore means divide it back out, which is why this is
+    // the inverse of the line-weight branch above rather than a copy of it.
+    if (!scaleEffects) {
+        mutateSelectedTop(tr("Resize"), key, [factor](Node &n) {
+            for (Fx::Effect &e : n.effects) {
+                for (const Fx::Param &p : Fx::schema(e.kind)) {
+                    if (p.isLength)
+                        e.set(p.key, e.value(p.key) / factor);
+                }
+            }
+        });
     }
 }
 

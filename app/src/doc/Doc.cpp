@@ -642,6 +642,8 @@ bool Node::operator==(const Node &o) const
         return false;
     if (fill != o.fill || stroke != o.stroke || clip != o.clip)
         return false;
+    if (effects != o.effects || style != o.style)
+        return false;
     switch (type) {
     case NodeType::Rect:
         if (!qFuzzyCompare(rx + 1, o.rx + 1))
@@ -812,7 +814,15 @@ bool Document::operator==(const Document &o) const
             && drawingScale == o.drawingScale && activePage == o.activePage && grid == o.grid
             && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
-            && assets == o.assets;
+            && assets == o.assets && styles == o.styles;
+}
+
+bool Style::operator==(const Style &o) const
+{
+    return name == o.name && category == o.category && subcategory == o.subcategory
+            && setsFill == o.setsFill && setsStroke == o.setsStroke
+            && setsEffects == o.setsEffects && fill == o.fill && stroke == o.stroke
+            && effects == o.effects;
 }
 
 void Document::collectAssets()

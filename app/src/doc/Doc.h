@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Effects.h"
 #include "geom/Geom.h"
 
 #include <QBrush>
@@ -447,6 +448,19 @@ struct Node
     Paint fill;
     Stroke stroke;
 
+    /** §H's live, re-editable, reorderable effect stack, applied bottom of the
+     *  list first. Nothing is baked: the stack is run on the way to the screen
+     *  every repaint, which is what makes switching an effect off restore
+     *  exactly the artwork that was there before it. */
+    QVector<Fx::Effect> effects;
+
+    /** The graphic style this object was last given, or empty. Only a label —
+     *  the appearance it applied is in `fill`, `stroke` and `effects` like any
+     *  other — so Detach Style is a one-field edit that changes nothing you can
+     *  see, and a file from a build with a different style library still opens
+     *  looking right. */
+    QString style;
+
     QVector<Node> children; // group
 
     bool operator==(const Node &o) const;
@@ -472,6 +486,34 @@ struct Layer
 
     bool operator==(const Layer &o) const;
     bool operator!=(const Layer &o) const { return !(*this == o); }
+};
+
+/** A graphic style: UI-SPEC §10.3's Styles panel and Format ▸ Graphic Style.
+ *
+ *  A style is a *recipe*, not a link. Applying one writes its fill, its stroke
+ *  and its effects onto the object and records the name in `Node::style`, and
+ *  that is all the link ever is. So Detach Style clears one string and changes
+ *  nothing you can see; a drawing opened in a build with a different style
+ *  library still looks right; and editing an object that has a style does not
+ *  have to decide whether it is "overriding" anything.
+ *
+ *  The three `sets` flags are what make a style composable: a Shadows style
+ *  leaves the colour alone, a Textures style leaves the effects alone. */
+struct Style
+{
+    QString name;
+    QString category;
+    QString subcategory;
+
+    bool setsFill = false;
+    Paint fill;
+    bool setsStroke = false;
+    Stroke stroke;
+    bool setsEffects = false;
+    QVector<Fx::Effect> effects;
+
+    bool operator==(const Style &o) const;
+    bool operator!=(const Style &o) const { return !(*this == o); }
 };
 
 struct Guide
@@ -577,6 +619,12 @@ struct Document
      *  §16.2). In the file they are separate zip entries, not base64 inside
      *  document.json. */
     QMap<QString, QByteArray> assets;
+
+    /** The Styles panel's My Styles. Kept in the document rather than in
+     *  application settings, which is a deliberate difference: a drawing you
+     *  send someone arrives with the styles it uses, and there is no hidden
+     *  per-machine state for a style to disappear into. */
+    QVector<Style> styles;
 
     /** Drop assets no picture references any more. Called on save, not on
      *  every edit: an undone delete has to be able to bring its pixels back. */

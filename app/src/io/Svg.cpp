@@ -93,6 +93,21 @@ QString arrowKey(Arrow a, const QColor &c, bool start)
                                           start ? QStringLiteral("s") : QStringLiteral("e"));
 }
 
+/** An effect stack's identity, so a hundred objects sharing a style write one
+ *  `<filter>` rather than a hundred. */
+QString effectStackKey(const QVector<Fx::Effect> &stack)
+{
+    QStringList bits;
+    for (const Fx::Effect &e : stack) {
+        if (!e.enabled)
+            continue;
+        bits << Fx::kindName(e.kind) << e.colour.name(QColor::HexArgb);
+        for (const Fx::Param &p : Fx::schema(e.kind))
+            bits << num(e.value(p.key));
+    }
+    return bits.join(QLatin1Char('|'));
+}
+
 struct Defs
 {
     QMap<QString, QString> gradientIds; // paintKey -> "grad1"
@@ -101,6 +116,8 @@ struct Defs
     QMap<QString, Arrow> arrowShapes;
     QMap<QString, QColor> arrowColours;
     QMap<QString, bool> arrowStarts;
+    QMap<QString, QString> filterIds;              // stack key -> "fx1"
+    QMap<QString, QVector<Fx::Effect>> filters;    // id -> the stack
 
     QString gradient(const Paint &p)
     {
@@ -111,6 +128,17 @@ struct Defs
             gradients.insert(id, p);
         }
         return gradientIds.value(key);
+    }
+
+    QString filter(const QVector<Fx::Effect> &stack)
+    {
+        const QString key = effectStackKey(stack);
+        if (!filterIds.contains(key)) {
+            const QString id = QStringLiteral("fx%1").arg(filterIds.size() + 1);
+            filterIds.insert(key, id);
+            filters.insert(id, stack);
+        }
+        return filterIds.value(key);
     }
 
     QString arrow(Arrow a, const QColor &c, bool start)
@@ -129,6 +157,10 @@ struct Defs
 
 void collectDefs(const Node &n, Defs *defs)
 {
+    // Effects apply to a group as a whole, so this is before the recursion and
+    // not inside the leaf-only part below.
+    if (Fx::active(n.effects))
+        defs->filter(n.effects);
     if (n.type == NodeType::Group) {
         for (const Node &c : n.children)
             collectDefs(c, defs);
@@ -387,10 +419,182 @@ void writeImage(QXmlStreamWriter *w, const Node &n, const QString &id, const Doc
     w->writeEndElement();
 }
 
+// ------------------------------------------------------------- the filters ---
+//
+// SVG's filter primitives and our effect stack are not the same vocabulary, and
+// pretending otherwise would export a drawing that looks wrong rather than one
+// that looks plainer. Five of the thirteen kinds map (FORMATS §19.6):
+//
+//   Blur        feGaussianBlur
+//   Drop Shadow feDropShadow
+//   Outer Glow  feDropShadow with no offset — which is exactly what it is
+//   Colour Fill feFlood + feComposite + feMerge
+//   Outline     feMorphology dilate, which is a *square* kernel and so an
+//               approximation of our round one
+//
+// The other eight — the inner pair, the three lit ones, feather, reflection
+// and trail — are named in @a warnings and left out. An effect silently
+// missing from an export is the kind of thing nobody notices until the printer
+// has run.
+
+/** Write @a stack as an SVG `<filter>`. Returns the kinds it could not express. */
+QStringList writeFilter(QXmlStreamWriter *w, const QString &id, const QVector<Fx::Effect> &stack)
+{
+    QStringList dropped;
+    w->writeStartElement(QStringLiteral("filter"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    // A filter region of 200% either way: the default -10%/120% clips a shadow
+    // of any size, which is the single most common SVG filter defect.
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("-50%"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("-50%"));
+    w->writeAttribute(QStringLiteral("width"), QStringLiteral("200%"));
+    w->writeAttribute(QStringLiteral("height"), QStringLiteral("200%"));
+    w->writeAttribute(QStringLiteral("color-interpolation-filters"), QStringLiteral("sRGB"));
+
+    QString prev = QStringLiteral("SourceGraphic");
+    int step = 0;
+    const auto next = [&step] { return QStringLiteral("s%1").arg(++step); };
+
+    for (const Fx::Effect &e : stack) {
+        if (!e.enabled)
+            continue;
+        switch (e.kind) {
+        case Fx::Kind::Blur: {
+            const QString out = next();
+            w->writeStartElement(QStringLiteral("feGaussianBlur"));
+            w->writeAttribute(QStringLiteral("in"), prev);
+            w->writeAttribute(QStringLiteral("stdDeviation"),
+                              num(e.value(QStringLiteral("radius")) / 2));
+            w->writeAttribute(QStringLiteral("result"), out);
+            w->writeEndElement();
+            prev = out;
+            break;
+        }
+        case Fx::Kind::DropShadow:
+        case Fx::Kind::OuterGlow: {
+            const bool glow = e.kind == Fx::Kind::OuterGlow;
+            const qreal distance = glow ? 0.0 : e.value(QStringLiteral("distance"));
+            const qreal radians = qDegreesToRadians(e.value(QStringLiteral("angle")));
+            const qreal blur = glow ? e.value(QStringLiteral("radius"))
+                                    : e.value(QStringLiteral("blur"));
+            const QString out = next();
+            w->writeStartElement(QStringLiteral("feDropShadow"));
+            w->writeAttribute(QStringLiteral("in"), prev);
+            w->writeAttribute(QStringLiteral("dx"), num(distance * std::cos(radians)));
+            w->writeAttribute(QStringLiteral("dy"), num(-distance * std::sin(radians)));
+            w->writeAttribute(QStringLiteral("stdDeviation"), num(blur / 2));
+            w->writeAttribute(QStringLiteral("flood-color"), e.colour.name(QColor::HexRgb));
+            w->writeAttribute(QStringLiteral("flood-opacity"),
+                              num(e.colour.alphaF() * e.value(QStringLiteral("opacity")) / 100));
+            w->writeAttribute(QStringLiteral("result"), out);
+            w->writeEndElement();
+            prev = out;
+            break;
+        }
+        case Fx::Kind::ColourFill: {
+            const QString flood = next();
+            w->writeStartElement(QStringLiteral("feFlood"));
+            w->writeAttribute(QStringLiteral("flood-color"), e.colour.name(QColor::HexRgb));
+            w->writeAttribute(QStringLiteral("flood-opacity"),
+                              num(e.colour.alphaF() * e.value(QStringLiteral("opacity")) / 100));
+            w->writeAttribute(QStringLiteral("result"), flood);
+            w->writeEndElement();
+            const QString clipped = next();
+            w->writeStartElement(QStringLiteral("feComposite"));
+            w->writeAttribute(QStringLiteral("in"), flood);
+            w->writeAttribute(QStringLiteral("in2"), prev);
+            w->writeAttribute(QStringLiteral("operator"), QStringLiteral("in"));
+            w->writeAttribute(QStringLiteral("result"), clipped);
+            w->writeEndElement();
+            const QString out = next();
+            w->writeStartElement(QStringLiteral("feMerge"));
+            w->writeAttribute(QStringLiteral("result"), out);
+            for (const QString &layer : {prev, clipped}) {
+                w->writeStartElement(QStringLiteral("feMergeNode"));
+                w->writeAttribute(QStringLiteral("in"), layer);
+                w->writeEndElement();
+            }
+            w->writeEndElement();
+            prev = out;
+            break;
+        }
+        case Fx::Kind::Outline: {
+            const QString grown = next();
+            w->writeStartElement(QStringLiteral("feMorphology"));
+            w->writeAttribute(QStringLiteral("in"), prev);
+            w->writeAttribute(QStringLiteral("operator"), QStringLiteral("dilate"));
+            w->writeAttribute(QStringLiteral("radius"), num(e.value(QStringLiteral("width"))));
+            w->writeAttribute(QStringLiteral("result"), grown);
+            w->writeEndElement();
+            const QString flood = next();
+            w->writeStartElement(QStringLiteral("feFlood"));
+            w->writeAttribute(QStringLiteral("flood-color"), e.colour.name(QColor::HexRgb));
+            w->writeAttribute(QStringLiteral("flood-opacity"),
+                              num(e.colour.alphaF() * e.value(QStringLiteral("opacity")) / 100));
+            w->writeAttribute(QStringLiteral("result"), flood);
+            w->writeEndElement();
+            const QString ring = next();
+            w->writeStartElement(QStringLiteral("feComposite"));
+            w->writeAttribute(QStringLiteral("in"), flood);
+            w->writeAttribute(QStringLiteral("in2"), grown);
+            w->writeAttribute(QStringLiteral("operator"), QStringLiteral("in"));
+            w->writeAttribute(QStringLiteral("result"), ring);
+            w->writeEndElement();
+            const QString out = next();
+            w->writeStartElement(QStringLiteral("feMerge"));
+            w->writeAttribute(QStringLiteral("result"), out);
+            // The ring first: an outside outline goes under the object.
+            for (const QString &layer : {ring, prev}) {
+                w->writeStartElement(QStringLiteral("feMergeNode"));
+                w->writeAttribute(QStringLiteral("in"), layer);
+                w->writeEndElement();
+            }
+            w->writeEndElement();
+            prev = out;
+            break;
+        }
+        default:
+            dropped << Fx::kindLabel(e.kind);
+            break;
+        }
+    }
+
+    if (step == 0) {
+        // A filter with no primitives renders as *nothing* in SVG, not as the
+        // source — so a stack that mapped to nothing must still pass the
+        // artwork through.
+        w->writeStartElement(QStringLiteral("feOffset"));
+        w->writeAttribute(QStringLiteral("in"), QStringLiteral("SourceGraphic"));
+        w->writeEndElement();
+    }
+    w->writeEndElement();
+    return dropped;
+}
+
 void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc)
 {
     if (!n.visible)
         return;
+
+    // The effect stack wraps whatever the node writes, which is the one place
+    // it can be applied uniformly to a rect, a text run, a photograph and a
+    // group.
+    const bool filtered = Fx::active(n.effects);
+    if (filtered) {
+        w->writeStartElement(QStringLiteral("g"));
+        w->writeAttribute(QStringLiteral("filter"),
+                          QStringLiteral("url(#%1)").arg(defs->filter(n.effects)));
+    }
+    struct CloseFilter
+    {
+        QXmlStreamWriter *w;
+        bool on;
+        ~CloseFilter()
+        {
+            if (on)
+                w->writeEndElement();
+        }
+    } closeFilter{w, filtered};
 
     const QString id = QStringLiteral("n%1").arg(n.id);
     switch (n.type) {
@@ -1099,7 +1303,7 @@ QVector<PathCmd> parsePathData(const QString &d, QStringList *warnings)
     return out;
 }
 
-QByteArray write(const Document &d)
+QByteArray write(const Document &d, QStringList *warnings)
 {
     const Page *page = d.page();
     if (!page)
@@ -1129,13 +1333,23 @@ QByteArray write(const Document &d)
         for (const Node &n : l.children)
             collectDefs(n, &defs);
     }
-    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty()) {
+    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty()
+        || !defs.filters.isEmpty()) {
         w.writeStartElement(QStringLiteral("defs"));
         for (auto it = defs.gradients.cbegin(); it != defs.gradients.cend(); ++it)
             writeGradient(&w, it.key(), it.value());
         for (auto it = defs.arrowShapes.cbegin(); it != defs.arrowShapes.cend(); ++it) {
             writeMarker(&w, it.key(), it.value(), defs.arrowColours.value(it.key()),
                         defs.arrowStarts.value(it.key()));
+        }
+        QStringList dropped;
+        for (auto it = defs.filters.cbegin(); it != defs.filters.cend(); ++it)
+            dropped += writeFilter(&w, it.key(), it.value());
+        dropped.removeDuplicates();
+        if (warnings && !dropped.isEmpty()) {
+            warnings->append(QStringLiteral("SVG cannot express these effects, so they were "
+                                            "left out: %1")
+                                     .arg(dropped.join(QStringLiteral(", "))));
         }
         w.writeEndElement();
     }
@@ -1156,7 +1370,7 @@ QByteArray write(const Document &d)
     return out;
 }
 
-bool save(const QString &path, const Document &d, QString *error)
+bool save(const QString &path, const Document &d, QString *error, QStringList *warnings)
 {
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {
@@ -1164,7 +1378,7 @@ bool save(const QString &path, const Document &d, QString *error)
             *error = f.errorString();
         return false;
     }
-    const QByteArray bytes = write(d);
+    const QByteArray bytes = write(d, warnings);
     if (f.write(bytes) != bytes.size() || !f.commit()) {
         if (error)
             *error = f.errorString();

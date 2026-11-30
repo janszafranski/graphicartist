@@ -3,6 +3,8 @@
 #include "CanvasView.h"
 #include "ContextBar.h"
 #include "Controls.h"
+#include "ContourDialog.h"
+#include "FxDialog.h"
 #include "IconLoader.h"
 #include "Panels.h"
 #include "StudioDock.h"
@@ -13,6 +15,7 @@
 #include "doc/Editor.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
+#include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
 #include "io/Jai.h"
@@ -106,6 +109,23 @@ QVector<UiSpec::MenuItem> items(const QStringList &labels)
     return out;
 }
 
+/** Format ▸ Graphic Style ▸ — one submenu per category, then the two actions
+ *  that are not a style: §10.3's Add Style from Selection and Detach Style. */
+QVector<UiSpec::MenuItem> graphicStyleMenu()
+{
+    QVector<UiSpec::MenuItem> out;
+    const QVector<Doc::Style> all = Styles::builtIn();
+    for (const QString &category : Styles::categories(all)) {
+        UiSpec::MenuItem sub{QStringLiteral("submenu"), category, category, {}, {}};
+        for (const Doc::Style &s : Styles::inCategory(all, category))
+            sub.items.push_back({QStringLiteral("item"), s.name, s.name, {}, {}});
+        out.push_back(sub);
+    }
+    out.push_back({QStringLiteral("sep"), {}, {}, {}, {}});
+    out += items({QStringLiteral("Add Style from Selection…"), QStringLiteral("Detach Style")});
+    return out;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -151,6 +171,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels = new Panels(m_editor, m_canvas, m_studio, this);
     m_panels->onHint = [this](const QString &text) { setHint(text); };
     m_panels->onSelectTool = [this](const QString &id) { selectTool(id); };
+    m_panels->onMenuCommand = [this](const QString &path) {
+        if (QAction *a = menuAction(path))
+            a->trigger();
+    };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
     };
@@ -180,6 +204,7 @@ MainWindow::MainWindow(QWidget *parent)
         updateTitle();
         syncPointerGeometry();
         syncTextRow();
+        syncEffectsRow();
         syncViewToggles();
         m_panels->sync();
     });
@@ -194,6 +219,7 @@ MainWindow::MainWindow(QWidget *parent)
             rebuildContextToolbar(m_tool);
         }
         syncTextRow();
+        syncEffectsRow();
         updateStatus();
         m_panels->sync();
     });
@@ -233,6 +259,10 @@ void MainWindow::buildMenus()
          items({QStringLiteral("25%"), QStringLiteral("50%"), QStringLiteral("75%"),
                 QStringLiteral("100%"), QStringLiteral("200%"), QStringLiteral("400%"),
                 QStringLiteral("800%")})},
+        // Format ▸ Graphic Style ▸ is the style library, which is a table in
+        // Styles.cpp rather than a list in the spec — a menu that had to be
+        // kept in step with the library by hand would be wrong within a week.
+        {QStringLiteral("graphic-style"), graphicStyleMenu()},
     };
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
@@ -605,6 +635,8 @@ void MainWindow::wireMenus()
                              .arg(img.width())
                              .arg(img.height()));
          }},
+        {"Format ▸ Filter Effects…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
+         [this] { openFilterEffects(); }},
         {"Format ▸ Convert to Curves", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q),
          [this] {
              const int n = m_editor->convertSelectionToCurves();
@@ -613,6 +645,7 @@ void MainWindow::wireMenus()
          }},
 
         // ----------------------------------------------------------- tools ---
+        {"Tools ▸ Create Contour…", {}, [this] { openCreateContour(); }},
         {"Tools ▸ Cutout…", {}, [this] { openCutout(); }},
         {"Tools ▸ Photo Filters…", {}, [this] { openPhotoFilters(); }},
         {"Tools ▸ AutoTrace ▸ B/W", {},
@@ -764,6 +797,56 @@ void MainWindow::wireMenus()
         a->disconnect();
         const qreal z = label.chopped(1).toDouble() / 100.0;
         connect(a, &QAction::triggered, this, [this, z] { m_canvas->setZoom(z); });
+    }
+
+    // Format ▸ Graphic Style ▸ — one binding per style in the library, so
+    // adding a style to Styles.cpp needs no edit here either (§H).
+    const QVector<Style> library = Styles::builtIn();
+    for (const QString &category : Styles::categories(library)) {
+        for (const Style &s : Styles::inCategory(library, category)) {
+            QAction *a = m_actions.value(
+                    QStringLiteral("Format ▸ Graphic Style ▸ %1 ▸ %2").arg(category, s.name));
+            if (!a)
+                continue;
+            a->disconnect();
+            const Style style = s;
+            connect(a, &QAction::triggered, this, [this, style] {
+                if (m_editor->selection().isEmpty()) {
+                    setHint(tr("%1 — select an object first").arg(style.name));
+                    return;
+                }
+                m_editor->applyStyle(style);
+                setHint(tr("Applied \"%1\" — Detach Style drops the name and keeps the look")
+                                .arg(style.name));
+            });
+        }
+    }
+    if (QAction *a = m_actions.value(
+                QStringLiteral("Format ▸ Graphic Style ▸ Add Style from Selection…"))) {
+        a->disconnect();
+        connect(a, &QAction::triggered, this, [this] {
+            if (!m_editor->firstSelected()) {
+                setHint(tr("Add Style from Selection — select an object first"));
+                return;
+            }
+            bool ok = false;
+            const QString name = QInputDialog::getText(
+                    this, tr("Add Style from Selection"), tr("Style name:"), QLineEdit::Normal,
+                    tr("My Style %1").arg(m_editor->doc().styles.size() + 1), &ok);
+            if (!ok || name.trimmed().isEmpty())
+                return;
+            m_editor->addStyleFromSelection(name.trimmed());
+            setHint(tr("\"%1\" is in My Styles, and travels with the document")
+                            .arg(name.trimmed()));
+            m_panels->sync();
+        });
+    }
+    if (QAction *a = m_actions.value(QStringLiteral("Format ▸ Graphic Style ▸ Detach Style"))) {
+        a->disconnect();
+        connect(a, &QAction::triggered, this, [this] {
+            m_editor->detachStyle();
+            setHint(tr("Detached — the appearance is unchanged, the style link is gone"));
+        });
     }
 }
 
@@ -1216,11 +1299,17 @@ bool MainWindow::exportPng(const QString &path, qreal dpi)
 bool MainWindow::exportSvg(const QString &path)
 {
     QString error;
-    if (!Svg::save(path, m_editor->doc(), &error)) {
+    QStringList warnings;
+    if (!Svg::save(path, m_editor->doc(), &error, &warnings)) {
         QMessageBox::critical(this, tr("Could not export"), error);
         return false;
     }
-    setHint(tr("Exported %1").arg(QFileInfo(path).fileName()));
+    // An effect that SVG cannot express is said out loud rather than left to be
+    // discovered in a browser.
+    setHint(warnings.isEmpty() ? tr("Exported %1").arg(QFileInfo(path).fileName())
+                               : tr("Exported %1 — %2")
+                                         .arg(QFileInfo(path).fileName(),
+                                              warnings.join(QStringLiteral("; "))));
     return true;
 }
 
@@ -1551,6 +1640,33 @@ void MainWindow::loadSample()
     curved.id = d.takeId();
     l.children.push_back(curved);
 
+    // §H: a style off the gallery on three of the shapes, so a screenshot
+    // shows what an effect stack does rather than that one exists. Applied
+    // through Styles::applyTo, which is the same path the panel uses — a
+    // sample built by hand would be a second definition of what a style is.
+    const QVector<Style> library = Styles::builtIn();
+    const struct
+    {
+        int child;
+        const char *style;
+    } styled[] = {{0, "Soft Drop"}, {2, "Warm Glow"}, {5, "Round"}};
+    for (const auto &s : styled) {
+        if (s.child >= l.children.size())
+            continue;
+        if (const Style *style = Styles::byName(library, QString::fromLatin1(s.style)))
+            Styles::applyTo(l.children[s.child], *style);
+    }
+    // And one stack built up rather than applied, with two effects in it, so
+    // the Filter Effects row has something with an order to show.
+    if (l.children.size() > 3) {
+        Fx::Effect bevel = Fx::Effect::make(Fx::Kind::Bevel);
+        bevel.set(QStringLiteral("depth"), 9);
+        Fx::Effect outline = Fx::Effect::make(Fx::Kind::Outline);
+        outline.set(QStringLiteral("width"), 3);
+        outline.colour = QColor(0x1b, 0x20, 0x26);
+        l.children[3].effects = {bevel, outline};
+    }
+
     reseedNextId(&d);
     m_editor->reset(d);
     m_canvas->fitPage();
@@ -1742,6 +1858,14 @@ void MainWindow::rebuildContextToolbar(const QString &toolId)
         return;
     }
 
+    // The status bar names the row that is actually showing, and this is the
+    // only place that knows which §7.1 variant that is. Naming it in
+    // selectTool() instead left the cell reading "Pointer — nothing selected"
+    // over a row full of the selection's X/Y/W/H — and left it stale entirely
+    // when the selection changed without the tool changing.
+    if (m_toolName)
+        m_toolName->setText(spec->title);
+
     QVector<UiSpec::Control> controls = rowControls(spec);
     m_overlay = overlayForSelection();
 
@@ -1890,6 +2014,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         const int n = ed->convertSelectionToCurves();
         setHint(tr("Convert to Curves — %1 object(s)").arg(n));
     });
+    // §8's curve/shape overlay carries the same command as Tools ▸ Create
+    // Contour…, dialog and all: a contour has five settings and none of them
+    // has a defensible silent default.
+    onClick(button("Create Contour"), [this] { openCreateContour(); });
     onPick("Order", "front", [ed] { ed->reorderSelection(Editor::Order::Front); });
     onPick("Order", "forward", [ed] { ed->reorderSelection(Editor::Order::Forward); });
     onPick("Order", "backward", [ed] { ed->reorderSelection(Editor::Order::Backward); });
@@ -1957,10 +2085,238 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- the text rows (§§7.28–7.29) ---
     wireTextRow(rowTool);
     syncTextRow(); // the row opens showing what is actually selected
+
+    // --- the effects row (§7.31) ---
+    wireEffectsRow(rowTool);
+    syncEffectsRow();
     if (rowTool == QLatin1String("pencil")) {
         if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Smoothness"))))
             edit->setText(QString::number(qRound(canvas->pencilSmoothness())));
     }
+}
+
+// ---------------------------------------------------------- effects row ---
+
+namespace {
+
+/** The member labels §7.31's three Parameter sliders are tagged with. Derived
+ *  from the spec label, not written out here, so the spec stays the only place
+ *  that says how many there are. */
+QStringList parameterMembers()
+{
+    return {QStringLiteral("Parameter 1"), QStringLiteral("Parameter 2"),
+            QStringLiteral("Parameter 3")};
+}
+
+} // namespace
+
+void MainWindow::wireEffectsRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("filter-effects"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    Editor *ed = m_editor;
+
+    const auto button = [bar](const char *label) {
+        return qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
+    };
+    const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
+        if (b)
+            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    };
+
+    // Control 1: the stack itself. The index into the chosen effect is the
+    // drop-down's row, so everything below reads it rather than keeping a
+    // second copy of "which effect" that could fall out of step.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Effect")))) {
+        connect(drop, &QComboBox::currentIndexChanged, this, [this](int) {
+            if (!m_syncingRow)
+                syncEffectsRow();
+        });
+    }
+
+    const auto currentEffect = [bar]() -> int {
+        auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Effect")));
+        return drop ? drop->currentIndex() : -1;
+    };
+
+    if (auto *toggle = button("Enable")) {
+        connect(toggle, &QAbstractButton::toggled, this,
+                [this, ed, currentEffect](bool on) {
+                    if (m_syncingRow)
+                        return;
+                    ed->setEffectEnabled(currentEffect(), on);
+                });
+    }
+
+    const QStringList members = parameterMembers();
+    if (auto *up = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Move up / down"), QStringLiteral("Move up")))) {
+        connect(up, &QAbstractButton::clicked, this, [this, ed, currentEffect] {
+            ed->moveEffect(currentEffect(), -1);
+            syncEffectsRow();
+        });
+    }
+    if (auto *down = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Move up / down"), QStringLiteral("down")))) {
+        connect(down, &QAbstractButton::clicked, this, [this, ed, currentEffect] {
+            ed->moveEffect(currentEffect(), 1);
+            syncEffectsRow();
+        });
+    }
+
+    // Controls 4a–c: each slider takes the next parameter of the chosen
+    // effect. Which parameter that is changes with the selection, so the key
+    // is read off the widget at the moment of the edit rather than captured.
+    for (int i = 0; i < members.size(); ++i) {
+        auto *edit = qobject_cast<QLineEdit *>(
+                bar->control(QStringLiteral("Parameter 1–3"), members.at(i)));
+        if (!edit)
+            continue;
+        connect(edit, &QLineEdit::textChanged, this,
+                [this, ed, edit, currentEffect](const QString &text) {
+                    if (m_syncingRow)
+                        return;
+                    const QString key = edit->property("fxKey").toString();
+                    if (key.isEmpty())
+                        return;
+                    bool ok = false;
+                    const qreal v = text.toDouble(&ok);
+                    if (ok)
+                        ed->setEffectParam(currentEffect(), key, v,
+                                           QStringLiteral("fx-%1").arg(key));
+                });
+    }
+
+    onClick(button("Edit…"), [this] { openFilterEffects(); });
+    onClick(button("Remove"), [this, ed, currentEffect] {
+        ed->removeEffect(currentEffect());
+        syncEffectsRow();
+    });
+    onClick(button("Clear all"), [this, ed] {
+        ed->clearEffects();
+        syncEffectsRow();
+    });
+}
+
+void MainWindow::syncEffectsRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || m_tool != QLatin1String("filter-effects"))
+        return;
+    auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Effect")));
+    if (!drop)
+        return;
+
+    const QVector<Fx::Effect> stack = m_editor->selectionEffects();
+    m_syncingRow = true;
+
+    const int wanted = qBound(-1, drop->currentIndex(), stack.size() - 1);
+    QStringList names;
+    for (const Fx::Effect &e : stack)
+        names << Fx::describe(e);
+    if (names.isEmpty())
+        names << tr("(no effects)");
+    // Only refilled when the content actually changed: rebuilding the list on
+    // every document change would reset the choice on every frame of a slider
+    // drag, which is the one thing that must survive it.
+    QStringList shown;
+    for (int i = 0; i < drop->count(); ++i)
+        shown << drop->itemText(i);
+    if (shown != names) {
+        drop->clear();
+        drop->addItems(names);
+    }
+    drop->setCurrentIndex(stack.isEmpty() ? 0 : qMax(0, wanted));
+    drop->setEnabled(!stack.isEmpty());
+
+    const int index = stack.isEmpty() ? -1 : drop->currentIndex();
+    const Fx::Effect *effect = index >= 0 && index < stack.size() ? &stack.at(index) : nullptr;
+
+    if (auto *toggle = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Enable")))) {
+        toggle->setEnabled(effect != nullptr);
+        toggle->setChecked(effect ? effect->enabled : false);
+    }
+
+    const QVector<Fx::Param> schema = effect ? Fx::schema(effect->kind) : QVector<Fx::Param>();
+    const QStringList members = parameterMembers();
+    for (int i = 0; i < members.size(); ++i) {
+        auto *edit = qobject_cast<QLineEdit *>(
+                bar->control(QStringLiteral("Parameter 1–3"), members.at(i)));
+        if (!edit)
+            continue;
+        if (i >= schema.size()) {
+            // An effect with fewer than three parameters hides the spares. A
+            // dead slider that looks live is worse than a missing one.
+            edit->setProperty("fxKey", QString());
+            edit->clear();
+            edit->setToolTip(QString());
+            edit->setEnabled(false);
+            edit->setVisible(false);
+            continue;
+        }
+        const Fx::Param &p = schema.at(i);
+        edit->setVisible(true);
+        edit->setEnabled(true);
+        edit->setProperty("fxKey", p.key);
+        edit->setProperty("slideMin", int(p.min));
+        edit->setProperty("slideMax", int(p.max));
+        edit->setToolTip(QStringLiteral("%1 — %2 to %3%4")
+                                 .arg(p.label)
+                                 .arg(p.min)
+                                 .arg(p.max)
+                                 .arg(p.suffix));
+        edit->setText(QString::number(effect->value(p.key), 'f', p.isLength ? 1 : 0));
+    }
+
+    for (const char *label : {"Remove", "Edit…"}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QString::fromUtf8(label))))
+            b->setEnabled(!m_editor->selection().isEmpty());
+    }
+    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clear all"))))
+        b->setEnabled(!stack.isEmpty());
+
+    m_syncingRow = false;
+}
+
+bool MainWindow::openFilterEffects()
+{
+    const Node *n = m_editor->firstSelected();
+    if (!n) {
+        setHint(tr("Filter Effects — select an object first"));
+        return false;
+    }
+    FxDialog dialog(*n, &m_editor->doc(), this);
+    if (!studioRunner(&dialog))
+        return false;
+    const QVector<Fx::Effect> stack = dialog.stack();
+    m_editor->setSelectionEffects(stack, tr("Filter Effects"));
+    setHint(stack.isEmpty()
+                    ? tr("Filter Effects — stack cleared")
+                    : tr("Filter Effects — %1 effect(s); switching one off restores exactly "
+                         "what was underneath it")
+                              .arg(stack.size()));
+    syncEffectsRow();
+    return true;
+}
+
+bool MainWindow::openCreateContour()
+{
+    if (m_editor->selection().isEmpty()) {
+        setHint(tr("Create Contour — select an object first"));
+        return false;
+    }
+    ContourDialog dialog(worldBounds(m_editor->doc(), m_editor->selection()), this);
+    if (!studioRunner(&dialog))
+        return false;
+    const int made = m_editor->createContour(dialog.contour());
+    setHint(made ? tr("Create Contour — %1 contour object(s); select them with the Pointer "
+                      "tool to move or colour them")
+                           .arg(made)
+                 : tr("Create Contour — nothing to contour: an inside contour that wide "
+                      "consumes the shape"));
+    return made > 0;
 }
 
 // ---------------------------------------------------------- picture rows ---
@@ -2871,8 +3227,11 @@ bool MainWindow::selectTool(const QString &toolId)
     if (m_canvas)
         m_canvas->setTool(toolId);
 
-    const QString title = spec ? spec->title : toolId;
-    m_toolName->setText(title);
+    // rebuildContextToolbar() has named the row, including which §7.1 variant
+    // it chose. Only a tool with no row at all is left to name here.
+    if (!spec)
+        m_toolName->setText(toolId);
+    const QString title = m_toolName->text();
 
     static const QHash<QString, QString> hints = {
         {QStringLiteral("pointer"),

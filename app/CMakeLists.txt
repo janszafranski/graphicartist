@@ -65,8 +65,12 @@ set(APP_SOURCES
     src/DocWidgets.h src/DocWidgets.cpp
     src/ContextBar.h src/ContextBar.cpp
     src/Studios.h src/Studios.cpp
+    src/FxDialog.h src/FxDialog.cpp
+    src/ContourDialog.h src/ContourDialog.cpp
     src/geom/Geom.h src/geom/Geom.cpp
+    src/doc/Effects.h src/doc/Effects.cpp
     src/doc/Doc.h src/doc/Doc.cpp
+    src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Raster.h src/doc/Raster.cpp
     src/doc/Trace.h src/doc/Trace.cpp

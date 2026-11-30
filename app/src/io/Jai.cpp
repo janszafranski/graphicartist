@@ -210,6 +210,75 @@ Stroke strokeFrom(const QJsonObject &o)
     return s;
 }
 
+// ---------------------------------------------------------------- effects ---
+// An effect writes its kind, its colour and only the parameters that differ
+// from the schema default (FORMATS §19). Two consequences worth the sentence:
+// a drop shadow left at its defaults is four keys rather than ten, and a
+// parameter a later build adds is absent here rather than wrong.
+
+QJsonObject effectJson(const Fx::Effect &e)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("kind"), Fx::kindName(e.kind));
+    if (!e.enabled)
+        o.insert(QStringLiteral("enabled"), false);
+    if (Fx::hasColour(e.kind) && e.colour.isValid())
+        o.insert(QStringLiteral("colour"), e.colour.name(QColor::HexArgb));
+    if (!e.params.isEmpty()) {
+        QJsonObject params;
+        for (auto it = e.params.constBegin(); it != e.params.constEnd(); ++it)
+            params.insert(it.key(), it.value());
+        o.insert(QStringLiteral("params"), params);
+    }
+    return o;
+}
+
+QJsonArray effectsJson(const QVector<Fx::Effect> &stack)
+{
+    QJsonArray a;
+    for (const Fx::Effect &e : stack)
+        a.append(effectJson(e));
+    return a;
+}
+
+QVector<Fx::Effect> effectsFrom(const QJsonArray &a, QStringList *warnings)
+{
+    QVector<Fx::Effect> out;
+    for (const QJsonValue &v : a) {
+        const QJsonObject o = v.toObject();
+        const QString name = o.value(QStringLiteral("kind")).toString();
+        Fx::Kind k;
+        if (!Fx::kindFromName(name, &k)) {
+            // An effect this build has never heard of is dropped with a note,
+            // not silently: the file still opens, and the person who saved it
+            // in a later build finds out what was lost.
+            if (warnings)
+                warnings->append(
+                        QStringLiteral("dropped an effect of unknown kind \"%1\"").arg(name));
+            continue;
+        }
+        Fx::Effect e = Fx::Effect::make(k);
+        e.enabled = o.value(QStringLiteral("enabled")).toBool(true);
+        if (const QString c = o.value(QStringLiteral("colour")).toString(); !c.isEmpty()) {
+            const QColor parsed(c);
+            if (parsed.isValid())
+                e.colour = parsed;
+        }
+        const QJsonObject params = o.value(QStringLiteral("params")).toObject();
+        for (auto it = params.constBegin(); it != params.constEnd(); ++it) {
+            // set() clamps to the schema, so a corrupt or out-of-range value
+            // cannot reach the renderer. An unknown key is kept as-is: it is
+            // worth nothing to this build but it survives a round trip.
+            if (Fx::param(k, it.key()))
+                e.set(it.key(), it.value().toDouble());
+            else
+                e.params.insert(it.key(), it.value().toDouble());
+        }
+        out.push_back(e);
+    }
+    return out;
+}
+
 
 // ------------------------------------------------------------------- text ---
 // Defaults are omitted on write and restored on read, as everywhere else here,
@@ -559,6 +628,10 @@ QJsonObject nodeJson(const Node &n)
     }
     if (!n.clip.isEmpty())
         o.insert(QStringLiteral("clip"), cmdsJson(n.clip));
+    if (!n.effects.isEmpty())
+        o.insert(QStringLiteral("effects"), effectsJson(n.effects));
+    if (!n.style.isEmpty())
+        o.insert(QStringLiteral("style"), n.style);
     return o;
 }
 
@@ -637,8 +710,51 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         break;
     }
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
+    n.effects = effectsFrom(o.value(QStringLiteral("effects")).toArray(), warnings);
+    n.style = o.value(QStringLiteral("style")).toString();
     *out = n;
     return true;
+}
+
+/** A My Styles entry (FORMATS §20). Only the parts the style declares are
+ *  written, which is also what the `sets` flags mean on the way back in:
+ *  the presence of the key *is* the flag, so the two cannot disagree. */
+QJsonObject styleJson(const Style &s)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), s.name);
+    if (!s.subcategory.isEmpty())
+        o.insert(QStringLiteral("subcategory"), s.subcategory);
+    if (s.setsFill)
+        o.insert(QStringLiteral("fill"), paintJson(s.fill));
+    if (s.setsStroke)
+        o.insert(QStringLiteral("stroke"), strokeJson(s.stroke));
+    if (s.setsEffects)
+        o.insert(QStringLiteral("effects"), effectsJson(s.effects));
+    return o;
+}
+
+Style styleFrom(const QJsonObject &o, QStringList *warnings)
+{
+    Style s;
+    s.name = o.value(QStringLiteral("name")).toString();
+    // The category is not read: a document's styles are My Styles by
+    // definition, and a file must not be able to invent a ninth category.
+    s.category = QStringLiteral("My Styles");
+    s.subcategory = o.value(QStringLiteral("subcategory")).toString(QStringLiteral("Mine"));
+    if (o.contains(QStringLiteral("fill"))) {
+        s.setsFill = true;
+        s.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
+    }
+    if (o.contains(QStringLiteral("stroke"))) {
+        s.setsStroke = true;
+        s.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+    }
+    if (o.contains(QStringLiteral("effects"))) {
+        s.setsEffects = true;
+        s.effects = effectsFrom(o.value(QStringLiteral("effects")).toArray(), warnings);
+    }
+    return s;
 }
 
 QJsonObject documentJson(const Document &d)
@@ -715,6 +831,12 @@ QJsonObject documentJson(const Document &d)
         for (const Page &p : d.masters)
             masters.append(pageJson(p));
         o.insert(QStringLiteral("masters"), masters);
+    }
+    if (!d.styles.isEmpty()) {
+        QJsonArray styles;
+        for (const Style &s : d.styles)
+            styles.append(styleJson(s));
+        o.insert(QStringLiteral("styles"), styles);
     }
     return o;
 }
@@ -880,6 +1002,11 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         d.pages.push_back(pageFrom(pv.toObject()));
     for (const QJsonValue &pv : o.value(QStringLiteral("masters")).toArray())
         d.masters.push_back(pageFrom(pv.toObject()));
+    for (const QJsonValue &sv : o.value(QStringLiteral("styles")).toArray()) {
+        const Style s = styleFrom(sv.toObject(), warnings);
+        if (!s.name.isEmpty())
+            d.styles.push_back(s);
+    }
     if (d.pages.isEmpty())
         d = Document::blank();
     // A master id that does not resolve is dropped rather than left dangling:

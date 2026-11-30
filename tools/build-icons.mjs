@@ -1725,6 +1725,106 @@ const ICONS = {
     ],
   ],
 
+
+  /* ============================== EFFECTS =============================== */
+  /* One per Fx::Kind. The silhouette has to say which effect it is at 16px
+   * with the accent tone dropped, so each one shows the *shape of the
+   * change* — ink outside the object, ink inside it, a softened edge — rather
+   * than a generic sparkle. */
+  "fx-drop-shadow": [
+    "fx",
+    "Drop Shadow",
+    "A blurred copy offset behind the object",
+    [r("af", 5, 5, 9, 9, 1), r("b", 2.5, 2.5, 9, 9, 1)],
+  ],
+  "fx-inner-shadow": [
+    "fx",
+    "Inner Shadow",
+    "A shadow inside the object's own edge",
+    [r("b", 2.5, 2.5, 11, 11, 1), p("af", "M3.5 3.5h9v2h-7v7h-2z")],
+  ],
+  "fx-outer-glow": [
+    "fx",
+    "Outer Glow",
+    "A soft halo outside the object",
+    [
+      c("b", 8, 8, 3.5),
+      p("a", "M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"),
+    ],
+  ],
+  "fx-inner-glow": [
+    "fx",
+    "Inner Glow",
+    "A soft halo inside the object's edge",
+    [c("b", 8, 8, 6), c("af", 8, 8, 2.4), c("a", 8, 8, 4.2, DASH)],
+  ],
+  "fx-bevel": [
+    "fx",
+    "Bevel",
+    "A lit edge that makes the object look raised",
+    [r("b", 2.5, 2.5, 11, 11, 1), p("af", "M3.5 3.5h9L10 6H6z"), p("a", "M6 10h4l2.5 2.5h-9z")],
+  ],
+  "fx-emboss": [
+    "fx",
+    "Emboss",
+    "A relief ridge along the object's edge",
+    [
+      l("b", 2.5, 10.5, 13.5, 10.5),
+      p("af", "M4 10 8 4l4 6z"),
+      l("a", 2.5, 13, 13.5, 13),
+    ],
+  ],
+  "fx-blur": [
+    "fx",
+    "Blur",
+    "Softens the whole object",
+    [c("bf", 8, 8, 3), c("a", 8, 8, 5, DASH), c("a", 8, 8, 6.9, DASH)],
+  ],
+  "fx-feather": [
+    "fx",
+    "Feather",
+    "Fades the object's edge away",
+    [
+      r("b", 2.5, 2.5, 11, 11, 1),
+      p("af", "M4 4h5v5H4z"),
+      p("a", "M10.5 4.5h2M10.5 7h2M4.5 10.5v2M7 10.5v2"),
+    ],
+  ],
+  "fx-outline": [
+    "fx",
+    "Outline",
+    "A band of colour round the object",
+    [r("a", 1.5, 1.5, 13, 13, 1), r("bf", 5, 5, 6, 6)],
+  ],
+  "fx-colour-fill": [
+    "fx",
+    "Colour Fill",
+    "Replaces the object's colour, keeping its shape",
+    [p("b", "M8 1.5 13 8l-5 6.5L3 8z"), p("af", "M8 3.4 11.6 8 8 12.6z")],
+  ],
+  "fx-reflection": [
+    "fx",
+    "Reflection",
+    "A fading mirror image below the object",
+    [p("bf", "M4 2h8v5H4z"), l("a", 2.5, 8.5, 13.5, 8.5), p("af", "M4.6 10h6.8v2.6H4.6z")],
+  ],
+  "fx-trail": [
+    "fx",
+    "Trail",
+    "Offset copies fading away behind the object",
+    [r("b", 9.5, 4.5, 5, 7, 1), r("a", 6, 5.5, 5, 5, 1), r("a", 2.5, 6.5, 5, 3, 1)],
+  ],
+  "fx-3d": [
+    "fx",
+    "3D",
+    "Lighting, bevel profile, texture and pattern depth",
+    [
+      p("b", "M8 1.5 14.5 5v6L8 14.5 1.5 11V5z"),
+      p("a", "M8 1.5 14.5 5 8 8.5 1.5 5z"),
+      l("a", 8, 8.5, 8, 14.5),
+    ],
+  ],
+
   "apply-both": [
     "mode",
     "Apply to line and fill",

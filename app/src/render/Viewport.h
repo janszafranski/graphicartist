@@ -24,6 +24,10 @@ struct Viewport
     }
 
     QPointF docToScreen(QPointF d) const { return (d - origin) * zoom; }
+    QRectF docToScreen(const QRectF &d) const
+    {
+        return QRectF(docToScreen(d.topLeft()), docToScreen(d.bottomRight())).normalized();
+    }
     QPointF screenToDoc(QPointF s) const { return origin + s / zoom; }
     QRectF screenToDoc(const QRectF &s) const
     {

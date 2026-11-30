@@ -118,6 +118,33 @@ private:
     bool m_everFilled = false;
 };
 
+/** §10.3's Styles panel gallery: 44px thumbnails of graphic styles, each drawn
+ *  on the one neutral preview shape so they are comparable.
+ *
+ *  The thumbnails go through `Scene::paintNode` — the same walk the canvas
+ *  uses — so a style's thumbnail cannot disagree with what applying it does,
+ *  which is the same argument the page thumbnails make. */
+class StyleGrid : public QListWidget
+{
+    Q_OBJECT
+public:
+    explicit StyleGrid(int cell, QWidget *parent = nullptr);
+
+    void setStyles(const QVector<Doc::Style> &styles);
+    const QVector<Doc::Style> &styles() const { return m_styles; }
+
+    /** The style under row @a index, or nullptr. */
+    const Doc::Style *styleAt(int index) const;
+
+Q_SIGNALS:
+    void styleChosen(const Doc::Style &s);
+
+private:
+    int m_cell;
+    QVector<Doc::Style> m_styles;
+    QVector<Doc::Style> m_shown;
+};
+
 /** §10.3's Transform panel anchor pad: the nine points a numeric resize or
  *  rotation can hold still. */
 class AnchorPad : public QWidget

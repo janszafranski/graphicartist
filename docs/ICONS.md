@@ -1,6 +1,6 @@
 # Icon set
 
-205 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
+231 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
 table in `tools/build-icons.mjs`; the SVG files in `assets/icons/` are generated
 from it.
 
@@ -22,11 +22,11 @@ Commit the table change and the regenerated SVGs together.
 
 ## 1. Why generated
 
-205 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
-two-tone class contract. A table enforces that; 205 separately hand-edited files
+231 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
+two-tone class contract. A table enforces that; 231 separately hand-edited files
 drift within a week. It also means a restyle — different stroke weight, a
 three-tone variant for a high-contrast theme, a 20px grid for the Comfortable
-density mode — is one change to the emitter rather than 205 edits.
+density mode — is one change to the emitter rather than 231 edits.
 
 The builder emits three things into `assets/icons/`:
 
@@ -119,8 +119,17 @@ what makes that safe.
 | `align-` | 8 | align and distribute |
 | `text-` | 14 | character, paragraph, list and text-flow controls |
 | `panel-` | 20 | one per Studio panel, used on the dock tab strip |
-| `act-` | 47 | panel actions, page/frame navigation, view toggles, studio launchers |
-| `mode-` | 16 | members of `radio` runs on the context toolbar: pen creation modes, brush and eraser nibs, connector types, vertical alignment, linked/embedded pictures |
+| `act-` | 52 | panel actions, page/frame navigation, view toggles, studio launchers |
+| `mode-` | 24 | members of `radio` runs on the context toolbar: pen creation modes, brush and eraser nibs, connector types, vertical alignment, linked/embedded pictures |
+| `fx-` | 13 | one per `Fx::Kind` — the Filter Effects dialog's Add menu and its stack list |
+
+An `fx-` icon's id is **derived** from the effect's file-format name rather
+than listed anywhere — `Fx::kindIcon()` turns `dropShadow` into
+`fx-drop-shadow` — so a kind cannot exist without an icon id, and a kind whose
+icon file is missing shows up as the dialog falling back to a text-only entry.
+Each one has to say *the shape of the change* at 16px with the accent tone
+dropped — ink outside the object, ink inside it, a softened edge — because a
+set of thirteen generic sparkles is a set of one icon.
 
 A `mode-` icon exists because a `radio` run is a *choice between siblings*: its
 members have to be distinguishable from each other at 16px, which a generic

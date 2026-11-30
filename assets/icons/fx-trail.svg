@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Trail" shape-rendering="geometricPrecision"><title>Trail</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="b" x="9.5" y="4.5" width="5" height="7" rx="1"/><rect class="a" x="6" y="5.5" width="5" height="5" rx="1"/><rect class="a" x="2.5" y="6.5" width="5" height="3" rx="1"/></svg>

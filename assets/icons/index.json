@@ -1296,6 +1296,84 @@
     "hint": "Gives the whole picture back"
   },
   {
+    "name": "fx-drop-shadow",
+    "category": "fx",
+    "label": "Drop Shadow",
+    "hint": "A blurred copy offset behind the object"
+  },
+  {
+    "name": "fx-inner-shadow",
+    "category": "fx",
+    "label": "Inner Shadow",
+    "hint": "A shadow inside the object's own edge"
+  },
+  {
+    "name": "fx-outer-glow",
+    "category": "fx",
+    "label": "Outer Glow",
+    "hint": "A soft halo outside the object"
+  },
+  {
+    "name": "fx-inner-glow",
+    "category": "fx",
+    "label": "Inner Glow",
+    "hint": "A soft halo inside the object's edge"
+  },
+  {
+    "name": "fx-bevel",
+    "category": "fx",
+    "label": "Bevel",
+    "hint": "A lit edge that makes the object look raised"
+  },
+  {
+    "name": "fx-emboss",
+    "category": "fx",
+    "label": "Emboss",
+    "hint": "A relief ridge along the object's edge"
+  },
+  {
+    "name": "fx-blur",
+    "category": "fx",
+    "label": "Blur",
+    "hint": "Softens the whole object"
+  },
+  {
+    "name": "fx-feather",
+    "category": "fx",
+    "label": "Feather",
+    "hint": "Fades the object's edge away"
+  },
+  {
+    "name": "fx-outline",
+    "category": "fx",
+    "label": "Outline",
+    "hint": "A band of colour round the object"
+  },
+  {
+    "name": "fx-colour-fill",
+    "category": "fx",
+    "label": "Colour Fill",
+    "hint": "Replaces the object's colour, keeping its shape"
+  },
+  {
+    "name": "fx-reflection",
+    "category": "fx",
+    "label": "Reflection",
+    "hint": "A fading mirror image below the object"
+  },
+  {
+    "name": "fx-trail",
+    "category": "fx",
+    "label": "Trail",
+    "hint": "Offset copies fading away behind the object"
+  },
+  {
+    "name": "fx-3d",
+    "category": "fx",
+    "label": "3D",
+    "hint": "Lighting, bevel profile, texture and pattern depth"
+  },
+  {
     "name": "apply-both",
     "category": "mode",
     "label": "Apply to line and fill",

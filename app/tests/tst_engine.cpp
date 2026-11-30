@@ -11,6 +11,8 @@
 
 #include "doc/Curve.h"
 #include "doc/Doc.h"
+#include "doc/Effects.h"
+#include "doc/Styles.h"
 #include "doc/Raster.h"
 #include "doc/Trace.h"
 #include "doc/Editor.h"
@@ -356,6 +358,29 @@ private slots:
     void autoTraceTurnsAShapeIntoACurveOverTheSamePixels();
     void autoTraceFindsAHoleAndOrdersRegionsLargestFirst();
     void autoTraceLogoProfileSeparatesTheColours();
+
+    // ---------------------------------------------------------- effects ---
+    void theBlurSpreadsInkWithoutMovingItsCentre();
+    void theDistanceFieldIsSignedAndExact();
+    void everyEffectKindChangesThePixelsItClaimsTo();
+    void aDropShadowLandsOnTheSideItsAngleSays();
+    void anInsideOnlyEffectNeverPaintsOutsideTheObject();
+    void disablingAnEffectRestoresExactlyWhatWasThere();
+    void reorderingTheStackChangesTheResult();
+    void theStackIsPaddedEnoughForTheEffectToFit();
+    void anEffectScalesWithItsObjectAndItsZoom();
+    void effectsRoundTripThroughJaiAndAnUnknownOneIsDropped();
+    void effectParametersAreClampedToTheirSchema();
+    void svgExportsTheFiveEffectsItCanAndNamesTheRest();
+    void aGraphicStyleWritesOnlyThePartsItDeclares();
+    void detachingAStyleChangesNothingYouCanSee();
+    void myStylesTravelWithTheDocument();
+    void theTwoStylePanelSlidersEditOneEffectEach();
+    void resizingWithoutScalingEffectsKeepsTheShadow();
+    void hitTestingIgnoresAnEffect();
+    void createContourTiersTheStepsAndStacksThemSoEachShows();
+    void aContourOnTextFollowsItsGlyphsAndNotItsBox();
+    void anInsideContourWiderThanTheShapeMakesNothing();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -4088,6 +4113,796 @@ void EngineTest::autoTraceLogoProfileSeparatesTheColours()
     photo.colours = 8;
     photo.minArea = 3;
     QVERIFY(Trace::regions(ramp, photo).size() >= 4);
+}
+
+
+// ---------------------------------------------------------------- effects ---
+//
+// FEATURE-PARITY §H, UI-SPEC §7.31, FORMATS §19. The rules worth pinning are
+// the ones that are invisible when they break: a blur that drifts, a shadow on
+// the wrong side, an inside-only effect that leaks, padding that clips the
+// artwork it was meant to protect, and a parameter that stops scaling with the
+// object it belongs to.
+
+namespace {
+
+/** A rectangle's artwork on a transparent layer, with @a pad of room round it —
+ *  what the renderer hands Fx::apply. */
+QImage inkedLayer(int w, int h, int pad, const QColor &colour = QColor(0x20, 0x60, 0xc0))
+{
+    QImage img(w + pad * 2, h + pad * 2, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.setPen(Qt::NoPen);
+    p.setBrush(colour);
+    p.drawRect(QRect(pad, pad, w, h));
+    return img;
+}
+
+/** Total alpha, as a weight: the one measure that catches "the effect did
+ *  nothing" and "the effect ate the artwork" with the same number. */
+qreal totalAlpha(const QImage &img)
+{
+    qreal sum = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        const QRgb *s = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+        for (int x = 0; x < img.width(); ++x)
+            sum += qAlpha(s[x]) / 255.0;
+    }
+    return sum;
+}
+
+/** The alpha-weighted centre of an image, for "did it move?". */
+QPointF inkCentre(const QImage &img)
+{
+    qreal sx = 0, sy = 0, w = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        const QRgb *s = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            const qreal a = qAlpha(s[x]) / 255.0;
+            sx += x * a;
+            sy += y * a;
+            w += a;
+        }
+    }
+    return w > 0 ? QPointF(sx / w, sy / w) : QPointF();
+}
+
+/** Alpha outside the artwork box — what an inside-only effect must leave at 0. */
+qreal alphaOutside(const QImage &img, const QRect &artwork)
+{
+    qreal sum = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        const QRgb *s = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            if (!artwork.contains(x, y))
+                sum += qAlpha(s[x]) / 255.0;
+        }
+    }
+    return sum;
+}
+
+Fx::Effect effectWith(Fx::Kind k, const QVector<QPair<QString, qreal>> &params)
+{
+    Fx::Effect e = Fx::Effect::make(k);
+    for (const auto &p : params)
+        e.set(p.first, p.second);
+    return e;
+}
+
+/** Render @a n through the real scene walk at @a scale, which is the only way
+ *  to test that the renderer's wrapper and the effect agree. */
+QImage renderNode(const Doc::Node &n, QSize size, qreal scale)
+{
+    QImage out(size, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    Scene::paintNode(&p, n, Geom::scale(scale, scale));
+    return out;
+}
+
+} // namespace
+
+void EngineTest::theBlurSpreadsInkWithoutMovingItsCentre()
+{
+    const QImage before = inkedLayer(40, 40, 30);
+    QImage after = before;
+    Fx::blur(after, 10);
+
+    // A blur conserves ink and keeps its centre. Both have to hold: a box pass
+    // that is off by half a pixel per iteration drifts, and that drift is
+    // exactly what makes a shadow crawl as you zoom.
+    QVERIFY(qAbs(totalAlpha(after) - totalAlpha(before)) / totalAlpha(before) < 0.02);
+    const QPointF moved = inkCentre(after) - inkCentre(before);
+    QVERIFY2(std::hypot(moved.x(), moved.y()) < 0.6,
+             qPrintable(QStringLiteral("the blur moved the ink by (%1, %2)")
+                                .arg(moved.x())
+                                .arg(moved.y())));
+
+    // And it really spread: the corner pixel of the artwork is no longer solid.
+    QCOMPARE(qAlpha(before.pixel(30, 30)), 255);
+    QVERIFY(qAlpha(after.pixel(30, 30)) < 200);
+}
+
+void EngineTest::theDistanceFieldIsSignedAndExact()
+{
+    // A 40×40 square with 30px of padding: the field's value is checkable by
+    // hand everywhere, which a blur-threshold approximation would fail.
+    const QImage img = inkedLayer(40, 40, 30);
+    const QVector<float> d = Fx::distanceField(img);
+    const int w = img.width();
+    const auto at = [&](int x, int y) { return qreal(d.at(size_t(y) * w + x)); };
+
+    // Dead centre of the square: 20px in from the nearest edge.
+    QVERIFY(qAbs(at(50, 50) + 20) < 1.2);
+    // 10px outside the left edge, level with the middle.
+    QVERIFY(qAbs(at(20, 50) - 10) < 1.2);
+    // The edge itself crosses zero.
+    QVERIFY(qAbs(at(30, 50)) < 1.2);
+    // The corner is a diagonal distance, not an axis one — the thing a
+    // separable *max* would get wrong and a true Euclidean transform does not.
+    QVERIFY2(qAbs(at(20, 20) - std::hypot(10.0, 10.0)) < 1.5,
+             qPrintable(QStringLiteral("corner distance %1, expected %2")
+                                .arg(at(20, 20))
+                                .arg(std::hypot(10.0, 10.0))));
+}
+
+void EngineTest::everyEffectKindChangesThePixelsItClaimsTo()
+{
+    // Every kind the menu offers, applied at its defaults, must do something.
+    // An effect that is in the list and changes nothing is the worst kind of
+    // feature: it looks implemented.
+    const QRectF artwork(30, 30, 40, 40);
+    for (Fx::Kind k : Fx::allKinds()) {
+        const QImage before = inkedLayer(40, 40, 30);
+        QImage after = before;
+        Fx::apply(after, {Fx::Effect::make(k)}, 1.0, artwork);
+        QVERIFY2(after != before,
+                 qPrintable(QStringLiteral("%1 changed nothing").arg(Fx::kindName(k))));
+        // And it must not simply erase the object.
+        QVERIFY2(totalAlpha(after) > totalAlpha(before) * 0.25,
+                 qPrintable(QStringLiteral("%1 destroyed the artwork").arg(Fx::kindName(k))));
+    }
+}
+
+void EngineTest::aDropShadowLandsOnTheSideItsAngleSays()
+{
+    // 0° is to the right and angles increase anticlockwise, so a shadow at 0°
+    // falls to the right and one at 180° to the left. Getting the y sign wrong
+    // is silent: the shadow still looks like a shadow, just lit from the floor.
+    const QRectF artwork(40, 40, 40, 40);
+    struct Case
+    {
+        qreal angle;
+        int dx;
+        int dy;
+    };
+    for (const Case &c : {Case{0, 1, 0}, Case{90, 0, -1}, Case{180, -1, 0}, Case{270, 0, 1}}) {
+        QImage img = inkedLayer(40, 40, 40);
+        Fx::apply(img,
+                  {effectWith(Fx::Kind::DropShadow,
+                              {{QStringLiteral("blur"), 0},
+                               {QStringLiteral("distance"), 20},
+                               {QStringLiteral("angle"), c.angle},
+                               {QStringLiteral("opacity"), 100}})},
+                  1.0, artwork);
+        // The artwork is 40px wide at [40, 79]; shifted 20 along the angle it
+        // covers [60, 99]. 30 from the centre is inside the shadow and outside
+        // the object on that side, and 30 the other way is in neither.
+        const QPoint shadowAt(60 + c.dx * 30, 60 + c.dy * 30);
+        const QPoint opposite(60 - c.dx * 30, 60 - c.dy * 30);
+        QVERIFY2(qAlpha(img.pixel(shadowAt)) > 120,
+                 qPrintable(QStringLiteral("no shadow at %1° where there should be")
+                                    .arg(c.angle)));
+        QVERIFY2(qAlpha(img.pixel(opposite)) < 20,
+                 qPrintable(QStringLiteral("shadow at %1° fell on both sides").arg(c.angle)));
+    }
+}
+
+void EngineTest::anInsideOnlyEffectNeverPaintsOutsideTheObject()
+{
+    // Fx::padding() allocates nothing for these six, so if one of them painted
+    // outside the object it would be clipped by its own layer — which looks
+    // like a hard edge round the artwork rather than like a bug.
+    const QRect box(30, 30, 40, 40);
+    const QRectF artwork(box);
+    for (Fx::Kind k : {Fx::Kind::InnerShadow, Fx::Kind::InnerGlow, Fx::Kind::Bevel,
+                       Fx::Kind::Emboss, Fx::Kind::Feather, Fx::Kind::ColourFill}) {
+        QImage img = inkedLayer(40, 40, 30);
+        Fx::apply(img, {Fx::Effect::make(k)}, 1.0, artwork);
+        QVERIFY2(alphaOutside(img, box) < 1.0,
+                 qPrintable(QStringLiteral("%1 painted outside the object").arg(Fx::kindName(k))));
+        QCOMPARE(Fx::padding({Fx::Effect::make(k)}, QSizeF(40, 40)), QMarginsF(0, 0, 0, 0));
+    }
+}
+
+void EngineTest::disablingAnEffectRestoresExactlyWhatWasThere()
+{
+    // The whole claim of a live stack: switching an effect off is not an
+    // approximate undo, it is the artwork that was underneath it.
+    const QRectF artwork(30, 30, 40, 40);
+    const QImage plain = inkedLayer(40, 40, 30);
+
+    Fx::Effect shadow = Fx::Effect::make(Fx::Kind::DropShadow);
+    QImage on = plain;
+    Fx::apply(on, {shadow}, 1.0, artwork);
+    QVERIFY(on != plain);
+
+    shadow.enabled = false;
+    QImage off = plain;
+    Fx::apply(off, {shadow}, 1.0, artwork);
+    QCOMPARE(off, plain);
+
+    // And active() must say so, or the renderer would still allocate a layer
+    // and go round the whole offscreen path for nothing.
+    QVERIFY(!Fx::active({shadow}));
+    QVERIFY(Fx::active({Fx::Effect::make(Fx::Kind::Blur)}));
+}
+
+void EngineTest::reorderingTheStackChangesTheResult()
+{
+    // "Reorderable" has to mean the order matters, or it is a list with a
+    // decorative pair of arrows. Blur-then-outline traces the blurred shape;
+    // outline-then-blur blurs the outline.
+    const QRectF artwork(40, 40, 40, 40);
+    const QVector<Fx::Effect> blurThenOutline = {
+            effectWith(Fx::Kind::Blur, {{QStringLiteral("radius"), 6}}),
+            effectWith(Fx::Kind::Outline, {{QStringLiteral("width"), 4}})};
+    const QVector<Fx::Effect> outlineThenBlur = {blurThenOutline.at(1), blurThenOutline.at(0)};
+
+    QImage a = inkedLayer(40, 40, 40);
+    QImage b = a;
+    Fx::apply(a, blurThenOutline, 1.0, artwork);
+    Fx::apply(b, outlineThenBlur, 1.0, artwork);
+    QVERIFY(a != b);
+}
+
+void EngineTest::theStackIsPaddedEnoughForTheEffectToFit()
+{
+    // Padding is computed before the layer is allocated, so it cannot be
+    // measured from the result. It can be checked against it: whatever the
+    // effect paints must land strictly inside the padded layer, or the padding
+    // is clipping the thing it exists to protect.
+    struct Case
+    {
+        Fx::Kind kind;
+        const char *key;
+        qreal value;
+    };
+    for (const Case &c : {Case{Fx::Kind::DropShadow, "distance", 30},
+                          Case{Fx::Kind::OuterGlow, "radius", 20},
+                          Case{Fx::Kind::Blur, "radius", 14},
+                          Case{Fx::Kind::Outline, "width", 12},
+                          Case{Fx::Kind::Trail, "distance", 10},
+                          Case{Fx::Kind::Reflection, "length", 80}}) {
+        const Fx::Effect e =
+                effectWith(c.kind, {{QString::fromLatin1(c.key), c.value}});
+        const QMarginsF pad = Fx::padding({e}, QSizeF(40, 40));
+        // Two pixels of slack beyond the padding on every side, so the clear
+        // ring below is testing the *effect's* reach: a side the effect cannot
+        // paint on is padded by 0, and the artwork itself would otherwise be
+        // sitting on the layer's edge.
+        constexpr int kSlack = 2;
+        const QRect artwork(int(std::ceil(pad.left())) + kSlack,
+                            int(std::ceil(pad.top())) + kSlack, 40, 40);
+        QImage img(40 + int(std::ceil(pad.left() + pad.right())) + kSlack * 2,
+                   40 + int(std::ceil(pad.top() + pad.bottom())) + kSlack * 2,
+                   QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0x20, 0x60, 0xc0));
+            p.drawRect(artwork);
+        }
+        Fx::apply(img, {e}, 1.0, QRectF(artwork));
+
+        // Nothing on the outermost ring of the layer: one clear pixel all the
+        // way round is the proof that nothing was cut off.
+        for (int x = 0; x < img.width(); ++x) {
+            QVERIFY2(qAlpha(img.pixel(x, 0)) == 0 && qAlpha(img.pixel(x, img.height() - 1)) == 0,
+                     qPrintable(QStringLiteral("%1 reached the top or bottom edge")
+                                        .arg(Fx::kindName(c.kind))));
+        }
+        for (int y = 0; y < img.height(); ++y) {
+            QVERIFY2(qAlpha(img.pixel(0, y)) == 0 && qAlpha(img.pixel(img.width() - 1, y)) == 0,
+                     qPrintable(QStringLiteral("%1 reached the left or right edge")
+                                        .arg(Fx::kindName(c.kind))));
+        }
+    }
+}
+
+void EngineTest::anEffectScalesWithItsObjectAndItsZoom()
+{
+    // An effect parameter is a document length, so a 10px shadow has to be 10
+    // document pixels at any zoom. The failure is a shadow that detaches from
+    // its object as you zoom in, which is unmistakable on screen and invisible
+    // to any test that only renders at 1:1.
+    Doc::Node n;
+    n.type = Doc::NodeType::Rect;
+    n.w = 40;
+    n.h = 40;
+    n.t = Geom::translate(40, 40);
+    n.fill = Doc::Paint::solid(QColor(0x20, 0x60, 0xc0));
+    n.stroke.paint = Doc::Paint::none();
+    n.effects = {effectWith(Fx::Kind::DropShadow,
+                            {{QStringLiteral("blur"), 0},
+                             {QStringLiteral("distance"), 10},
+                             {QStringLiteral("angle"), 0},
+                             {QStringLiteral("opacity"), 100}})};
+
+    // At 1× the object covers [40, 80] in both axes and the shadow's right edge
+    // is at 40+40+10 = 90; at 2× those double to [80, 160] and 180. The probes
+    // are on the object's own mid-line, which is the only place the shadow is.
+    const QImage one = renderNode(n, QSize(140, 140), 1.0);
+    const QImage two = renderNode(n, QSize(260, 260), 2.0);
+    QVERIFY(qAlpha(one.pixel(88, 60)) > 100);  // inside the shadow
+    QVERIFY(qAlpha(one.pixel(95, 60)) < 20);   // past it
+    QVERIFY2(qAlpha(two.pixel(176, 120)) > 100,
+             "the shadow did not scale with the zoom");
+    QVERIFY2(qAlpha(two.pixel(190, 120)) < 20,
+             "the shadow overshot at 2x, so it is being scaled twice");
+}
+
+void EngineTest::effectsRoundTripThroughJaiAndAnUnknownOneIsDropped()
+{
+    Doc::Document d = Doc::Document::blank();
+    Doc::Node n;
+    n.id = d.takeId();
+    n.type = Doc::NodeType::Rect;
+    n.w = 60;
+    n.h = 40;
+    n.effects = {effectWith(Fx::Kind::DropShadow,
+                            {{QStringLiteral("blur"), 7.5}, {QStringLiteral("angle"), 200}}),
+                 Fx::Effect::make(Fx::Kind::ThreeD)};
+    n.effects[1].enabled = false;
+    n.effects[1].colour = QColor(0x11, 0x22, 0x33, 0x44);
+    n.style = QStringLiteral("Soft Drop");
+    d.pages[0].layers[0].children.push_back(n);
+
+    QString error;
+    QStringList warnings;
+    Doc::Document back;
+    QVERIFY(Jai::read(Jai::write(d, {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const Doc::Node &r = back.pages[0].layers[0].children.at(0);
+    QCOMPARE(r.effects, n.effects);
+    QCOMPARE(r.style, n.style);
+    // The sparse write is the point: a default is absent from the file and
+    // restored by the schema, so the two sides have to agree on what it is.
+    QVERIFY(!r.effects.at(0).params.contains(QStringLiteral("opacity")));
+    QCOMPARE(r.effects.at(0).value(QStringLiteral("opacity")),
+             Fx::param(Fx::Kind::DropShadow, QStringLiteral("opacity"))->def);
+
+    // An effect from a later build is dropped with a note rather than
+    // silently, and the rest of the file still opens (FORMATS §4).
+    QByteArray bytes = Jai::write(d, {});
+    QString zipError;
+    QMap<QString, QByteArray> parts = Zip::read(bytes, &zipError);
+    QVERIFY2(zipError.isEmpty(), qPrintable(zipError));
+    QByteArray json = parts.value(QStringLiteral("document.json"));
+    json.replace("\"dropShadow\"", "\"holographic\"");
+    parts.insert(QStringLiteral("document.json"), json);
+    QVector<QPair<QString, QByteArray>> entries;
+    for (auto it = parts.cbegin(); it != parts.cend(); ++it)
+        entries.push_back(qMakePair(it.key(), it.value()));
+    Doc::Document partial;
+    warnings.clear();
+    QVERIFY(Jai::read(Zip::write(entries), &partial, nullptr, &error, &warnings));
+    QCOMPARE(partial.pages[0].layers[0].children.at(0).effects.size(), 1);
+    QVERIFY(warnings.join(QLatin1Char(' ')).contains(QStringLiteral("holographic")));
+}
+
+void EngineTest::effectParametersAreClampedToTheirSchema()
+{
+    // set() is the only way in, and it clamps — so a corrupt file, a wild
+    // slider or an arithmetic slip cannot reach the renderer with a blur
+    // radius of 10,000 and freeze the window.
+    Fx::Effect e = Fx::Effect::make(Fx::Kind::Blur);
+    const Fx::Param *p = Fx::param(Fx::Kind::Blur, QStringLiteral("radius"));
+    QVERIFY(p);
+    e.set(QStringLiteral("radius"), 1e9);
+    QCOMPARE(e.value(QStringLiteral("radius")), p->max);
+    e.set(QStringLiteral("radius"), -500);
+    QCOMPARE(e.value(QStringLiteral("radius")), p->min);
+
+    // An unknown key reads 0 rather than asserting, and reset() goes back to
+    // the schema rather than to zero.
+    QCOMPARE(e.value(QStringLiteral("nosuch")), 0.0);
+    e.reset();
+    QCOMPARE(e.value(QStringLiteral("radius")), p->def);
+
+    // Every kind declares at least one parameter, or §7.31's row would have
+    // nothing to show for it.
+    for (Fx::Kind k : Fx::allKinds())
+        QVERIFY2(!Fx::schema(k).isEmpty(), qPrintable(Fx::kindName(k)));
+}
+
+void EngineTest::svgExportsTheFiveEffectsItCanAndNamesTheRest()
+{
+    Doc::Document d = Doc::Document::blank();
+    const auto add = [&d](Fx::Kind k) {
+        Doc::Node n;
+        n.id = d.takeId();
+        n.type = Doc::NodeType::Rect;
+        n.w = 40;
+        n.h = 30;
+        n.effects = {Fx::Effect::make(k)};
+        d.pages[0].layers[0].children.push_back(n);
+    };
+    for (Fx::Kind k : {Fx::Kind::Blur, Fx::Kind::DropShadow, Fx::Kind::OuterGlow,
+                       Fx::Kind::ColourFill, Fx::Kind::Outline})
+        add(k);
+
+    QStringList warnings;
+    QString svg = QString::fromUtf8(Svg::write(d, &warnings));
+    QVERIFY(svg.contains(QStringLiteral("feGaussianBlur")));
+    QVERIFY(svg.contains(QStringLiteral("feDropShadow")));
+    QVERIFY(svg.contains(QStringLiteral("feMorphology")));
+    QVERIFY(svg.contains(QStringLiteral("filter=\"url(#fx")));
+    // The filter region has to be widened or every shadow is clipped by it.
+    QVERIFY(svg.contains(QStringLiteral("width=\"200%\"")));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char(';'))));
+
+    // The eight that have no SVG equivalent are named, not approximated.
+    add(Fx::Kind::Bevel);
+    warnings.clear();
+    svg = QString::fromUtf8(Svg::write(d, &warnings));
+    QCOMPARE(warnings.size(), 1);
+    QVERIFY(warnings.first().contains(QStringLiteral("Bevel")));
+
+    // And equal stacks share one definition, as equal gradients do.
+    Doc::Document two = Doc::Document::blank();
+    for (int i = 0; i < 2; ++i) {
+        Doc::Node n;
+        n.id = two.takeId();
+        n.type = Doc::NodeType::Rect;
+        n.w = 10;
+        n.h = 10;
+        n.effects = {Fx::Effect::make(Fx::Kind::Blur)};
+        two.pages[0].layers[0].children.push_back(n);
+    }
+    const QString shared = QString::fromUtf8(Svg::write(two));
+    QCOMPARE(shared.count(QStringLiteral("<filter")), 1);
+}
+
+void EngineTest::aGraphicStyleWritesOnlyThePartsItDeclares()
+{
+    // The three `sets` flags are what make a style composable: a Shadows style
+    // over a red object has to leave it red, or the gallery is a set of
+    // repaints rather than a set of styles.
+    Doc::Node n;
+    n.type = Doc::NodeType::Rect;
+    n.w = 40;
+    n.h = 40;
+    n.fill = Doc::Paint::solid(QColor(0xd0, 0x20, 0x20));
+
+    const QVector<Doc::Style> all = Styles::builtIn();
+    const Doc::Style *shadow = Styles::byName(all, QStringLiteral("Soft Drop"));
+    QVERIFY(shadow);
+    QVERIFY(!shadow->setsFill);
+    Styles::applyTo(n, *shadow);
+    QCOMPARE(n.fill.colour, QColor(0xd0, 0x20, 0x20));
+    QCOMPARE(n.effects.size(), 1);
+    QCOMPARE(n.style, shadow->name);
+
+    // A compound style does set the fill, and says so.
+    const Doc::Style *glass = Styles::byName(all, QStringLiteral("Glass Button"));
+    QVERIFY(glass);
+    QVERIFY(glass->setsFill);
+    Styles::applyTo(n, *glass);
+    QVERIFY(n.fill.colour != QColor(0xd0, 0x20, 0x20));
+
+    // Every category §10.3 names is present and every style in the library is
+    // reachable by name — a gallery entry nothing can look up is a dead cell.
+    const QStringList categories = Styles::categories(all);
+    for (const QString &want : {QStringLiteral("3D"), QStringLiteral("Bevels"),
+                                QStringLiteral("Blurs"), QStringLiteral("Edges"),
+                                QStringLiteral("Shadows"), QStringLiteral("Instant Effects"),
+                                QStringLiteral("Textures")})
+        QVERIFY2(categories.contains(want), qPrintable(want));
+    for (const Doc::Style &s : all) {
+        QVERIFY(!s.name.isEmpty());
+        QCOMPARE(Styles::byName(all, s.name)->name, s.name);
+    }
+}
+
+void EngineTest::detachingAStyleChangesNothingYouCanSee()
+{
+    Editor ed;
+    Doc::Node n;
+    n.type = Doc::NodeType::Rect;
+    n.w = 60;
+    n.h = 40;
+    const int id = ed.addNode(n, QStringLiteral("Rect"));
+    ed.select(id);
+
+    const Doc::Style *style = Styles::byName(Styles::builtIn(), QStringLiteral("Bold Outline"));
+    QVERIFY(style);
+    ed.applyStyle(*style);
+    QCOMPARE(Doc::find(ed.doc(), id)->style, style->name);
+    const QVector<Fx::Effect> look = Doc::find(ed.doc(), id)->effects;
+    QVERIFY(!look.isEmpty());
+
+    ed.detachStyle();
+    QVERIFY(Doc::find(ed.doc(), id)->style.isEmpty());
+    QCOMPARE(Doc::find(ed.doc(), id)->effects, look);
+
+    // An effect on a *group* belongs to the group, not to each child — one
+    // shadow cast by the whole group. This is the one appearance edit that
+    // deliberately does not reach a group's leaves.
+    Doc::Node child;
+    child.type = Doc::NodeType::Rect;
+    child.w = 20;
+    child.h = 20;
+    const int other = ed.addNode(child, QStringLiteral("Rect"));
+    ed.setSelection({id, other});
+    ed.groupSelection();
+    const int group = ed.selection().first();
+    ed.addEffect(Fx::Kind::Blur);
+    QCOMPARE(Doc::find(ed.doc(), group)->effects.size(), 1);
+    for (const Doc::Node &c : Doc::find(ed.doc(), group)->children) {
+        for (const Fx::Effect &e : c.effects)
+            QVERIFY2(e.kind != Fx::Kind::Blur, "the group's blur reached a child");
+    }
+}
+
+void EngineTest::myStylesTravelWithTheDocument()
+{
+    Editor ed;
+    Doc::Node n;
+    n.type = Doc::NodeType::Rect;
+    n.w = 40;
+    n.h = 40;
+    n.fill = Doc::Paint::solid(QColor(0x30, 0x90, 0x50));
+    const int id = ed.addNode(n, QStringLiteral("Rect"));
+    ed.select(id);
+    ed.addEffect(Fx::Kind::OuterGlow);
+    QVERIFY(ed.addStyleFromSelection(QStringLiteral("Mine")));
+    QCOMPARE(ed.doc().styles.size(), 1);
+    QCOMPARE(Doc::find(ed.doc(), id)->style, QStringLiteral("Mine"));
+
+    // Saving the same name again replaces rather than duplicating: two gallery
+    // cells with one name is a cell you cannot address. And replacing it with
+    // an identical style is a no-op, so it lands no undo entry — the general
+    // rule in Editor::apply(), which is worth pinning here because "Add" is
+    // the kind of verb that sounds like it always changes something.
+    const int entries = ed.undoStack()->index();
+    QVERIFY(ed.addStyleFromSelection(QStringLiteral("Mine")));
+    QCOMPARE(ed.doc().styles.size(), 1);
+    QCOMPARE(ed.undoStack()->index(), entries);
+
+    QString error;
+    Doc::Document back;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr));
+    QCOMPARE(back.styles.size(), 1);
+    QCOMPARE(back.styles.first().name, QStringLiteral("Mine"));
+    QVERIFY(back.styles.first().setsEffects);
+    QCOMPARE(back.styles.first().effects.size(), 1);
+    // A file cannot invent a ninth category.
+    QCOMPARE(back.styles.first().category, QStringLiteral("My Styles"));
+    QVERIFY(Styles::categories(Styles::available(back.styles))
+                    .contains(QStringLiteral("My Styles")));
+
+    // And adding a style is undoable like every other edit.
+    ed.undoStack()->undo();
+    QVERIFY(ed.doc().styles.isEmpty());
+    ed.undoStack()->redo();
+    QCOMPARE(ed.doc().styles.size(), 1);
+}
+
+void EngineTest::theTwoStylePanelSlidersEditOneEffectEach()
+{
+    // The panel's Bevel & Emboss and Feather Edge are adjustments, not styles:
+    // each owns exactly one effect in the stack, and 0 removes it. Dragging one
+    // to 40, then to 70, must not leave two bevels behind.
+    Doc::Node n;
+    n.type = Doc::NodeType::Rect;
+    n.w = 40;
+    n.h = 40;
+    QCOMPARE(Styles::bevelAmount(n), 0.0);
+
+    Styles::setBevelAmount(n, 40);
+    QCOMPARE(n.effects.size(), 1);
+    Styles::setBevelAmount(n, 70);
+    QCOMPARE(n.effects.size(), 1);
+    QCOMPARE(Styles::bevelAmount(n), 70.0);
+
+    Styles::setFeatherEdge(n, 6);
+    QCOMPARE(n.effects.size(), 2);
+    QCOMPARE(Styles::featherEdge(n), 6.0);
+
+    Styles::setBevelAmount(n, 0);
+    QCOMPARE(n.effects.size(), 1);
+    QCOMPARE(n.effects.first().kind, Fx::Kind::Feather);
+    Styles::setFeatherEdge(n, 0);
+    QVERIFY(n.effects.isEmpty());
+}
+
+void EngineTest::resizingWithoutScalingEffectsKeepsTheShadow()
+{
+    // §E's "scale effects" option. The renderer multiplies an effect length by
+    // the object's world scale, so a resize scales the shadow whether or not
+    // you asked — which makes "off" the branch that has work to do.
+    Editor ed;
+    Doc::Node n;
+    n.type = Doc::NodeType::Rect;
+    n.w = 100;
+    n.h = 50;
+    const int id = ed.addNode(n, QStringLiteral("Rect"));
+    ed.select(id);
+    ed.addEffect(Fx::Kind::DropShadow);
+    const qreal was = Doc::find(ed.doc(), id)->effects.first().value(QStringLiteral("blur"));
+
+    ed.setPlacementSize(200, 100, Editor::Anchor::TopLeft, true, true);
+    QCOMPARE(Doc::find(ed.doc(), id)->effects.first().value(QStringLiteral("blur")), was);
+
+    ed.setPlacementSize(400, 200, Editor::Anchor::TopLeft, true, false);
+    const qreal now = Doc::find(ed.doc(), id)->effects.first().value(QStringLiteral("blur"));
+    QVERIFY2(qAbs(now - was / 2) < 0.01,
+             qPrintable(QStringLiteral("blur is %1, expected %2").arg(now).arg(was / 2)));
+
+    // One undo entry for the whole resize, effects included.
+    const int before = ed.undoStack()->index();
+    ed.setPlacementSize(800, 400, Editor::Anchor::TopLeft, true, false);
+    QCOMPARE(ed.undoStack()->index(), before + 1);
+}
+
+void EngineTest::hitTestingIgnoresAnEffect()
+{
+    // You grab the object, never its shadow. A 30px glow that could be clicked
+    // would put a dead zone round every object in the drawing.
+    Doc::Document d = Doc::Document::blank();
+    Doc::Node n;
+    n.id = d.takeId();
+    n.type = Doc::NodeType::Rect;
+    n.w = 40;
+    n.h = 40;
+    n.t = Geom::translate(100, 100);
+    n.fill = Doc::Paint::solid(QColor(0x20, 0x60, 0xc0));
+    n.effects = {effectWith(Fx::Kind::OuterGlow, {{QStringLiteral("radius"), 40}})};
+    d.pages[0].layers[0].children.push_back(n);
+
+    QCOMPARE(Scene::hitTest(d, QPointF(120, 120), 2, 1.0), n.id);
+    QCOMPARE(Scene::hitTest(d, QPointF(165, 120), 2, 1.0), 0);
+
+    // It does paint there, though — otherwise this test would pass with the
+    // effect doing nothing at all.
+    const QImage img = renderNode(n, QSize(220, 220), 1.0);
+    QVERIFY(qAlpha(img.pixel(155, 120)) > 10);
+}
+
+void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
+{
+    // A 40×40 square, three steps 12px out. Step i reaches 4i px, so each is a
+    // 40+8i square with its corners rounded off by the join — areas known in
+    // advance, give or take the corner the mitre takes off.
+    Editor ed;
+    Node base = rect(0, 0, 40, 40);
+    base.fill = Paint::solid(QColor(Qt::red));
+    const int id = ed.addNode(base, QStringLiteral("Square"));
+    ed.setSelection({id});
+
+    Editor::Contour c;
+    c.difference = 12;
+    c.steps = 3;
+    QCOMPARE(ed.createContour(c), 3);
+    QCOMPARE(ed.selection().size(), 3);
+
+    const QVector<Node> &kids = ed.doc().pages[0].layers[0].children;
+    QCOMPARE(kids.size(), 4);
+
+    // Largest first and the original last, so no step is hidden by the one
+    // in front of it. That ordering is the whole point of the command.
+    qreal last = 1e9;
+    for (int i = 0; i < 3; ++i) {
+        QCOMPARE(kids[i].type, NodeType::Path);
+        // The style travels, the effects deliberately do not.
+        QCOMPARE(kids[i].fill.colour.name(), QColor(Qt::red).name());
+        QVERIFY(kids[i].effects.isEmpty());
+        const qreal w = worldBounds(ed.doc(), kids[i].id).width();
+        QVERIFY2(w < last, qPrintable(QStringLiteral("step %1 is %2 wide, previous %3")
+                                              .arg(i)
+                                              .arg(w)
+                                              .arg(last)));
+        last = w;
+    }
+    QCOMPARE(kids[3].id, id);
+
+    // The outermost step reaches the full difference, the innermost a third.
+    QVERIFY(nearly(worldBounds(ed.doc(), kids[0].id).width(), 40 + 24, 0.5));
+    QVERIFY(nearly(worldBounds(ed.doc(), kids[2].id).width(), 40 + 8, 0.5));
+    // The original is untouched — a contour reproduces, it does not alter.
+    QVERIFY(nearly(worldBounds(ed.doc(), id).width(), 40, 0.01));
+
+    // One undo entry puts all three back.
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+
+    // Inside goes in front instead, for the same reason: an inside contour is
+    // smaller and the original would cover it.
+    ed.undoStack()->redo();
+    ed.setSelection({id});
+    Editor::Contour in;
+    in.difference = 9;
+    in.steps = 2;
+    in.inside = true;
+    QCOMPARE(ed.createContour(in), 2);
+    const QVector<Node> &after = ed.doc().pages[0].layers[0].children;
+    const int at = after.indexOf(*Doc::find(ed.doc(), id));
+    QVERIFY(at >= 0);
+    for (int sid : ed.selection()) {
+        QVERIFY(after.indexOf(*Doc::find(ed.doc(), sid)) > at);
+        QVERIFY(worldBounds(ed.doc(), sid).width() < 40);
+    }
+}
+
+void EngineTest::aContourOnTextFollowsItsGlyphsAndNotItsBox()
+{
+    // §F's parity line claims text contours work because a text object's
+    // outline *is* a path. That is a claim about the code, so it is checked
+    // here rather than asserted in a document: if the contour came off the
+    // text's bounding box instead of its glyphs it would be one rectangle,
+    // and a rectangle has four corners and no holes.
+    Editor ed;
+    Node t = textNode(QStringLiteral("oo"), 72);
+    t.t = Geom::translate(20, 20);
+    const int id = ed.addNode(t, QStringLiteral("Text"));
+    ed.setSelection({id});
+
+    const QPainterPath glyphs = Doc::find(ed.doc(), id)->path();
+    QVERIFY(glyphs.elementCount() > 8); // it really is an outline, not a box
+
+    Editor::Contour c;
+    c.difference = 4;
+    c.steps = 1;
+    QCOMPARE(ed.createContour(c), 1);
+
+    const Node *out = Doc::find(ed.doc(), ed.selection().first());
+    QVERIFY(out);
+    QCOMPARE(out->type, NodeType::Path);
+    // Two letters with a counter each: the outline keeps its subpaths rather
+    // than collapsing to one hull.
+    QVERIFY2(out->path().toSubpathPolygons().size() >= 4,
+             qPrintable(QStringLiteral("the contour has %1 subpaths, expected the glyphs' 4")
+                                .arg(out->path().toSubpathPolygons().size())));
+    // And it is bigger than the glyphs, in both directions — compared against
+    // the *outline*, not against worldBounds(), which for a text node is the
+    // layout box: "oo" has no ascender or descender, so its line box is far
+    // taller than its ink and a 4px contour never catches it.
+    const QRectF ink = glyphs.boundingRect();
+    const QRectF after = out->path().boundingRect();
+    QVERIFY2(after.width() > ink.width() && after.height() > ink.height(),
+             qPrintable(QStringLiteral("contour %1×%2, glyphs %3×%4")
+                                .arg(after.width())
+                                .arg(after.height())
+                                .arg(ink.width())
+                                .arg(ink.height())));
+    QVERIFY(nearly(after.width(), ink.width() + 8, 1.0));
+}
+
+void EngineTest::anInsideContourWiderThanTheShapeMakesNothing()
+{
+    // 30px in from a 40×40 square leaves nothing to draw. The command must say
+    // so by making nothing, rather than inserting empty nodes a user then has
+    // to hunt for in the Layers panel.
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 40, 40), QStringLiteral("Square"));
+    ed.setSelection({id});
+
+    Editor::Contour c;
+    c.difference = 30;
+    c.steps = 1;
+    c.inside = true;
+    QCOMPARE(ed.createContour(c), 0);
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+
+    // A difference of zero is not a contour either.
+    Editor::Contour z;
+    z.difference = 0;
+    QCOMPARE(ed.createContour(z), 0);
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
 }
 
 QTEST_MAIN(EngineTest)
