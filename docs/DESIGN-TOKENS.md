@@ -92,6 +92,8 @@ upwards from `grey-050`; dark theme walks it downwards from `grey-900`.
 | --- | --- | --- | --- |
 | `--accent` | `#2f6fd0` | `#5a9bf6` | selection, active tool, focus ring, checked toggle |
 | `--accent-strong` | `#255ab0` | `#7cb2ff` | pressed accent surfaces |
+| `--accent-hover` | `#2a66c2` | `#6ea7f8` | a filled control under the pointer |
+| `--accent-press` | `#255ab0` | `#7cb2ff` | a filled control under the finger |
 | `--accent-wash` | `#e4edfb` | `#1e3350` | accent-tinted backgrounds (selected rows) |
 | `--danger` | `#c43b32` | `#f0736a` | destructive buttons, error text |
 | `--warn` | `#b4751a` | `#e3a447` | validation warnings |
@@ -247,16 +249,31 @@ A 2px base with a 4px working rhythm — 4px is too coarse for 22px controls.
 | `--btn-split` | 11 | width of the dropdown-arrow half of a split button |
 | `--icon` | 16 | icon box |
 | `--icon-sm` | 12 | icon box for `--btn-sm` and tree chevrons |
-| `--radius` | 2 | everything |
-| `--radius-lg` | 3 | flyouts, popups, floating panel frames |
+| `--radius-sm` | 3 | tick boxes, item rows, scrollbar thumbs, spin buttons |
+| `--radius` | 4 | controls: buttons, fields, menu items, tabs |
+| `--radius-lg` | 8 | surfaces that float: dialogs, menus, popups, group boxes |
 | `--hairline` | 1 | see §2 |
-| `--focus-ring` | 1 | plus 1px offset |
+| `--focus-ring` | 2 | plus 1px offset |
+| `--indicator` | 15 | the box a tick is drawn in |
+| `--glyph` | 10 | the box a stylesheet chevron is drawn in |
 | `--swatch` | 18 | palette swatch cell |
 | `--thumb-sm` | 44 | gallery / stencil / style thumbnail |
 | `--thumb-lg` | 64 | page / frame / slide thumbnail |
 | `--slider-track` | 3 | |
 | `--slider-thumb` | 11 | |
 | `--scrollbar` | 10 | overlay scrollbars, 6px thumb |
+
+Dialogs are the one place that is deliberately not dense. The chrome is packed
+because §§4–9 put thirty controls in a 32px row; a dialog has six controls and
+no such constraint, and borrowing the toolbar's 2px gaps for them is most of
+what reads as dated.
+
+| Token | px | Notes |
+| --- | --- | --- |
+| `--btn-dialog` | 28 | push-button height in a dialog |
+| `--btn-min-w` | 84 | push-button minimum width, so OK and Cancel match |
+| `--dialog-pad` | 16 | margin round a dialog's outermost layout |
+| `--dialog-gap` | 10 | spacing between its rows |
 
 Minimum widths for numeric fields, so a toolbar never reflows mid-drag:
 
@@ -387,3 +404,43 @@ sits on.
 
 `--text-faint` deliberately fails AA; it is only ever used for disabled text and
 placeholders, which WCAG exempts. Nothing a user needs to read uses it.
+
+---
+
+## 9. How the tokens reach a widget
+
+Two mechanisms, and the line between them is not a matter of taste.
+
+**`app/resources/app.qss` — the stylesheet.** Surfaces, borders, radii, colour,
+padding and spacing, for every widget class the application builds. Token
+references (`%{accent}`) are substituted at load time from `spec/tokens.json`,
+so no colour or metric is ever written in it literally.
+
+**`app/src/ModernStyle.cpp` — the style.** The *glyphs*: the tick in a check
+box, a tree's branch marker, a menu's submenu chevron, a header's sort arrow. A
+stylesheet cannot draw a shape — it can only point a rule at an image — so
+these are painted with QPainter from the same tokens, antialiased and at
+whatever `--ui-scale` is in force. It also gives a dialog `--dialog-pad` of
+room in `polish()`.
+
+Three rules keep the two from fighting, each of which has already cost this
+project a visible defect, and `tools/check-qss-coverage.mjs` enforces all three
+as a build step:
+
+1. **A widget class with no rule is drawn by the platform style.** A type
+   selector covers subclasses but not siblings — `QDoubleSpinBox` is
+   `QSpinBox`'s sibling under `QAbstractSpinBox`, and naming the wrong one left
+   every fractional field in the application bevelled next to a flat one.
+2. **A rule for a glyph pseudo-element takes that glyph away from the style.**
+   Qt stops asking for it, so `QComboBox::down-arrow { width: 7px }` with no
+   `image:` draws *nothing*: that is why every drop-down in the application was
+   empty. Either give the rule an image — `tools/build-chrome-glyphs.mjs` emits
+   the chevrons, one file per theme, because an image cannot inherit a colour —
+   or delete the rule and let the style draw it.
+3. **The pseudo-element comes before the state.**
+   `QComboBox:disabled::down-arrow` parses, and then draws the glyph a second
+   time at the size of the whole field, across the text.
+
+Both themes' glyph files are generated from the tokens, so a colour still has
+exactly one home. Re-run `node tools/build-chrome-glyphs.mjs` after changing
+`--text-muted` or `--text-faint`; `tools/run-app.sh` does it for you.

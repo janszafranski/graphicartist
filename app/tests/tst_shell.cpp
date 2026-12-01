@@ -27,6 +27,7 @@
 #include "FxDialog.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
+#include "ModernStyle.h"
 #include "Panels.h"
 #include "Prefs.h"
 #include "PrefsDialog.h"
@@ -78,6 +79,10 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
+#include <QProxyStyle>
+#include <QStyle>
+#include <QCheckBox>
+#include <QVBoxLayout>
 #include <QUndoStack>
 
 namespace {
@@ -316,6 +321,10 @@ private slots:
     void everyPanelAndDialogControlCanBeReachedByKeyboard();
     void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
     void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
+    void everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom();
+    void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
+    void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
+    void aTickBoxIsOursAndFillsWithTheAccent();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -367,8 +376,10 @@ void ShellTest::initTestCase()
     QVERIFY2(UiSpec::load(&error), qPrintable(error));
     QVERIFY2(Controls::loadIconMap(&error), qPrintable(error));
     Icons::themeChanged();
-    qApp->setFont(Tokens::uiFont());
-    qApp->setStyleSheet(Tokens::styleSheet());
+    // The same one call main() makes: style, font and stylesheet. The suite
+    // checking a window painted by a different style than the one that ships
+    // would be worth nothing.
+    ModernStyle::install();
 
     m_w = new MainWindow;
     m_w->resize(1440, 900);
@@ -5546,6 +5557,193 @@ void ShellTest::aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow()
     QVERIFY(Scene::culling());
 
     reset();
+}
+
+// ---------------------------------------------------------------------------
+// How the controls are *drawn*. The four cases below are about appearance
+// rather than behaviour, which is unusual here, and they exist because every
+// defect they cover shipped: drop-downs with no chevron in them, fractional
+// fields bevelled beside flat whole-number ones, and — for an hour of this
+// heartbeat — a second chevron drawn across the text of every field.
+//
+// They photograph a control and read the pixels back, because that is the
+// only way to tell a rule that applied from a rule that was ignored.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool near(const QColor &a, const QColor &b, int tolerance = 12)
+{
+    return qAbs(a.red() - b.red()) <= tolerance && qAbs(a.green() - b.green()) <= tolerance
+            && qAbs(a.blue() - b.blue()) <= tolerance;
+}
+
+QColor tone(const char *token)
+{
+    return Tokens::colour(QLatin1String(token));
+}
+
+/** Lay a control out on a panel-coloured background and photograph it. The
+ *  background matters: a control paints only itself, so grabbing one on its
+ *  own hands back whatever was in the pixmap before it. */
+QImage shotOf(QWidget *w, QSize size)
+{
+    QWidget host;
+    host.setAutoFillBackground(true);
+    QPalette pal = host.palette();
+    pal.setColor(QPalette::Window, tone("surface-panel"));
+    host.setPalette(pal);
+    auto *lay = new QVBoxLayout(&host);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->addWidget(w);
+    w->setFixedSize(size);
+    host.resize(size);
+    host.ensurePolished();
+    const QImage shot = host.grab().toImage();
+    // Out of the host before it goes out of scope, so the caller still owns it.
+    lay->removeWidget(w);
+    w->setParent(nullptr);
+    return shot;
+}
+
+/** Every pixel inside @a area that is not the field's own background: the
+ *  glyphs, in other words, with the box they sit in discounted. */
+QList<QPoint> inkIn(const QImage &img, const QRect &area)
+{
+    QList<QPoint> out;
+    const QColor field = tone("surface-field");
+    for (int y = area.top(); y <= area.bottom(); ++y) {
+        for (int x = area.left(); x <= area.right(); ++x) {
+            if (!near(img.pixelColor(x, y), field, 10))
+                out << QPoint(x, y);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+void ShellTest::everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom()
+{
+    const ModernStyle *ours = ModernStyle::installed();
+    QVERIFY2(ours, "ModernStyle::install() was never called — the desktop's style is "
+                   "painting this window and every measurement here is of a different "
+                   "application");
+
+    // The base under ours is Fusion rather than whatever the desktop supplies,
+    // so a control is the same size on every machine the suite runs on — the
+    // context-row widths in spec/context-toolbar-widths.json depend on it.
+    QVERIFY(ours->baseStyle());
+    QCOMPARE(ours->baseStyle()->objectName().toLower(), QStringLiteral("fusion"));
+
+    // And the chain QApplication actually paints through reaches ours: both
+    // of these are numbers Fusion answers differently (14 and 14).
+    QCOMPARE(qApp->style()->pixelMetric(QStyle::PM_IndicatorWidth), tk("indicator"));
+    QCOMPARE(qApp->style()->pixelMetric(QStyle::PM_ScrollBarExtent), tk("scrollbar"));
+
+    // ModernStyle::polish() gives a dialog dialog-sized margins. The chrome's
+    // own 2px gaps in a six-control dialog is most of what "dated" looks like.
+    PrefsDialog prefs(Prefs::current());
+    prefs.ensurePolished();
+    QVERIFY(prefs.layout());
+    const int pad = tk("dialog-pad");
+    QCOMPARE(prefs.layout()->contentsMargins(), QMargins(pad, pad, pad, pad));
+}
+
+void ShellTest::aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot()
+{
+    // QDoubleSpinBox is QSpinBox's sibling, not its subclass, so a stylesheet
+    // rule naming QSpinBox leaves every fractional field in the application
+    // to the platform style. The two have to be indistinguishable.
+    QSpinBox whole;
+    QDoubleSpinBox fraction;
+    const QSize size(72, tk("ctl-h"));
+    const QImage a = shotOf(&whole, size);
+    const QImage b = shotOf(&fraction, size);
+
+    const QPoint inside(size.width() / 2, 4);
+    const QPoint edge(0, size.height() / 2);
+    QVERIFY2(near(a.pixelColor(inside), tone("surface-field")),
+             qPrintable(QStringLiteral("a spin box is %1, not the field colour")
+                                .arg(a.pixelColor(inside).name())));
+    QVERIFY2(near(b.pixelColor(inside), a.pixelColor(inside)),
+             qPrintable(QStringLiteral("a fractional field is %1 where a whole-number one "
+                                       "is %2")
+                                .arg(b.pixelColor(inside).name(), a.pixelColor(inside).name())));
+    QVERIFY2(near(b.pixelColor(edge), a.pixelColor(edge)),
+             qPrintable(QStringLiteral("their borders differ: %1 against %2")
+                                .arg(b.pixelColor(edge).name(), a.pixelColor(edge).name())));
+
+    // Both carry their up and down chevrons in the button column.
+    const QRect buttons(size.width() - 16, 2, 13, size.height() - 4);
+    QVERIFY2(inkIn(a, buttons).size() > 4 && inkIn(b, buttons).size() > 4,
+             "a spin box has no arrows in it");
+}
+
+void ShellTest::aDropDownHasOneChevronAndItIsAtTheEndOfTheField()
+{
+    // The item is deliberately empty: with no text in the box, every pixel
+    // that is not the field itself is the chevron, and the case can say both
+    // "there is one" and "there is only one".
+    QComboBox box;
+    box.addItem(QString());
+    const QSize size(72, tk("ctl-h"));
+    const QImage shot = shotOf(&box, size);
+
+    const QRect inside(2, 2, size.width() - 4, size.height() - 4);
+    const QList<QPoint> ink = inkIn(shot, inside);
+    QVERIFY2(ink.size() > 6,
+             qPrintable(QStringLiteral("the drop-down has no chevron in it (%1 pixels of ink)")
+                                .arg(ink.size())));
+
+    int leftmost = size.width();
+    for (const QPoint &p : ink)
+        leftmost = qMin(leftmost, p.x());
+    // Everything drawn sits in the last quarter of the field. A chevron over
+    // the text is the ghost Qt draws when a rule writes `:disabled::down-arrow`
+    // instead of `::down-arrow:disabled`.
+    QVERIFY2(leftmost > size.width() * 3 / 4,
+             qPrintable(QStringLiteral("something is drawn %1px into a %2px field — a second "
+                                       "chevron across the text")
+                                .arg(leftmost)
+                                .arg(size.width())));
+}
+
+void ShellTest::aTickBoxIsOursAndFillsWithTheAccent()
+{
+    // No ::indicator rule in the stylesheet, so this is ModernStyle's own
+    // drawing. Checked, it is a rounded accent square with a tick knocked out
+    // of it; unchecked, there is no accent anywhere in it.
+    const QSize size(tk("indicator") + 6, tk("indicator") + 6);
+
+    QCheckBox off;
+    const QImage unchecked = shotOf(&off, size);
+
+    QCheckBox on;
+    on.setChecked(true);
+    const QImage checked = shotOf(&on, size);
+
+    int accent = 0;
+    int tick = 0;
+    int accentWhenOff = 0;
+    for (int y = 0; y < size.height(); ++y) {
+        for (int x = 0; x < size.width(); ++x) {
+            if (near(checked.pixelColor(x, y), tone("accent"), 24))
+                ++accent;
+            if (near(checked.pixelColor(x, y), tone("text-on-accent"), 24))
+                ++tick;
+            if (near(unchecked.pixelColor(x, y), tone("accent"), 24))
+                ++accentWhenOff;
+        }
+    }
+    QVERIFY2(accent > 40, qPrintable(QStringLiteral("a ticked box has only %1 accent pixels in "
+                                                    "it — the platform is drawing it")
+                                             .arg(accent)));
+    QVERIFY2(tick > 4, qPrintable(QStringLiteral("a ticked box has no tick in it (%1 pixels)")
+                                          .arg(tick)));
+    QVERIFY2(accentWhenOff == 0,
+             qPrintable(QStringLiteral("an unticked box is filled: %1 accent pixels")
+                                .arg(accentWhenOff)));
 }
 
 void ShellTest::minimumWindowIsUsable()

@@ -54,16 +54,32 @@
   --btn-split: 11px;
   --icon: 16px;
   --icon-sm: 12px;
-  --radius: 2px;
-  --radius-lg: 3px;
+  /* Corner radii. Three steps and no more: a chip or an indicator, a control,
+   * a surface that floats (dialog, menu, popup). A fourth value is a fourth
+   * thing for someone to pick wrongly. */
+  --radius-sm: 3px;
+  --radius: 4px;
+  --radius-lg: 8px;
   --hairline: 1px;
-  --focus-ring: 1px;
+  --focus-ring: 2px;
   --swatch: 18px;
   --thumb-sm: 44px;
   --thumb-lg: 64px;
   --slider-track: 3px;
   --slider-thumb: 11px;
   --scrollbar: 10px;
+
+  /* Dialogs breathe where the chrome is dense: a row of toolbar controls is
+   * packed because there are thirty of them, and a dialog has six. These are
+   * the only metrics that differ between the two, and nothing in §§4–9 uses
+   * them — a dialog that borrowed the toolbar's 2px gaps is what "old" looks
+   * like more than any single widget does. */
+  --indicator: 15px;
+  --glyph: 10px;
+  --btn-dialog: 28px;
+  --btn-min-w: 84px;
+  --dialog-pad: 16px;
+  --dialog-gap: 10px;
 
   --field-pct: 52px;
   --field-angle: 60px;
@@ -107,6 +123,16 @@
   --accent: #2f6fd0;
   --accent-strong: #255ab0;
   --accent-wash: #e4edfb;
+  /* A filled control under the pointer and under the finger. Light theme
+   * walks towards the strong end; dark walks away from it, because a dark
+   * surface reads pressure as light rather than as shadow. */
+  --accent-hover: #2a66c2;
+  --accent-press: var(--accent-strong);
+  /* The theme's own name. The native stylesheet needs it to pick a file:
+   * an `image:` in a stylesheet cannot inherit a colour, so the chrome
+   * glyphs are emitted per theme (tools/build-chrome-glyphs.mjs) and the
+   * rule names one. Nothing in the HTML mockups reads it. */
+  --theme-name: light;
   --danger: #c43b32;
   --warn: #b4751a;
   --ok: #2f7d4f;
@@ -161,6 +187,9 @@
   --accent: #5a9bf6;
   --accent-strong: #7cb2ff;
   --accent-wash: #1e3350;
+  --accent-hover: #6ea7f8;
+  --accent-press: var(--accent-strong);
+  --theme-name: dark;
   --danger: #f0736a;
   --warn: #e3a447;
   --ok: #56b97c;

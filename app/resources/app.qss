@@ -3,6 +3,19 @@
  * Every token reference is substituted at load time by Tokens.cpp from
  * spec/tokens.json. No colour or metric is written here literally: if a value
  * looks wrong, fix docs/DESIGN-TOKENS.md and rebuild, not this file.
+ *
+ * This file owns surfaces, borders, radii, colour and spacing. It does not own
+ * glyphs: a tick, a branch marker, a submenu chevron and a sort arrow are
+ * drawn by ModernStyle, from these same tokens.
+ *
+ * The exception is a glyph inside a control this file has given a box of its
+ * own — a combo box's chevron, a spin box's arrows. Qt stops asking the style
+ * to draw those the moment a rule styles the control, so they can only be
+ * supplied here, as an image (tools/build-chrome-glyphs.mjs emits one per
+ * theme). A rule that names `::down-arrow`, `::up-arrow` or `::indicator`
+ * with *no* image is therefore not a smaller rule — it is the glyph deleted,
+ * which is how every drop-down in this application came to be empty.
+ * tools/check-qss-coverage.mjs fails the build on one.
  */
 
 QWidget {
@@ -65,17 +78,25 @@ QMenuBar::item:pressed {
   color: %{text};
 }
 
+QMenuBar::item {
+  border-radius: %{radius}px;
+}
+
 QMenu {
   background: %{surface-raised};
   border: 1px solid %{border};
-  padding: %{sp-1}px;
+  border-radius: %{radius-lg}px;
+  padding: %{sp-2}px;
 }
 
 QMenu::item {
-  padding: 3px 24px 3px 24px;
+  padding: %{sp-2}px 24px %{sp-2}px 24px;
+  border-radius: %{radius}px;
   background: transparent;
 }
 
+/* Rounded and inset by the menu's own padding, rather than a band running
+ * edge to edge. */
 QMenu::item:selected {
   background: %{accent};
   color: %{text-on-accent};
@@ -88,12 +109,7 @@ QMenu::item:disabled {
 QMenu::separator {
   height: 1px;
   background: %{border-subtle};
-  margin: 3px %{sp-1}px;
-}
-
-QMenu::right-arrow {
-  width: 10px;
-  height: 10px;
+  margin: %{sp-2}px %{sp-3}px;
 }
 
 /* -------------------------------------------------------------- buttons --- */
@@ -169,9 +185,15 @@ QToolButton::menu-indicator {
 
 /* --------------------------------------------------------------- fields --- */
 
+/* QAbstractSpinBox, not QSpinBox. A type selector covers subclasses, and
+ * QDoubleSpinBox is not one — it is QSpinBox's *sibling* under
+ * QAbstractSpinBox. So `QSpinBox` left every fractional field in the
+ * application — Scale, the contour distance, angles, percentages — painted by
+ * the platform style, sunken and bevelled beside a flat whole-number one. */
 QLineEdit,
 QComboBox,
-QSpinBox,
+QAbstractSpinBox,
+QPlainTextEdit,
 QLineEdit#field {
   background: %{surface-field};
   border: 1px solid %{border};
@@ -181,22 +203,35 @@ QLineEdit#field {
   selection-color: %{text-on-accent};
 }
 
+QPlainTextEdit {
+  padding: %{sp-2}px;
+}
+
 QLineEdit#field {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
 
+QLineEdit:hover,
+QComboBox:hover,
+QAbstractSpinBox:hover {
+  border-color: %{border-strong};
+}
+
 QLineEdit:focus,
 QComboBox:focus,
-QSpinBox:focus {
+QAbstractSpinBox:focus,
+QPlainTextEdit:focus {
   border-color: %{border-focus};
 }
 
 QLineEdit:disabled,
 QComboBox:disabled,
-QSpinBox:disabled {
+QAbstractSpinBox:disabled,
+QPlainTextEdit:disabled {
   background: %{surface-sunken};
   color: %{text-faint};
+  border-color: %{border-subtle};
 }
 
 QLabel#unit {
@@ -205,30 +240,63 @@ QLabel#unit {
 }
 
 QComboBox::drop-down {
-  width: %{btn-split}px;
+  width: %{sp-5}px;
   border: none;
   background: transparent;
 }
 
+/* The chevron, as a file. Once a rule gives the drop-down a box of its own,
+ * Qt renders the whole control from the rules and never asks the style for an
+ * arrow — so the alternative to this is the empty drop-downs this
+ * application shipped with. One file per theme and tone, written from the
+ * same tokens by tools/build-chrome-glyphs.mjs. */
 QComboBox::down-arrow,
-QSpinBox::up-arrow,
-QSpinBox::down-arrow {
-  width: 7px;
-  height: 7px;
+QAbstractSpinBox::down-arrow {
+  image: url(:/assets/chrome/chevron-down-%{theme-name}-muted.svg);
+  width: %{glyph}px;
+  height: %{glyph}px;
+}
+
+QAbstractSpinBox::up-arrow {
+  image: url(:/assets/chrome/chevron-up-%{theme-name}-muted.svg);
+  width: %{glyph}px;
+  height: %{glyph}px;
+}
+
+/* `::down-arrow:disabled`, not `:disabled::down-arrow`. Qt accepts the
+ * second quietly and then draws the glyph a second time, at the size of the
+ * whole field, in the middle of the text — the pseudo-element comes before
+ * the state. */
+QComboBox::down-arrow:disabled,
+QAbstractSpinBox::down-arrow:disabled {
+  image: url(:/assets/chrome/chevron-down-%{theme-name}-faint.svg);
+}
+
+QAbstractSpinBox::up-arrow:disabled {
+  image: url(:/assets/chrome/chevron-up-%{theme-name}-faint.svg);
 }
 
 QComboBox QAbstractItemView {
   background: %{surface-raised};
   border: 1px solid %{border};
-  selection-background-color: %{accent};
-  selection-color: %{text-on-accent};
+  border-radius: %{radius}px;
+  padding: %{sp-1}px;
+  selection-background-color: %{accent-wash};
+  selection-color: %{text};
 }
 
-QSpinBox::up-button,
-QSpinBox::down-button {
-  width: %{btn-split}px;
+QAbstractSpinBox::up-button,
+QAbstractSpinBox::down-button {
+  width: %{sp-5}px;
   background: transparent;
-  border-left: 1px solid %{border-subtle};
+  border: none;
+  margin-right: 1px;
+}
+
+QAbstractSpinBox::up-button:hover,
+QAbstractSpinBox::down-button:hover {
+  background: %{surface-hover};
+  border-radius: %{radius-sm}px;
 }
 
 QLabel#ctlLabel {
@@ -238,19 +306,42 @@ QLabel#ctlLabel {
 QSlider::groove:horizontal {
   height: %{slider-track}px;
   background: %{surface-sunken};
-  border-radius: 1px;
+  border-radius: %{radius-sm}px;
+}
+
+/* The part behind the thumb carries the value, so the number is readable
+ * without looking at the field next to it. */
+QSlider::sub-page:horizontal {
+  background: %{accent};
+  border-radius: %{radius-sm}px;
 }
 
 QSlider::handle:horizontal {
   width: %{slider-thumb}px;
+  height: %{slider-thumb}px;
   margin: -4px 0;
-  border-radius: %{radius}px;
-  background: %{accent};
+  border-radius: %{radius-sm}px;
+  background: %{surface-field};
+  border: 2px solid %{accent};
+}
+
+QSlider::handle:horizontal:hover {
+  border-color: %{accent-hover};
+}
+
+QSlider::handle:horizontal:disabled {
+  background: %{surface-sunken};
+  border-color: %{border-strong};
+}
+
+QSlider::sub-page:horizontal:disabled {
+  background: %{border-strong};
 }
 
 QFrame#slidePopup {
   background: %{surface-raised};
   border: 1px solid %{border};
+  border-radius: %{radius-lg}px;
 }
 
 /* ----------------------------------------------------------- studio dock --- */
@@ -302,11 +393,29 @@ QScrollBar:vertical {
   margin: 0;
 }
 
-QScrollBar::handle:vertical {
+QScrollBar:horizontal {
+  background: transparent;
+  height: %{scrollbar}px;
+  margin: 0;
+}
+
+QScrollBar::handle:vertical,
+QScrollBar::handle:horizontal {
   background: %{border-strong};
-  border-radius: 3px;
-  min-height: 24px;
+  border-radius: %{radius-sm}px;
   margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+  min-height: 24px;
+}
+
+QScrollBar::handle:horizontal {
+  min-width: 24px;
+}
+
+QScrollBar::handle:hover {
+  background: %{text-faint};
 }
 
 QScrollBar::add-line,
@@ -343,5 +452,209 @@ QToolTip {
   background: %{surface-raised};
   color: %{text};
   border: 1px solid %{border};
-  padding: 3px %{sp-2}px;
+  border-radius: %{radius}px;
+  padding: %{sp-2}px %{sp-3}px;
+}
+
+/* ======================================================= dialogs ========== */
+/* Everything below this line is the part of the application a person meets as
+ * a *dialog* rather than as chrome: it is roomier on purpose. The chrome's
+ * density is specified — §§4–9 put thirty controls in a 32px row — and a
+ * dialog has six controls and no such constraint. */
+
+QDialog {
+  background: %{surface-panel};
+}
+
+/* A disabled label is how every explanatory note in the dialogs is written,
+ * so it is secondary text rather than unavailable text. ModernStyle turns off
+ * the platform's embossing of it. */
+QLabel:disabled {
+  color: %{text-muted};
+}
+
+/* ---------------------------------------------------------- push buttons --- */
+
+QPushButton {
+  min-height: %{ctl-h}px;
+  padding: 0 %{sp-5}px;
+  background: %{surface-field};
+  border: 1px solid %{border};
+  border-radius: %{radius}px;
+  color: %{text};
+}
+
+QDialog QPushButton,
+QDialogButtonBox QPushButton {
+  min-height: %{btn-dialog}px;
+  min-width: %{btn-min-w}px;
+}
+
+QPushButton:hover {
+  background: %{surface-hover};
+  border-color: %{border-strong};
+}
+
+QPushButton:pressed {
+  background: %{surface-sunken};
+}
+
+QPushButton:focus {
+  border-color: %{accent};
+}
+
+/* The accepting button of a dialog is filled — the one thing on it that is
+ * not grey, so a glance finds it. QDialogButtonBox marks it default. */
+QPushButton:default,
+QPushButton[primary="true"] {
+  background: %{accent};
+  border-color: %{accent};
+  color: %{text-on-accent};
+}
+
+QPushButton:default:hover,
+QPushButton[primary="true"]:hover {
+  background: %{accent-hover};
+  border-color: %{accent-hover};
+}
+
+QPushButton:default:pressed,
+QPushButton[primary="true"]:pressed {
+  background: %{accent-press};
+  border-color: %{accent-press};
+}
+
+QPushButton:disabled {
+  background: %{surface-sunken};
+  border-color: %{border-subtle};
+  color: %{text-faint};
+}
+
+QPushButton:flat {
+  background: transparent;
+  border-color: transparent;
+}
+
+QPushButton:flat:hover {
+  background: %{surface-hover};
+}
+
+/* ------------------------------------------------------------- checks --- */
+/* Size, fill and tick are ModernStyle's — there is no ::indicator rule here,
+ * because one would replace the drawn glyph with nothing. No QRadioButton:
+ * nothing in this application is one, and tools/check-qss-coverage.mjs fails
+ * the build the day something is. */
+
+QCheckBox {
+  spacing: %{sp-3}px;
+  color: %{text};
+  background: transparent;
+}
+
+QCheckBox:disabled {
+  color: %{text-faint};
+}
+
+/* ------------------------------------------------------------ group box --- */
+
+QGroupBox {
+  margin-top: %{sp-5}px;
+  padding: %{sp-4}px %{sp-3}px %{sp-3}px %{sp-3}px;
+  border: 1px solid %{border-subtle};
+  border-radius: %{radius-lg}px;
+  background: transparent;
+}
+
+QGroupBox::title {
+  subcontrol-origin: margin;
+  subcontrol-position: top left;
+  left: %{sp-4}px;
+  padding: 0 %{sp-2}px;
+  color: %{text-muted};
+  font-size: %{type-small-size}px;
+}
+
+/* ----------------------------------------------------------------- tabs --- */
+/* An underline, not a folder tab with a pane border drawn round the rest of
+ * the dialog. The Studio's own tab strip is more specific and keeps its own. */
+
+QTabBar::tab {
+  background: transparent;
+  color: %{text-muted};
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: %{sp-3}px %{sp-5}px;
+  margin: 0;
+}
+
+QTabBar::tab:hover {
+  background: %{surface-hover};
+}
+
+QTabBar::tab:selected {
+  color: %{text};
+  border-bottom-color: %{accent};
+}
+
+/* ----------------------------------------------------------- item views --- */
+/* The selected row is a rounded wash with the text left alone, rather than a
+ * hard band of system blue with the text knocked out white. */
+
+QAbstractItemView {
+  background: %{surface-field};
+  border: 1px solid %{border};
+  border-radius: %{radius}px;
+  padding: %{sp-1}px;
+  outline: none;
+  alternate-background-color: %{surface-panel};
+  selection-background-color: %{accent-wash};
+  selection-color: %{text};
+}
+
+QAbstractItemView::item {
+  border-radius: %{radius-sm}px;
+  padding: %{sp-1}px %{sp-2}px;
+}
+
+QAbstractItemView::item:hover {
+  background: %{surface-hover};
+}
+
+QAbstractItemView::item:selected {
+  background: %{accent-wash};
+  color: %{text};
+}
+
+QHeaderView {
+  background: transparent;
+  border: none;
+}
+
+QHeaderView::section {
+  background: %{surface-chrome};
+  color: %{text-muted};
+  border: none;
+  border-bottom: 1px solid %{border-subtle};
+  padding: 0 %{sp-2}px;
+  font-size: %{type-small-size}px;
+}
+
+QHeaderView::section:hover {
+  color: %{text};
+}
+
+/* --------------------------------------------------------- odds and ends --- */
+
+QSplitter::handle {
+  background: transparent;
+}
+
+QSplitter::handle:hover {
+  background: %{accent-wash};
+}
+
+QStackedWidget,
+QDialog QScrollArea {
+  background: transparent;
+  border: none;
 }

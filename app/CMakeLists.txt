@@ -52,12 +52,22 @@ file(GLOB ICON_FILES ${REPO_ROOT}/assets/icons/*.svg)
 list(LENGTH ICON_FILES ICON_COUNT)
 message(STATUS "embedding ${ICON_COUNT} icons")
 
+# The stylesheet's own glyphs — the chevron a styled drop-down has to supply
+# as an image because Qt stops asking the style for one. Generated per theme
+# by tools/build-chrome-glyphs.mjs; see the note at the top of app.qss.
+file(GLOB CHROME_FILES ${REPO_ROOT}/assets/chrome/*.svg)
+if(NOT CHROME_FILES)
+    message(FATAL_ERROR
+        "assets/chrome/ is empty. Run:\n  node tools/build-chrome-glyphs.mjs")
+endif()
+
 # The window and everything it is built from. The application and the GUI
 # smoke test compile the same list, so the test cannot drift onto a different
 # copy of the code than the one that ships.
 set(APP_SOURCES
     src/Version.h
     src/Tokens.h src/Tokens.cpp
+    src/ModernStyle.h src/ModernStyle.cpp
     src/Prefs.h src/Prefs.cpp
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
@@ -117,6 +127,10 @@ function(illustration_add_resources target)
         PREFIX "/"
         BASE ${REPO_ROOT}
         FILES ${ICON_FILES})
+    qt_add_resources(${target} "chrome"
+        PREFIX "/"
+        BASE ${REPO_ROOT}
+        FILES ${CHROME_FILES})
     qt_add_resources(${target} "style"
         PREFIX "/app"
         BASE ${CMAKE_CURRENT_SOURCE_DIR}/resources

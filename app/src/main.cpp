@@ -22,6 +22,7 @@
 #include "IconLoader.h"
 #include "BottomDock.h"
 #include "MainWindow.h"
+#include "ModernStyle.h"
 #include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
@@ -236,8 +237,9 @@ int main(int argc, char **argv)
         Tokens::setTheme(Tokens::Theme::Dark);
     Icons::themeChanged();
 
-    QApplication::setFont(Tokens::uiFont());
-    app.setStyleSheet(Tokens::styleSheet());
+    // Style, font and stylesheet in one call, so the application and the GUI
+    // suite cannot end up looking at two differently-painted windows.
+    ModernStyle::install();
 
     if (parser.isSet(listOpt)) {
         for (const UiSpec::ToolSlot &s : UiSpec::drawingToolbar()) {
