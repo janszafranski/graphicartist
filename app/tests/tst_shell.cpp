@@ -20,6 +20,7 @@
 #include "ExportUi.h"
 #include "PrintUi.h"
 #include "io/Jai.h"
+#include "render/Scene.h"
 #include "io/Recovery.h"
 #include "io/Picture.h"
 #include "io/Print.h"
@@ -63,6 +64,7 @@
 #include <QPlainTextEdit>
 #include <QTimer>
 #include <QAbstractSlider>
+#include <QElapsedTimer>
 #include <QScrollBar>
 #include <QAbstractSpinBox>
 #include <QDoubleSpinBox>
@@ -305,6 +307,7 @@ private slots:
     void theRecoveryOfferHandsBackTheWorkAndNotTheFilename();
     void everyPanelAndDialogControlCanBeReachedByKeyboard();
     void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
+    void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -4765,6 +4768,109 @@ void ShellTest::penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing()
 
     tablet.pressure = Prefs::Pressure::PerStroke;
     m_w->applyPreferences(tablet);
+}
+
+// §K's last box, as a person meets it: not Scene::paintArtwork on its own but
+// the whole canvas paint — pasteboard, page, grid, artwork, handles and the
+// tool overlay — with 5,000 objects in the document and the view moving.
+//
+// The engine case next door measures the scene walk and proves culling changes
+// nothing about what is drawn. This one is the claim in the parity list.
+void ShellTest::aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    constexpr int kObjects = 5000;
+    constexpr qreal kBudgetMs = 1000.0 / 60.0;
+
+    Doc::Document d = Doc::Document::blank();
+    const QRectF page = d.page()->rect();
+    Doc::Layer &layer = d.pages[0].layers[0];
+    layer.children.reserve(kObjects);
+    for (int i = 0; i < kObjects; ++i) {
+        Doc::Node n;
+        n.id = d.takeId();
+        n.type = (i % 3 == 0) ? Doc::NodeType::Ellipse : Doc::NodeType::Rect;
+        n.w = 13;
+        n.h = 9;
+        // Three pages wide and deep, so most of it is off screen — which is
+        // the case the line is about. A drawing that fits the window is not.
+        n.t = Geom::translate(std::fmod(i * 97.3, page.width() * 3),
+                              std::fmod(i * 61.7, page.height() * 3));
+        n.fill = Doc::Paint::solid(QColor(40, 110 + i % 120, 180));
+        n.stroke.paint = Doc::Paint::solid(QColor(20, 30, 40));
+        layer.children.push_back(n);
+    }
+    ed->reset(d);
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), kObjects);
+
+    // One paint outside the measurement: the first one builds caches that
+    // every frame after it shares.
+    canvas->grab();
+
+    // Panned the way a person pans: the Pan tool and a real drag, so the
+    // measurement includes the hit-testing and cursor work a pan actually
+    // does rather than only the repaint.
+    QVERIFY(m_w->selectTool(QStringLiteral("pan")));
+    QVector<qint64> pan;
+    QElapsedTimer t;
+    QPoint at(560, 360);
+    QTest::mousePress(canvas, Qt::LeftButton, {}, at);
+    for (int i = 0; i < 20; ++i) {
+        at -= QPoint(11, 7);
+        QTest::mouseMove(canvas, at);
+        t.start();
+        canvas->grab();
+        pan.push_back(t.nsecsElapsed() / 1000);
+    }
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, at);
+    QVERIFY2(canvas->viewport().origin != QPointF(0, 0), "the drag did not pan the view");
+
+    QVector<qint64> zoom;
+    for (int i = 0; i < 20; ++i) {
+        canvas->setZoom(0.3 + i * 0.08);
+        t.start();
+        canvas->grab();
+        zoom.push_back(t.nsecsElapsed() / 1000);
+    }
+
+    std::sort(pan.begin(), pan.end());
+    std::sort(zoom.begin(), zoom.end());
+    const qreal panMs = pan.at(pan.size() / 2) / 1000.0;
+    const qreal zoomMs = zoom.at(zoom.size() / 2) / 1000.0;
+    qInfo("window with %d objects: pan %.1fms/frame, zoom %.1fms/frame (budget %.1f)", kObjects,
+          panMs, zoomMs, kBudgetMs);
+
+    QVERIFY2(panMs < kBudgetMs,
+             qPrintable(QStringLiteral("panning the window over %1 objects takes %2ms a frame; "
+                                       "60fps needs %3")
+                                .arg(kObjects)
+                                .arg(panMs, 0, 'f', 1)
+                                .arg(kBudgetMs, 0, 'f', 1)));
+    QVERIFY2(zoomMs < kBudgetMs,
+             qPrintable(QStringLiteral("zooming the window over %1 objects takes %2ms a frame; "
+                                       "60fps needs %3")
+                                .arg(kObjects)
+                                .arg(zoomMs, 0, 'f', 1)
+                                .arg(kBudgetMs, 0, 'f', 1)));
+    shot(m_w, QStringLiteral("39-five-thousand-objects"));
+
+    // And the Performance page's switch reaches the renderer. This one *can*
+    // be taken live, unlike the interface size and the icon tones: it changes
+    // what the next paint skips, not how anything was built.
+    Prefs::Settings off = Prefs::current();
+    off.cullOffscreen = false;
+    m_w->applyPreferences(off);
+    QVERIFY(!Scene::culling());
+    off.cullOffscreen = true;
+    m_w->applyPreferences(off);
+    QVERIFY(Scene::culling());
+
+    reset();
 }
 
 void ShellTest::minimumWindowIsUsable()

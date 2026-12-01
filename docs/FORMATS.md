@@ -2243,3 +2243,104 @@ seam now, and `tools/check-dialog-seams.mjs` fails the build on a blocking call
 outside the lambdas that define them. `QMessageBox` and `QInputDialog` have no
 seam to replace, so they are counted and left to §I's stray-modal watchdog,
 which closes an unexpected one and fails the case that opened it by name.
+
+---
+
+## 26. Off-screen culling, and the 5,000-object document
+
+§K asks for "60fps pan/zoom on a 5,000-object document". That is a budget —
+16.7ms a frame — so it is measured and the numbers go in the test output
+whether they pass or not. `Scene::paintArtwork` had **no culling at all**:
+every object in the document was drawn on every frame, on screen or not.
+
+### 26.1 What it cost, measured
+
+A document of 5,000 small objects spread three pages wide and three deep, so
+that most of them are off screen at any moment — which is the case the line is
+about; a drawing that fits the window is not. Median of thirty frames, this
+machine, release build:
+
+| | before | after |
+| --- | --- | --- |
+| `Scene::paintArtwork`, pan | 20.5ms | 5.4ms |
+| `Scene::paintArtwork`, zoom | 26.1ms | 9.7ms |
+| the whole canvas paint, pan | 12.7ms | 10.5ms |
+| the whole canvas paint, zoom | 18.2ms | **13.9ms** |
+
+Two things worth reading off that table rather than glossing over.
+
+The whole-window numbers improve much less than the scene-walk numbers,
+because a canvas paint is six steps (FORMATS §9) and the artwork is only one
+of them — the grid and the furniture cost what they cost whatever the object
+count. And the window's **zoom** case was over budget at 18.2ms before this
+and is inside it at 13.9ms, so culling is what makes the parity line true
+rather than a refinement on top of it.
+
+The remaining headroom is thin on the zoom case, and that is said here rather
+than discovered later: this is a measurement on one machine and it is a *median
+of twenty frames in an offscreen raster paint*, not a promise about a 4K
+display with a 30,000-object drawing on it.
+
+### 26.2 What is skipped, and why it is safe
+
+A node is skipped when its **painted** bounds — the stroke straddles the
+outline, an arrowhead sticks out past the end, and an effect stack adds
+`Fx::padding` on top — cannot intersect what is being painted. Four details
+decide whether that is correct:
+
+- **The effect padding has to be in the bounds.** A drop shadow thrown 60
+  document pixels clear of its object means the object can be off screen while
+  its shadow is not. Culling on the object's own bounds loses the shadow, and
+  the test says so in pixels.
+- **A group is judged, and then so is each of its children.** `localBounds()`
+  for a group is the union of its children's, so a group straddling the edge
+  survives — and then each member is judged on its own, or the off-screen half
+  is drawn for nothing.
+- **A clip can only ever shrink what is drawn**, so ignoring clip paths in the
+  bounds is conservative in the safe direction.
+- **One pixel of slack** around the extent, so a node whose edge lands exactly
+  on the boundary is kept rather than argued about in floating point. That
+  slack is load-bearing: shrinking the extent by three pixels instead loses
+  visible ink on a hairline at 25% zoom.
+
+The rectangle itself comes from the painter, not from the viewport, which is
+what lets the same code serve the screen, the 300dpi export and the page
+thumbnails. During a widget `paintEvent` Qt sets the clip on the paint *engine*
+and `QPainter::hasClipping()` is false, so the device's own extent is what
+there is to go on; both are used where both exist, and an **empty** result
+means "cull nothing" rather than "cull everything" — a culling rect that came
+out wrong must lose the speed, not the artwork.
+
+### 26.3 The switch, and where it is not read
+
+`Scene::setCulling` is on by default and exists as a switch only so that a
+drawing bug can be told apart from a culling bug without a rebuild. The
+Performance page of the Preferences dialog carries it and says exactly that.
+
+It is deliberately **not** read from `Prefs` inside the renderer. The renderer
+draws the screen, the PNG export and the thumbnails, and a renderer that
+reached into application settings would be a renderer whose output depended on
+which machine it ran on. `main()` sets it from the preference; nothing else
+does.
+
+### 26.4 The property, as a test
+
+`EngineTest::cullingChangesWhatIsPaintedAndNotWhatIsDrawn` renders the same
+document with culling on and off across six views — the origin, panned onto the
+displaced shadow, panned onto the group's edge, zoomed out to 25%, zoomed in to
+400%, and a view nowhere near the artwork — and requires the two images to be
+**byte-identical**, reporting the count of differing pixels when they are not.
+The fixture carries the three awkward cases above on purpose.
+
+It also requires that a view with no artwork in it skips *everything*, which is
+the cheap case culling exists for, and that with culling off the renderer
+counts no candidates at all — so the switch cannot quietly stop working.
+
+### 26.5 What this does not fix
+
+Culling bounds the cost of a *frame*. It does nothing about the cost of an
+*edit*: `Editor::apply` still snapshots the whole document, so the memory and
+time of one undo entry still scale with the object count (§10). At 5,000
+objects that is a copy of 5,000 nodes per edit, which is fast enough to be
+invisible against a 16.7ms frame but is not free, and structural sharing is
+still the answer if that ever becomes the complaint.

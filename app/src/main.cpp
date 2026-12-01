@@ -28,6 +28,7 @@
 #include "UiSpec.h"
 #include "Version.h"
 #include "doc/Doc.h"
+#include "render/Scene.h"
 #include "doc/Editor.h"
 
 #include <QApplication>
@@ -227,6 +228,7 @@ int main(int argc, char **argv)
         err() << QStringLiteral("preferences: %1\n").arg(problem);
     Tokens::setScale(Prefs::current().uiScale);
     Icons::setHighContrast(Prefs::current().highContrast);
+    Scene::setCulling(Prefs::current().cullOffscreen);
 
     const QString theme = parser.isSet(themeOpt) ? parser.value(themeOpt)
                                                  : Prefs::current().theme;

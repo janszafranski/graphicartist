@@ -13,6 +13,28 @@
 // thumbnails. What you export is what you saw.
 namespace Scene {
 
+/** §K's off-screen culling (FORMATS §26): skip a node whose ink cannot land
+ *  inside what is being painted.
+ *
+ *  On by default, and a switch only so that a drawing bug can be told apart
+ *  from a culling bug without a rebuild — the Performance page of the
+ *  Preferences dialog carries it, and says as much. The property that makes it
+ *  safe is a test, not a review: with it on and off the same document renders
+ *  byte-identical images.
+ *
+ *  Not read from Prefs here on purpose. The renderer draws the screen, the
+ *  PNG export and the page thumbnails, and a renderer that reached into
+ *  application settings would be a renderer whose output depended on which
+ *  machine it ran on. main() sets it; nothing else does. */
+void setCulling(bool on);
+bool culling();
+
+/** How many nodes the last paint skipped, and how many it considered. For the
+ *  test, and for the measurement in FORMATS §26 — "it got faster" is a claim
+ *  that needs a number behind it. */
+int lastCulled();
+int lastConsidered();
+
 /** Artwork only — step 5 of the frame. Layers bottom to top, nodes back to
  *  front, invisible layers and nodes skipped. */
 void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);

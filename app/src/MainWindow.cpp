@@ -2348,6 +2348,11 @@ void MainWindow::syncToPreferences()
     // half the buttons holding icons in the old tones. main() sets both
     // before any window exists; a second window opened afterwards gets them.
     Icons::setHighContrast(s.highContrast);
+    // Culling, unlike the two above, *can* be taken live: it changes what the
+    // next paint skips and nothing about how anything was built.
+    Scene::setCulling(s.cullOffscreen);
+    if (m_canvas)
+        m_canvas->update();
 }
 
 QString MainWindow::autosaveNow()

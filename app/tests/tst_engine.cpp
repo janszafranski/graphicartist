@@ -40,6 +40,7 @@
 #include "Version.h"
 
 #include <QBuffer>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
@@ -470,6 +471,8 @@ private slots:
     void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
+    void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
+    void cullingChangesWhatIsPaintedAndNotWhatIsDrawn();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -7106,6 +7109,289 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), toolColumn);
+}
+
+// --------------------------------------------- the 5,000-object document ---
+
+namespace {
+
+/** A document with @a count objects spread over an area several pages wide, so
+ *  that most of them are off screen at any one time — which is the case the
+ *  parity line is about. A mix of types, because a drawing of 5,000 identical
+ *  rectangles would measure one code path. */
+Document crowdedDocument(int count)
+{
+    Document d = Document::blank();
+    const QRectF page = d.page()->rect();
+    // Three pages wide and three deep. A drawing that fits the screen is not
+    // the thing anyone means by "a 5,000-object document".
+    const qreal w = page.width() * 3;
+    const qreal h = page.height() * 3;
+
+    Layer &layer = d.pages[0].layers[0];
+    layer.children.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        Node n;
+        n.id = d.takeId();
+        // Deterministic, not random: a benchmark whose input changes between
+        // runs cannot be compared with itself.
+        const qreal x = std::fmod(i * 97.3, w);
+        const qreal y = std::fmod(i * 61.7, h);
+        switch (i % 4) {
+        case 0:
+            n.type = NodeType::Rect;
+            n.w = 14;
+            n.h = 9;
+            break;
+        case 1:
+            n.type = NodeType::Ellipse;
+            n.w = 11;
+            n.h = 11;
+            break;
+        case 2:
+            n.type = NodeType::Line;
+            n.p1 = QPointF(0, 0);
+            n.p2 = QPointF(16, 7);
+            break;
+        default:
+            n.type = NodeType::Path;
+            n.cmds = {PathCmd{'M', {}, {}, QPointF(0, 0)},
+                      PathCmd{'C', QPointF(4, 10), QPointF(7, 13), QPointF(9, 12)},
+                      PathCmd{'L', {}, {}, QPointF(17, 2)},
+                      PathCmd{'Z', {}, {}, {}}};
+            break;
+        }
+        n.t = Geom::translate(x, y);
+        n.fill = (i % 4 == 2) ? Paint::none() : Paint::solid(QColor(30 + i % 200, 90, 160));
+        n.stroke.paint = Paint::solid(QColor(20, 30, 40));
+        n.stroke.width = 1;
+        layer.children.push_back(n);
+    }
+    return d;
+}
+
+/** Median of @a samples, in milliseconds. The median rather than the mean: one
+ *  scheduler hiccup on a shared build machine should not decide whether the
+ *  renderer is fast enough. */
+qreal medianMs(QVector<qint64> samples)
+{
+    std::sort(samples.begin(), samples.end());
+    return samples.isEmpty() ? 0.0 : samples.at(samples.size() / 2) / 1000.0;
+}
+
+} // namespace
+
+// §K's last box. "60fps pan/zoom on a 5,000-object document" is a budget —
+// 16.7ms a frame — so it is measured rather than asserted, and the numbers go
+// in the output whether it passes or not.
+void EngineTest::aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames()
+{
+    constexpr int kObjects = 5000;
+    constexpr qreal kBudgetMs = 1000.0 / 60.0;
+    const QSize canvas(1100, 700);
+
+    const Document d = crowdedDocument(kObjects);
+    QCOMPARE(allIds(d).size(), kObjects);
+
+    QImage frame(canvas, QImage::Format_ARGB32_Premultiplied);
+    const auto paint = [&](const Viewport &vp) {
+        frame.fill(Qt::white);
+        QPainter p(&frame);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        Scene::paintArtwork(&p, d, vp.matrix());
+    };
+
+    Viewport vp;
+    vp.zoom = 1.0;
+    vp.origin = QPointF(0, 0);
+
+    // One frame outside the measurement: the first paint of anything builds
+    // font and path caches that every frame after it shares, and charging
+    // those to frame one would measure the warm-up rather than the pan.
+    paint(vp);
+
+    QVector<qint64> pan;
+    QElapsedTimer t;
+    for (int i = 0; i < 30; ++i) {
+        vp.origin = QPointF(i * 11.0, i * 7.0);
+        t.start();
+        paint(vp);
+        pan.push_back(t.nsecsElapsed() / 1000);
+    }
+
+    QVector<qint64> zoom;
+    for (int i = 0; i < 30; ++i) {
+        vp.zoom = 0.25 + i * 0.05;
+        vp.origin = QPointF(200, 150);
+        t.start();
+        paint(vp);
+        zoom.push_back(t.nsecsElapsed() / 1000);
+    }
+
+    const qreal panMs = medianMs(pan);
+    const qreal zoomMs = medianMs(zoom);
+    qInfo("%d objects: pan %.1fms/frame, zoom %.1fms/frame (budget %.1f); last frame skipped "
+          "%d of %d",
+          kObjects, panMs, zoomMs, kBudgetMs, Scene::lastCulled(), Scene::lastConsidered());
+
+    // The number behind the speed. Without culling every one of the 5,000 is
+    // drawn, and the measurement above was 17.1ms panning and 21.5ms zooming
+    // before this existed (FORMATS §26).
+    QVERIFY2(Scene::lastConsidered() == kObjects,
+             qPrintable(QStringLiteral("the renderer looked at %1 of %2 objects")
+                                .arg(Scene::lastConsidered())
+                                .arg(kObjects)));
+    QVERIFY2(Scene::lastCulled() > kObjects / 2,
+             qPrintable(QStringLiteral("only %1 of %2 objects were off screen — the fixture "
+                                       "is not the case this is about")
+                                .arg(Scene::lastCulled())
+                                .arg(kObjects)));
+
+    QVERIFY2(panMs < kBudgetMs,
+             qPrintable(QStringLiteral("panning %1 objects takes %2ms a frame; 60fps needs %3")
+                                .arg(kObjects)
+                                .arg(panMs, 0, 'f', 1)
+                                .arg(kBudgetMs, 0, 'f', 1)));
+    QVERIFY2(zoomMs < kBudgetMs,
+             qPrintable(QStringLiteral("zooming %1 objects takes %2ms a frame; 60fps needs %3")
+                                .arg(kObjects)
+                                .arg(zoomMs, 0, 'f', 1)
+                                .arg(kBudgetMs, 0, 'f', 1)));
+}
+
+// The property that makes culling worth having rather than worth fearing: with
+// it on and off, the same document renders the **same bytes**. Measured on the
+// awkward cases rather than on the fixture above, because the ways a culling
+// rect goes wrong are all at the edges.
+void EngineTest::cullingChangesWhatIsPaintedAndNotWhatIsDrawn()
+{
+    Document d = crowdedDocument(400);
+
+    // Three objects that a naive bounds test gets wrong, added on purpose.
+    Layer &layer = d.pages[0].layers[0];
+    {
+        // A drop shadow thrown well clear of its object: the object is off
+        // screen and its shadow is not, so culling on the object's own bounds
+        // would lose the shadow.
+        Node shadowed;
+        shadowed.id = d.takeId();
+        shadowed.type = NodeType::Rect;
+        shadowed.w = 30;
+        shadowed.h = 20;
+        shadowed.t = Geom::translate(-70, 300);
+        shadowed.fill = Paint::solid(Qt::darkRed);
+        Fx::Effect shadow = Fx::Effect::make(Fx::Kind::DropShadow);
+        shadow.set(QStringLiteral("blur"), 20);
+        shadow.set(QStringLiteral("distance"), 60);
+        shadow.set(QStringLiteral("angle"), 0);
+        shadowed.effects = {shadow};
+        layer.children.push_back(shadowed);
+    }
+    {
+        // A group whose members straddle the edge. Its own bounds are the
+        // union of theirs, so the group survives — and then each child has to
+        // be judged on its own or the off-screen half is drawn for nothing.
+        Node group;
+        group.id = d.takeId();
+        group.type = NodeType::Group;
+        for (int i = 0; i < 6; ++i) {
+            Node c;
+            c.id = d.takeId();
+            c.type = NodeType::Ellipse;
+            c.w = c.h = 18;
+            c.t = Geom::translate(-200 + i * 120, 120);
+            c.fill = Paint::solid(QColor(200, 120, 40));
+            group.children.push_back(c);
+        }
+        layer.children.push_back(group);
+    }
+    {
+        // A hairline at a steep scale. Its painted bounds are a pixel wide in
+        // document space and a cosmetic pen's ink is not, which is exactly
+        // the sort of thing a tight bounds test clips off the edge.
+        Node hair;
+        hair.id = d.takeId();
+        hair.type = NodeType::Line;
+        hair.p1 = QPointF(0, 0);
+        hair.p2 = QPointF(900, 3);
+        hair.t = Geom::translate(-300, 420);
+        hair.stroke.hairline = true;
+        hair.stroke.paint = Paint::solid(Qt::black);
+        layer.children.push_back(hair);
+    }
+
+    const QSize canvas(640, 480);
+    const auto render = [&](const Viewport &vp) {
+        QImage img(canvas, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        Scene::paintArtwork(&p, d, vp.matrix());
+        return img;
+    };
+
+    struct View
+    {
+        const char *what;
+        qreal zoom;
+        QPointF origin;
+    };
+    const View views[] = {
+            {"the origin at 100%", 1.0, QPointF(0, 0)},
+            {"panned onto the shadow", 1.0, QPointF(-120, 260)},
+            {"panned onto the group's edge", 1.0, QPointF(-220, 80)},
+            {"zoomed out to 25%", 0.25, QPointF(-300, -200)},
+            {"zoomed in to 400%", 4.0, QPointF(40, 430)},
+            {"off the artwork entirely", 1.0, QPointF(5000, 5000)},
+    };
+
+    QStringList failures;
+    for (const View &v : views) {
+        Viewport vp;
+        vp.zoom = v.zoom;
+        vp.origin = v.origin;
+
+        Scene::setCulling(false);
+        const QImage all = render(vp);
+        const int drawn = Scene::lastConsidered();
+
+        Scene::setCulling(true);
+        const QImage culled = render(vp);
+
+        if (all != culled) {
+            // Count the pixels, because "they differ" is not a useful report.
+            int differing = 0;
+            for (int y = 0; y < canvas.height(); ++y) {
+                for (int x = 0; x < canvas.width(); ++x) {
+                    if (all.pixel(x, y) != culled.pixel(x, y))
+                        ++differing;
+                }
+            }
+            failures << QStringLiteral("%1: culling changed %2 pixel(s)")
+                                .arg(QLatin1String(v.what))
+                                .arg(differing);
+        }
+        if (drawn != 0) {
+            failures << QStringLiteral("%1: culling was off and the renderer still counted %2 "
+                                       "candidates")
+                                .arg(QLatin1String(v.what))
+                                .arg(drawn);
+        }
+    }
+
+    // And the view that is nowhere near the artwork skips everything, which is
+    // the cheap case culling exists for.
+    Viewport away;
+    away.origin = QPointF(5000, 5000);
+    render(away);
+    if (Scene::lastCulled() != Scene::lastConsidered()) {
+        failures << QStringLiteral("a view with no artwork in it still drew %1 of %2 objects")
+                            .arg(Scene::lastConsidered() - Scene::lastCulled())
+                            .arg(Scene::lastConsidered());
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
 }
 
 QTEST_MAIN(EngineTest)

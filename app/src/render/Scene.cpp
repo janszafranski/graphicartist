@@ -18,6 +18,42 @@ namespace Scene {
 
 namespace {
 
+bool g_culling = true;
+int g_culled = 0;
+int g_considered = 0;
+
+/** The rectangle being painted, in the space `base` maps into — which is the
+ *  painter with no world transform, since every paint call below sets the
+ *  world transform rather than concatenating onto it.
+ *
+ *  Qt's own clip is not enough on its own: during a widget paintEvent the clip
+ *  is set on the paint *engine* and `QPainter::hasClipping()` is false, so the
+ *  device's own extent is what there is to go on. Both are used where both
+ *  exist, and an empty result means "cull nothing", never "cull everything" —
+ *  a culling rect that came out wrong must lose the speed, not the artwork. */
+QRectF paintedExtent(QPainter *p)
+{
+    const QPaintDevice *dev = p->device();
+    if (!dev || dev->width() <= 0 || dev->height() <= 0)
+        return QRectF();
+    const qreal dpr = dev->devicePixelRatioF() > 0 ? dev->devicePixelRatioF() : 1.0;
+    QRectF extent(0, 0, dev->width() / dpr, dev->height() / dpr);
+
+    if (p->hasClipping()) {
+        // Read with the world transform out of the way, so the clip comes
+        // back in the same space as `extent`.
+        p->save();
+        p->setWorldTransform(QTransform(), false);
+        const QRectF clip = p->clipBoundingRect();
+        p->restore();
+        if (!clip.isEmpty())
+            extent = extent.intersected(clip);
+    }
+    // One pixel of slack, so a node whose edge lands exactly on the boundary
+    // is kept rather than argued about in floating point.
+    return extent.isEmpty() ? QRectF() : extent.adjusted(-1, -1, 1, 1);
+}
+
 QPen penFor(const Node &n, const QRectF &bounds)
 {
     if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline))
@@ -107,7 +143,7 @@ void paintPicture(QPainter *p, const Node &n, const Document *d)
 }
 
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
-              const Document *d);
+              const Document *d, const QRectF *cull = nullptr);
 
 /** Local bounds including everything the node actually puts ink on: the stroke
  *  straddles the outline and an arrowhead sticks out past the end. The effect
@@ -211,11 +247,42 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     p->restore();
 }
 
+/** Whether @a n can put ink inside @a cull. Conservative in the only direction
+ *  that matters: the bounds used are the node's *painted* ones — the stroke
+ *  straddles the outline and an arrowhead sticks out past the end — grown by
+ *  whatever its effect stack adds, and a group's own bounds already contain
+ *  its children's. A clip can only ever shrink what is drawn, so ignoring it
+ *  here is safe too. */
+bool mightBeVisible(const Node &n, const QTransform &base, const Document *d,
+                    const QRectF &cull)
+{
+    const QRectF local = paintedLocalBounds(n, d);
+    if (local.isNull())
+        return true; // nothing to measure; draw it and find out
+    const QTransform world = Geom::mul(base, n.t);
+    QRectF box = Geom::mapRect(world, local);
+    if (Fx::active(n.effects)) {
+        const Geom::Decomposed dec = Geom::decompose(world);
+        const qreal scale = std::sqrt(qAbs(dec.scaleX * dec.scaleY));
+        const QMarginsF pad = Fx::padding(n.effects, local.size());
+        box = box.adjusted(-pad.left() * scale, -pad.top() * scale, pad.right() * scale,
+                           pad.bottom() * scale);
+    }
+    return box.intersects(cull);
+}
+
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
-              const Document *d)
+              const Document *d, const QRectF *cull)
 {
     if (!n.visible || n.opacity <= 0)
         return;
+    if (cull && !cull->isEmpty()) {
+        ++g_considered;
+        if (!mightBeVisible(n, base, d, *cull)) {
+            ++g_culled;
+            return;
+        }
+    }
     if (Fx::active(n.effects)) {
         paintEffects(p, n, base, opacity, d);
         return;
@@ -234,7 +301,7 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
             p->setClipPath(clip, Qt::IntersectClip);
         }
         for (const Node &c : n.children)
-            paintOne(p, c, world, alpha, d);
+            paintOne(p, c, world, alpha, d, cull);
         if (!clip.isEmpty())
             p->restore();
         return;
@@ -391,17 +458,42 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
 
 } // namespace
 
+void setCulling(bool on)
+{
+    g_culling = on;
+}
+
+bool culling()
+{
+    return g_culling;
+}
+
+int lastCulled()
+{
+    return g_culled;
+}
+
+int lastConsidered()
+{
+    return g_considered;
+}
+
 void paintPage(QPainter *p, const Document &d, const Page &page, const QTransform &base)
 {
     // Whatever the caller already set up stays in force: the base matrix is
     // composed onto it rather than replacing it.
     const QTransform host = Geom::mul(p->worldTransform(), base);
+    // Computed once per page rather than once per node: it is a property of
+    // the painter, and it needs the world transform taken out of the way.
+    const QRectF extent = g_culling ? paintedExtent(p) : QRectF();
+    g_culled = 0;
+    g_considered = 0;
     const auto layers = [&](const Page &src) {
         for (const Layer &l : src.layers) {
             if (!l.visible)
                 continue;
             for (const Node &n : l.children)
-                paintOne(p, n, host, 1.0, &d);
+                paintOne(p, n, host, 1.0, &d, &extent);
         }
     };
     // The master is underneath, which is the whole point of one.
