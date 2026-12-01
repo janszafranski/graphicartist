@@ -104,6 +104,21 @@ void shot(QWidget *w, const QString &name, QWidget *popup = nullptr)
         qWarning("could not write %s", qPrintable(path));
 }
 
+/** The same idea for a file the case wrote rather than a state it drove: with
+ *  ILLUSTRATION_SHOT_DIR set, keep a copy. An animated GIF is the one thing
+ *  this project makes that a screenshot cannot show. */
+void keep(const QString &produced, const QString &name)
+{
+    static const QString dir = qEnvironmentVariable("ILLUSTRATION_SHOT_DIR");
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    const QString path = QDir(dir).filePath(name);
+    QFile::remove(path);
+    if (!QFile::copy(produced, path))
+        qWarning("could not keep %s", qPrintable(path));
+}
+
 /** Mirrors MainWindow's rowControls(): a row that extends another shows that
  *  row's controls, a separator, then its own. */
 int controlCount(const UiSpec::ContextToolbar &t)
@@ -4006,12 +4021,14 @@ void ShellTest::exportingAnAnimationWritesTheThreeFormats()
     QVERIFY(gif.exists());
     QVERIFY(gif.size() > 100);
     QVERIFY(m_w->hintText().contains(QStringLiteral("6")));
+    keep(dir.filePath(QStringLiteral("bounce.gif")), QStringLiteral("67-bounce.gif"));
 
     QVERIFY(m_w->exportSequence(dir.filePath(QStringLiteral("bounce.png")), 0.25));
     QCOMPARE(QDir(dir.path()).entryList(QStringList{QStringLiteral("bounce-*.png")}).size(), 6);
 
     QVERIFY(m_w->exportSpriteSheet(dir.filePath(QStringLiteral("sheet.png")), 0.25, 3));
     QVERIFY(QFile::exists(dir.filePath(QStringLiteral("sheet.json"))));
+    keep(dir.filePath(QStringLiteral("sheet.png")), QStringLiteral("68-sprite-sheet.png"));
 
     // The two that are not implemented say so instead of writing a file that
     // is not what it claims (FORMATS §21.10).
