@@ -392,13 +392,18 @@ void Panels::wire(const QString &panel, QWidget *body)
         if (!edit)
             return;
         claim(panel, QString::fromUtf8(label));
-        connect(edit, &QLineEdit::textChanged, this, [this, run](const QString &text) {
+        // A `slide`'s popup retypes this field on every pixel of the drag, so
+        // the sweep is one named run and one undo entry (Editor::EditRun).
+        const QString key = panel + QLatin1Char('/') + QString::fromUtf8(label);
+        connect(edit, &QLineEdit::textChanged, this, [this, run, key](const QString &text) {
             if (m_syncing)
                 return;
             bool ok = false;
             const qreal v = text.toDouble(&ok);
-            if (ok)
-                run(v);
+            if (!ok)
+                return;
+            const Editor::EditRun one(m_editor, key);
+            run(v);
         });
     };
 
@@ -678,6 +683,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             connect(mitre, &QSpinBox::valueChanged, this, [this, ed](int v) {
                 if (m_syncing)
                     return;
+                const Editor::EditRun one(ed, QStringLiteral("line/Mitre limit"));
                 ed->mutateStroke(tr("Mitre limit"), QString(),
                                  [v](Stroke &s) { s.mitre = qMax(1, v); });
             });
@@ -1181,6 +1187,9 @@ void Panels::wire(const QString &panel, QWidget *body)
             connect(box, &QDoubleSpinBox::valueChanged, this, [this, geometry, member](qreal) {
                 if (m_syncing)
                     return;
+                // Spun, so the whole run is one undo entry (Editor::EditRun).
+                const Editor::EditRun one(m_editor,
+                                          QStringLiteral("transform/") + QLatin1String(member));
                 const auto f = geometry();
                 const QString which = QString::fromUtf8(member);
                 if (which == QLatin1String("X") || which == QLatin1String("Y")) {
@@ -1213,6 +1222,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             connect(box, &QDoubleSpinBox::valueChanged, this, [this](qreal v) {
                 if (m_syncing)
                     return;
+                const Editor::EditRun one(m_editor, QStringLiteral("transform/Rotation"));
                 m_editor->setPlacementRotation(v, m_anchor);
                 sync();
             });
@@ -1222,6 +1232,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             connect(box, &QDoubleSpinBox::valueChanged, this, [this](qreal v) {
                 if (m_syncing)
                     return;
+                const Editor::EditRun one(m_editor, QStringLiteral("transform/Shear X"));
                 m_editor->setPlacementSkew(v, m_anchor);
                 sync();
             });
@@ -1304,6 +1315,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             connect(box, &QSpinBox::valueChanged, this, [this, ed](int ms) {
                 if (m_syncing)
                     return;
+                const Editor::EditRun one(ed, QStringLiteral("frames/Duration"));
                 if (const Doc::Page *p = ed->doc().page())
                     ed->setFrameDuration(p->id, ms);
             });
@@ -1494,6 +1506,7 @@ void Panels::wire(const QString &panel, QWidget *body)
                 const Doc::Slide *s = ed->activeSlide();
                 if (!s)
                     return;
+                const Editor::EditRun one(ed, QStringLiteral("slides/Hold"));
                 ed->mutateSlide(s->id, tr("Hold Time"),
                                 [ms](Doc::Slide &slide) { slide.holdMs = ms; });
             });

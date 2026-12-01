@@ -2161,12 +2161,16 @@ void MainWindow::wirePointerGeometry()
     const auto length = [this](QDoubleSpinBox *b, qreal fallback) {
         return b ? Geom::fromUnit(b->value(), m_editor->doc().units) : fallback;
     };
-    const auto onEdit = [this](QDoubleSpinBox *b, std::function<void()> run) {
+    // Each field is a continuous control: spinning X fires a change per step,
+    // and without the EditRun each of those steps was its own undo entry.
+    const auto onEdit = [this](const char *name, QDoubleSpinBox *b, std::function<void()> run) {
         if (!b)
             return;
-        connect(b, &QDoubleSpinBox::valueChanged, this, [this, run](qreal) {
+        const QString key = QStringLiteral("pointer-row/") + QString::fromUtf8(name);
+        connect(b, &QDoubleSpinBox::valueChanged, this, [this, run, key](qreal) {
             if (m_syncingRow)
                 return;
+            const Editor::EditRun one(m_editor, key);
             run();
             syncPointerGeometry();
         });
@@ -2183,15 +2187,15 @@ void MainWindow::wirePointerGeometry()
         m_editor->setPlacementSize(length(box("W"), now.w), length(box("H"), now.h),
                                    Editor::Anchor::TopLeft, true);
     };
-    onEdit(box("X"), place);
-    onEdit(box("Y"), place);
-    onEdit(box("W"), resize);
-    onEdit(box("H"), resize);
-    onEdit(box("Rotation"), [this, box] {
+    onEdit("X", box("X"), place);
+    onEdit("Y", box("Y"), place);
+    onEdit("W", box("W"), resize);
+    onEdit("H", box("H"), resize);
+    onEdit("Rotation", box("Rotation"), [this, box] {
         if (auto *b = box("Rotation"))
             m_editor->setPlacementRotation(b->value(), Editor::Anchor::TopLeft);
     });
-    onEdit(box("Shear"), [this, box] {
+    onEdit("Shear", box("Shear"), [this, box] {
         if (auto *b = box("Shear"))
             m_editor->setPlacementSkew(b->value(), Editor::Anchor::TopLeft);
     });
@@ -2392,15 +2396,21 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         onClick(button(label, member), std::move(run));
     };
     /** A `slide`'s field, read as a number when the user commits it. */
-    const auto onSlide = [this, bar](const char *label, std::function<void(qreal)> run) {
+    const auto onSlide = [this, bar, ed](const char *label, std::function<void(qreal)> run) {
         auto *edit = qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
         if (!edit)
             return;
-        connect(edit, &QLineEdit::textChanged, this, [run](const QString &text) {
+        // Dragging the popup slider retypes the field on every pixel, so the
+        // whole sweep is named and collapses into one undo entry (Editor's
+        // EditRun). Without it, Line Width from 1 to 20 was twenty entries.
+        const QString key = QStringLiteral("context-row/") + QString::fromUtf8(label);
+        connect(edit, &QLineEdit::textChanged, this, [ed, run, key](const QString &text) {
             bool ok = false;
             const qreal v = text.toDouble(&ok);
-            if (ok)
-                run(v);
+            if (!ok)
+                return;
+            const Editor::EditRun one(ed, key);
+            run(v);
         });
     };
     /** A `swatch` already opens the colour dialog itself and stores the result
@@ -3050,7 +3060,9 @@ void MainWindow::wireCameraRow(const QString &rowTool)
                                                                                    : s->transitionMs);
             }
             const auto setter = t.set;
-            connect(box, &QSpinBox::valueChanged, this, [ed, setter](int ms) {
+            const QString key = QStringLiteral("camera-row/") + QLatin1String(t.label);
+            connect(box, &QSpinBox::valueChanged, this, [ed, setter, key](int ms) {
+                const Editor::EditRun one(ed, key);
                 if (const Slide *s = ed->activeSlide())
                     ed->mutateSlide(s->id, tr("Slide Timing"),
                                     [setter, ms](Slide &slide) { setter(slide, ms); });
@@ -3529,22 +3541,24 @@ void MainWindow::wireTextRow(const QString &rowTool)
         }
     }
     if (auto *e = slide("Tracking")) {
-        connect(e, &QLineEdit::textChanged, this, [charFmt](const QString &text) {
+        connect(e, &QLineEdit::textChanged, this, [ed, charFmt](const QString &text) {
             bool ok = false;
             const qreal v = text.toDouble(&ok);
             if (!ok)
                 return;
             const qreal t = qBound(-200.0, v, 800.0);
+            const Editor::EditRun one(ed, QStringLiteral("text-row/Tracking"));
             charFmt("Tracking", [t](Doc::CharFmt &f) { f.tracking = t; });
         });
     }
     if (auto *e = slide("Leading")) {
-        connect(e, &QLineEdit::textChanged, this, [paraFmt](const QString &text) {
+        connect(e, &QLineEdit::textChanged, this, [ed, paraFmt](const QString &text) {
             bool ok = false;
             const qreal v = text.toDouble(&ok);
             if (!ok)
                 return;
             const qreal l = qBound(50.0, v, 400.0);
+            const Editor::EditRun one(ed, QStringLiteral("text-row/Leading"));
             paraFmt("Leading", [l](Doc::ParaFmt &p) { p.leading = l; });
         });
     }
@@ -3651,6 +3665,8 @@ void MainWindow::wireTextRow(const QString &rowTool)
     const auto onFrame = [this, ed](const char *what, std::function<void(Doc::Node &)> fn) {
         if (m_syncingRow)
             return;
+        // Columns, Gutter and Inset are spun, so each is a named run.
+        const Editor::EditRun one(ed, QStringLiteral("frame-row/") + QLatin1String(what));
         if (const int id = m_canvas->textNode())
             ed->mutateTextNode(id, tr(what), fn);
         else

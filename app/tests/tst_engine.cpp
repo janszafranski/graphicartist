@@ -37,6 +37,7 @@
 #include "Version.h"
 
 #include <QBuffer>
+#include <QDir>
 #include <QFile>
 #include <QImageReader>
 #include <QJsonArray>
@@ -457,6 +458,9 @@ private slots:
     void theDpiAndThePixelSizeAreTwoViewsOfOneNumber();
     void transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot();
     void anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry();
+
+    // ------------------------------------------ the non-negotiables (§K) ---
+    void everyOperationIsEitherUndoableOrSaysWhyNot();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -6136,6 +6140,725 @@ void EngineTest::anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry()
     // And an area writes that area's bounding box, not the page's.
     const QByteArray part = Eps::write(d, QRectF(0, 0, 96, 48), nullptr);
     QVERIFY2(part.contains("%%BoundingBox: 0 0 72 36"), part.left(120).constData());
+}
+
+// ------------------------------------------- the non-negotiables (§K.1) ---
+//
+// The undo census.
+//
+// §K's first box is "undo/redo across **every** operation, including panel
+// edits and tool drags". The architecture has always been right — every edit
+// goes through Editor::apply() — but a right architecture is not evidence, and
+// the gap it left is not the one you would guess at. It was never that an edit
+// escaped the stack from outside: `doc()` is const, so nothing outside the
+// Editor can mutate the document at all. It was the ten setters *inside* the
+// Editor that deliberately make no undo entry, half of which write fields
+// `Jai::write` puts in the file. Changing the units or turning a page changed
+// the bytes on disk while the window went on insisting the document was clean,
+// so closing it threw the change away without so much as asking.
+//
+// So the census asks one question of every mutating entry point the Editor
+// has, and it asks it of the *file* rather than of the undo stack:
+//
+//   · if the operation changed the bytes `Jai::write` produces, it must have
+//     either pushed exactly one undo entry (`Undoable`) or marked the document
+//     dirty (`DirtyOnly`) — never neither, and never two entries;
+//   · an `Undoable` operation must restore those bytes *exactly* on undo;
+//   · a `Neither` operation must change no bytes and leave the document clean.
+//
+// Two consequences worth stating. It catches a `Document::operator==` that has
+// fallen behind its own fields, because apply() uses that comparison to drop
+// no-op edits: a field it cannot see is a field whose edit lands in the
+// document with no undo entry behind it. And `tools/check-undo-coverage.mjs`
+// fails the build when a public mutator on Editor is missing from the table,
+// so a panel added next month cannot quietly leak coverage — the census has to
+// have an opinion about it.
+
+namespace {
+
+enum Verdict {
+    Undoable,  // one undo entry, and undo restores the file byte for byte
+    DirtyOnly, // changes the file, marks it dirty, deliberately not in history
+    Neither,   // changes neither the file nor the dirty flag
+};
+
+struct Census
+{
+    const char *name; // the Editor method under test
+    Verdict verdict;
+    std::function<void(Editor &)> run;
+    /** State the operation needs in order to have something to act on — an
+     *  effect to remove, a crop to release. Run *before* the snapshot, so what
+     *  the census measures is `run` on its own. */
+    std::function<void(Editor &)> setup = {};
+};
+
+/** Everything the census needs something to work on: two pages and a master,
+ *  two layers, one of every editable node type, two text frames to link, a
+ *  slide, a guide and a style in the library. Ids come back by name so each
+ *  row of the table reads as the operation rather than as its setup. */
+struct Bench
+{
+    Editor ed;
+    int rectId = 0, ellipseId = 0, pathId = 0, textId = 0, frameId = 0, frame2Id = 0;
+    int pictureId = 0, groupId = 0;
+    int layer1 = 0, layer2 = 0, page1 = 0, page2 = 0, masterId = 0, slideId = 0, guideId = 0;
+};
+
+void setUpBench(Bench &b)
+{
+    Document d = Document::blank();
+    d.title = QStringLiteral("census");
+
+    Page &p1 = d.pages[0];
+    b.page1 = p1.id;
+    b.layer1 = p1.layers[0].id;
+
+    Layer l2;
+    l2.id = d.takeId();
+    l2.name = QStringLiteral("Layer 2");
+    p1.layers << l2;
+    b.layer2 = l2.id;
+
+    Guide g;
+    g.id = d.takeId();
+    g.vertical = true;
+    g.at = 120;
+    p1.guides << g;
+    b.guideId = g.id;
+
+    const auto put = [&d](Node n) {
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+        return n.id;
+    };
+
+    Node r = rect(40, 50, 120, 80);
+    r.fill = Paint::solid(QColor(0x3f, 0x8e, 0xf0));
+    r.stroke.width = 3;
+    b.rectId = put(r);
+
+    Node e;
+    e.type = NodeType::Ellipse;
+    e.name = QStringLiteral("Ellipse");
+    e.w = 90;
+    e.h = 60;
+    e.t = Geom::translate(220, 60);
+    b.ellipseId = put(e);
+
+    Node path;
+    path.type = NodeType::Path;
+    path.name = QStringLiteral("Path");
+    path.t = Geom::translate(40, 300);
+    path.cmds << cmd('M', QPointF(0, 0))
+              << cubic(QPointF(20, 40), QPointF(60, 40), QPointF(80, 0))
+              << cmd('L', QPointF(140, 60));
+    path.fill = Paint::none();
+    b.pathId = put(path);
+
+    Node t = textNode(QStringLiteral("Census"));
+    t.t = Geom::translate(300, 300);
+    b.textId = put(t);
+
+    Node f1 = frameNode(QStringLiteral("Lorem ipsum dolor sit amet, consectetur adipiscing "
+                                       "elit, sed do eiusmod tempor incididunt ut labore."),
+                        110, 50);
+    f1.t = Geom::translate(40, 420);
+    b.frameId = put(f1);
+
+    Node f2 = frameNode(QString(), 110, 50);
+    f2.t = Geom::translate(180, 420);
+    b.frame2Id = put(f2);
+
+    QImage img(8, 8, QImage::Format_ARGB32);
+    img.fill(QColor(0xc0, 0x40, 0x20));
+    Picture pic;
+    pic.pixelSize = img.size();
+    pic.asset = Raster::storeImage(&d, img);
+    Node c;
+    c.type = NodeType::Picture;
+    c.name = QStringLiteral("Picture");
+    c.w = 60;
+    c.h = 60;
+    c.t = Geom::translate(320, 420);
+    c.pic = pic;
+    c.fill = Paint::none();
+    c.stroke.paint = Paint::none();
+    b.pictureId = put(c);
+
+    Node group;
+    group.type = NodeType::Group;
+    group.name = QStringLiteral("Group");
+    group.t = Geom::translate(420, 60);
+    Node k1 = rect(0, 0, 30, 30);
+    k1.id = d.takeId();
+    Node k2 = rect(40, 0, 30, 30);
+    k2.id = d.takeId();
+    group.children << k1 << k2;
+    b.groupId = put(group);
+
+    Page p2;
+    p2.id = d.takeId();
+    p2.name = QStringLiteral("Page 2");
+    p2.width = p1.width;
+    p2.height = p1.height;
+    Layer pl;
+    pl.id = d.takeId();
+    pl.name = QStringLiteral("Layer 1");
+    Node spare = rect(10, 10, 40, 40);
+    spare.id = d.takeId();
+    pl.children << spare;
+    p2.layers << pl;
+    d.pages << p2;
+    b.page2 = p2.id;
+
+    Page m;
+    m.id = d.takeId();
+    m.name = QStringLiteral("Master 1");
+    m.width = p1.width;
+    m.height = p1.height;
+    Layer ml;
+    ml.id = d.takeId();
+    ml.name = QStringLiteral("Layer 1");
+    m.layers << ml;
+    d.masters << m;
+    b.masterId = m.id;
+
+    Slide s;
+    s.id = d.takeId();
+    s.name = QStringLiteral("Slide 1");
+    s.page = p1.id;
+    s.camera = QRectF(0, 0, 320, 180);
+    d.slides << s;
+    b.slideId = s.id;
+
+    Style st;
+    st.name = QStringLiteral("Census Red");
+    st.category = QStringLiteral("My Styles");
+    st.setsFill = true;
+    st.fill = Paint::solid(QColor(0xd0, 0x20, 0x20));
+    d.styles << st;
+
+    b.ed.reset(d);
+    b.ed.setSelection({b.rectId});
+}
+
+/** Document bytes, selection deliberately excluded: the saved selection is a
+ *  convenience, and nobody should be asked to save a drawing because they
+ *  clicked on something. */
+QByteArray fileBytes(const Editor &ed)
+{
+    return Jai::write(ed.doc(), {});
+}
+
+/** A PNG on disk, for the three picture operations that take a path. */
+QString tempPng(const QString &name, QColor ink)
+{
+    QImage img(6, 6, QImage::Format_ARGB32);
+    img.fill(ink);
+    const QString path = QDir(QDir::tempPath()).filePath(name);
+    img.save(path);
+    return path;
+}
+
+} // namespace
+
+void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
+{
+    Bench ids;
+    setUpBench(ids);
+    const Bench &b = ids; // the bench is rebuilt per row, but the ids are stable
+    const QString linkPng = tempPng(QStringLiteral("census-link.png"), Qt::blue);
+
+    const QVector<Census> table = {
+        // ---------------------------------------------------- selection ---
+        // Selecting is not an edit. The selection does live in the undo
+        // snapshot, so undoing a delete reselects what came back, but no click
+        // of its own belongs in the history.
+        {"setSelection", Neither, [&](Editor &e) { e.setSelection({b.ellipseId}); }},
+        {"select", Neither, [&](Editor &e) { e.select(b.ellipseId); }},
+        {"selectAll", Neither, [](Editor &e) { e.selectAll(); }},
+        {"clearSelection", Neither, [](Editor &e) { e.clearSelection(); }},
+
+        // ---------------------------------------------------- the basics ---
+        {"addNode", Undoable,
+         [](Editor &e) { e.addNode(rect(10, 10, 20, 20), QStringLiteral("Add")); }},
+        {"deleteSelection", Undoable, [](Editor &e) { e.deleteSelection(); }},
+        {"duplicateSelection", Undoable, [](Editor &e) { e.duplicateSelection(); }},
+
+        // A drag is thirty commits sharing a merge key, and it is one entry.
+        {"beginGesture", Undoable,
+         [](Editor &e) {
+             e.beginGesture(QStringLiteral("Move"));
+             for (int i = 1; i <= 30; ++i)
+                 e.transformSelection(Geom::translate(i, i));
+             e.endGesture();
+         }},
+        {"transformSelection", Undoable,
+         [](Editor &e) {
+             e.beginGesture(QStringLiteral("Move"));
+             e.transformSelection(Geom::translate(11, 0));
+             e.endGesture();
+         }},
+        {"endGesture", Undoable,
+         [](Editor &e) {
+             e.beginGesture(QStringLiteral("Scale"));
+             e.transformSelection(Geom::scale(1.5, 1.5));
+             e.endGesture();
+         }},
+        {"nudgeSelection", Undoable,
+         [](Editor &e) { e.nudgeSelection(Geom::translate(0, 4), QStringLiteral("Nudge")); }},
+        {"editNode", Undoable,
+         [&](Editor &e) {
+             e.editNode(b.rectId, QStringLiteral("Round"), QString(), [](Node &n) { n.rx = 9; });
+         }},
+        {"editCurve", Undoable,
+         [&](Editor &e) {
+             e.editCurve(b.pathId, QStringLiteral("Node"), QString(),
+                         [](QVector<Curve::Sub> &subs) {
+                             subs[0].anchors[0].p += QPointF(7, 7);
+                         });
+         }},
+        {"convertSelectionToCurves", Undoable, [](Editor &e) { e.convertSelectionToCurves(); }},
+        {"booleanSelection", Undoable,
+         [](Editor &e) { e.booleanSelection(Editor::Boolean::Unite); },
+         [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId}); }},
+        {"combineSelection", Undoable, [](Editor &e) { e.combineSelection(); },
+         [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId}); }},
+        {"splitSelection", Undoable, [](Editor &e) { e.splitSelection(); },
+         [&](Editor &e) {
+             e.setSelection({b.rectId, b.ellipseId});
+             e.combineSelection();
+         }},
+        {"createContour", Undoable,
+         [](Editor &e) {
+             Editor::Contour c;
+             c.steps = 3;
+             e.createContour(c);
+         }},
+
+        // --------------------------------------------------------- text ---
+        {"editText", Undoable,
+         [&](Editor &e) {
+             e.editText(b.textId, QStringLiteral("Type"), QString(),
+                        [](TextBody &t) { t.paras[0].runs[0].text += QStringLiteral("!"); });
+         }},
+        {"mutateTextNode", Undoable,
+         [&](Editor &e) {
+             e.mutateTextNode(b.frameId, QStringLiteral("Columns"),
+                              [](Node &n) { n.text.columns = 2; });
+         }},
+        {"insertText", Undoable,
+         [&](Editor &e) { e.insertText(b.textId, 0, QStringLiteral("New ")); }},
+        {"eraseText", Undoable, [&](Editor &e) { e.eraseText(b.textId, 0, 2); }},
+        {"styleText", Undoable,
+         [&](Editor &e) {
+             e.styleText(b.textId, 0, 3, QStringLiteral("Bold"),
+                         [](CharFmt &f) { f.bold = true; });
+         }},
+        {"styleTextPara", Undoable,
+         [&](Editor &e) {
+             e.styleTextPara(b.textId, 0, 0, QStringLiteral("Centre"),
+                             [](ParaFmt &p) { p.align = ParaFmt::Centre; });
+         }},
+        {"styleSelectedText", Undoable,
+         [](Editor &e) {
+             e.styleSelectedText(QStringLiteral("Italic"), [](CharFmt &f) { f.italic = true; });
+         },
+         [&](Editor &e) { e.setSelection({b.textId}); }},
+        {"styleSelectedTextPara", Undoable,
+         [](Editor &e) {
+             e.styleSelectedTextPara(QStringLiteral("Right"),
+                                     [](ParaFmt &p) { p.align = ParaFmt::Right; });
+         },
+         [&](Editor &e) { e.setSelection({b.textId}); }},
+        {"mutateSelectedText", Undoable,
+         [](Editor &e) {
+             e.mutateSelectedText(QStringLiteral("Inset"), [](Node &n) { n.text.inset = 6; });
+         },
+         [&](Editor &e) { e.setSelection({b.frameId}); }},
+        {"linkTextFrames", Undoable, [](Editor &e) { QVERIFY(e.linkTextFrames()); },
+         [&](Editor &e) { e.setSelection({b.frameId, b.frame2Id}); }},
+        {"unlinkTextFrames", Undoable, [](Editor &e) { e.unlinkTextFrames(); },
+         [&](Editor &e) {
+             e.setSelection({b.frameId, b.frame2Id});
+             e.linkTextFrames();
+             e.setSelection({b.frameId});
+         }},
+        {"fitTextToPath", Undoable, [](Editor &e) { QVERIFY(e.fitTextToPath()); },
+         [&](Editor &e) { e.setSelection({b.textId, b.pathId}); }},
+
+        // ----------------------------------------------------- pictures ---
+        {"insertImage", Undoable,
+         [](Editor &e) {
+             QImage img(4, 4, QImage::Format_ARGB32);
+             img.fill(Qt::darkGreen);
+             e.insertImage(img, QRectF(10, 500, 40, 40), QStringLiteral("Inserted"));
+         }},
+        {"insertPicture", Undoable,
+         [](Editor &e) {
+             const QString path = tempPng(QStringLiteral("census-in.png"), Qt::darkCyan);
+             QVERIFY(e.insertPicture(path, false, QRectF(), QPointF(20, 520)) > 0);
+             QFile::remove(path);
+         }},
+        {"replacePicture", Undoable,
+         [](Editor &e) {
+             const QString path = tempPng(QStringLiteral("census-re.png"), Qt::magenta);
+             QVERIFY(e.replacePicture(path, false));
+             QFile::remove(path);
+         },
+         [&](Editor &e) { e.setSelection({b.pictureId}); }},
+        // Embedded → linked needs a picture that came from a file: there is
+        // nothing to link an image pasted in from the clipboard *to*.
+        {"setPictureLinked", Undoable, [](Editor &e) { QVERIFY(e.setPictureLinked(true)); },
+         [&](Editor &e) {
+             e.setSelection({b.pictureId});
+             QVERIFY(e.replacePicture(linkPng, false));
+         }},
+        {"mutatePicture", Undoable,
+         [](Editor &e) {
+             e.mutatePicture(QStringLiteral("Feather"), QString(),
+                             [](Picture &p) { p.feather = 4; });
+         },
+         [&](Editor &e) { e.setSelection({b.pictureId}); }},
+        {"cropSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.cropSelection(QRectF(330, 430, 30, 30))); },
+         [&](Editor &e) { e.setSelection({b.pictureId}); }},
+        {"clipSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.clipSelection(QRectF(50, 60, 60, 40))); },
+         [&](Editor &e) { e.setSelection({b.groupId}); }},
+        {"releaseCrop", Undoable, [](Editor &e) { e.releaseCrop(); },
+         [&](Editor &e) {
+             e.setSelection({b.pictureId});
+             e.cropSelection(QRectF(330, 430, 30, 30));
+         }},
+        {"applyCutout", Undoable,
+         [&](Editor &e) {
+             QImage mask(8, 8, QImage::Format_Grayscale8);
+             mask.fill(200);
+             QVERIFY(e.applyCutout(b.pictureId, mask, false));
+         }},
+        {"addTracedGroup", Undoable,
+         [&](Editor &e) {
+             Node g;
+             g.type = NodeType::Group;
+             g.name = QStringLiteral("Traced");
+             g.children << rect(0, 0, 10, 10);
+             QVERIFY(e.addTracedGroup(b.pictureId, g) > 0);
+         }},
+
+        // ------------------------------------------------ style and fill ---
+        {"setSelectionLocked", Undoable, [](Editor &e) { e.setSelectionLocked(true); }},
+        {"unlockAll", Undoable, [](Editor &e) { e.unlockAll(); },
+         [](Editor &e) { e.setSelectionLocked(true); }},
+        {"setFill", Undoable,
+         [](Editor &e) { e.setFill(Paint::solid(QColor(0x20, 0xa0, 0x40))); }},
+        {"setStrokePaint", Undoable,
+         [](Editor &e) { e.setStrokePaint(Paint::solid(QColor(0x80, 0x10, 0x90))); }},
+        {"setStrokeWidth", Undoable, [](Editor &e) { e.setStrokeWidth(6.5); }},
+        {"setOpacity", Undoable, [](Editor &e) { e.setOpacity(0.4); }},
+        {"mutateStroke", Undoable,
+         [](Editor &e) {
+             e.mutateStroke(QStringLiteral("Dash"), QString(), [](Stroke &s) { s.dash = {3, 2}; });
+         }},
+        {"mutateFill", Undoable,
+         [](Editor &e) {
+             e.mutateFill(QStringLiteral("Alpha"), QString(), [](Paint &p) { p.alpha = 0.5; });
+         }},
+        {"mutateNodes", Undoable,
+         [](Editor &e) {
+             e.mutateNodes(QStringLiteral("Rename"), QString(),
+                           [](Node &n) { n.name = QStringLiteral("Renamed"); });
+         }},
+        {"setFillGradientKind", Undoable, [](Editor &e) { e.setFillGradientKind(Paint::Radial); }},
+        {"setFillGradientAxis", Undoable,
+         [](Editor &e) { e.setFillGradientAxis(QPointF(0.1, 0.2), QPointF(0.8, 0.9)); },
+         [](Editor &e) { e.setFillGradientKind(Paint::Linear); }},
+        {"applyTransparencyRamp", Undoable,
+         [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
+        {"clearTransparency", Undoable, [](Editor &e) { e.clearTransparency(); },
+         [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
+
+        // ------------------------------------------------------ effects ---
+        {"setSelectionEffects", Undoable,
+         [](Editor &e) {
+             QVector<Fx::Effect> stack;
+             stack << Fx::Effect::make(Fx::Kind::Blur);
+             e.setSelectionEffects(stack, QStringLiteral("Blur"));
+         }},
+        {"addEffect", Undoable, [](Editor &e) { e.addEffect(Fx::Kind::DropShadow); }},
+        {"removeEffect", Undoable, [](Editor &e) { e.removeEffect(0); },
+         [](Editor &e) { e.addEffect(Fx::Kind::DropShadow); }},
+        {"moveEffect", Undoable, [](Editor &e) { e.moveEffect(0, 1); },
+         [](Editor &e) {
+             e.addEffect(Fx::Kind::DropShadow);
+             e.addEffect(Fx::Kind::Blur);
+         }},
+        {"setEffectEnabled", Undoable, [](Editor &e) { e.setEffectEnabled(0, false); },
+         [](Editor &e) { e.addEffect(Fx::Kind::DropShadow); }},
+        {"clearEffects", Undoable, [](Editor &e) { e.clearEffects(); },
+         [](Editor &e) { e.addEffect(Fx::Kind::DropShadow); }},
+        {"setEffectParam", Undoable,
+         [](Editor &e) { e.setEffectParam(0, QStringLiteral("radius"), 12); },
+         [](Editor &e) { e.addEffect(Fx::Kind::Blur); }},
+        {"setEffectColour", Undoable,
+         [](Editor &e) { e.setEffectColour(0, QColor(0x10, 0x80, 0xff)); },
+         [](Editor &e) { e.addEffect(Fx::Kind::DropShadow); }},
+        {"applyStyle", Undoable,
+         [](Editor &e) {
+             Style s;
+             s.name = QStringLiteral("Applied");
+             s.setsFill = true;
+             s.fill = Paint::solid(QColor(0x11, 0x22, 0x33));
+             e.applyStyle(s);
+         }},
+        {"detachStyle", Undoable, [](Editor &e) { e.detachStyle(); },
+         [](Editor &e) {
+             Style s;
+             s.name = QStringLiteral("Applied");
+             s.setsFill = true;
+             s.fill = Paint::solid(QColor(0x11, 0x22, 0x33));
+             e.applyStyle(s);
+         }},
+        {"addStyleFromSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.addStyleFromSelection(QStringLiteral("From Selection"))); }},
+        {"setBevelAmount", Undoable, [](Editor &e) { e.setBevelAmount(7); },
+         [](Editor &e) { e.addEffect(Fx::Kind::Bevel); }},
+        {"setFeatherEdge", Undoable, [](Editor &e) { e.setFeatherEdge(5); },
+         [](Editor &e) { e.addEffect(Fx::Kind::Feather); }},
+
+        // ----------------------------------------- arrange and placement ---
+        {"reorderSelection", Undoable,
+         [](Editor &e) { e.reorderSelection(Editor::Order::Front); }},
+        {"groupSelection", Undoable, [](Editor &e) { e.groupSelection(); },
+         [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId}); }},
+        {"ungroupSelection", Undoable, [](Editor &e) { e.ungroupSelection(); },
+         [&](Editor &e) { e.setSelection({b.groupId}); }},
+        {"alignSelection", Undoable, [](Editor &e) { e.alignSelection(Editor::Align::Left); },
+         [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId}); }},
+        {"distributeSelection", Undoable, [](Editor &e) { e.distributeSelection(true); },
+         [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId, b.groupId}); }},
+        {"transformAboutCentre", Undoable,
+         [](Editor &e) { e.transformAboutCentre(Geom::scale(-1, 1), QStringLiteral("Flip")); }},
+        {"setPlacementPos", Undoable,
+         [](Editor &e) { e.setPlacementPos(QPointF(10, 20), Editor::Anchor::TopLeft); }},
+        {"setPlacementSize", Undoable,
+         [](Editor &e) { e.setPlacementSize(200, 150, Editor::Anchor::TopLeft, false); }},
+        {"setPlacementRotation", Undoable,
+         [](Editor &e) { e.setPlacementRotation(30, Editor::Anchor::Centre); }},
+        {"setPlacementSkew", Undoable,
+         [](Editor &e) { e.setPlacementSkew(12, Editor::Anchor::Centre); }},
+
+        // ---------------------------------------------------- clipboard ---
+        // Copy fills the clipboard and leaves the document entirely alone.
+        {"copySelection", Neither, [](Editor &e) { e.copySelection(); }},
+        {"cutSelection", Undoable, [](Editor &e) { e.cutSelection(); }},
+        {"paste", Undoable, [](Editor &e) { e.paste(); },
+         [](Editor &e) { e.copySelection(); }},
+        {"pasteInPlace", Undoable, [](Editor &e) { e.pasteInPlace(); },
+         [](Editor &e) { e.copySelection(); }},
+        {"pasteFormat", Undoable, [](Editor &e) { e.pasteFormat(); },
+         [&](Editor &e) {
+             e.setSelection({b.rectId});
+             e.copySelection();
+             e.setSelection({b.ellipseId});
+         }},
+
+        // ------------------------------------------------------- layers ---
+        {"addLayer", Undoable, [](Editor &e) { e.addLayer(QStringLiteral("New Layer")); }},
+        {"deleteLayer", Undoable, [&](Editor &e) { e.deleteLayer(b.layer2); }},
+        {"duplicateLayer", Undoable, [&](Editor &e) { e.duplicateLayer(b.layer1); }},
+        {"mergeLayerDown", Undoable, [&](Editor &e) { e.mergeLayerDown(b.layer2); }},
+        {"renameLayer", Undoable,
+         [&](Editor &e) { e.renameLayer(b.layer1, QStringLiteral("Renamed Layer")); }},
+        {"setLayerVisible", Undoable, [&](Editor &e) { e.setLayerVisible(b.layer1, false); }},
+        {"setLayerLocked", Undoable, [&](Editor &e) { e.setLayerLocked(b.layer1, true); }},
+        {"moveLayer", Undoable, [&](Editor &e) { e.moveLayer(b.layer1, 1); }},
+        {"moveSelectionToLayer", Undoable, [&](Editor &e) { e.moveSelectionToLayer(b.layer2); }},
+        // activeLayer is written to the file, so it dirties; it is not an edit.
+        {"setActiveLayer", DirtyOnly, [&](Editor &e) { e.setActiveLayer(b.layer2); }},
+        // editAllLayers is not written at all: no entry, no dirty flag.
+        {"setEditAllLayers", Neither, [](Editor &e) { e.setEditAllLayers(false); }},
+
+        // -------------------------------------------------------- pages ---
+        {"addPage", Undoable, [](Editor &e) { e.addPage(); }},
+        {"duplicatePage", Undoable, [&](Editor &e) { e.duplicatePage(b.page1); }},
+        {"deletePage", Undoable, [&](Editor &e) { e.deletePage(b.page2); }},
+        {"movePage", Undoable, [&](Editor &e) { e.movePage(b.page1, 1); }},
+        {"renamePage", Undoable,
+         [&](Editor &e) { e.renamePage(b.page1, QStringLiteral("Renamed Page")); }},
+        {"setActivePage", DirtyOnly, [](Editor &e) { e.setActivePage(1); }},
+        {"addMaster", Undoable, [](Editor &e) { e.addMaster(); }},
+        {"deleteMaster", Undoable, [&](Editor &e) { e.deleteMaster(b.masterId); }},
+        {"assignMaster", Undoable, [&](Editor &e) { e.assignMaster(b.masterId); }},
+        // Switching to the masters moves activePage back to 0, and activePage
+        // *is* written — so from any page but the first it changes the file.
+        {"setEditingMaster", DirtyOnly, [](Editor &e) { e.setEditingMaster(true); },
+         [](Editor &e) { e.setActivePage(1); }},
+
+        // ---------------------------------------------------- animation ---
+        {"setMode", Undoable, [](Editor &e) { e.setMode(Doc::Mode::Stopframe); }},
+        {"addFrame", Undoable, [](Editor &e) { QVERIFY(e.addFrame() > 0); }},
+        {"cloneFrame", Undoable, [](Editor &e) { QVERIFY(e.cloneFrame() > 0); }},
+        {"deleteFrame", Undoable, [](Editor &e) { e.deleteFrame(); }},
+        {"setFrameDuration", Undoable, [&](Editor &e) { e.setFrameDuration(b.page1, 250); }},
+        // Onion skinning and the loop flag are drawing aids, saved in the file.
+        {"setAnim", DirtyOnly,
+         [](Editor &e) {
+             AnimSettings a;
+             a.onionSkin = true;
+             a.onionPrev = 2;
+             e.setAnim(a);
+         }},
+        {"runObjects", Undoable, [](Editor &e) { QVERIFY(e.runObjects(true) > 0); }},
+        {"setSelectionTween", Undoable, [](Editor &e) { e.setSelectionTween(false); }},
+        {"setSelectionEasing", Undoable,
+         [](Editor &e) {
+             Easing ease;
+             ease.preset = QStringLiteral("Ease In");
+             ease.c1 = QPointF(0.4, 0);
+             ease.c2 = QPointF(1, 1);
+             e.setSelectionEasing(QStringLiteral("position"), ease);
+         }},
+        {"addAction", Undoable,
+         [](Editor &e) {
+             Action a;
+             a.parameter = QStringLiteral("https://example.invalid/");
+             e.addAction(a);
+         }},
+        {"removeAction", Undoable, [](Editor &e) { e.removeAction(0); },
+         [](Editor &e) {
+             Action a;
+             a.parameter = QStringLiteral("https://example.invalid/");
+             e.addAction(a);
+         }},
+
+        // ------------------------------------------------------- slides ---
+        {"addSlide", Undoable,
+         [](Editor &e) { QVERIFY(e.addSlide(QRectF(100, 100, 320, 180)) > 0); }},
+        {"deleteSlide", Undoable, [&](Editor &e) { e.deleteSlide(b.slideId); }},
+        {"moveSlide", Undoable, [&](Editor &e) { e.moveSlide(b.slideId, 1); },
+         [](Editor &e) { e.addSlide(QRectF(100, 100, 320, 180)); }},
+        // activeSlide is not written to the file.
+        {"setActiveSlide", Neither, [](Editor &e) { e.setActiveSlide(1); },
+         [](Editor &e) { e.addSlide(QRectF(100, 100, 320, 180)); }},
+        {"mutateSlide", Undoable,
+         [&](Editor &e) {
+             e.mutateSlide(b.slideId, QStringLiteral("Hold"), [](Slide &s) { s.holdMs = 4000; });
+         }},
+        {"setSlideRatio", Undoable, [](Editor &e) { e.setSlideRatio(QStringLiteral("4:3")); }},
+
+        // ------------------------------------------------ group context ---
+        // Entering a group changes what a click will pick up, not the drawing.
+        {"enterGroup", Neither, [](Editor &e) { QVERIFY(e.enterGroup()); },
+         [&](Editor &e) { e.setSelection({b.groupId}); }},
+        {"leaveGroup", Neither, [](Editor &e) { QVERIFY(e.leaveGroup()); },
+         [&](Editor &e) {
+             e.setSelection({b.groupId});
+             e.enterGroup();
+         }},
+
+        // ------------------------------------- guides, grid, measurement ---
+        {"addGuide", Undoable, [](Editor &e) { e.addGuide(false, 333); }},
+        {"removeGuide", Undoable, [&](Editor &e) { e.removeGuide(b.guideId); }},
+        {"setGridVisible", DirtyOnly, [](Editor &e) { e.setGridVisible(true); }},
+        {"setGuidesVisible", DirtyOnly, [](Editor &e) { e.setGuidesVisible(false); }},
+        {"setSnap", DirtyOnly,
+         [](Editor &e) {
+             Snap s;
+             s.toObjects = false;
+             s.radius = 13;
+             e.setSnap(s);
+         }},
+        {"setGrid", DirtyOnly,
+         [](Editor &e) {
+             Grid g;
+             g.spacing = 30;
+             g.divisions = 3;
+             e.setGrid(g);
+         }},
+        {"setUnits", DirtyOnly, [](Editor &e) { e.setUnits(Geom::Unit::In); }},
+        {"setPageSize", Undoable, [](Editor &e) { e.setPageSize(500, 700); }},
+    };
+
+    QStringList failures;
+    for (const Census &c : table) {
+        Bench fresh;
+        setUpBench(fresh);
+        Editor &e = fresh.ed;
+        if (c.setup)
+            c.setup(e);
+        e.undoStack()->clear();
+        e.markSaved();
+
+        const QByteArray before = fileBytes(e);
+        const int entries0 = e.undoStack()->count();
+        const auto fail = [&](const QString &why) {
+            failures << QStringLiteral("%1: %2").arg(QLatin1String(c.name), why);
+        };
+        if (e.isDirty()) {
+            fail(QStringLiteral("markSaved() did not clear the dirty flag"));
+            continue;
+        }
+
+        c.run(e);
+
+        const QByteArray after = fileBytes(e);
+        const int added = e.undoStack()->count() - entries0;
+        const bool changedFile = after != before;
+
+        // No operation makes two entries. A spinbox that pushed one per
+        // keystroke, or a drag that pushed one per frame, lands here.
+        if (added > 1)
+            fail(QStringLiteral("made %1 undo entries, not one").arg(added));
+
+        switch (c.verdict) {
+        case Undoable:
+            // Declared undoable, so it has to have actually done something to
+            // this fixture — otherwise the row proves nothing at all.
+            if (!changedFile) {
+                fail(QStringLiteral("declared Undoable but changed nothing in the document"));
+                break;
+            }
+            if (added != 1) {
+                fail(QStringLiteral("changed the document but made %1 undo entries").arg(added));
+                break;
+            }
+            e.undoStack()->undo();
+            if (fileBytes(e) != before)
+                fail(QStringLiteral("undo did not restore the document byte for byte"));
+            break;
+        case DirtyOnly:
+            if (!changedFile) {
+                fail(QStringLiteral("declared DirtyOnly but changed nothing in the document"));
+                break;
+            }
+            if (added != 0)
+                fail(QStringLiteral("declared DirtyOnly but made %1 undo entries").arg(added));
+            if (!e.isDirty())
+                fail(QStringLiteral("changed the file and left the document looking clean"));
+            break;
+        case Neither:
+            if (changedFile)
+                fail(QStringLiteral("declared Neither but changed the document"));
+            if (added != 0)
+                fail(QStringLiteral("declared Neither but made %1 undo entries").arg(added));
+            if (e.isDirty())
+                fail(QStringLiteral("declared Neither but marked the document dirty"));
+            break;
+        }
+    }
+
+    QFile::remove(linkPng);
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+
+    // The table is checked against Editor.h by tools/check-undo-coverage.mjs,
+    // which is where "every operation" is actually enforced. That it is this
+    // long is worth saying out loud here too.
+    QVERIFY2(table.size() >= 110,
+             qPrintable(QStringLiteral("the census has shrunk to %1 rows").arg(table.size())));
 }
 
 QTEST_MAIN(EngineTest)

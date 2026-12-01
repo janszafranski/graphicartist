@@ -39,8 +39,70 @@ public:
     const QVector<int> &selection() const { return m_state.selection; }
     QUndoStack *undoStack() { return &m_undo; }
 
-    bool isDirty() const { return !m_undo.isClean(); }
-    void markSaved() { m_undo.setClean(); }
+    /** Whether the document on screen differs from the one on disk.
+     *
+     *  Not the same question as "is the undo stack dirty", and §K found out the
+     *  hard way why: a handful of document fields are *saved in the file* but
+     *  deliberately make no undo entry — the active page, the active layer, the
+     *  grid, the snapping flags, the units. Before `touch()` existed, changing
+     *  any of them changed the bytes `Jai::write` produces while the window
+     *  went on insisting the document was clean, so closing it threw the
+     *  change away without so much as asking. See touch(). */
+    bool isDirty() const { return !m_undo.isClean() || m_touched; }
+    void markSaved() { m_undo.setClean(); m_touched = false; }
+
+    /** "This changed the file, but it is not an edit."
+     *
+     *  Marks the document dirty without pushing an undo entry, which is the
+     *  honest position for a field that is written to the file and yet should
+     *  not sit in the history: Ctrl+Z after turning a page should undo your
+     *  last *edit*, not the turn. The invariant the census test holds is that
+     *  every operation which changes `Jai::write`'s bytes either pushes an
+     *  entry or calls this — never neither. */
+    void touch();
+
+    /** One gesture, one undo entry — for a control rather than for a drag.
+     *
+     *  A `slide` or a `spin` reports a *value*, not a gesture: dragging the
+     *  Line panel's Mitre limit from 1 to 20 fires nineteen value changes, and
+     *  until §K each one of those was its own undo entry. Nineteen whole
+     *  document snapshots for one movement of one finger, and with the stack
+     *  limited to 200 entries, two slider drags threw away every real edit
+     *  behind them.
+     *
+     *  So a continuous control constructs one of these around each change it
+     *  reports, naming itself. While it is alive every edit the Editor makes
+     *  merges under that name. Nothing has to say when the gesture *ends*,
+     *  because QUndoStack only ever merges with the command immediately before
+     *  it: the moment an edit arrives from somewhere else — another control, a
+     *  canvas drag, a menu item — the run is over. The cost of that rule is
+     *  the only one worth knowing: two separate turns of the same dial with
+     *  nothing at all in between are one entry, not two.
+     *
+     *  A caller that passes its own merge key keeps it; this is the key for
+     *  edits that did not bring one. */
+    class EditRun
+    {
+    public:
+        EditRun(Editor *ed, const QString &name)
+            : m_ed(ed)
+            , m_previous(ed ? ed->m_runKey : QString())
+        {
+            if (m_ed)
+                m_ed->m_runKey = name;
+        }
+        ~EditRun()
+        {
+            if (m_ed)
+                m_ed->m_runKey = m_previous;
+        }
+        EditRun(const EditRun &) = delete;
+        EditRun &operator=(const EditRun &) = delete;
+
+    private:
+        Editor *m_ed;
+        QString m_previous;
+    };
 
     QString path() const { return m_path; }
     void setPath(const QString &p) { m_path = p; }
@@ -430,11 +492,13 @@ public:
     void setLayerLocked(int layerId, bool locked);
     /** Move a layer @a delta places up the stack; negative moves it down. */
     void moveLayer(int layerId, int delta);
-    /** View state: which layer new objects land on. No undo entry. */
+    /** Which layer new objects land on. Written to the file, so it marks the
+     *  document dirty, but it is not an edit: no undo entry. */
     void setActiveLayer(int layerId);
     void moveSelectionToLayer(int layerId);
     /** Whether hit-testing reaches layers other than the active one. View
-     *  state, no undo entry. */
+     *  state proper: not written to the file, so no undo entry and no dirty
+     *  flag either. */
     void setEditAllLayers(bool on);
 
     // ------------------------------------------------------------ pages ---
@@ -446,8 +510,9 @@ public:
     void deletePage(int pageId);
     void movePage(int pageId, int delta);
     void renamePage(int pageId, const QString &name);
-    /** View state: no undo entry, and it clears the selection, since a
-     *  selection on a page you are no longer looking at is a trap. */
+    /** Turning a page: no undo entry, and it clears the selection, since a
+     *  selection on a page you are no longer looking at is a trap. Written to
+     *  the file, so it marks the document dirty. */
     void setActivePage(int index);
 
     /** A new master page. Returns its id. */
@@ -455,7 +520,8 @@ public:
     void deleteMaster(int masterId);
     /** Assign @a masterId to the active page; 0 removes the assignment. */
     void assignMaster(int masterId);
-    /** Switch between editing the pages and editing the masters. View state. */
+    /** Switch between editing the pages and editing the masters. No undo
+     *  entry, but it moves activePage, which is written: dirty. */
     void setEditingMaster(bool on);
 
     // ------------------------------------------------------ animation (§I) ---
@@ -476,8 +542,9 @@ public:
     void deleteFrame();
     void setFrameDuration(int pageId, int ms);
 
-    /** Onion skinning, the loop flag and the default duration. View state, like
-     *  the grid: saved with the document, no undo entry (FORMATS §21.5). */
+    /** Onion skinning, the loop flag and the default duration. Like the grid:
+     *  saved with the document and so dirtying, no undo entry (FORMATS
+     *  §21.5). */
     void setAnim(const Doc::AnimSettings &a);
 
     /** Storyboard's Run Forward / Backward: copy every object the neighbouring
@@ -506,7 +573,8 @@ public:
     int addSlide(const QRectF &camera);
     void deleteSlide(int slideId);
     void moveSlide(int slideId, int delta);
-    /** View state: which slide the camera tool is editing. No undo entry. */
+    /** Which slide the camera tool is editing. View state proper: not written
+     *  to the file, so no undo entry and no dirty flag. */
     void setActiveSlide(int index);
     void mutateSlide(int slideId, const QString &what,
                      const std::function<void(Doc::Slide &)> &fn);
@@ -530,11 +598,15 @@ public:
     void addGuide(bool vertical, qreal at);
     void removeGuide(int id);
 
-    /** Document fields that are view state, not artwork: no undo entry. */
+    /** Drawing aids and measurement: saved in the file, so each one marks the
+     *  document dirty (touch()), but none of them is an edit to the artwork and
+     *  none makes an undo entry. */
     void setGridVisible(bool on);
     void setGuidesVisible(bool on);
     void setSnap(const Doc::Snap &s);
+    void setGrid(const Doc::Grid &g);
     void setUnits(Geom::Unit u);
+    /** The page's own size: artwork, and one undo entry. */
     void setPageSize(qreal w, qreal h);
 
 Q_SIGNALS:
@@ -543,6 +615,7 @@ Q_SIGNALS:
 
 private:
     friend class SnapshotCommand;
+    friend class EditRun;
 
     void apply(const QString &what, const QString &mergeKey,
                const std::function<void(Doc::Document &, QVector<int> &)> &fn);
@@ -571,4 +644,6 @@ private:
     int m_gestureSeq = 0;
     QVector<Doc::Node> m_clipboard;
     QVector<int> m_groupContext;
+    bool m_touched = false; // see touch()
+    QString m_runKey;       // see EditRun
 };

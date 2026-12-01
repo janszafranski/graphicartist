@@ -19,6 +19,7 @@
 #include "ContourDialog.h"
 #include "ExportUi.h"
 #include "PrintUi.h"
+#include "io/Jai.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "FxDialog.h"
@@ -289,6 +290,10 @@ private slots:
     void publishPdfCarriesItsProfileAndSaysWhatItCannotPromise();
     void thePreviewStudioImposesAndHandsItsSettingsOn();
     void theExportDialogMeasuresWhatItThenWrites();
+
+    // The non-negotiables — §K.
+    void aContinuousControlSweepIsOneUndoEntry();
+    void aChangeThatIsNotAnEditStillAsksBeforeClosing();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -4134,6 +4139,218 @@ void ShellTest::theInertAnimationControlsAreTheOnesWeSaidTheyAre()
                                          want.join(QStringLiteral(", ")))));
     }
     m_w->setDocumentMode(Doc::Mode::Drawing);
+}
+
+// -------------------------------------------- the non-negotiables (§K.1) ---
+
+void ShellTest::aContinuousControlSweepIsOneUndoEntry()
+{
+    // §K's first box is undo across *every* operation, "including panel edits
+    // and tool drags". The engine census proves each operation is undoable;
+    // this proves the granularity, which is the half that was wrong.
+    //
+    // A `slide` or a `spin` reports a value, not a gesture. Dragging the Line
+    // panel's Mitre limit from 1 to 20 fires nineteen value changes, and every
+    // one of them used to be its own undo entry — nineteen whole-document
+    // snapshots for one movement of one finger. With the stack limited to 200,
+    // a couple of slider drags evicted every real edit behind them. Each
+    // control now names its run (Editor::EditRun) and the sweep collapses.
+    struct Sweep
+    {
+        const char *what;
+        std::function<QWidget *()> find;
+        std::function<void(QWidget *, int)> step; // step 0..n, the sweep
+        std::function<void()> prepare;
+    };
+
+    const auto rect = [this] {
+        reset();
+        QVERIFY(drawARectangle(QRectF(100, 100, 200, 100)));
+    };
+    const auto rowField = [this](const char *label) {
+        return [this, label]() -> QWidget * {
+            return m_w->contextToolbar()->control(QLatin1String(label), QLatin1String(""));
+        };
+    };
+    const auto panelField = [this](const char *panel, const char *label, const char *member = "") {
+        return [this, panel, label, member]() -> QWidget * {
+            return panelControl(QLatin1String(panel), QLatin1String(label),
+                                QLatin1String(member));
+        };
+    };
+    // A `slide` is a line edit with a popup; dragging the popup's slider
+    // retypes the field, so retyping it is the same thing the drag does.
+    // Every step is relative to where the control already is, so one row of
+    // the table cannot decide what the next row's starting value is.
+    const auto typeInto = [](QWidget *w, int) {
+        auto *e = qobject_cast<QLineEdit *>(w);
+        QVERIFY(e);
+        // Focused, because that is what a drag on the popup slider leaves —
+        // and because a panel sync rewrites an unfocused field, which is the
+        // Line panel's "1.002" rule in reverse.
+        e->setFocus();
+        e->setText(QString::number(e->text().toDouble() + 1));
+    };
+    // A level that already sits at its maximum has to be swept the other way.
+    const auto typeDown = [](QWidget *w, int) {
+        auto *e = qobject_cast<QLineEdit *>(w);
+        QVERIFY(e);
+        e->setFocus();
+        e->setText(QString::number(e->text().toDouble() - 5));
+    };
+    const auto spinTo = [](QWidget *w, int) {
+        if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+            d->setValue(d->value() + 1);
+            return;
+        }
+        auto *s = qobject_cast<QSpinBox *>(w);
+        QVERIFY(s);
+        s->setValue(s->value() + 1);
+    };
+
+    // The Frames panel lives in the bottom dock, not the Studio dock (§10.1).
+    const auto bottomField = [this](const char *panel, const char *label) {
+        return [this, panel, label]() -> QWidget * {
+            return m_w->bottomDock()->control(QLatin1String(panel), QLatin1String(label),
+                                              QString());
+        };
+    };
+    // Line Width is on the drawing rows rather than the Pointer row, so the
+    // node tool is selected to put one on screen.
+    const auto rectThenNode = [this, rect] {
+        rect();
+        m_w->selectTool(QStringLiteral("node"));
+        qApp->processEvents();
+    };
+
+    const QVector<Sweep> sweeps = {
+        {"the context row's Line Width", rowField("Line Width"), typeInto, rectThenNode},
+        {"the Pointer row's W", rowField("W"), spinTo, rect},
+        {"the Line panel's Width", panelField("Line", "Width"), typeInto, rect},
+        {"the Line panel's Mitre limit", panelField("Line", "Mitre limit"), spinTo, rect},
+        {"the Transform panel's Rotation", panelField("Transform", "Rotation"), spinTo, rect},
+        {"the Transform panel's W", panelField("Transform", "W, H", "W"), spinTo, rect},
+        {"the Transparency panel's Level", panelField("Transparency", "Level"), typeDown, rect},
+        {"the Frames panel's Duration", bottomField("Frames", "Duration"), spinTo,
+         [this] {
+             reset();
+             m_w->setDocumentMode(Doc::Mode::Stopframe);
+             qApp->processEvents();
+         }},
+        {"the text row's Tracking", rowField("Tracking"), typeInto,
+         [this] {
+             reset();
+             m_w->selectTool(QStringLiteral("artistic-text"));
+             QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                               m_w->canvas()->rect().center());
+             QTest::keyClicks(m_w->canvas(), QStringLiteral("Sweep"));
+             QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+             qApp->processEvents();
+         }},
+    };
+
+    QStringList failures;
+    for (const Sweep &s : sweeps) {
+        s.prepare();
+        QWidget *w = s.find();
+        if (!w) {
+            failures << QStringLiteral("%1: no such control").arg(QLatin1String(s.what));
+            continue;
+        }
+        QUndoStack *stack = m_w->editor()->undoStack();
+        stack->clear();
+        const QByteArray before = Jai::write(m_w->editor()->doc(), {});
+
+        for (int i = 0; i < 8; ++i) {
+            s.step(w, i);
+            qApp->processEvents();
+        }
+
+        const int entries = stack->count();
+        const QByteArray after = Jai::write(m_w->editor()->doc(), {});
+        if (after == before) {
+            failures << QStringLiteral("%1: the sweep changed nothing").arg(QLatin1String(s.what));
+            continue;
+        }
+        if (entries != 1) {
+            failures << QStringLiteral("%1: eight changes made %2 undo entries, not one")
+                                .arg(QLatin1String(s.what))
+                                .arg(entries);
+            continue;
+        }
+        // And one undo puts the whole sweep back, not one step of it.
+        stack->undo();
+        if (Jai::write(m_w->editor()->doc(), {}) != before) {
+            failures << QStringLiteral("%1: one undo did not take the whole sweep back")
+                                .arg(QLatin1String(s.what));
+        }
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+void ShellTest::aChangeThatIsNotAnEditStillAsksBeforeClosing()
+{
+    // The other half of §K.1, and the defect that started it: Tools ▸
+    // Measurement Units and the View menu's grid and snapping toggles write
+    // fields that go into the file, but deliberately make no undo entry. The
+    // window asked "is the undo stack dirty", so it said the document was
+    // clean and closing it threw the change away without a word.
+    reset();
+    Editor *ed = m_w->editor();
+    QVERIFY(!ed->isDirty());
+
+    struct Case
+    {
+        const char *what;
+        const char *menuPath;
+    };
+    const Case cases[] = {
+            {"the units", "Tools ▸ Measurement Units ▸ Inches"},
+            {"the grid", "View ▸ Grid"},
+            {"the guides", "View ▸ Guides"},
+            {"snapping", "View ▸ Snap to Grid"},
+    };
+
+    QStringList failures;
+    for (const Case &c : cases) {
+        reset();
+        ed->markSaved();
+        const QByteArray before = Jai::write(ed->doc(), {});
+        QAction *a = m_w->menuAction(QString::fromUtf8(c.menuPath));
+        if (!a) {
+            failures << QStringLiteral("%1: no menu item %2")
+                                .arg(QLatin1String(c.what), QString::fromUtf8(c.menuPath));
+            continue;
+        }
+        a->trigger();
+        qApp->processEvents();
+        if (Jai::write(ed->doc(), {}) == before) {
+            failures << QStringLiteral("%1: %2 changed nothing in the document")
+                                .arg(QLatin1String(c.what), QString::fromUtf8(c.menuPath));
+            continue;
+        }
+        if (!ed->isDirty()) {
+            failures << QStringLiteral("%1: changed the file and the window still called the "
+                                       "document clean")
+                                .arg(QLatin1String(c.what));
+            continue;
+        }
+        // And the title bar says so, which is the only warning a person gets
+        // before they close the window.
+        if (!m_w->windowTitle().contains(QLatin1Char('*'))) {
+            failures << QStringLiteral("%1: the title bar does not show the document as modified")
+                                .arg(QLatin1String(c.what));
+        }
+        // Saving clears it again, both halves at once.
+        ed->markSaved();
+        if (ed->isDirty())
+            failures << QStringLiteral("%1: saving did not clear the flag").arg(QLatin1String(c.what));
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
 }
 
 void ShellTest::minimumWindowIsUsable()

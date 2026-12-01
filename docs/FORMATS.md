@@ -1958,3 +1958,91 @@ in ways a formula does not know.
 - **JPEG passthrough for placed photographs.** A placed JPEG is re-encoded as
   ASCII85 RGB in an EPS rather than carried as `/DCTDecode`, which makes the
   file larger than it needs to be.
+
+---
+
+## 24. Undo, and what counts as an edit
+
+FEATURE-PARITY §K's first line is "undo/redo across **every** operation,
+including panel edits and tool drags". §3 already said how undo works — a
+snapshot of the document before and after, pushed as one `QUndoStack` command,
+with `Editor::apply()` the only way in. What §K added is the evidence, and the
+two things the evidence found.
+
+### 24.1 Three kinds of change
+
+The question "is this undoable" turns out to be the wrong question on its own.
+The one that decides everything is **does this change the file**, because that
+is what a person loses if the application is wrong about it.
+
+| Kind | Example | Undo entry | Dirty |
+| --- | --- | --- | --- |
+| **An edit** | anything that changes the artwork, a page, a layer, a style, a slide's timing, the page size | one | yes |
+| **An aid, or where you were** | the grid, the snapping flags, the measurement units, the active page, the active layer, onion skinning | none | **yes** |
+| **View state** | the zoom, the scroll, the current tool, Edit All Layers, the active slide | none | no |
+
+The middle row is the defect §K found. Those fields are all written by
+`Jai::write`, and every one of them was changed by a setter that bypassed
+`apply()` — correctly, because Ctrl+Z after turning a page should undo your
+last *edit*, not the turn. But the window asked `!undoStack()->isClean()` for
+its dirty flag, so changing the units or turning on the grid changed the bytes
+on disk while the title bar went on saying the document was clean. Close the
+window and the change was gone, with no prompt.
+
+`Editor::touch()` is the second source of dirtiness, and `isDirty()` is the
+union. The bottom row is not dirtied *because* it is not written — which is
+checked, not assumed: `setEditAllLayers` and `setActiveSlide` are in the census
+as `Neither` precisely so that saving one of them in a future schema breaks a
+test rather than losing someone's work.
+
+### 24.2 One gesture, one entry
+
+The second finding. A `slide` or a `spin` reports a **value**, not a gesture.
+Dragging the Line panel's Mitre limit from 1 to 20 fires nineteen value
+changes, and each one landed its own undo entry — nineteen whole-document
+snapshots for one movement of one finger. With the stack limited to 200
+entries, two slider drags evicted every real edit behind them.
+
+`Editor::EditRun` is a scope guard naming the control that is currently being
+moved; while it is alive, edits that did not bring their own merge key take the
+run's name and collapse. Nothing has to say when a gesture *ends*, because
+`QUndoStack` only ever merges with the command immediately before it: the
+moment an edit arrives from anywhere else, the run is over. One consequence is
+worth knowing — two separate turns of the same dial with *nothing at all* in
+between are one entry, not two.
+
+A run outranks a merge key a mutator minted for its own internal use.
+`setPlacementSize` numbers each call so that the two halves of one resize merge
+with each other; under a run, the run's name wins, which is what a spun W field
+needs.
+
+### 24.3 The census
+
+`EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot` runs every mutating
+entry point on `Editor` against a fixture with two pages, a master, two layers,
+one of every editable node type, two linkable text frames, a slide, a guide and
+a style. For each it compares `Jai::write` before and after and requires:
+
+- no operation makes **two** entries;
+- an `Undoable` one changes the file, makes exactly one entry, and undo
+  restores the bytes **exactly**;
+- a `DirtyOnly` one changes the file, makes no entry, and reports dirty;
+- a `Neither` one changes no bytes and leaves the document clean.
+
+Two things fall out of comparing the *file* rather than the document. It catches
+a `Document::operator==` that has fallen behind its own fields, because
+`apply()` uses that comparison to discard no-op edits — a field the comparison
+cannot see is a field whose edit lands with no undo entry behind it. And it
+needs no knowledge of what each operation means.
+
+`tools/check-undo-coverage.mjs` fails the build when a public, non-const method
+on `Editor` is in neither the census nor its own short exemption list, each
+exemption carrying a reason. That is what makes "every operation" a claim rather
+than a hope: a panel added next month cannot leak coverage by omission.
+
+The granularity half is checked through the window instead, because it is a
+property of the wiring and not of the Editor:
+`ShellTest::aContinuousControlSweepIsOneUndoEntry` sweeps eight continuous
+controls across the context toolbar, four Studio panels and the bottom dock,
+eight changes each, and requires one entry that one undo takes all the way
+back.

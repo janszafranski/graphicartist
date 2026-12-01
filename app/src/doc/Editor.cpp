@@ -128,8 +128,14 @@ void Editor::reset(const Document &d, const QString &path)
     m_path = path;
     m_groupContext.clear();
     m_undo.clear(); // clears the history *and* the dirty flag (FORMATS §3)
+    m_touched = false;
     Q_EMIT changed();
     Q_EMIT selectionChanged();
+}
+
+void Editor::touch()
+{
+    m_touched = true;
 }
 
 void Editor::restore(const State &s)
@@ -153,7 +159,12 @@ void Editor::apply(const QString &what, const QString &mergeKey,
     if (m_state.doc == before.doc && m_state.selection == before.selection)
         return; // a no-op edit should not land an undo entry
     State after = m_state;
-    m_undo.push(new SnapshotCommand(this, std::move(before), std::move(after), what, mergeKey));
+    // An EditRun is a statement about the gesture the *user* is making, so it
+    // outranks a key a mutator minted for its own internal grouping —
+    // setPlacementSize numbers each call so a resize's two halves merge with
+    // each other, which left a spun W field at one entry per step.
+    const QString key = m_runKey.isEmpty() ? mergeKey : m_runKey;
+    m_undo.push(new SnapshotCommand(this, std::move(before), std::move(after), what, key));
 }
 
 // -------------------------------------------------------------- selection ---
@@ -2443,6 +2454,7 @@ void Editor::setActiveLayer(int layerId)
     if (i < 0 || i == p->activeLayer)
         return;
     p->activeLayer = i;
+    touch();
     Q_EMIT changed();
 }
 
@@ -2450,6 +2462,8 @@ void Editor::setEditAllLayers(bool on)
 {
     if (m_state.doc.editAllLayers == on)
         return;
+    // Not touch()ed: editAllLayers is not written to the file (FORMATS §4),
+    // so changing it genuinely leaves the document on disk alone.
     m_state.doc.editAllLayers = on;
     Q_EMIT changed();
 }
@@ -2604,6 +2618,7 @@ void Editor::setActivePage(int index)
     if (index < 0 || index >= list.size() || index == m_state.doc.activePage)
         return;
     m_state.doc.activePage = index;
+    touch();
     const bool had = !m_state.selection.isEmpty();
     m_state.selection.clear();
     m_groupContext.clear();
@@ -2731,6 +2746,7 @@ void Editor::setAnim(const Doc::AnimSettings &a)
     if (m_state.doc.anim == a)
         return;
     m_state.doc.anim = a;
+    touch();
     Q_EMIT changed();
 }
 
@@ -2905,6 +2921,7 @@ void Editor::setActiveSlide(int index)
 {
     if (index < 0 || index >= m_state.doc.slides.size() || index == m_state.doc.activeSlide)
         return;
+    // Not touch()ed: activeSlide is not written to the file either.
     m_state.doc.activeSlide = index;
     Q_EMIT changed();
 }
@@ -2949,7 +2966,12 @@ void Editor::setEditingMaster(bool on)
     if (on && m_state.doc.masters.isEmpty())
         return;
     m_state.doc.editingMaster = on;
-    m_state.doc.activePage = 0;
+    // editingMaster itself is not written to the file, but activePage is, so
+    // this only dirties the document when it actually moves the page.
+    if (m_state.doc.activePage != 0) {
+        m_state.doc.activePage = 0;
+        touch();
+    }
     const bool had = !m_state.selection.isEmpty();
     m_state.selection.clear();
     m_groupContext.clear();
@@ -3023,6 +3045,7 @@ void Editor::setGridVisible(bool on)
     if (m_state.doc.grid.visible == on)
         return;
     m_state.doc.grid.visible = on;
+    touch();
     Q_EMIT changed();
 }
 
@@ -3031,12 +3054,25 @@ void Editor::setGuidesVisible(bool on)
     if (m_state.doc.guidesVisible == on)
         return;
     m_state.doc.guidesVisible = on;
+    touch();
     Q_EMIT changed();
 }
 
 void Editor::setSnap(const Snap &s)
 {
+    if (m_state.doc.snap == s)
+        return;
     m_state.doc.snap = s;
+    touch();
+    Q_EMIT changed();
+}
+
+void Editor::setGrid(const Grid &g)
+{
+    if (m_state.doc.grid == g)
+        return;
+    m_state.doc.grid = g;
+    touch();
     Q_EMIT changed();
 }
 
@@ -3045,6 +3081,7 @@ void Editor::setUnits(Geom::Unit u)
     if (m_state.doc.units == u)
         return;
     m_state.doc.units = u;
+    touch();
     Q_EMIT changed();
 }
 

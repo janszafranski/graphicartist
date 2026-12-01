@@ -158,7 +158,13 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## K. Non-negotiables that are easy to forget
 
-- [ ] Undo/redo across **every** operation, including panel edits and tool drags `P1`
+- [x] Undo/redo across **every** operation, including panel edits and tool drags `P1`
+      — all 129 mutating entry points on `Editor` are in a census that compares the
+      saved file before and after each one (FORMATS §24.3), and
+      `tools/check-undo-coverage.mjs` fails the build if a new one is missing from it.
+      A continuous control's whole sweep is one entry, not one per value (§24.2), and a
+      change that is saved but is not an edit — the units, the grid, the page you are on
+      — marks the document dirty rather than being thrown away silently (§24.1).
 - [ ] Autosave + crash recovery `P8`
 - [ ] 60fps pan/zoom on a 5,000-object document `P8`
 - [ ] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
