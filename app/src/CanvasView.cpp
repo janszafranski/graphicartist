@@ -211,6 +211,20 @@ void CanvasView::setShowMargins(bool on)
     update();
 }
 
+void CanvasView::setAntialias(bool on)
+{
+    if (m_antialias == on)
+        return;
+    m_antialias = on;
+    update();
+}
+
+void CanvasView::setCullOffscreen(bool on)
+{
+    Scene::setCullOffscreen(on);
+    update();
+}
+
 void CanvasView::setShowGuides(bool on)
 {
     m_guides = on;
@@ -486,7 +500,10 @@ void CanvasView::paintEvent(QPaintEvent *)
     // Frame order, FORMATS §9.
     paintFurniture(&p);                                 // 2-3
     paintGrid(&p);                                      // 4
-    p.setRenderHint(QPainter::Antialiasing, true);
+    // The artwork's own hint. The chrome above and below is deliberately
+    // aliased either way: a one-pixel rule drawn smoothed is a two-pixel grey
+    // one, which is not what §12.4 asked for.
+    p.setRenderHint(QPainter::Antialiasing, m_antialias);
     p.save();
     const QRect page = pageRect();
     Q_UNUSED(page);

@@ -1443,6 +1443,37 @@ The page-list field takes g. 160's "1,3,5" or "2-5" or any combination. The
 preview shows what the profile will actually do, marks and flattening included,
 rather than what the form says on its own.
 
+### 13.2 The Options dialog
+
+Reached three ways — **Tools ▸ Options…**, §4's standard toolbar slot 19, and
+§7.1's Options button — and all three open the same dialog rather than three
+copies of a form. Five tabbed pages, a footer of OK · Cancel · Restore
+Defaults.
+
+| Page | Controls, in order |
+| --- | --- |
+| **Units** | New documents use `drop` (mm / cm / in / pt / px / pc) |
+| **Snapping** | Snapping `chk` · Snap to grid `chk` · Snap to guides `chk` · Snap to objects `chk` · Snap to page edges and margins `chk` · Snap distance `spin` px · Grid spacing `spin` px · Subdivisions `spin` · Show the grid `chk` |
+| **Autosave** | Autosave `chk` · Every `spin` min · Offer a declined recovery again `chk` |
+| **Tablet** | Use pen pressure `chk` · Use pen tilt `chk` · Width at the lightest touch `spin` % |
+| **Performance** | Undo history `spin` edits · Smooth edges on screen `chk` · Skip objects that are off screen `chk` · Picture cache `spin` MB |
+
+Not in the guide — it names `Tools ▸ Options…` and nothing about what is behind
+it — so the pages and their contents are ours, and FORMATS §25 is where the
+reasoning is written down. Three points of behaviour belong here:
+
+- **A setting another setting has taken out of play is disabled, not ignored.**
+  Snapping off disables the four targets and the distance; autosave off disables
+  the interval; pressure off disables tilt and the minimum width.
+- **Units and snapping are per *new* document** (FORMATS §25.1). The pages say
+  so under the form, because a preference that looks like it changes the drawing
+  in front of you and does not is worse than no preference at all.
+- **The Tablet page is stored and unread**, and says so: no tool has a
+  variable-width stroke until §D's brush engine lands.
+
+Every control is reachable by the name it is declared with, which is how the
+test drives all five pages without knowing the layout.
+
 ---
 
 ## 14. Document modes

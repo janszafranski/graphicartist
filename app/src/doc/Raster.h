@@ -125,5 +125,10 @@ QImage cutoutMask(const QImage &source, const QVector<Dab> &dabs, qreal toleranc
 
 void clearCache();
 int cacheCount();
+/** What the cache is holding, in bytes — the number the budget below bounds. */
+qint64 cacheBytes();
+/** The budget, from the Preferences dialog's Performance page. Trims
+ *  immediately when it is lowered. */
+void setCacheLimitMb(int mb);
 
 } // namespace Raster

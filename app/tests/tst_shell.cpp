@@ -26,6 +26,9 @@
 #include "IconLoader.h"
 #include "MainWindow.h"
 #include "Panels.h"
+#include "Prefs.h"
+#include "PrefsDialog.h"
+#include "io/Recovery.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
@@ -40,9 +43,11 @@
 #include "doc/Trace.h"
 #include "io/AnimExport.h"
 #include "render/Handles.h"
+#include "render/Scene.h"
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QSpinBox>
@@ -50,6 +55,9 @@
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QFileInfo>
 #include <QImage>
 #include <QPainter>
 #include <QLabel>
@@ -57,8 +65,10 @@
 #include <QMenuBar>
 #include <QApplication>
 #include <QPixmap>
+#include <QPushButton>
 #include <QPlainTextEdit>
 #include <QTimer>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QTreeWidget>
 #include <QListWidget>
@@ -294,6 +304,8 @@ private slots:
     // The non-negotiables — §K.
     void aContinuousControlSweepIsOneUndoEntry();
     void aChangeThatIsNotAnEditStillAsksBeforeClosing();
+    void theOptionsDialogDrivesEveryPageItShows();
+    void autosaveWritesARecoveryFileAndACrashOffersItBack();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -326,6 +338,9 @@ private:
 
     MainWindow *m_w = nullptr;
     QStringList m_strayModals;
+    /** Somewhere disposable for the preferences file and the recovery
+     *  directory, so the suite never touches the real ones. */
+    QTemporaryDir m_sandbox;
 };
 
 void ShellTest::initTestCase()
@@ -338,7 +353,16 @@ void ShellTest::initTestCase()
     qApp->setFont(Tokens::uiFont());
     qApp->setStyleSheet(Tokens::styleSheet());
 
+    // §K: preferences and recovery files are *per machine*, so the suite points
+    // both somewhere disposable before the window exists. Without this, running
+    // the tests would rewrite whoever is building's own settings and leave
+    // recovery files in their application data.
+    QVERIFY(m_sandbox.isValid());
+    Prefs::useFile(m_sandbox.filePath(QStringLiteral("prefs.ini")));
+    Prefs::set(Prefs::defaults());
+
     m_w = new MainWindow;
+    m_w->setRecoveryDirectory(m_sandbox.filePath(QStringLiteral("recovery")));
     m_w->resize(1440, 900);
     m_w->show();
     QVERIFY(QTest::qWaitForWindowExposed(m_w));
@@ -4351,6 +4375,252 @@ void ShellTest::aChangeThatIsNotAnEditStillAsksBeforeClosing()
 
     if (!failures.isEmpty())
         QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+void ShellTest::theOptionsDialogDrivesEveryPageItShows()
+{
+    reset();
+    // Driven through the dialog rather than around it, and inspected *inside*
+    // the runner: openPreferences owns the dialog and deletes it on the way
+    // out, so a pointer kept past that is a pointer to nothing.
+    int opens = 0;
+    std::function<void(PrefsDialog *)> inspect;
+    bool accept = true;
+    m_w->studioRunner = [&](QDialog *d) {
+        auto *prefs = qobject_cast<PrefsDialog *>(d);
+        if (!prefs)
+            return false;
+        ++opens;
+        if (inspect)
+            inspect(prefs);
+        return accept;
+    };
+
+    // All three entry points reach the same dialog: §4's standard toolbar,
+    // §7.1's Options button and Tools ▸ Options…. Three copies of a form would
+    // be three places to forget a setting.
+    QStringList pages;
+    inspect = [&pages](PrefsDialog *p) { pages = p->pageNames(); };
+    accept = false;
+
+    QAction *menu = m_w->menuAction(QString::fromUtf8("Tools ▸ Options…"));
+    QVERIFY(menu);
+    menu->trigger();
+    QCOMPARE(opens, 1);
+    QCOMPARE(pages,
+             QStringList({QStringLiteral("Units"), QStringLiteral("Snapping"),
+                          QStringLiteral("Autosave"), QStringLiteral("Tablet"),
+                          QStringLiteral("Performance")}));
+
+    auto *toolbarButton = m_w->standardControl(QStringLiteral("Options"));
+    QVERIFY2(toolbarButton, "the standard toolbar has no Options control");
+    auto *tb = toolbarButton->findChild<QAbstractButton *>();
+    if (!tb)
+        tb = qobject_cast<QAbstractButton *>(toolbarButton);
+    QVERIFY(tb);
+    QTest::mouseClick(tb, Qt::LeftButton);
+    QCOMPARE(opens, 2);
+
+    m_w->editor()->clearSelection();
+    m_w->selectTool(QStringLiteral("pointer"));
+    qApp->processEvents();
+    auto *rowButton = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Options"), QLatin1String("")));
+    QVERIFY2(rowButton, "§7.1's row has no Options button");
+    QTest::mouseClick(rowButton, Qt::LeftButton);
+    QCOMPARE(opens, 3);
+
+    // --- and now each page actually drives something ----------------------
+    accept = true;
+    inspect = [this](PrefsDialog *p) {
+        shotDialog(p, QStringLiteral("55-options-dialog"));
+        // Each control is found by the name it was declared with, so a page
+        // that loses one fails here rather than silently stopping working.
+        const QVector<QPair<const char *, bool>> flags = {
+            {"Snap to objects", false}, {"Antialias", false}, {"Cull offscreen", false}};
+        for (const auto &f : flags) {
+            auto *c = qobject_cast<QCheckBox *>(p->control(QLatin1String(f.first)));
+            QVERIFY2(c, f.first);
+            c->setChecked(f.second);
+        }
+        const QVector<QPair<const char *, int>> numbers = {{"Grid divisions", 8},
+                                                           {"Autosave every", 3},
+                                                           {"Undo history", 42},
+                                                           {"Picture cache", 16},
+                                                           {"Minimum width", 55}};
+        for (const auto &n : numbers) {
+            auto *c = qobject_cast<QSpinBox *>(p->control(QLatin1String(n.first)));
+            QVERIFY2(c, n.first);
+            c->setValue(n.second);
+        }
+        auto *units = qobject_cast<QComboBox *>(p->control(QStringLiteral("Units")));
+        QVERIFY(units);
+        const int inches = units->findText(QStringLiteral("in"));
+        QVERIFY2(inches >= 0, "the Units page does not offer inches");
+        units->setCurrentIndex(inches);
+        auto *spacing = qobject_cast<QDoubleSpinBox *>(p->control(QStringLiteral("Grid spacing")));
+        QVERIFY(spacing);
+        spacing->setValue(40);
+    };
+    menu->trigger();
+    qApp->processEvents();
+
+    // Performance: three settings, three observable effects, none of them a
+    // value read back out of the dialog that set it.
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), 42);
+    QCOMPARE(m_w->canvas()->antialias(), false);
+    QCOMPARE(Scene::cullOffscreen(), false);
+    QCOMPARE(Prefs::get().autosaveMinutes, 3);
+    QCOMPARE(Prefs::get().tabletMinWidth, 55);
+
+    // Units and snapping reach a *new* document and deliberately not the open
+    // one: they are saved per drawing, so opening someone else's must not
+    // rewrite their ruler.
+    QCOMPARE(m_w->editor()->doc().units, Doc::Document::blank().units);
+    m_w->editor()->markSaved();
+    QAction *newDoc = m_w->menuAction(QString::fromUtf8("File ▸ New ▸ Drawing"));
+    QVERIFY(newDoc);
+    newDoc->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().units, Geom::Unit::In);
+    QCOMPARE(m_w->editor()->doc().snap.toObjects, false);
+    QCOMPARE(m_w->editor()->doc().grid.divisions, 8);
+    QVERIFY(qAbs(m_w->editor()->doc().grid.spacing - 40) < 0.01);
+    // And it is clean: the preferences were applied as the document was built,
+    // not as nine edits to it afterwards.
+    QVERIFY2(!m_w->editor()->isDirty(), "a brand new document was already modified");
+
+    // Cancel changes nothing, which is the other half of a dialog being a
+    // dialog rather than a set of live controls.
+    accept = false;
+    inspect = [](PrefsDialog *p) {
+        auto *c = qobject_cast<QSpinBox *>(p->control(QStringLiteral("Undo history")));
+        QVERIFY(c);
+        c->setValue(7);
+    };
+    menu->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), 42);
+
+    // Restore Defaults goes back to the defaults through the same code the
+    // constructor uses, rather than a second written-out copy of them.
+    accept = true;
+    inspect = [](PrefsDialog *p) {
+        auto *box = p->findChild<QDialogButtonBox *>();
+        QVERIFY(box);
+        auto *restore = box->button(QDialogButtonBox::RestoreDefaults);
+        QVERIFY(restore);
+        restore->click();
+    };
+    menu->trigger();
+    qApp->processEvents();
+    QCOMPARE(Prefs::get(), Prefs::defaults());
+    QCOMPARE(Scene::cullOffscreen(), true);
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), Prefs::defaults().undoLimit);
+
+    declineDialogs();
+    reset();
+}
+
+void ShellTest::autosaveWritesARecoveryFileAndACrashOffersItBack()
+{
+    QTemporaryDir room;
+    QVERIFY(room.isValid());
+    const QString dir = room.filePath(QStringLiteral("recovery"));
+
+    Prefs::Settings p = Prefs::defaults();
+    p.autosave = true;
+    p.autosaveMinutes = 1;
+    Prefs::set(p);
+    m_w->setRecoveryDirectory(dir);
+
+    /** The one thing no amount of driving the window can produce: the marker
+     *  left by a process that is not running any more. That is what a kill -9
+     *  leaves, and it is what the recovery prompt is for. */
+    const auto killTheOwner = [&dir] {
+        const QFileInfoList markers =
+                QDir(dir).entryInfoList({QStringLiteral("*.json")}, QDir::Files);
+        QCOMPARE(markers.size(), 1);
+        QFile mf(markers.first().absoluteFilePath());
+        QVERIFY(mf.open(QIODevice::ReadOnly));
+        QJsonObject o = QJsonDocument::fromJson(mf.readAll()).object();
+        mf.close();
+        qint64 dead = 0x7ffffff0;
+        while (Recovery::processIsAlive(dead))
+            --dead;
+        o.insert(QStringLiteral("pid"), dead);
+        QVERIFY(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        mf.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        mf.close();
+    };
+
+    reset();
+    // Nothing to protect yet: an unmodified document is already on disk.
+    QVERIFY2(!m_w->autosaveNow(), "an unmodified document was autosaved");
+    QVERIFY(Recovery::stale(dir).isEmpty());
+
+    QVERIFY(drawARectangle(QRectF(120, 120, 180, 90)));
+    QVERIFY(m_w->editor()->isDirty());
+    QVERIFY2(m_w->autosaveNow(), "a modified document was not autosaved");
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Autosaved")),
+             qPrintable(m_w->hintText()));
+
+    // The session is live, so its own file is not a casualty — otherwise every
+    // autosave would offer itself back a second later.
+    QVERIFY(Recovery::stale(dir).isEmpty());
+    QCOMPARE(m_w->offerRecovery(), 0);
+
+    killTheOwner();
+    QCOMPARE(Recovery::stale(dir).size(), 1);
+
+    // Say no, and it is gone rather than asked about on every start.
+    m_w->confirmer = [](const QString &, const QString &) { return false; };
+    QCOMPARE(m_w->offerRecovery(), 0);
+    QVERIFY2(Recovery::stale(dir).isEmpty(), "a declined recovery was kept");
+
+    // Now the whole thing again, and say yes.
+    reset();
+    QVERIFY(drawARectangle(QRectF(200, 60, 140, 140)));
+    QVERIFY(m_w->autosaveNow());
+    const QByteArray lost = Jai::write(m_w->editor()->doc(), {});
+    killTheOwner();
+
+    // Throw the document away, exactly as a restart would. markSaved first, or
+    // the discard prompt is a modal nobody asked for.
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    qApp->processEvents();
+    QVERIFY(Doc::allIds(m_w->editor()->doc()).isEmpty());
+
+    QString asked;
+    m_w->confirmer = [&asked](const QString &, const QString &text) {
+        asked = text;
+        return true;
+    };
+    QCOMPARE(m_w->offerRecovery(), 1);
+    QCOMPARE(Jai::write(m_w->editor()->doc(), {}), lost);
+    // The prompt says which document and when, because "restore it?" with no
+    // subject is a question nobody can answer.
+    QVERIFY2(asked.contains(QStringLiteral("Autosaved")), qPrintable(asked));
+    // And the recovered document is still *unsaved*: recovering someone's work
+    // and then letting it be closed without a prompt would be a poor joke.
+    QVERIFY2(m_w->editor()->isDirty(), "a recovered document was presented as already saved");
+    QVERIFY(m_w->windowTitle().contains(QLatin1Char('*')));
+
+    // Autosave off writes nothing at all, rather than leaving a stale file.
+    p.autosave = false;
+    Prefs::set(p);
+    m_w->setRecoveryDirectory(dir);
+    QVERIFY(drawARectangle(QRectF(10, 10, 20, 20)));
+    QVERIFY2(!m_w->autosaveNow(), "autosave was off and still wrote");
+    QVERIFY(Recovery::stale(dir).isEmpty());
+
+    // Put the suite back as it found it.
+    Prefs::set(Prefs::defaults());
+    m_w->setRecoveryDirectory(m_sandbox.filePath(QStringLiteral("recovery")));
+    m_w->confirmer = [](const QString &, const QString &) { return false; };
+    m_w->editor()->markSaved();
+    reset();
 }
 
 void ShellTest::minimumWindowIsUsable()

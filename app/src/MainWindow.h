@@ -5,6 +5,8 @@
 #include "io/Picture.h"
 #include "io/Print.h"
 
+#include "io/Recovery.h"
+
 #include <QHash>
 #include <QDialog>
 #include <QMainWindow>
@@ -12,6 +14,7 @@
 #include <QString>
 
 #include <functional>
+#include <memory>
 
 class BottomDock;
 class CanvasView;
@@ -24,6 +27,7 @@ class QAction;
 class QComboBox;
 class QLabel;
 class QHBoxLayout;
+class QTimer;
 class QToolButton;
 
 // The application window: §2 of the UI spec, assembled from spec/ui-spec.json.
@@ -142,6 +146,35 @@ public:
     /** Tools ▸ Create Contour… (g. 78), and the §8 curve/shape overlay's
      *  button. Returns false when nothing is selected or it was cancelled. */
     bool openCreateContour();
+
+    // ------------------------------------- the non-negotiables (§K) ---
+
+    /** Tools ▸ Options…, the standard toolbar's Options and §7.1's Options
+     *  button. Opens on @a page when one is named. Returns false when it was
+     *  cancelled; on OK the settings are stored and applied at once. */
+    bool openPreferences(const QString &page = QString());
+
+    /** Write the autosave now rather than waiting for the timer — what the
+     *  timer calls, and what the test calls. Returns false when autosave is
+     *  off, the document is unchanged, or the write failed. */
+    bool autosaveNow();
+
+    /** The recovery session's directory. Replaceable so the test can point it
+     *  at a temporary one instead of the user's own. Set before the window is
+     *  shown; changing it restarts the session. */
+    void setRecoveryDirectory(const QString &dir);
+    QString recoveryDirectory() const { return m_recoveryDir; }
+
+    /** Offer back whatever a previous run left behind: one prompt per
+     *  document, Restore or Discard. Returns how many were restored. Called on
+     *  startup, and by the test. */
+    int offerRecovery();
+
+    /** How the window asks a yes/no question. Replaceable for the same reason
+     *  studioRunner is — a QMessageBox offscreen has nobody to close it, and
+     *  the recovery prompt is the one question the application asks before the
+     *  user has done anything at all. */
+    std::function<bool(const QString &title, const QString &text)> confirmer;
 
     /** How the window asks for picture files, and how it runs a modal dialog.
      *  Both are replaceable so the GUI test can drive Insert ▸ Picture… and
@@ -284,6 +317,15 @@ private:
     // The checkable View items whose state is document-backed, with the reader
     // that answers what the document currently says. See syncViewToggles().
     QVector<QPair<QAction *, std::function<bool()>>> m_viewToggles;
+    /** §K: the autosave timer and the recovery session. The session's
+     *  destructor removes its files, which is what makes a surviving pair mean
+     *  "that run did not get this far". */
+    QTimer *m_autosaveTimer = nullptr;
+    std::unique_ptr<Recovery::Session> m_recovery;
+    QString m_recoveryDir;
+    void applyPreferences();
+    void restartRecoverySession();
+
     Print::Options m_printOptions;
     QString m_printerName;  // carried between the preview and the Print dialog
     QString m_pdfProfile;   // the profile Publish PDF last used

@@ -18,6 +18,9 @@ namespace Scene {
 
 namespace {
 
+bool g_cull = true;
+Counts g_counts;
+
 QPen penFor(const Node &n, const QRectF &bounds)
 {
     if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline))
@@ -211,11 +214,55 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     p->restore();
 }
 
+/** The rectangle worth painting into, in the space `base` maps to — which is
+ *  the painter's own device, because that is what the base matrix was composed
+ *  against. Padded by a pixel so a hairline on the very edge is not lost to
+ *  rounding. */
+QRectF paintTarget(QPainter *p)
+{
+    if (!p->device())
+        return QRectF();
+    QRectF r(0, 0, p->device()->width(), p->device()->height());
+    return r.adjusted(-1, -1, 1, 1);
+}
+
+/** Whether @a n can put ink inside @a target. Conservative in the one
+ *  direction that matters: it answers yes whenever it cannot be sure, so the
+ *  worst a wrong answer costs is a wasted draw rather than a missing object.
+ *
+ *  Effects are padded for, because a 40px glow puts ink well outside the
+ *  object's own bounds and culling by the bounds alone would clip it off at
+ *  the edge of the window. */
+bool mayPaintInto(const Node &n, const QTransform &base, const QRectF &target,
+                  const Document *d)
+{
+    if (target.isEmpty())
+        return true;
+    const QTransform world = Geom::mul(base, n.t);
+    QRectF local = n.type == NodeType::Group ? n.localBounds() : paintedLocalBounds(n, d);
+    if (local.isEmpty())
+        return true; // nothing to measure; let it draw and find out
+    if (Fx::active(n.effects)) {
+        const QMarginsF pad = Fx::padding(n.effects, local.size());
+        local = local.adjusted(-pad.left(), -pad.top(), pad.right(), pad.bottom());
+    }
+    return Geom::mapRect(world, local).intersects(target);
+}
+
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
               const Document *d)
 {
     if (!n.visible || n.opacity <= 0)
         return;
+    if (g_cull) {
+        // Measured against the device rather than against a passed-in rect:
+        // see Scene::setCullOffscreen.
+        if (!mayPaintInto(n, base, paintTarget(p), d)) {
+            ++g_counts.culled;
+            return;
+        }
+    }
+    ++g_counts.drawn;
     if (Fx::active(n.effects)) {
         paintEffects(p, n, base, opacity, d);
         return;
@@ -410,8 +457,24 @@ void paintPage(QPainter *p, const Document &d, const Page &page, const QTransfor
     layers(page);
 }
 
+void setCullOffscreen(bool on)
+{
+    g_cull = on;
+}
+
+bool cullOffscreen()
+{
+    return g_cull;
+}
+
+Counts lastCounts()
+{
+    return g_counts;
+}
+
 void paintArtwork(QPainter *p, const Document &d, const QTransform &base)
 {
+    g_counts = Counts();
     if (const Page *page = d.page()) {
         // While a master is being edited it *is* the active page, and
         // Document::masterById(0) is null, so it paints alone.

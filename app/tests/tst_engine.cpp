@@ -34,9 +34,13 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "Prefs.h"
+#include "io/Recovery.h"
 #include "Version.h"
 
 #include <QBuffer>
+#include <QElapsedTimer>
+#include <QSettings>
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
@@ -461,6 +465,11 @@ private slots:
 
     // ------------------------------------------ the non-negotiables (§K) ---
     void everyOperationIsEitherUndoableOrSaysWhyNot();
+    void preferencesSurviveARestartAndRefuseNonsense();
+    void aRecoveryFileOutlivesOnlyTheRunThatDiedWithIt();
+    void anInterruptedAutosaveLeavesThePreviousOneIntact();
+    void fiveThousandObjectsPanWithinAFrameBudget();
+    void cullingKeepsInkThatReachesInFromOutside();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -6859,6 +6868,502 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     // long is worth saying out loud here too.
     QVERIFY2(table.size() >= 110,
              qPrintable(QStringLiteral("the census has shrunk to %1 rows").arg(table.size())));
+}
+
+// ------------------------------------------- the non-negotiables (§K.2) ---
+
+void EngineTest::preferencesSurviveARestartAndRefuseNonsense()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString file = tmp.filePath(QStringLiteral("prefs.ini"));
+    Prefs::useFile(file);
+
+    // A fresh store answers with the defaults rather than with zeroes.
+    QCOMPARE(Prefs::get(), Prefs::defaults());
+
+    Prefs::Settings s = Prefs::defaults();
+    s.units = Geom::Unit::In;
+    s.snap.toObjects = false;
+    s.snap.radius = 15;
+    s.grid.spacing = 24;
+    s.grid.divisions = 3;
+    s.autosave = true;
+    s.autosaveMinutes = 2;
+    s.tabletMinWidth = 35;
+    s.undoLimit = 50;
+    s.antialias = false;
+    s.cullOffscreen = false;
+    s.imageCacheMb = 64;
+    Prefs::set(s);
+
+    // Round trip: forget everything and read the file back.
+    Prefs::useFile(QString());
+    Prefs::useFile(file);
+    QCOMPARE(Prefs::get(), s);
+
+    // A settings file is a text file and a person can edit it. A nonsense
+    // value there must not be able to wedge the application — a zero autosave
+    // interval would fire a timer continuously, and a zero undo limit would
+    // throw away every edit as it was made.
+    {
+        QSettings raw(file, QSettings::IniFormat);
+        raw.setValue(QStringLiteral("autosave/minutes"), 0);
+        raw.setValue(QStringLiteral("performance/undoLimit"), -4);
+        raw.setValue(QStringLiteral("performance/imageCacheMb"), 0);
+        raw.setValue(QStringLiteral("snapping/radius"), 9999);
+        raw.setValue(QStringLiteral("snapping/gridDivisions"), 0);
+        raw.sync();
+    }
+    Prefs::useFile(QString());
+    Prefs::useFile(file);
+    const Prefs::Settings back = Prefs::get();
+    QVERIFY2(back.autosaveMinutes >= 1, "a zero autosave interval was accepted");
+    QVERIFY2(back.undoLimit >= 1, "a negative undo limit was accepted");
+    QVERIFY2(back.imageCacheMb >= 8, "a zero picture cache was accepted");
+    QVERIFY2(back.snap.radius <= 64, "an absurd snap radius was accepted");
+    QVERIFY2(back.grid.divisions >= 1, "zero grid divisions were accepted");
+
+    // And a new document starts with what the preferences say, while
+    // Document::blank() goes on meaning exactly one fixed thing — which every
+    // round-trip test in this file depends on.
+    Prefs::set(s);
+    const Doc::Document fresh = Prefs::newDocument();
+    QCOMPARE(fresh.units, Geom::Unit::In);
+    QCOMPARE(fresh.snap.toObjects, false);
+    QCOMPARE(fresh.grid.divisions, 3);
+    QCOMPARE(Doc::Document::blank().units, Geom::Unit::Mm);
+    QCOMPARE(Doc::Document::blank().snap.toObjects, true);
+
+    Prefs::useFile(QString());
+}
+
+void EngineTest::aRecoveryFileOutlivesOnlyTheRunThatDiedWithIt()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString dir = tmp.filePath(QStringLiteral("recovery"));
+
+    Document d = kitchenSink();
+    d.title = QStringLiteral("the one that got away");
+    const QVector<int> selection = {d.pages.at(0).layers.at(0).children.at(0).id};
+
+    QString recoveryPath;
+    {
+        Recovery::Session live(dir);
+        QVERIFY(live.isActive());
+        QString error;
+        QVERIFY2(live.write(d, selection, QStringLiteral("/tmp/original.jai"), &error),
+                 qPrintable(error));
+        recoveryPath = live.recoveryPath();
+        QVERIFY(QFile::exists(recoveryPath));
+
+        // While the session is alive it is not a casualty: this process wrote
+        // it and this process is still running. Offering it back here would
+        // mean every start of a second window asked to recover the first.
+        QVERIFY2(Recovery::stale(dir).isEmpty(),
+                 "a live session's own file was reported as left behind");
+
+        // An autosave never touches the document it came from. Not merely
+        // "does not normally": the path it writes to is somewhere else
+        // entirely, and that is the property worth pinning.
+        QVERIFY(!recoveryPath.contains(QStringLiteral("original")));
+        QVERIFY(!QFile::exists(QStringLiteral("/tmp/original.jai")));
+    }
+
+    // The destructor is the clean exit, and it took the files with it.
+    QVERIFY2(!QFile::exists(recoveryPath), "a clean exit left its recovery file behind");
+    QVERIFY(Recovery::stale(dir).isEmpty());
+
+    // Now the crash. Write one and then rewrite the marker's pid to a process
+    // that is not running, which is exactly the state a kill -9 leaves.
+    {
+        Recovery::Session doomed(dir);
+        QString error;
+        QVERIFY2(doomed.write(d, selection, QStringLiteral("/tmp/original.jai"), &error),
+                 qPrintable(error));
+        recoveryPath = doomed.recoveryPath();
+        QString marker = recoveryPath;
+        marker.chop(4);
+        marker += QStringLiteral(".json");
+        QFile mf(marker);
+        QVERIFY(mf.open(QIODevice::ReadOnly));
+        QJsonObject o = QJsonDocument::fromJson(mf.readAll()).object();
+        mf.close();
+        // A pid no live process can have. Checked rather than assumed.
+        qint64 dead = 0x7ffffff0;
+        while (Recovery::processIsAlive(dead))
+            --dead;
+        o.insert(QStringLiteral("pid"), dead);
+        QVERIFY(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        mf.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        mf.close();
+
+        const QVector<Recovery::Entry> left = Recovery::stale(dir);
+        QCOMPARE(left.size(), 1);
+        QCOMPARE(left.first().title, QStringLiteral("the one that got away"));
+        QCOMPARE(left.first().documentPath, QStringLiteral("/tmp/original.jai"));
+        QVERIFY(left.first().savedAt.isValid());
+
+        // And it reads back as the document that was lost, not as an
+        // approximation of it.
+        Document back;
+        QVector<int> backSel;
+        QString loadError;
+        QVERIFY2(Recovery::load(left.first(), &back, &backSel, &loadError),
+                 qPrintable(loadError));
+        QCOMPARE(backSel, selection);
+        QCOMPARE(Jai::write(back, {}), Jai::write(d, {}));
+
+        Recovery::drop(left.first());
+        QVERIFY(Recovery::stale(dir).isEmpty());
+    }
+}
+
+void EngineTest::anInterruptedAutosaveLeavesThePreviousOneIntact()
+{
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString dir = tmp.filePath(QStringLiteral("recovery"));
+
+    Recovery::Session s(dir);
+    Document first = kitchenSink();
+    first.title = QStringLiteral("first");
+    QVERIFY(s.write(first, {}, QString()));
+    const QByteArray good = QFile(s.recoveryPath()).size() > 0
+            ? [&] {
+                  QFile f(s.recoveryPath());
+                  f.open(QIODevice::ReadOnly);
+                  return f.readAll();
+              }()
+            : QByteArray();
+    QVERIFY(!good.isEmpty());
+
+    // An autosave writes a sibling and renames it over the top. Simulate the
+    // crash by leaving a half-written `.part` behind and checking the good
+    // file is still the good file — the reason for the rename rather than
+    // writing in place is that a crash *during* an autosave must not be able
+    // to destroy the autosave before it.
+    const QString part = s.recoveryPath() + QStringLiteral(".part");
+    QFile pf(part);
+    QVERIFY(pf.open(QIODevice::WriteOnly));
+    pf.write("PK\x03\x04 truncated nonsense");
+    pf.close();
+
+    QFile f(s.recoveryPath());
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), good);
+    f.close();
+
+    // And a torn `.part` is never offered as a recovery: only the finished
+    // file is, because that is the only name stale() looks at.
+    QVERIFY(Recovery::stale(dir).size() <= 1);
+    for (const Recovery::Entry &e : Recovery::stale(dir))
+        QVERIFY(!e.recoveryPath.endsWith(QStringLiteral(".part")));
+
+    // The next successful write clears the debris.
+    Document second = first;
+    second.title = QStringLiteral("second");
+    QVERIFY(s.write(second, {}, QString()));
+    QVERIFY2(!QFile::exists(part), "a stale .part survived the next autosave");
+}
+
+// ------------------------------------------- the non-negotiables (§K.3) ---
+
+namespace {
+
+/** @a count objects spread over an area @a spread times the page, so most of
+ *  them are off a window-sized view at 100% — which is the situation the
+ *  parity line is about. A drawing where everything is on screen at once has
+ *  nothing to cull and nothing to learn from. */
+Document crowd(int count, qreal spread = 4.0)
+{
+    Document d = Document::blank();
+    d.title = QStringLiteral("five thousand");
+    Page &p = d.pages[0];
+    Layer &l = p.layers[0];
+    const qreal w = p.width * spread;
+    const qreal h = p.height * spread;
+    const int side = int(std::ceil(std::sqrt(qreal(count))));
+    int made = 0;
+    for (int i = 0; i < side && made < count; ++i) {
+        for (int j = 0; j < side && made < count; ++j) {
+            const qreal x = w * i / side;
+            const qreal y = h * j / side;
+            // A mix, not five thousand rectangles: a rectangle is the cheapest
+            // thing the renderer draws, and a drawing made only of them would
+            // flatter the measurement. One in four is a bezier path and one in
+            // eight carries a gradient, which are the two that cost.
+            Node n;
+            switch (made % 4) {
+            case 0:
+                n = rect(x, y, 24, 18);
+                break;
+            case 1:
+                n.type = NodeType::Ellipse;
+                n.w = 22;
+                n.h = 16;
+                n.t = Geom::translate(x, y);
+                break;
+            case 2:
+                n.type = NodeType::Line;
+                n.p1 = QPointF(0, 0);
+                n.p2 = QPointF(26, 14);
+                n.t = Geom::translate(x, y);
+                n.fill = Paint::none();
+                break;
+            default:
+                n.type = NodeType::Path;
+                n.t = Geom::mul(Geom::translate(x, y), Geom::rotate(made % 90));
+                n.cmds << cmd('M', QPointF(0, 0))
+                       << cubic(QPointF(8, -14), QPointF(20, 14), QPointF(28, 0))
+                       << cmd('L', QPointF(14, 12)) << cmd('Z');
+                break;
+            }
+            n.id = d.takeId();
+            const QColor ink = QColor::fromHsv((made * 7) % 360, 180, 220);
+            n.fill = (made % 8) == 3
+                    ? Paint::gradient(Paint::Linear, ink, ink.lighter(160))
+                    : (n.type == NodeType::Line ? Paint::none() : Paint::solid(ink));
+            n.stroke.width = 1;
+            l.children << n;
+            ++made;
+        }
+    }
+    reseedNextId(&d);
+    return d;
+}
+
+/** One frame, into an off-screen image the size of the window §2.2's minimum
+ *  describes. Returns the milliseconds it took. */
+qint64 paintFrame(const Document &d, const Viewport &vp, QSize size, QImage *into = nullptr)
+{
+    QImage frame(size, QImage::Format_ARGB32_Premultiplied);
+    frame.fill(Qt::white);
+    QElapsedTimer t;
+    t.start();
+    {
+        QPainter p(&frame);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        Scene::paintArtwork(&p, d, vp.matrix());
+    }
+    const qint64 ms = t.elapsed();
+    if (into)
+        *into = frame;
+    return ms;
+}
+
+} // namespace
+
+void EngineTest::fiveThousandObjectsPanWithinAFrameBudget()
+{
+    const QSize window(1280, 800);
+    const Document d = crowd(5000);
+    QCOMPARE(Doc::allIds(d).size(), 5000);
+
+    Viewport vp;
+    vp.zoom = 1.0;
+    vp.origin = QPointF(0, 0);
+
+    // --- the property first: culling must not change the picture ----------
+    //
+    // Checked before the timing, because a renderer that is fast and wrong is
+    // not an improvement. Every frame is compared pixel for pixel against the
+    // same frame drawn with culling switched off.
+    const bool was = Scene::cullOffscreen();
+    QVector<QPointF> stops;
+    for (int i = 0; i < 8; ++i)
+        stops << QPointF(i * 420, i * 260);
+
+    for (const QPointF &at : stops) {
+        vp.origin = at;
+        Scene::setCullOffscreen(false);
+        QImage whole;
+        paintFrame(d, vp, window, &whole);
+        Scene::setCullOffscreen(true);
+        QImage culled;
+        paintFrame(d, vp, window, &culled);
+        QVERIFY2(whole == culled,
+                 qPrintable(QStringLiteral("culling changed the frame at origin %1,%2")
+                                    .arg(at.x())
+                                    .arg(at.y())));
+    }
+
+    // --- and the counts say it is actually skipping something -------------
+    vp.origin = QPointF(0, 0);
+    Scene::setCullOffscreen(true);
+    paintFrame(d, vp, window);
+    const Scene::Counts counts = Scene::lastCounts();
+    QCOMPARE(counts.drawn + counts.culled, 5000);
+    QVERIFY2(counts.culled > 4000,
+             qPrintable(QStringLiteral("only %1 of 5000 were off screen; the fixture is not "
+                                       "testing what it means to")
+                                .arg(counts.culled)));
+
+    // --- the budget -------------------------------------------------------
+    //
+    // 60fps is 16.67ms a frame. Measured as the *median* of a pan rather than
+    // the best or the worst: one slow frame is a hitch and the worst case on a
+    // shared build machine is somebody else's compile job.
+    // Pan *and* zoom, because the parity line names both and they are not the
+    // same load: zooming out brings more objects into the frame, which is the
+    // case culling helps least with.
+    QVector<qint64> times;
+    for (int i = 0; i < 24; ++i) {
+        vp.origin = QPointF(i * 90, i * 50);
+        times << paintFrame(d, vp, window);
+    }
+    for (int i = 0; i < 12; ++i) {
+        vp.zoom = 1.0 - i * 0.06; // down to 40%, four times the objects in view
+        vp.origin = QPointF(300, 200);
+        times << paintFrame(d, vp, window);
+    }
+    vp.zoom = 1.0;
+    std::sort(times.begin(), times.end());
+    const qint64 median = times.at(times.size() / 2);
+    const qint64 worst = times.last();
+
+    // The comparison that makes the number mean something: the same pan with
+    // culling off.
+    Scene::setCullOffscreen(false);
+    QVector<qint64> slow;
+    for (int i = 0; i < 8; ++i) {
+        vp.origin = QPointF(i * 90, i * 50);
+        slow << paintFrame(d, vp, window);
+    }
+    std::sort(slow.begin(), slow.end());
+    const qint64 slowMedian = slow.at(slow.size() / 2);
+    Scene::setCullOffscreen(was);
+
+    const QString report = QStringLiteral("5,000 objects at 1280x800: median %1ms, worst %2ms "
+                                          "(no culling: %3ms), %4 drawn of 5000")
+                                   .arg(median)
+                                   .arg(worst)
+                                   .arg(slowMedian)
+                                   .arg(counts.drawn);
+    qInfo("%s", qPrintable(report));
+
+    QVERIFY2(median <= 16, qPrintable(report));
+    // A frame budget is only interesting if it is being met by doing less
+    // work, not by the machine happening to be fast: the uncelled pan has to
+    // be visibly worse, or this case would pass with culling removed.
+    QVERIFY2(slowMedian > median, qPrintable(report));
+}
+
+void EngineTest::cullingKeepsInkThatReachesInFromOutside()
+{
+    // The whole risk in culling is the ink an object puts *outside* its own
+    // geometry. Three objects sit entirely off a 200x200 frame and each one
+    // still reaches into it: a 40px drop shadow, a 30px stroke straddling its
+    // outline, and an arrowhead on the end of a line. Culling by the geometry
+    // alone would clip all three off at the edge of the window, and the pan
+    // test would never notice because its fixture has none of them.
+    const QSize frame(200, 200);
+    const bool was = Scene::cullOffscreen();
+
+    struct Case
+    {
+        const char *what;
+        std::function<Node(Document &)> make;
+    };
+    const QVector<Case> cases = {
+        {"a drop shadow",
+         [](Document &d) {
+             Node n = rect(260, 80, 40, 40); // 60px clear of the frame
+             n.id = d.takeId();
+             n.fill = Paint::solid(Qt::black);
+             n.stroke.paint = Paint::none();
+             Fx::Effect shadow = Fx::Effect::make(Fx::Kind::DropShadow);
+             shadow.colour = Qt::black;
+             shadow.set(QStringLiteral("blur"), 40);
+             shadow.set(QStringLiteral("distance"), 90);
+             shadow.set(QStringLiteral("angle"), 180); // towards the frame
+             shadow.set(QStringLiteral("intensity"), 100);
+             n.effects << shadow;
+             return n;
+         }},
+        {"a thick stroke",
+         [](Document &d) {
+             Node n = rect(215, 80, 40, 40);
+             n.id = d.takeId();
+             n.fill = Paint::none();
+             n.stroke.paint = Paint::solid(Qt::black);
+             n.stroke.width = 40; // 20px each side of the outline, so it reaches in
+             return n;
+         }},
+        // An arrowhead never reaches past its own end point — it is drawn
+        // *back* along the line — but it is 1.8× the stroke width to each
+        // side, so it reaches sideways where the stroke does not. A horizontal
+        // line 12px below the frame with a 10px stroke keeps its own ink out
+        // (half-width 5) and puts the head's corner 6px inside it.
+        {"an arrowhead",
+         [](Document &d) {
+             Node n;
+             n.id = d.takeId();
+             n.type = NodeType::Line;
+             n.p1 = QPointF(120, 0);
+             n.p2 = QPointF(20, 0);
+             n.t = Geom::translate(0, 212);
+             n.fill = Paint::none();
+             n.stroke.paint = Paint::solid(Qt::black);
+             n.stroke.width = 10;
+             n.stroke.endArrow = Arrow::Triangle;
+             return n;
+         }},
+    };
+
+    QStringList failures;
+    for (const Case &c : cases) {
+        Document d = Document::blank();
+        d.pages[0].width = 200;
+        d.pages[0].height = 200;
+        d.pages[0].layers[0].children << c.make(d);
+        reseedNextId(&d);
+
+        Viewport vp;
+        vp.zoom = 1.0;
+        vp.origin = QPointF(0, 0);
+
+        const auto inkOf = [&](bool cull) {
+            Scene::setCullOffscreen(cull);
+            QImage img(frame, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::white);
+            {
+                QPainter p(&img);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                Scene::paintArtwork(&p, d, vp.matrix());
+            }
+            int ink = 0;
+            for (int y = 0; y < img.height(); ++y) {
+                const QRgb *row = reinterpret_cast<const QRgb *>(img.constScanLine(y));
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qGray(row[x]) < 240)
+                        ++ink;
+                }
+            }
+            return ink;
+        };
+
+        const int whole = inkOf(false);
+        const int culled = inkOf(true);
+        if (whole < 20) {
+            failures << QStringLiteral("%1: the fixture puts no ink in the frame even with "
+                                       "culling off (%2 px) — it is not testing anything")
+                                .arg(QLatin1String(c.what))
+                                .arg(whole);
+            continue;
+        }
+        if (culled != whole) {
+            failures << QStringLiteral("%1: culling lost ink that reaches in — %2px of %3")
+                                .arg(QLatin1String(c.what))
+                                .arg(whole - culled)
+                                .arg(whole);
+        }
+    }
+
+    Scene::setCullOffscreen(was);
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
 }
 
 QTEST_MAIN(EngineTest)

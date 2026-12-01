@@ -17,6 +17,31 @@ namespace Scene {
  *  front, invisible layers and nodes skipped. */
 void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);
 
+/** Skip objects that put no ink inside the device being painted — FORMATS §27.
+ *
+ *  Not a parameter, because every entry point here already takes the base
+ *  matrix and the painter, and the rectangle to cull against is the painter's
+ *  own device: a 1,280×800 window culls against the window, a 300dpi export
+ *  culls against the page it is rendering, and a thumbnail culls against the
+ *  thumbnail. Nothing a caller could pass would be more right than that, and
+ *  passing it would make every one of the forty call sites restate it.
+ *
+ *  So the only thing left to decide is *whether*, which is one bit and belongs
+ *  to the Preferences dialog's Performance page. Off is what you turn on when
+ *  you suspect an object that should be visible is being culled. */
+void setCullOffscreen(bool on);
+bool cullOffscreen();
+
+/** How many nodes the last paint skipped, and how many it drew. The
+ *  5,000-object measurement is read from here rather than inferred from a
+ *  stopwatch. */
+struct Counts
+{
+    int drawn = 0;
+    int culled = 0;
+};
+Counts lastCounts();
+
 /** One named page's layers, master underneath. The page thumbnails in the
  *  Pages panel go through here, which is why a thumbnail cannot disagree with
  *  the canvas about what the page looks like. */

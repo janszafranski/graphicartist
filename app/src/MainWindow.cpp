@@ -1,5 +1,8 @@
 #include "MainWindow.h"
 
+#include "Prefs.h"
+#include "PrefsDialog.h"
+
 #include "AnimWidgets.h"
 #include "BottomDock.h"
 #include "CanvasView.h"
@@ -60,6 +63,8 @@
 #include <QSet>
 #include <QSpinBox>
 #include <QShortcut>
+#include <QTime>
+#include <QTimer>
 #include <QToolButton>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -253,6 +258,22 @@ MainWindow::MainWindow(QWidget *parent)
         updateStatus();
         m_panels->sync();
     });
+    // §K: autosave. The timer is created stopped and applyPreferences() starts
+    // it, so "autosave off" means a timer that never fires rather than one that
+    // fires and does nothing.
+    m_autosaveTimer = new QTimer(this);
+    m_autosaveTimer->setSingleShot(false);
+    connect(m_autosaveTimer, &QTimer::timeout, this, [this] { autosaveNow(); });
+
+    confirmer = [this](const QString &title, const QString &text) {
+        return QMessageBox::question(this, title, text,
+                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes)
+                == QMessageBox::Yes;
+    };
+
+    setRecoveryDirectory(Recovery::defaultDirectory());
+    applyPreferences();
+
     updateTitle();
     updateStatus();
 }
@@ -773,6 +794,7 @@ void MainWindow::wireMenus()
         {"Tools ▸ Measurement Units ▸ Inches", {}, [ed] { ed->setUnits(Geom::Unit::In); }},
         {"Tools ▸ Measurement Units ▸ Points", {}, [ed] { ed->setUnits(Geom::Unit::Pt); }},
         {"Tools ▸ Measurement Units ▸ Pixels", {}, [ed] { ed->setUnits(Geom::Unit::Px); }},
+        {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
 
         // ------------------------------------------------------------ help ---
         {"Help ▸ About", {},
@@ -1029,6 +1051,7 @@ void MainWindow::wireStandardToolbar()
         {"Rotate Right 90°", "Arrange ▸ Rotate ▸ 90° right"},
         {"Group", "Arrange ▸ Group"},
         {"Ungroup", "Arrange ▸ Ungroup"},
+        {"Options", "Tools ▸ Options…"},
     };
 
     for (const auto &pair : toMenu) {
@@ -1394,7 +1417,9 @@ void MainWindow::newDocument()
 {
     if (!confirmDiscard())
         return;
-    m_editor->reset(Document::blank());
+    // Prefs::newDocument(), not Document::blank(): a new drawing starts in the
+    // units and with the snapping the user asked for (FORMATS §25).
+    m_editor->reset(Prefs::newDocument());
     m_canvas->fitPage();
     setHint(tr("New drawing"));
     updateTitle();
@@ -2265,12 +2290,139 @@ void MainWindow::moveSelectionToLayer()
     }
 }
 
+// ------------------------------------------- the non-negotiables (§K) ---
+
+void MainWindow::applyPreferences()
+{
+    const Prefs::Settings &p = Prefs::get();
+    m_editor->undoStack()->setUndoLimit(p.undoLimit);
+    m_canvas->setAntialias(p.antialias);
+    m_canvas->setCullOffscreen(p.cullOffscreen);
+    Raster::setCacheLimitMb(p.imageCacheMb);
+
+    // The autosave interval is in minutes and QTimer counts milliseconds; a
+    // copy here would be an autosave every five milliseconds.
+    if (m_autosaveTimer) {
+        if (p.autosave) {
+            m_autosaveTimer->setInterval(p.autosaveMinutes * 60 * 1000);
+            m_autosaveTimer->start();
+        } else {
+            m_autosaveTimer->stop();
+        }
+    }
+    // Autosave off means no recovery file at all, not a stale one left behind.
+    if (!p.autosave && m_recovery)
+        m_recovery.reset();
+    else if (p.autosave && !m_recovery)
+        restartRecoverySession();
+}
+
+void MainWindow::restartRecoverySession()
+{
+    m_recovery.reset(); // the destructor drops the old session's files first
+    if (m_recoveryDir.isEmpty() || !Prefs::get().autosave)
+        return;
+    m_recovery = std::make_unique<Recovery::Session>(m_recoveryDir);
+}
+
+void MainWindow::setRecoveryDirectory(const QString &dir)
+{
+    m_recoveryDir = dir;
+    restartRecoverySession();
+}
+
+bool MainWindow::autosaveNow()
+{
+    if (!m_recovery || !m_recovery->isActive())
+        return false;
+    // Nothing to protect: an unmodified document is already on disk, or is a
+    // blank page nobody has touched.
+    if (!m_editor->isDirty())
+        return false;
+    QString error;
+    if (!m_recovery->write(m_editor->doc(), m_editor->selection(), m_editor->path(), &error)) {
+        setHint(tr("Autosave failed — %1").arg(error));
+        return false;
+    }
+    // The status bar's right-hand slot is where §12.5 puts this.
+    setHint(tr("Autosaved %1").arg(QTime::currentTime().toString(QStringLiteral("HH:mm"))));
+    return true;
+}
+
+int MainWindow::offerRecovery()
+{
+    const QVector<Recovery::Entry> left = Recovery::stale(m_recoveryDir);
+    int restored = 0;
+    for (const Recovery::Entry &e : left) {
+        // Not this window's own file: the session is live and its owner is
+        // alive, so Recovery::stale has already left it out. Anything here
+        // belonged to a run that ended without getting to its destructor.
+        const QString where = e.documentPath.isEmpty()
+                ? tr("never saved")
+                : QFileInfo(e.documentPath).fileName();
+        const QString question =
+                tr("\"%1\" (%2) was not saved before the application closed.\n"
+                   "Autosaved %3.\n\nRestore it?")
+                        .arg(e.title.isEmpty() ? tr("untitled") : e.title, where,
+                             e.savedAt.isValid()
+                                     ? e.savedAt.toLocalTime().toString(Qt::TextDate)
+                                     : tr("at an unknown time"));
+        const bool yes = confirmer && confirmer(tr("Recover unsaved work"), question);
+        if (!yes) {
+            if (!Prefs::get().keepDeclinedRecovery)
+                Recovery::drop(e);
+            continue;
+        }
+        Doc::Document d;
+        QVector<int> selection;
+        QString error;
+        if (!Recovery::load(e, &d, &selection, &error)) {
+            QMessageBox::critical(this, tr("Could not recover"), error);
+            continue;
+        }
+        // Restored under its *original* path but deliberately left dirty, so
+        // the next Ctrl+S goes where the document came from and closing the
+        // window still asks. Recovering and then losing it again would be a
+        // poor joke.
+        m_editor->reset(d, e.documentPath);
+        m_editor->setSelection(selection);
+        m_editor->touch();
+        m_canvas->fitPage();
+        updateTitle();
+        setHint(tr("Recovered \"%1\" — it has not been saved yet").arg(d.title));
+        Recovery::drop(e);
+        ++restored;
+        break; // one window, one document; the rest stay for the next run
+    }
+    return restored;
+}
+
+bool MainWindow::openPreferences(const QString &page)
+{
+    auto *dlg = new PrefsDialog(Prefs::get(), this);
+    if (!page.isEmpty())
+        dlg->showPage(page);
+    const bool ok = studioRunner(dlg);
+    if (ok) {
+        Prefs::set(dlg->settings());
+        applyPreferences();
+        setHint(tr("Options — saved"));
+    }
+    delete dlg;
+    return ok;
+}
+
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    if (confirmDiscard())
-        e->accept();
-    else
+    if (!confirmDiscard()) {
         e->ignore();
+        return;
+    }
+    // A clean exit takes its recovery files with it. That is the whole of the
+    // crash detection: anything still in the directory next time belonged to a
+    // run that never got here (FORMATS §26).
+    m_recovery.reset();
+    e->accept();
 }
 
 // -------------------------------------------------------- context toolbar ---
@@ -2426,6 +2578,50 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                 run(c);
         });
     };
+
+    // --- §7.1's drawing-aid row, which shares its settings with the Options
+    //     dialog (§K). Page Setup, Drawing Scale, Dynamic Guides and Overlays
+    //     are still inert and the hint says so.
+
+    const auto onToggle = [this, bar](const char *label, std::function<void(bool)> run,
+                                      std::function<bool()> state) {
+        auto *b = qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
+        if (!b)
+            return;
+        b->setCheckable(true);
+        b->setChecked(state());
+        connect(b, &QAbstractButton::toggled, this, [run](bool on) { run(on); });
+    };
+    onToggle("Grid", [this](bool on) { m_canvas->setShowGrid(on); },
+             [this] { return m_canvas->showGrid(); });
+    onToggle("Guides", [this](bool on) { m_canvas->setShowGuides(on); },
+             [this] { return m_editor->doc().guidesVisible; });
+    onToggle("Snapping", [this, ed](bool on) {
+                 Doc::Snap sn = ed->doc().snap;
+                 sn.enabled = on;
+                 ed->setSnap(sn);
+             },
+             [this] { return m_editor->doc().snap.enabled; });
+    if (auto *units = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Ruler Units")))) {
+        // The same five the Tools menu offers, read back from the document.
+        static const QVector<QPair<const char *, Geom::Unit>> list = {
+            {"Millimetres", Geom::Unit::Mm}, {"Centimetres", Geom::Unit::Cm},
+            {"Inches", Geom::Unit::In},      {"Points", Geom::Unit::Pt},
+            {"Pixels", Geom::Unit::Px}};
+        units->clear();
+        int at = 0;
+        for (int i = 0; i < list.size(); ++i) {
+            units->addItem(QString::fromUtf8(list.at(i).first));
+            if (list.at(i).second == ed->doc().units)
+                at = i;
+        }
+        units->setCurrentIndex(at);
+        connect(units, &QComboBox::currentIndexChanged, this, [ed](int i) {
+            if (i >= 0 && i < list.size())
+                ed->setUnits(list.at(i).second);
+        });
+    }
+    onClick(button("Options"), [this] { openPreferences(); });
 
     // --- appearance, wherever a row declares it ---
 

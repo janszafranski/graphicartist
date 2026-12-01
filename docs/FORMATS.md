@@ -2046,3 +2046,173 @@ property of the wiring and not of the Editor:
 controls across the context toolbar, four Studio panels and the bottom dock,
 eight changes each, and requires one entry that one undo takes all the way
 back.
+
+---
+
+## 25. Preferences
+
+FEATURE-PARITY §K asks for a Preferences dialog covering units, snapping,
+autosave, tablet and performance. The user guide says nothing about any of it —
+not one mention in 5,268 lines — so all of this is ours, and the one rule it is
+built on is worth stating before the list:
+
+> **Nothing that changes how a document renders or exports is a preference.**
+
+A drawing you send someone has to look the same on their machine as on yours.
+So what lives in `Prefs::Settings` is what a person wants *this installation* to
+do, and anything that decides what the drawing *is* lives in the document and is
+written to the file.
+
+### 25.1 The awkward three
+
+Units, the grid and the snapping flags are saved per document (§4) **and** are
+things a person has a standing preference about. The resolution: preferences
+hold what a **new** document starts with, and never reach into one already open.
+
+- `File ▸ New` builds its document through `Prefs::newDocument()`.
+- `Document::blank()` is unchanged and still means exactly one fixed thing,
+  which every round-trip test in the suite depends on.
+- Opening a drawing from someone whose ruler is in inches does not reset your
+  units, and changing your preference does not silently rewrite their drawing.
+- Changing the open document is what `Tools ▸ Measurement Units ▸` and the View
+  menu are for — and those mark it dirty (§24.1).
+
+### 25.2 The five pages
+
+| Page | Settings | What reads them |
+| --- | --- | --- |
+| Units | default unit for a new document | `Prefs::newDocument()` |
+| Snapping | snapping on, four targets, snap distance, grid spacing, subdivisions, show grid | `Prefs::newDocument()` |
+| Autosave | on, interval in minutes, whether a declined recovery is offered again | the window's autosave timer (§26) |
+| Tablet | pressure, tilt, width at the lightest touch | **nothing yet** |
+| Performance | undo history, antialiasing, off-screen culling, picture cache | the undo stack, the canvas, `Scene` (§27), `Raster`'s cache |
+
+**The Tablet page is stored and unread, and it says so in the page.** No drawing
+tool has a variable-width stroke for pressure to vary until §D's brush engine
+lands, so setting pressure changes nothing visible. The alternative — leaving
+the page out — would be worse, because the settings do need a home and a missing
+page is a question nobody can answer. Stated where the person reading it is
+standing rather than left to be discovered.
+
+### 25.3 Two things the dialog had to get right
+
+**A settings file is a text file.** A hand-edited zero autosave interval would
+fire a timer continuously and a zero undo limit would discard every edit as it
+was made, so every numeric setting is clamped on the way in, not on the way out.
+
+**A spinbox shows a rounded value, which is not the same as leaving it alone.**
+The default grid is 5mm, which is 18.898 document pixels. Reading a two-decimal
+control back turned that into 18.90 — so merely opening the dialog and pressing
+OK changed the grid of every new document. The lengths show three decimals now,
+*and* a control still displaying what it was given answers with the original
+value rather than with its own display. Same rule as the Line panel's field,
+from the other direction.
+
+The store is `QSettings`, so the location is the platform's own. `Prefs::useFile`
+points it somewhere disposable, which is how the test suite runs without
+rewriting the preferences of whoever is building.
+
+---
+
+## 26. Autosave and crash recovery
+
+Two rules decide the whole design.
+
+**An autosave never touches the file you opened.** It writes into its own
+directory under a name of its own. A background write into the user's `.jai`
+would mean a crash *during* an autosave could destroy the one copy of their
+drawing — a worse outcome than the one autosave exists to prevent. Within that
+directory the write is to a `.part` sibling and then a rename over the top, so a
+crash mid-autosave leaves the *previous* good autosave rather than half of a new
+one.
+
+**A recovery file that is still there is the crash report.** A session removes
+its own files when it is destroyed, and a clean window close destroys it. There
+is no separate "did we crash" flag to get out of step with reality: anything
+left in the directory belonged to a run that never got that far.
+
+### 26.1 Telling a corpse from a live window
+
+A second window open right now has a recovery file too, and offering it back
+would be absurd. So the marker beside each recovery file carries the writing
+process's id, and `Recovery::stale()` leaves out anything whose owner is still
+running.
+
+`Recovery::processIsAlive` is POSIX `kill(pid, 0)`, treating `EPERM` as alive —
+there is a process, it just is not ours. On a platform with neither that nor
+`/proc`, every recovery file is treated as stale, which errs towards offering a
+document back rather than towards losing one. STACK.md §1 is Linux-first and
+this is the one place that shows.
+
+### 26.2 What the prompt does
+
+One question per document, naming the drawing, where it came from and when it
+was autosaved — "restore it?" with no subject is a question nobody can answer.
+
+- **Yes** restores it under its *original* path and leaves it **dirty**, so the
+  next Ctrl+S goes where the document came from and closing the window still
+  asks. Recovering someone's work and then letting it be closed without a prompt
+  would be a poor joke.
+- **No** drops the file, unless the Autosave page's "offer a declined recovery
+  again" is on.
+
+Autosave off means no recovery file at all rather than a stale one left lying
+about: turning it off destroys the session.
+
+An autosave of an unmodified document is skipped — it is already on disk — which
+is also why the first autosave after `File ▸ New` writes nothing.
+
+---
+
+## 27. Off-screen culling
+
+FEATURE-PARITY §K asks for 60fps pan and zoom on a 5,000-object document. The
+renderer had no culling at all: `Scene::paintArtwork` drew every object on the
+page whether or not any of it was inside the window.
+
+`Scene` skips a node whose painted bounds fall outside the device being painted.
+Three things make that safe:
+
+- **It is measured against the painter's own device**, not against a rectangle
+  passed in. A 1,280×800 window culls against the window, a 300dpi export culls
+  against the page it is rendering, and a Pages-panel thumbnail culls against the
+  thumbnail. Nothing a caller could pass would be more right than that, and
+  passing it would make all forty call sites restate it.
+- **The bounds include the ink, not the geometry.** The stroke straddles the
+  outline, an arrowhead sticks out past the end, and a 40px glow puts ink well
+  outside the object — so the effect padding is added before the test. Culling by
+  geometry alone would clip a shadow off at the edge of the window.
+- **It is conservative.** Anything it cannot measure draws. The worst a wrong
+  answer costs is a wasted draw rather than a missing object.
+
+The switch is on the Preferences dialog's Performance page, and the reason it
+exists is diagnostic: turning culling off is how you find out whether an object
+that should be visible is being culled.
+
+### 27.1 The measurement
+
+`EngineTest::fiveThousandObjectsPanWithinAFrameBudget` builds 5,000 objects over
+four pages' worth of area — a quarter of them bezier paths, one in eight
+gradient-filled, because five thousand rectangles would flatter the number — and
+pans and zooms a 1,280×800 frame across them.
+
+It checks the property before the timing, because a renderer that is fast and
+wrong is not an improvement: every frame is compared **pixel for pixel** against
+the same frame drawn with culling off.
+
+| | median | worst |
+| --- | --- | --- |
+| culling on | **8ms** (125fps) | 17ms |
+| culling off | 20ms (50fps) | |
+
+The case fails above 16ms, and it also fails if the un-culled pan is *not*
+slower — otherwise it would go on passing with the culling taken out, on a
+machine that happened to be fast enough.
+
+### 27.2 What is still O(n)
+
+Culling is a linear scan with a cheap test, so the cost of a 50,000-object
+document is still linear in the objects even when three are visible. A spatial
+index is the next thing, and it is not in. Hit-testing is unchanged and also
+linear (§10). And snapshot undo still copies the whole document per edit, which
+is what the Performance page's undo history setting is really trading.

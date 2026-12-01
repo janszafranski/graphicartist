@@ -618,7 +618,12 @@ void featherEdge(QImage *img, qreal px)
 
 /** Decoded sources and processed results, keyed by digest. Bounded, because a
  *  drawing full of photographs would otherwise hold every intermediate the
- *  studio produced while a slider was moving. */
+ *  studio produced while a slider was moving.
+ *
+ *  Bounded in **bytes**, not in entries. §K's Preferences dialog offers the
+ *  budget in megabytes, and an entry count is not a budget: twenty-four
+ *  thumbnails and twenty-four 40-megapixel photographs are the same number and
+ *  three orders of magnitude apart in memory. */
 struct Cache
 {
     struct Entry
@@ -627,7 +632,7 @@ struct Cache
         QImage image;
     };
     QVector<Entry> entries;
-    int limit = 24;
+    qint64 limitBytes = 128ll * 1024 * 1024;
 
     QImage get(const QByteArray &key) const
     {
@@ -643,11 +648,28 @@ struct Cache
         for (Entry &e : entries) {
             if (e.key == key) {
                 e.image = img;
+                trim();
                 return;
             }
         }
         entries.push_front({key, img});
-        while (entries.size() > limit)
+        trim();
+    }
+
+    qint64 bytes() const
+    {
+        qint64 total = 0;
+        for (const Entry &e : entries)
+            total += e.image.sizeInBytes();
+        return total;
+    }
+
+    void trim()
+    {
+        // The most recent entry always stays, whatever its size: evicting the
+        // thing just asked for would turn one oversized photograph into an
+        // infinite re-decode.
+        while (entries.size() > 1 && bytes() > limitBytes)
             entries.pop_back();
     }
 };
@@ -975,6 +997,17 @@ void clearCache()
 int cacheCount()
 {
     return cache().entries.size();
+}
+
+qint64 cacheBytes()
+{
+    return cache().bytes();
+}
+
+void setCacheLimitMb(int mb)
+{
+    cache().limitBytes = qint64(qBound(1, mb, 65536)) * 1024 * 1024;
+    cache().trim();
 }
 
 } // namespace Raster

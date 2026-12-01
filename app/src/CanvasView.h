@@ -56,6 +56,13 @@ public:
     bool showMargins() const { return m_margins; }
     void setShowGuides(bool on);
 
+    /** §K's Performance page. Antialiasing is the canvas's own render hint;
+     *  culling is Scene's, and this is the one place that sets it, so the
+     *  export path and the thumbnails are never left with a stale value. */
+    void setAntialias(bool on);
+    bool antialias() const { return m_antialias; }
+    void setCullOffscreen(bool on);
+
     /** The active tool, as a spec tool id. Unknown ids leave the canvas inert
      *  rather than guessing at a behaviour. */
     void setTool(const QString &toolId);
@@ -308,6 +315,7 @@ private:
     Editor *m_editor;
     Viewport m_vp;
     bool m_margins = true;
+    bool m_antialias = true;
     bool m_guides = true;
     bool m_fitPending = true;
 

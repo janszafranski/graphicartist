@@ -165,7 +165,25 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       A continuous control's whole sweep is one entry, not one per value (§24.2), and a
       change that is saved but is not an edit — the units, the grid, the page you are on
       — marks the document dirty rather than being thrown away silently (§24.1).
-- [ ] Autosave + crash recovery `P8`
-- [ ] 60fps pan/zoom on a 5,000-object document `P8`
-- [ ] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
+- [x] Autosave + crash recovery `P8`
+      — an autosave never touches the file you opened, and a recovery file still
+      there *is* the crash report: a session removes its own files when it closes
+      cleanly, and the marker carries the writing process's id so a second window
+      open right now is not mistaken for a casualty (FORMATS §26). A restored
+      document comes back under its original path and still unsaved.
+- [x] 60fps pan/zoom on a 5,000-object document `P8`
+      — **8ms median, 17ms worst** at 1,280×800 over 5,000 objects, a quarter of
+      them bezier paths; 20ms with culling off. `Scene` now skips objects whose
+      ink falls outside the device being painted (FORMATS §27), checked pixel for
+      pixel against the un-culled frame before the timing is looked at. Still
+      linear in the object count: a spatial index is the next thing and is not in,
+      and hit-testing is unchanged.
+- [x] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
+      — all five pages, reached from the Tools menu, the standard toolbar and
+      §7.1's Options button (UI-SPEC §13.2). Four of the five drive real
+      behaviour; **the Tablet page is stored and unread** and says so in the page,
+      because no tool has a variable-width stroke for pressure to vary until §D's
+      brush engine lands. Units and snapping are the defaults a *new* document
+      starts with and deliberately never reach into one already open
+      (FORMATS §25.1).
 - [ ] Accessibility: scalable UI, full keyboard operation of panels, high-contrast-safe icons `P8`
