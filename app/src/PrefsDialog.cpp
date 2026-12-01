@@ -1,5 +1,7 @@
 #include "PrefsDialog.h"
 
+#include "Tokens.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -28,6 +30,14 @@ int unitIndex(Geom::Unit u)
             return i;
     }
     return 0;
+}
+
+/** A numeric field, sized from the tokens rather than left to stretch. A
+ *  spin box across the full width of a dialog reads as a text field and gives
+ *  no clue that it has a value range. */
+void sizeField(QWidget *w, const char *token)
+{
+    w->setFixedWidth(Tokens::px(QLatin1String(token)));
 }
 
 QLabel *note(const QString &text, QWidget *parent)
@@ -64,6 +74,7 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         auto *units = new QComboBox;
         for (Geom::Unit u : kUnits)
             units->addItem(Geom::unitName(u));
+        units->setFixedWidth(Tokens::px(QLatin1String("field-len")));
         keep(QStringLiteral("units"), units);
         form->addRow(tr("New documents use"), units);
         form->addRow(QString(),
@@ -82,6 +93,7 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         auto *recent = new QSpinBox;
         recent->setRange(0, 50);
         keep(QStringLiteral("recent-limit"), recent);
+        sizeField(recent, "field-count");
         form->addRow(tr("Recent files kept"), recent);
     }
 
@@ -110,6 +122,7 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         radius->setDecimals(0);
         radius->setSuffix(tr(" px"));
         keep(QStringLiteral("snap-radius"), radius);
+        sizeField(radius, "field-count");
         form->addRow(tr("Snap distance"), radius);
         form->addRow(QString(),
                      note(tr("Screen pixels, not document pixels: how close the pointer has "
@@ -129,6 +142,7 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         minutes->setRange(1, 60);
         minutes->setSuffix(tr(" min"));
         keep(QStringLiteral("autosave-minutes"), minutes);
+        sizeField(minutes, "field-count");
         form->addRow(tr("Every"), minutes);
 
         form->addRow(QString(),
@@ -156,12 +170,14 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         range->setSingleStep(0.5);
         range->setPrefix(tr("× "));
         keep(QStringLiteral("pressure-range"), range);
+        sizeField(range, "field-pct");
         form->addRow(tr("Heaviest against lightest"), range);
 
         auto *gamma = new QDoubleSpinBox;
         gamma->setRange(0.2, 5);
         gamma->setSingleStep(0.1);
         keep(QStringLiteral("pressure-gamma"), gamma);
+        sizeField(gamma, "field-pct");
         form->addRow(tr("Response curve"), gamma);
         form->addRow(QString(),
                      note(tr("Below 1 a light touch counts for more; above 1 it counts for "
@@ -183,6 +199,7 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         auto *undo = new QSpinBox;
         undo->setRange(10, 1000);
         keep(QStringLiteral("undo-limit"), undo);
+        sizeField(undo, "field-count");
         form->addRow(tr("Undo steps kept"), undo);
         form->addRow(QString(),
                      note(tr("Each step is a copy of the whole document, so this is a "
@@ -210,6 +227,7 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         scale->setSingleStep(0.25);
         scale->setPrefix(tr("× "));
         keep(QStringLiteral("ui-scale"), scale);
+        sizeField(scale, "field-pct");
         form->addRow(tr("Interface size"), scale);
         form->addRow(QString(),
                      note(tr("Scales every metric in the window, not just the type, so the "

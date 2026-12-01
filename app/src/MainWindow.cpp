@@ -2393,6 +2393,12 @@ int MainWindow::offerRecovery()
 
     auto *list = new QListWidget(&dlg);
     list->setObjectName(QStringLiteral("recovery-list"));
+    // Each row is a title, a filename and a time. Left to its own size hint
+    // the list clips all three and shows a horizontal scroll bar instead,
+    // which is the least useful thing to do with a list of one short line.
+    list->setMinimumWidth(420);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setTextElideMode(Qt::ElideMiddle);
     for (const Recovery::Orphan &o : found) {
         const QString where = o.origin.isEmpty() ? tr("never saved")
                                                  : QFileInfo(o.origin).fileName();

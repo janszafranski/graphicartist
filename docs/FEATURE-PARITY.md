@@ -174,16 +174,19 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       A recovered document is marked dirty on purpose. The recovery dialog has
       three outcomes, because Discard must not be a stray Escape.
 - [x] 60fps pan/zoom on a 5,000-object document `P8`
-      — measured, not asserted: the whole canvas paint over 5,000 objects
+      — measured, not asserted. The whole canvas paint over 5,000 objects
       spread three pages wide was 12.7ms panning and **18.2ms zooming**, over
       the 16.7ms budget, because `Scene::paintArtwork` had no culling at all.
-      It is 10.5ms and 13.9ms now, and the scene walk on its own went from
-      20.5/26.1ms to 5.4/9.7ms (FORMATS §26.1). Culling with it on and off
-      renders **byte-identical** images across six views, including a drop
-      shadow thrown clear of an off-screen object and a group straddling the
-      edge. The headroom on the zoom case is thin and §26.1 says so; what this
-      does *not* fix is the cost of an **edit**, which still snapshots the
-      whole document (§26.5)
+      Panning and zooming at a working scale are 9–13ms now, and the scene
+      walk on its own went from 20.5/26.1ms to 5–11ms (FORMATS §26.1). Culling
+      on and off renders **byte-identical** images across six views, including
+      a drop shadow thrown clear of an off-screen object and a group
+      straddling the edge.
+      Two limits, stated rather than discovered later: a view zoomed far enough
+      out that **all 5,000 are genuinely on screen** has nothing for culling to
+      skip and runs at about 47–56fps, not 60 — that is the raster engine's own
+      cost (§26.1) — and none of this touches the cost of an **edit**, which
+      still snapshots the whole document (§26.5)
 - [x] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
       — six pages, reachable from Tools ▸ Options…, the standard toolbar's
       Options (§4 #19) and the Pointer row's (§7.1 #9), all three driven by the

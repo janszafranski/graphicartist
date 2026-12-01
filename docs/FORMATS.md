@@ -2262,24 +2262,35 @@ machine, release build:
 
 | | before | after |
 | --- | --- | --- |
-| `Scene::paintArtwork`, pan | 20.5ms | 5.4ms |
-| `Scene::paintArtwork`, zoom | 26.1ms | 9.7ms |
-| the whole canvas paint, pan | 12.7ms | 10.5ms |
-| the whole canvas paint, zoom | 18.2ms | **13.9ms** |
+| `Scene::paintArtwork`, pan | 20.5ms | 5.4–8.3ms |
+| `Scene::paintArtwork`, zoom | 26.1ms | 8.0–11.1ms |
+| the whole canvas paint, pan | 12.7ms | 9.3–11.2ms |
+| the whole canvas paint, zoom at a working scale | 18.2ms | 8.6–12.7ms |
+| the whole canvas paint, **all 5,000 on screen at once** | — | 17.8–21.3ms |
 
-Two things worth reading off that table rather than glossing over.
+Four things worth reading off that table rather than glossing over.
 
-The whole-window numbers improve much less than the scene-walk numbers,
-because a canvas paint is six steps (FORMATS §9) and the artwork is only one
-of them — the grid and the furniture cost what they cost whatever the object
-count. And the window's **zoom** case was over budget at 18.2ms before this
-and is inside it at 13.9ms, so culling is what makes the parity line true
-rather than a refinement on top of it.
+The whole-window numbers improve much less than the scene-walk numbers, because
+a canvas paint is six steps (§9) and the artwork is only one of them — the grid
+and the furniture cost what they cost whatever the object count.
 
-The remaining headroom is thin on the zoom case, and that is said here rather
-than discovered later: this is a measurement on one machine and it is a *median
-of twenty frames in an offscreen raster paint*, not a promise about a 4K
-display with a 30,000-object drawing on it.
+The window's **zoom** case was over budget at 18.2ms before this and is inside
+it now, so culling is what makes the parity line true rather than a refinement
+on top of it.
+
+**The last row is not 60fps, and saying it is would be a lie.** Zoomed far
+enough out that every one of the 5,000 objects is genuinely on screen, there is
+nothing for culling to skip: what is left is the raster engine drawing 5,000
+antialiased filled-and-stroked shapes, at around 4µs each. That view runs at
+roughly 47–56fps. It is bounded in the test at 30fps rather than 60, with the
+reason in the failure message, because a budget that passes two runs in three
+is worse than no budget at all — a flaky performance case teaches people to
+re-run it.
+
+And all of this is a median of twenty frames of an **offscreen raster paint on
+one machine**. It is evidence that the scene walk is not the bottleneck any
+more; it is not a promise about a 4K display with a 30,000-object drawing on
+it.
 
 ### 26.2 What is skipped, and why it is safe
 
