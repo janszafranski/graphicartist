@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include "Blend.h"
+#include "Stencils.h"
 #include "Raster.h"
 #include "Styles.h"
 #include "TextLayout.h"
@@ -909,6 +910,117 @@ int Editor::releaseBlend()
             sel = result;
     });
     return made;
+}
+
+// --------------------------------------------------------------- stencils ---
+
+int Editor::addStencil(const StencilDef &def, QPointF at)
+{
+    Node n = Stencils::nodeFor(def);
+    if (!n.isStencil())
+        return 0;
+    const QRectF box = Geom::mapRect(n.t, n.localBounds());
+    n.t = Geom::mul(Geom::translate(at.x() - box.center().x(), at.y() - box.center().y()), n.t);
+    return addNode(n, tr("Add Stencil"));
+}
+
+bool Editor::addStencilFromSelection(const QString &name)
+{
+    QVector<Node> chosen;
+    for (int id : m_state.selection) {
+        if (const Node *n = find(m_state.doc, id))
+            chosen.push_back(*n);
+    }
+    const StencilDef def = Stencils::fromNodes(chosen, name);
+    // A card with no hole in it is not a stencil: lifting it would take every
+    // stroke made across it and leave the page blank. Refused here rather than
+    // stored and discovered later — and asked of the *node*, which is the one
+    // place that decides what a stencil is, rather than by re-checking the
+    // definition against a second set of rules.
+    if (!Stencils::nodeFor(def).isStencil())
+        return false;
+    apply(tr("Add Stencil from Selection"), QString(), [&](Document &d, QVector<int> &) {
+        d.stencils.push_back(def);
+    });
+    return true;
+}
+
+void Editor::deleteStencil(const QString &name)
+{
+    apply(tr("Delete Stencil"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = d.stencils.size() - 1; i >= 0; --i) {
+            if (d.stencils.at(i).name == name)
+                d.stencils.removeAt(i);
+        }
+    });
+}
+
+int Editor::liftStencil(int id, bool tidy)
+{
+    const Node *stencil = find(m_state.doc, id);
+    if (!stencil || !stencil->isStencil())
+        return -1;
+
+    int masked = 0;
+    apply(tr("Lift Stencil"), QString(), [&](Document &d, QVector<int> &sel) {
+        const Node *src = find(d, id);
+        if (!src)
+            return;
+        const QTransform world = worldTransform(d, id);
+        const QPainterPath card = world.map(src->stencilCard());
+        const QPainterPath opening = world.map(src->stencilOpening());
+        if (opening.isEmpty())
+            return;
+
+        int at = -1;
+        QVector<Node> *list = parentList(d, id, &at);
+        if (!list || at < 0)
+            return;
+
+        // Only what is *above* the stencil was painted across it. Anything
+        // underneath was already on the page when the card went down, and a
+        // stencil that masked that would be a stencil that ate your drawing.
+        QVector<int> doomed;
+        for (int i = list->size() - 1; i > at; --i) {
+            Node &n = (*list)[i];
+            const QPainterPath reach = Geom::mul(parentTransform(d, n.id), n.t).map(n.path());
+            const bool overCard = !reach.isEmpty() && reach.intersects(card);
+            // g. 139: paint applied outside the card shows when you lift it,
+            // unless you hold Ctrl. That note is the whole difference between
+            // the two, so it is one condition rather than two code paths.
+            if (!overCard && !tidy)
+                continue;
+
+            bool invertible = false;
+            const QTransform toLocal =
+                    Geom::mul(parentTransform(d, n.id), n.t).inverted(&invertible);
+            if (!invertible)
+                continue;
+            const QPainterPath want = toLocal.map(opening);
+            const QPainterPath had = n.clipPath();
+            const QPainterPath now = had.isEmpty() ? want : had.intersected(want);
+            if (now.isEmpty() || !now.intersects(n.path())) {
+                // Every bit of it landed on the card, so it came away with the
+                // card. Removed rather than left clipped to nothing, which
+                // would be an object you can select and cannot see.
+                doomed.push_back(n.id);
+                continue;
+            }
+            n.clip = Curve::fromPainterPath(now);
+            ++masked;
+        }
+
+        for (int gone : doomed) {
+            int idx = -1;
+            if (QVector<Node> *owner = parentList(d, gone, &idx))
+                owner->removeAt(idx);
+        }
+        int idx = -1;
+        if (QVector<Node> *owner = parentList(d, id, &idx))
+            owner->removeAt(idx);
+        sel.removeAll(id);
+    });
+    return masked;
 }
 
 // ------------------------------------------------------------------- text ---

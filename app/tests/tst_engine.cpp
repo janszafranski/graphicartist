@@ -14,6 +14,7 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
+#include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Raster.h"
 #include "doc/Trace.h"
@@ -441,6 +442,13 @@ private slots:
     void fitBlendToCurveStringsTheStepsAlongItAndGrowsTheBounds();
     void releasingABlendChangesNothingYouCanSee();
     void aBlendRoundTripsAndAnOrdinaryGroupIsUnchanged();
+
+    // ----------------------------------------------------- stencils (§H) ---
+    void everyBuiltInStencilIsACardWithSomethingCutOutOfIt();
+    void liftingAStencilKeepsOnlyWhatWentThroughIt();
+    void paintThatLandedOnTheCardComesAwayWithIt();
+    void aStencilFromTheSelectionCutsOutItsOutline();
+    void stencilsRoundTripBothWaysRound();
 
     // -------------------------------------------------------- animation ---
     void everyEasingPresetRampsFromZeroToOne();
@@ -5554,6 +5562,262 @@ void EngineTest::aBlendRoundTripsAndAnOrdinaryGroupIsUnchanged()
     QVERIFY(blendSteps(*odd).isEmpty());
 }
 
+// --------------------------------------------------------------- stencils ---
+// FORMATS §28. A stencil is a card with shapes cut out of it and the node's own
+// geometry is both; lifting it is a clip, which is why nothing is destroyed.
+
+namespace {
+
+/** The area a node actually inks, clip included — which is the only question
+ *  Lift Stencil is really about. Sampled rather than integrated, because
+ *  QPainterPath has no area and the ratio is what the cases compare. */
+qreal inkedArea(const Node &n, const QRectF &over, int grid = 120)
+{
+    const QPainterPath p = n.t.map(n.path());
+    const QPainterPath clip = n.clip.isEmpty() ? QPainterPath() : n.t.map(n.clipPath());
+    int hits = 0;
+    for (int y = 0; y < grid; ++y) {
+        for (int x = 0; x < grid; ++x) {
+            const QPointF at(over.x() + over.width() * (x + 0.5) / grid,
+                             over.y() + over.height() * (y + 0.5) / grid);
+            if (p.contains(at) && (clip.isEmpty() || clip.contains(at)))
+                ++hits;
+        }
+    }
+    return qreal(hits) / (grid * grid) * over.width() * over.height();
+}
+
+} // namespace
+
+void EngineTest::everyBuiltInStencilIsACardWithSomethingCutOutOfIt()
+{
+    const QVector<StencilDef> all = Stencils::builtIn();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+    QCOMPARE(Stencils::categories(all).size(), 4);
+
+    QStringList names;
+    for (const StencilDef &def : all) {
+        const Node n = Stencils::nodeFor(def);
+        QVERIFY2(n.isStencil(),
+                 qPrintable(QStringLiteral("\"%1\" is not a stencil").arg(def.name)));
+        QVERIFY2(!names.contains(def.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(def.name)));
+        names << def.name;
+
+        const QPainterPath card = n.stencilCard();
+        const QPainterPath opening = n.stencilOpening();
+        QVERIFY2(!opening.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no opening").arg(def.name)));
+        // The opening is inside the card and is not the whole of it: a stencil
+        // that let everything through would not mask, and one whose hole hung
+        // over the edge would not be a card.
+        QVERIFY2(card.contains(opening),
+                 qPrintable(QStringLiteral("\"%1\"'s opening leaves the card").arg(def.name)));
+        const QRectF box = card.boundingRect();
+        const QRectF hole = opening.boundingRect();
+        QVERIFY2(hole.width() * hole.height() < box.width() * box.height() * 0.9,
+                 qPrintable(QStringLiteral("\"%1\"'s opening is nearly the whole card")
+                                    .arg(def.name)));
+
+        // Placed at a real size, because the unit card is one pixel wide and
+        // every tolerance downstream is in document pixels.
+        QVERIFY(nearly(Geom::mapRect(n.t, n.localBounds()).width(), 320, 0.5));
+        // And the *size* is in the geometry, not in the transform. A stroke
+        // scales with its object, so a unit card scaled up through `t` comes
+        // out with an edge 320 pixels wide — which swallows the opening, the
+        // card and every thumbnail in the gallery. Found by looking at the
+        // picture; asserted here so it cannot come back.
+        const Geom::Decomposed dec = Geom::decompose(n.t);
+        const qreal edge = n.stroke.width * std::sqrt(qAbs(dec.scaleX * dec.scaleY));
+        QVERIFY2(edge < 4.0,
+                 qPrintable(QStringLiteral("\"%1\" is drawn with a %2px edge")
+                                    .arg(def.name)
+                                    .arg(edge)));
+    }
+
+    // My Stencils only appears when the document has one.
+    QVERIFY(!Stencils::categories(Stencils::available({}))
+                     .contains(QStringLiteral("My Stencils")));
+    StencilDef mine;
+    mine.name = QStringLiteral("Mine");
+    mine.cmds = all.first().cmds;
+    QVERIFY(Stencils::categories(Stencils::available({mine}))
+                    .contains(QStringLiteral("My Stencils")));
+}
+
+void EngineTest::liftingAStencilKeepsOnlyWhatWentThroughIt()
+{
+    Editor ed;
+    const StencilDef *oval =
+            Stencils::byName(Stencils::builtIn(), QStringLiteral("Oval Window"));
+    QVERIFY(oval);
+
+    // Something already on the page before the card goes down. A stencil that
+    // masked this would be a stencil that ate your drawing.
+    Node under = rect(0, 0, 400, 300);
+    under.fill = Paint::solid(QColor(Qt::darkGreen));
+    const int underId = ed.addNode(under, QStringLiteral("Under"));
+
+    const int stencilId = ed.addStencil(*oval, QPointF(200, 150));
+    QVERIFY(stencilId);
+    QVERIFY(find(ed.doc(), stencilId)->isStencil());
+    const QRectF cardBox = worldBounds(ed.doc(), stencilId);
+
+    // Painted across the stencil afterwards, covering the whole card.
+    Node across = rect(cardBox.x() - 20, cardBox.y() - 20, cardBox.width() + 40,
+                       cardBox.height() + 40);
+    across.fill = Paint::solid(QColor(Qt::red));
+    const int acrossId = ed.addNode(across, QStringLiteral("Across"));
+
+    // And a stroke well clear of the card, which g. 139 says survives a lift.
+    Node away = rect(cardBox.right() + 200, cardBox.y(), 80, 80);
+    const int awayId = ed.addNode(away, QStringLiteral("Away"));
+
+    const QRectF measure = cardBox.adjusted(-40, -40, 320, 40);
+    const qreal before = inkedArea(*find(ed.doc(), acrossId), measure);
+    QVERIFY(before > 0);
+
+    QCOMPARE(ed.liftStencil(stencilId, false), 1);
+    QVERIFY2(!find(ed.doc(), stencilId), "the card is still on the page");
+
+    const Node *masked = find(ed.doc(), acrossId);
+    QVERIFY(masked);
+    const qreal after = inkedArea(*masked, measure);
+    QVERIFY2(after < before * 0.35,
+             qPrintable(QStringLiteral("the stroke still inks %1 of %2 — it was not masked")
+                                .arg(after)
+                                .arg(before)));
+    QVERIFY2(after > before * 0.03,
+             qPrintable(QStringLiteral("the stroke inks only %1 — the opening was masked away "
+                                       "as well")
+                                .arg(after)));
+    // Nothing above the card is clipped where there was no card.
+    QVERIFY2(find(ed.doc(), awayId) && find(ed.doc(), awayId)->clip.isEmpty(),
+             "a stroke clear of the card was masked anyway");
+    // And what was underneath is untouched.
+    QVERIFY(find(ed.doc(), underId)->clip.isEmpty());
+
+    // Undo puts the card back and takes the mask off: a lift destroys nothing.
+    ed.undoStack()->undo();
+    QVERIFY(find(ed.doc(), stencilId));
+    QVERIFY(find(ed.doc(), acrossId)->clip.isEmpty());
+    QVERIFY(nearly(inkedArea(*find(ed.doc(), acrossId), measure), before, 1e-6));
+
+    // g. 139's Ctrl: the stroke clear of the card goes too.
+    QCOMPARE(ed.liftStencil(stencilId, true), 1);
+    QVERIFY2(!find(ed.doc(), awayId),
+             "with the tidy lift, a stroke outside the card has to go as well");
+}
+
+void EngineTest::paintThatLandedOnTheCardComesAwayWithIt()
+{
+    Editor ed;
+    const StencilDef *oval =
+            Stencils::byName(Stencils::builtIn(), QStringLiteral("Oval Window"));
+    QVERIFY(oval);
+    const int stencilId = ed.addStencil(*oval, QPointF(200, 150));
+    const QRectF cardBox = worldBounds(ed.doc(), stencilId);
+
+    // A stroke entirely on the card body, nowhere near the opening — the top
+    // left corner of the card.
+    Node corner = rect(cardBox.x() + 6, cardBox.y() + 6, 24, 16);
+    const int cornerId = ed.addNode(corner, QStringLiteral("Corner"));
+
+    QCOMPARE(ed.liftStencil(stencilId, false), 0);
+    QVERIFY2(!find(ed.doc(), cornerId),
+             "paint that went entirely onto the card has to come away with it, not be left "
+             "clipped to nothing");
+    // And undo brings it back whole, not clipped.
+    ed.undoStack()->undo();
+    QVERIFY(find(ed.doc(), cornerId));
+    QVERIFY(find(ed.doc(), cornerId)->clip.isEmpty());
+}
+
+void EngineTest::aStencilFromTheSelectionCutsOutItsOutline()
+{
+    Editor ed;
+    Node star;
+    star.type = NodeType::Path;
+    star.cmds << cmd('M', QPointF(50, 0)) << cmd('L', QPointF(65, 35))
+              << cmd('L', QPointF(100, 40)) << cmd('L', QPointF(75, 65))
+              << cmd('L', QPointF(82, 100)) << cmd('L', QPointF(50, 82))
+              << cmd('L', QPointF(18, 100)) << cmd('L', QPointF(25, 65))
+              << cmd('L', QPointF(0, 40)) << cmd('L', QPointF(35, 35)) << cmd('Z');
+    const int starId = ed.addNode(star, QStringLiteral("Star"));
+    ed.setSelection({starId});
+
+    QVERIFY(ed.addStencilFromSelection(QStringLiteral("My Star")));
+    QCOMPARE(ed.doc().stencils.size(), 1);
+    const StencilDef def = ed.doc().stencils.first();
+    QCOMPARE(def.category, QStringLiteral("My Stencils"));
+
+    const Node made = Stencils::nodeFor(def);
+    QVERIFY(made.isStencil());
+    // The opening has the star's own outline, not its box: a hole that is
+    // nothing like its own bounding rectangle.
+    const QPainterPath opening = made.stencilOpening();
+    QVERIFY(!opening.isEmpty());
+    const QRectF box = opening.boundingRect();
+    int inside = 0;
+    for (int y = 0; y < 60; ++y) {
+        for (int x = 0; x < 60; ++x) {
+            if (opening.contains(QPointF(box.x() + box.width() * (x + 0.5) / 60,
+                                         box.y() + box.height() * (y + 0.5) / 60)))
+                ++inside;
+        }
+    }
+    const qreal fill = inside / 3600.0;
+    QVERIFY2(fill > 0.2 && fill < 0.75,
+             qPrintable(QStringLiteral("the opening fills %1 of its box — a star should be "
+                                       "about half")
+                                .arg(fill)));
+
+    // A selection with no outline to cut is refused rather than stored: a card
+    // with no hole in it would lift away every stroke made across it.
+    Node frame = frameNode(QString(), 100, 40);
+    const int frameId = ed.addNode(frame, QStringLiteral("Empty"));
+    ed.setSelection({frameId});
+    QVERIFY(!ed.addStencilFromSelection(QStringLiteral("Nothing")));
+    QCOMPARE(ed.doc().stencils.size(), 1);
+
+    ed.deleteStencil(QStringLiteral("My Star"));
+    QVERIFY(ed.doc().stencils.isEmpty());
+}
+
+void EngineTest::stencilsRoundTripBothWaysRound()
+{
+    Editor ed;
+    const int id = ed.addStencil(Stencils::builtIn().first(), QPointF(300, 200));
+    QVERIFY(id);
+    Node square = rect(0, 0, 60, 60);
+    const int squareId = ed.addNode(square, QStringLiteral("Shape"));
+    ed.setSelection({squareId});
+    QVERIFY(ed.addStencilFromSelection(QStringLiteral("My Square")));
+
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+
+    const Node *there = find(back, id);
+    QVERIFY(there);
+    QVERIFY2(there->isStencil(), "the stencil opened as an ordinary path");
+    QCOMPARE(there->stencil.name, find(ed.doc(), id)->stencil.name);
+    QCOMPARE(back.stencils.size(), 1);
+    QCOMPARE(back.stencils.first().name, QStringLiteral("My Square"));
+    QCOMPARE(back.stencils.first().cmds, ed.doc().stencils.first().cmds);
+
+    // An ordinary path writes no stencil key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(square, QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"stencil\""),
+             "an ordinary drawing wrote a stencil field");
+}
+
 // -------------------------------------------------------------- animation ---
 // FORMATS §21. A frame is a Page, tweening matches by id, easing is per
 // attribute, and the GIF's delays are centiseconds with the error carried.
@@ -7032,6 +7296,22 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({e.selection().value(0), b.pathId});
          }},
         {"releaseBlend", Undoable, [](Editor &e) { QVERIFY(e.releaseBlend() > 0); }, blended},
+
+        // ----------------------------------------------------- stencils ---
+        {"addStencil", Undoable,
+         [](Editor &e) { QVERIFY(e.addStencil(Stencils::builtIn().first(), QPointF(200, 200))); }},
+        {"addStencilFromSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.addStencilFromSelection(QStringLiteral("Mine"))); },
+         [&](Editor &e) { e.setSelection({b.pathId}); }},
+        {"deleteStencil", Undoable,
+         [](Editor &e) { e.deleteStencil(QStringLiteral("Mine")); },
+         [&](Editor &e) {
+             e.setSelection({b.pathId});
+             e.addStencilFromSelection(QStringLiteral("Mine"));
+         }},
+        {"liftStencil", Undoable,
+         [](Editor &e) { QVERIFY(e.liftStencil(e.selection().value(0), false) >= 0); },
+         [](Editor &e) { e.addStencil(Stencils::builtIn().first(), QPointF(200, 200)); }},
 
         // --------------------------------------------------------- text ---
         {"editText", Undoable,

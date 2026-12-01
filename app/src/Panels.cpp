@@ -9,6 +9,7 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Editor.h"
+#include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Anim.h"
 #include "render/Arrows.h"
@@ -345,6 +346,37 @@ void Panels::rebuildStyleGallery()
                 control(panel, QStringLiteral("Gallery")))) {
         grid->setStyles(Styles::inCategory(all, m_styleCategory, m_styleSubcategory));
     }
+}
+
+void Panels::rebuildStencilGallery()
+{
+    const QString panel = QStringLiteral("Stencils");
+    if (!m_wired.contains(panel))
+        return;
+    // The library plus whatever the document carries, so My Stencils is
+    // populated by the file rather than by application settings — the same
+    // rule as My Styles (FORMATS §28.4).
+    const QVector<Doc::StencilDef> all = Stencils::available(m_editor->doc().stencils);
+    const QStringList categories = Stencils::categories(all);
+    if (m_stencilCategory.isEmpty() || !categories.contains(m_stencilCategory))
+        m_stencilCategory = categories.value(0);
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    if (auto *box = qobject_cast<QComboBox *>(control(panel, QStringLiteral("Category")))) {
+        QStringList shown;
+        for (int i = 0; i < box->count(); ++i)
+            shown << box->itemText(i);
+        if (shown != categories) {
+            box->clear();
+            box->addItems(categories);
+        }
+        box->setCurrentText(m_stencilCategory);
+    }
+    m_syncing = wasSyncing;
+
+    if (auto *grid = qobject_cast<StencilGrid *>(control(panel, QStringLiteral("Grid"))))
+        grid->setStencils(Stencils::inCategory(all, m_stencilCategory));
 }
 
 // ------------------------------------------------------------------ wiring ---
@@ -1149,6 +1181,76 @@ void Panels::wire(const QString &panel, QWidget *body)
             b->setPopupMode(QToolButton::InstantPopup);
         }
         rebuildStyleGallery();
+    }
+
+    // ----------------------------------------------- Stencils (§10.3, §H) ---
+
+    if (panel == QLatin1String("Stencils")) {
+        if (auto *grid = qobject_cast<StencilGrid *>(
+                    dock->control(panel, QStringLiteral("Grid")))) {
+            claim(panel, QStringLiteral("Grid"));
+            connect(grid, &StencilGrid::stencilChosen, this,
+                    [this, ed](const Doc::StencilDef &def) {
+                        // g. 136 drags a thumbnail onto the page; a click puts
+                        // it in the middle of what you are looking at, which is
+                        // the same gesture without the aim. Either way the
+                        // stencil lands selected, because the next thing you do
+                        // is move it over the artwork.
+                        const QPointF at = m_canvas ? m_canvas->viewCentreDoc()
+                                                    : QPointF(300, 400);
+                        const int id = ed->addStencil(def, at);
+                        if (!id) {
+                            hint(tr("%1 — this stencil has nothing cut out of it")
+                                         .arg(def.name));
+                            return;
+                        }
+                        ed->setSelection({id});
+                        hint(tr("\"%1\" — paint across it, then Lift Stencil under it "
+                                "keeps only what went through")
+                                     .arg(def.name));
+                    });
+        }
+        if (auto *box = combo("Category")) {
+            claim(panel, QStringLiteral("Category"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_stencilCategory = text;
+                rebuildStencilGallery();
+            });
+        }
+        onPick("Add from Selection / Delete", "Add from Selection", [this, ed] {
+            const QString name = tr("My Stencil %1").arg(ed->doc().stencils.size() + 1);
+            if (!ed->addStencilFromSelection(name)) {
+                hint(tr("Add from Selection — select something with an outline to cut out"));
+                return;
+            }
+            m_stencilCategory = QStringLiteral("My Stencils");
+            hint(tr("\"%1\" is in My Stencils, and travels with the document").arg(name));
+            rebuildStencilGallery();
+        });
+        onPick("Add from Selection / Delete", "Delete", [this, ed, dock, panel] {
+            auto *grid = qobject_cast<StencilGrid *>(
+                    dock->control(panel, QStringLiteral("Grid")));
+            const Doc::StencilDef *chosen = grid ? grid->chosen() : nullptr;
+            if (!chosen) {
+                hint(tr("Delete — choose a stencil in the gallery first"));
+                return;
+            }
+            // Only the document's own: the built-in library is not the
+            // document's to delete from, and a Delete that silently did
+            // nothing would be worse than one that says why.
+            const QString name = chosen->name;
+            if (!Stencils::byName(m_editor->doc().stencils, name)) {
+                hint(tr("Delete — \"%1\" is a built-in stencil; only your own can go")
+                             .arg(name));
+                return;
+            }
+            ed->deleteStencil(name);
+            hint(tr("Deleted \"%1\"").arg(name));
+            rebuildStencilGallery();
+        });
+        rebuildStencilGallery();
     }
 
     if (panel == QLatin1String("Transform")) {

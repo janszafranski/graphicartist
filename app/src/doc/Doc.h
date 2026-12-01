@@ -507,6 +507,47 @@ struct Blend
 QString blendSpaceName(Blend::Space s);
 bool blendSpaceFromName(const QString &name, Blend::Space *out);
 
+/** §H's stencil (g. 136), as a field on a path node.
+ *
+ *  A stencil is a **card with shapes cut out of it**, and the node's own
+ *  geometry is both: the first subpath is the card and the rest are the
+ *  openings, filled even-odd. Nothing is stored twice — the opening region is
+ *  the card minus what the node actually fills — so a stencil edited with the
+ *  Node tool is still a stencil, and a stencil is an ordinary path to every
+ *  part of the application that does not know what one is.
+ *
+ *  What the flag buys is the behaviour the guide describes: a stencil sits
+ *  *over* the artwork, you paint across it, and Lift Stencil takes the card
+ *  away and keeps only the paint that went through the openings. */
+struct Stencil
+{
+    bool on = false;
+    /** Which stencil of the library this came from, for the hint bar. A label,
+     *  like Node::style — nothing looks it up. */
+    QString name;
+
+    bool operator==(const Stencil &o) const { return on == o.on && name == o.name; }
+    bool operator!=(const Stencil &o) const { return !(*this == o); }
+};
+
+/** One entry of the Stencils panel's gallery.
+ *
+ *  Geometry and a name, which is all a stencil is: the built-in library is a
+ *  table in Stencils.cpp rather than a pile of assets, and a stencil made from
+ *  the selection is the same type stored in the document. */
+struct StencilDef
+{
+    QString name;
+    QString category;
+    QVector<PathCmd> cmds; // subpath 0 is the card, the rest are its openings
+
+    bool operator==(const StencilDef &o) const
+    {
+        return name == o.name && category == o.category && cmds == o.cmds;
+    }
+    bool operator!=(const StencilDef &o) const { return !(*this == o); }
+};
+
 struct Node
 {
     int id = 0;
@@ -567,6 +608,10 @@ struct Node
      *  node type, and on a group that does not hold exactly two children. */
     Blend blend;
 
+    /** §H's stencil, when this path is one (g. 136). Ignored on every other
+     *  node type. */
+    Stencil stencil;
+
     QVector<Node> children; // group
 
     bool operator==(const Node &o) const;
@@ -586,6 +631,19 @@ struct Node
     /** True when this node is a blend the generator can actually run: a group,
      *  switched on, with exactly the two objects a blend is between. */
     bool isBlend() const;
+
+    /** True when this node is a stencil: a path, switched on, with a card and
+     *  at least one opening cut in it. */
+    bool isStencil() const;
+
+    /** The card alone — the stencil's first subpath, in local space. Empty for
+     *  a node that is not a stencil. */
+    QPainterPath stencilCard() const;
+
+    /** What the stencil lets through: the card minus everything the node
+     *  fills, in local space. This is *derived*, never stored, which is what
+     *  keeps a stencil edited with the Node tool honest. */
+    QPainterPath stencilOpening() const;
 };
 
 /** §H's generated blend steps, back to front, in the group's own local space.
@@ -795,6 +853,12 @@ struct Document
      *  send someone arrives with the styles it uses, and there is no hidden
      *  per-machine state for a style to disappear into. */
     QVector<Style> styles;
+
+    /** The Stencils panel's own stencils — g. 136's "create your own stencils
+     *  by dragging objects to the Stencils tab". In the document for the same
+     *  reason My Styles is: a drawing you send someone arrives with what it
+     *  was made from. */
+    QVector<StencilDef> stencils;
 
     // ------------------------------------------------------------- §I ---
 

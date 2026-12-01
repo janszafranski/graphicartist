@@ -145,6 +145,33 @@ private:
     QVector<Doc::Style> m_shown;
 };
 
+/** §10.3's Stencils panel gallery (g. 136): a grid of stencils, each drawn as
+ *  the card it actually is.
+ *
+ *  Its own widget rather than the Styles one because what it renders is a
+ *  *stencil*, not a paint on a neutral shape — and the thumbnail has to show
+ *  the hole, which is the whole of what you are choosing between. */
+class StencilGrid : public QListWidget
+{
+    Q_OBJECT
+public:
+    explicit StencilGrid(int cell, QWidget *parent = nullptr);
+
+    void setStencils(const QVector<Doc::StencilDef> &stencils);
+    const QVector<Doc::StencilDef> &stencils() const { return m_stencils; }
+    const Doc::StencilDef *stencilAt(int index) const;
+    /** The one under the cursor, or nullptr — what Delete acts on. */
+    const Doc::StencilDef *chosen() const;
+
+Q_SIGNALS:
+    void stencilChosen(const Doc::StencilDef &s);
+
+private:
+    int m_cell;
+    QVector<Doc::StencilDef> m_stencils;
+    QVector<Doc::StencilDef> m_shown;
+};
+
 /** §10.3's Transform panel anchor pad: the nine points a numeric resize or
  *  rotation can hold still. */
 class AnchorPad : public QWidget

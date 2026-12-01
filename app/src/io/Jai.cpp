@@ -618,6 +618,14 @@ QJsonObject nodeJson(const Node &n)
         o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
         break;
     case NodeType::Path: {
+        // §H. Written only on a stencil, so an ordinary path is unchanged. The
+        // geometry *is* the stencil (FORMATS §28.1) — the card and its
+        // openings are already in `commands` — so this is a flag and a label
+        // and nothing else.
+        if (n.stencil.on) {
+            o.insert(QStringLiteral("stencil"),
+                     QJsonObject{{QStringLiteral("name"), n.stencil.name}});
+        }
         o.insert(QStringLiteral("commands"), cmdsJson(n.cmds));
         o.insert(QStringLiteral("fillRule"),
                  n.evenOdd ? QStringLiteral("evenodd") : QStringLiteral("nonzero"));
@@ -744,6 +752,13 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
         break;
     case NodeType::Path:
+        if (o.contains(QStringLiteral("stencil"))) {
+            n.stencil.on = true;
+            n.stencil.name = o.value(QStringLiteral("stencil"))
+                                     .toObject()
+                                     .value(QStringLiteral("name"))
+                                     .toString();
+        }
         n.cmds = cmdsFrom(o.value(QStringLiteral("commands")).toArray());
         n.evenOdd = o.value(QStringLiteral("fillRule")).toString() != QLatin1String("nonzero");
         n.fill = paintFrom(o.value(QStringLiteral("fill")).toObject(), Paint());
@@ -941,6 +956,15 @@ QJsonObject documentJson(const Document &d)
         for (const Style &s : d.styles)
             styles.append(styleJson(s));
         o.insert(QStringLiteral("styles"), styles);
+    }
+    if (!d.stencils.isEmpty()) {
+        QJsonArray stencils;
+        for (const StencilDef &s : d.stencils) {
+            stencils.append(QJsonObject{{QStringLiteral("name"), s.name},
+                                        {QStringLiteral("category"), s.category},
+                                        {QStringLiteral("commands"), cmdsJson(s.cmds)}});
+        }
+        o.insert(QStringLiteral("stencils"), stencils);
     }
 
     // §I (FORMATS §21.8). The mode is always written — it is what the window
@@ -1174,6 +1198,16 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         const Style s = styleFrom(sv.toObject(), warnings);
         if (!s.name.isEmpty())
             d.styles.push_back(s);
+    }
+    for (const QJsonValue &sv : o.value(QStringLiteral("stencils")).toArray()) {
+        const QJsonObject so = sv.toObject();
+        StencilDef def;
+        def.name = so.value(QStringLiteral("name")).toString();
+        def.category = so.value(QStringLiteral("category"))
+                               .toString(QStringLiteral("My Stencils"));
+        def.cmds = cmdsFrom(so.value(QStringLiteral("commands")).toArray());
+        if (!def.name.isEmpty() && !def.cmds.isEmpty())
+            d.stencils.push_back(def);
     }
     if (d.pages.isEmpty())
         d = Document::blank();

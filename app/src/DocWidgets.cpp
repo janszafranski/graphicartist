@@ -2,6 +2,7 @@
 
 #include "IconLoader.h"
 #include "Tokens.h"
+#include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "render/Scene.h"
 
@@ -428,6 +429,80 @@ void StyleGrid::setStyles(const QVector<Style> &styles)
                     s, QSizeF(m_cell - inset * 2, (m_cell - inset * 2) * 0.72));
             Scene::paintNode(&p, preview,
                              Geom::translate(inset, m_cell / 2.0 - (m_cell - inset * 2) * 0.36));
+        }
+        item->setIcon(QIcon(pm));
+    }
+}
+
+// --------------------------------------------------------- stencil grid ---
+
+StencilGrid::StencilGrid(int cell, QWidget *parent)
+    : QListWidget(parent)
+    , m_cell(qBound(24, cell, 96))
+{
+    setViewMode(QListView::IconMode);
+    setFlow(QListView::LeftToRight);
+    setWrapping(true);
+    setResizeMode(QListView::Adjust);
+    setMovement(QListView::Static);
+    setIconSize(QSize(m_cell, m_cell));
+    setGridSize(QSize(m_cell + 10, m_cell + 10));
+    setSpacing(2);
+    setUniformItemSizes(true);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setMinimumHeight(m_cell * 2 + 16);
+    setWordWrap(false);
+
+    connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (const Doc::StencilDef *s = stencilAt(row(item)))
+            Q_EMIT stencilChosen(*s);
+    });
+}
+
+const Doc::StencilDef *StencilGrid::stencilAt(int index) const
+{
+    if (index < 0 || index >= m_stencils.size())
+        return nullptr;
+    return &m_stencils.at(index);
+}
+
+const Doc::StencilDef *StencilGrid::chosen() const
+{
+    return stencilAt(currentRow());
+}
+
+void StencilGrid::setStencils(const QVector<Doc::StencilDef> &stencils)
+{
+    // An unchanged list is left alone: the panels sync on every document
+    // change, including every frame of a drag, and every thumbnail here is a
+    // whole scene walk.
+    if (stencils == m_shown && count() == stencils.size())
+        return;
+    m_shown = stencils;
+    m_stencils = stencils;
+
+    clear();
+    for (const Doc::StencilDef &def : stencils) {
+        auto *item = new QListWidgetItem(QString(), this);
+        item->setToolTip(def.category.isEmpty()
+                                 ? def.name
+                                 : QStringLiteral("%1 — %2").arg(def.name, def.category));
+        item->setData(Qt::UserRole, def.name);
+
+        const qreal dpr = devicePixelRatioF();
+        QPixmap pm(QSize(m_cell, m_cell) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            // Drawn by the same scene walk as the canvas, so a thumbnail
+            // cannot disagree with the stencil it puts on the page.
+            Doc::Node n = Stencils::nodeFor(def, m_cell - 6);
+            const QRectF box = Geom::mapRect(n.t, n.localBounds());
+            Scene::paintNode(&p, n,
+                             Geom::translate(3 - box.x(),
+                                             (m_cell - box.height()) / 2.0 - box.y()));
         }
         item->setIcon(QIcon(pm));
     }

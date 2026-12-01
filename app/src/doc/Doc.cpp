@@ -656,7 +656,7 @@ bool Node::operator==(const Node &o) const
     case NodeType::Line:
         return p1 == o.p1 && p2 == o.p2;
     case NodeType::Path:
-        return cmds == o.cmds && evenOdd == o.evenOdd;
+        return cmds == o.cmds && evenOdd == o.evenOdd && stencil == o.stencil;
     case NodeType::Text:
         // A frame's size is w × h and a text path's baseline is in cmds, so a
         // text node compares both of those as well as the body.
@@ -756,6 +756,54 @@ QPainterPath Node::path() const
 bool Node::isBlend() const
 {
     return type == NodeType::Group && blend.on && children.size() == 2;
+}
+
+namespace {
+
+/** @a cmds up to the start of its second subpath — the stencil's card. */
+QVector<PathCmd> firstSubpath(const QVector<PathCmd> &cmds)
+{
+    QVector<PathCmd> out;
+    for (int i = 0; i < cmds.size(); ++i) {
+        if (i > 0 && cmds.at(i).k == 'M')
+            break;
+        out.push_back(cmds.at(i));
+    }
+    return out;
+}
+
+} // namespace
+
+bool Node::isStencil() const
+{
+    if (type != NodeType::Path || !stencil.on)
+        return false;
+    // A card with nothing cut out of it is a shape, not a stencil: lifting it
+    // would take every brush stroke with it and leave a blank page.
+    return firstSubpath(cmds).size() < cmds.size();
+}
+
+QPainterPath Node::stencilCard() const
+{
+    if (!isStencil())
+        return QPainterPath();
+    Node card;
+    card.type = NodeType::Path;
+    card.cmds = firstSubpath(cmds);
+    card.evenOdd = evenOdd;
+    return card.path();
+}
+
+QPainterPath Node::stencilOpening() const
+{
+    const QPainterPath card = stencilCard();
+    if (card.isEmpty())
+        return QPainterPath();
+    // Derived rather than stored: whatever the node actually fills is the
+    // card, and what is left of the card is what paint can get through. A
+    // stencil reshaped with the Node tool therefore still masks the shape it
+    // now looks like.
+    return card.subtracted(path());
 }
 
 QRectF Node::localBounds() const
@@ -999,7 +1047,8 @@ bool Document::operator==(const Document &o) const
             && drawingScale == o.drawingScale && activePage == o.activePage && grid == o.grid
             && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
-            && assets == o.assets && styles == o.styles && mode == o.mode && anim == o.anim
+            && assets == o.assets && styles == o.styles && stencils == o.stencils
+            && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
 

@@ -245,6 +245,37 @@ public:
      *  made, or 0 when nothing selected was a blend. */
     int releaseBlend();
 
+    // ---------------------------------------------------------- stencils ---
+    // §H and UI-SPEC §10.3's Stencils panel (g. 136). A stencil is a card with
+    // shapes cut out of it, laid *over* the artwork; you draw across it and
+    // Lift Stencil takes the card away, keeping only what went through the
+    // openings. The masking is Node::clip, which is live and reversible — so
+    // lifting a stencil throws nothing away that undo cannot bring back, and
+    // neither does undoing it.
+
+    /** Place @a def on the active layer with its card centred on @a at.
+     *  Returns the new node's id. */
+    int addStencil(const Doc::StencilDef &def, QPointF at);
+
+    /** g. 136's "create your own stencils by dragging objects to the Stencils
+     *  tab": the selection's outlines cut out of a card, stored in the
+     *  document's own library. False when the selection has no outline to cut
+     *  — an empty frame, a picture — rather than adding a card with no hole in
+     *  it, which would lift away every stroke made across it. */
+    bool addStencilFromSelection(const QString &name);
+    void deleteStencil(const QString &name);
+
+    /** g. 138's Lift Stencil. Everything the card covered is clipped to the
+     *  openings and the card is removed; objects clear of the card are left
+     *  alone, which is the guide's own note that paint outside the stencil
+     *  shows when you lift it.
+     *
+     *  @a tidy is the guide's Ctrl — it clips the objects outside the card as
+     *  well, so nothing survives but what went through an opening.
+     *  @returns how many objects the lift masked, or -1 when @a id is not a
+     *  stencil. */
+    int liftStencil(int id, bool tidy);
+
     // ------------------------------------------------------------- text ---
     // Every text edit goes through editText(), which reflows the whole linked
     // chain and applies Autofit afterwards. "The frames stay consistent" is

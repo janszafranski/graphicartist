@@ -136,7 +136,7 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [x] Effects are a live, re-editable, reorderable stack per object — the Filter Effects dialog, §7.31's row and Format ▸ Filter Effects…, all driven end to end
 - [x] Graphic styles: the eight §10.3 categories, the gallery, Add Style from Selection, Detach Style, and Format ▸ Graphic Style ▸
 - [x] Blends between two objects, step count and ramp (p. 133) — the Blend tool's drag, §7.21's eight controls, Fit Blend to Curve and Release. The steps are **generated, not stored**: a blend is the two objects plus a settings field, so the step count is an edit to one integer and Release is the only thing that bakes (FORMATS §27). Two different shapes morph by arc-length resampling, which makes an in-between a **polyline** rather than a curve — stated in §27.3 with the reason. Fitted steps follow the curve's position and do not rotate to its tangent
-- [ ] Stencils panel (p. 136)
+- [x] Stencils panel (p. 136) — the Category drop-down, a gallery of sixteen stencils in four categories, Add from Selection and Delete, and Lift Stencil as a chip under the card on the canvas (g. 138) with g. 139's Ctrl. A stencil is **its own geometry**: the first subpath is the card and the rest are the openings, so the opening region is derived and never stored (FORMATS §28.1). Lifting is a `clip`, so it destroys nothing undo cannot restore. The library is ours — the guide names no stencils. The guide paints over a stencil with the Brush Tool and **the brush engine is still not in** (§D); to a card a brush stroke is just an object above it, so drawing a shape across one does what g. 138 describes
 - [ ] Instant 3D-style on-canvas manipulation; perspective and envelope/mesh warp
 
 ## I. Animation `P7`

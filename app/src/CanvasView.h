@@ -71,6 +71,9 @@ public:
     void showDocRect(const QRectF &docRect);
 
     const Viewport &viewport() const { return m_vp; }
+    /** The document point at the middle of the window — where a panel that
+     *  places an object should put it, so it lands where you are looking. */
+    QPointF viewCentreDoc() const { return m_vp.screenToDoc(QRectF(rect()).center()); }
     qreal zoom() const { return m_vp.zoom; }
     void setZoom(qreal z);
     void zoomBy(qreal factor, QPointF screenAnchor);
@@ -186,6 +189,17 @@ public:
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
 
+    // ------------------------------------------------------- the stencil ---
+
+    /** g. 138's "Lift Stencil below the stencil": where that chip is in widget
+     *  coordinates, or a null rect when the selection is not a single stencil.
+     *
+     *  On-canvas chrome rather than a toolbar button because the guide puts it
+     *  under the object and because it is the only thing that says this card
+     *  is not an ordinary shape. Exposed so the test can click it rather than
+     *  calling the command behind it. */
+    QRectF liftChipRect() const;
+
     // --------------------------------------------------------- the blend ---
 
     /** §7.21's settings, as the Blend tool's defaults — what the *next* blend
@@ -293,6 +307,8 @@ private:
      *  highlighted. Drawn whenever the document is a presentation, not only
      *  under the camera tool — they are what the mode is about. */
     void paintSlideCameras(QPainter *p);
+    /** The Lift Stencil chip under a selected stencil. */
+    void paintStencilChip(QPainter *p);
 
     /** Local coordinates of the text object being edited. */
     QPointF textLocalAt(QPointF pos) const;

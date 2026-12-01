@@ -555,7 +555,45 @@ void CanvasView::paintEvent(QPaintEvent *)
 
     paintSlideCameras(&p); // 9 — chrome
     paintTextFurniture(&p); // 9 — chrome, so it never reaches an export
+    paintStencilChip(&p);   // 9 — chrome
     paintToolOverlay(&p); // 9
+}
+
+QRectF CanvasView::liftChipRect() const
+{
+    if (m_editor->selection().size() != 1)
+        return QRectF();
+    const Node *n = Doc::find(m_editor->doc(), m_editor->selection().first());
+    if (!n || !n->isStencil())
+        return QRectF();
+    const QRectF box = Geom::mapRect(m_vp.matrix(), worldBounds(m_editor->doc(), n->id));
+    if (box.isEmpty())
+        return QRectF();
+    // Under the card, centred, and clamped into the window so a stencil
+    // dragged to the bottom edge does not take its own button off-screen.
+    const QSizeF size(96, 22);
+    QRectF chip(box.center().x() - size.width() / 2, box.bottom() + 8, size.width(),
+                size.height());
+    if (chip.bottom() > height() - 4)
+        chip.moveTop(qMax(4.0, box.top() - 8 - size.height()));
+    chip.moveLeft(qBound(4.0, chip.left(), qreal(width()) - size.width() - 4));
+    return chip;
+}
+
+void CanvasView::paintStencilChip(QPainter *p)
+{
+    const QRectF chip = liftChipRect();
+    if (chip.isNull())
+        return;
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, true);
+    p->setWorldTransform(QTransform());
+    p->setPen(QPen(Tokens::colour(QStringLiteral("border-strong")), 1));
+    p->setBrush(Tokens::colour(QStringLiteral("surface-raised")));
+    p->drawRoundedRect(chip, 4, 4);
+    p->setPen(Tokens::colour(QStringLiteral("text")));
+    p->drawText(chip, Qt::AlignCenter, tr("Lift Stencil"));
+    p->restore();
 }
 
 void CanvasView::paintFurniture(QPainter *p)
@@ -901,6 +939,30 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     m_pressDoc = doc;
     m_dragDoc = doc;
     m_snap = Snapping::Result{};
+
+    // g. 138's Lift Stencil chip. Ahead of every tool, because it is chrome
+    // drawn over the canvas and a press that landed on it must not also start
+    // a drag on whatever is underneath.
+    if (e->button() == Qt::LeftButton && liftChipRect().contains(pos)) {
+        const int id = m_editor->selection().value(0);
+        // Ctrl is g. 139's note: it takes the strokes outside the card as well.
+        const bool tidy = e->modifiers() & Qt::ControlModifier;
+        const Node *n = Doc::find(m_editor->doc(), id);
+        const QString name = n ? n->stencil.name : QString();
+        const int masked = m_editor->liftStencil(id, tidy);
+        if (masked >= 0) {
+            hint(tidy ? QStringLiteral("Lifted \"%1\" — %2 object(s) kept only where the "
+                                       "openings were, and everything off the card went too")
+                                .arg(name)
+                                .arg(masked)
+                      : QStringLiteral("Lifted \"%1\" — %2 object(s) kept only where the "
+                                       "openings were; Ctrl-click also clears the paint "
+                                       "outside the card")
+                                .arg(name)
+                                .arg(masked));
+        }
+        return;
+    }
 
     // Middle button, or space held, pans in every tool.
     if (e->button() == Qt::MiddleButton || m_spaceDown || m_mode == Mode::Pan) {

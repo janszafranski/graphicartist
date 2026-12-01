@@ -757,6 +757,15 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
     // The Styles gallery renders whole objects, not paints, so it is its own
     // widget — matched on the panel as well as the label, because Brushes and
     // Gallery also declare a grid called "Gallery".
+    // The Stencils gallery renders cards with holes in them, which no paint
+    // swatch can show — matched on the panel for the same reason the Styles
+    // one is.
+    if (t == QLatin1String("grid") && panel == QStringLiteral("Stencils")) {
+        auto *grid = new StencilGrid(panelCellSize(c), parent);
+        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        return tag(grid, c.label);
+    }
+
     if (t == QLatin1String("grid") && panel == QStringLiteral("Styles")) {
         auto *grid = new StyleGrid(panelCellSize(c), parent);
         grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));

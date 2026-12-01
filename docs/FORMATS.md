@@ -2521,3 +2521,108 @@ the same reason throughout: a file from a later build should open.
 A `blend` on a group that does not hold exactly two objects opens as an
 ordinary group and says so in the warnings. `Node::isBlend()` is that check in
 one place, so nothing downstream has to repeat it.
+
+## 28. Stencils
+
+g. 136's Stencils tab: "ready-to-go, fun stencils" you drag onto the page,
+paint across, and then lift to reveal what went through. The guide shows a few
+and names none of them, so there is nothing to match — what there is to match
+is the *shape* of the feature, and the library behind it is ours.
+
+### 28.1 A stencil is its own geometry
+
+A stencil is a **path node with a flag**. The first subpath is the card and the
+rest are the openings, filled even-odd, so the node's own geometry is both and
+nothing is stored twice:
+
+- `Node::stencilCard()` is subpath 0;
+- `Node::stencilOpening()` is that card **minus whatever the node actually
+  fills** — derived, never stored.
+
+Two things follow from deriving it. A stencil reshaped with the Node tool is
+still a stencil and now masks the shape it has come to look like, with no
+second copy of the geometry to fall out of step. And a stencil is an *ordinary
+path* to every part of the application that does not know what one is: it
+fills, strokes, exports, scales and round-trips like any other path, and
+`isStencil()` is the one place that decides it is more than that.
+
+A card with nothing cut out of it is deliberately **not** a stencil, and
+`isStencil()` says so: lifting one would take every stroke made across it and
+leave the page blank.
+
+### 28.2 Lifting is a clip
+
+g. 138: paint over the stencil, then Lift Stencil under it. What that does
+here:
+
+1. everything **above** the stencil in its own layer that overlaps the card has
+   its `clip` intersected with the openings;
+2. anything whose remaining clip is empty is **removed**, because it went
+   entirely onto the card and came away with the card;
+3. the card itself goes;
+4. everything **below** the stencil is untouched.
+
+Point 4 is the one worth stating: what was underneath was already on the page
+when the card went down, and a stencil that masked it would be a stencil that
+ate your drawing.
+
+The masking is `Node::clip`, which is live and reversible — the same mechanism
+as §7.20's Clip to Shape. So a lift destroys nothing that undo cannot bring
+back, and undoing one takes the mask off as well as putting the card back.
+A test holds exactly that: the inked area before the lift and after the undo is
+the same number.
+
+g. 139's note is the other half: "any brush strokes applied outside of the
+white and blue sections will show when you lift the stencil. To avoid this,
+hold down the Ctrl key". That is one condition rather than two code paths —
+`tidy` decides whether an object clear of the card is masked as well.
+
+### 28.3 What the brush engine would have added
+
+The guide's workflow is *paint* over the stencil with the Brush Tool, and the
+brush engine is not in this build (FEATURE-PARITY §D). That changes nothing
+about the stencil: to a card, a brush stroke is an object above it, and the
+card does not care how the object got there. Drawing a shape across a stencil
+and lifting it does what the guide describes, which is what the tests use.
+
+### 28.4 The library, and your own
+
+Four categories of four — Shapes, Nature, Frames and Symbols — each built from
+`QPainterPath` rather than from an asset, for the same reason the graphic
+styles are a table: a new stencil is a few lines and the library costs nothing
+in the binary.
+
+Definitions are in **unit coordinates**, a card one wide and 0.75 tall, and
+`Stencils::nodeFor` scales them by **baking the scale into the geometry rather
+than into the transform**. That is not a stylistic choice. A stroke scales with
+its object, so a unit card placed through `t` at 320× comes out with an edge
+320 pixels wide — which swallows the opening, the card, and every thumbnail in
+the gallery. It was found by looking at the screenshot and it is a line in the
+suite now: every built-in's placed edge must be under 4px.
+
+g. 136's "create your own stencils by dragging objects to the Stencils tab" is
+the panel's Add from Selection: the selection's outlines, united and cut out of
+a card that fits around them with a margin. Those live in `Document::stencils`
+and so travel with the drawing, for the same reason My Styles does (§20) — a
+file you send someone arrives with what it was made from, and there is no
+hidden per-machine state for a stencil to disappear into. Delete removes one of
+your own and **refuses a built-in by name**, because a Delete that silently did
+nothing would be worse than one that says why.
+
+### 28.5 Lift Stencil is on the canvas
+
+The guide puts it under the object — "click the stencil, then select Lift
+Stencil below it" — so it is a chip drawn under the selected card rather than a
+button in a toolbar, and it is clamped into the window so a stencil dragged to
+the bottom edge does not take its own button off-screen.
+
+The press that lands on it is handled **ahead of every tool**, because it is
+chrome drawn over the canvas and a click on it must not also start a drag on
+whatever is underneath.
+
+### 28.6 The file
+
+`stencil` is written only on a node that is one and is a flag and a label —
+the card and the openings are already in `commands`. `stencils` at the document
+level carries your own. Both are omitted when empty, so every drawing made
+before this section writes exactly the bytes it wrote then.

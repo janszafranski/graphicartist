@@ -87,6 +87,9 @@ private:
     /** The Styles gallery for the current category and subcategory, built from
      *  the library plus the document's own My Styles. */
     void rebuildStyleGallery();
+    /** The Stencils gallery for the current category — the built-in library
+     *  plus the document's own My Stencils. */
+    void rebuildStencilGallery();
     void hint(const QString &text);
     /** Mark a spec label as connected, for inertLabels(). */
     void claim(const QString &panel, const QString &label);
@@ -117,6 +120,8 @@ private:
     // The Styles panel's two drop-downs. Panel state, not document state.
     QString m_styleCategory;
     QString m_styleSubcategory;
+    // The Stencils panel's category drop. Panel state, not document state.
+    QString m_stencilCategory;
     int m_rotateStep = 90; // the Arrange panel's Rotate split button
     // The Easing panel's Attribute drop. Panel state: which of the seven
     // attributes the envelope is editing.
