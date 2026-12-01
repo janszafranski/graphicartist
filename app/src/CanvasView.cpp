@@ -252,6 +252,7 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("insert-picture"), Mode::Picture},
         {QStringLiteral("crop"), Mode::Crop},
         {QStringLiteral("presentation-camera"), Mode::Camera},
+        {QStringLiteral("blend"), Mode::Blend},
     };
 
     if (direct.contains(toolId)) {
@@ -281,6 +282,7 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Picture:
     case Mode::Crop:
     case Mode::Camera:
+    case Mode::Blend:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Text:
@@ -745,6 +747,19 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawRect(r);
     }
 
+    if (m_drag == Drag::BlendTo) {
+        // g. 135's dashed line. Drawn to the pointer rather than to the object
+        // under it, so that a drag which is not yet over anything looks
+        // unfinished — which it is.
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 3));
+        p->drawLine(m_pressPos, m_lastPos);
+        p->setPen(QPen(accent, 1.5, Qt::DashLine));
+        p->drawLine(m_pressPos, m_lastPos);
+        p->restore();
+        return;
+    }
+
     if (m_drag == Drag::Create && m_mode == Mode::Camera) {
         // Snapped to the ratio as it is dragged, because a camera that jumps to
         // a different shape when you let go is a camera you cannot aim.
@@ -995,6 +1010,23 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
+    if (m_mode == Mode::Blend) {
+        // g. 134 step 5: the drag starts on an object and ends on one. A press
+        // on empty paper is not the start of a blend, so it says so rather
+        // than arming a drag that cannot finish.
+        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+        if (!n || n->locked) {
+            hint(QStringLiteral("Blend — start the drag on an object"));
+            return;
+        }
+        m_blendFrom = id;
+        m_editor->setSelection({id});
+        m_drag = Drag::BlendTo;
+        hint(QStringLiteral("Blend — drag to the object to blend into"));
+        return;
+    }
+
     if (m_mode == Mode::Pencil) {
         m_freehand = {doc};
         m_drag = Drag::Freehand;
@@ -1190,6 +1222,7 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     }
     case Drag::Marquee:
     case Drag::ZoomMarquee:
+    case Drag::BlendTo:
         update();
         return;
 
@@ -1464,6 +1497,28 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         if (onResized)
             onResized();
         break;
+
+    case Drag::BlendTo: {
+        const int to = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
+        const int from = m_blendFrom;
+        m_blendFrom = 0;
+        if (!to || to == from) {
+            // The guide is explicit that the destination has to be on an
+            // object (g. 135). Said out loud, because a drag that silently
+            // does nothing looks like a broken tool.
+            hint(QStringLiteral("Blend — the drag has to end on a second object"));
+            break;
+        }
+        if (m_editor->createBlend(from, to, m_blend)) {
+            hint(QStringLiteral("Blend — %1 steps, %2 position profile, %3 colour")
+                         .arg(m_blend.steps)
+                         .arg(m_blend.position.preset, Doc::blendSpaceName(m_blend.colour)));
+        } else {
+            hint(QStringLiteral("Blend — the two objects have to be on the same layer and "
+                                "unlocked"));
+        }
+        break;
+    }
 
     case Drag::Create: {
         const QRectF box = QRectF(m_pressDoc, m_dragDoc).normalized();
@@ -1848,6 +1903,14 @@ void CanvasView::resizeEvent(QResizeEvent *e)
 
 void CanvasView::updateCursorShape(QPointF pos)
 {
+    if (m_mode == Mode::Blend) {
+        // g. 134 step 4: "hover over the object to display the Blend cursor".
+        // The change of cursor is the only thing that says the tool needs an
+        // object to start from before you press.
+        const int id = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
+        setCursor(id ? Qt::DragLinkCursor : Qt::CrossCursor);
+        return;
+    }
     if (m_mode != Mode::Select && m_mode != Mode::NodeEdit)
         return;
     const Handles::Frame frame = Handles::frameFor(m_editor->doc(), m_editor->selection());

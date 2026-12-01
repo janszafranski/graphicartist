@@ -35,6 +35,7 @@
 #include "UiSpec.h"
 #include "doc/Curve.h"
 #include "doc/Anim.h"
+#include "doc/Blend.h"
 #include "doc/Editor.h"
 #include "Studios.h"
 #include "doc/Raster.h"
@@ -300,6 +301,9 @@ private slots:
     void theExportDialogMeasuresWhatItThenWrites();
 
     // The non-negotiables — §K.
+    void theBlendToolDragsFromOneObjectToAnother();
+    void theBlendRowEditsTheSelectedBlendAndSetsTheNextOnesDefault();
+    void theBlendGroupOverlayIsASubsetOfTheBlendRow();
     void aContinuousControlSweepIsOneUndoEntry();
     void aChangeThatIsNotAnEditStillAsksBeforeClosing();
     void theOptionsDialogIsReachableEveryWayTheSpecOffersIt();
@@ -489,8 +493,7 @@ void ShellTest::everyToolIsReachableByClick()
     }
     claimsUnimplemented.sort();
     claimsUnimplemented.removeDuplicates();
-    QStringList want = {QStringLiteral("blend"),
-                        QStringLiteral("brush"),
+    QStringList want = {QStringLiteral("brush"),
                         QStringLiteral("b-spline"),
                         QStringLiteral("clone-selection"),
                         QStringLiteral("connector"),
@@ -3149,6 +3152,15 @@ void ShellTest::theAutoTraceStudioPutsCurvesOnThePage()
     shot(m_w, QStringLiteral("51-autotrace"));
 
     // And the arrow's three profiles are each wired to their own profile.
+    //
+    // The picture goes back into the selection first, and that is not a
+    // formality: AutoTrace leaves the *trace* selected, and §8's overlay
+    // follows the selection, so the row showing is the curve one and it has no
+    // AutoTrace button on it. This case used to pass without the reselection
+    // only because an edit that changed the selection never said so — see
+    // Editor::apply.
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
     for (const QString &profile : {QStringLiteral("B/W"), QStringLiteral("Logo"),
                                    QStringLiteral("Photo")}) {
         QAction *a = m_w->contextToolbar()->action(QStringLiteral("AutoTrace"), profile);
@@ -3160,8 +3172,6 @@ void ShellTest::theAutoTraceStudioPutsCurvesOnThePage()
         asked = studio->options().profile;
         return false;
     };
-    m_w->editor()->setSelection({id});
-    qApp->processEvents();
     m_w->contextToolbar()->action(QStringLiteral("AutoTrace"), QStringLiteral("B/W"))->trigger();
     qApp->processEvents();
     QCOMPARE(asked, Trace::Profile::BlackWhite);
@@ -4164,6 +4174,237 @@ void ShellTest::theInertAnimationControlsAreTheOnesWeSaidTheyAre()
                                          want.join(QStringLiteral(", ")))));
     }
     m_w->setDocumentMode(Doc::Mode::Drawing);
+}
+
+// ------------------------------------------------------------- blends (§H) ---
+
+void ShellTest::theBlendToolDragsFromOneObjectToAnother()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    const int a = drawARectangle(QRectF(100, 120, 120, 90));
+    const int z = drawARectangle(QRectF(500, 120, 120, 90));
+    QVERIFY(a && z);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("blend")));
+    // The tool says what it does now. It was in the list of tools that admit
+    // to being unimplemented until this section, and leaving it there while it
+    // worked is the exact mistake Filter Effects made through the whole of §H.
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    // g. 134 step 4: hovering an object shows the Blend cursor, which is the
+    // only thing that says the drag has to start on one.
+    QTest::mouseMove(canvas, screenFor(QPointF(160, 165)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->cursor().shape(), Qt::DragLinkCursor);
+    QTest::mouseMove(canvas, screenFor(QPointF(360, 600)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->cursor().shape(), Qt::CrossCursor);
+
+    // A drag that ends on empty paper is not a blend, and says so rather than
+    // quietly doing nothing.
+    drag(canvas, screenFor(QPointF(160, 165)), screenFor(QPointF(360, 600)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("second object")),
+             qPrintable(m_w->hintText()));
+
+    // And the real drag, object to object.
+    drag(canvas, screenFor(QPointF(160, 165)), screenFor(QPointF(560, 165)));
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 3); // the blend group and its two objects
+    const Doc::Node *g = Doc::find(ed->doc(), ed->selection().value(0));
+    QVERIFY(g);
+    QVERIFY2(g->isBlend(), "the drag did not make a blend");
+    QCOMPARE(g->children.size(), 2);
+    QCOMPARE(g->children.at(0).id, a);
+    QCOMPARE(g->children.at(1).id, z);
+    QCOMPARE(Doc::blendSteps(*g).size(), g->blend.steps);
+    shot(m_w, QStringLiteral("76-blend-tool"));
+
+    // One undo entry for the whole gesture, and it takes the two objects back
+    // out of the group rather than leaving half a blend behind.
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY(Doc::find(ed->doc(), a));
+    QVERIFY(Doc::find(ed->doc(), z));
+
+    // And the other illustration on g. 134: two *different* shapes, which is
+    // the morph rather than the tier. Photographed, because the whole claim is
+    // about what it looks like on the way across.
+    reset();
+    // Two solid fills, so the shot shows the shape changing rather than two
+    // copies of whatever paint the last case left on the canvas.
+    m_w->canvas()->setFillPaint(Doc::Paint::solid(QColor(0xe2, 0x6a, 0x2c)));
+    m_w->selectTool(QStringLiteral("square"));
+    drag(m_w->canvas(), screenFor(QPointF(90, 400)), screenFor(QPointF(210, 560)));
+    m_w->canvas()->setFillPaint(Doc::Paint::solid(QColor(0x2c, 0x7a, 0xa8)));
+    m_w->selectTool(QStringLiteral("ellipse"));
+    drag(m_w->canvas(), screenFor(QPointF(560, 440)), screenFor(QPointF(690, 520)));
+    const QVector<int> two = Doc::allIds(ed->doc());
+    QCOMPARE(two.size(), 2);
+    QVERIFY(m_w->selectTool(QStringLiteral("blend")));
+    drag(m_w->canvas(), screenFor(QPointF(150, 480)), screenFor(QPointF(625, 480)));
+    const Doc::Node *morph = Doc::find(ed->doc(), ed->selection().value(0));
+    QVERIFY(morph);
+    QVERIFY2(morph->isBlend(), "the drag across two different shapes made no blend");
+    ed->setBlendSteps(6);
+    morph = Doc::find(ed->doc(), ed->selection().value(0));
+    const QVector<Doc::Node> steps = Doc::blendSteps(*morph);
+    QCOMPARE(steps.size(), 6);
+    for (const Doc::Node &s : steps)
+        QCOMPARE(s.type, Doc::NodeType::Path); // a rect-to-ellipse in-between is neither
+    m_w->selectTool(QStringLiteral("pointer"));
+    ed->clearSelection();
+    qApp->processEvents();
+    shot(m_w, QStringLiteral("77-blend-morph"));
+}
+
+void ShellTest::theBlendRowEditsTheSelectedBlendAndSetsTheNextOnesDefault()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    ContextBar *bar = m_w->contextToolbar();
+    const int a = drawARectangle(QRectF(100, 120, 120, 90));
+    const int z = drawARectangle(QRectF(500, 120, 120, 90));
+    QVERIFY(m_w->selectTool(QStringLiteral("blend")));
+    drag(m_w->canvas(), screenFor(QPointF(160, 165)), screenFor(QPointF(560, 165)));
+    const int blendId = ed->selection().value(0);
+    QVERIFY(Doc::find(ed->doc(), blendId));
+    QVERIFY(Doc::find(ed->doc(), blendId)->isBlend());
+
+    // The row opens showing the blend's own settings, not the tool's.
+    auto *steps = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Blend Steps")));
+    QVERIFY2(steps, "§7.21 #1 has no spin box in the row");
+    QCOMPARE(steps->value(), Doc::find(ed->doc(), blendId)->blend.steps);
+
+    // Nothing in §7.21's row is a dead widget. Read off the bar rather than
+    // kept by hand: a lookup that silently found nothing would otherwise ship
+    // as a control that quietly does nothing, which is what this list caught
+    // in the text and picture rows.
+    QStringList inert = bar->controlLabels();
+    for (const QString &claimed : bar->claimedLabels())
+        inert.removeAll(claimed);
+    QVERIFY2(inert.isEmpty(),
+             qPrintable(QStringLiteral("§7.21's row has unwired controls: [%1]")
+                                .arg(inert.join(QStringLiteral(", ")))));
+
+
+    const int before = ed->undoStack()->index();
+    steps->setValue(14);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), blendId)->blend.steps, 14);
+    QCOMPARE(Doc::blendSteps(*Doc::find(ed->doc(), blendId)).size(), 14);
+    QCOMPARE(ed->undoStack()->index(), before + 1);
+
+    // Each of the three drop-downs lands on the blend.
+    const auto pick = [bar](const char *label, const QString &text) {
+        auto *drop = qobject_cast<QComboBox *>(bar->control(QLatin1String(label)));
+        if (!drop)
+            return false;
+        const int at = drop->findText(text, Qt::MatchFixedString);
+        if (at < 0)
+            return false;
+        drop->setCurrentIndex(at);
+        qApp->processEvents();
+        return true;
+    };
+    QVERIFY(pick("Position Profile", QStringLiteral("Ease In")));
+    QVERIFY(pick("Attribute Profile", QStringLiteral("Ease Out")));
+    QVERIFY(pick("Colour Blend Type", QStringLiteral("HSL long")));
+    const Doc::Node *g = Doc::find(ed->doc(), blendId);
+    QCOMPARE(g->blend.position.preset, QStringLiteral("Ease In"));
+    QCOMPARE(g->blend.attribute.preset, QStringLiteral("Ease Out"));
+    QCOMPARE(g->blend.colour, Doc::Blend::HslLong);
+
+    auto *line = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Blend line")));
+    QVERIFY(line);
+    QVERIFY(line->isChecked());
+    line->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), blendId)->blend.line, false);
+
+    // Release bakes, and the row's own button is what does it.
+    const int wanted = Doc::find(ed->doc(), blendId)->blend.steps;
+    auto *release = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Release")));
+    QVERIFY(release);
+    release->click();
+    qApp->processEvents();
+    const Doc::Node *baked = Doc::find(ed->doc(), blendId);
+    QVERIFY(baked);
+    QVERIFY(!baked->isBlend());
+    QCOMPARE(baked->children.size(), wanted + 2);
+    QVERIFY2(m_w->hintText().contains(QString::number(wanted)), qPrintable(m_w->hintText()));
+
+    // And every setting the row took became the default for the *next* blend,
+    // which is the other half of what those controls mean. Drawn fresh, with
+    // nothing selected, the new blend carries them.
+    reset();
+    const int a2 = drawARectangle(QRectF(100, 120, 120, 90));
+    const int z2 = drawARectangle(QRectF(500, 120, 120, 90));
+    QVERIFY(a2 && z2);
+    QVERIFY(m_w->selectTool(QStringLiteral("blend")));
+    drag(m_w->canvas(), screenFor(QPointF(160, 165)), screenFor(QPointF(560, 165)));
+    const Doc::Node *fresh = Doc::find(ed->doc(), ed->selection().value(0));
+    QVERIFY(fresh);
+    QVERIFY(fresh->isBlend());
+    QCOMPARE(fresh->blend.steps, 14);
+    QCOMPARE(fresh->blend.colour, Doc::Blend::HslLong);
+    QCOMPARE(fresh->blend.line, false);
+}
+
+void ShellTest::theBlendGroupOverlayIsASubsetOfTheBlendRow()
+{
+    // §8's Blend group overlay is suppressed under the Blend tool, and that is
+    // only correct while every control it carries is already in §7.21's row.
+    // If the spec ever adds one to the overlay alone, this fails rather than
+    // the control quietly disappearing when the Blend tool is active.
+    const UiSpec::SelectionOverlay *overlay =
+            UiSpec::selectionOverlay(QStringLiteral("blend-group"));
+    QVERIFY2(overlay, "§8 has no Blend group overlay");
+    const UiSpec::ContextToolbar *row = UiSpec::contextToolbarById(QStringLiteral("blend"));
+    QVERIFY2(row, "§7.21 has no Blend row");
+
+    QStringList rowLabels;
+    for (const UiSpec::Control &c : row->controls)
+        rowLabels << c.label;
+    for (const UiSpec::Control &c : overlay->controls) {
+        QVERIFY2(rowLabels.contains(c.label, Qt::CaseInsensitive),
+                 qPrintable(QStringLiteral("the Blend group overlay carries \"%1\", which "
+                                           "§7.21's row does not — it can no longer be "
+                                           "suppressed under the Blend tool")
+                                    .arg(c.label)));
+    }
+
+    // Under any other tool the overlay is what puts those four on screen, so
+    // selecting a blend with the Pointer has to produce them.
+    reset();
+    Editor *ed = m_w->editor();
+    const int a = drawARectangle(QRectF(100, 120, 120, 90));
+    const int z = drawARectangle(QRectF(500, 120, 120, 90));
+    QVERIFY(m_w->selectTool(QStringLiteral("blend")));
+    drag(m_w->canvas(), screenFor(QPointF(160, 165)), screenFor(QPointF(560, 165)));
+    const int blendId = ed->selection().value(0);
+    QVERIFY(Doc::find(ed->doc(), blendId)->isBlend());
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({blendId});
+    qApp->processEvents();
+    for (const UiSpec::Control &c : overlay->controls) {
+        QVERIFY2(m_w->contextToolbar()->control(c.label, QLatin1String("")),
+                 qPrintable(QStringLiteral("the Pointer row is missing the overlay's \"%1\"")
+                                    .arg(c.label)));
+    }
+    // Reverse is one of them, and it is wired to the same command as the row's.
+    auto *reverse = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Reverse")));
+    QVERIFY(reverse);
+    reverse->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), blendId)->children.at(0).id, z);
+    QCOMPARE(Doc::find(ed->doc(), blendId)->children.at(1).id, a);
+    shot(m_w, QStringLiteral("78-blend-overlay"));
 }
 
 // -------------------------------------------- the non-negotiables (§K.1) ---

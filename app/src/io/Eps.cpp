@@ -1,6 +1,7 @@
 #include "Eps.h"
 
 #include "Version.h"
+#include "doc/Blend.h"
 #include "doc/Raster.h"
 #include "geom/Geom.h"
 
@@ -289,8 +290,16 @@ struct Writer
             body += "gsave\n" + pathOps(t.map(clip)) + "clip\n";
 
         if (n.type == NodeType::Group) {
-            for (const Node &c : n.children)
-                node(c, t);
+            // §H: a blend's steps are written like any other object. Walking
+            // `children` alone would put the two ends of a blend in the file
+            // and nothing in between.
+            if (n.isBlend()) {
+                for (const Node &c : Doc::blendPaintList(n))
+                    node(c, t);
+            } else {
+                for (const Node &c : n.children)
+                    node(c, t);
+            }
         } else if (n.type == NodeType::Picture) {
             paintPicture(n, t);
         } else {

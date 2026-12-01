@@ -1,5 +1,6 @@
 #include "Editor.h"
 
+#include "Blend.h"
 #include "Raster.h"
 #include "Styles.h"
 #include "TextLayout.h"
@@ -165,11 +166,23 @@ void Editor::restore(const State &s)
 void Editor::apply(const QString &what, const QString &mergeKey,
                    const std::function<void(Document &, QVector<int> &)> &fn)
 {
+    // The edit is made on a *copy* and only reaches m_state through restore(),
+    // which is the one place that decides what to tell the window.
+    //
+    // It used to run on m_state directly, and that quietly broke every edit
+    // that changes the selection: restore() compares the selection it is handed
+    // against the current one to decide whether to emit selectionChanged, and
+    // against a state already mutated in place the answer was always "no". So
+    // Group, Ungroup, the booleans, Create Contour, Blend — every command that
+    // leaves its own result selected — changed the selection and told nobody,
+    // and §7.1's two Pointer variants and §8's overlays went on showing the
+    // row for whatever had been selected before. This is also no more copying
+    // than before: one copy here instead of a `before` and an `after`.
     State before = m_state;
-    fn(m_state.doc, m_state.selection);
-    if (m_state.doc == before.doc && m_state.selection == before.selection)
+    State after = before;
+    fn(after.doc, after.selection);
+    if (after.doc == before.doc && after.selection == before.selection)
         return; // a no-op edit should not land an undo entry
-    State after = m_state;
     // An EditRun is a statement about the gesture the *user* is making, so it
     // outranks a key a mutator minted for its own internal grouping —
     // setPlacementSize numbers each call so a resize's two halves merge with
@@ -678,6 +691,219 @@ int Editor::createContour(const Contour &c)
             for (const Node &n : tier)
                 result.push_back(n.id);
             made += tier.size();
+        }
+        if (!result.isEmpty())
+            sel = result;
+    });
+    return made;
+}
+
+// ----------------------------------------------------------------- blends ---
+
+int Editor::createBlend(int firstId, int secondId, const Blend &settings)
+{
+    if (firstId <= 0 || secondId <= 0 || firstId == secondId)
+        return 0;
+    int made = 0;
+    apply(tr("Blend"), QString(), [&](Document &d, QVector<int> &sel) {
+        const Node *a = find(d, firstId);
+        const Node *b = find(d, secondId);
+        if (!a || !b || a->locked || b->locked)
+            return;
+        // Both have to be direct children of the same layer: the two end up in
+        // one group, and a group cannot straddle two layers or reach into
+        // another group. Which is also everything the Blend tool can hand us —
+        // hit-testing answers with top-level objects.
+        const NodeRef ra = locate(d, firstId);
+        const NodeRef rb = locate(d, secondId);
+        if (!ra.isValid() || !rb.isValid() || ra.page != rb.page || ra.layer != rb.layer
+            || ra.master != rb.master || ra.path.size() != 1 || rb.path.size() != 1)
+            return;
+
+        Node g;
+        g.type = NodeType::Group;
+        g.name = tr("Blend");
+        g.blend = settings;
+        g.blend.on = true;
+        g.blend.path.clear(); // a new blend is straight; Fit to Curve bends it
+        // The group takes the identity transform and the two keep their own, so
+        // blending never moves anything — the same rule as Group.
+        Node first = *a;
+        first.t = Geom::mul(parentTransform(d, firstId), first.t);
+        Node second = *b;
+        second.t = Geom::mul(parentTransform(d, secondId), second.t);
+        g.children = {first, second};
+
+        int ia = -1;
+        QVector<Node> *list = parentList(d, firstId, &ia);
+        int ib = -1;
+        parentList(d, secondId, &ib);
+        if (!list || ia < 0 || ib < 0)
+            return;
+        // The blend lands where the further-back of the two was, so it does not
+        // jump to the front of the layer on its way into existence. Removing
+        // the higher index first is what keeps the lower one valid.
+        const int at = qMin(ia, ib);
+        list->removeAt(qMax(ia, ib));
+        list->removeAt(at);
+        g.id = d.takeId();
+        list->insert(at, g);
+        sel = {g.id};
+        made = g.id;
+    });
+    return made;
+}
+
+const Node *Editor::selectedBlend() const
+{
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (n && n->isBlend())
+            return n;
+    }
+    return nullptr;
+}
+
+void Editor::mutateBlends(const QString &what, const QString &mergeKey,
+                          const std::function<void(Doc::Blend &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    apply(what, mergeKey, [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (n && n->isBlend())
+                fn(n->blend);
+        }
+    });
+}
+
+void Editor::setBlendSteps(int steps)
+{
+    const int want = qBound(1, steps, 200);
+    mutateBlends(tr("Blend Steps"), QStringLiteral("blend-steps"),
+                 [want](Blend &b) { b.steps = want; });
+}
+
+void Editor::setBlendProfile(bool position, const Easing &e)
+{
+    mutateBlends(position ? tr("Position Profile") : tr("Attribute Profile"), QString(),
+                 [position, e](Blend &b) {
+                     if (position)
+                         b.position = e;
+                     else
+                         b.attribute = e;
+                 });
+}
+
+void Editor::setBlendColourSpace(Blend::Space s)
+{
+    mutateBlends(tr("Colour Blend Type"), QString(), [s](Blend &b) { b.colour = s; });
+}
+
+void Editor::setBlendLine(bool on)
+{
+    mutateBlends(tr("Blend line"), QString(), [on](Blend &b) { b.line = on; });
+}
+
+void Editor::reverseBlend()
+{
+    const QVector<int> ids = m_state.selection;
+    apply(tr("Reverse Blend"), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (n && n->isBlend())
+                std::swap(n->children[0], n->children[1]);
+        }
+    });
+}
+
+bool Editor::fitBlendToCurve()
+{
+    const QVector<int> ids = m_state.selection;
+    bool fitted = false;
+    apply(tr("Fit Blend to Curve"), QString(), [&](Document &d, QVector<int> &sel) {
+        int blendId = 0;
+        int curveId = 0;
+        for (int id : ids) {
+            const Node *n = find(d, id);
+            if (!n)
+                continue;
+            if (!blendId && n->isBlend())
+                blendId = id;
+            else if (!curveId && (n->type == NodeType::Line || n->type == NodeType::Path))
+                curveId = id;
+        }
+        if (!blendId || !curveId)
+            return;
+
+        bool invertible = false;
+        const QTransform host = worldTransform(d, blendId).inverted(&invertible);
+        if (!invertible)
+            return;
+        const Node *curve = find(d, curveId);
+        // The curve is stored in the blend group's own local space, because
+        // that is the space the steps are generated in. Store it in world
+        // space and the blend would come adrift the moment the group moved.
+        const QPainterPath local =
+                Geom::mul(host, worldTransform(d, curveId)).map(curve->path());
+        if (local.length() <= 1e-6)
+            return;
+
+        Node *g = find(d, blendId);
+        g->blend.path = Curve::fromPainterPath(local);
+        // The two ends go on the two ends of the curve. Without that the blend
+        // would start and finish off the line it is supposed to be fitted to,
+        // and the first and last steps would jump.
+        for (int i = 0; i < 2; ++i) {
+            Node &child = g->children[i];
+            const QPointF want = local.pointAtPercent(i == 0 ? 0.0 : 1.0);
+            const QPointF have = child.t.mapRect(child.localBounds()).center();
+            child.t = Geom::mul(Geom::translate(want.x() - have.x(), want.y() - have.y()),
+                                child.t);
+        }
+
+        // The curve goes last, and nothing above touches `g` afterwards: it
+        // points into the very list this removal shuffles.
+        int idx = -1;
+        if (QVector<Node> *list = parentList(d, curveId, &idx))
+            list->removeAt(idx);
+        sel = {blendId};
+        fitted = true;
+    });
+    return fitted;
+}
+
+int Editor::releaseBlend()
+{
+    const QVector<int> ids = m_state.selection;
+    int made = 0;
+    apply(tr("Release Blend"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<int> result;
+        for (int id : ids) {
+            Node *g = find(d, id);
+            if (!g || !g->isBlend())
+                continue;
+            QVector<Node> steps = blendSteps(*g);
+            int at = 1;
+            for (Node &s : steps) {
+                // A generated step has no id and is locked; a released one is
+                // an object like any other, and that is the whole difference.
+                s.id = d.takeId();
+                s.locked = false;
+                s.name = tr("Blend step %1").arg(at++);
+            }
+            QVector<Node> members;
+            members.push_back(g->children.at(0));
+            members += steps;
+            members.push_back(g->children.at(1));
+            g->children = members;
+            // Released, so no longer a blend: the group stays, because the
+            // steps were one object a moment ago and scattering them across
+            // the layer would be a surprise.
+            g->blend = Blend();
+            g->name = tr("Released Blend");
+            made += steps.size();
+            result.push_back(g->id);
         }
         if (!result.isEmpty())
             sel = result;

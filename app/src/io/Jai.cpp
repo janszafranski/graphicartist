@@ -546,6 +546,28 @@ QVector<PathCmd> cmdsFrom(const QJsonArray &a)
     return out;
 }
 
+QJsonObject easingJson(const Doc::Easing &e)
+{
+    return QJsonObject{{QStringLiteral("preset"), e.preset},
+                       {QStringLiteral("c1"), QJsonArray{e.c1.x(), e.c1.y()}},
+                       {QStringLiteral("c2"), QJsonArray{e.c2.x(), e.c2.y()}}};
+}
+
+Doc::Easing easingFrom(const QJsonObject &o)
+{
+    // The preset carries the control points for every preset but Custom…, so a
+    // file written by a build with different curves still eases the way that
+    // build meant — and an unknown name reads as Linear rather than failing.
+    Doc::Easing e = Doc::Easing::fromPreset(o.value(QStringLiteral("preset")).toString());
+    const QJsonArray c1 = o.value(QStringLiteral("c1")).toArray();
+    const QJsonArray c2 = o.value(QStringLiteral("c2")).toArray();
+    if (c1.size() == 2)
+        e.c1 = QPointF(c1.at(0).toDouble(), c1.at(1).toDouble());
+    if (c2.size() == 2)
+        e.c2 = QPointF(c2.at(0).toDouble(), c2.at(1).toDouble());
+    return e;
+}
+
 QJsonObject nodeJson(const Node &n);
 
 QJsonArray nodesJson(const QVector<Node> &nodes)
@@ -624,6 +646,18 @@ QJsonObject nodeJson(const Node &n)
         break;
     case NodeType::Group:
         o.insert(QStringLiteral("children"), nodesJson(n.children));
+        // §H. Only written when the group is a blend, so every ordinary group
+        // writes exactly the bytes it did before (FORMATS §27.6).
+        if (n.blend.on) {
+            QJsonObject b{{QStringLiteral("steps"), n.blend.steps},
+                          {QStringLiteral("position"), easingJson(n.blend.position)},
+                          {QStringLiteral("attribute"), easingJson(n.blend.attribute)},
+                          {QStringLiteral("colour"), Doc::blendSpaceName(n.blend.colour)},
+                          {QStringLiteral("line"), n.blend.line}};
+            if (!n.blend.path.isEmpty())
+                b.insert(QStringLiteral("path"), cmdsJson(n.blend.path));
+            o.insert(QStringLiteral("blend"), b);
+        }
         break;
     }
     if (!n.clip.isEmpty())
@@ -732,6 +766,25 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         break;
     case NodeType::Group:
         n.children = nodesFrom(o.value(QStringLiteral("children")).toArray(), warnings);
+        if (o.contains(QStringLiteral("blend"))) {
+            const QJsonObject b = o.value(QStringLiteral("blend")).toObject();
+            n.blend.on = true;
+            n.blend.steps = qBound(1, b.value(QStringLiteral("steps")).toInt(5), 200);
+            n.blend.position = easingFrom(b.value(QStringLiteral("position")).toObject());
+            n.blend.attribute = easingFrom(b.value(QStringLiteral("attribute")).toObject());
+            // An unknown colour type reads as RGB rather than as an error, for
+            // the same reason an unknown easing preset reads as Linear: a file
+            // from a later build should open.
+            Doc::blendSpaceFromName(b.value(QStringLiteral("colour")).toString(),
+                                    &n.blend.colour);
+            n.blend.line = b.value(QStringLiteral("line")).toBool(true);
+            n.blend.path = cmdsFrom(b.value(QStringLiteral("path")).toArray());
+            if (n.children.size() != 2 && warnings) {
+                warnings->append(QStringLiteral("a blend with %1 object(s) rather than two opened "
+                                                "as an ordinary group")
+                                         .arg(n.children.size()));
+            }
+        }
         break;
     }
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());

@@ -10,6 +10,7 @@
 // smoke test.
 
 #include "doc/Anim.h"
+#include "doc/Blend.h"
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
@@ -427,6 +428,19 @@ private slots:
     void createContourTiersTheStepsAndStacksThemSoEachShows();
     void aContourOnTextFollowsItsGlyphsAndNotItsBox();
     void anInsideContourWiderThanTheShapeMakesNothing();
+
+    // ------------------------------------------------------- blends (§H) ---
+    void aBlendStoresTwoObjectsAndGeneratesTheRest();
+    void blendStepsRunBetweenTheTwoObjects();
+    void theTwoProfilesDriveDifferentThings();
+    void differentShapesMorphTheirOutlines();
+    void theColourBlendTypeDecidesWhichWayRoundTheHueGoes();
+    void blendLineOffKeepsTheFirstObjectsStroke();
+    void reverseBlendSwapsTheEnds();
+    void aClickOnAGeneratedStepPicksUpTheBlend();
+    void fitBlendToCurveStringsTheStepsAlongItAndGrowsTheBounds();
+    void releasingABlendChangesNothingYouCanSee();
+    void aBlendRoundTripsAndAnOrdinaryGroupIsUnchanged();
 
     // -------------------------------------------------------- animation ---
     void everyEasingPresetRampsFromZeroToOne();
@@ -4997,6 +5011,549 @@ void EngineTest::anInsideContourWiderThanTheShapeMakesNothing()
     QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
 }
 
+// ----------------------------------------------------------------- blends ---
+// FORMATS §27. A blend is two objects and a settings field; everything between
+// them is generated, which is what each of these is really about.
+
+namespace {
+
+/** Two rectangles 400px apart, blended. The ids come back so a case can reach
+ *  either end, and the blend is the selection on the way out. */
+struct Blended
+{
+    Editor ed;
+    int firstId = 0;
+    int secondId = 0;
+    int blendId = 0;
+};
+
+void makeBlend(Blended &b, int steps = 3, const QColor &from = QColor(Qt::red),
+               const QColor &to = QColor(Qt::blue))
+{
+    Node a = rect(0, 0, 100, 100);
+    a.fill = Paint::solid(from);
+    a.stroke.paint = Paint::none();
+    b.firstId = b.ed.addNode(a, QStringLiteral("A"));
+
+    Node z = rect(400, 0, 100, 100);
+    z.fill = Paint::solid(to);
+    z.stroke.paint = Paint::none();
+    b.secondId = b.ed.addNode(z, QStringLiteral("B"));
+
+    Blend settings;
+    settings.steps = steps;
+    b.blendId = b.ed.createBlend(b.firstId, b.secondId, settings);
+}
+
+const Node *blendNode(const Blended &b)
+{
+    return find(b.ed.doc(), b.blendId);
+}
+
+/** The centre of a node in its parent's space. */
+QPointF centreOf(const Node &n)
+{
+    return n.t.mapRect(n.localBounds()).center();
+}
+
+QImage renderPage(const Document &d, QSize size)
+{
+    QImage img(size, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    Scene::paintArtwork(&p, d, QTransform());
+    p.end();
+    return img;
+}
+
+} // namespace
+
+void EngineTest::aBlendStoresTwoObjectsAndGeneratesTheRest()
+{
+    Blended b;
+    makeBlend(b, 7);
+    QVERIFY(b.blendId);
+
+    // The two objects that went in are the only two in the document. If the
+    // steps were stored this would be nine.
+    const Node *g = blendNode(b);
+    QVERIFY(g);
+    QVERIFY(g->isBlend());
+    QCOMPARE(g->children.size(), 2);
+    QCOMPARE(g->children.at(0).id, b.firstId);
+    QCOMPARE(g->children.at(1).id, b.secondId);
+    QCOMPARE(b.ed.doc().pages[0].layers[0].children.size(), 1);
+
+    // And they are generated, seven of them, with no identity of their own —
+    // nothing can select one, nothing can write one to a file.
+    const QVector<Node> steps = blendSteps(*g);
+    QCOMPARE(steps.size(), 7);
+    for (const Node &s : steps) {
+        QCOMPARE(s.id, 0);
+        QVERIFY(s.locked);
+    }
+
+    // The step count is one integer in the file, not a count of objects: going
+    // from 7 steps to 120 must not grow the document.
+    const qsizetype small = Jai::write(b.ed.doc(), {}).size();
+    b.ed.setBlendSteps(120);
+    QCOMPARE(blendSteps(*blendNode(b)).size(), 120);
+    const qsizetype large = Jai::write(b.ed.doc(), {}).size();
+    QVERIFY2(qAbs(large - small) < 64,
+             qPrintable(QStringLiteral("120 steps grew the file by %1 bytes over 7 — the steps "
+                                       "are being stored")
+                                .arg(large - small)));
+
+    // Out of range is clamped rather than refused, and 0 steps is not a blend.
+    b.ed.setBlendSteps(0);
+    QCOMPARE(blendNode(b)->blend.steps, 1);
+    b.ed.setBlendSteps(9999);
+    QCOMPARE(blendNode(b)->blend.steps, 200);
+}
+
+void EngineTest::blendStepsRunBetweenTheTwoObjects()
+{
+    Blended b;
+    makeBlend(b, 3);
+    const QVector<Node> steps = blendSteps(*blendNode(b));
+    QCOMPARE(steps.size(), 3);
+
+    // Three steps between x=50 and x=450 land on the quarters: 150, 250, 350.
+    // The *interval* matters as much as the positions — a generator that put
+    // its steps at 0, 1/3, 2/3 would stack the first one on top of object A.
+    const qreal want[3] = {150, 250, 350};
+    for (int i = 0; i < 3; ++i) {
+        QVERIFY2(nearly(centreOf(steps.at(i)).x(), want[i], 0.01),
+                 qPrintable(QStringLiteral("step %1 is at x=%2, wanted %3")
+                                    .arg(i)
+                                    .arg(centreOf(steps.at(i)).x())
+                                    .arg(want[i])));
+        QVERIFY(nearly(centreOf(steps.at(i)).y(), 50, 0.01));
+    }
+
+    // And the colour ramps with them: red to blue, so the middle step is the
+    // halfway mix and the ends lean to their own ends.
+    QCOMPARE(steps.at(1).fill.colour, QColor(128, 0, 128));
+    QVERIFY(steps.at(0).fill.colour.red() > steps.at(2).fill.colour.red());
+    QVERIFY(steps.at(0).fill.colour.blue() < steps.at(2).fill.colour.blue());
+}
+
+void EngineTest::theTwoProfilesDriveDifferentThings()
+{
+    // g. 134: the Position Profile is the rate, the Attribute Profile is the
+    // transform and the blend. Easing one must not move what the other drives,
+    // which is the whole reason there are two drop-downs and not one.
+    Blended b;
+    makeBlend(b, 3);
+    const QVector<Node> linear = blendSteps(*blendNode(b));
+
+    b.ed.setBlendProfile(true, Easing::fromPreset(QStringLiteral("Ease In")));
+    const QVector<Node> eased = blendSteps(*blendNode(b));
+    // Ease In starts slow, so the first step has not got as far along.
+    QVERIFY2(centreOf(eased.at(0)).x() < centreOf(linear.at(0)).x() - 5,
+             qPrintable(QStringLiteral("Ease In on the position left step 0 at x=%1, linear had "
+                                       "it at x=%2")
+                                .arg(centreOf(eased.at(0)).x())
+                                .arg(centreOf(linear.at(0)).x())));
+    // …and the colours are untouched, because that is the other profile's job.
+    for (int i = 0; i < 3; ++i)
+        QCOMPARE(eased.at(i).fill.colour, linear.at(i).fill.colour);
+
+    // The other way round: the attribute profile moves the colour and leaves
+    // every position exactly where it was.
+    b.ed.setBlendProfile(true, Easing::fromPreset(QStringLiteral("Linear")));
+    b.ed.setBlendProfile(false, Easing::fromPreset(QStringLiteral("Ease In")));
+    const QVector<Node> attr = blendSteps(*blendNode(b));
+    for (int i = 0; i < 3; ++i)
+        QVERIFY(nearly(centreOf(attr.at(i)).x(), centreOf(linear.at(i)).x(), 0.01));
+    QVERIFY2(attr.at(0).fill.colour.red() > linear.at(0).fill.colour.red() + 10,
+             qPrintable(QStringLiteral("Ease In on the attributes left step 0 at %1, linear had "
+                                       "%2")
+                                .arg(attr.at(0).fill.colour.name(),
+                                     linear.at(0).fill.colour.name())));
+}
+
+void EngineTest::differentShapesMorphTheirOutlines()
+{
+    // g. 134's second illustration: a blend between two *different* shapes
+    // morphs one into the other. A rectangle and an ellipse have no shared
+    // control structure, so this is the resampling path (FORMATS §27.3).
+    Editor ed;
+    Node a = rect(0, 0, 200, 100);
+    a.stroke.width = 3;
+    // Scaled 2×, so the step's stroke has to carry the baked transform: a
+    // morph bakes both objects' matrices into the geometry, and a width left
+    // in the source object's local units comes out visibly thin.
+    a.t = Geom::scale(2, 2);
+    const int aId = ed.addNode(a, QStringLiteral("Rect"));
+
+    Node z;
+    z.type = NodeType::Ellipse;
+    z.w = 200;
+    z.h = 100;
+    z.t = Geom::translate(800, 0);
+    z.stroke.width = 3;
+    const int zId = ed.addNode(z, QStringLiteral("Ellipse"));
+
+    Blend settings;
+    settings.steps = 19;
+    const int blendId = ed.createBlend(aId, zId, settings);
+    QVERIFY(blendId);
+
+    const QVector<Node> steps = blendSteps(*find(ed.doc(), blendId));
+    QCOMPARE(steps.size(), 19);
+
+    const QRectF boxA = Geom::mapRect(a.t, a.localBounds());
+    const QRectF boxZ = Geom::mapRect(z.t, z.localBounds());
+    for (const Node &s : steps) {
+        // A rectangle-to-ellipse in-between is neither, so it is a path.
+        QCOMPARE(s.type, NodeType::Path);
+        QVERIFY2(s.cmds.size() > 3,
+                 qPrintable(QStringLiteral("a morphed step has %1 commands").arg(s.cmds.size())));
+        // Every step's width is between the two, which is what rules out a
+        // generator that quietly kept one end's geometry.
+        const QRectF box = Geom::mapRect(s.t, s.localBounds());
+        QVERIFY2(box.width() <= qMax(boxA.width(), boxZ.width()) + 1
+                         && box.width() >= qMin(boxA.width(), boxZ.width()) - 1,
+                 qPrintable(QStringLiteral("a step is %1 wide, outside %2..%3")
+                                    .arg(box.width())
+                                    .arg(qMin(boxA.width(), boxZ.width()))
+                                    .arg(qMax(boxA.width(), boxZ.width()))));
+    }
+
+    // The ends converge on the real objects: with nineteen steps the first is
+    // 5% of the way and its box is within a few px of A's own.
+    const QRectF first = Geom::mapRect(steps.first().t, steps.first().localBounds());
+    const QRectF last = Geom::mapRect(steps.last().t, steps.last().localBounds());
+    QVERIFY2(qAbs(first.width() - boxA.width()) < 25,
+             qPrintable(QStringLiteral("the first step is %1 wide and A is %2")
+                                .arg(first.width())
+                                .arg(boxA.width())));
+    QVERIFY2(qAbs(last.width() - boxZ.width()) < 25,
+             qPrintable(QStringLiteral("the last step is %1 wide and B is %2")
+                                .arg(last.width())
+                                .arg(boxZ.width())));
+
+    // A is scaled 2× and B is not, so the apparent widths are 6 and 3 and the
+    // middle step has to be near 4.5. In its local units, because the morph
+    // left it no transform but a translation.
+    const qreal mid = steps.at(9).stroke.width;
+    QVERIFY2(mid > 4.0 && mid < 5.0,
+             qPrintable(QStringLiteral("the middle step's stroke is %1, wanted ~4.5 — the baked "
+                                       "transform is not in the width")
+                                .arg(mid)));
+
+    // And the area really does change shape rather than just resize: an
+    // ellipse covers π/4 of its box and a rectangle all of it, so the last
+    // step must cover visibly less of its own box than the first.
+    const auto coverage = [](const Node &n) {
+        const QPainterPath p = n.path();
+        const QRectF box = p.boundingRect();
+        if (box.isEmpty())
+            return 0.0;
+        int inside = 0;
+        for (int y = 0; y < 40; ++y) {
+            for (int x = 0; x < 40; ++x) {
+                const QPointF at(box.x() + box.width() * (x + 0.5) / 40,
+                                 box.y() + box.height() * (y + 0.5) / 40);
+                if (p.contains(at))
+                    ++inside;
+            }
+        }
+        return inside / 1600.0;
+    };
+    const qreal coverFirst = coverage(steps.first());
+    const qreal coverLast = coverage(steps.last());
+    QVERIFY2(coverFirst > coverLast + 0.15,
+             qPrintable(QStringLiteral("the first step covers %1 of its box and the last %2 — "
+                                       "the outline is not morphing")
+                                .arg(coverFirst)
+                                .arg(coverLast)));
+}
+
+void EngineTest::theColourBlendTypeDecidesWhichWayRoundTheHueGoes()
+{
+    // §7.21 #4. Red to green is a third of the hue circle one way and
+    // two-thirds the other, so the three settings have to put the midpoint in
+    // three different places — through yellow, through blue, or through the
+    // middle of the RGB cube, which is none of those.
+    const QColor red(Qt::red);
+    const QColor green(0, 255, 0);
+
+    const auto midColour = [&](Blend::Space space) {
+        Blended b;
+        makeBlend(b, 1, red, green);
+        b.ed.setBlendColourSpace(space);
+        const QVector<Node> steps = blendSteps(*blendNode(b));
+        return steps.at(0).fill.colour;
+    };
+
+    const QColor rgb = midColour(Blend::Rgb);
+    QCOMPARE(rgb, QColor(128, 128, 0)); // straight down the cube: olive
+
+    const QColor shortWay = midColour(Blend::HslShort).toHsl();
+    const QColor longWay = midColour(Blend::HslLong).toHsl();
+    // The short arc from 0° to 120° passes 60°, which is yellow.
+    QVERIFY2(qAbs(shortWay.hslHue() - 60) <= 4,
+             qPrintable(QStringLiteral("HSL short landed on hue %1, wanted 60")
+                                .arg(shortWay.hslHue())));
+    // The long way round goes the other direction through 240°, which is blue.
+    QVERIFY2(qAbs(longWay.hslHue() - 240) <= 4,
+             qPrintable(QStringLiteral("HSL long landed on hue %1, wanted 240")
+                                .arg(longWay.hslHue())));
+    // Both HSL walks keep the saturation the RGB one throws away.
+    QVERIFY(shortWay.hslSaturation() > 200);
+    QVERIFY(longWay.hslSaturation() > 200);
+}
+
+void EngineTest::blendLineOffKeepsTheFirstObjectsStroke()
+{
+    Editor ed;
+    Node a = rect(0, 0, 100, 100);
+    a.stroke.width = 2;
+    a.stroke.paint = Paint::solid(QColor(Qt::red));
+    const int aId = ed.addNode(a, QStringLiteral("A"));
+
+    Node z = rect(400, 0, 100, 100);
+    z.stroke.width = 22;
+    z.stroke.paint = Paint::solid(QColor(Qt::blue));
+    const int zId = ed.addNode(z, QStringLiteral("B"));
+
+    Blend settings;
+    settings.steps = 1;
+    const int blendId = ed.createBlend(aId, zId, settings);
+    QVERIFY(blendId);
+
+    // On: the one step sits halfway on both counts.
+    const Node mid = blendSteps(*find(ed.doc(), blendId)).at(0);
+    QVERIFY(nearly(mid.stroke.width, 12.0, 0.01));
+    QCOMPARE(mid.stroke.paint.colour, QColor(128, 0, 128));
+
+    // Off: §7.21 #5 says the line does not blend, so the step keeps A's.
+    ed.setBlendLine(false);
+    const Node kept = blendSteps(*find(ed.doc(), blendId)).at(0);
+    QVERIFY(nearly(kept.stroke.width, 2.0, 0.01));
+    QCOMPARE(kept.stroke.paint.colour, QColor(Qt::red));
+    // The fill still blends: the toggle is about the line and nothing else.
+    QCOMPARE(kept.fill.colour, mid.fill.colour);
+}
+
+void EngineTest::reverseBlendSwapsTheEnds()
+{
+    Blended b;
+    makeBlend(b, 3);
+    const QColor before = blendSteps(*blendNode(b)).at(0).fill.colour;
+
+    b.ed.reverseBlend();
+    const Node *g = blendNode(b);
+    QCOMPARE(g->children.at(0).id, b.secondId);
+    QCOMPARE(g->children.at(1).id, b.firstId);
+
+    // The step nearest the start of the blend now leans the other way, and the
+    // positions are unchanged: reversing swaps which end is which, it does not
+    // move anything.
+    const QVector<Node> after = blendSteps(*g);
+    QVERIFY(after.at(0).fill.colour.blue() > before.blue());
+    QVERIFY(nearly(centreOf(after.at(0)).x(), 350, 0.01));
+    QVERIFY(nearly(centreOf(after.at(2)).x(), 150, 0.01));
+
+    // And undo puts it back, because a swap is an edit like any other.
+    b.ed.undoStack()->undo();
+    QCOMPARE(blendNode(b)->children.at(0).id, b.firstId);
+}
+
+void EngineTest::aClickOnAGeneratedStepPicksUpTheBlend()
+{
+    Blended b;
+    makeBlend(b, 3);
+    const QVector<Node> steps = blendSteps(*blendNode(b));
+
+    // The middle step is at x=250, which is clear of both real objects. Most
+    // of what a blend puts on screen is its steps, so a hit test that only
+    // asked the two children would leave the middle of a blend unclickable.
+    QCOMPARE(Scene::hitTest(b.ed.doc(), centreOf(steps.at(1)), 4, 1.0), b.blendId);
+    // Both ends answer with the blend too: it selects as a unit.
+    QCOMPARE(Scene::hitTest(b.ed.doc(), QPointF(50, 50), 4, 1.0), b.blendId);
+    QCOMPARE(Scene::hitTest(b.ed.doc(), QPointF(450, 50), 4, 1.0), b.blendId);
+    // And the gaps between the steps are still empty paper.
+    QCOMPARE(Scene::hitTest(b.ed.doc(), QPointF(250, 400), 4, 1.0), 0);
+}
+
+void EngineTest::fitBlendToCurveStringsTheStepsAlongItAndGrowsTheBounds()
+{
+    Blended b;
+    makeBlend(b, 5);
+    const QRectF straight = worldBounds(b.ed.doc(), b.blendId);
+
+    // An arc that bulges 300px below the straight line between the two ends.
+    Node curve;
+    curve.type = NodeType::Path;
+    curve.cmds << cmd('M', QPointF(0, 0))
+               << cubic(QPointF(150, 400), QPointF(350, 400), QPointF(500, 0));
+    curve.t = Geom::translate(50, 50);
+    curve.fill = Paint::none();
+    const int curveId = b.ed.addNode(curve, QStringLiteral("Arc"));
+
+    b.ed.setSelection({b.blendId, curveId});
+    QVERIFY(b.ed.fitBlendToCurve());
+
+    // The curve is consumed into the blend, so the layer is back to one object.
+    QCOMPARE(b.ed.doc().pages[0].layers[0].children.size(), 1);
+    const Node *g = blendNode(b);
+    QVERIFY(g);
+    QVERIFY(!g->blend.path.isEmpty());
+
+    // Every step's centre is on the curve, and the two ends are on its ends.
+    Node carrier;
+    carrier.type = NodeType::Path;
+    carrier.cmds = g->blend.path;
+    const QPainterPath path = carrier.path();
+    const auto distanceToPath = [&path](QPointF at) {
+        qreal best = 1e9;
+        for (int i = 0; i <= 400; ++i)
+            best = qMin(best, QLineF(at, path.pointAtPercent(i / 400.0)).length());
+        return best;
+    };
+    for (const Node &s : blendSteps(*g)) {
+        const qreal off = distanceToPath(centreOf(s));
+        QVERIFY2(off < 2.0,
+                 qPrintable(QStringLiteral("a step sits %1px off the curve").arg(off)));
+    }
+    QVERIFY(nearly(centreOf(g->children.at(0)), path.pointAtPercent(0), 0.5));
+    QVERIFY(nearly(centreOf(g->children.at(1)), path.pointAtPercent(1), 0.5));
+
+    // And the group's bounds grew to hold them. Without this the marquee gets
+    // the wrong box and culling throws away artwork that is on screen.
+    const QRectF fitted = worldBounds(b.ed.doc(), b.blendId);
+    QVERIFY2(fitted.bottom() > straight.bottom() + 100,
+             qPrintable(QStringLiteral("the fitted blend's bounds end at y=%1 and the straight "
+                                       "one's at y=%2 — the steps are not being measured")
+                                .arg(fitted.bottom())
+                                .arg(straight.bottom())));
+    for (const Node &s : blendSteps(*g)) {
+        QVERIFY2(fitted.adjusted(-1, -1, 1, 1)
+                         .contains(Geom::mapRect(Geom::mul(worldTransform(b.ed.doc(), b.blendId),
+                                                           s.t),
+                                                 s.localBounds())),
+                 "a generated step falls outside the blend's own world bounds");
+    }
+
+    // It needs both halves of the selection and says so when it has one.
+    b.ed.setSelection({b.blendId});
+    QVERIFY(!b.ed.fitBlendToCurve());
+}
+
+void EngineTest::releasingABlendChangesNothingYouCanSee()
+{
+    Blended b;
+    makeBlend(b, 6);
+    const QSize size(560, 160);
+    const QImage live = renderPage(b.ed.doc(), size);
+
+    QCOMPARE(b.ed.releaseBlend(), 6);
+    const Node *g = blendNode(b);
+    QVERIFY(g);
+    // Released: a plain group of eight real objects, generating nothing.
+    QVERIFY(!g->isBlend());
+    QCOMPARE(g->children.size(), 8);
+    QVERIFY(blendSteps(*g).isEmpty());
+    for (const Node &c : g->children) {
+        QVERIFY(c.id != 0);
+        QVERIFY(!c.locked);
+    }
+    QCOMPARE(g->children.at(0).id, b.firstId);
+    QCOMPARE(g->children.at(7).id, b.secondId);
+
+    // The whole point of Release: the picture is the same one. A bake that
+    // moved the artwork would be a bake nobody could trust.
+    const QImage baked = renderPage(b.ed.doc(), size);
+    QCOMPARE(baked, live);
+
+    // Releasing twice does nothing, and undo brings the live blend back.
+    QCOMPARE(b.ed.releaseBlend(), 0);
+    b.ed.undoStack()->undo();
+    QVERIFY(blendNode(b)->isBlend());
+    QCOMPARE(renderPage(b.ed.doc(), size), live);
+}
+
+void EngineTest::aBlendRoundTripsAndAnOrdinaryGroupIsUnchanged()
+{
+    Blended b;
+    makeBlend(b, 11);
+    b.ed.setBlendColourSpace(Blend::HslLong);
+    b.ed.setBlendLine(false);
+    b.ed.setBlendProfile(true, Easing::fromPreset(QStringLiteral("Ease Both")));
+    b.ed.setBlendProfile(false, Easing::fromPreset(QStringLiteral("Ease Out")));
+
+    Node curve;
+    curve.type = NodeType::Path;
+    curve.cmds << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(400, 120));
+    curve.t = Geom::translate(50, 50);
+    const int curveId = b.ed.addNode(curve, QStringLiteral("Line"));
+    b.ed.setSelection({b.blendId, curveId});
+    QVERIFY(b.ed.fitBlendToCurve());
+
+    QStringList warnings;
+    QString error;
+    Document back;
+    QVERIFY(Jai::read(Jai::write(b.ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+
+    const Node *before = blendNode(b);
+    const Node *after = find(back, b.blendId);
+    QVERIFY(after);
+    QVERIFY(after->isBlend());
+    QCOMPARE(after->blend.steps, before->blend.steps);
+    QCOMPARE(after->blend.colour, Blend::HslLong);
+    QCOMPARE(after->blend.line, false);
+    QCOMPARE(after->blend.position.preset, QStringLiteral("Ease Both"));
+    QCOMPARE(after->blend.attribute.preset, QStringLiteral("Ease Out"));
+    QCOMPARE(after->blend.path.size(), before->blend.path.size());
+    // The generated steps come out the same on the far side, which is the real
+    // claim: the file carries enough to rebuild them and nothing more.
+    const QVector<Node> here = blendSteps(*before);
+    const QVector<Node> there = blendSteps(*after);
+    QCOMPARE(there.size(), here.size());
+    for (int i = 0; i < here.size(); ++i) {
+        QVERIFY(nearly(centreOf(here.at(i)), centreOf(there.at(i)), 1e-6));
+        QCOMPARE(there.at(i).fill.colour, here.at(i).fill.colour);
+    }
+
+    // An ordinary group writes no `blend` key at all, so every drawing made
+    // before this section writes exactly the bytes it wrote then.
+    Editor plain;
+    const int p1 = plain.addNode(rect(0, 0, 40, 40), QStringLiteral("One"));
+    const int p2 = plain.addNode(rect(60, 0, 40, 40), QStringLiteral("Two"));
+    plain.setSelection({p1, p2});
+    plain.groupSelection();
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"blend\""),
+             "an ordinary group wrote a blend field");
+
+    // And a blend that arrives holding the wrong number of objects degrades to
+    // an ordinary group rather than leaving the generator to guess, and says
+    // so in the warnings.
+    Document malformed = b.ed.doc();
+    Node *g = find(malformed, b.blendId);
+    QVERIFY(g);
+    Node spare = rect(0, 0, 10, 10);
+    spare.id = malformed.takeId();
+    g->children.push_back(spare);
+    Document broken;
+    QStringList complaints;
+    QVERIFY(Jai::read(Jai::write(malformed, {}), &broken, nullptr, &error, &complaints));
+    QVERIFY2(complaints.join(QStringLiteral(" ")).contains(QStringLiteral("blend")),
+             qPrintable(QStringLiteral("no warning about the malformed blend: %1")
+                                .arg(complaints.join(QStringLiteral("; ")))));
+    const Node *odd = find(broken, b.blendId);
+    QVERIFY(odd);
+    QVERIFY(!odd->isBlend());
+    QVERIFY(blendSteps(*odd).isEmpty());
+}
+
 // -------------------------------------------------------------- animation ---
 // FORMATS §21. A frame is a Page, tweening matches by id, easing is per
 // attribute, and the GIF's delays are centiseconds with the error carried.
@@ -6381,6 +6938,11 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     setUpBench(ids);
     const Bench &b = ids; // the bench is rebuilt per row, but the ids are stable
     const QString linkPng = tempPng(QStringLiteral("census-link.png"), Qt::blue);
+    // Six of the blend rows need a blend to act on, and creating one leaves it
+    // selected — which is what every one of them then works through.
+    const std::function<void(Editor &)> blended = [&](Editor &e) {
+        e.createBlend(b.rectId, b.ellipseId, Doc::Blend());
+    };
 
     const QVector<Census> table = {
         // ---------------------------------------------------- selection ---
@@ -6448,6 +7010,28 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              c.steps = 3;
              e.createContour(c);
          }},
+
+        // ------------------------------------------------------- blends ---
+        // The generated steps are not in the file, so what each of these
+        // changes is the blend's settings — which is exactly the point of
+        // measuring the *bytes*: a step count that wrote 200 objects would
+        // show up here as a very large diff rather than as one integer.
+        {"createBlend", Undoable,
+         [&](Editor &e) { QVERIFY(e.createBlend(b.rectId, b.ellipseId, Doc::Blend())); }},
+        {"setBlendSteps", Undoable, [](Editor &e) { e.setBlendSteps(9); }, blended},
+        {"setBlendProfile", Undoable,
+         [](Editor &e) { e.setBlendProfile(true, Easing::fromPreset(QStringLiteral("Ease In"))); },
+         blended},
+        {"setBlendColourSpace", Undoable,
+         [](Editor &e) { e.setBlendColourSpace(Blend::HslLong); }, blended},
+        {"setBlendLine", Undoable, [](Editor &e) { e.setBlendLine(false); }, blended},
+        {"reverseBlend", Undoable, [](Editor &e) { e.reverseBlend(); }, blended},
+        {"fitBlendToCurve", Undoable, [](Editor &e) { QVERIFY(e.fitBlendToCurve()); },
+         [&](Editor &e) {
+             e.createBlend(b.rectId, b.ellipseId, Doc::Blend());
+             e.setSelection({e.selection().value(0), b.pathId});
+         }},
+        {"releaseBlend", Undoable, [](Editor &e) { QVERIFY(e.releaseBlend() > 0); }, blended},
 
         // --------------------------------------------------------- text ---
         {"editText", Undoable,

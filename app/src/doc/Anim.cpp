@@ -1,5 +1,7 @@
 #include "Anim.h"
 
+#include "Blend.h"
+
 #include "geom/Geom.h"
 
 #include <QHash>
@@ -25,55 +27,10 @@ QPointF lerp(QPointF a, QPointF b, qreal u)
     return QPointF(lerp(a.x(), b.x(), u), lerp(a.y(), b.y(), u));
 }
 
-/** The short way round. 350° → 10° is +20°, not −340° (FORMATS §21.3). */
-qreal lerpAngle(qreal a, qreal b, qreal u)
-{
-    qreal delta = std::fmod(b - a + 540.0, 360.0) - 180.0;
-    return a + delta * u;
-}
-
-QColor lerp(const QColor &a, const QColor &b, qreal u)
-{
-    const auto mix = [u](int x, int y) { return qRound(lerp(x, y, u)); };
-    return QColor(mix(a.red(), b.red()), mix(a.green(), b.green()), mix(a.blue(), b.blue()),
-                  mix(a.alpha(), b.alpha()));
-}
-
 qreal ease(const Node &n, const QString &attribute, qreal u)
 {
     const auto it = n.easing.constFind(attribute);
     return it == n.easing.cend() ? u : it->at(u);
-}
-
-/** Two paths can morph only when they have the same command structure. */
-bool sameStructure(const QVector<PathCmd> &a, const QVector<PathCmd> &b)
-{
-    if (a.size() != b.size())
-        return false;
-    for (int i = 0; i < a.size(); ++i) {
-        if (a.at(i).k != b.at(i).k)
-            return false;
-    }
-    return true;
-}
-
-Paint blendPaint(const Paint &a, const Paint &b, qreal uColour, qreal uAlpha)
-{
-    Paint out = a;
-    if (a.kind != b.kind)
-        return out; // a gradient cannot become a solid halfway
-    out.colour = lerp(a.colour, b.colour, uColour);
-    out.alpha = lerp(a.alpha, b.alpha, uAlpha);
-    out.from = lerp(a.from, b.from, uColour);
-    out.to = lerp(a.to, b.to, uColour);
-    if (a.stops.size() == b.stops.size()) {
-        for (int i = 0; i < out.stops.size(); ++i) {
-            out.stops[i].at = lerp(a.stops.at(i).at, b.stops.at(i).at, uColour);
-            out.stops[i].colour = lerp(a.stops.at(i).colour, b.stops.at(i).colour, uColour);
-            out.stops[i].alpha = lerp(a.stops.at(i).alpha, b.stops.at(i).alpha, uAlpha);
-        }
-    }
-    return out;
 }
 
 /** A Cut is instantaneous, whatever its Transition Time says. Stated once, so
@@ -130,53 +87,35 @@ Position positionAt(const Document &d, int ms)
 
 Node blend(const Node &a, const Node &b, qreal u)
 {
-    Node out = a;
     if (!a.tween || a.type != b.type || u <= 0)
-        return out;
+        return a;
     if (u >= 1)
         u = 1;
 
-    // Transform, through the decomposition — never the raw matrix.
-    const Geom::Decomposed da = Geom::decompose(a.t);
-    const Geom::Decomposed db = Geom::decompose(b.t);
-    Geom::Decomposed mix;
-    mix.translate = lerp(da.translate, db.translate, ease(a, QStringLiteral("Position"), u));
-    const qreal us = ease(a, QStringLiteral("Scale"), u);
-    mix.scaleX = lerp(da.scaleX, db.scaleX, us);
-    mix.scaleY = lerp(da.scaleY, db.scaleY, us);
-    mix.rotation = lerpAngle(da.rotation, db.rotation, ease(a, QStringLiteral("Rotation"), u));
-    mix.skewX = lerp(da.skewX, db.skewX, ease(a, QStringLiteral("Skew"), u));
-    out.t = Geom::recompose(mix);
-
-    const qreal ut = ease(a, QStringLiteral("Transparency"), u);
-    out.opacity = lerp(a.opacity, b.opacity, ut);
-
-    const qreal uc = ease(a, QStringLiteral("Colour"), u);
-    out.fill = blendPaint(a.fill, b.fill, uc, ut);
-    out.stroke.paint = blendPaint(a.stroke.paint, b.stroke.paint, uc, ut);
-    out.stroke.width = lerp(a.stroke.width, b.stroke.width, us);
-
-    // Geometry — the Morph attribute. A rect growing is as much a morph as a
-    // path's points moving.
-    const qreal um = ease(a, QStringLiteral("Morph"), u);
-    out.w = lerp(a.w, b.w, um);
-    out.h = lerp(a.h, b.h, um);
-    out.rx = lerp(a.rx, b.rx, um);
-    out.p1 = lerp(a.p1, b.p1, um);
-    out.p2 = lerp(a.p2, b.p2, um);
-    if (sameStructure(a.cmds, b.cmds)) {
-        for (int i = 0; i < out.cmds.size(); ++i) {
-            out.cmds[i].c1 = lerp(a.cmds.at(i).c1, b.cmds.at(i).c1, um);
-            out.cmds[i].c2 = lerp(a.cmds.at(i).c2, b.cmds.at(i).c2, um);
-            out.cmds[i].p = lerp(a.cmds.at(i).p, b.cmds.at(i).p, um);
-        }
-    }
+    // The arithmetic is Doc::mixNode's, shared with §H's blend (FORMATS §27.1).
+    // What is §I's and only §I's is the weights: one per attribute, each eased
+    // by this object's own envelope out of the Easing panel.
+    Mix m;
+    m.position = ease(a, QStringLiteral("Position"), u);
+    m.scale = ease(a, QStringLiteral("Scale"), u);
+    m.rotation = ease(a, QStringLiteral("Rotation"), u);
+    m.skew = ease(a, QStringLiteral("Skew"), u);
+    m.colour = ease(a, QStringLiteral("Colour"), u);
+    m.transparency = ease(a, QStringLiteral("Transparency"), u);
+    m.morph = ease(a, QStringLiteral("Morph"), u);
+    // A keyframe does not morph two unrelated outlines into each other, and
+    // its children are matched by id below rather than by list position —
+    // both deliberate, both explained in Blend.h.
+    Node out = mixNode(a, b, m);
 
     if (a.type == NodeType::Group) {
         QHash<int, const Node *> next;
         collect(b.children, &next);
         for (Node &child : out.children) {
             const auto match = next.constFind(child.id);
+            // Recursed here rather than inside mixNode, because each child
+            // brings its own Tween flag and its own easing envelopes: a child
+            // with Tween off stays put while its siblings move.
             if (match != next.cend())
                 child = blend(child, *match.value(), u);
         }

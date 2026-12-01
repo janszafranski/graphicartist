@@ -260,6 +260,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
         syncTextRow();
         syncEffectsRow();
+        syncBlendRow();
         updateStatus();
         m_panels->sync();
     });
@@ -778,6 +779,16 @@ void MainWindow::wireMenus()
         // ----------------------------------------------------------- tools ---
         {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
         {"Tools ▸ Create Contour…", {}, [this] { openCreateContour(); }},
+        // g. 135. It needs a blend *and* a curve selected, so the failure is
+        // named rather than silent: this is the one menu item whose
+        // precondition is two objects of two different kinds.
+        {"Tools ▸ Fit Blend to Curve", {},
+         [this] {
+             if (m_editor->fitBlendToCurve())
+                 setHint(tr("Fit Blend to Curve — the blend follows the curve"));
+             else
+                 setHint(tr("Fit Blend to Curve — select one blend and one line or curve"));
+         }},
         {"Tools ▸ Cutout…", {}, [this] { openCutout(); }},
         {"Tools ▸ Photo Filters…", {}, [this] { openPhotoFilters(); }},
         {"Tools ▸ AutoTrace ▸ B/W", {},
@@ -2532,7 +2543,7 @@ void MainWindow::rebuildContextToolbar(const QString &toolId)
     // tool is active. The text overlay is the exception the spec itself makes —
     // it *replaces* the row rather than appending to it, and that is done by
     // swapping to §7.28's row in selectTool rather than here.
-    if (const UiSpec::SelectionOverlay *overlay = UiSpec::selectionOverlay(overlayForSelection())) {
+    if (const UiSpec::SelectionOverlay *overlay = UiSpec::selectionOverlay(m_overlay)) {
         UiSpec::Control sep;
         sep.isSeparator = true;
         controls.push_back(sep);
@@ -2558,7 +2569,16 @@ QString MainWindow::overlayForSelection() const
     case NodeType::Picture:
         return QStringLiteral("picture");
     case NodeType::Group:
-        return QStringLiteral("group");
+        if (!n->isBlend())
+            return QStringLiteral("group");
+        // §8 gives a blend its own overlay — Blend Steps, Reverse, Fit to
+        // Curve and Release are the four things you can do to a blend and to
+        // nothing else. Under the Blend tool it is suppressed, because every
+        // one of those four is already in §7.21's own row and appending it
+        // would put them all on screen twice. The same argument the spec
+        // itself makes about the text overlay, and there is a test that the
+        // subset relation it rests on still holds.
+        return m_tool == QLatin1String("blend") ? QString() : QStringLiteral("blend-group");
     case NodeType::Path:
     case NodeType::Rect:
     case NodeType::Ellipse:
@@ -2748,6 +2768,9 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
 
+    // --- §7.21's Blend row, and §8's Blend group overlay ---
+    wireBlendRow();
+
     // --- pictures: §7.30, §7.20 and §8's Picture overlay ---
     wirePictureRows(rowTool);
 
@@ -2758,6 +2781,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- the effects row (§7.31) ---
     wireEffectsRow(rowTool);
     syncEffectsRow();
+    syncBlendRow();
 
     // --- the Presentation Camera row (§7.32) ---
     wireCameraRow(rowTool);
@@ -2949,6 +2973,142 @@ void MainWindow::syncEffectsRow()
     if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clear all"))))
         b->setEnabled(!stack.isEmpty());
 
+    m_syncingRow = false;
+}
+
+// ------------------------------------------------------------- blends (§H) ---
+
+void MainWindow::wireBlendRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+    if (!bar || !canvas)
+        return;
+
+    // Every control here means two things at once, and that is deliberate: it
+    // edits the selected blend *and* becomes the default for the next one. The
+    // shape tools draw the same division between the row's fill colour and the
+    // selection's, and a blend whose step count you could only set before
+    // drawing it would be the opposite of live.
+    const auto edit = [this, canvas, ed](const QString &key,
+                                         const std::function<void(Doc::Blend &)> &fn,
+                                         const std::function<void(Editor *)> &push) {
+        if (m_syncingRow)
+            return;
+        Doc::Blend next = canvas->blendSettings();
+        fn(next);
+        canvas->setBlendSettings(next);
+        const Editor::EditRun one(ed, key);
+        push(ed);
+    };
+
+    if (auto *steps = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Blend Steps")))) {
+        connect(steps, &QSpinBox::valueChanged, this, [edit](int v) {
+            edit(QStringLiteral("context-row/Blend Steps"), [v](Doc::Blend &b) { b.steps = v; },
+                 [v](Editor *e) { e->setBlendSteps(v); });
+        });
+    }
+    for (const bool position : {true, false}) {
+        const QString label = position ? QStringLiteral("Position Profile")
+                                       : QStringLiteral("Attribute Profile");
+        if (auto *drop = qobject_cast<QComboBox *>(bar->control(label))) {
+            connect(drop, &QComboBox::currentTextChanged, this,
+                    [edit, position, label](const QString &name) {
+                        // An unknown name resolves to Linear rather than being
+                        // rejected: these are §I's own easing presets, and a
+                        // build with a longer list should still read.
+                        const Doc::Easing e = Doc::Easing::fromPreset(name);
+                        edit(label, [position, e](Doc::Blend &b) {
+                            if (position)
+                                b.position = e;
+                            else
+                                b.attribute = e;
+                        }, [position, e](Editor *ed) { ed->setBlendProfile(position, e); });
+                    });
+        }
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(
+                bar->control(QStringLiteral("Colour Blend Type")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [this, edit](const QString &name) {
+            Doc::Blend::Space space = Doc::Blend::Rgb;
+            if (!Doc::blendSpaceFromName(name, &space)) {
+                setHint(tr("Colour Blend Type — \"%1\" is not one of RGB, HSL short or "
+                           "HSL long").arg(name));
+                return;
+            }
+            edit(QStringLiteral("Colour Blend Type"),
+                 [space](Doc::Blend &b) { b.colour = space; },
+                 [space](Editor *ed) { ed->setBlendColourSpace(space); });
+        });
+    }
+    if (auto *toggle = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Blend line")))) {
+        toggle->setCheckable(true);
+        connect(toggle, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit(QStringLiteral("Blend line"), [on](Doc::Blend &b) { b.line = on; },
+                 [on](Editor *ed) { ed->setBlendLine(on); });
+        });
+    }
+
+    // The three actions. Each one needs a blend selected and says so when
+    // there is not, rather than appearing to have worked.
+    const auto action = [this, bar](const char *label, std::function<void()> run) {
+        if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label))))
+            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    };
+    action("Reverse", [this, ed] {
+        if (!ed->selectedBlend()) {
+            setHint(tr("Reverse — select a blend first"));
+            return;
+        }
+        ed->reverseBlend();
+        setHint(tr("Reverse — the blend runs the other way"));
+    });
+    action("Fit to Curve", [this, ed] {
+        setHint(ed->fitBlendToCurve()
+                        ? tr("Fit to Curve — the blend follows the curve")
+                        : tr("Fit to Curve — select one blend and one line or curve (g. 135)"));
+    });
+    action("Release", [this, ed] {
+        const int made = ed->releaseBlend();
+        setHint(made ? tr("Release — %1 generated step(s) are now real objects").arg(made)
+                     : tr("Release — select a blend first"));
+    });
+}
+
+void MainWindow::syncBlendRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas)
+        return;
+    // A selected blend shows its own settings; with none selected the row
+    // shows what the next blend drawn will use. Those are two different
+    // things and the row has to be able to say which it is showing.
+    const Doc::Node *blend = m_editor->selectedBlend();
+    const Doc::Blend b = blend ? blend->blend : m_canvas->blendSettings();
+
+    m_syncingRow = true;
+    if (auto *steps = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Blend Steps"))))
+        steps->setValue(b.steps);
+    const auto pick = [bar](const QString &label, const QString &text) {
+        if (auto *drop = qobject_cast<QComboBox *>(bar->control(label))) {
+            const int at = drop->findText(text, Qt::MatchFixedString);
+            if (at >= 0)
+                drop->setCurrentIndex(at);
+        }
+    };
+    pick(QStringLiteral("Position Profile"), b.position.preset);
+    pick(QStringLiteral("Attribute Profile"), b.attribute.preset);
+    pick(QStringLiteral("Colour Blend Type"), Doc::blendSpaceName(b.colour));
+    if (auto *toggle = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Blend line"))))
+        toggle->setChecked(b.line);
+    for (const char *label : {"Reverse", "Release"}) {
+        if (auto *button = qobject_cast<QAbstractButton *>(
+                    bar->control(QString::fromUtf8(label))))
+            button->setEnabled(blend != nullptr);
+    }
     m_syncingRow = false;
 }
 
@@ -4274,6 +4434,9 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("filter-effects"),
          tr("Pick an effect and set its parameters, or Edit… for the whole stack. The eye "
             "switches one off without losing its settings.")},
+        {QStringLiteral("blend"),
+         tr("Drag from one object to another to blend between them. The steps are generated, "
+            "not drawn — change the count and they change. Release bakes them.")},
     };
 
     if (hints.contains(toolId)) {

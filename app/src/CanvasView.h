@@ -186,6 +186,15 @@ public:
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
 
+    // --------------------------------------------------------- the blend ---
+
+    /** §7.21's settings, as the Blend tool's defaults — what the *next* blend
+     *  drawn will use. A blend that already exists carries its own copy and is
+     *  edited through the Editor, which is the same division the shape tools
+     *  draw between the row's fill colour and the selection's. */
+    void setBlendSettings(const Doc::Blend &b) { m_blend = b; }
+    Doc::Blend blendSettings() const { return m_blend; }
+
     // ---------------------------------------------------- node operations ---
     // The Node tool's context toolbar (§7.2) and the tests drive these. They
     // all act on the selected nodes of the first selected path, and they all go
@@ -248,7 +257,7 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera
+        Text, Picture, Crop, Camera, Blend
     };
     enum class Drag {
         None,
@@ -265,7 +274,10 @@ private:
         PenHandle,
         GradientFrom,
         GradientTo,
-        TextSelect
+        TextSelect,
+        /** §7.21's drag: from the object under the press to the object under
+         *  the release, drawing a dashed line as it goes (g. 135). */
+        BlendTo
     };
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
@@ -344,6 +356,8 @@ private:
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
     qreal m_smoothness = 50; // the Pencil's Smoothness slider
+    Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
+    int m_blendFrom = 0;     // the object a blend drag started on
 
     Curve::Sub m_pen;        // the curve being drawn, in document space
     bool m_penActive = false;

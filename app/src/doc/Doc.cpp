@@ -665,7 +665,7 @@ bool Node::operator==(const Node &o) const
     case NodeType::Picture:
         return pic == o.pic && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
     case NodeType::Group:
-        return children == o.children;
+        return children == o.children && blend == o.blend;
     }
     return true;
 }
@@ -753,14 +753,28 @@ QPainterPath Node::path() const
     return p;
 }
 
+bool Node::isBlend() const
+{
+    return type == NodeType::Group && blend.on && children.size() == 2;
+}
+
 QRectF Node::localBounds() const
 {
     if (type == NodeType::Group) {
         QRectF box;
-        for (const Node &c : children) {
+        const auto add = [&box](const Node &c) {
             const QRectF b = c.t.mapRect(c.localBounds());
             box = box.isNull() ? b : box.united(b);
-        }
+        };
+        for (const Node &c : children)
+            add(c);
+        // The generated steps are measured too, not assumed to lie inside the
+        // box the two endpoints make: Fit Blend to Curve strings them along a
+        // curve that can bulge well clear of the straight line between them,
+        // and bounds that missed that would cull visible artwork and hand the
+        // marquee the wrong box.
+        for (const Node &s : blendSteps(*this))
+            add(s);
         return box;
     }
     if (type == NodeType::Rect || type == NodeType::Ellipse || type == NodeType::Picture)
@@ -842,6 +856,37 @@ QStringList easingAttributes()
 bool Easing::operator==(const Easing &o) const
 {
     return preset == o.preset && c1 == o.c1 && c2 == o.c2;
+}
+
+bool Blend::operator==(const Blend &o) const
+{
+    return on == o.on && steps == o.steps && position == o.position && attribute == o.attribute
+            && colour == o.colour && line == o.line && path == o.path;
+}
+
+QString blendSpaceName(Blend::Space s)
+{
+    switch (s) {
+    case Blend::HslShort:
+        return QStringLiteral("HSL short");
+    case Blend::HslLong:
+        return QStringLiteral("HSL long");
+    case Blend::Rgb:
+        break;
+    }
+    return QStringLiteral("RGB");
+}
+
+bool blendSpaceFromName(const QString &name, Blend::Space *out)
+{
+    for (const Blend::Space s : {Blend::Rgb, Blend::HslShort, Blend::HslLong}) {
+        if (blendSpaceName(s).compare(name, Qt::CaseInsensitive) == 0) {
+            if (out)
+                *out = s;
+            return true;
+        }
+    }
+    return false;
 }
 
 QStringList Easing::presets()

@@ -292,6 +292,12 @@ private:
      *  which no other row does. */
     void wireEffectsRow(const QString &rowTool);
     void syncEffectsRow();
+
+    /** §7.21's row and §8's Blend group overlay. Not gated on the active
+     *  tool, because the overlay puts four of these controls on screen
+     *  whenever a blend is selected, whatever tool that is. */
+    void wireBlendRow();
+    void syncBlendRow();
     /** §7.28 #17's Edit Text window: the whole object as plain text, for when
      *  typing on the canvas is the wrong tool for the job. */
     void editTextWindow();

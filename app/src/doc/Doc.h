@@ -460,6 +460,53 @@ struct Action
     }
 };
 
+/** §H's blend (g. 134), as a field on a group of exactly two objects.
+ *
+ *  The intermediate shapes are **generated on the way to the screen**, never
+ *  stored — the same decision as the effect stack, for the same reason:
+ *  changing the step count is then an edit to one integer rather than a
+ *  delete-and-rebuild, and the two objects you blended stay the two objects
+ *  you can still select, restyle and reshape afterwards. Release is what bakes
+ *  them, and it is the only thing that does.
+ *
+ *  `position` and `attribute` are §I's easing type, not a second ramp
+ *  mechanism. §7.21's two profile drop-downs list Easing::presets() and mean
+ *  what the Easing panel's envelope means, so one implementation serves a
+ *  keyframe segment and a blend. The guide's division of labour between them
+ *  (g. 134, "use for rate or transform and blend, respectively") is what
+ *  decides which attributes each one drives — see FORMATS §27.1. */
+struct Blend
+{
+    /** Whether this group is a blend. False on every ordinary group, which is
+     *  what keeps the field free in the file and in `operator==`. */
+    bool on = false;
+    int steps = 5; // §7.21's 1–200: how many shapes go *between* the two
+    Easing position;
+    Easing attribute;
+
+    /** §7.21 #4's Colour Blend Type. RGB walks the cube; the two HSL modes walk
+     *  the hue circle the short way round or the long way, which is the whole
+     *  reason the control exists — blue to yellow through green is a different
+     *  ramp from blue to yellow through magenta and red. */
+    enum Space { Rgb, HslShort, HslLong };
+    Space colour = Rgb;
+
+    /** Whether the line properties blend too (§7.21 #5). Off, every step takes
+     *  the first object's stroke unchanged. */
+    bool line = true;
+
+    /** Tools ▸ Fit Blend to Curve (g. 135): the curve the steps are strung
+     *  along, in the group's own local space. Empty means the straight line
+     *  between the two objects, which is what a new blend is. */
+    QVector<PathCmd> path;
+
+    bool operator==(const Blend &o) const;
+    bool operator!=(const Blend &o) const { return !(*this == o); }
+};
+
+QString blendSpaceName(Blend::Space s);
+bool blendSpaceFromName(const QString &name, Blend::Space *out);
+
 struct Node
 {
     int id = 0;
@@ -516,6 +563,10 @@ struct Node
     /** The Actions panel's rows. Stored, never fired (FORMATS §21.9). */
     QVector<Action> actions;
 
+    /** §H's blend, when this group is one (g. 134). Ignored on every other
+     *  node type, and on a group that does not hold exactly two children. */
+    Blend blend;
+
     QVector<Node> children; // group
 
     bool operator==(const Node &o) const;
@@ -527,9 +578,24 @@ struct Node
     /** The clip outline in local space, or an empty path for no clip. */
     QPainterPath clipPath() const;
 
-    /** Local bounds, stroke excluded. A group unions its mapped children. */
+    /** Local bounds, stroke excluded. A group unions its mapped children — and
+     *  a blend group unions its generated steps too, because with Fit Blend to
+     *  Curve those steps leave the box its two endpoints make. */
     QRectF localBounds() const;
+
+    /** True when this node is a blend the generator can actually run: a group,
+     *  switched on, with exactly the two objects a blend is between. */
+    bool isBlend() const;
 };
+
+/** §H's generated blend steps, back to front, in the group's own local space.
+ *
+ *  Declared here and defined in Blend.cpp, so that Node::localBounds can ask
+ *  for them without the scene graph having to know how a morph works. Empty
+ *  for anything that is not a blend group. The nodes come back with id 0: they
+ *  are not in the document, cannot be selected and are never written to a
+ *  file. Release is the one operation that turns them into real objects. */
+QVector<Node> blendSteps(const Node &group);
 
 struct Layer
 {

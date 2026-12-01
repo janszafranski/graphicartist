@@ -76,6 +76,7 @@ set(APP_SOURCES
     src/doc/Effects.h src/doc/Effects.cpp
     src/doc/Doc.h src/doc/Doc.cpp
     src/doc/Anim.h src/doc/Anim.cpp
+    src/doc/Blend.h src/doc/Blend.cpp
     src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Raster.h src/doc/Raster.cpp

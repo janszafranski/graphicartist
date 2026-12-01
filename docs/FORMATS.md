@@ -2355,3 +2355,169 @@ time of one undo entry still scale with the object count (§10). At 5,000
 objects that is a copy of 5,000 nodes per edit, which is fast enough to be
 invisible against a 16.7ms frame but is not free, and structural sharing is
 still the answer if that ever becomes the complaint.
+
+## 27. Blends
+
+g. 134's Blend Tool makes the shapes between two objects. For identical shapes
+with different line and fill properties that is a graduated tier; for different
+shapes the guide says the process "morphs" one into the other, and that is the
+part with any engineering in it.
+
+### 27.1 One arithmetic, two features
+
+Two things in this build interpolate one node towards another, and they are not
+the same feature:
+
+- §I's **keyframe tween** walks an object towards *itself* at the next
+  keyframe, easing each of seven attributes on its own envelope out of the
+  Easing panel (§21.3);
+- §H's **blend** walks one object towards a *different* one, under §7.21's two
+  profile drop-downs.
+
+What they share is the arithmetic. `Doc::mixNode` is it, and it takes a `Mix`
+— one already-eased weight per attribute group rather than a single `u`, which
+is what lets a blend ease its position and keep its colour ramp linear.
+`Anim::blend` fills that struct from the easing map and `Doc::blendSteps` fills
+it from the two profiles. Before this section there were two copies of the same
+twenty lines of lerping, and they had already begun to differ.
+
+Three things in `Mix` are the differences between the callers, and each one is
+a decision rather than an accident:
+
+| | keyframe | blend |
+| --- | --- | --- |
+| colour space | RGB | §7.21 #4's three |
+| a group's children | matched by **id** | matched by **list position** |
+| two unrelated outlines | not morphed | morphed |
+
+The second two are worth saying out loud. A keyframe matches children by id
+because the same objects persist from one keyframe to the next and one with no
+counterpart simply does not move; a blend's two groups are unrelated and their
+ids have nothing to say to each other. And a keyframe deliberately does *not*
+morph two differently-shaped objects into each other — two different shapes at
+two keyframes are two objects, and morphing them would be an invention. A blend
+says yes, because that is what the guide says a blend between different shapes
+*is*.
+
+The keyframe tween also recurses into a group itself rather than letting
+`mixNode` do it, because each child brings its own Tween flag and its own
+envelopes: a child with Tween off has to stay put while its siblings move.
+
+### 27.2 The profiles are §I's easing type
+
+UI-SPEC §7.21's Position Profile and Attribute Profile list Linear, Ease In,
+Ease Out, Ease Both and Custom… — which is `Doc::Easing::presets()`. So a blend
+profile *is* an easing envelope: a preset name and two control points, the same
+type the Easing panel edits and the same `at()` that drives a keyframe segment.
+A second ramp mechanism would have been two sets of curves to keep in step.
+
+Which attributes each profile drives follows the guide's own division of labour
+(g. 134, "use for rate or transform and blend, respectively"):
+
+- **Position Profile** — the *rate*: where along the way between the two
+  objects a step sits, and how far along a fitted curve (§27.4).
+- **Attribute Profile** — everything a step looks like once it is there: scale,
+  rotation, skew, the geometry morph, the colour ramp and the transparency.
+
+### 27.3 Morphing two outlines, and what it costs
+
+Two unrelated outlines have **no shared control structure**, so there is
+nothing to interpolate *as* curves: a rectangle has four corners and an ellipse
+four arcs, and no pairing of their control points means anything. What there is
+is arc length. `Doc::matchOutlines` does four things, each of which is a
+visible artefact when it is missing:
+
+1. **Pairs the subpaths**, biggest first by absolute area, so an outline pairs
+   with an outline and the counter of an "o" pairs with a counter. An outline
+   with fewer subpaths than the other grows the difference as degenerate ones
+   at its own centre, so a letter's counter appears out of nothing rather than
+   the whole morph refusing.
+2. **Resamples both to the same point count** — 128 — evenly along each
+   perimeter. One number for both outlines is the whole trick.
+3. **Reverses one winding when they disagree**, or the interpolation ties
+   itself in a knot.
+4. **Rotates one sample list onto the other**, scoring every offset on a stride
+   through the points. Without this the two shapes are matched from wherever
+   each outline happens to start, and a rectangle whose first point is a corner
+   morphing into an ellipse whose first point is on the right twists through a
+   figure-of-eight on the way.
+
+Pairing does not depend on the weight, so a 200-step blend prepares once and
+evaluates 200 times.
+
+**The cost, stated:** a morphed step is a **polyline**, not a curve. At 128
+samples a morph of an ellipse is a 128-gon, which is invisible at any working
+zoom and is not invisible at 800%. It is the honest shape for the operation
+rather than a shortcut — fitting curves through the samples would smooth a
+rectangle's corners, which is worse than a dense polyline and harder to argue
+about. Two objects of the *same* type take a different path entirely and keep
+their curves: a rectangle blended with a rectangle interpolates `w`, `h` and
+`rx`, so its corners stay corners.
+
+The morph also bakes both objects' transforms, because a morph between a scaled
+shape and an unscaled one has no single matrix to sit under. Two consequences
+are handled where they arise: the stroke width is multiplied by the
+interpolated scale, or the step's outline would come out visibly thinner than
+either end; and any clip is dropped, because a clip is in a local space that no
+longer exists.
+
+### 27.4 What is stored, and what is not
+
+A blend is a **group of exactly two objects carrying a `Doc::Blend`**. The
+steps between them are generated by `Doc::blendSteps` on the way to the screen
+and are **nowhere in the document** — the same decision as the effect stack
+(§19), for the same reason: changing the step count is an edit to one integer
+rather than a delete-and-rebuild, and the two objects you blended stay the two
+objects you can still select, restyle and reshape afterwards.
+
+Four things follow from that and each is a line in the suite:
+
+- A generated step comes back with **id 0** and locked. It is not in the
+  document, cannot be selected, and is never written to a file.
+- **Hit-testing asks the steps too.** They are most of what you can see between
+  the two ends, so a click on one has to pick up the blend; each step is asked
+  under the blend's own id, which is what it answers for.
+- **A blend group's bounds union its steps**, not just its two children. With
+  Fit Blend to Curve the steps leave the box the two ends make, and bounds that
+  missed that would cull visible artwork and hand the marquee the wrong box.
+- **The SVG and EPS writers walk the steps.** Both have their own scene walk
+  rather than going through `Scene`, so `Doc::blendPaintList` is the one
+  definition of the paint order — the first object, the steps, the second — and
+  a writer that walked `children` alone would put the two ends of a blend in
+  the file and nothing in between.
+
+**Release** (§7.21 #8) is the only thing that bakes. The steps become real
+objects with real ids inside the group, which stays a group: they were one
+object a moment ago and scattering them across the layer would be a surprise.
+
+### 27.5 Fit Blend to Curve
+
+g. 135: select the blend and a line or curve, Tools ▸ Fit Blend to Curve. The
+curve is stored in `Blend::path` **in the blend group's own local space** — in
+world space it would come adrift the moment the group moved — and the curve node
+itself is consumed, which is reversible by undo like any other edit.
+
+Each step's *centre* is placed at the position along the curve its Position
+Profile weight asks for, and the two ends move to the curve's two ends. The
+centre rather than the origin, because a rectangle's origin is its top-left
+corner and a blend strung along a curve by its corners hangs below the curve by
+half its own height. Moving the two ends is what stops the first and last steps
+jumping away from a curve the blend is supposed to be fitted to.
+
+**The steps do not rotate to the tangent, and that is a choice.** The guide says
+only that the objects "conform to" the curve. Rotating would compound with the
+blend's own rotation interpolation — a blend from a 0° object to a 90° one would
+turn twice — so position alone is what is in.
+
+### 27.6 The file
+
+`blend` is written only on a group that is one, so every ordinary group writes
+exactly the bytes it wrote before this section and an older file reads
+unchanged. The keys are `steps`, `position`, `attribute` (both easing objects,
+the same shape as §21.8's), `colour`, `line`, and `path` when it has one. An
+unknown colour type reads as RGB and an unknown easing preset as Linear, for
+the same reason throughout: a file from a later build should open.
+
+A `blend` on a group that does not hold exactly two objects opens as an
+ordinary group and says so in the warnings. `Node::isBlend()` is that check in
+one place, so nothing downstream has to repeat it.

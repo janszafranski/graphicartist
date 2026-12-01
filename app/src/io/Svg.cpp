@@ -1,5 +1,6 @@
 #include "Svg.h"
 
+#include "doc/Blend.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
@@ -162,6 +163,13 @@ void collectDefs(const Node &n, Defs *defs)
     if (Fx::active(n.effects))
         defs->filter(n.effects);
     if (n.type == NodeType::Group) {
+        // A blend's generated steps are written out like any other object, so
+        // their gradients and arrowheads need defs like any other object's.
+        if (n.isBlend()) {
+            for (const Node &c : blendPaintList(n))
+                collectDefs(c, defs);
+            return;
+        }
         for (const Node &c : n.children)
             collectDefs(c, defs);
         return;
@@ -603,8 +611,16 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         w->writeAttribute(QStringLiteral("id"), id);
         if (!n.t.isIdentity())
             w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
-        for (const Node &c : n.children)
-            writeNode(w, c, defs, doc);
+        // §H: a blend writes its two objects and the steps between them.
+        // Walking `children` alone would export the two ends of a blend and
+        // nothing in between — the file would not be what was on screen.
+        if (n.isBlend()) {
+            for (const Node &c : blendPaintList(n))
+                writeNode(w, c, defs, doc);
+        } else {
+            for (const Node &c : n.children)
+                writeNode(w, c, defs, doc);
+        }
         w->writeEndElement();
         return;
     case NodeType::Rect:

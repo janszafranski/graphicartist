@@ -2,6 +2,7 @@
 
 #include "Arrows.h"
 
+#include "doc/Blend.h"
 #include "doc/Effects.h"
 #include "doc/Raster.h"
 #include "doc/TextLayout.h"
@@ -300,8 +301,16 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
             p->setWorldTransform(world, false);
             p->setClipPath(clip, Qt::IntersectClip);
         }
-        for (const Node &c : n.children)
-            paintOne(p, c, world, alpha, d, cull);
+        if (n.isBlend()) {
+            // §H's blend. The two objects you blended are real children; what
+            // goes between them is generated and nowhere stored, which is what
+            // makes the step count an edit to one integer.
+            for (const Node &c : blendPaintList(n))
+                paintOne(p, c, world, alpha, d, cull);
+        } else {
+            for (const Node &c : n.children)
+                paintOne(p, c, world, alpha, d, cull);
+        }
         if (!clip.isEmpty())
             p->restore();
         return;
@@ -444,6 +453,20 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
         for (int i = n.children.size() - 1; i >= 0; --i) {
             if (hitNode(n.children.at(i), world, docPt, tolDoc))
                 return n.id;
+        }
+        // A blend's generated steps are the artwork between its two objects,
+        // so clicking one has to pick up the blend. They are not in the
+        // children, so testing only those would leave most of what you can see
+        // unclickable.
+        if (n.isBlend()) {
+            for (const Node &step : blendSteps(n)) {
+                // A step carries id 0 — it is not in the document — so it is
+                // asked under the blend's own id, which is what it answers for.
+                Node probe = step;
+                probe.id = n.id;
+                if (hitNode(probe, world, docPt, tolDoc))
+                    return n.id;
+            }
         }
         return 0;
     }
