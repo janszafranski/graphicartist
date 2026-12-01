@@ -1497,3 +1497,178 @@ Bevel & Emboss and Feather Edge are *adjustments*: each owns exactly one effect
 in the object's stack, replacing it rather than adding a second, and 0 removes
 it. So they compose with a style instead of overwriting one, and they are
 reversible by dragging back to zero.
+
+---
+
+## 21. Animation
+
+UI-SPEC §14's four document modes, §10.3's Frames, Storyboard, Easing, Actions
+and Slides panels, §7.32's Presentation Camera and File ▸ Export ▸.
+`app/src/doc/Anim.{h,cpp}`, `app/src/io/Gif.{h,cpp}`,
+`app/src/io/AnimExport.{h,cpp}`.
+
+### 21.1 A frame is a Page
+
+`Document::mode` is one of Drawing, Stopframe, Keyframe and Presentation, and it
+is a **lens on one document**, not four document types. In Stopframe mode the
+pages *are* the frames; in Keyframe mode they *are* the keyframes.
+
+That is the same move §14 made for master pages and §15 made for text on a
+path, and it buys the same things:
+
+- the renderer, the page thumbnails, the Layers panel and the file format all
+  work on a frame with no second code path;
+- switching mode discards nothing, which is what UI-SPEC §14 promises — it
+  changes which panels are in the bottom dock and what the strip calls a page;
+- Insert ▸ Frame, Insert ▸ Keyframe and the Frames panel's Insert/Clone/Delete
+  are `Editor::addPage`, `duplicatePage` and `deletePage` under different
+  labels, so they inherit undo rather than re-implementing it.
+
+The cost, stated: a Stopframe frame carries a page's full furniture — its own
+size, margins, guides and master assignment — and nothing stops two frames
+being different sizes. Export renders every frame at the **first** frame's size
+and says so in the hint when they differ, because a GIF has one canvas.
+
+### 21.2 Time
+
+`Page::duration` is milliseconds, 10–60000, per frame. There is no global frame
+rate: a per-frame duration is strictly more general, and the Frames panel's
+Duration spin is the only place it is set.
+
+`Anim::totalDuration` sums the active list. `Document::animLoop` is what the
+preview and the GIF's loop block carry.
+
+### 21.3 Tweening
+
+Keyframe mode interpolates between consecutive keyframes. Objects are matched
+**by id**, which is the whole reason ids are allocated inside the command and
+reclaimed by undo (§2): Run Forward copies an object into the next keyframe
+*keeping its id*, and that copy is what makes it the same object to tween
+against.
+
+What interpolates, per matched pair:
+
+| | |
+| --- | --- |
+| Position, Scale, Rotation, Skew | the transform, through `Geom::decompose` — never the raw matrix, so a 350° → 10° rotation goes the short way round and a scale never passes through zero |
+| Colour | fill and stroke paint, per gradient stop, in sRGB |
+| Transparency | `Node::opacity`, and each paint's alpha |
+| Morph | path commands, point by point — only when both sides have the **same command structure**; otherwise the shape snaps at the end of the segment |
+
+Everything else — a text body, a picture's pixels, an effect stack, the node
+type — snaps. `Node::tween` off makes the object snap wholesale, which is the
+Storyboard panel's per-object Tween toggle.
+
+An object in one keyframe and not the next survives to the end of its segment
+and then disappears: that is what "it is not in the next keyframe" means.
+
+### 21.4 Easing
+
+`Doc::Easing` is a cubic ramp in the unit square — two control points, like
+CSS's `cubic-bezier` — plus the name of the preset that set them. `at(t)`
+solves x for the given t by bisection and answers y; 24 iterations is well
+inside a pixel and needs no curve inversion.
+
+Easing is stored **per attribute, on the node at the start of the segment**:
+`Node::easing` is a map keyed by the Easing panel's own attribute names —
+Position, Morph, Scale, Rotation, Skew, Colour, Transparency. Two consequences
+worth knowing: easing belongs to the *segment*, so the last keyframe's easing is
+never read, and an attribute with no entry is linear rather than inheriting.
+
+Bounce is not a cubic, so it is evaluated as a closed form rather than as
+control points, and the panel shows its envelope read-only. A preset that
+cannot be dragged is better than a preset that silently is not what it says.
+
+### 21.5 Onion skinning is a view concern
+
+`Document::onionSkin` and `onionPrev`/`onionNext` are document fields because
+the Frames panel sets them and a saved animation should reopen the way you left
+it — but nothing in the artwork changes. The canvas paints the neighbouring
+frames through the same `Scene::paintPage` as the current one, under a reducing
+opacity, before the live frame. They are never selectable and never exported:
+`Anim::onionPlan` is asked by the canvas and by nothing else.
+
+### 21.6 A slide is not a page
+
+Presentation mode is the one place where the "it is a Page" move is wrong. A
+slide is a **camera over the drawing** (g. 171): a rectangle, a hold, a
+transition and a reveal. The drawing underneath all of them is one page, which
+is the entire point of the mode — the reveal is what the camera does to the
+objects already there.
+
+So `Document::slides` is its own list, and `Slide::camera` is a document-space
+rectangle snapped to the chosen ratio. Transitions are Cut, Fade, Pan and
+Pan + Zoom; a Pan + Zoom between two slides is a `Viewport::fitRect` on each end
+and a lerp between them, which is why the preview's motion matches the canvas's
+own zoom exactly rather than approximately.
+
+Reveal: All at once, Progressive (one top-level object per step, in stacking
+order), Layer by layer. The reveal count is derived from the page, not stored.
+
+### 21.7 Export
+
+`AnimExport` renders frames through `Scene::paintPage`, so an exported frame is
+the same walk as the screen (§9). Four writers:
+
+| | |
+| --- | --- |
+| **Animated GIF** | `io/Gif.cpp` — ours. GIF89a, one global palette of up to 256 colours, LZW, a NETSCAPE loop block |
+| **Image sequence** | `name-0001.png` … , one PNG per frame, zero-padded to the frame count |
+| **Sprite sheet** | one PNG grid plus a JSON sidecar giving each frame's rect and duration |
+| **Video** | not implemented — it needs an encoder we do not have. Says so rather than writing a file that is not a video |
+
+Three things the GIF encoder has to get right, all of which cost a test:
+
+- **Delays are centiseconds.** A 10ms frame cannot be expressed. We round to
+  the nearest centisecond and **carry the error into the next frame**, so a
+  sequence of 25ms frames comes out 2, 3, 2, 3 … and a ten-frame animation is
+  the right total length instead of 20% short.
+- **Palette.** Up to 256 colours taken exactly when the frames have no more
+  than that, and a 6×7×6 even cut with nearest-colour mapping when they do.
+  Exact when it can be: a flat-colour drawing is the normal case here and it
+  should come out bit-for-bit.
+- **One frame is one LZW stream** with its own clear and end codes, the code
+  size growing at 2^n and resetting on a clear. A decoder is unforgiving about
+  all three.
+
+### 21.8 In the files
+
+`.jai` gains, all optional so an older file opens unchanged:
+
+```
+document.mode        "drawing" | "stopframe" | "keyframe" | "presentation"
+document.anim        { loop, onionSkin, onionPrev, onionNext, defaultDuration }
+document.slides      [ { id, name, page, camera:{x,y,w,h}, transition,
+                         transitionMs, holdMs, reveal } ]
+document.slideRatio  "16:9" | "4:3"
+page.duration        ms, omitted when it is the 100ms default
+node.tween           false only
+node.easing          { "Position": { preset, c1:[x,y], c2:[x,y] }, … }
+node.actions         [ { event, action, parameter } ]
+```
+
+SVG carries none of it: one SVG is one frame, and an SVG export of an animation
+exports the frame you are on. SMIL would express some of it and no drawing
+application reads it back, so it is not worth the ambiguity.
+
+### 21.9 Actions are stored, not played
+
+The Actions panel's event/action/parameter triples live on the node and
+round-trip through `.jai`, and **nothing fires them.** They were a Flash-era
+export target; our GIF and sprite sheet have no event model to fire them into.
+They are kept because dropping them would silently lose work from a drawing
+that has them, and the panel says so.
+
+### 21.10 What §I still does not do
+
+- **Video export.** Needs an encoder; the menu item says so.
+- **Flash SWF export.** The format is dead and nothing can play it; the menu
+  item says so.
+- **Morph between different structures.** Two paths with different command
+  counts snap rather than being resampled onto a common structure.
+- **Per-object keyframes.** Keyframes are whole-document, as the Storyboard
+  panel presents them; an object cannot have a key at a time no keyframe sits
+  on.
+- **Progressive reveal inside a group.** Progressive steps top-level objects.
+- **Stopframe onion skinning in colour.** Neighbouring frames are drawn at
+  reduced opacity, not tinted red/green.

@@ -299,9 +299,12 @@ const overlayRows = spec.selectionOverlays.map((o) => {
       label: c.label || c.raw,
       type: c.type ?? 'btn',
       count: c.count,
-      values: null,
-      default: null,
-      notes: null,
+      // The overlay carries its own value list — a radio run whose members
+      // have no names draws two identical boxes, which is how the Replicate
+      // group's Mode run hid.
+      values: c.values ?? null,
+      default: c.default ?? null,
+      notes: c.notes ?? null,
       zone: 'B',
     };
     if (!['btn', 'tgl', 'radio', 'split', 'drop', 'spin', 'slide', 'swatch', 'text', 'label', 'gallery', 'combo'].includes(fake.type)) {
@@ -484,6 +487,12 @@ console.log(
     `, at 1280px: ${overflowing.filter((r) => r.over.includes('1280')).length}`,
 );
 for (const r of overflowing) console.log(`  ${r.tool.title}: ${r.width}px (${r.over.join(', ')})`);
-if (unmapped.size) console.log(`icon gaps (${unmapped.size}): ${[...unmapped].join(', ')}`);
+// An icon-bearing control with no glyph used to print a line and carry on,
+// which is how the Replicate group's unnamed Mode run sat here unnoticed.
+// Either map it in data/control-icons.json or name the run's members in the
+// spec; both are a two-line change and neither is worth hiding.
+for (const label of unmapped)
+  console.log(`FAIL  no icon for "${label}" — map it in data/control-icons.json, or name the run's members in docs/UI-SPEC.md`);
+console.log(unmapped.size === 0 ? 'icon coverage: OK' : `icon gaps: ${unmapped.size}`);
 console.log(tooWide.length === 0 ? 'A+B rule: OK' : `A+B rule: ${tooWide.length} tool(s) over the floor`);
-process.exit(tooWide.length ? 1 : 0);
+process.exit(tooWide.length || unmapped.size ? 1 : 0);

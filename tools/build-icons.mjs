@@ -1384,6 +1384,18 @@ const ICONS = {
     "Insert a blank frame",
     [r("b", 1.5, 3.5, 6, 9), r("b", 9.5, 3.5, 5, 9, 0, DASH), p("a", "M12 6v4M10 8h4")],
   ],
+  "act-tween": [
+    "act",
+    "Tween",
+    "Interpolate this object between keyframes",
+    [c("b", 3, 8, 2), c("b", 13, 8, 2), p("a", "M5.5 8q2.5-4 5 0t0 0", "stroke-dasharray=\"2 1.5\"")],
+  ],
+  "act-properties": [
+    "act",
+    "Properties",
+    "Open the properties of the selected item",
+    [r("b", 2.5, 2.5, 11, 11, 1), l("a", 5, 6, 11, 6), l("a", 5, 8.5, 11, 8.5), l("a", 5, 11, 8.5, 11)],
+  ],
   "act-clone-frame": [
     "act",
     "Clone frame",

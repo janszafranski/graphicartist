@@ -1,5 +1,7 @@
 #include "Panels.h"
 
+#include "AnimWidgets.h"
+#include "BottomDock.h"
 #include "CanvasView.h"
 #include "ColourWidgets.h"
 #include "DocWidgets.h"
@@ -8,6 +10,7 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Styles.h"
+#include "doc/Anim.h"
 #include "render/Arrows.h"
 
 #include <QAbstractButton>
@@ -17,6 +20,7 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
+#include <QLabel>
 #include <QPainter>
 #include <QPixmap>
 #include <QRegularExpression>
@@ -169,6 +173,29 @@ Panels::Panels(Editor *editor, CanvasView *canvas, StudioDock *dock, QObject *pa
 {
 }
 
+void Panels::setBottomDock(BottomDock *bottom)
+{
+    m_bottom = bottom;
+}
+
+PanelHost *Panels::hostFor(const QString &panel) const
+{
+    if (m_bottom && m_bottom->panelNames().contains(panel))
+        return m_bottom;
+    return m_dock;
+}
+
+QWidget *Panels::control(const QString &panel, const QString &label, const QString &member) const
+{
+    if (QWidget *w = hostFor(panel)->control(panel, label, member))
+        return w;
+    // A bottom-dock panel that the current mode does not show is still built,
+    // so the fallback is what lets a test or a screenshot reach it.
+    if (m_bottom && hostFor(panel) != m_bottom)
+        return m_bottom->control(panel, label, member);
+    return m_dock->control(panel, label, member);
+}
+
 void Panels::hint(const QString &text)
 {
     if (onHint)
@@ -230,7 +257,7 @@ void Panels::noteRecent(const QColor &c)
 void Panels::rebuildSwatchGrid()
 {
     auto *grid = qobject_cast<PaintGrid *>(
-            m_dock->control(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
+            control(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
     if (!grid)
         return;
 
@@ -287,7 +314,7 @@ void Panels::rebuildStyleGallery()
     const bool wasSyncing = m_syncing;
     m_syncing = true;
     if (auto *box = qobject_cast<QComboBox *>(
-                m_dock->control(panel, QStringLiteral("Category")))) {
+                control(panel, QStringLiteral("Category")))) {
         QStringList shown;
         for (int i = 0; i < box->count(); ++i)
             shown << box->itemText(i);
@@ -301,7 +328,7 @@ void Panels::rebuildStyleGallery()
     QStringList subs = Styles::subcategories(all, m_styleCategory);
     subs.prepend(QStringLiteral("All"));
     if (auto *box = qobject_cast<QComboBox *>(
-                m_dock->control(panel, QStringLiteral("Subcategory")))) {
+                control(panel, QStringLiteral("Subcategory")))) {
         QStringList shown;
         for (int i = 0; i < box->count(); ++i)
             shown << box->itemText(i);
@@ -315,7 +342,7 @@ void Panels::rebuildStyleGallery()
     m_syncing = wasSyncing;
 
     if (auto *grid = qobject_cast<StyleGrid *>(
-                m_dock->control(panel, QStringLiteral("Gallery")))) {
+                control(panel, QStringLiteral("Gallery")))) {
         grid->setStyles(Styles::inCategory(all, m_styleCategory, m_styleSubcategory));
     }
 }
@@ -328,7 +355,7 @@ void Panels::wire(const QString &panel, QWidget *body)
         return;
     m_wired << panel;
 
-    StudioDock *dock = m_dock;
+    PanelHost *dock = hostFor(panel);
     Editor *ed = m_editor;
 
     // The same small vocabulary of lookups the context toolbar's wiring uses.
@@ -500,7 +527,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             m_mine.push_back(active.effective());
             m_palette = QStringLiteral("My Palette");
             if (auto *box = qobject_cast<QComboBox *>(
-                        m_dock->control(QStringLiteral("Swatch"), QStringLiteral("Palette"))))
+                        control(QStringLiteral("Swatch"), QStringLiteral("Palette"))))
                 box->setCurrentText(m_palette);
             rebuildSwatchGrid();
             hint(tr("My Palette — %1 swatch(es)").arg(m_mine.size()));
@@ -1225,6 +1252,276 @@ void Panels::wire(const QString &panel, QWidget *body)
         onPick("Apply / Reset", "Reset", [this] { sync(); });
     }
 
+    // ------------------------------------------------------- animation (§I) ---
+    // §10.1's five bottom-dock panels. Same rules as the ones above: looked up
+    // by the spec label the widget was generated from, and anything this does
+    // not connect stays visibly inert.
+
+    const auto strip = [dock, panelName](const char *label) {
+        return qobject_cast<FrameStrip *>(dock->control(panelName, QString::fromUtf8(label)));
+    };
+
+    if (panel == QLatin1String("Frames") || panel == QLatin1String("Storyboard")) {
+        const char *stripLabel =
+                panel == QLatin1String("Frames") ? "Frame strip" : "Keyframe strip";
+        if (auto *s = strip(stripLabel)) {
+            claim(panel, QString::fromUtf8(stripLabel));
+            connect(s, &FrameStrip::activated, this, [ed](int index) {
+                ed->setActivePage(index);
+            });
+            connect(s, &FrameStrip::moved, this, [ed](int from, int to) {
+                const QVector<Doc::Page> &pages = ed->doc().pages;
+                if (from >= 0 && from < pages.size())
+                    ed->movePage(pages.at(from).id, to - from);
+            });
+        }
+        onPick("Insert / Clone / Delete", "Insert", [this, ed] {
+            ed->addFrame();
+            hint(tr("Insert Frame — %1 frames").arg(ed->doc().pages.size()));
+        });
+        onPick("Insert / Clone / Delete", "Clone", [this, ed] {
+            ed->cloneFrame();
+            hint(tr("Clone Frame — %1 frames").arg(ed->doc().pages.size()));
+        });
+        onPick("Insert / Clone / Delete", "Delete", [this, ed] {
+            if (ed->doc().pages.size() < 2)
+                hint(tr("Delete Frame — an animation needs at least one frame"));
+            else
+                ed->deleteFrame();
+        });
+        onPick("Insert / Delete", "Insert", [this, ed] {
+            ed->addFrame();
+            hint(tr("Insert Keyframe — %1 keyframes").arg(ed->doc().pages.size()));
+        });
+        onPick("Insert / Delete", "Delete", [this, ed] {
+            if (ed->doc().pages.size() < 2)
+                hint(tr("Delete Keyframe — an animation needs at least one keyframe"));
+            else
+                ed->deleteFrame();
+        });
+        if (auto *box = spin("Duration")) {
+            claim(panel, QStringLiteral("Duration"));
+            connect(box, &QSpinBox::valueChanged, this, [this, ed](int ms) {
+                if (m_syncing)
+                    return;
+                if (const Doc::Page *p = ed->doc().page())
+                    ed->setFrameDuration(p->id, ms);
+            });
+        }
+        // Onion Skinning is a split: the button turns it on, the arrow chooses
+        // how many frames back (§10.3).
+        if (auto *b = button("Onion Skinning")) {
+            claim(panel, QStringLiteral("Onion Skinning"));
+            b->setCheckable(true);
+            b->setChecked(ed->doc().anim.onionSkin);
+            connect(b, &QAbstractButton::toggled, this, [this, ed](bool on) {
+                Doc::AnimSettings a = ed->doc().anim;
+                a.onionSkin = on;
+                ed->setAnim(a);
+                hint(on ? tr("Onion Skinning — %1 frame(s) behind").arg(a.onionPrev)
+                        : tr("Onion Skinning off"));
+            });
+        }
+        for (QAction *act : body->findChildren<QAction *>()) {
+            if (act->property("specLabel").toString() != QLatin1String("Onion Skinning"))
+                continue;
+            // The arrow's members are the spec's own words; the count comes out
+            // of the chosen one rather than from a second list here.
+            const QString text = act->text();
+            connect(act, &QAction::triggered, this, [this, ed, text] {
+                static const QRegularExpression digits(QStringLiteral("(\\d+)"));
+                const QRegularExpressionMatch m = digits.match(text);
+                Doc::AnimSettings a = ed->doc().anim;
+                a.onionPrev = m.hasMatch() ? qBound(0, m.captured(1).toInt(), 10) : 1;
+                a.onionSkin = a.onionPrev > 0;
+                ed->setAnim(a);
+                hint(tr("Onion Skinning — %1 frame(s) behind").arg(a.onionPrev));
+            });
+        }
+        onClick(button("Preview"), "Preview", [this] {
+            if (onPreviewAnimation)
+                onPreviewAnimation();
+        });
+        onPick("Preview", "browser", [this] {
+            if (onPreviewAnimation)
+                onPreviewAnimation();
+        });
+        onPick("Preview", "player", [this] {
+            if (onPreviewAnimation)
+                onPreviewAnimation();
+        });
+        onClick(button("Export"), "Export", [this] {
+            if (onMenuCommand)
+                onMenuCommand(QStringLiteral("File ▸ Export ▸ Animated GIF…"));
+        });
+        onClick(button("Properties…"), "Properties…", [this] {
+            if (onFrameProperties)
+                onFrameProperties();
+        });
+        onPick("Run Forward / Backward", "Run Forward", [this, ed] {
+            const int n = ed->runObjects(true);
+            hint(n ? tr("Run Forward — %1 object(s) into the next keyframe").arg(n)
+                   : tr("Run Forward — nothing to carry forward"));
+        });
+        onPick("Run Forward / Backward", "Run Backward", [this, ed] {
+            const int n = ed->runObjects(false);
+            hint(n ? tr("Run Backward — %1 object(s) into the previous keyframe").arg(n)
+                   : tr("Run Backward — nothing to carry back"));
+        });
+        onToggle("Tween", [this, ed](bool on) {
+            if (m_syncing)
+                return;
+            if (ed->selection().isEmpty()) {
+                hint(tr("Tween — select the object it applies to"));
+                return;
+            }
+            ed->setSelectionTween(on);
+            hint(on ? tr("Tween on — this object interpolates to the next keyframe")
+                    : tr("Tween off — this object snaps"));
+        });
+    }
+
+    if (panel == QLatin1String("Easing")) {
+        if (auto *box = combo("Attribute")) {
+            claim(panel, QStringLiteral("Attribute"));
+            connect(box, &QComboBox::activated, this, [this, box](int index) {
+                m_easingAttribute = box->itemText(index);
+                sync();
+            });
+        }
+        if (auto *curve = qobject_cast<EasingCurve *>(
+                    dock->control(panel, QStringLiteral("Envelope")))) {
+            claim(panel, QStringLiteral("Envelope"));
+            connect(curve, &EasingCurve::changed, this, [this, ed](const Doc::Easing &e) {
+                if (m_syncing)
+                    return;
+                ed->setSelectionEasing(m_easingAttribute, e);
+            });
+        }
+        if (auto *box = combo("Preset")) {
+            claim(panel, QStringLiteral("Preset"));
+            connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+                const QString name = box->itemText(index);
+                if (name.startsWith(QStringLiteral("Custom")))
+                    return; // Custom… is what dragging the envelope produces
+                ed->setSelectionEasing(m_easingAttribute, Doc::Easing::fromPreset(name));
+                hint(tr("%1 easing on %2").arg(name, m_easingAttribute));
+                sync();
+            });
+        }
+    }
+
+    if (panel == QLatin1String("Actions")) {
+        if (auto *box = combo("Target")) {
+            claim(panel, QStringLiteral("Target"));
+            connect(box, &QComboBox::activated, this, [this, box](int index) {
+                // Only the object half is stored: a Page has no actions, and a
+                // control that silently drops what you typed is worse than one
+                // that says so (FORMATS §21.9).
+                if (box->itemText(index).contains(QStringLiteral("keyframe"),
+                                                  Qt::CaseInsensitive))
+                    hint(tr("Actions are stored on the object; a keyframe cannot carry one"));
+            });
+        }
+        for (const char *label : {"Event", "Action"}) {
+            if (auto *box = combo(label))
+                claim(panel, QString::fromUtf8(label));
+            Q_UNUSED(label);
+        }
+        if (auto *edit = field("Parameter"))
+            claim(panel, QStringLiteral("Parameter"));
+        onPick("Add / Delete", "Add", [this, ed, dock, panelName] {
+            if (ed->selection().isEmpty()) {
+                hint(tr("Add Action — select the object it belongs to"));
+                return;
+            }
+            const auto at = [dock, panelName](const char *label) {
+                return dock->control(panelName, QString::fromUtf8(label));
+            };
+            Doc::Action a;
+            if (auto *box = qobject_cast<QComboBox *>(at("Event")))
+                a.event = box->currentText();
+            if (auto *box = qobject_cast<QComboBox *>(at("Action")))
+                a.action = box->currentText();
+            if (auto *edit = qobject_cast<QLineEdit *>(at("Parameter")))
+                a.parameter = edit->text();
+            ed->addAction(a);
+            hint(tr("%1 on %2 — stored with the object; nothing plays it yet")
+                         .arg(a.action, a.event));
+        });
+        onPick("Add / Delete", "Delete", [this, ed] {
+            const QVector<Doc::Action> actions = ed->selectionActions();
+            if (actions.isEmpty()) {
+                hint(tr("Delete Action — this object has none"));
+                return;
+            }
+            ed->removeAction(actions.size() - 1);
+        });
+    }
+
+    if (panel == QLatin1String("Slides")) {
+        if (auto *s = strip("Slide strip")) {
+            claim(panel, QStringLiteral("Slide strip"));
+            connect(s, &FrameStrip::activated, this, [ed](int index) {
+                ed->setActiveSlide(index);
+            });
+            connect(s, &FrameStrip::moved, this, [ed](int from, int to) {
+                const QVector<Doc::Slide> &slides = ed->doc().slides;
+                if (from >= 0 && from < slides.size())
+                    ed->moveSlide(slides.at(from).id, to - from);
+            });
+        }
+        onClick(button("Edit Slide…"), "Edit Slide…", [this] {
+            if (onSlideProperties)
+                onSlideProperties();
+        });
+        if (auto *box = combo("Transition")) {
+            claim(panel, QStringLiteral("Transition"));
+            connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+                const Doc::Slide *s = ed->activeSlide();
+                if (!s)
+                    return;
+                const QString name = box->itemText(index);
+                ed->mutateSlide(s->id, tr("Transition"),
+                                [name](Doc::Slide &slide) { slide.transition = name; });
+            });
+        }
+        if (auto *box = spin("Hold")) {
+            claim(panel, QStringLiteral("Hold"));
+            connect(box, &QSpinBox::valueChanged, this, [this, ed](int ms) {
+                if (m_syncing)
+                    return;
+                const Doc::Slide *s = ed->activeSlide();
+                if (!s)
+                    return;
+                ed->mutateSlide(s->id, tr("Hold Time"),
+                                [ms](Doc::Slide &slide) { slide.holdMs = ms; });
+            });
+        }
+        if (auto *box = combo("Reveal")) {
+            claim(panel, QStringLiteral("Reveal"));
+            connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+                const Doc::Slide *s = ed->activeSlide();
+                if (!s)
+                    return;
+                const QString name = box->itemText(index);
+                ed->mutateSlide(s->id, tr("Reveal"),
+                                [name](Doc::Slide &slide) { slide.reveal = name; });
+                hint(tr("Reveal — %1, %2 step(s)")
+                             .arg(name)
+                             .arg(Anim::revealSteps(ed->doc(), *ed->activeSlide())));
+            });
+        }
+        onClick(button("Delete"), "Delete", [this, ed] {
+            const Doc::Slide *s = ed->activeSlide();
+            if (!s) {
+                hint(tr("Delete — there is no slide to delete"));
+                return;
+            }
+            ed->deleteSlide(s->id);
+        });
+    }
+
     sync();
 }
 
@@ -1245,7 +1542,7 @@ void Panels::sync()
         if (!m_wired.contains(panel))
             continue;
         if (auto *pair = qobject_cast<SwatchPair *>(
-                    m_dock->control(panel, QStringLiteral("Line / Fill swatch pair")))) {
+                    control(panel, QStringLiteral("Line / Fill swatch pair")))) {
             pair->setPaints(fill, stroke.paint);
             pair->setFillActive(m_fillActive);
         }
@@ -1254,22 +1551,22 @@ void Panels::sync()
     if (m_wired.contains(QStringLiteral("Colour"))) {
         const QString colour = QStringLiteral("Colour");
         if (auto *body = qobject_cast<ColourBody *>(
-                    m_dock->control(colour, QStringLiteral("Model body")))) {
+                    control(colour, QStringLiteral("Model body")))) {
             if (active.kind != Paint::None)
                 body->setColour(active.effective());
         }
         if (active.kind != Paint::None) {
-            showText(qobject_cast<QLineEdit *>(m_dock->control(colour, QStringLiteral("Hex"))),
+            showText(qobject_cast<QLineEdit *>(control(colour, QStringLiteral("Hex"))),
                      active.effective().name(QColor::HexRgb));
         }
-        showText(qobject_cast<QLineEdit *>(m_dock->control(colour, QStringLiteral("Opacity"))),
+        showText(qobject_cast<QLineEdit *>(control(colour, QStringLiteral("Opacity"))),
                  QString::number(qRound((node ? node->opacity : 1.0) * 100)));
         if (auto *picked = qobject_cast<PaintSwatch *>(
-                    m_dock->control(colour, QStringLiteral("Picked Colour")))) {
+                    control(colour, QStringLiteral("Picked Colour")))) {
             picked->setPaint(Paint::solid(m_picked));
         }
         if (auto *recent = qobject_cast<PaintGrid *>(
-                    m_dock->control(colour, QStringLiteral("Recent")))) {
+                    control(colour, QStringLiteral("Recent")))) {
             QVector<Paint> cells;
             for (const QColor &c : m_recent)
                 cells.push_back(Paint::solid(c));
@@ -1279,30 +1576,30 @@ void Panels::sync()
 
     if (m_wired.contains(QStringLiteral("Line"))) {
         const QString line = QStringLiteral("Line");
-        showText(qobject_cast<QLineEdit *>(m_dock->control(line, QStringLiteral("Width"))),
+        showText(qobject_cast<QLineEdit *>(control(line, QStringLiteral("Width"))),
                  stroke.hairline ? QStringLiteral("Hairline")
                                  : QString::number(pxToPt(stroke.width), 'f', 2));
         if (auto *mitre = qobject_cast<QSpinBox *>(
-                    m_dock->control(line, QStringLiteral("Mitre limit")))) {
+                    control(line, QStringLiteral("Mitre limit")))) {
             if (!mitre->hasFocus())
                 mitre->setValue(qBound(1, qRound(stroke.mitre), 20));
         }
         const QVector<Arrow> all = Doc::allArrows();
         const auto showArrow = [&](const char *member, Arrow a) {
             if (auto *box = qobject_cast<QComboBox *>(
-                        m_dock->control(line, QStringLiteral("Start cap / End cap"),
+                        control(line, QStringLiteral("Start cap / End cap"),
                                         QString::fromUtf8(member))))
                 box->setCurrentIndex(qMax(0, int(all.indexOf(a))));
         };
         showArrow("Start cap", stroke.startArrow);
         showArrow("End cap", stroke.endArrow);
         if (auto *variations = qobject_cast<QComboBox *>(
-                    m_dock->control(line, QStringLiteral("Style variations")))) {
+                    control(line, QStringLiteral("Style variations")))) {
             variations->setCurrentIndex(Doc::Dashes::indexOf(stroke.dash));
         }
         const auto check = [&](const char *label, const char *member, bool on) {
             if (auto *b = qobject_cast<QAbstractButton *>(
-                        m_dock->control(line, QString::fromUtf8(label), QString::fromUtf8(member))))
+                        control(line, QString::fromUtf8(label), QString::fromUtf8(member))))
                 b->setChecked(on);
         };
         check("Cap", "Butt", stroke.cap == Qt::FlatCap);
@@ -1317,7 +1614,7 @@ void Panels::sync()
     }
 
     if (m_wired.contains(QStringLiteral("Transparency"))) {
-        showText(qobject_cast<QLineEdit *>(m_dock->control(QStringLiteral("Transparency"),
+        showText(qobject_cast<QLineEdit *>(control(QStringLiteral("Transparency"),
                                                           QStringLiteral("Level"))),
                  QString::number(qRound(fill.alpha * 100)));
     }
@@ -1328,26 +1625,26 @@ void Panels::sync()
         const QString layers = QStringLiteral("Layers");
         if (const Doc::Page *page = d.page()) {
             if (auto *tree = qobject_cast<LayerTree *>(
-                        m_dock->control(layers, QStringLiteral("Layer list"))))
+                        control(layers, QStringLiteral("Layer list"))))
                 tree->setPage(*page);
             if (auto *tree = qobject_cast<ObjectTree *>(
-                        m_dock->control(layers, QStringLiteral("Object tree")))) {
+                        control(layers, QStringLiteral("Object tree")))) {
                 const Doc::Layer *l = d.layer();
                 tree->setLayer(l ? *l : Doc::Layer{}, m_editor->selection());
             }
         }
         if (auto *b = qobject_cast<QAbstractButton *>(
-                    m_dock->control(layers, QStringLiteral("Edit All Layers"))))
+                    control(layers, QStringLiteral("Edit All Layers"))))
             b->setChecked(d.editAllLayers);
     }
 
     if (m_wired.contains(QStringLiteral("Pages"))) {
         const QString pages = QStringLiteral("Pages");
         if (auto *list = qobject_cast<PageList *>(
-                    m_dock->control(pages, QStringLiteral("Thumbnail list"))))
+                    control(pages, QStringLiteral("Thumbnail list"))))
             list->setDocument(d);
         if (auto *box = qobject_cast<QComboBox *>(
-                    m_dock->control(pages, QStringLiteral("Assign Master")))) {
+                    control(pages, QStringLiteral("Assign Master")))) {
             box->clear();
             box->addItem(tr("None"), 0);
             for (const Doc::Page &m : d.masters)
@@ -1368,7 +1665,7 @@ void Panels::sync()
                 depth = QString::number(r.path.first());
         }
         showText(qobject_cast<QLineEdit *>(
-                         m_dock->control(QStringLiteral("Arrange"), QStringLiteral("Depth"))),
+                         control(QStringLiteral("Arrange"), QStringLiteral("Depth"))),
                  depth);
     }
 
@@ -1380,7 +1677,7 @@ void Panels::sync()
         const int decimals = qMax(1, Geom::unitPrecision(u));
         const auto show = [&](const char *label, const char *member, qreal value, bool unit) {
             auto *box = qobject_cast<QDoubleSpinBox *>(
-                    m_dock->control(transform, QString::fromUtf8(label),
+                    control(transform, QString::fromUtf8(label),
                                     member ? QString(QString::fromUtf8(member)) : QString()));
             // Never rewrite the field being typed into: that was the Line
             // panel's "1.002" defect, and the fix belongs everywhere.
@@ -1402,7 +1699,7 @@ void Panels::sync()
         show("Rotation", nullptr, p.rotation, false);
         show("Shear X, Shear Y", "Shear X", p.skewX, false);
         if (auto *pad = qobject_cast<AnchorPad *>(
-                    m_dock->control(transform, QStringLiteral("Anchor"))))
+                    control(transform, QStringLiteral("Anchor"))))
             pad->setAnchor(int(m_anchor));
     }
 
@@ -1411,13 +1708,13 @@ void Panels::sync()
         // The two sliders read the object's own stack, not the style's: the
         // point of them is to adjust what is there.
         showText(qobject_cast<QLineEdit *>(
-                         m_dock->control(styles, QStringLiteral("Bevel & Emboss"))),
+                         control(styles, QStringLiteral("Bevel & Emboss"))),
                  QString::number(node ? qRound(Styles::bevelAmount(*node)) : 0));
         showText(qobject_cast<QLineEdit *>(
-                         m_dock->control(styles, QStringLiteral("Feather Edge"))),
+                         control(styles, QStringLiteral("Feather Edge"))),
                  QString::number(node ? qRound(Styles::featherEdge(*node)) : 0));
         if (auto *b = qobject_cast<QAbstractButton *>(
-                    m_dock->control(styles, QStringLiteral("Detach Style")))) {
+                    control(styles, QStringLiteral("Detach Style")))) {
             // Detach is meaningless on an object with no style link, and a
             // button that always looks available is a button that lies.
             b->setEnabled(node && !node->style.isEmpty());
@@ -1426,6 +1723,95 @@ void Panels::sync()
                                   : tr("Detach Style — this object has no style link"));
         }
         rebuildStyleGallery();
+    }
+
+    // ------------------------------------------------------- animation (§I) ---
+
+    const Doc::Document &anim = m_editor->doc();
+    for (const QString &panel : {QStringLiteral("Frames"), QStringLiteral("Storyboard")}) {
+        if (!m_wired.contains(panel))
+            continue;
+        const QString stripLabel = panel == QLatin1String("Frames")
+                ? QStringLiteral("Frame strip")
+                : QStringLiteral("Keyframe strip");
+        if (auto *s = qobject_cast<FrameStrip *>(control(panel, stripLabel)))
+            s->setDocument(anim);
+        if (auto *box = qobject_cast<QSpinBox *>(control(panel, QStringLiteral("Duration")))) {
+            const int ms = anim.page() ? anim.page()->duration : anim.anim.defaultDuration;
+            if (box->value() != ms)
+                box->setValue(ms);
+        }
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    control(panel, QStringLiteral("Onion Skinning")))) {
+            b->setChecked(anim.anim.onionSkin);
+        }
+        if (auto *b = qobject_cast<QAbstractButton *>(control(panel, QStringLiteral("Tween")))) {
+            b->setChecked(m_editor->selectionTweens());
+            b->setEnabled(!m_editor->selection().isEmpty());
+        }
+        // §10.3: the total is shown on the strip rather than being a number
+        // nobody can see — it is a `label`, so it is the one control here that
+        // only ever reads.
+        if (auto *total = qobject_cast<QLabel *>(
+                    control(panel, QStringLiteral("Total duration")))) {
+            claim(panel, QStringLiteral("Total duration"));
+            total->setText(tr("%1 ms over %2")
+                                   .arg(Anim::totalDuration(anim))
+                                   .arg(tr("%n keyframe(s)", nullptr, anim.pages.size())));
+        }
+    }
+
+    if (m_wired.contains(QStringLiteral("Easing"))) {
+        const QString easing = QStringLiteral("Easing");
+        const Doc::Easing e = m_editor->selectionEasing(m_easingAttribute);
+        if (auto *curve = qobject_cast<EasingCurve *>(
+                    control(easing, QStringLiteral("Envelope"))))
+            curve->setEasing(e);
+        if (auto *box = qobject_cast<QComboBox *>(control(easing, QStringLiteral("Preset")))) {
+            const int at = box->findText(e.preset);
+            if (at >= 0 && box->currentIndex() != at)
+                box->setCurrentIndex(at);
+        }
+        if (auto *box = qobject_cast<QComboBox *>(control(easing, QStringLiteral("Attribute")))) {
+            const int at = box->findText(m_easingAttribute);
+            if (at >= 0 && box->currentIndex() != at)
+                box->setCurrentIndex(at);
+        }
+    }
+
+    if (m_wired.contains(QStringLiteral("Actions"))) {
+        if (auto *edit = qobject_cast<QLineEdit *>(
+                    control(QStringLiteral("Actions"), QStringLiteral("Parameter")))) {
+            const QVector<Doc::Action> actions = m_editor->selectionActions();
+            edit->setPlaceholderText(actions.isEmpty()
+                                             ? tr("URL or marker")
+                                             : tr("%n action(s) on this object", nullptr,
+                                                  actions.size()));
+        }
+    }
+
+    if (m_wired.contains(QStringLiteral("Slides"))) {
+        const QString slides = QStringLiteral("Slides");
+        if (auto *s = qobject_cast<FrameStrip *>(control(slides, QStringLiteral("Slide strip"))))
+            s->setDocument(anim);
+        const Doc::Slide *slide = m_editor->activeSlide();
+        if (auto *box = qobject_cast<QComboBox *>(control(slides, QStringLiteral("Transition")))) {
+            const int at = slide ? box->findText(slide->transition) : -1;
+            if (at >= 0 && box->currentIndex() != at)
+                box->setCurrentIndex(at);
+            box->setEnabled(slide);
+        }
+        if (auto *box = qobject_cast<QSpinBox *>(control(slides, QStringLiteral("Hold")))) {
+            if (slide && box->value() != slide->holdMs)
+                box->setValue(slide->holdMs);
+            box->setEnabled(slide);
+        }
+        if (auto *box = qobject_cast<QComboBox *>(control(slides, QStringLiteral("Reveal")))) {
+            const int at = slide ? box->findText(slide->reveal) : -1;
+            if (at >= 0 && box->currentIndex() != at)
+                box->setCurrentIndex(at);
+            box->setEnabled(slide);
+        }
     }
 
     m_syncing = false;

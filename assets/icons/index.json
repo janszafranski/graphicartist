@@ -1056,6 +1056,18 @@
     "hint": "Insert a blank frame"
   },
   {
+    "name": "act-tween",
+    "category": "act",
+    "label": "Tween",
+    "hint": "Interpolate this object between keyframes"
+  },
+  {
+    "name": "act-properties",
+    "category": "act",
+    "label": "Properties",
+    "hint": "Open the properties of the selected item"
+  },
+  {
     "name": "act-clone-frame",
     "category": "act",
     "label": "Clone frame",

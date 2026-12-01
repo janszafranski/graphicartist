@@ -61,6 +61,14 @@ public:
     void setTool(const QString &toolId);
     QString tool() const { return m_toolId; }
 
+    /** What the canvas is showing, in document coordinates — the camera a new
+     *  Presentation slide frames (§7.32). */
+    QRectF visibleDocRect() const;
+
+    /** Zoom and pan so @a docRect fills the canvas: how choosing a slide moves
+     *  the camera, and the same call the preview's Pan + Zoom interpolates. */
+    void showDocRect(const QRectF &docRect);
+
     const Viewport &viewport() const { return m_vp; }
     qreal zoom() const { return m_vp.zoom; }
     void setZoom(qreal z);
@@ -189,6 +197,13 @@ public:
      *  by the tests, and it goes through the same scene walk as the screen. */
     QImage renderPage(qreal dpi, bool transparent = false) const;
 
+    // ------------------------------------------------------ animation (§I) ---
+
+    /** The slide whose camera is being dragged, or 0. Drawing a camera with
+     *  the Presentation Camera tool edits the active slide's rectangle; there
+     *  is no second mode. */
+    int cameraTarget() const;
+
     // Called by the window to keep the rulers and status bar in step.
     std::function<void(QPoint)> onPointerMoved;
     std::function<void()> onResized;
@@ -214,7 +229,7 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop
+        Text, Picture, Crop, Camera
     };
     enum class Drag {
         None,
@@ -243,6 +258,10 @@ private:
     void paintToolOverlay(QPainter *p);
     void paintNodePoints(QPainter *p);
     void paintTextFurniture(QPainter *p);
+    /** §7.32: every slide's camera rectangle, numbered, the active one
+     *  highlighted. Drawn whenever the document is a presentation, not only
+     *  under the camera tool — they are what the mode is about. */
+    void paintSlideCameras(QPainter *p);
 
     /** Local coordinates of the text object being edited. */
     QPointF textLocalAt(QPointF pos) const;

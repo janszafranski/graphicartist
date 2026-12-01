@@ -9,6 +9,8 @@
 // no display and can be part of the build rather than something a human has to
 // remember to check. `ctest --test-dir app/build` runs it.
 
+#include "AnimWidgets.h"
+#include "BottomDock.h"
 #include "CanvasView.h"
 #include "ColourWidgets.h"
 #include "DocWidgets.h"
@@ -23,6 +25,7 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Curve.h"
+#include "doc/Anim.h"
 #include "doc/Editor.h"
 #include "Studios.h"
 #include "doc/Raster.h"
@@ -30,6 +33,7 @@
 #include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
+#include "io/AnimExport.h"
 #include "render/Handles.h"
 
 #include <QAbstractButton>
@@ -227,6 +231,19 @@ private slots:
     void anEffectActuallyPaintsOnTheCanvas();
     void theInertEffectControlsAreTheOnesWeSaidTheyAre();
 
+    // Animation — §I.
+    void theModeMovesTheBottomDockAndKeepsTheArtwork();
+    void theFramesPanelInsertsClonesAndDeletes();
+    void onionSkinningPaintsTheFrameBefore();
+    void theStoryboardRunsObjectsForwardAndTweensThem();
+    void theEasingPanelAppliesAPresetAndTheEnvelopeFollows();
+    void theCameraToolAimsASlideAndTheCanvasShowsIt();
+    void theSlidesPanelDrivesTheActiveSlide();
+    void thePreviewPlaysExactlyWhatTheExportWrites();
+    void exportingAnAnimationWritesTheThreeFormats();
+    void theInsertMenuAnimationItemsRespectTheMode();
+    void theInertAnimationControlsAreTheOnesWeSaidTheyAre();
+
     void minimumWindowIsUsable();
     void windowRendersSomething();
 
@@ -237,6 +254,13 @@ private:
      *  rather than inheriting whatever the last one left behind. */
     void reset();
     QPointF screenFor(QPointF doc) const;
+    /** @a screenPx screen pixels, in document units at the current zoom.
+     *
+     *  A drag is delivered in whole screen pixels, so what it draws can only
+     *  ever be right to within a pixel of the pointer — which is more document
+     *  pixels the further out the canvas is zoomed. A fixed document tolerance
+     *  silently depends on how much room the canvas happens to have. */
+    qreal tol(qreal screenPx = 2) const;
     /** Draw one rectangle with the square tool and leave it selected. */
     int drawARectangle(QRectF box = QRectF(100, 100, 200, 120));
     /** Place @a path with the Insert Picture tool, dragged out over @a box.
@@ -463,7 +487,9 @@ void ShellTest::menusOpenAndMatchTheSpec()
             ++items;
         }
     }
-    QCOMPARE(items, 111); // §3: every menu item the spec declares, bar separators.
+    // §3: every menu item the spec declares, bar separators. §I added File ▸
+    // Mode ▸, which is one item here and four inside it.
+    QCOMPARE(items, 112);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -840,6 +866,10 @@ void ShellTest::draggingWithAShapeToolDrawsIt()
     Editor *ed = m_w->editor();
     QCOMPARE(Doc::allIds(ed->doc()).size(), 0);
 
+    // Snapping off: this is about what a drag draws, and the snap radius is in
+    // screen pixels, so how much it pulls depends on how much room the canvas
+    // happens to have. The neighbouring cases do the same.
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
     QVERIFY(m_w->selectTool(QStringLiteral("square")));
     drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(300, 220)));
 
@@ -850,11 +880,11 @@ void ShellTest::draggingWithAShapeToolDrawsIt()
     QCOMPARE(ed->selection(), ids);
 
     const QRectF box = Doc::worldBounds(ed->doc(), ids.first());
-    QVERIFY2(qAbs(box.width() - 200) < 2 && qAbs(box.height() - 120) < 2,
+    QVERIFY2(qAbs(box.width() - 200) < tol() && qAbs(box.height() - 120) < tol(),
              qPrintable(QStringLiteral("drew %1 x %2, expected 200 x 120")
                                 .arg(box.width())
                                 .arg(box.height())));
-    QVERIFY2(qAbs(box.left() - 100) < 2 && qAbs(box.top() - 100) < 2,
+    QVERIFY2(qAbs(box.left() - 100) < tol() && qAbs(box.top() - 100) < tol(),
              qPrintable(QStringLiteral("drew at %1,%2").arg(box.left()).arg(box.top())));
 
     // Geometry in local space, nothing baked in: the rectangle reports its own
@@ -862,7 +892,7 @@ void ShellTest::draggingWithAShapeToolDrawsIt()
     const Doc::Node *n = Doc::find(ed->doc(), ids.first());
     QVERIFY(n);
     QCOMPARE(n->type, Doc::NodeType::Rect);
-    QVERIFY(qAbs(n->w - 200) < 2);
+    QVERIFY(qAbs(n->w - 200) < tol());
 
     // And it is one undo entry, not one per mouse-move.
     QCOMPARE(ed->undoStack()->count(), 1);
@@ -1603,6 +1633,12 @@ int ShellTest::drawARectangle(QRectF box)
     m_w->editor()->setSelection({ids.last()});
     qApp->processEvents();
     return ids.last();
+}
+
+qreal ShellTest::tol(qreal screenPx) const
+{
+    const qreal zoom = m_w->canvas()->zoom();
+    return zoom > 0 ? screenPx / zoom : screenPx;
 }
 
 QWidget *ShellTest::panelControl(const QString &panel, const QString &label,
@@ -2540,7 +2576,7 @@ void ShellTest::theInsertPictureToolPlacesAFileOnThePage()
     const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
     QVERIFY(n);
     QCOMPARE(n->type, Doc::NodeType::Picture);
-    QVERIFY(qAbs(n->w - 240) < 2 && qAbs(n->h - 180) < 2);
+    QVERIFY(qAbs(n->w - 240) < tol() && qAbs(n->h - 180) < tol());
     QVERIFY2(!n->pic.linked && !n->pic.asset.isEmpty(), "Embedded must embed");
     QVERIFY(m_w->editor()->doc().assets.contains(n->pic.asset));
     // The queue is consumed, so a second drag does not place the same file.
@@ -2660,7 +2696,7 @@ void ShellTest::theCropToolCropsAPictureAndClipsAnythingElse()
     qApp->processEvents();
     n = Doc::find(m_w->editor()->doc(), id);
     QCOMPARE(n->pic.crop, QRectF(0, 0, 1, 1));
-    QVERIFY(qAbs(n->w - 200) < 2);
+    QVERIFY(qAbs(n->w - 200) < tol());
 
     // Clip to Shape works on something that is not a picture at all, which is
     // the whole difference between the two modes.
@@ -3467,6 +3503,431 @@ void ShellTest::theInertEffectControlsAreTheOnesWeSaidTheyAre()
     QVERIFY2(panelInert.isEmpty(),
              qPrintable(QStringLiteral("the Styles panel has unwired controls: [%1]")
                                 .arg(panelInert.join(QStringLiteral(", ")))));
+}
+
+
+// --------------------------------------------------------------- animation ---
+// §I. A frame is a Page, the bottom dock follows the mode, and the preview
+// plays the export's own frames.
+
+void ShellTest::theModeMovesTheBottomDockAndKeepsTheArtwork()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+
+    QCOMPARE(m_w->documentMode(), Doc::Mode::Drawing);
+    // Drawing mode has nothing timeline-shaped to show (§10.1).
+    QVERIFY(m_w->bottomDock()->isCollapsed());
+    QVERIFY(m_w->bottomDock()->panelNames().isEmpty());
+
+    m_w->setDocumentMode(Doc::Mode::Stopframe);
+    qApp->processEvents();
+    QCOMPARE(m_w->bottomDock()->panelNames(), QStringList{QStringLiteral("Frames")});
+    QVERIFY(!m_w->bottomDock()->isCollapsed());
+    // Switching mode discards nothing: that is what UI-SPEC §14 promises.
+    QVERIFY(Doc::find(m_w->editor()->doc(), id));
+
+    m_w->setDocumentMode(Doc::Mode::Keyframe);
+    qApp->processEvents();
+    QCOMPARE(m_w->bottomDock()->panelNames(),
+             QStringList({QStringLiteral("Storyboard"), QStringLiteral("Easing"),
+                          QStringLiteral("Actions")}));
+    shot(m_w, QStringLiteral("60-keyframe-mode"));
+
+    m_w->setDocumentMode(Doc::Mode::Presentation);
+    qApp->processEvents();
+    QCOMPARE(m_w->bottomDock()->panelNames(), QStringList{QStringLiteral("Slides")});
+    // §14: the camera tool is pre-selected, and a presentation always has a
+    // slide to aim.
+    QCOMPARE(m_w->currentTool(), QStringLiteral("presentation-camera"));
+    QCOMPARE(m_w->editor()->doc().slides.size(), 1);
+    QVERIFY(Doc::find(m_w->editor()->doc(), id));
+
+    // The File ▸ Mode ▸ ticks are read back from the document.
+    QAction *presentation =
+            m_w->menuAction(QStringLiteral("File ▸ Mode ▸ Presentation"));
+    QVERIFY(presentation && presentation->isChecked());
+    QAction *drawing = m_w->menuAction(QStringLiteral("File ▸ Mode ▸ Drawing"));
+    QVERIFY(drawing && !drawing->isChecked());
+
+    m_w->setDocumentMode(Doc::Mode::Drawing);
+    qApp->processEvents();
+    QVERIFY(m_w->bottomDock()->isCollapsed());
+}
+
+void ShellTest::theFramesPanelInsertsClonesAndDeletes()
+{
+    reset();
+    m_w->setDocumentMode(Doc::Mode::Stopframe);
+    drawARectangle();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 1);
+
+    const auto click = [this](const char *label, const char *member) {
+        auto *b = qobject_cast<QAbstractButton *>(m_w->bottomDock()->control(
+                QStringLiteral("Frames"), QString::fromUtf8(label),
+                QString::fromUtf8(member)));
+        QVERIFY2(b, label);
+        QTest::mouseClick(b, Qt::LeftButton);
+        qApp->processEvents();
+    };
+
+    click("Insert / Clone / Delete", "Insert");
+    QCOMPARE(m_w->editor()->doc().pages.size(), 2);
+    // A new frame is empty; a cloned one is not. That is the whole difference
+    // between the two buttons.
+    QVERIFY(m_w->editor()->doc().pages.at(1).layers.at(0).children.isEmpty());
+
+    m_w->editor()->setActivePage(0);
+    click("Insert / Clone / Delete", "Clone");
+    QCOMPARE(m_w->editor()->doc().pages.size(), 3);
+    QCOMPARE(m_w->editor()->doc().pages.at(1).layers.at(0).children.size(), 1);
+
+    click("Insert / Clone / Delete", "Delete");
+    QCOMPARE(m_w->editor()->doc().pages.size(), 2);
+
+    // The Duration spin writes to the frame you are on.
+    auto *spin = qobject_cast<QSpinBox *>(m_w->bottomDock()->control(
+            QStringLiteral("Frames"), QStringLiteral("Duration")));
+    QVERIFY(spin);
+    spin->setValue(240);
+    qApp->processEvents();
+    const Doc::Page *page = m_w->editor()->doc().page();
+    QVERIFY(page);
+    QCOMPARE(page->duration, 240);
+    // And the status bar counts frames rather than pages (§12.5).
+    QVERIFY2(m_w->pageReadout().contains(QStringLiteral("Frame")),
+             qPrintable(m_w->pageReadout()));
+    shot(m_w, QStringLiteral("61-frames-panel"));
+}
+
+void ShellTest::onionSkinningPaintsTheFrameBefore()
+{
+    reset();
+    m_w->loadAnimationSample(Doc::Mode::Stopframe);
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->doc().pages.size() >= 4);
+    m_w->editor()->setActivePage(3);
+
+    Doc::AnimSettings off = m_w->editor()->doc().anim;
+    off.onionSkin = false;
+    m_w->editor()->setAnim(off);
+    qApp->processEvents();
+    const QImage plain = m_w->canvas()->grab().toImage();
+
+    auto *b = qobject_cast<QAbstractButton *>(m_w->bottomDock()->control(
+            QStringLiteral("Frames"), QStringLiteral("Onion Skinning")));
+    QVERIFY(b);
+    QTest::mouseClick(b, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->doc().anim.onionSkin);
+    const QImage ghosted = m_w->canvas()->grab().toImage();
+
+    QVERIFY2(ghosted != plain, "onion skinning changed nothing on the canvas");
+    // It is chrome, not artwork: the exported frame has only the live one in
+    // it, so the two differ on screen and agree in the file.
+    const QImage exported = m_w->canvas()->renderPage(96);
+    m_w->editor()->setAnim(off);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->renderPage(96), exported);
+    shot(m_w, QStringLiteral("62-onion-skin"));
+}
+
+void ShellTest::theStoryboardRunsObjectsForwardAndTweensThem()
+{
+    reset();
+    m_w->setDocumentMode(Doc::Mode::Keyframe);
+    const int id = drawARectangle();
+    qApp->processEvents();
+
+    const auto click = [this](const char *label, const char *member) {
+        auto *b = qobject_cast<QAbstractButton *>(m_w->bottomDock()->control(
+                QStringLiteral("Storyboard"), QString::fromUtf8(label),
+                QString::fromUtf8(member)));
+        QVERIFY2(b, label);
+        QTest::mouseClick(b, Qt::LeftButton);
+        qApp->processEvents();
+    };
+
+    click("Insert / Delete", "Insert");
+    QCOMPARE(m_w->editor()->doc().pages.size(), 2);
+    m_w->editor()->setActivePage(0);
+    click("Run Forward / Backward", "Run Forward");
+    QCOMPARE(m_w->editor()->doc().pages.at(1).layers.at(0).children.size(), 1);
+    QCOMPARE(m_w->editor()->doc().pages.at(1).layers.at(0).children.at(0).id, id);
+
+    // Move it on the second key, and the halfway tween is between the two.
+    m_w->editor()->setActivePage(1);
+    m_w->editor()->setSelection({id});
+    m_w->editor()->nudgeSelection(Geom::translate(200, 0), QStringLiteral("Move"));
+    qApp->processEvents();
+    const Doc::Document &doc = m_w->editor()->doc();
+    const qreal first =
+            Geom::decompose(doc.pages.at(0).layers.at(0).children.at(0).t).translate.x();
+    const qreal second =
+            Geom::decompose(doc.pages.at(1).layers.at(0).children.at(0).t).translate.x();
+    QVERIFY2(qAbs((second - first) - 200) < tol(),
+             qPrintable(QStringLiteral("the move landed on %1, not %2")
+                                .arg(second)
+                                .arg(first + 200)));
+    const Doc::Page mid = Anim::tween(doc, 0, 0.5);
+    const qreal x = Geom::decompose(mid.layers.at(0).children.at(0).t).translate.x();
+    QVERIFY2(qAbs(x - (first + second) / 2) < 0.5,
+             qPrintable(QStringLiteral("halfway is %1, between %2 and %3")
+                                .arg(x)
+                                .arg(first)
+                                .arg(second)));
+
+    // Tween off makes it snap, and the toggle is per object.
+    m_w->editor()->setActivePage(0);
+    m_w->editor()->setSelection({id});
+    auto *tween = qobject_cast<QAbstractButton *>(m_w->bottomDock()->control(
+            QStringLiteral("Storyboard"), QStringLiteral("Tween")));
+    QVERIFY(tween);
+    QVERIFY(tween->isChecked());
+    QTest::mouseClick(tween, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!m_w->editor()->selectionTweens());
+    const Doc::Page snapped = Anim::tween(m_w->editor()->doc(), 0, 0.5);
+    QCOMPARE(Geom::decompose(snapped.layers.at(0).children.at(0).t).translate.x(), 0.0);
+    shot(m_w, QStringLiteral("63-storyboard"));
+}
+
+void ShellTest::theEasingPanelAppliesAPresetAndTheEnvelopeFollows()
+{
+    reset();
+    m_w->setDocumentMode(Doc::Mode::Keyframe);
+    const int id = drawARectangle();
+    m_w->editor()->setSelection({id});
+    QVERIFY(m_w->bottomDock()->showPanel(QStringLiteral("Easing")));
+    qApp->processEvents();
+
+    auto *preset = qobject_cast<QComboBox *>(m_w->bottomDock()->control(
+            QStringLiteral("Easing"), QStringLiteral("Preset")));
+    QVERIFY(preset);
+    const int at = preset->findText(QStringLiteral("Ease In"));
+    QVERIFY(at >= 0);
+    preset->setCurrentIndex(at);
+    Q_EMIT preset->activated(at);
+    qApp->processEvents();
+
+    const Doc::Easing e = m_w->editor()->selectionEasing(QStringLiteral("Position"));
+    QCOMPARE(e.preset, QStringLiteral("Ease In"));
+    QVERIFY(e.at(0.25) < 0.25);
+
+    // The envelope shows what the tween will do, so it has to have followed.
+    auto *curve = qobject_cast<EasingCurve *>(m_w->bottomDock()->control(
+            QStringLiteral("Easing"), QStringLiteral("Envelope")));
+    QVERIFY(curve);
+    QCOMPARE(curve->easing().preset, QStringLiteral("Ease In"));
+
+    // Linear is the absence of an entry, not an entry that happens to be
+    // straight (FORMATS §21.4).
+    const int linear = preset->findText(QStringLiteral("Linear"));
+    preset->setCurrentIndex(linear);
+    Q_EMIT preset->activated(linear);
+    qApp->processEvents();
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->easing.isEmpty());
+    shot(m_w, QStringLiteral("64-easing"));
+}
+
+void ShellTest::theCameraToolAimsASlideAndTheCanvasShowsIt()
+{
+    reset();
+    drawARectangle();
+    m_w->setDocumentMode(Doc::Mode::Presentation);
+    qApp->processEvents();
+    // §14: entering the mode leaves the camera tool in hand.
+    QCOMPARE(m_w->currentTool(), QStringLiteral("presentation-camera"));
+    QCOMPARE(m_w->editor()->doc().slides.size(), 1);
+
+    const QPointF from = screenFor(QPointF(60, 60));
+    const QPointF to = screenFor(QPointF(360, 260));
+    QTest::mousePress(m_w->canvas(), Qt::LeftButton, Qt::NoModifier, from.toPoint());
+    QTest::mouseMove(m_w->canvas(), to.toPoint());
+    QTest::mouseRelease(m_w->canvas(), Qt::LeftButton, Qt::NoModifier, to.toPoint());
+    qApp->processEvents();
+
+    const Doc::Slide *s = m_w->editor()->activeSlide();
+    QVERIFY(s);
+    // The camera is snapped to the document's ratio as it is dragged, so what
+    // you let go of is what you framed.
+    QVERIFY2(qAbs(s->camera.width() / s->camera.height() - 16.0 / 9.0) < 1e-3,
+             qPrintable(QString::number(s->camera.width() / s->camera.height())));
+    QVERIFY(s->camera.contains(QPointF(200, 160)));
+
+    // A second slide, inserted from the row, inherits the first's timings.
+    QCOMPARE(m_w->currentTool(), QStringLiteral("presentation-camera"));
+    auto *insert = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Insert Slide")));
+    QVERIFY(insert);
+    QTest::mouseClick(insert, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().slides.size(), 2);
+    QCOMPARE(m_w->editor()->doc().slides.at(1).holdMs,
+             m_w->editor()->doc().slides.at(0).holdMs);
+    shot(m_w, QStringLiteral("65-camera"));
+}
+
+void ShellTest::theSlidesPanelDrivesTheActiveSlide()
+{
+    reset();
+    m_w->loadAnimationSample(Doc::Mode::Presentation);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().slides.size(), 3);
+    QVERIFY(m_w->bottomDock()->showPanel(QStringLiteral("Slides")));
+    qApp->processEvents();
+
+    auto *strip = qobject_cast<FrameStrip *>(m_w->bottomDock()->control(
+            QStringLiteral("Slides"), QStringLiteral("Slide strip")));
+    QVERIFY(strip);
+    QCOMPARE(strip->count(), 3);
+    strip->setCurrentRow(2);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().activeSlide, 2);
+
+    auto *hold = qobject_cast<QSpinBox *>(
+            m_w->bottomDock()->control(QStringLiteral("Slides"), QStringLiteral("Hold")));
+    QVERIFY(hold);
+    hold->setValue(3000);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->activeSlide()->holdMs, 3000);
+
+    auto *reveal = qobject_cast<QComboBox *>(
+            m_w->bottomDock()->control(QStringLiteral("Slides"), QStringLiteral("Reveal")));
+    QVERIFY(reveal);
+    const int at = reveal->findText(QStringLiteral("Progressive"));
+    QVERIFY(at >= 0);
+    reveal->setCurrentIndex(at);
+    Q_EMIT reveal->activated(at);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->activeSlide()->reveal, QStringLiteral("Progressive"));
+
+    auto *del = qobject_cast<QAbstractButton *>(
+            m_w->bottomDock()->control(QStringLiteral("Slides"), QStringLiteral("Delete")));
+    QVERIFY(del);
+    QTest::mouseClick(del, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().slides.size(), 2);
+    shot(m_w, QStringLiteral("66-slides"));
+}
+
+void ShellTest::thePreviewPlaysExactlyWhatTheExportWrites()
+{
+    reset();
+    m_w->loadAnimationSample(Doc::Mode::Stopframe);
+    qApp->processEvents();
+
+    AnimPreview preview(m_w->editor()->doc(), m_w);
+    const AnimExport::Rendered rendered =
+            AnimExport::render(m_w->editor()->doc(), AnimExport::Options());
+    // One frame list, not two: the preview cannot drift from the export.
+    QCOMPARE(preview.frameCount(), rendered.images.size());
+    QCOMPARE(preview.totalMs(), Anim::totalDuration(m_w->editor()->doc()));
+
+    QVERIFY(preview.isPlaying());
+    preview.setPlaying(false);
+    preview.showFrame(0);
+    preview.step();
+    QCOMPARE(preview.currentFrame(), 1);
+    // It wraps, because the document says it loops.
+    preview.showFrame(preview.frameCount() - 1);
+    preview.step();
+    QCOMPARE(preview.currentFrame(), 0);
+    // Stepping does not start the timer: paused is paused.
+    QVERIFY(!preview.isPlaying());
+
+    // With no frames it says so rather than opening an empty window.
+    reset();
+    QVERIFY(!m_w->openPreview());
+}
+
+void ShellTest::exportingAnAnimationWritesTheThreeFormats()
+{
+    reset();
+    m_w->loadAnimationSample(Doc::Mode::Stopframe);
+    qApp->processEvents();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    QVERIFY(m_w->exportGif(dir.filePath(QStringLiteral("bounce.gif")), 0.25));
+    QFile gif(dir.filePath(QStringLiteral("bounce.gif")));
+    QVERIFY(gif.exists());
+    QVERIFY(gif.size() > 100);
+    QVERIFY(m_w->hintText().contains(QStringLiteral("6")));
+
+    QVERIFY(m_w->exportSequence(dir.filePath(QStringLiteral("bounce.png")), 0.25));
+    QCOMPARE(QDir(dir.path()).entryList(QStringList{QStringLiteral("bounce-*.png")}).size(), 6);
+
+    QVERIFY(m_w->exportSpriteSheet(dir.filePath(QStringLiteral("sheet.png")), 0.25, 3));
+    QVERIFY(QFile::exists(dir.filePath(QStringLiteral("sheet.json"))));
+
+    // The two that are not implemented say so instead of writing a file that
+    // is not what it claims (FORMATS §21.10).
+    QAction *video = m_w->menuAction(QStringLiteral("File ▸ Export ▸ Video…"));
+    QVERIFY(video);
+    video->trigger();
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+}
+
+void ShellTest::theInsertMenuAnimationItemsRespectTheMode()
+{
+    reset();
+    QAction *frame = m_w->menuAction(QStringLiteral("Insert ▸ Frame (Stopframe)"));
+    QVERIFY(frame);
+    frame->trigger();
+    qApp->processEvents();
+    // A drawing has no frames to insert, and the hint says which mode does.
+    QCOMPARE(m_w->editor()->doc().pages.size(), 1);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Stopframe")), qPrintable(m_w->hintText()));
+
+    m_w->setDocumentMode(Doc::Mode::Stopframe);
+    frame->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 2);
+
+    m_w->setDocumentMode(Doc::Mode::Presentation);
+    QAction *slide = m_w->menuAction(QStringLiteral("Insert ▸ Slide (Presentation)"));
+    QVERIFY(slide);
+    const int before = m_w->editor()->doc().slides.size();
+    slide->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().slides.size(), before + 1);
+}
+
+void ShellTest::theInertAnimationControlsAreTheOnesWeSaidTheyAre()
+{
+    reset();
+    for (const Doc::Mode mode : {Doc::Mode::Stopframe, Doc::Mode::Keyframe,
+                                 Doc::Mode::Presentation}) {
+        m_w->setDocumentMode(mode);
+        for (const QString &panel : m_w->bottomDock()->panelNames())
+            m_w->bottomDock()->showPanel(panel);
+        qApp->processEvents();
+    }
+
+    const QMap<QString, QStringList> expected = {
+            {QStringLiteral("Frames"), {}},
+            {QStringLiteral("Storyboard"), {}},
+            // A user preset library has nowhere to live yet: the document
+            // carries My Styles, not My Easings (FORMATS §21.10).
+            {QStringLiteral("Easing"), {QStringLiteral("Save / Delete")}},
+            {QStringLiteral("Actions"), {}},
+            {QStringLiteral("Slides"), {}},
+    };
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+        QStringList inert = m_w->panels()->inertLabels(it.key());
+        inert.sort();
+        QStringList want = it.value();
+        want.sort();
+        QVERIFY2(inert == want,
+                 qPrintable(QStringLiteral("%1: inert is [%2], expected [%3]")
+                                    .arg(it.key(), inert.join(QStringLiteral(", ")),
+                                         want.join(QStringLiteral(", ")))));
+    }
+    m_w->setDocumentMode(Doc::Mode::Drawing);
 }
 
 void ShellTest::minimumWindowIsUsable()

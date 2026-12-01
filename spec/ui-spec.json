@@ -349,6 +349,34 @@
           "ref": null
         },
         {
+          "kind": "submenu",
+          "label": "Mode",
+          "id": "mode",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Drawing",
+              "id": "drawing"
+            },
+            {
+              "kind": "item",
+              "label": "Stopframe Animation",
+              "id": "stopframe-animation"
+            },
+            {
+              "kind": "item",
+              "label": "Keyframe Animation",
+              "id": "keyframe-animation"
+            },
+            {
+              "kind": "item",
+              "label": "Presentation",
+              "id": "presentation"
+            }
+          ],
+          "ref": null
+        },
+        {
           "kind": "sep"
         },
         {
@@ -6463,14 +6491,14 @@
       "selection": "Replicate group",
       "id": "replicate-group",
       "kind": "append",
-      "raw": "Mode `radio`×2 · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn`",
+      "raw": "Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn`",
       "controls": [
         {
           "label": "Mode",
           "type": "radio",
           "count": 2,
-          "values": null,
-          "raw": "Mode `radio`×2"
+          "values": "Replicate, Spacing",
+          "raw": "Mode `radio`×2 (Replicate, Spacing)"
         },
         {
           "label": "Columns",
@@ -6685,9 +6713,7 @@
     "bottom": [
       {
         "mode": "Drawing",
-        "tabs": [
-          "Pages"
-        ],
+        "tabs": [],
         "default": "collapsed"
       },
       {
@@ -7487,7 +7513,7 @@
             "type": "split",
             "count": 1,
             "extra": [],
-            "values": "on/off; arrow: number of previous frames (g. 145)"
+            "values": "on/off; arrow: 1 frame, 2 frames, 3 frames, 5 frames back (g. 145)"
           },
           {
             "label": "Preview",
@@ -7670,14 +7696,14 @@
             "type": "drop",
             "count": 1,
             "extra": [],
-            "values": "per slide"
+            "values": "Cut, Fade, Pan, Pan + Zoom"
           },
           {
             "label": "Hold",
             "type": "spin",
             "count": 1,
             "extra": [],
-            "values": "ms"
+            "values": "0–60000 ms"
           },
           {
             "label": "Reveal",
@@ -7722,7 +7748,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 159,
+    "menuItems": 164,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,
@@ -7730,6 +7756,6 @@
     "panels": 20,
     "panelControls": 117,
     "overlays": 10,
-    "icons": 232
+    "icons": 234
   }
 }

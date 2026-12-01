@@ -3,6 +3,7 @@
 #include "Tokens.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
+#include "doc/Anim.h"
 #include "render/Scene.h"
 
 #include <QFileInfo>
@@ -248,6 +249,7 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("frame-text"), Mode::Text},
         {QStringLiteral("insert-picture"), Mode::Picture},
         {QStringLiteral("crop"), Mode::Crop},
+        {QStringLiteral("presentation-camera"), Mode::Camera},
     };
 
     if (direct.contains(toolId)) {
@@ -276,6 +278,7 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Pen:
     case Mode::Picture:
     case Mode::Crop:
+    case Mode::Camera:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Text:
@@ -487,6 +490,18 @@ void CanvasView::paintEvent(QPaintEvent *)
     p.save();
     const QRect page = pageRect();
     Q_UNUSED(page);
+    // 4b — §I's onion skin: the neighbouring frames under the live one, at a
+    // reducing opacity. Chrome, not artwork: never selectable, never exported
+    // (FORMATS §21.5).
+    const QVector<Anim::Ghost> ghosts = Anim::onionPlan(m_editor->doc());
+    for (const Anim::Ghost &g : ghosts) {
+        if (g.index < 0 || g.index >= m_editor->doc().pages.size())
+            continue;
+        p.save();
+        p.setOpacity(g.opacity);
+        Scene::paintPage(&p, m_editor->doc(), m_editor->doc().pages.at(g.index), m_vp.matrix());
+        p.restore();
+    }
     Scene::paintArtwork(&p, m_editor->doc(), m_vp.matrix()); // 5
     p.restore();
     p.setRenderHint(QPainter::Antialiasing, false);
@@ -513,6 +528,7 @@ void CanvasView::paintEvent(QPaintEvent *)
         }
     }
 
+    paintSlideCameras(&p); // 9 — chrome
     paintTextFurniture(&p); // 9 — chrome, so it never reaches an export
     paintToolOverlay(&p); // 9
 }
@@ -704,6 +720,21 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->setPen(QPen(accent, 1, Qt::DashLine));
         p->setBrush(wash);
         p->drawRect(r);
+    }
+
+    if (m_drag == Drag::Create && m_mode == Mode::Camera) {
+        // Snapped to the ratio as it is dragged, because a camera that jumps to
+        // a different shape when you let go is a camera you cannot aim.
+        const QRectF box = Anim::snapToRatio(QRectF(m_pressDoc, m_dragDoc).normalized(),
+                                             m_editor->doc().slideRatio);
+        const QRectF r = m_vp.docToScreen(box);
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 2));
+        p->drawRect(r);
+        p->setPen(QPen(accent, 1, Qt::DashLine));
+        p->drawRect(r);
+        p->restore();
+        return;
     }
 
     if (m_drag == Drag::Create && (m_mode == Mode::Picture || m_mode == Mode::Crop)) {
@@ -934,7 +965,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     }
 
     if (m_mode == Mode::Shape || m_mode == Mode::Line || m_mode == Mode::Picture
-        || m_mode == Mode::Crop) {
+        || m_mode == Mode::Crop || m_mode == Mode::Camera) {
         m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
         m_dragDoc = m_pressDoc;
         m_drag = Drag::Create;
@@ -1413,6 +1444,41 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 
     case Drag::Create: {
         const QRectF box = QRectF(m_pressDoc, m_dragDoc).normalized();
+        if (m_mode == Mode::Camera) {
+            const Document &d = m_editor->doc();
+            if (d.mode != Doc::Mode::Presentation) {
+                hint(QStringLiteral("The Presentation Camera needs a presentation "
+                                    "(File ▸ Mode ▸ Presentation)"));
+                break;
+            }
+            if (box.width() < 8 || box.height() < 8) {
+                // A click rather than a drag: pick the slide under it, which is
+                // how you get back to a camera you have already framed.
+                for (int i = d.slides.size() - 1; i >= 0; --i) {
+                    if (d.slides.at(i).camera.contains(box.topLeft())) {
+                        m_editor->setActiveSlide(i);
+                        showDocRect(d.slides.at(i).camera);
+                        hint(QStringLiteral("Slide %1 — the canvas is showing its camera")
+                                     .arg(i + 1));
+                        break;
+                    }
+                }
+                break;
+            }
+            if (const Doc::Slide *s = m_editor->activeSlide()) {
+                m_editor->mutateSlide(s->id, QStringLiteral("Aim Camera"),
+                                      [box](Doc::Slide &slide) { slide.camera = box; });
+                hint(QStringLiteral("Camera aimed — %1 × %2 at the %3 ratio")
+                             .arg(qRound(box.width()))
+                             .arg(qRound(box.height()))
+                             .arg(m_editor->doc().slideRatio));
+            } else {
+                m_editor->addSlide(box);
+                hint(QStringLiteral("Slide 1 — drag again to aim it, or Insert Slide for "
+                                    "another"));
+            }
+            break;
+        }
         if (m_mode == Mode::Picture) {
             placePicture(box);
             break;
@@ -2525,6 +2591,58 @@ void CanvasView::paintTextFurniture(QPainter *p)
         p->setPen(QPen(Tokens::colour(QStringLiteral("selection")), 1.5));
         p->drawLine(screen.map(bar));
     }
+}
+
+QRectF CanvasView::visibleDocRect() const
+{
+    return m_vp.screenToDoc(QRectF(0, 0, width(), height()));
+}
+
+void CanvasView::showDocRect(const QRectF &docRect)
+{
+    if (docRect.isEmpty())
+        return;
+    m_vp.fitRect(docRect, QSizeF(width(), height()), 0);
+    m_fitPending = false;
+    Q_EMIT zoomChanged(m_vp.zoom);
+    if (onResized)
+        onResized();
+    update();
+}
+
+int CanvasView::cameraTarget() const
+{
+    if (m_mode != Mode::Camera)
+        return 0;
+    const Doc::Slide *s = m_editor->activeSlide();
+    return s ? s->id : 0;
+}
+
+void CanvasView::paintSlideCameras(QPainter *p)
+{
+    const Document &d = m_editor->doc();
+    if (d.mode != Doc::Mode::Presentation || d.slides.isEmpty())
+        return;
+    p->save();
+    p->setWorldTransform(QTransform());
+    p->setRenderHint(QPainter::Antialiasing, false);
+    const QColor accent = Tokens::colour(QStringLiteral("selection"));
+    for (int i = 0; i < d.slides.size(); ++i) {
+        const QRectF r = m_vp.docToScreen(d.slides.at(i).camera);
+        const bool active = i == d.activeSlide;
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(active ? accent : Tokens::colour(QStringLiteral("guide")),
+                       active ? 2 : 1, active ? Qt::SolidLine : Qt::DashLine));
+        p->drawRect(r);
+        // The number, so a presentation of overlapping cameras can be read.
+        const QRectF tag(r.left(), r.top(), 20, 16);
+        p->setBrush(active ? accent : Tokens::colour(QStringLiteral("surface-panel")));
+        p->setPen(Qt::NoPen);
+        p->drawRect(tag);
+        p->setPen(active ? QColor(Qt::white) : Tokens::colour(QStringLiteral("text")));
+        p->drawText(tag, Qt::AlignCenter, QString::number(i + 1));
+    }
+    p->restore();
 }
 
 QImage CanvasView::renderPage(qreal dpi, bool transparent) const

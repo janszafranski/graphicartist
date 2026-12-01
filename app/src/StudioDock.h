@@ -1,5 +1,7 @@
 #pragma once
 
+#include "PanelHost.h"
+
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
@@ -15,31 +17,26 @@
 // §11's real docking — float, re-dock, drag between groups, collapse to the
 // 26px rail — is specified but not implemented here; the groups are fixed in
 // place for this milestone.
-class StudioDock : public QWidget
+class StudioDock : public QWidget, public PanelHost
 {
 public:
     explicit StudioDock(QWidget *parent = nullptr);
 
     /** Raise the named panel, switching group if needed. Returns false if unknown. */
-    bool showPanel(const QString &name);
+    bool showPanel(const QString &name) override;
 
-    QStringList panelNames() const;
+    QStringList panelNames() const override;
 
     /** The named panel's body, built if it has not been shown yet. Null if the
      *  spec has no such panel. */
-    QWidget *panelWidget(const QString &name);
+    QWidget *panelWidget(const QString &name) override;
 
     /** One control inside a panel, by the spec label it was built from — the
      *  same label-not-position rule the context toolbar uses, so a reordered
      *  panel table cannot connect the wrong widget. Builds the panel if
      *  needed. */
     QWidget *control(const QString &panel, const QString &label,
-                     const QString &member = QString());
-
-    /** Called with (panel name, body) each time a panel body is created, which
-     *  is when the window gives its controls their behaviour. Panels are built
-     *  lazily, so there is no single moment at startup to do it in. */
-    std::function<void(QString, QWidget *)> onPanelBuilt;
+                     const QString &member = QString()) override;
 
     /** Announce the panels already built — the default tab of each group, which
      *  exists before the window has had a chance to install onPanelBuilt.

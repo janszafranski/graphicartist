@@ -100,6 +100,16 @@ struct DockGroup
     QStringList tabs;
 };
 
+/** One row of §10.1's bottom-dock table: which panels a document mode puts in
+ *  the bottom dock, and whether it starts open. */
+struct DockBottom
+{
+    QString mode;
+    QStringList tabs;
+    bool open = false;
+    int height = 140;
+};
+
 struct Region
 {
     QString name;
@@ -117,6 +127,9 @@ const QVector<ContextToolbar> &contextToolbars();
 const QVector<SelectionOverlay> &selectionOverlays();
 const SelectionOverlay *selectionOverlay(const QString &id);
 const QVector<DockGroup> &dockGroups();
+const QVector<DockBottom> &dockBottom();
+/** The bottom-dock row for a mode name — "Stopframe" — or nullptr. */
+const DockBottom *dockBottomFor(const QString &mode);
 const QVector<Panel> &panels();
 
 /** The context toolbar for a tool id, preferring the stateless variant. */
