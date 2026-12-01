@@ -307,6 +307,7 @@ private slots:
     void theBlendGroupOverlayIsASubsetOfTheBlendRow();
     void theStencilsPanelPutsACardOnThePageAndLiftsIt();
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
+    void theObjectBarIsTheSpecsTableAndObeysItsOwnRules();
     void aContinuousControlSweepIsOneUndoEntry();
     void aChangeThatIsNotAnEditStillAsksBeforeClosing();
     void theOptionsDialogIsReachableEveryWayTheSpecOffersIt();
@@ -4459,7 +4460,7 @@ void ShellTest::theStencilsPanelPutsACardOnThePageAndLiftsIt()
     // its opening are the thing being shown — once you have painted across a
     // stencil the paint is on top of it, which is the point of a stencil and
     // the end of a useful picture of one.
-    QVERIFY(!canvas->liftChipRect().isNull());
+    QVERIFY(!canvas->objectBarButton(QStringLiteral("Lift Stencil")).isNull());
     shot(m_w, QStringLiteral("80-stencil-on-the-page"));
 
     // Paint across it. The brush engine is not in (FEATURE-PARITY §D), so the
@@ -4478,8 +4479,8 @@ void ShellTest::theStencilsPanelPutsACardOnThePageAndLiftsIt()
     m_w->selectTool(QStringLiteral("pointer"));
     ed->setSelection({stencilId});
     qApp->processEvents();
-    const QRectF chip = canvas->liftChipRect();
-    QVERIFY2(!chip.isNull(), "a selected stencil has no Lift Stencil chip under it");
+    const QRectF chip = canvas->objectBarButton(QStringLiteral("Lift Stencil"));
+    QVERIFY2(!chip.isNull(), "a selected stencil has no Lift Stencil button under it");
 
     QTest::mouseClick(canvas, Qt::LeftButton, {}, chip.center().toPoint());
     qApp->processEvents();
@@ -4558,6 +4559,233 @@ void ShellTest::theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns()
              qPrintable(m_w->hintText()));
     QCOMPARE(grid->count(), Stencils::inCategory(Stencils::builtIn(),
                                                  category->currentText()).size());
+}
+
+void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+
+    // §9 is a table, so the bar is read from it rather than written out here:
+    // a row added to the spec and forgotten in the code fails below.
+    const auto buttonsOn = [canvas] {
+        QStringList out;
+        const UiSpec::ObjectBarRow *row =
+                UiSpec::objectBarRow(canvas->objectBarSelection());
+        if (!row)
+            return out;
+        for (const QString &label : row->buttons) {
+            if (!canvas->objectBarButton(label).isNull())
+                out << label;
+        }
+        return out;
+    };
+
+    // Nothing selected, no bar.
+    QVERIFY(canvas->objectBarSelection().isEmpty());
+    QVERIFY(canvas->objectBarRect().isNull());
+
+    // Multiple selection → Group, and pressing it makes the next row appear.
+    const int a = drawARectangle(QRectF(120, 160, 140, 100));
+    const int b = drawARectangle(QRectF(320, 160, 140, 100));
+    ed->setSelection({a, b});
+    qApp->processEvents();
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Multiple selection"));
+    QCOMPARE(buttonsOn(), QStringList{QStringLiteral("Group")});
+    // 24px tall, from the token rather than from a number written twice.
+    QCOMPARE(qRound(canvas->objectBarRect().height()), tk("region-objectbar"));
+    // Under the selection, not over it.
+    const QRectF box = Geom::mapRect(canvas->viewport().matrix(),
+                                     Doc::worldBounds(ed->doc(), {a, b}));
+    QVERIFY2(canvas->objectBarRect().top() > box.bottom(),
+             "the bar should sit below the selection");
+    shot(m_w, QStringLiteral("82-object-bar"));
+
+    QTest::mouseClick(canvas, Qt::LeftButton, {},
+                      canvas->objectBarButton(QStringLiteral("Group")).center().toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Group"));
+    QCOMPARE(buttonsOn(),
+             (QStringList{QStringLiteral("Ungroup"), QStringLiteral("Enter Group")}));
+
+    // Enter Group, then Ungroup, both from the bar.
+    const int groupId = ed->selection().value(0);
+    QVERIFY(canvas->pressObjectBarButton(QStringLiteral("Enter Group")));
+    qApp->processEvents();
+    QVERIFY2(ed->groupContext() != 0, "Enter Group did not enter the group");
+    // Entering selects a *member*, so the bar is gone — the row is for a
+    // selected group and a member is not one. That is the table doing its job
+    // rather than a gap, and asserting it keeps the bar honest about what is
+    // actually selected.
+    QVERIFY(ed->selection().size() == 1 && ed->selection().first() != groupId);
+    QVERIFY(canvas->objectBarSelection().isEmpty());
+
+    ed->setSelection({groupId});
+    qApp->processEvents();
+    QVERIFY(canvas->pressObjectBarButton(QStringLiteral("Ungroup")));
+    qApp->processEvents();
+    QCOMPARE(ed->selection().size(), 2);
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Multiple selection"));
+
+    // §9's three rules about when it shows at all.
+    ed->setSelection({a, b});
+    qApp->processEvents();
+    QVERIFY(!canvas->objectBarRect().isNull());
+    const qreal was = canvas->zoom();
+    canvas->setZoom(0.2);
+    qApp->processEvents();
+    QVERIFY2(canvas->objectBarRect().isNull(), "the bar must hide below 25%");
+    canvas->setZoom(was);
+    qApp->processEvents();
+    QVERIFY(!canvas->objectBarRect().isNull());
+
+    // It hides during a drag: a bar that stayed up would follow the object
+    // around under the pointer.
+    //
+    // Grouped first, and that is the point rather than tidiness: pressing
+    // inside one of a multiple selection narrows the selection to that object,
+    // which has no row of its own, so the bar would vanish for the wrong
+    // reason and the case would pass with the rule deleted. A group keeps its
+    // row all the way through the drag.
+    ed->setSelection({a, b});
+    ed->groupSelection();
+    qApp->processEvents();
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Group"));
+    const QPointF inside = screenFor(QPointF(180, 200));
+    QTest::mousePress(canvas, Qt::LeftButton, {}, inside.toPoint());
+    QTest::mouseMove(canvas, (inside + QPointF(30, 30)).toPoint());
+    qApp->processEvents();
+    // Asked of the *editor*, not of the bar: objectBarSelection() is the thing
+    // under test and reports nothing during a drag by design, so it cannot
+    // also be the evidence that a group is still selected.
+    QVERIFY2(ed->selection().size() == 1
+                     && Doc::find(ed->doc(), ed->selection().first())->type
+                             == Doc::NodeType::Group,
+             "the drag should still have the group selected");
+    QVERIFY2(canvas->objectBarRect().isNull(), "the bar must hide during a drag");
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, (inside + QPointF(30, 30)).toPoint());
+    qApp->processEvents();
+    QVERIFY(!canvas->objectBarRect().isNull()); // and comes back when the drag ends
+    ed->undoStack()->undo();                    // the move
+    ed->undoStack()->undo();                    // the group
+    qApp->processEvents();
+
+    // And it flips above the selection rather than off the bottom of the
+    // window, which is what "never overlaps the status bar" comes to here.
+    // Two of them, because a lone rectangle has no row in §9's table and so
+    // no bar to flip — only a selection the table names gets one. Placed from
+    // the *widget's* bottom edge rather than from a document coordinate: how
+    // much room is left below an object is a question about the window, and a
+    // fixed y would stop testing the flip the moment the zoom changed.
+    const Viewport &vp = canvas->viewport();
+    const QPointF topLeft = vp.screenToDoc(QPointF(200, canvas->height() - 110));
+    const QPointF bottomRight = vp.screenToDoc(QPointF(330, canvas->height() - 30));
+    const int low1 = drawARectangle(QRectF(topLeft, bottomRight).normalized());
+    const int low2 = drawARectangle(
+            QRectF(topLeft + QPointF(220, 0), bottomRight + QPointF(220, 0)).normalized());
+    ed->setSelection({low1, low2});
+    qApp->processEvents();
+    const QRectF lowBox = Geom::mapRect(canvas->viewport().matrix(),
+                                        Doc::worldBounds(ed->doc(), {low1, low2}));
+    const QRectF bar = canvas->objectBarRect();
+    QVERIFY(!bar.isNull());
+    QVERIFY2(bar.bottom() <= canvas->height(),
+             qPrintable(QStringLiteral("the bar ends at %1 and the canvas at %2")
+                                .arg(bar.bottom())
+                                .arg(canvas->height())));
+    QVERIFY2(bar.bottom() < lowBox.bottom(),
+             "with no room below, the bar has to flip above the selection");
+
+    // The spec's own rule about redundancy: every command on the bar is
+    // reachable from a menu or from the §8 overlay for the same selection,
+    // because the bar is a shortcut and not the only path. §9 names the three
+    // that are not, and they belong to the two features behind them — the
+    // Replicate tool and the Export Overlay — neither of which is in.
+    QStringList elsewhere;
+    std::function<void(const QVector<UiSpec::MenuItem> &)> collect =
+            [&](const QVector<UiSpec::MenuItem> &items) {
+                for (const UiSpec::MenuItem &i : items) {
+                    if (!i.label.isEmpty())
+                        elsewhere << i.label;
+                    collect(i.items);
+                }
+            };
+    for (const UiSpec::Menu &m : UiSpec::menus())
+        collect(m.items);
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        for (const UiSpec::Control &c : t.controls)
+            elsewhere << c.label;
+    }
+    for (const UiSpec::SelectionOverlay &o : UiSpec::selectionOverlays()) {
+        for (const UiSpec::Control &c : o.controls)
+            elsewhere << c.label;
+    }
+
+    QStringList unreachable;
+    for (const UiSpec::ObjectBarRow &row : UiSpec::objectBar()) {
+        for (const QString &label : row.buttons) {
+            bool found = false;
+            for (const QString &other : elsewhere) {
+                // "Export ▸ Picture…" counts for "Export": the rule is about
+                // there being a second path, not about the two spellings
+                // matching letter for letter.
+                if (other.startsWith(label, Qt::CaseInsensitive))
+                    found = true;
+            }
+            if (!found)
+                unreachable << label;
+        }
+    }
+    unreachable.sort();
+    unreachable.removeDuplicates();
+    const QStringList owed = {QStringLiteral("Bitmap Fill"), QStringLiteral("Replicate"),
+                              QStringLiteral("Vector Fill")};
+    QVERIFY2(unreachable == owed,
+             qPrintable(QStringLiteral("§9 says every command on the bar has a second path "
+                                       "except [%1]; these have none: [%2]")
+                                .arg(owed.join(QStringLiteral(", ")),
+                                     unreachable.join(QStringLiteral(", ")))));
+
+    // A blend has its own row, and it is not the plain Group one: a blend is a
+    // group, so without the check it would offer Ungroup and Enter Group —
+    // which would take a blend apart rather than release it.
+    reset();
+    const int b1 = drawARectangle(QRectF(100, 120, 120, 90));
+    const int b2 = drawARectangle(QRectF(420, 120, 120, 90));
+    QVERIFY(m_w->selectTool(QStringLiteral("blend")));
+    drag(canvas, screenFor(QPointF(160, 165)), screenFor(QPointF(480, 165)));
+    QVERIFY(Doc::find(ed->doc(), ed->selection().value(0))->isBlend());
+    m_w->selectTool(QStringLiteral("pointer"));
+    qApp->processEvents();
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Blend group"));
+    QCOMPARE(buttonsOn(), QStringList{QStringLiteral("Release")});
+    QVERIFY(canvas->objectBarButton(QStringLiteral("Ungroup")).isNull());
+    QVERIFY(canvas->pressObjectBarButton(QStringLiteral("Release")));
+    qApp->processEvents();
+    QVERIFY(!Doc::find(ed->doc(), ed->selection().value(0))->isBlend());
+    Q_UNUSED(b1);
+    Q_UNUSED(b2);
+
+    // And the one that matters now does have its second path: §8's Stencil
+    // overlay carries Lift Stencil, so the bar is a shortcut for it rather
+    // than the only way to reach it.
+    reset();
+    const Doc::StencilDef *oval =
+            Stencils::byName(Stencils::builtIn(), QStringLiteral("Oval Window"));
+    QVERIFY(oval);
+    const int stencilId = ed->addStencil(*oval, QPointF(300, 400));
+    ed->setSelection({stencilId});
+    qApp->processEvents();
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Stencil"));
+    auto *overlayLift = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Lift Stencil"),
+                                           QLatin1String("")));
+    QVERIFY2(overlayLift, "§8's Stencil overlay has no Lift Stencil button");
+    overlayLift->click();
+    qApp->processEvents();
+    QVERIFY2(!Doc::find(ed->doc(), stencilId),
+             "the overlay's Lift Stencil did not lift the stencil");
 }
 
 // -------------------------------------------- the non-negotiables (§K.1) ---

@@ -2,6 +2,7 @@
 
 #include "Prefs.h"
 #include "Tokens.h"
+#include "UiSpec.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "doc/Anim.h"
@@ -555,44 +556,186 @@ void CanvasView::paintEvent(QPaintEvent *)
 
     paintSlideCameras(&p); // 9 — chrome
     paintTextFurniture(&p); // 9 — chrome, so it never reaches an export
-    paintStencilChip(&p);   // 9 — chrome
+    paintObjectBar(&p);     // 9 — chrome
     paintToolOverlay(&p); // 9
 }
 
-QRectF CanvasView::liftChipRect() const
+QString CanvasView::objectBarSelection() const
 {
-    if (m_editor->selection().size() != 1)
-        return QRectF();
-    const Node *n = Doc::find(m_editor->doc(), m_editor->selection().first());
-    if (!n || !n->isStencil())
-        return QRectF();
-    const QRectF box = Geom::mapRect(m_vp.matrix(), worldBounds(m_editor->doc(), n->id));
-    if (box.isEmpty())
-        return QRectF();
-    // Under the card, centred, and clamped into the window so a stencil
-    // dragged to the bottom edge does not take its own button off-screen.
-    const QSizeF size(96, 22);
-    QRectF chip(box.center().x() - size.width() / 2, box.bottom() + 8, size.width(),
-                size.height());
-    if (chip.bottom() > height() - 4)
-        chip.moveTop(qMax(4.0, box.top() - 8 - size.height()));
-    chip.moveLeft(qBound(4.0, chip.left(), qreal(width()) - size.width() - 4));
-    return chip;
+    // §9's three rules about when it shows at all. A bar that stayed up during
+    // a drag would follow the object around under the pointer, and one drawn
+    // at 10% would be bigger than the object it belongs to.
+    if (m_drag != Drag::None || m_textNode)
+        return QString();
+    if (m_vp.zoom < 0.25)
+        return QString();
+
+    const QVector<int> &sel = m_editor->selection();
+    if (sel.isEmpty())
+        return QString();
+    if (sel.size() > 1)
+        return QStringLiteral("Multiple selection");
+
+    const Node *n = Doc::find(m_editor->doc(), sel.first());
+    if (!n)
+        return QString();
+    if (n->isStencil())
+        return QStringLiteral("Stencil");
+    if (n->isBlend())
+        return QStringLiteral("Blend group");
+    if (n->type == NodeType::Group)
+        return QStringLiteral("Group");
+    return QString();
 }
 
-void CanvasView::paintStencilChip(QPainter *p)
+QVector<QPair<QString, QRectF>> CanvasView::objectBarLayout() const
 {
-    const QRectF chip = liftChipRect();
-    if (chip.isNull())
+    QVector<QPair<QString, QRectF>> out;
+    const UiSpec::ObjectBarRow *row = UiSpec::objectBarRow(objectBarSelection());
+    if (!row)
+        return out;
+
+    const QRectF box = Geom::mapRect(m_vp.matrix(),
+                                     worldBounds(m_editor->doc(), m_editor->selection()));
+    if (box.isNull())
+        return out;
+
+    const int h = Tokens::px("region-objectbar");
+    const int pad = Tokens::px("sp-3");
+    const int gap = Tokens::px("sp-1");
+    QVector<qreal> widths;
+    qreal total = 0;
+    const QFontMetricsF fm(font());
+    for (const QString &label : row->buttons) {
+        const qreal w = fm.horizontalAdvance(label) + pad * 2;
+        widths.push_back(w);
+        total += w;
+    }
+    total += gap * qMax(0, int(row->buttons.size()) - 1);
+
+    QRectF bar(box.center().x() - total / 2, box.bottom() + 8, total, h);
+    // §9: it flips above the selection when there is no room below, and never
+    // overlaps the status bar — which from in here is the bottom of the
+    // viewport, since the status bar is the window's and sits under it.
+    if (bar.bottom() > height() - 4)
+        bar.moveTop(box.top() - 8 - h);
+    bar.moveTop(qBound(4.0, bar.top(), qreal(height()) - h - 4));
+    bar.moveLeft(qBound(4.0, bar.left(), qreal(width()) - total - 4));
+
+    qreal x = bar.left();
+    for (int i = 0; i < row->buttons.size(); ++i) {
+        out.push_back(qMakePair(row->buttons.at(i),
+                                QRectF(x, bar.top(), widths.at(i), h)));
+        x += widths.at(i) + gap;
+    }
+    return out;
+}
+
+QRectF CanvasView::objectBarRect() const
+{
+    const QVector<QPair<QString, QRectF>> buttons = objectBarLayout();
+    if (buttons.isEmpty())
+        return QRectF();
+    QRectF bar = buttons.first().second;
+    for (const auto &b : buttons)
+        bar = bar.united(b.second);
+    return bar;
+}
+
+QRectF CanvasView::objectBarButton(const QString &label) const
+{
+    for (const auto &b : objectBarLayout()) {
+        if (b.first.compare(label, Qt::CaseInsensitive) == 0)
+            return b.second;
+    }
+    return QRectF();
+}
+
+bool CanvasView::pressObjectBarButton(const QString &label, Qt::KeyboardModifiers mods)
+{
+    const QRectF at = objectBarButton(label);
+    if (at.isNull())
+        return false;
+    runObjectBarCommand(label, mods);
+    return true;
+}
+
+void CanvasView::runObjectBarCommand(const QString &label, Qt::KeyboardModifiers mods)
+{
+    const int id = m_editor->selection().value(0);
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+
+    if (label == QLatin1String("Group")) {
+        m_editor->groupSelection();
+        hint(QStringLiteral("Group — %1 objects are now one")
+                     .arg(m_editor->selection().size()));
+        return;
+    }
+    if (label == QLatin1String("Ungroup")) {
+        m_editor->ungroupSelection();
+        hint(QStringLiteral("Ungroup — %1 object(s) are loose again")
+                     .arg(m_editor->selection().size()));
+        return;
+    }
+    if (label == QLatin1String("Enter Group")) {
+        hint(m_editor->enterGroup()
+                     ? QStringLiteral("Entered the group — clicking now selects its members")
+                     : QStringLiteral("Enter Group — nothing to enter"));
+        return;
+    }
+    if (label == QLatin1String("Lift Stencil")) {
+        const QString name = n ? n->stencil.name : QString();
+        // Ctrl is g. 139's note: it takes the strokes outside the card as well.
+        const bool tidy = mods & Qt::ControlModifier;
+        const int masked = m_editor->liftStencil(id, tidy);
+        if (masked < 0)
+            return;
+        hint(tidy ? QStringLiteral("Lifted \"%1\" — %2 object(s) kept only where the openings "
+                                   "were, and everything off the card went too")
+                            .arg(name)
+                            .arg(masked)
+                  : QStringLiteral("Lifted \"%1\" — %2 object(s) kept only where the openings "
+                                   "were; Ctrl-click also clears the paint outside the card")
+                            .arg(name)
+                            .arg(masked));
+        return;
+    }
+    if (label == QLatin1String("Release")) {
+        const int made = m_editor->releaseBlend();
+        hint(QStringLiteral("Release — %1 generated step(s) are now real objects").arg(made));
+        return;
+    }
+    // Replicate, Spacing, and the Export overlay's three. The rows that carry
+    // them cannot be reached yet — there are no replicate groups and no export
+    // overlay in this build — so this is the honest branch rather than a dead
+    // one, and it names the section that owns the gap.
+    hint(QStringLiteral("%1 — specified in UI-SPEC §9, not implemented yet").arg(label));
+}
+
+void CanvasView::paintObjectBar(QPainter *p)
+{
+    const QVector<QPair<QString, QRectF>> buttons = objectBarLayout();
+    if (buttons.isEmpty())
         return;
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
     p->setWorldTransform(QTransform());
+    const QRectF bar = objectBarRect();
+    // One surface behind the whole row and a separator between the buttons,
+    // so three buttons read as one bar rather than as three loose chips.
     p->setPen(QPen(Tokens::colour(QStringLiteral("border-strong")), 1));
     p->setBrush(Tokens::colour(QStringLiteral("surface-raised")));
-    p->drawRoundedRect(chip, 4, 4);
+    p->drawRoundedRect(bar, 4, 4);
     p->setPen(Tokens::colour(QStringLiteral("text")));
-    p->drawText(chip, Qt::AlignCenter, tr("Lift Stencil"));
+    for (int i = 0; i < buttons.size(); ++i) {
+        if (i > 0) {
+            p->setPen(QPen(Tokens::colour(QStringLiteral("border")), 1));
+            const qreal x = buttons.at(i).second.left() - Tokens::px("sp-1") / 2.0;
+            p->drawLine(QPointF(x, bar.top() + 4), QPointF(x, bar.bottom() - 4));
+            p->setPen(Tokens::colour(QStringLiteral("text")));
+        }
+        p->drawText(buttons.at(i).second, Qt::AlignCenter, buttons.at(i).first);
+    }
     p->restore();
 }
 
@@ -940,28 +1083,16 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     m_dragDoc = doc;
     m_snap = Snapping::Result{};
 
-    // g. 138's Lift Stencil chip. Ahead of every tool, because it is chrome
-    // drawn over the canvas and a press that landed on it must not also start
-    // a drag on whatever is underneath.
-    if (e->button() == Qt::LeftButton && liftChipRect().contains(pos)) {
-        const int id = m_editor->selection().value(0);
-        // Ctrl is g. 139's note: it takes the strokes outside the card as well.
-        const bool tidy = e->modifiers() & Qt::ControlModifier;
-        const Node *n = Doc::find(m_editor->doc(), id);
-        const QString name = n ? n->stencil.name : QString();
-        const int masked = m_editor->liftStencil(id, tidy);
-        if (masked >= 0) {
-            hint(tidy ? QStringLiteral("Lifted \"%1\" — %2 object(s) kept only where the "
-                                       "openings were, and everything off the card went too")
-                                .arg(name)
-                                .arg(masked)
-                      : QStringLiteral("Lifted \"%1\" — %2 object(s) kept only where the "
-                                       "openings were; Ctrl-click also clears the paint "
-                                       "outside the card")
-                                .arg(name)
-                                .arg(masked));
+    // §9's object bar. Ahead of every tool, because it is chrome drawn over
+    // the canvas and a press that landed on it must not also start a drag on
+    // whatever is underneath.
+    if (e->button() == Qt::LeftButton) {
+        for (const auto &button : objectBarLayout()) {
+            if (button.second.contains(pos)) {
+                runObjectBarCommand(button.first, e->modifiers());
+                return;
+            }
         }
-        return;
     }
 
     // Middle button, or space held, pans in every tool.

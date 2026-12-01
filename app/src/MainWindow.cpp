@@ -2565,6 +2565,10 @@ QString MainWindow::overlayForSelection() const
     const Node *n = Doc::find(m_editor->doc(), sel.first());
     if (!n)
         return QString();
+    // §8's Stencil overlay: a stencil is a path, so this is ahead of the
+    // path/rect/ellipse row below rather than inside it.
+    if (n->isStencil())
+        return QStringLiteral("stencil");
     switch (n->type) {
     case NodeType::Picture:
         return QStringLiteral("picture");
@@ -2767,6 +2771,13 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- the Pencil's fitting (§7.4) ---
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
+
+    // --- §8's Stencil overlay (g. 138) ---
+    // The same two commands the object bar carries, which is the §9 rule the
+    // spec states: the bar is a shortcut, not the only path.
+    onClick(button("Lift Stencil"), [canvas] {
+        canvas->runObjectBarCommand(QStringLiteral("Lift Stencil"));
+    });
 
     // --- §7.21's Blend row, and §8's Blend group overlay ---
     wireBlendRow();

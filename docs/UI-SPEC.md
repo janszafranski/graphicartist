@@ -974,8 +974,16 @@ Export).
 
 Rules: it never overlaps the status bar (it flips above the selection when there
 is no room below); it hides during a drag; it hides at zoom levels below 25%;
-and every command on it is also reachable from a menu, because it is a shortcut,
-not the only path.
+and every command on it is also reachable from a menu **or from the §8 overlay
+for the same selection**, because it is a shortcut, not the only path. Group,
+Ungroup and Enter Group are in Arrange; Lift Stencil, Release and Spacing are
+in their own §8 overlays.
+
+Three are not, and they are named here rather than left as a rule quietly
+broken: **Replicate**, **Make Bitmap Fill** and **Make Vector Fill** appear on
+the bar and nowhere else. The first belongs to the Replicate tool and the other
+two to the Export Overlay (g. 166); both are specified and neither is
+implemented, so the second path is owed when they land.
 
 ---
 

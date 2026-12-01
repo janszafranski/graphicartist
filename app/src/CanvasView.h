@@ -189,16 +189,32 @@ public:
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
 
-    // ------------------------------------------------------- the stencil ---
+    // ------------------------------------------------- the object bar (§9) ---
+    // A small bar under the selection holding at most four buttons, chosen by
+    // what is selected. The guide puts several commands here rather than on a
+    // toolbar — Group and Ungroup (g. 80), Lift Stencil (g. 138) — and
+    // UI-SPEC §9 is the table of which buttons go with which selection.
 
-    /** g. 138's "Lift Stencil below the stencil": where that chip is in widget
-     *  coordinates, or a null rect when the selection is not a single stencil.
+    /** The spec row that applies to the current selection — the spec's own
+     *  wording, "Blend group" — or empty when no bar is showing. */
+    QString objectBarSelection() const;
+    /** The whole bar in widget coordinates, or a null rect when none shows. */
+    QRectF objectBarRect() const;
+    /** One button's rectangle, by its spec label, or a null rect. */
+    QRectF objectBarButton(const QString &label) const;
+    /** Run a button by label, as a click on it would. False when there is no
+     *  such button on the bar right now — which is what makes it a *click*
+     *  rather than a command, and what the test wants. */
+    bool pressObjectBarButton(const QString &label, Qt::KeyboardModifiers mods = {});
+
+    /** Run one of §9's commands whether or not the bar is showing.
      *
-     *  On-canvas chrome rather than a toolbar button because the guide puts it
-     *  under the object and because it is the only thing that says this card
-     *  is not an ordinary shape. Exposed so the test can click it rather than
-     *  calling the command behind it. */
-    QRectF liftChipRect() const;
+     *  §8's overlays carry the same commands — Lift Stencil, Release — and
+     *  they have to work when the bar does not: below 25% zoom there is no
+     *  bar, and a panel button that silently did nothing at one zoom and
+     *  worked at another would be the worst kind of bug to report. One
+     *  implementation either way. */
+    void runObjectBarCommand(const QString &label, Qt::KeyboardModifiers mods = {});
 
     // --------------------------------------------------------- the blend ---
 
@@ -307,8 +323,10 @@ private:
      *  highlighted. Drawn whenever the document is a presentation, not only
      *  under the camera tool — they are what the mode is about. */
     void paintSlideCameras(QPainter *p);
-    /** The Lift Stencil chip under a selected stencil. */
-    void paintStencilChip(QPainter *p);
+    /** §9's on-canvas object bar under the selection. */
+    void paintObjectBar(QPainter *p);
+    /** The bar's buttons, in order, with their rectangles. */
+    QVector<QPair<QString, QRectF>> objectBarLayout() const;
 
     /** Local coordinates of the text object being edited. */
     QPointF textLocalAt(QPointF pos) const;

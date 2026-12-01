@@ -85,6 +85,7 @@
   --region-botdock: 140px;
   --region-botdock-min: 96px;
   --region-botdock-grip: 12px;
+  --region-objectbar: 24px;   /* UI-SPEC §9's on-canvas object bar */
   --region-statusbar: 24px;
   --region-hintbar: 22px;
   --region-tabstrip: 24px;

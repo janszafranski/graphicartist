@@ -288,6 +288,7 @@ goes with this table; these are the numbers it refers to.
 | `--region-botdock` | 140 | bottom dock (Pages / Frames / Storyboard / Slides) |
 | `--region-botdock-min` | 96 | |
 | `--region-botdock-grip` | 12 | collapsed bottom-dock grip |
+| `--region-objectbar` | 24 | on-canvas object bar (§9) |
 | `--region-statusbar` | 24 | status bar |
 | `--region-hintbar` | 22 | hint bar |
 | `--region-tabstrip` | 24 | Studio panel tab strip |

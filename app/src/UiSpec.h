@@ -67,6 +67,15 @@ struct SelectionOverlay
     QVector<Control> controls;
 };
 
+/** §9's on-canvas object bar: at most four buttons under the selection's
+ *  bounding box, chosen by what is selected. `selection` is the spec's own
+ *  wording — "Blend group", "Stencil" — and the buttons are its labels. */
+struct ObjectBarRow
+{
+    QString selection;
+    QStringList buttons;
+};
+
 struct MenuItem
 {
     QString kind; // "item" | "submenu" | "sep"
@@ -126,6 +135,11 @@ const QVector<ToolSlot> &drawingToolbar();
 const QVector<ContextToolbar> &contextToolbars();
 const QVector<SelectionOverlay> &selectionOverlays();
 const SelectionOverlay *selectionOverlay(const QString &id);
+
+/** §9's object bar rows, in spec order. */
+const QVector<ObjectBarRow> &objectBar();
+/** The row for @a selection — the spec's own wording — or nullptr. */
+const ObjectBarRow *objectBarRow(const QString &selection);
 const QVector<DockGroup> &dockGroups();
 const QVector<DockBottom> &dockBottom();
 /** The bottom-dock row for a mode name — "Stopframe" — or nullptr. */

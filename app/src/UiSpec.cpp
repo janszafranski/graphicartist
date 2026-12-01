@@ -14,6 +14,7 @@ QVector<UiSpec::Control> g_standard;
 QVector<UiSpec::ToolSlot> g_drawing;
 QVector<UiSpec::ContextToolbar> g_context;
 QVector<UiSpec::SelectionOverlay> g_overlays;
+QVector<UiSpec::ObjectBarRow> g_objectBar;
 QVector<UiSpec::DockGroup> g_dockGroups;
 QVector<UiSpec::DockBottom> g_dockBottom;
 QVector<UiSpec::Panel> g_panels;
@@ -130,6 +131,16 @@ bool load(QString *error)
         g_context.push_back(t);
     }
 
+    for (const QJsonValue &v : root.value(QStringLiteral("objectBar")).toArray()) {
+        const QJsonObject o = v.toObject();
+        ObjectBarRow row;
+        row.selection = str(o, "selection");
+        for (const QJsonValue &b : o.value(QStringLiteral("buttons")).toArray())
+            row.buttons << b.toString();
+        if (!row.selection.isEmpty() && !row.buttons.isEmpty())
+            g_objectBar.push_back(row);
+    }
+
     for (const QJsonValue &v : root.value(QStringLiteral("selectionOverlays")).toArray()) {
         const QJsonObject o = v.toObject();
         SelectionOverlay s;
@@ -223,6 +234,20 @@ const QVector<ToolSlot> &drawingToolbar()
 const QVector<SelectionOverlay> &selectionOverlays()
 {
     return g_overlays;
+}
+
+const QVector<ObjectBarRow> &objectBar()
+{
+    return g_objectBar;
+}
+
+const ObjectBarRow *objectBarRow(const QString &selection)
+{
+    for (const ObjectBarRow &r : g_objectBar) {
+        if (r.selection.compare(selection, Qt::CaseInsensitive) == 0)
+            return &r;
+    }
+    return nullptr;
 }
 
 const SelectionOverlay *selectionOverlay(const QString &id)
