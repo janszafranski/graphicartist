@@ -14,6 +14,7 @@ QJsonObject g_shared;
 QJsonObject g_light;
 QJsonObject g_dark;
 Tokens::Theme g_theme = Tokens::Theme::Light;
+qreal g_scale = 1.0;
 QSet<QString> g_unknown;
 QString g_qssTemplate;
 
@@ -88,11 +89,21 @@ void setTheme(Theme t)
     g_theme = t;
 }
 
+void setScale(qreal factor)
+{
+    g_scale = qBound(qreal(0.75), factor, qreal(2.0));
+}
+
+qreal scale()
+{
+    return g_scale;
+}
+
 int px(const QString &name)
 {
     const QJsonValue v = lookup(name);
     if (v.isDouble())
-        return qRound(v.toDouble());
+        return qRound(v.toDouble() * g_scale);
     // Tokens like "flex" or "220–480" are prose and have no single value.
     return 0;
 }
@@ -106,7 +117,10 @@ QColor colour(const QString &name)
 QString value(const QString &name)
 {
     const QJsonValue v = lookup(name);
-    return v.isDouble() ? QString::number(v.toDouble()) : v.toString();
+    // Scaled, like px(): the stylesheet substitutes these straight into QSS
+    // lengths, so a scale that stopped at the C++ metrics would grow the
+    // regions and leave every padding and border inside them where it was.
+    return v.isDouble() ? QString::number(qRound(v.toDouble() * g_scale)) : v.toString();
 }
 
 QFont uiFont(int pixelSize)

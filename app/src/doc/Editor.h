@@ -107,6 +107,20 @@ public:
     QString path() const { return m_path; }
     void setPath(const QString &p) { m_path = p; }
 
+    /** How many undo entries to keep. A memory budget rather than a
+     *  preference about history, because each entry is a whole-document
+     *  snapshot (FORMATS §10) — which is why it is in the Performance page of
+     *  the Preferences dialog and not the Documents one.
+     *
+     *  **QUndoStack only accepts a limit while its stack is empty**, and it
+     *  warns and ignores the call otherwise. So the number is kept here and
+     *  pushed down the moment the stack is empty — now, if it already is, and
+     *  otherwise at the next New or Open. Silently dropping it would have
+     *  meant the preference worked on a fresh document and did nothing at all
+     *  on the one you were drawing in. */
+    void setUndoLimit(int entries);
+    int undoLimit() const { return m_undoLimit; }
+
     /** Replace everything — New, Open. Clears the history and the dirty flag,
      *  which FORMATS §3 flags as the easy thing to forget. */
     void reset(const Doc::Document &d, const QString &path = QString());
@@ -646,4 +660,5 @@ private:
     QVector<int> m_groupContext;
     bool m_touched = false; // see touch()
     QString m_runKey;       // see EditRun
+    int m_undoLimit = 200;  // see setUndoLimit(); the stack has to be empty
 };

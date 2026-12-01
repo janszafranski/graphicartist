@@ -27,12 +27,15 @@ struct ToneColours
     QColor accent;
 };
 
+bool g_highContrast = false;
+
 ToneColours tonesFor(Icons::Tone tone)
 {
     switch (tone) {
     case Icons::Tone::Active:
         return {Tokens::colour(QStringLiteral("icon-base-active")),
-                Tokens::colour(QStringLiteral("icon-accent-active"))};
+                Tokens::colour(g_highContrast ? QStringLiteral("icon-base-active")
+                                              : QStringLiteral("icon-accent-active"))};
     case Icons::Tone::Disabled: {
         const QColor off = Tokens::colour(QStringLiteral("icon-disabled"));
         return {off, off};
@@ -41,7 +44,8 @@ ToneColours tonesFor(Icons::Tone tone)
         break;
     }
     return {Tokens::colour(QStringLiteral("icon-base")),
-            Tokens::colour(QStringLiteral("icon-accent"))};
+            Tokens::colour(g_highContrast ? QStringLiteral("icon-base")
+                                          : QStringLiteral("icon-accent"))};
 }
 
 /** Replace `var(--icon-base, #xxx)` and `var(--icon-accent, #xxx)` with literals. */
@@ -139,6 +143,21 @@ QIcon icon(const QString &id)
 void themeChanged()
 {
     g_cache.clear();
+}
+
+void setHighContrast(bool on)
+{
+    if (g_highContrast == on)
+        return;
+    g_highContrast = on;
+    // The cache holds rendered pixmaps with the tones already substituted in,
+    // so it has to go — the same reason a theme change clears it.
+    g_cache.clear();
+}
+
+bool highContrast()
+{
+    return g_highContrast;
 }
 
 QStringList missing()

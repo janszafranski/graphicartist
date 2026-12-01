@@ -68,6 +68,73 @@ for (const file of files) {
   if (!/viewBox="0 0 16 16"/.test(svg)) bad(name, 'viewBox is not 0 0 16 16');
   if (!/<title>[^<]+<\/title>/.test(svg)) bad(name, 'no <title>');
   if (!index.some((i) => i.name === name)) bad(name, 'missing from index.json');
+
+  // §K's high-contrast mode collapses the accent tone onto the base one, so an
+  // icon drawn *entirely* in the accent comes out as a flat silhouette of
+  // itself — or, where the accent is the only thing distinguishing it from a
+  // sibling, as a duplicate. ICONS.md rule 6 already says the base tone has to
+  // carry the shape; this is that rule as a check rather than as prose.
+  const classes = [...body.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].trim().split(/\s+/));
+  if (!classes.some((c) => c === 'b' || c === 'bf'))
+    bad(name, 'every element is accent-toned — nothing is left in high contrast (ICONS.md §6)');
+}
+
+// --------------------------------- the tones themselves, in both themes ---
+//
+// §K's "high-contrast-safe icons" is two claims. The one above is about the
+// drawing; this one is about the colours it is drawn in. An icon tone that
+// does not stand off its own surface is unreadable however good the shape is,
+// and the numbers are in spec/tokens.json where nothing was checking them.
+//
+// WCAG 2.1 SC 1.4.11 (non-text contrast) asks for 3:1. A 16px two-tone glyph
+// is exactly what that criterion is about, so 3:1 is the floor here.
+const tokens = JSON.parse(readFileSync(join(ROOT, 'spec', 'tokens.json'), 'utf8'));
+
+const channel = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+};
+const luminance = (hex) => {
+  const [r, g, b] = channel(hex);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+const MIN_CONTRAST = 3;
+let worstContrast = { ratio: Infinity, what: '' };
+for (const theme of ['light', 'dark']) {
+  const t = { ...tokens.shared, ...tokens.themes[theme] };
+  // The surfaces an icon is actually drawn on: the toolbars and the tool
+  // column are chrome, the panels are raised.
+  for (const surface of ['surface-chrome', 'surface-raised']) {
+    for (const tone of ['icon-base', 'icon-accent', 'icon-base-active', 'icon-accent-active']) {
+      const fg = t[tone];
+      const bg = t[surface];
+      if (typeof fg !== 'string' || !fg.startsWith('#')) {
+        bad(tone, `is not a hex colour in the ${theme} theme: ${fg}`);
+        continue;
+      }
+      if (typeof bg !== 'string' || !bg.startsWith('#')) {
+        bad(surface, `is not a hex colour in the ${theme} theme: ${bg}`);
+        continue;
+      }
+      const ratio = contrast(fg, bg);
+      if (ratio < worstContrast.ratio)
+        worstContrast = { ratio, what: `${tone} on ${surface}, ${theme}` };
+      if (ratio < MIN_CONTRAST) {
+        bad(
+          `${tone} on ${surface}`,
+          `${ratio.toFixed(2)}:1 in the ${theme} theme — WCAG 1.4.11 asks for ${MIN_CONTRAST}:1`,
+        );
+      }
+    }
+  }
 }
 
 const seen = new Set();
@@ -82,7 +149,8 @@ for (const f of fails) console.log(`FAIL  ${f}`);
 for (const w of warns) console.log(`warn  ${w}`);
 console.log(
   fails.length === 0
-    ? `icon lint: ${files.length}/${files.length} pass`
+    ? `icon lint: ${files.length}/${files.length} pass — tightest tone contrast ` +
+        `${worstContrast.ratio.toFixed(2)}:1 (${worstContrast.what})`
     : `icon lint: ${fails.length} failure(s) over ${files.length} icons`,
 );
 process.exit(fails.length ? 1 : 0);

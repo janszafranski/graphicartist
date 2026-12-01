@@ -29,6 +29,15 @@ QString firstExisting(const QStringList &candidates);
 /** Drop the cache after a theme change. */
 void themeChanged();
 
+/** §K's high-contrast icons: draw every icon in the base tone alone, dropping
+ *  the accent (docs/ICONS.md §3). The set is designed so that the *shape*
+ *  distinguishes one icon from another and the accent only emphasises, which
+ *  is what makes this safe — and tools/lint-icons.mjs fails an icon that has
+ *  no base-tone element at all, because that is the one way this could leave
+ *  a blank button. Clears the cache. */
+void setHighContrast(bool on);
+bool highContrast();
+
 /** Ids that were asked for and do not exist. */
 QStringList missing();
 

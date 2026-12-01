@@ -1,5 +1,6 @@
 #include "CanvasView.h"
 
+#include "Prefs.h"
 #include "Tokens.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
@@ -11,6 +12,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTabletEvent>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QTimer>
@@ -364,6 +366,27 @@ bool CanvasView::gradientHandles(QPointF *from, QPointF *to) const
 }
 
 // --------------------------------------------------------------- pictures ---
+
+void CanvasView::setPenPressure(qreal pressure)
+{
+    m_pressureSum += qBound(qreal(0), pressure, qreal(1));
+    ++m_pressureCount;
+}
+
+qreal CanvasView::penPressure() const
+{
+    return m_pressureCount > 0 ? m_pressureSum / m_pressureCount : qreal(-1);
+}
+
+void CanvasView::tabletEvent(QTabletEvent *e)
+{
+    // Record and hand on. Not accepted, so Qt synthesises the mouse events
+    // this widget already handles — one drawing path rather than a second one
+    // for pens, which is the whole reason this function is three lines.
+    if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove)
+        setPenPressure(e->pressure());
+    e->ignore();
+}
 
 void CanvasView::setPendingPictures(const QStringList &paths)
 {
@@ -1550,12 +1573,31 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             n.cmds = Curve::fitFreehand(local, m_smoothness);
             n.fill = Paint::none();
             n.stroke = m_stroke;
+            // §K's Tablet page. A mouse reports no pressure at all, and
+            // penPressure() says so with -1 rather than with 0 — which would
+            // be the lightest possible touch and would make every
+            // mouse-drawn stroke a hairline.
+            const qreal pressure = penPressure();
+            const qreal factor = pressure < 0
+                    ? 1.0
+                    : Prefs::widthFactor(Prefs::current(), pressure);
+            if (!qFuzzyCompare(factor, 1.0) && !n.stroke.hairline)
+                n.stroke.width = qMax(qreal(0.05), n.stroke.width * factor);
             m_editor->addNode(n, QStringLiteral("Pencil"));
-            hint(QStringLiteral("Pencil — %1 samples fitted to %2 nodes")
-                         .arg(m_freehand.size())
-                         .arg(n.cmds.size()));
+            hint(pressure < 0
+                         ? QStringLiteral("Pencil — %1 samples fitted to %2 nodes")
+                                   .arg(m_freehand.size())
+                                   .arg(n.cmds.size())
+                         : QStringLiteral("Pencil — %1 samples fitted to %2 nodes, width ×%3 "
+                                          "at %4% pressure")
+                                   .arg(m_freehand.size())
+                                   .arg(n.cmds.size())
+                                   .arg(factor, 0, 'f', 2)
+                                   .arg(qRound(pressure * 100)));
         }
         m_freehand.clear();
+        m_pressureSum = 0;
+        m_pressureCount = 0;
         break;
     }
 

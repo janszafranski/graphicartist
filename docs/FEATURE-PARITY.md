@@ -165,7 +165,33 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       A continuous control's whole sweep is one entry, not one per value (§24.2), and a
       change that is saved but is not an edit — the units, the grid, the page you are on
       — marks the document dirty rather than being thrown away silently (§24.1).
-- [ ] Autosave + crash recovery `P8`
+- [x] Autosave + crash recovery `P8`
+      — an autosave goes to a recovery file of its own and **never** over your
+      document, the snapshot is a whole readable `.jai`, and saving clears it.
+      "Did we crash?" is "is there a snapshot belonging to a session that is no
+      longer running?", decided by a lock file rather than a timestamp, so a
+      second instance never offers back the first one's work (FORMATS §25.6).
+      A recovered document is marked dirty on purpose. The recovery dialog has
+      three outcomes, because Discard must not be a stray Escape.
 - [ ] 60fps pan/zoom on a 5,000-object document `P8`
-- [ ] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
-- [ ] Accessibility: scalable UI, full keyboard operation of panels, high-contrast-safe icons `P8`
+- [x] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
+      — six pages, reachable from Tools ▸ Options…, the standard toolbar's
+      Options (§4 #19) and the Pointer row's (§7.1 #9), all three driven by the
+      suite. A preference is the default a *new* document starts from, never a
+      reach into the document you have open (FORMATS §25.1); the three settings
+      a live window cannot take — interface size, icon contrast, and the undo
+      limit while history is pending — say so instead of appearing to work.
+      The Tablet page is wired: `tabletEvent` records pressure and the stroke
+      takes its mean, varying the width **between** strokes rather than along
+      one, because a path carries a single width (§25.5).
+- [x] Accessibility: scalable UI, full keyboard operation of panels, high-contrast-safe icons `P8`
+      — the interface size multiplies every numeric design token, stylesheet
+      included, which is safe because the token build makes a token numeric
+      only when it was a px length (§25.7). Keyboard operation is *measured*
+      over every interactive control in every Studio panel and every
+      Preferences page rather than asserted about a sample. High contrast
+      collapses the icon set's accent tone onto its base, and the icon lint now
+      fails an icon that would vanish under that, as well as any tone that
+      falls below WCAG 1.4.11's 3:1 against its own surface in either theme
+      (§25.8). What is **not** in: no screen-reader names beyond Qt's defaults,
+      and no reduced-motion setting.

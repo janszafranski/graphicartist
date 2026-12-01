@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QWidget>
 
+class QTabletEvent;
 class QTimer;
 
 #include <functional>
@@ -91,6 +92,20 @@ public:
     /** The style new shapes are created with, and what the Fill tool applies. */
     Doc::Paint fillPaint() const { return m_fill; }
     Doc::Stroke strokeStyle() const { return m_stroke; }
+
+    /** Pen pressure for the stroke being drawn, 0..1 — §K's Tablet page.
+     *
+     *  Set from tabletEvent() for every point of a real pen stroke, and
+     *  directly by the test, which cannot manufacture a tablet device. The
+     *  stroke keeps the *mean* pressure over its own samples and applies
+     *  Prefs::widthFactor to its width when it is committed: a path in this
+     *  document carries one width, so pressure varies the width of each
+     *  stroke rather than the width along one. Said plainly in the dialog
+     *  too, because a tapering stroke is what people will expect. */
+    void setPenPressure(qreal pressure);
+    /** The mean pressure of the stroke in progress, or -1 when none has been
+     *  reported — which is what a mouse looks like. */
+    qreal penPressure() const;
     void setFillPaint(const Doc::Paint &p);
     void setStrokeStyle(const Doc::Stroke &s);
 
@@ -225,6 +240,10 @@ protected:
     void keyReleaseEvent(QKeyEvent *e) override;
     void leaveEvent(QEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
+    /** Records the pressure and hands the event on: Qt then synthesises the
+     *  mouse press/move/release this widget already handles, so there is one
+     *  drawing path rather than a second one for pens. */
+    void tabletEvent(QTabletEvent *e) override;
 
 private:
     enum class Mode {
@@ -357,4 +376,7 @@ private:
 
     Doc::Paint m_fill = Doc::Paint::solid(QColor(0x3f, 0x8e, 0xf0));
     Doc::Stroke m_stroke;
+    // §K's tablet pressure, accumulated over the stroke being drawn.
+    qreal m_pressureSum = 0;
+    int m_pressureCount = 0;
 };

@@ -58,6 +58,7 @@ message(STATUS "embedding ${ICON_COUNT} icons")
 set(APP_SOURCES
     src/Version.h
     src/Tokens.h src/Tokens.cpp
+    src/Prefs.h src/Prefs.cpp
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp
@@ -69,6 +70,7 @@ set(APP_SOURCES
     src/FxDialog.h src/FxDialog.cpp
     src/ContourDialog.h src/ContourDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
+    src/PrefsDialog.h src/PrefsDialog.cpp
     src/ExportUi.h src/ExportUi.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Effects.h src/doc/Effects.cpp
@@ -88,6 +90,7 @@ set(APP_SOURCES
     src/render/Snapping.h src/render/Snapping.cpp
     src/io/Zip.h src/io/Zip.cpp
     src/io/Jai.h src/io/Jai.cpp
+    src/io/Recovery.h src/io/Recovery.cpp
     src/io/Gif.h src/io/Gif.cpp
     src/io/AnimExport.h src/io/AnimExport.cpp
     src/io/Svg.h src/io/Svg.cpp

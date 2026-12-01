@@ -22,6 +22,7 @@
 #include "IconLoader.h"
 #include "BottomDock.h"
 #include "MainWindow.h"
+#include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
@@ -216,7 +217,20 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (parser.value(themeOpt).compare(QStringLiteral("dark"), Qt::CaseInsensitive) == 0)
+    // §K: preferences before the window, because the UI scale and the theme
+    // are read while the widgets are being sized and there is no second
+    // chance at that. --theme on the command line still wins over the
+    // preference: it is what the screenshot runs use.
+    QStringList fixed;
+    Prefs::setCurrent(Prefs::load(Prefs::path(), &fixed));
+    for (const QString &problem : fixed)
+        err() << QStringLiteral("preferences: %1\n").arg(problem);
+    Tokens::setScale(Prefs::current().uiScale);
+    Icons::setHighContrast(Prefs::current().highContrast);
+
+    const QString theme = parser.isSet(themeOpt) ? parser.value(themeOpt)
+                                                 : Prefs::current().theme;
+    if (theme.compare(QStringLiteral("dark"), Qt::CaseInsensitive) == 0)
         Tokens::setTheme(Tokens::Theme::Dark);
     Icons::themeChanged();
 
@@ -279,6 +293,14 @@ int main(int argc, char **argv)
         window.bottomDock()->setCollapsed(false);
     if (parser.isSet(frameOpt))
         window.editor()->setActivePage(parser.value(frameOpt).toInt() - 1);
+    // §K: work left behind by a session that stopped without closing. After
+    // the window is up and before anything is drawn in it, and silent on an
+    // ordinary start because there is nothing to offer. Not under
+    // --screenshot or --measure: those are not someone sitting down to work,
+    // and a modal over the shot is not a shot of the application.
+    if (!parser.isSet(shotOpt) && !parser.isSet(measureOpt) && !parser.isSet(reportOpt))
+        window.offerRecovery();
+
     if (parser.isSet(panelOpt) && !window.studio()->showPanel(parser.value(panelOpt))) {
         err() << QStringLiteral("unknown panel \"%1\"\n").arg(parser.value(panelOpt))
               << Qt::flush;

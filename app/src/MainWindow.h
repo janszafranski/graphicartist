@@ -1,9 +1,11 @@
 #pragma once
 
+#include "Prefs.h"
 #include "Tokens.h"
 #include "doc/Doc.h"
 #include "io/Picture.h"
 #include "io/Print.h"
+#include "io/Recovery.h"
 
 #include <QHash>
 #include <QDialog>
@@ -12,6 +14,7 @@
 #include <QString>
 
 #include <functional>
+#include <memory>
 
 class BottomDock;
 class CanvasView;
@@ -24,6 +27,7 @@ class QAction;
 class QComboBox;
 class QLabel;
 class QHBoxLayout;
+class QTimer;
 class QToolButton;
 
 // The application window: §2 of the UI spec, assembled from spec/ui-spec.json.
@@ -155,12 +159,53 @@ public:
     std::function<QStringList()> pictureChooser;
     std::function<bool(QDialog *)> studioRunner;
 
-    /** How the window asks for a path to write to. Replaceable for the same
-     *  reason studioRunner is: `QFileDialog::getSaveFileName` is a modal with
-     *  nobody to close it offscreen, so an action that asks for a path could
-     *  not be driven end to end by a test at all. */
+    /** How the window asks for a path to write to, and for one to read from.
+     *  Replaceable for the same reason studioRunner is: a `QFileDialog` static
+     *  is a modal with nobody to close it offscreen, so an action that asks
+     *  for a path could not be driven end to end by a test at all.
+     *
+     *  Every one of them goes through here —  File ▸ Save, Save As, Open,
+     *  Import, all three animation exports and the three §J writers — which
+     *  `tools/check-dialog-seams.mjs` holds to by failing the build on a
+     *  `QFileDialog::get*` outside the two lambdas that define these. §J
+     *  converted three call sites and left five, and the five would each have
+     *  wedged the suite for twenty-five minutes rather than failing. */
     std::function<QString(const QString &title, const QString &suggested,
                           const QString &filter)> saveChooser;
+    std::function<QString(const QString &title, const QString &filter)> openChooser;
+
+    // ------------------------------------------ preferences, autosave (§K) ---
+
+    /** Tools ▸ Options…, the standard toolbar's Options button and §8's
+     *  overlay Options. Returns false when it was cancelled.
+     *
+     *  Accepting writes the preferences file and applies what can be applied
+     *  to a window that is already up — the autosave interval, the undo
+     *  limit, the focus rings. The UI scale cannot be, and the dialog says so
+     *  rather than half-doing it. */
+    bool openPreferences();
+
+    /** Take @a s as the current preferences: store them, write the file, and
+     *  put the window in step with them. */
+    void applyPreferences(const Prefs::Settings &s);
+
+    /** Write a recovery snapshot now, if the document has anything to
+     *  recover. Called by the autosave timer; separate so a test does not
+     *  have to wait a minute for one. @returns the snapshot's path, or empty
+     *  when there was nothing to write. */
+    QString autosaveNow();
+
+    /** Work left behind by a session that is no longer running (FORMATS
+     *  §25.6). Offers it in a dialog — through studioRunner, so the test can
+     *  drive it — and opens the one the user picks. Recovering or discarding
+     *  both clear the snapshot; closing the dialog leaves it for next time.
+     *
+     *  @returns how many snapshots were offered, which is 0 on the ordinary
+     *  start where nothing crashed. */
+    int offerRecovery();
+
+    /** The session this window's autosaves belong to. */
+    Recovery::Session *recoverySession() const { return m_recovery.get(); }
 
     /** A handful of shapes, for screenshots and for the smoke test: the window
      *  with an empty page proves less than the window with a drawing in it. */
@@ -259,6 +304,10 @@ private:
     /** Put the checkable View items back in step with the document, which is
      *  where the grid and the snapping flags actually live. */
     void syncViewToggles();
+    /** Put the window in step with Prefs::current() without writing the file.
+     *  Separate from applyPreferences() because a window opening is not
+     *  someone changing a preference. */
+    void syncToPreferences();
 
     Editor *m_editor = nullptr;
     CanvasView *m_canvas = nullptr;
@@ -288,4 +337,11 @@ private:
     QString m_printerName;  // carried between the preview and the Print dialog
     QString m_pdfProfile;   // the profile Publish PDF last used
     PictureExport::Options m_exportOptions;
+
+    // §K: autosave writes into a session of its own and never over the
+    // document. A unique_ptr because a Session holds a lock file and cannot be
+    // copied, and because a window that failed to make one runs without
+    // autosave rather than refusing to open.
+    std::unique_ptr<Recovery::Session> m_recovery;
+    QTimer *m_autosave = nullptr;
 };

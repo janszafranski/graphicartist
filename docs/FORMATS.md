@@ -2046,3 +2046,200 @@ property of the wiring and not of the Editor:
 controls across the context toolbar, four Studio panels and the bottom dock,
 eight changes each, and requires one entry that one undo takes all the way
 back.
+
+---
+
+## 25. Preferences, autosave and recovery
+
+Everything in this section is **ours**. The guide has nothing to say about a
+preferences dialog, an autosave interval, a UI scale or a tablet curve — §K
+lists them as "non-negotiables that are easy to forget", not as DrawPlus
+behaviour — so there is no parity to measure against and every number below is
+a decision. The point of writing them down is that a decision nobody recorded
+becomes a mystery constant.
+
+### 25.1 A preference is not document state
+
+The units, the grid, the guides and the snapping flags live in the **document**,
+because a drawing you send someone has to arrive measured the way you drew it.
+What `Prefs::Settings` holds is the default a *new* document starts from.
+Changing a preference therefore never reaches into a document that is already
+open, and the Snapping and Units pages say so in as many words.
+
+The split matters in one direction in particular: the View menu and the Pointer
+row change the **document**, which is why §24.1 has them marking it dirty. A
+build that let the Options dialog write those fields instead would have made
+them silently per-machine, and a file would have opened measured differently
+depending on who opened it.
+
+### 25.2 The file
+
+`AppConfigLocation/preferences.json`, overridable with
+`ILLUSTRATION_CONFIG_DIR` — which is what lets the suite run against a
+temporary directory instead of the settings of whoever is running it. Written
+through `QSaveFile`, so an interrupted write leaves yesterday's preferences
+rather than half of today's.
+
+Reading is forgiving and **loud**: a key that is missing keeps its default, a
+value out of range is clamped, and each correction is named in the `fixed` list
+that `main()` prints. A 0-minute autosave would spin the timer and a ×9
+interface would put the toolbars past the edge of the screen with no way back
+to the dialog, so neither is honoured — but a value silently fixed is a value
+the user sets again tomorrow, which is why nothing is corrected quietly.
+`load(write(s)) == s` is a test, so a preference that gains a field and forgets
+its serialisation fails the build instead of resetting itself on the next start.
+
+### 25.3 What each page does, and what it cannot do
+
+| Page | Settings | Applies |
+| --- | --- | --- |
+| Units | new-document unit, theme, recent-file count | next document |
+| Snapping | the five `Doc::Snap` flags and the radius | next document |
+| Autosave | on/off, 1–60 minutes | immediately |
+| Tablet | pressure mode, range ×1–8, response curve 0.2–5 | next stroke |
+| Performance | undo steps 10–1000, off-screen culling | see below |
+| Accessibility | interface size ×0.75–2, high-contrast icons | next start |
+
+Three of those are worth their own line, because each is a case of a setting
+that *cannot* take effect where you would expect it to and says so rather than
+appearing to work:
+
+- **The interface size** multiplies every numeric design token (§25.7). Every
+  widget in a window was sized when it was built, so changing the scale under a
+  live window would move the regions and leave their contents behind. It is set
+  once by `main()`, before any window exists.
+- **High-contrast icons** are the same problem one level down: every button is
+  holding a `QIcon` rendered with the tones that were in force when it was
+  built.
+- **The undo limit** is held by the `Editor` and pushed into `QUndoStack` the
+  moment the stack is empty — now if it already is, otherwise at the next New
+  or Open. `QUndoStack` accepts a limit only on an empty stack and *warns and
+  ignores* otherwise, so dropping the number there would have meant a
+  preference that worked on a fresh document and did nothing at all on the one
+  you were drawing in.
+
+### 25.4 The undo limit is a memory budget
+
+An undo entry is a whole-document snapshot (§10), so the number of entries kept
+is a memory decision and not a preference about history. That is why it is on
+the Performance page rather than next to the recent-file count.
+
+### 25.5 Pressure varies the width of each stroke, not along one
+
+`Doc::Stroke` carries **one width per path**. A tapering stroke would have to be
+a filled outline rather than a stroked curve — a different node, a different
+hit test, a different thing to edit — so this build maps pen pressure to the
+width of the stroke it is committing and says that in the dialog, rather than
+shipping something that looks like a brush engine and is not one.
+
+`CanvasView::tabletEvent` records the pressure of each point and hands the event
+on, so Qt synthesises the mouse events the canvas already handles: one drawing
+path rather than a second one for pens. The stroke keeps the **mean** pressure
+over its own samples.
+
+The map is geometric about half pressure:
+
+    factor = range ^ (2 · pressure^gamma − 1)
+
+so half pressure is exactly the width you set, and the lightest and heaviest
+touch are the same factor either side of it. A linear map would have made every
+pen stroke heavier than every mouse stroke, which is not what "×3 heaviest
+against lightest" means to anyone. A mouse reports no pressure at all and
+`penPressure()` answers −1 for that rather than 0 — 0 is the lightest possible
+touch and would make every mouse-drawn stroke a hairline.
+
+### 25.6 Autosave never writes over your document
+
+The whole design follows from one requirement: autosave has to be able to hand
+back work the application lost **without ever being mistaken for your own
+save**.
+
+- An autosave goes to its **own file** in a recovery directory
+  (`AppDataLocation/recovery`, overridable with `ILLUSTRATION_RECOVERY_DIR`),
+  never to the document's path. So an autosave of a file you had opened and
+  changed your mind about, or had not saved yet, cannot overwrite anything.
+- The snapshot is a **whole `.jai`** written by `Jai::write`, not a diff. It
+  opens like any other document, which is the property that matters when the
+  thing you are recovering from is a crash.
+- Recovering is an explicit act. The recovered document is marked **dirty on
+  purpose**: the snapshot is not what is on disk at the path it came from —
+  that is the entire reason it exists — so a window that called it saved would
+  let the next Ctrl+S or the next close throw the recovery away again.
+- Saving the document **clears its snapshot**. Otherwise the next start offers
+  back work that is already on disk, which teaches people to dismiss the offer.
+
+### 25.6.1 "Did we crash?" is "is there a snapshot nobody owns?"
+
+A `Recovery::Session` holds a `QLockFile` for as long as the process lives and
+writes its snapshots beside it. A clean exit — `MainWindow::closeEvent` —
+deletes them. So a snapshot left behind means a crash and nothing else: no
+timestamps, no heuristics.
+
+Two details that are easy to get wrong:
+
+- **`~Session` deliberately does not call `finish()`.** A destructor runs on the
+  way out of a crash handler as readily as on the way out of a close, and a
+  snapshot deleted by a crash is the one thing this file exists to prevent.
+- **A missing lock counts as a dead session, and that is the ordinary case.**
+  `~QLockFile` removes its own file, so only a process killed outright leaves a
+  lock behind to be found stale. A snapshot with no lock beside it cannot
+  belong to anything that is running.
+
+A snapshot belonging to a session that *is* running is never offered, which is
+what stops two instances handing each other's work back and forth. That test is
+`QLockFile::tryLock` and nothing homemade, because it already knows about pids
+and hostnames on every platform this targets. It is a parameter of
+`Recovery::orphans` only because a test cannot credibly kill its own process.
+
+The recovery dialog has **three** outcomes, not two: Recover, Discard, and
+closing it. Discard is destructive, so it is not the dialog's reject — a stray
+Escape has to leave the work alone.
+
+### 25.7 A scalable interface, and why multiplying tokens is safe
+
+`Tokens::setScale` multiplies every numeric token, so the regions, the control
+heights, the field widths, the type sizes *and the stylesheet* all scale
+together. A scale that stopped at the C++ metrics would grow the regions and
+leave every padding and border inside them where it was.
+
+That is safe by construction rather than by inspection: `tools/build-tokens.mjs`
+turns `22px` into the number 22 and leaves everything else — a colour, a shadow,
+a bare ratio — as text. A token is therefore only ever *numeric* here when it
+was written as a px length, so a future `--opacity-ghost: 0.4` stays a string
+and cannot be scaled by accident. That is the one way this could have gone
+wrong, and `EngineTest::everyNumericTokenScalesAndNothingElseDoes` states it
+where it would break.
+
+### 25.8 High-contrast icons are two claims
+
+The icon set is two-tone (`docs/ICONS.md` §3), and high contrast collapses the
+accent onto the base. That is only safe if the **shape**, not the second colour,
+is what tells one icon from another — ICONS.md rule 6 — so
+`tools/lint-icons.mjs` now fails an icon with no base-toned element at all,
+which is the one way the switch could leave a blank button.
+
+The second claim is about the colours themselves. An icon tone that does not
+stand off its own surface is unreadable however good the shape is, and those
+numbers were in `spec/tokens.json` with nothing checking them. The lint now
+measures all four tones against both surfaces in both themes against WCAG
+1.4.11's 3:1 floor for non-text contrast. The tightest in the set is
+`icon-accent-active` on `surface-raised` in the dark theme, at **3.10:1** —
+which passes, and is close enough to the floor to be worth knowing before
+anyone adjusts a grey.
+
+### 25.9 Every modal goes through a seam
+
+Not an accessibility point but an adjacent one, and §J got it half-right.
+Offscreen there is nobody to close a modal dialog, so `exec()` or a
+`QFileDialog` static blocks until ctest's timeout: one unrouted dialog does not
+fail one case, it **wedges the whole suite** for twenty-five minutes and reports
+nothing about why. §I lost three runs to exactly that.
+
+`MainWindow` therefore asks for paths through `pictureChooser` / `saveChooser` /
+`openChooser` and runs dialogs through `studioRunner`. §J converted three
+`getSaveFileName` call sites and left five — File ▸ Save, Save As and the three
+animation exports — each of them the same trap rearmed. All eight go through a
+seam now, and `tools/check-dialog-seams.mjs` fails the build on a blocking call
+outside the lambdas that define them. `QMessageBox` and `QInputDialog` have no
+seam to replace, so they are counted and left to §I's stray-modal watchdog,
+which closes an unexpected one and fails the case that opened it by name.

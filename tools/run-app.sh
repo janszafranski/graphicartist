@@ -24,8 +24,11 @@ esac
 node tools/build-ui-spec.mjs >/dev/null
 node tools/build-tokens.mjs >/dev/null
 node tools/version.mjs --check >/dev/null
-# §K: a new Editor mutator has to be in the undo census before it compiles.
+# §K: a new Editor mutator has to be in the undo census before it compiles,
+# and every modal the window opens has to go through a replaceable seam —
+# offscreen, an unrouted one wedges the whole suite instead of failing a case.
 node tools/check-undo-coverage.mjs >/dev/null
+node tools/check-dialog-seams.mjs >/dev/null
 
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
 

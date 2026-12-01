@@ -23,6 +23,7 @@
 #include "io/AnimExport.h"
 #include "io/Gif.h"
 #include "io/Jai.h"
+#include "io/Recovery.h"
 #include "io/Eps.h"
 #include "io/Picture.h"
 #include "io/Print.h"
@@ -34,6 +35,8 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "Prefs.h"
+#include "Tokens.h"
 #include "Version.h"
 
 #include <QBuffer>
@@ -461,6 +464,12 @@ private slots:
 
     // ------------------------------------------ the non-negotiables (§K) ---
     void everyOperationIsEitherUndoableOrSaysWhyNot();
+    void everyPreferenceSurvivesTheRoundTrip();
+    void aPreferencesFileThatIsWrongIsClampedAndSaysSo();
+    void pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet();
+    void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
+    void aCleanCloseLeavesNothingToRecover();
+    void everyNumericTokenScalesAndNothingElseDoes();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -6859,6 +6868,244 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     // long is worth saying out loud here too.
     QVERIFY2(table.size() >= 110,
              qPrintable(QStringLiteral("the census has shrunk to %1 rows").arg(table.size())));
+}
+
+// ------------------------------- preferences and recovery (§K.2–K.4, §25) ---
+
+// load(write(s)) == s, field by field. Not a formality: a preference that
+// gains a field and forgets its serialisation does not fail anywhere — it
+// silently resets itself to the default on the next start, and the user tries
+// again tomorrow and blames themselves.
+void EngineTest::everyPreferenceSurvivesTheRoundTrip()
+{
+    Prefs::Settings s;
+    // Every field set to something that is *not* its default, so a field the
+    // writer forgot comes back as the default and the comparison fails.
+    s.units = Geom::Unit::In;
+    s.theme = QStringLiteral("dark");
+    s.recentLimit = 3;
+    s.autosave = false;
+    s.autosaveMinutes = 17;
+    s.snap.enabled = false;
+    s.snap.toGrid = false;
+    s.snap.toGuides = false;
+    s.snap.toObjects = false;
+    s.snap.toPage = false;
+    s.snap.radius = 11;
+    s.pressure = Prefs::Pressure::Ignore;
+    s.pressureGamma = 0.8;
+    s.pressureRange = 4.5;
+    s.undoLimit = 42;
+    s.cullOffscreen = false;
+    s.uiScale = 1.25;
+    s.highContrast = true;
+
+    QStringList fixed;
+    const Prefs::Settings back = Prefs::read(Prefs::write(s), &fixed);
+    QVERIFY2(fixed.isEmpty(), qPrintable(fixed.join(QStringLiteral("; "))));
+    QCOMPARE(back, s);
+
+    // And through a real file, which is where the directory and QSaveFile's
+    // commit come in.
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("nested/preferences.json"));
+    QVERIFY(Prefs::save(s, path));
+    QCOMPARE(Prefs::load(path), s);
+
+    // A file that is not there is the defaults, not an error: the first start
+    // on a new machine is the common case, not the exceptional one.
+    QCOMPARE(Prefs::load(dir.filePath(QStringLiteral("absent.json"))), Prefs::Settings());
+}
+
+void EngineTest::aPreferencesFileThatIsWrongIsClampedAndSaysSo()
+{
+    QStringList fixed;
+    const Prefs::Settings s = Prefs::read(QByteArrayLiteral(R"({
+        "autosaveMinutes": 0,
+        "uiScale": 9,
+        "undoLimit": 2,
+        "pressureGamma": 0,
+        "units": "furlongs"
+    })"),
+                                          &fixed);
+
+    // Clamped, not rejected: a 0-minute autosave would spin the timer and a
+    // ×9 interface would put the toolbars off the screen.
+    QCOMPARE(s.autosaveMinutes, 1);
+    QCOMPARE(s.uiScale, 2.0);
+    QCOMPARE(s.undoLimit, 10);
+    QCOMPARE(s.pressureGamma, 0.2);
+    // An unknown unit name falls back rather than being invented.
+    QCOMPARE(s.units, Geom::unitFromName(QStringLiteral("furlongs")));
+
+    // And each correction is named. A value silently fixed is a value the
+    // user sets again tomorrow.
+    QCOMPARE(fixed.size(), 4);
+    QVERIFY2(fixed.join(QLatin1Char(' ')).contains(QStringLiteral("autosaveMinutes")),
+             qPrintable(fixed.join(QStringLiteral("; "))));
+
+    // Unparseable is the defaults and one line about it, not a refusal to
+    // start.
+    QStringList broken;
+    QCOMPARE(Prefs::read(QByteArrayLiteral("{not json"), &broken), Prefs::Settings());
+    QCOMPARE(broken.size(), 1);
+}
+
+void EngineTest::pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet()
+{
+    Prefs::Settings s;
+    s.pressure = Prefs::Pressure::PerStroke;
+    s.pressureRange = 3.0;
+    s.pressureGamma = 1.0;
+
+    // Geometric about half pressure: a mid-pressure stroke is the width you
+    // set, and the lightest and heaviest are the same factor either side of
+    // it. A linear map would make every stroke heavier than the width you
+    // chose, which is not what "range" means.
+    QVERIFY(nearly(Prefs::widthFactor(s, 0.5), 1.0, 1e-9));
+    QVERIFY(nearly(Prefs::widthFactor(s, 1.0), 3.0, 1e-9));
+    QVERIFY(nearly(Prefs::widthFactor(s, 0.0), 1.0 / 3.0, 1e-9));
+
+    // Monotonic, and clamped outside 0..1 rather than extrapolated.
+    QVERIFY(Prefs::widthFactor(s, 0.75) > Prefs::widthFactor(s, 0.25));
+    QCOMPARE(Prefs::widthFactor(s, 4.0), Prefs::widthFactor(s, 1.0));
+
+    // Off means exactly 1, so no caller has to ask whether it is on.
+    s.pressure = Prefs::Pressure::Ignore;
+    QCOMPARE(Prefs::widthFactor(s, 0.1), 1.0);
+    QCOMPARE(Prefs::widthFactor(s, 1.0), 1.0);
+}
+
+// The property that matters: a snapshot left behind means a crash and nothing
+// else. Two instances of the application must not offer each other's work
+// back, and an ordinary start must find nothing at all.
+void EngineTest::aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot()
+{
+    QTemporaryDir dir;
+
+    // A session that is still running. Its snapshot is real work, and it is
+    // not recoverable *by anyone else* — this is the one the predicate below
+    // is deliberately not consulted for.
+    Recovery::Session live(dir.path());
+    QVERIFY(live.isActive());
+    Document mine = Document::blank();
+    mine.title = QStringLiteral("live-document");
+    QVERIFY(!live.snapshot(0, mine, {}, QStringLiteral("/tmp/live.jai")).isEmpty());
+
+    // The real liveness test, not a stub: QLockFile refuses a lock whose
+    // owner is running, and `live` is running.
+    QVERIFY(!Recovery::sessionIsDead(live.lockPath()));
+    QVERIFY(Recovery::orphans(dir.path()).isEmpty());
+
+    // A session that crashed: same shape on disk, but its process has gone.
+    // A test cannot credibly kill itself, so the liveness predicate is the
+    // one parameter orphans() takes.
+    Recovery::Session gone(dir.path());
+    Document theirs = Document::blank();
+    theirs.title = QStringLiteral("crashed-document");
+    Node n;
+    n.type = NodeType::Rect;
+    n.id = theirs.takeId();
+    n.w = 40;
+    n.h = 25;
+    theirs.pages[0].layers[0].children.push_back(n);
+    const QString snap = gone.snapshot(0, theirs, {n.id}, QStringLiteral("/tmp/theirs.jai"));
+    QVERIFY(!snap.isEmpty());
+
+    const QString deadLock = gone.lockPath();
+    const auto deadIsDead = [deadLock](const QString &lock) { return lock == deadLock; };
+
+    const QVector<Recovery::Orphan> found = Recovery::orphans(dir.path(), deadIsDead);
+    QCOMPARE(found.size(), 1);
+    QCOMPARE(found.first().title, QStringLiteral("crashed-document"));
+    QCOMPARE(found.first().origin, QStringLiteral("/tmp/theirs.jai"));
+    QVERIFY(found.first().savedAt.isValid());
+
+    // The snapshot is a readable document, not a diff — which is the property
+    // that makes recovery "open this file" rather than a second code path.
+    Document read;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::load(found.first().snapshot, &read, &selection, &error), qPrintable(error));
+    QCOMPARE(read.title, QStringLiteral("crashed-document"));
+    QCOMPARE(read.pages[0].layers[0].children.size(), 1);
+    QCOMPARE(selection, QVector<int>{n.id});
+
+    // Dealt with, so it goes — and the dead session's lock goes with it, or
+    // the directory fills up with locks for ever.
+    Recovery::discard(found.first());
+    QVERIFY(!QFile::exists(snap));
+    QVERIFY(!QFile::exists(deadLock));
+    QVERIFY(Recovery::orphans(dir.path(), deadIsDead).isEmpty());
+
+    // The live session's own work is still there throughout.
+    QVERIFY(QFile::exists(live.lockPath()));
+    live.finish();
+}
+
+void EngineTest::aCleanCloseLeavesNothingToRecover()
+{
+    QTemporaryDir dir;
+    Recovery::Session first(dir.path());
+    const QString lock = first.lockPath();
+    QVERIFY(!first.snapshot(0, Document::blank(), {}, QString()).isEmpty());
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 3); // lock, jai, json
+    first.finish();
+
+    // Nothing at all, not merely nothing offered: a clean exit leaves the
+    // directory as it found it.
+    QVERIFY(!QFile::exists(lock));
+    QCOMPARE(QDir(dir.path()).entryList(QDir::Files), QStringList());
+
+    // And saving the document mid-session clears its snapshot, so the next
+    // start does not offer back work that is already on disk.
+    Recovery::Session second(dir.path());
+    QVERIFY(!second.snapshot(0, Document::blank(), {}, QString()).isEmpty());
+    second.clear(0);
+    QCOMPARE(Recovery::orphans(dir.path(), [](const QString &) { return true; }).size(), 0);
+    second.finish();
+}
+
+// §K's scalable UI rests on one claim: every *numeric* token is a length.
+// tools/build-tokens.mjs makes that true by construction — it turns "22px"
+// into 22 and leaves everything else as text — and this is the claim stated
+// where it would break if that ever changed.
+void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+    QCOMPARE(Tokens::scale(), 1.0);
+
+    const int toolColumn = Tokens::px(QStringLiteral("region-toolcol"));
+    const int body = Tokens::px(QStringLiteral("type-body-size"));
+    QVERIFY(toolColumn > 0 && body > 0);
+
+    Tokens::setScale(1.5);
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), qRound(toolColumn * 1.5));
+    // The type scales with the boxes, which is the whole difference between a
+    // scalable interface and bigger text in the same chrome.
+    QCOMPARE(Tokens::px(QStringLiteral("type-body-size")), qRound(body * 1.5));
+    QCOMPARE(Tokens::uiFont().pixelSize(), qRound(body * 1.5));
+    // The stylesheet too: a scale that stopped at the C++ metrics would grow
+    // the regions and leave every padding inside them where it was.
+    QCOMPARE(Tokens::value(QStringLiteral("region-toolcol")),
+             QString::number(qRound(toolColumn * 1.5)));
+
+    // A colour is not a length and must come back untouched.
+    const QColor chrome = Tokens::colour(QStringLiteral("surface-chrome"));
+    QVERIFY(chrome.isValid());
+    QCOMPARE(Tokens::value(QStringLiteral("font-ui")).isEmpty(), false);
+    QVERIFY(!Tokens::value(QStringLiteral("font-ui")).at(0).isDigit());
+
+    // Out of range is clamped, not honoured: ×9 would put the toolbars off
+    // the screen and there would be no way back to the Options dialog.
+    Tokens::setScale(9);
+    QCOMPARE(Tokens::scale(), 2.0);
+    Tokens::setScale(0.1);
+    QCOMPARE(Tokens::scale(), 0.75);
+
+    Tokens::setScale(1.0);
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), toolColumn);
 }
 
 QTEST_MAIN(EngineTest)

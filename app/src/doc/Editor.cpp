@@ -116,8 +116,17 @@ private:
 Editor::Editor(QObject *parent)
     : QObject(parent)
 {
-    m_undo.setUndoLimit(200); // bounds what snapshot undo can cost (FORMATS §10)
+    m_undo.setUndoLimit(m_undoLimit); // bounds what snapshot undo can cost (FORMATS §10)
     m_state.doc = Document::blank();
+}
+
+void Editor::setUndoLimit(int entries)
+{
+    m_undoLimit = qBound(10, entries, 1000);
+    // QUndoStack refuses a limit while it holds anything, and warns rather
+    // than failing. Applied here when it can be, and in reset() otherwise.
+    if (m_undo.count() == 0)
+        m_undo.setUndoLimit(m_undoLimit);
 }
 
 void Editor::reset(const Document &d, const QString &path)
@@ -128,6 +137,8 @@ void Editor::reset(const Document &d, const QString &path)
     m_path = path;
     m_groupContext.clear();
     m_undo.clear(); // clears the history *and* the dirty flag (FORMATS §3)
+    // Now that it is empty, a limit set while it was not can finally land.
+    m_undo.setUndoLimit(m_undoLimit);
     m_touched = false;
     Q_EMIT changed();
     Q_EMIT selectionChanged();

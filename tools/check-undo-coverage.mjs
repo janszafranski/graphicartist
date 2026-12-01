@@ -29,6 +29,7 @@ const exempt = {
   touch: 'the dirty flag itself; the census is what checks its callers',
   markSaved: 'clears the dirty flag after a save',
   setPath: 'the path the document came from, not the document',
+  setUndoLimit: 'how much history to keep — a property of the stack, not of the document',
   undoStack: 'hands out the stack the census measures',
   changed: 'a signal',
   selectionChanged: 'a signal',

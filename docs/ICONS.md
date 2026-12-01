@@ -103,7 +103,16 @@ on its own still looks right. Inside the app the tokens from
 variants driven by button state.
 
 **High-contrast mode** sets `--icon-accent: var(--icon-base)`. Rule 6 above is
-what makes that safe.
+what makes that safe — and since §K it is a switch rather than a note:
+Options ▸ Accessibility ▸ High contrast icons, `Icons::setHighContrast`.
+
+`tools/lint-icons.mjs` holds both halves of "high-contrast-safe". An icon with
+no base-toned element at all would come out blank under that switch, so it
+fails. And all four tones are measured against `surface-chrome` and
+`surface-raised` in both themes against WCAG 1.4.11's 3:1 floor for non-text
+contrast; the lint prints the tightest margin in the set, which is
+`icon-accent-active` on `surface-raised` in the dark theme at 3.10:1. Worth
+knowing before anyone adjusts a grey.
 
 ---
 

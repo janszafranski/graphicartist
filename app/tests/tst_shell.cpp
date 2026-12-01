@@ -20,12 +20,15 @@
 #include "ExportUi.h"
 #include "PrintUi.h"
 #include "io/Jai.h"
+#include "io/Recovery.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "FxDialog.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
 #include "Panels.h"
+#include "Prefs.h"
+#include "PrefsDialog.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
@@ -59,6 +62,9 @@
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QTimer>
+#include <QAbstractSlider>
+#include <QScrollBar>
+#include <QAbstractSpinBox>
 #include <QDoubleSpinBox>
 #include <QTreeWidget>
 #include <QListWidget>
@@ -294,6 +300,11 @@ private slots:
     // The non-negotiables — §K.
     void aContinuousControlSweepIsOneUndoEntry();
     void aChangeThatIsNotAnEditStillAsksBeforeClosing();
+    void theOptionsDialogIsReachableEveryWayTheSpecOffersIt();
+    void autosaveWritesARecoveryFileAndSavingThrowsItAway();
+    void theRecoveryOfferHandsBackTheWorkAndNotTheFilename();
+    void everyPanelAndDialogControlCanBeReachedByKeyboard();
+    void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
 
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -326,10 +337,20 @@ private:
 
     MainWindow *m_w = nullptr;
     QStringList m_strayModals;
+    /** The preferences file and the recovery directory, pointed somewhere
+     *  temporary. Without this the suite would read — and, the moment a case
+     *  accepts the Options dialog, *write* — the settings of whoever is
+     *  running it, and leave lock files in their application data. */
+    QTemporaryDir m_sandbox;
 };
 
 void ShellTest::initTestCase()
 {
+    QVERIFY(m_sandbox.isValid());
+    qputenv("ILLUSTRATION_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
+    qputenv("ILLUSTRATION_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
+    Prefs::setCurrent(Prefs::Settings());
+
     QString error;
     QVERIFY2(Tokens::load(&error), qPrintable(error));
     QVERIFY2(UiSpec::load(&error), qPrintable(error));
@@ -391,6 +412,7 @@ void ShellTest::declineDialogs()
     m_w->saveChooser = [](const QString &, const QString &, const QString &) {
         return QString();
     };
+    m_w->openChooser = [](const QString &, const QString &) { return QString(); };
 }
 
 void ShellTest::windowOpens()
@@ -4351,6 +4373,398 @@ void ShellTest::aChangeThatIsNotAnEditStillAsksBeforeClosing()
 
     if (!failures.isEmpty())
         QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// §K.4 — the Preferences dialog. Three controls open it, which is three
+// chances for two of them to be wired to nothing: the Options button on the
+// standard toolbar (§4 #19) and the one in §8's overlay were both inert until
+// this case, and the spec described the second as "opens preferences".
+void ShellTest::theOptionsDialogIsReachableEveryWayTheSpecOffersIt()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+
+    // Everything the case wants to know is read *inside* the runner: the
+    // dialog lives on openPreferences()'s stack and is gone by the time it
+    // returns, so a pointer kept here would be a pointer to a dead dialog.
+    bool saw = false;
+    QStringList pages;
+    QString lastPage;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        auto *prefs = qobject_cast<PrefsDialog *>(dlg);
+        if (!prefs)
+            return false;
+        saw = true;
+        pages = prefs->pageNames();
+        // Every page is reachable by name, not by index.
+        prefs->showPage(QStringLiteral("Autosave"));
+        qobject_cast<QSpinBox *>(prefs->control(QStringLiteral("autosave-minutes")))->setValue(2);
+        prefs->showPage(QStringLiteral("Performance"));
+        qobject_cast<QSpinBox *>(prefs->control(QStringLiteral("undo-limit")))->setValue(25);
+        prefs->showPage(QStringLiteral("Accessibility"));
+        qobject_cast<QDoubleSpinBox *>(prefs->control(QStringLiteral("ui-scale")))
+                ->setValue(1.25);
+        lastPage = prefs->currentPage();
+        shotDialog(prefs, QStringLiteral("37-preferences"));
+        return true;
+    };
+
+    QVERIFY(m_w->openPreferences());
+    QVERIFY(saw);
+    QCOMPARE(pages,
+             QStringList({QStringLiteral("Units"), QStringLiteral("Snapping"),
+                          QStringLiteral("Autosave"), QStringLiteral("Tablet"),
+                          QStringLiteral("Performance"), QStringLiteral("Accessibility")}));
+    QCOMPARE(lastPage, QStringLiteral("Accessibility"));
+
+    // Accepted, so it was taken *and written* — the file is the preference,
+    // not the dialog.
+    QCOMPARE(Prefs::current().autosaveMinutes, 2);
+    QCOMPARE(Prefs::current().undoLimit, 25);
+    QCOMPARE(Prefs::load(Prefs::path()).undoLimit, 25);
+    // And applied: the undo limit is the one the Editor is holding to, which
+    // is the whole reason it is a preference rather than a constant.
+    QCOMPARE(m_w->editor()->undoLimit(), 25);
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), 25);
+    // The UI scale is the one thing it cannot apply to a window already built,
+    // and it says so in the hint rather than half-doing it.
+    QCOMPARE(Tokens::scale(), 1.0);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("next time")), qPrintable(m_w->hintText()));
+
+    // Cancelled changes nothing at all, including the file.
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (auto *prefs = qobject_cast<PrefsDialog *>(dlg))
+            qobject_cast<QSpinBox *>(prefs->control(QStringLiteral("undo-limit")))->setValue(900);
+        return false;
+    };
+    QVERIFY(!m_w->openPreferences());
+    QCOMPARE(Prefs::current().undoLimit, 25);
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), 25);
+
+    // The undo limit with history already on the stack. QUndoStack warns and
+    // ignores a limit set on a non-empty stack, so the Editor holds the
+    // number and lands it at the next New or Open — and the dialog says that
+    // rather than appearing to have worked.
+    drawARectangle();
+    QVERIFY(m_w->editor()->undoStack()->count() > 0);
+    Prefs::Settings tighter = Prefs::current();
+    tighter.undoLimit = 60;
+    m_w->applyPreferences(tighter);
+    QCOMPARE(m_w->editor()->undoLimit(), 60);
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), 25); // not yet
+    m_w->editor()->markSaved();                            // so New does not ask
+    m_w->newDocument();
+    QCOMPARE(m_w->editor()->undoStack()->undoLimit(), 60); // and now
+
+    // All three ways in reach the same command. Counted rather than asserted
+    // one at a time, so a fourth entry point cannot be added unwired.
+    //
+    // reset() first and the counting runner after it: reset() reinstalls the
+    // declining runner, so a counter installed before it is quietly thrown
+    // away — which is how this read 2 of 3 and looked like an unwired button.
+    reset();
+    int opened = 0;
+    m_w->studioRunner = [&opened](QDialog *dlg) {
+        if (qobject_cast<PrefsDialog *>(dlg))
+            ++opened;
+        return false;
+    };
+
+    QAction *menu = m_w->menuAction(QStringLiteral("Tools ▸ Options…"));
+    QVERIFY(menu);
+    menu->trigger();
+
+    QWidget *host = m_w->standardControl(QStringLiteral("Options"));
+    QVERIFY2(host, "the standard toolbar has no Options button");
+    QAbstractButton *b = host->findChild<QAbstractButton *>();
+    if (!b)
+        b = qobject_cast<QAbstractButton *>(host);
+    QVERIFY(b);
+    b->click();
+
+    // And §7.1 #9, the Pointer row's own Options — the row the window shows
+    // when nothing is selected, which the spec describes as "opens
+    // preferences" and which was inert until this case.
+    QWidget *rowOptions = m_w->contextToolbar()->control(QStringLiteral("Options"));
+    QVERIFY2(rowOptions, "the Pointer row has no Options control");
+    auto *rb = qobject_cast<QAbstractButton *>(rowOptions);
+    QVERIFY(rb);
+    rb->click();
+
+    QCOMPARE(opened, 3);
+
+    m_w->studioRunner = old;
+    // Put the preference back so the cases after this one are not running
+    // against a 25-entry undo stack.
+    m_w->applyPreferences(before);
+}
+
+// §K.2 — autosave. The property worth holding: a snapshot exists exactly when
+// there is unsaved work, because a snapshot left behind is what the next start
+// reads as a crash.
+void ShellTest::autosaveWritesARecoveryFileAndSavingThrowsItAway()
+{
+    reset();
+    Recovery::Session *session = m_w->recoverySession();
+    QVERIFY(session);
+    QVERIFY2(session->isActive(), "the window could not open a recovery session");
+    QVERIFY2(session->directory().startsWith(m_sandbox.path()),
+             qPrintable(QStringLiteral("autosave is writing to %1, outside the sandbox")
+                                .arg(session->directory())));
+
+    // A clean document has nothing to recover, and autosaving one would make
+    // every clean start look like a crash.
+    m_w->editor()->markSaved();
+    QVERIFY(m_w->autosaveNow().isEmpty());
+
+    drawARectangle(QRectF(120, 130, 180, 140));
+    QVERIFY(m_w->editor()->isDirty());
+    const QString snap = m_w->autosaveNow();
+    QVERIFY2(!snap.isEmpty(), "a dirty document was not autosaved");
+    QVERIFY(QFile::exists(snap));
+
+    // It is a readable document, not a diff, so recovery is "open this file".
+    Doc::Document read;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::load(snap, &read, &selection, &error), qPrintable(error));
+    QVERIFY(read.page());
+    QCOMPARE(read.page()->layers.at(read.page()->activeLayer).children.size(), 1);
+
+    // The document itself is untouched — the one thing autosave must never do
+    // is write over what you have on disk.
+    QVERIFY(m_w->editor()->path().isEmpty());
+    QVERIFY(m_w->editor()->isDirty());
+
+    // Saving clears it. Otherwise the next start offers back work that is
+    // already on disk, which teaches people to dismiss the offer.
+    const QString saved = m_sandbox.filePath(QStringLiteral("saved.jai"));
+    QVERIFY(m_w->saveTo(saved));
+    QVERIFY2(!QFile::exists(snap), "saving the document left its recovery snapshot behind");
+
+    // And switching autosave off takes the snapshot with it.
+    drawARectangle(QRectF(300, 300, 60, 60));
+    QVERIFY(!m_w->autosaveNow().isEmpty());
+    Prefs::Settings off = Prefs::current();
+    off.autosave = false;
+    m_w->applyPreferences(off);
+    QCOMPARE(Recovery::orphans(session->directory(), [](const QString &) { return true; }).size(),
+             0);
+    off.autosave = true;
+    m_w->applyPreferences(off);
+}
+
+// §K.2's other half — crash recovery. The window is handed a snapshot from a
+// session that is no longer running and has to offer it, open it, and *not*
+// claim it is the file it came from.
+void ShellTest::theRecoveryOfferHandsBackTheWorkAndNotTheFilename()
+{
+    reset();
+    // An ordinary start finds nothing. Checked first, because a recovery
+    // offer that appears when nothing crashed is worse than one that does not
+    // appear at all.
+    QCOMPARE(m_w->offerRecovery(), 0);
+
+    // Work left behind by a session that has gone. Written through the real
+    // Session so the file on disk is the one autosave actually produces, then
+    // its lock is removed to make the session dead — which is what a crashed
+    // process leaves once the operating system releases its lock.
+    const QString dir = Recovery::directory();
+    Doc::Document lost = Doc::Document::blank();
+    lost.title = QStringLiteral("the-drawing-that-was-lost");
+    Doc::Node n;
+    n.type = Doc::NodeType::Ellipse;
+    n.id = lost.takeId();
+    n.w = 60;
+    n.h = 40;
+    lost.pages[0].layers[0].children.push_back(n);
+
+    const QString origin = m_sandbox.filePath(QStringLiteral("elsewhere.jai"));
+    QString snap;
+    {
+        Recovery::Session dead(dir);
+        QVERIFY(dead.isActive());
+        snap = dead.snapshot(0, lost, {}, origin);
+        QVERIFY(!snap.isEmpty());
+        // The destructor deliberately keeps the files — see Recovery.h — so
+        // dropping the lock by hand is all it takes to look like a crash.
+    }
+    QVERIFY(QFile::exists(snap));
+
+    int listed = -1;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&listed](QDialog *dlg) {
+        auto *list = dlg->findChild<QListWidget *>(QStringLiteral("recovery-list"));
+        if (!list)
+            return false;
+        listed = list->count();
+        if (listed == 0)
+            return false;
+        list->setCurrentRow(0);
+        shotDialog(dlg, QStringLiteral("38-recover-unsaved-work"));
+        return true;
+    };
+    const int offered = m_w->offerRecovery();
+    m_w->studioRunner = old;
+
+    QVERIFY2(offered >= 1, "the window did not offer work left behind by a dead session");
+    QCOMPARE(listed, offered);
+
+    // The artwork came back.
+    const Doc::Document &now = m_w->editor()->doc();
+    QCOMPARE(now.title, QStringLiteral("the-drawing-that-was-lost"));
+    QVERIFY(now.page());
+    QCOMPARE(now.page()->layers.at(now.page()->activeLayer).children.size(), 1);
+
+    // And it is dirty, deliberately. The snapshot is *not* what is on disk at
+    // `origin` — that is the entire reason it exists — so a window that called
+    // the recovered document saved would let the next Ctrl+S or the next close
+    // throw the recovery away again.
+    QVERIFY2(m_w->editor()->isDirty(), "a recovered document was presented as already saved");
+    QCOMPARE(m_w->editor()->path(), origin);
+    QVERIFY(m_w->windowTitle().contains(QLatin1Char('*')));
+
+    // Recovered means dealt with: offering it twice is how you recover
+    // yesterday's crash over today's work.
+    QVERIFY(!QFile::exists(snap));
+    QCOMPARE(m_w->offerRecovery(), 0);
+
+    m_w->editor()->markSaved();
+}
+
+// §K.5 — accessibility. "Full keyboard operation of panels" is a claim about
+// every control, so it is measured over every control rather than asserted
+// about a sample: a panel built with a label where it meant a field, or a
+// control that cannot take focus, is exactly what this finds.
+void ShellTest::everyPanelAndDialogControlCanBeReachedByKeyboard()
+{
+    reset();
+    QStringList failures;
+    int checked = 0;
+
+    // Qt's own focus policies are the ground truth here: a QSpinBox you
+    // cannot Tab into is one whose policy says NoFocus, and that is a real
+    // defect whether or not a human has noticed it.
+    const auto walk = [&](QWidget *root, const QString &where) {
+        const auto interactive = [](QWidget *w) {
+            // A scroll bar is scenery, not a control: Qt gives it NoFocus
+            // deliberately, because the view it scrolls takes the arrow keys
+            // itself. Requiring one to be tabbable would be requiring the
+            // wrong thing.
+            if (qobject_cast<QScrollBar *>(w))
+                return false;
+            return qobject_cast<QAbstractButton *>(w) || qobject_cast<QComboBox *>(w)
+                    || qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QLineEdit *>(w)
+                    || qobject_cast<QAbstractSlider *>(w) || qobject_cast<QListWidget *>(w);
+        };
+        for (QWidget *w : root->findChildren<QWidget *>()) {
+            if (!interactive(w) || !w->isEnabled())
+                continue;
+            ++checked;
+            if (w->focusPolicy() == Qt::NoFocus) {
+                failures << QStringLiteral("%1: %2 (%3) cannot take keyboard focus")
+                                    .arg(where,
+                                         w->objectName().isEmpty()
+                                                 ? QString::fromLatin1(
+                                                           w->metaObject()->className())
+                                                 : w->objectName(),
+                                         QString::fromLatin1(w->metaObject()->className()));
+            }
+        }
+    };
+
+    for (const QString &name : m_w->studio()->panelNames()) {
+        if (QWidget *body = m_w->studio()->panelWidget(name))
+            walk(body, QStringLiteral("panel %1").arg(name));
+    }
+
+    // And the dialog §K itself adds, driven the same way. A Preferences
+    // dialog that cannot be operated from the keyboard is the one dialog it
+    // is least defensible for.
+    PrefsDialog prefs(Prefs::current());
+    for (const QString &page : prefs.pageNames()) {
+        prefs.showPage(page);
+        walk(&prefs, QStringLiteral("Options ▸ %1").arg(page));
+    }
+
+    // Every registered control is a real widget, so control() cannot rot
+    // into returning nullptr for a name the test still uses.
+    for (const QString &key : prefs.controlNames()) {
+        if (!prefs.control(key))
+            failures << QStringLiteral("Options: control(\"%1\") is registered but null").arg(key);
+    }
+
+    QVERIFY2(checked > 150,
+             qPrintable(QStringLiteral("only %1 controls were examined").arg(checked)));
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// §K.4's Tablet page, driven. The claim in the dialog is specific — pressure
+// varies the width *between* strokes, not along one — and a page of settings
+// that changed nothing would be the worst kind of preference.
+void ShellTest::penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing()
+{
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    Prefs::Settings tablet = Prefs::current();
+    tablet.pressure = Prefs::Pressure::PerStroke;
+    tablet.pressureRange = 3.0;
+    tablet.pressureGamma = 1.0;
+    m_w->applyPreferences(tablet);
+
+    // What the width would be with no pressure reported at all, which is what
+    // a mouse looks like: penPressure() answers -1 rather than 0, because 0
+    // is the lightest possible touch and would make every mouse-drawn stroke
+    // a hairline.
+    const auto drawWith = [&](qreal pressure) {
+        reset();
+        m_w->selectTool(QStringLiteral("pencil"));
+        const QPointF start = screenFor(QPointF(120, 400));
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+        for (int i = 1; i <= 12; ++i) {
+            if (pressure >= 0)
+                canvas->setPenPressure(pressure);
+            QTest::mouseMove(canvas, screenFor(QPointF(120 + i * 12, 400 + i * 4)).toPoint());
+        }
+        QTest::mouseRelease(canvas, Qt::LeftButton, {},
+                            screenFor(QPointF(264, 448)).toPoint());
+        qApp->processEvents();
+        const QVector<int> ids = Doc::allIds(ed->doc());
+        const Doc::Node *n = ids.isEmpty() ? nullptr : Doc::find(ed->doc(), ids.first());
+        return n ? n->stroke.width : qreal(-1);
+    };
+
+    const qreal plain = drawWith(-1);
+    QVERIFY2(plain > 0, "the mouse-drawn stroke has no width");
+
+    // Half pressure is the width you set, so the dial has a neutral position
+    // rather than every pen stroke being heavier than every mouse stroke.
+    const qreal middle = drawWith(0.5);
+    QVERIFY2(qAbs(middle - plain) < 1e-6,
+             qPrintable(QStringLiteral("half pressure gave %1, not the %2 a mouse gives")
+                                .arg(middle)
+                                .arg(plain)));
+
+    const qreal heavy = drawWith(1.0);
+    const qreal light = drawWith(0.02);
+    QVERIFY2(heavy > plain * 2.5,
+             qPrintable(QStringLiteral("full pressure gave %1 against %2").arg(heavy).arg(plain)));
+    QVERIFY2(light < plain / 2.5,
+             qPrintable(QStringLiteral("a light touch gave %1 against %2").arg(light).arg(plain)));
+    // The same factor either side of the middle, which is what "×3 heaviest
+    // against lightest" has to mean for the number in the dialog to be true.
+    QVERIFY(qAbs((heavy / plain) - (plain / light)) < 0.3);
+
+    // Switched off, the pen draws what the mouse draws.
+    tablet.pressure = Prefs::Pressure::Ignore;
+    m_w->applyPreferences(tablet);
+    QVERIFY2(qAbs(drawWith(1.0) - plain) < 1e-6, "pressure still changed the width with it off");
+
+    tablet.pressure = Prefs::Pressure::PerStroke;
+    m_w->applyPreferences(tablet);
 }
 
 void ShellTest::minimumWindowIsUsable()

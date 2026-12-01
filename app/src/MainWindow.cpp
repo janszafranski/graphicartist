@@ -9,6 +9,8 @@
 #include "FxDialog.h"
 #include "IconLoader.h"
 #include "Panels.h"
+#include "Prefs.h"
+#include "PrefsDialog.h"
 #include "StudioDock.h"
 #include "Studios.h"
 #include "Tokens.h"
@@ -27,6 +29,7 @@
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Jai.h"
+#include "io/Recovery.h"
 #include "io/Svg.h"
 #include "render/Scene.h"
 
@@ -48,6 +51,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QIcon>
 #include <QMenu>
 #include <QMenuBar>
@@ -59,7 +63,10 @@
 #include <QPolygonF>
 #include <QSet>
 #include <QSpinBox>
+#include <QPushButton>
 #include <QShortcut>
+#include <QTime>
+#include <QTimer>
 #include <QToolButton>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -218,6 +225,9 @@ MainWindow::MainWindow(QWidget *parent)
     saveChooser = [this](const QString &title, const QString &suggested, const QString &filter) {
         return QFileDialog::getSaveFileName(this, title, suggested, filter);
     };
+    openChooser = [this](const QString &title, const QString &filter) {
+        return QFileDialog::getOpenFileName(this, title, QString(), filter);
+    };
 
     // After the widgets exist: the View menu toggles them and the Studio
     // submenu is "one item per panel" (§10.1), which needs the dock built.
@@ -253,6 +263,18 @@ MainWindow::MainWindow(QWidget *parent)
         updateStatus();
         m_panels->sync();
     });
+    // §K: one recovery session per window, and the autosave timer that feeds
+    // it. The session is made before the first edit can happen, because a
+    // crash two seconds in is still a crash.
+    m_recovery = std::make_unique<Recovery::Session>();
+    m_autosave = new QTimer(this);
+    m_autosave->setSingleShot(false);
+    connect(m_autosave, &QTimer::timeout, this, [this] { autosaveNow(); });
+    // Apply, but do not write: a window opening is not someone changing a
+    // preference, and writing the file here would mean three test targets and
+    // every --screenshot run rewriting the user's settings.
+    syncToPreferences();
+
     updateTitle();
     updateStatus();
 }
@@ -361,8 +383,7 @@ void MainWindow::wireMenus()
          [this, fileFilterJai] {
              if (!confirmDiscard())
                  return;
-             const QString p = QFileDialog::getOpenFileName(this, tr("Open"), QString(),
-                                                            fileFilterJai);
+             const QString p = openChooser(tr("Open"), fileFilterJai);
              if (!p.isEmpty())
                  openFile(p);
          }},
@@ -370,15 +391,14 @@ void MainWindow::wireMenus()
          [this, fileFilterJai] {
              QString p = m_editor->path();
              if (p.isEmpty())
-                 p = QFileDialog::getSaveFileName(this, tr("Save"), QStringLiteral("untitled.jai"),
-                                                  fileFilterJai);
+                 p = saveChooser(tr("Save"), QStringLiteral("untitled.jai"), fileFilterJai);
              if (!p.isEmpty())
                  saveTo(p);
          }},
         {"File ▸ Save As…", QKeySequence::SaveAs,
          [this, fileFilterJai] {
-             const QString p = QFileDialog::getSaveFileName(
-                     this, tr("Save As"),
+             const QString p = saveChooser(
+                     tr("Save As"),
                      m_editor->path().isEmpty() ? QStringLiteral("untitled.jai") : m_editor->path(),
                      fileFilterJai);
              if (!p.isEmpty())
@@ -393,8 +413,7 @@ void MainWindow::wireMenus()
          }},
         {"File ▸ Import ▸ SVG", {},
          [this] {
-             const QString p = QFileDialog::getOpenFileName(this, tr("Import SVG"), QString(),
-                                                            QStringLiteral("SVG (*.svg)"));
+             const QString p = openChooser(tr("Import SVG"), QStringLiteral("SVG (*.svg)"));
              if (!p.isEmpty())
                  importSvg(p);
          }},
@@ -419,25 +438,25 @@ void MainWindow::wireMenus()
 
         {"File ▸ Export ▸ Animated GIF…", {},
          [this] {
-             const QString p = QFileDialog::getSaveFileName(this, tr("Export Animated GIF"),
-                                                            QStringLiteral("animation.gif"),
-                                                            QStringLiteral("GIF (*.gif)"));
+             const QString p = saveChooser(tr("Export Animated GIF"),
+                                           QStringLiteral("animation.gif"),
+                                           QStringLiteral("GIF (*.gif)"));
              if (!p.isEmpty())
                  exportGif(p);
          }},
         {"File ▸ Export ▸ Image Sequence…", {},
          [this] {
-             const QString p = QFileDialog::getSaveFileName(this, tr("Export Image Sequence"),
-                                                            QStringLiteral("frame.png"),
-                                                            QStringLiteral("PNG (*.png)"));
+             const QString p = saveChooser(tr("Export Image Sequence"),
+                                           QStringLiteral("frame.png"),
+                                           QStringLiteral("PNG (*.png)"));
              if (!p.isEmpty())
                  exportSequence(p);
          }},
         {"File ▸ Export ▸ Sprite Sheet…", {},
          [this] {
-             const QString p = QFileDialog::getSaveFileName(this, tr("Export Sprite Sheet"),
-                                                            QStringLiteral("sheet.png"),
-                                                            QStringLiteral("PNG (*.png)"));
+             const QString p = saveChooser(tr("Export Sprite Sheet"),
+                                           QStringLiteral("sheet.png"),
+                                           QStringLiteral("PNG (*.png)"));
              if (!p.isEmpty())
                  exportSpriteSheet(p);
          }},
@@ -757,6 +776,7 @@ void MainWindow::wireMenus()
          }},
 
         // ----------------------------------------------------------- tools ---
+        {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
         {"Tools ▸ Create Contour…", {}, [this] { openCreateContour(); }},
         {"Tools ▸ Cutout…", {}, [this] { openCutout(); }},
         {"Tools ▸ Photo Filters…", {}, [this] { openPhotoFilters(); }},
@@ -1029,6 +1049,7 @@ void MainWindow::wireStandardToolbar()
         {"Rotate Right 90°", "Arrange ▸ Rotate ▸ 90° right"},
         {"Group", "Arrange ▸ Group"},
         {"Ungroup", "Arrange ▸ Ungroup"},
+        {"Options", "Tools ▸ Options…"},
     };
 
     for (const auto &pair : toMenu) {
@@ -1432,6 +1453,11 @@ bool MainWindow::saveTo(const QString &path)
     }
     m_editor->setPath(path);
     m_editor->markSaved();
+    // The document is on disk, so there is nothing left to recover. Keeping
+    // the snapshot would mean the next start offering to recover work that is
+    // already saved, which teaches people to dismiss the offer.
+    if (m_recovery)
+        m_recovery->clear(0);
     updateTitle();
     setHint(tr("Saved %1").arg(QFileInfo(path).fileName()));
     return true;
@@ -2265,12 +2291,176 @@ void MainWindow::moveSelectionToLayer()
     }
 }
 
+// ------------------------------------------ preferences, autosave (§K, §25) ---
+
+bool MainWindow::openPreferences()
+{
+    PrefsDialog dlg(Prefs::current(), this);
+    if (!studioRunner(&dlg))
+        return false;
+    const Prefs::Settings was = Prefs::current();
+    const Prefs::Settings now = dlg.settings();
+    applyPreferences(now);
+
+    // The two that a window already built cannot take: every widget was sized
+    // when it was created, and every button is holding a QIcon that was
+    // rendered with the tones in force at the time. Said plainly rather than
+    // half-applied, which would be a window at two scales at once.
+    if (!qFuzzyCompare(was.uiScale, now.uiScale) || was.highContrast != now.highContrast)
+        setHint(tr("Options — the interface size and icon contrast take effect the next "
+                   "time the application starts"));
+    else
+        setHint(tr("Options — saved"));
+    return true;
+}
+
+void MainWindow::applyPreferences(const Prefs::Settings &s)
+{
+    Prefs::setCurrent(s);
+    Prefs::save(s, Prefs::path());
+    syncToPreferences();
+}
+
+void MainWindow::syncToPreferences()
+{
+    const Prefs::Settings &s = Prefs::current();
+
+    m_editor->setUndoLimit(s.undoLimit);
+
+    // The timer, not just the number: an interval changed while the
+    // application is up has to take effect now, or the preference appears to
+    // have been ignored until the next run.
+    if (m_autosave) {
+        m_autosave->setInterval(s.autosaveMinutes * 60 * 1000);
+        if (s.autosave)
+            m_autosave->start();
+        else
+            m_autosave->stop();
+    }
+    // Autosave switched off means the snapshot goes too. Leaving it would
+    // offer back a state from before the preference changed.
+    if (!s.autosave && m_recovery)
+        m_recovery->clear(0);
+
+    // Set for the *next* window rather than this one: Tokens::setScale and
+    // the icon tones are read while widgets are being built, so applying them
+    // here would move the regions and leave their contents behind, or leave
+    // half the buttons holding icons in the old tones. main() sets both
+    // before any window exists; a second window opened afterwards gets them.
+    Icons::setHighContrast(s.highContrast);
+}
+
+QString MainWindow::autosaveNow()
+{
+    if (!m_recovery || !m_recovery->isActive())
+        return QString();
+    // Nothing to recover when there is nothing unsaved — and an autosave of an
+    // untouched document would make every clean start look like a crash.
+    if (!m_editor->isDirty())
+        return QString();
+    const QString at = m_recovery->snapshot(0, m_editor->doc(), m_editor->selection(),
+                                            m_editor->path());
+    if (at.isEmpty()) {
+        // A status line, not a modal: an autosave that cannot write must not
+        // stop someone drawing, and the one thing worse than losing the
+        // snapshot is a dialog over the canvas every five minutes.
+        setHint(tr("Autosave could not write to %1").arg(m_recovery->directory()));
+        return QString();
+    }
+    setHint(tr("Autosaved %1").arg(QTime::currentTime().toString(QStringLiteral("HH:mm"))));
+    return at;
+}
+
+int MainWindow::offerRecovery()
+{
+    const QVector<Recovery::Orphan> found = Recovery::orphans(Recovery::directory());
+    if (found.isEmpty())
+        return 0;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Recover unsaved work"));
+    auto *outer = new QVBoxLayout(&dlg);
+    auto *blurb = new QLabel(tr("The application stopped without closing. This is what it had "
+                                "autosaved at the time."),
+                             &dlg);
+    blurb->setWordWrap(true);
+    outer->addWidget(blurb);
+
+    auto *list = new QListWidget(&dlg);
+    list->setObjectName(QStringLiteral("recovery-list"));
+    for (const Recovery::Orphan &o : found) {
+        const QString where = o.origin.isEmpty() ? tr("never saved")
+                                                 : QFileInfo(o.origin).fileName();
+        list->addItem(tr("%1 — %2, autosaved %3")
+                              .arg(o.title, where,
+                                   o.savedAt.toString(QStringLiteral("d MMM HH:mm"))));
+    }
+    list->setCurrentRow(0);
+    outer->addWidget(list, 1);
+
+    // Three outcomes, not two: Discard is destructive, so it must not be the
+    // dialog's reject — closing the dialog has to leave the work where it is,
+    // or a stray Escape loses it. The third outcome rides on a property
+    // rather than on a second result code, because studioRunner answers
+    // yes-or-no and a test's runner does not go through exec() at all, so
+    // QDialog::result() is not a value this can read.
+    const QString discarding = QStringLiteral("discard");
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Discard | QDialogButtonBox::Open,
+                                         &dlg);
+    buttons->button(QDialogButtonBox::Open)->setText(tr("Recover"));
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons->button(QDialogButtonBox::Discard), &QAbstractButton::clicked, &dlg,
+            [&dlg, discarding] {
+                dlg.setProperty(discarding.toLatin1(), true);
+                dlg.accept();
+            });
+    outer->addWidget(buttons);
+
+    const bool acted = studioRunner(&dlg);
+    const Recovery::Orphan chosen = found.at(qBound(0, list->currentRow(), found.size() - 1));
+
+    if (!acted) {
+        // Closed rather than answered. The snapshot stays exactly where it is
+        // and the next start offers it again.
+        setHint(tr("%1 unsaved document(s) are still waiting to be recovered")
+                        .arg(found.size()));
+    } else if (dlg.property(discarding.toLatin1()).toBool()) {
+        Recovery::discard(chosen);
+        setHint(tr("Discarded the autosaved copy of %1").arg(chosen.title));
+    } else {
+        Document d;
+        QVector<int> selection;
+        QString error;
+        if (Jai::load(chosen.snapshot, &d, &selection, &error)) {
+            m_editor->reset(d, chosen.origin);
+            m_editor->setSelection(selection);
+            // Dirty on purpose. The snapshot is *not* what is on disk at
+            // chosen.origin — that is the whole reason it exists — so the
+            // window must not claim the recovered document is saved.
+            m_editor->touch();
+            m_canvas->fitPage();
+            updateTitle();
+            setHint(tr("Recovered %1 — save it where you want it").arg(chosen.title));
+            Recovery::discard(chosen);
+        } else {
+            setHint(tr("Could not read the autosaved copy: %1").arg(error));
+        }
+    }
+    return found.size();
+}
+
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    if (confirmDiscard())
-        e->accept();
-    else
+    if (!confirmDiscard()) {
         e->ignore();
+        return;
+    }
+    // A clean exit, so the snapshots go. Recovery::Session's destructor
+    // deliberately does *not* do this — see Recovery.h — because a destructor
+    // runs on the way out of a crash as readily as on the way out of a close.
+    if (m_recovery)
+        m_recovery->finish();
+    e->accept();
 }
 
 // -------------------------------------------------------- context toolbar ---
@@ -2482,6 +2672,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // Contour…, dialog and all: a contour has five settings and none of them
     // has a defensible silent default.
     onClick(button("Create Contour"), [this] { openCreateContour(); });
+    // §7.1 #9's Options, which the spec itself describes as "opens
+    // preferences" — the document-level row, the one showing when nothing is
+    // selected.
+    onClick(button("Options"), [this] { openPreferences(); });
     onPick("Order", "front", [ed] { ed->reorderSelection(Editor::Order::Front); });
     onPick("Order", "forward", [ed] { ed->reorderSelection(Editor::Order::Forward); });
     onPick("Order", "backward", [ed] { ed->reorderSelection(Editor::Order::Backward); });
