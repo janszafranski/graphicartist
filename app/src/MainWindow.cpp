@@ -21,7 +21,11 @@
 #include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
+#include "ExportUi.h"
+#include "PrintUi.h"
 #include "io/AnimExport.h"
+#include "io/Picture.h"
+#include "io/Print.h"
 #include "io/Jai.h"
 #include "io/Svg.h"
 #include "render/Scene.h"
@@ -49,6 +53,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPrinter>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPolygonF>
@@ -210,6 +215,9 @@ MainWindow::MainWindow(QWidget *parent)
                    "All files (*)"));
     };
     studioRunner = [](QDialog *dlg) { return dlg->exec() == QDialog::Accepted; };
+    saveChooser = [this](const QString &title, const QString &suggested, const QString &filter) {
+        return QFileDialog::getSaveFileName(this, title, suggested, filter);
+    };
 
     // After the widgets exist: the View menu toggles them and the Studio
     // submenu is "one item per panel" (§10.1), which needs the dock built.
@@ -390,18 +398,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  importSvg(p);
          }},
-        {"File ▸ Export ▸ Picture…", {},
-         [this] {
-             const QString p = QFileDialog::getSaveFileName(
-                     this, tr("Export Picture"), QStringLiteral("untitled.png"),
-                     QStringLiteral("PNG (*.png);;SVG (*.svg)"));
-             if (p.isEmpty())
-                 return;
-             if (p.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive))
-                 exportSvg(p);
-             else
-                 exportPng(p, 300);
-         }},
+        {"File ▸ Export ▸ Picture…", {}, [this] { exportPicture(); }},
         // §14's four modes. New ▸ opens a fresh document in one; Mode ▸ changes
         // the one that is open and discards nothing.
         {"File ▸ New ▸ Stopframe Animation", {},
@@ -457,6 +454,12 @@ void MainWindow::wireMenus()
              setHint(tr("Flash SWF export is not implemented: nothing can play SWF any more. "
                         "Animated GIF or an Image Sequence instead."));
          }},
+        // §J: the three that put the drawing on paper or into a PDF. All three
+        // lay the job out with io/Print, so what the preview shows is what the
+        // other two produce (FORMATS §22.1).
+        {"File ▸ Print/PDF Preview…", {}, [this] { openPrintPreview(); }},
+        {"File ▸ Print…", QKeySequence::Print, [this] { printDocument(); }},
+        {"File ▸ Publish PDF…", {}, [this] { publishPdf(); }},
         {"File ▸ Exit", QKeySequence::Quit, [this] { close(); }},
 
         // ------------------------------------------------------------ edit ---
@@ -1012,6 +1015,8 @@ void MainWindow::wireStandardToolbar()
         {"New", "File ▸ New ▸ Drawing"},
         {"Open", "File ▸ Open…"},
         {"Save", "File ▸ Save"},
+        {"Print", "File ▸ Print…"},
+        {"Publish PDF", "File ▸ Publish PDF…"},
         {"Export", "File ▸ Export ▸ Picture…"},
         {"Cut", "Edit ▸ Cut"},
         {"Copy", "Edit ▸ Copy"},
@@ -1461,6 +1466,188 @@ bool MainWindow::exportSvg(const QString &path)
                                : tr("Exported %1 — %2")
                                          .arg(QFileInfo(path).fileName(),
                                               warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+// --------------------------------------------------- print, publish (§J) ---
+
+bool MainWindow::exportPicture()
+{
+    const Document &d = m_editor->doc();
+    if (!d.page()) {
+        setHint(tr("Export as Picture — there is no page to export"));
+        return false;
+    }
+    PictureExport::Options o = m_exportOptions;
+    // The region the Export Overlay last defined is the Selected Area; with no
+    // overlay it is the page, which is also what the dialog opens on.
+    if (!o.region.isValid() || o.region.isEmpty())
+        o.region = d.page()->rect();
+
+    ExportPictureDialog dlg(&d, m_editor->selection(), o, this);
+    const bool go = studioRunner(&dlg);
+    // g. 165 step 6: "If you click Close, DrawPlus remembers your preferred
+    // format and settings."
+    m_exportOptions = dlg.options();
+    if (!go)
+        return false;
+
+    const PictureExport::Options chosen = dlg.options();
+    const QString suffix = PictureExport::suffix(chosen.format);
+    QString stem = QFileInfo(m_editor->path()).completeBaseName();
+    if (stem.isEmpty())
+        stem = QStringLiteral("untitled");
+    const QString path = saveChooser(tr("Export as Picture"),
+                                     stem + QStringLiteral(".") + suffix,
+                                     tr("%1 (*.%2)")
+                                             .arg(PictureExport::formatName(chosen.format),
+                                                  suffix));
+    if (path.isEmpty())
+        return false;
+    return exportPictureTo(path, chosen);
+}
+
+bool MainWindow::exportPictureTo(const QString &path, const PictureExport::Options &o)
+{
+    const PictureExport::Result r =
+            PictureExport::write(path, m_editor->doc(), m_editor->selection(), o);
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not export"), r.error);
+        return false;
+    }
+    QString head;
+    if (r.files.size() > 1) {
+        head = tr("Exported %1 files, %2 to %3")
+                       .arg(r.files.size())
+                       .arg(QFileInfo(r.files.first()).fileName(),
+                            QFileInfo(r.files.last()).fileName());
+    } else {
+        head = tr("Exported %1 — %2, %3 × %4, %5 kB")
+                       .arg(QFileInfo(path).fileName(), PictureExport::formatName(o.format))
+                       .arg(r.pixelSize.width())
+                       .arg(r.pixelSize.height())
+                       .arg(r.bytes / 1024.0, 0, 'f', 1);
+    }
+    // What the format could not carry is said here, not discovered later.
+    setHint(r.warnings.isEmpty() ? head
+                                 : tr("%1 — %2").arg(head, r.warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::openPrintPreview()
+{
+    if (m_editor->doc().pages.isEmpty()) {
+        setHint(tr("Print/PDF Preview — there are no pages to preview"));
+        return false;
+    }
+    PrintPreviewStudio studio(&m_editor->doc(), m_printOptions, m_editor->selection(), this);
+    if (!m_printerName.isEmpty())
+        studio.setMargins(m_printOptions.margins);
+    const bool accepted = studioRunner(&studio);
+
+    // The settings are kept whether the preview was closed or printed from:
+    // Preview is a way of looking at the job, not an edit to be rolled back,
+    // and g. 157 says the settings carry over.
+    m_printOptions = studio.options();
+    const int count = studio.sheetCount();
+    switch (accepted ? studio.next() : PrintPreviewStudio::Next::None) {
+    case PrintPreviewStudio::Next::Print:
+        m_printerName = studio.printerName();
+        return printDocument();
+    case PrintPreviewStudio::Next::Publish:
+        return publishPdf();
+    case PrintPreviewStudio::Next::None:
+        break;
+    }
+    setHint(tr("Print/PDF Preview closed — %1 sheets laid out").arg(count));
+    return true;
+}
+
+bool MainWindow::printDocument()
+{
+    const Document &d = m_editor->doc();
+    if (d.pages.isEmpty()) {
+        setHint(tr("Print — there are no pages to print"));
+        return false;
+    }
+    PrintDialog dlg(&d, m_printOptions, m_editor->selection(), this);
+    if (!m_printerName.isEmpty())
+        dlg.setPrinterName(m_printerName);
+    if (!studioRunner(&dlg))
+        return false;
+    m_printOptions = dlg.options();
+    m_printerName = dlg.printerName();
+
+    if (m_printerName == QLatin1String(Print::kToFile)) {
+        const QString path = saveChooser(tr("Print to File"), QStringLiteral("untitled.pdf"),
+                                         tr("PDF (*.pdf)"));
+        if (path.isEmpty())
+            return false;
+        // Printing to a file is the same job through the PDF writer rather than
+        // through a driver, so it carries the dialog's own settings and no
+        // profile's — a profile would change what was asked for.
+        Print::Profile p;
+        p.name = tr("Print to File");
+        p.compatibility = QStringLiteral("1.6");
+        p.rasterDpi = m_printOptions.rasterDpi;
+        p.marks = m_printOptions.pageMarks;
+        return publishPdfTo(path, m_printOptions, p);
+    }
+
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setPrinterName(m_printerName);
+    const Print::Result r = Print::printTo(&printer, d, m_printOptions, m_editor->selection());
+    if (!r.ok) {
+        setHint(tr("Print — %1").arg(r.error));
+        return false;
+    }
+    setHint(tr("Printed %1 — %2 sheets from %3 pages").arg(m_printerName).arg(r.sheets).arg(
+            r.pages));
+    return true;
+}
+
+bool MainWindow::publishPdf()
+{
+    const Document &d = m_editor->doc();
+    if (d.pages.isEmpty()) {
+        setHint(tr("Publish PDF — there are no pages to publish"));
+        return false;
+    }
+    PublishPdfDialog dlg(&d, m_printOptions, m_editor->selection(), this);
+    if (!m_pdfProfile.isEmpty())
+        dlg.selectProfile(m_pdfProfile);
+    if (!studioRunner(&dlg))
+        return false;
+    m_printOptions = dlg.options();
+    m_pdfProfile = dlg.profile().name;
+
+    QString stem = QFileInfo(m_editor->path()).completeBaseName();
+    if (stem.isEmpty())
+        stem = d.title;
+    const QString path = saveChooser(tr("Publish PDF"), stem + QStringLiteral(".pdf"),
+                                     tr("PDF (*.pdf)"));
+    if (path.isEmpty())
+        return false;
+    return publishPdfTo(path, dlg.options(), dlg.profile());
+}
+
+bool MainWindow::publishPdfTo(const QString &path, const Print::Options &o,
+                              const Print::Profile &profile)
+{
+    const Print::Result r =
+            Print::publishPdf(path, m_editor->doc(), o, profile, m_editor->selection());
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not publish"), r.error);
+        return false;
+    }
+    const QString head = tr("Published %1 — %2 sheets, %3")
+                                 .arg(QFileInfo(path).fileName())
+                                 .arg(r.sheets)
+                                 .arg(profile.name);
+    // A flattened page or a profile that cannot keep its whole promise is said
+    // here rather than left to be discovered in a prepress check.
+    setHint(r.warnings.isEmpty() ? head
+                                 : tr("%1 — %2").arg(head, r.warnings.join(QStringLiteral("; "))));
     return true;
 }
 

@@ -2,6 +2,8 @@
 
 #include "Tokens.h"
 #include "doc/Doc.h"
+#include "io/Picture.h"
+#include "io/Print.h"
 
 #include <QHash>
 #include <QDialog>
@@ -56,6 +58,40 @@ public:
     bool exportPng(const QString &path, qreal dpi);
     bool exportSvg(const QString &path);
     bool importSvg(const QString &path);
+
+    // ------------------------------------------- print, publish (§J, §22) ---
+
+    /** File ▸ Print/PDF Preview… (g. 156): UI-SPEC §13's fourth studio. What
+     *  the preview was set to is kept, and its Print and Publish PDF buttons
+     *  open the matching dialog with those settings already in it (g. 157). */
+    bool openPrintPreview();
+
+    /** File ▸ Print… (g. 159) and the standard toolbar's Print. Opens the
+     *  dialog; printing to "Print to File (PDF)" asks for a path instead of a
+     *  printer, which is how a machine with no printer still gets the job. */
+    bool printDocument();
+
+    /** File ▸ Publish PDF… (g. 161). */
+    bool publishPdf();
+
+    /** File ▸ Export ▸ Picture… (g. 163): the Export as Picture dialog, which
+     *  owns the area, the resolution, the format and its options. The settings
+     *  are remembered whether it was exported or closed, which is what g. 165
+     *  step 6 promises. */
+    bool exportPicture();
+    bool exportPictureTo(const QString &path, const PictureExport::Options &o);
+    const PictureExport::Options &exportOptions() const { return m_exportOptions; }
+    void setExportOptions(const PictureExport::Options &o) { m_exportOptions = o; }
+
+    /** The publish itself, without the dialog — for the test, and for the
+     *  dialog once it has been accepted. */
+    bool publishPdfTo(const QString &path, const Print::Options &o, const Print::Profile &p);
+
+    /** The print and publish settings the window is carrying. They survive the
+     *  preview, both dialogs and the document, because g. 157's "settings are
+     *  carried over from Preview mode" is only true if something holds them. */
+    const Print::Options &printOptions() const { return m_printOptions; }
+    void setPrintOptions(const Print::Options &o) { m_printOptions = o; }
 
     // ----------------------------------------------------- animation (§I) ---
     // UI-SPEC §14's modes, §10.3's five bottom-dock panels and File ▸ Export ▸.
@@ -118,6 +154,13 @@ public:
      *  of failing one case. */
     std::function<QStringList()> pictureChooser;
     std::function<bool(QDialog *)> studioRunner;
+
+    /** How the window asks for a path to write to. Replaceable for the same
+     *  reason studioRunner is: `QFileDialog::getSaveFileName` is a modal with
+     *  nobody to close it offscreen, so an action that asks for a path could
+     *  not be driven end to end by a test at all. */
+    std::function<QString(const QString &title, const QString &suggested,
+                          const QString &filter)> saveChooser;
 
     /** A handful of shapes, for screenshots and for the smoke test: the window
      *  with an empty page proves less than the window with a drawing in it. */
@@ -241,4 +284,8 @@ private:
     // The checkable View items whose state is document-backed, with the reader
     // that answers what the document currently says. See syncViewToggles().
     QVector<QPair<QAction *, std::function<bool()>>> m_viewToggles;
+    Print::Options m_printOptions;
+    QString m_printerName;  // carried between the preview and the Print dialog
+    QString m_pdfProfile;   // the profile Publish PDF last used
+    PictureExport::Options m_exportOptions;
 };

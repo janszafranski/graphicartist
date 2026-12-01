@@ -29,7 +29,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg Test)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport Test)
 qt_standard_project_setup()
 enable_testing()
 
@@ -68,6 +68,8 @@ set(APP_SOURCES
     src/Studios.h src/Studios.cpp
     src/FxDialog.h src/FxDialog.cpp
     src/ContourDialog.h src/ContourDialog.cpp
+    src/PrintUi.h src/PrintUi.cpp
+    src/ExportUi.h src/ExportUi.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Effects.h src/doc/Effects.cpp
     src/doc/Doc.h src/doc/Doc.cpp
@@ -89,6 +91,9 @@ set(APP_SOURCES
     src/io/Gif.h src/io/Gif.cpp
     src/io/AnimExport.h src/io/AnimExport.cpp
     src/io/Svg.h src/io/Svg.cpp
+    src/io/Print.h src/io/Print.cpp
+    src/io/Eps.h src/io/Eps.cpp
+    src/io/Picture.h src/io/Picture.cpp
     src/CanvasView.h src/CanvasView.cpp
     src/PanelHost.h
     src/StudioDock.h src/StudioDock.cpp
@@ -117,17 +122,17 @@ endfunction()
 
 qt_add_executable(illustration src/main.cpp ${APP_SOURCES})
 illustration_add_resources(illustration)
-target_link_libraries(illustration PRIVATE Qt6::Widgets Qt6::Svg)
+target_link_libraries(illustration PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport)
 
 qt_add_executable(tst_shell tests/tst_shell.cpp ${APP_SOURCES})
 illustration_add_resources(tst_shell)
-target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
+target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
 
 # The engine — geometry, the document model, undo, hit-testing and the file
 # formats — with no window involved.
 qt_add_executable(tst_engine tests/tst_engine.cpp ${APP_SOURCES})
 illustration_add_resources(tst_engine)
-target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
+target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
 
 # No display on a build machine, so the tests render offscreen.
 add_test(NAME engine COMMAND tst_engine)

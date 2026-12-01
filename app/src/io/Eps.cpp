@@ -1,0 +1,373 @@
+#include "Eps.h"
+
+#include "Version.h"
+#include "doc/Raster.h"
+#include "geom/Geom.h"
+
+#include <QPainterPath>
+#include <QSaveFile>
+#include <QSet>
+#include <QtMath>
+
+namespace Eps {
+namespace {
+
+using namespace Doc;
+
+constexpr qreal kPtPerPx = 72.0 / 96.0;
+
+QByteArray num(qreal v)
+{
+    // Six significant figures is a tenth of a micron at this scale and keeps
+    // the file diffable; trailing zeroes are trimmed so a whole number stays
+    // one character.
+    QByteArray s = QByteArray::number(v, 'f', 4);
+    while (s.contains('.') && (s.endsWith('0') || s.endsWith('.')))
+        s.chop(1);
+    return s.isEmpty() ? QByteArray("0") : s;
+}
+
+QByteArray pt(QPointF p)
+{
+    return num(p.x()) + ' ' + num(p.y());
+}
+
+QByteArray colour(const QColor &c)
+{
+    return num(c.redF()) + ' ' + num(c.greenF()) + ' ' + num(c.blueF()) + " setrgbcolor\n";
+}
+
+/** The path, in the space the body is written in. */
+QByteArray pathOps(const QPainterPath &path)
+{
+    QByteArray out;
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const QPainterPath::Element e = path.elementAt(i);
+        switch (e.type) {
+        case QPainterPath::MoveToElement:
+            out += pt(QPointF(e.x, e.y)) + " moveto\n";
+            break;
+        case QPainterPath::LineToElement:
+            out += pt(QPointF(e.x, e.y)) + " lineto\n";
+            break;
+        case QPainterPath::CurveToElement: {
+            // Qt gives a cubic as CurveTo plus its two data points; PostScript
+            // takes all three in one operator.
+            const QPainterPath::Element c2 = path.elementAt(i + 1);
+            const QPainterPath::Element to = path.elementAt(i + 2);
+            out += pt(QPointF(e.x, e.y)) + ' ' + pt(QPointF(c2.x, c2.y)) + ' '
+                    + pt(QPointF(to.x, to.y)) + " curveto\n";
+            i += 2;
+            break;
+        }
+        case QPainterPath::CurveToDataElement:
+            break; // consumed above
+        }
+    }
+    return out;
+}
+
+/** ASCII85, as PostScript's `/ASCII85Decode` filter reads it. */
+QByteArray ascii85(const QByteArray &in)
+{
+    QByteArray out;
+    int column = 0;
+    const auto put = [&](char c) {
+        out += c;
+        if (++column == 72) {
+            out += '\n';
+            column = 0;
+        }
+    };
+    int i = 0;
+    while (i < in.size()) {
+        const int n = qMin(4, in.size() - i);
+        quint32 word = 0;
+        for (int k = 0; k < 4; ++k)
+            word = (word << 8) | quint8(k < n ? in.at(i + k) : 0);
+        if (word == 0 && n == 4) {
+            put('z');
+        } else {
+            char group[5];
+            for (int k = 4; k >= 0; --k) {
+                group[k] = char('!' + word % 85);
+                word /= 85;
+            }
+            for (int k = 0; k < n + 1; ++k)
+                put(group[k]);
+        }
+        i += n;
+    }
+    out += "~>\n";
+    return out;
+}
+
+qreal averageScale(const QTransform &t)
+{
+    const Geom::Decomposed d = Geom::decompose(t);
+    return (qAbs(d.scaleX) + qAbs(d.scaleY)) / 2.0;
+}
+
+struct Writer
+{
+    QByteArray body;
+    QStringList *warnings = nullptr;
+    QSet<QString> said;
+    const Document *doc = nullptr;
+
+    void say(const QString &what)
+    {
+        if (!warnings || said.contains(what))
+            return;
+        said.insert(what);
+        *warnings << what;
+    }
+
+    void paintFill(const Node &n, const QPainterPath &world, const QRectF &localBounds,
+                   const QTransform &t)
+    {
+        if (n.fill.kind == Paint::None || world.isEmpty())
+            return;
+        const QByteArray fillOp = n.evenOdd ? "eofill\n" : "fill\n";
+
+        if (!n.fill.isGradient()) {
+            if (n.fill.alpha < 1.0 || n.fill.colour.alpha() < 255)
+                say(QStringLiteral("PostScript has no transparency: partly transparent fills "
+                                   "were written opaque"));
+            body += colour(n.fill.effective()) + pathOps(world) + fillOp;
+            return;
+        }
+
+        // A shading fills its clip, so the path becomes the clip and the
+        // shading is painted through it. Axial and radial are ShadingType 2
+        // and 3; the other two kinds have no PostScript equivalent.
+        const bool axial = n.fill.kind == Paint::Linear;
+        const bool radial = n.fill.kind == Paint::Radial || n.fill.kind == Paint::Elliptical;
+        if (!axial && !radial) {
+            say(QStringLiteral("a conical gradient has no PostScript shading and was written as "
+                               "its first colour"));
+            body += colour(n.fill.effective()) + pathOps(world) + fillOp;
+            return;
+        }
+        if (n.fill.kind == Paint::Elliptical)
+            say(QStringLiteral("an elliptical gradient was written as a circular PostScript "
+                               "shading"));
+
+        // The axis is in bounding-box units, so it is mapped the same way the
+        // artwork is: through the object's own bounds and then its transform.
+        const auto toWorld = [&](QPointF unit) {
+            const QPointF local(localBounds.x() + unit.x() * localBounds.width(),
+                                localBounds.y() + unit.y() * localBounds.height());
+            return t.map(local);
+        };
+        const QPointF from = toWorld(n.fill.from);
+        const QPointF to = toWorld(n.fill.to);
+
+        const QVector<Stop> stops = n.fill.rampStops();
+        QByteArray fn;
+        // One stitched function over the stops, each leg a linear ramp between
+        // two colours — which is exactly what a stop list is.
+        if (stops.size() == 2) {
+            fn = "<< /FunctionType 2 /Domain [0 1] /C0 [" + num(stops.at(0).colour.redF()) + ' '
+                    + num(stops.at(0).colour.greenF()) + ' ' + num(stops.at(0).colour.blueF())
+                    + "] /C1 [" + num(stops.at(1).colour.redF()) + ' '
+                    + num(stops.at(1).colour.greenF()) + ' ' + num(stops.at(1).colour.blueF())
+                    + "] /N 1 >>";
+        } else {
+            QByteArray legs, bounds, encode;
+            for (int i = 0; i + 1 < stops.size(); ++i) {
+                legs += "<< /FunctionType 2 /Domain [0 1] /C0 [" + num(stops.at(i).colour.redF())
+                        + ' ' + num(stops.at(i).colour.greenF()) + ' '
+                        + num(stops.at(i).colour.blueF()) + "] /C1 ["
+                        + num(stops.at(i + 1).colour.redF()) + ' '
+                        + num(stops.at(i + 1).colour.greenF()) + ' '
+                        + num(stops.at(i + 1).colour.blueF()) + "] /N 1 >> ";
+                if (i + 2 < stops.size())
+                    bounds += num(stops.at(i + 1).at) + ' ';
+                encode += "0 1 ";
+            }
+            fn = "<< /FunctionType 3 /Domain [0 1] /Functions [" + legs + "] /Bounds [" + bounds
+                    + "] /Encode [" + encode + "] >>";
+        }
+
+        body += "gsave\n" + pathOps(world) + (n.evenOdd ? "eoclip\n" : "clip\n");
+        body += "<< /ShadingType " + QByteArray(axial ? "2" : "3") + " /ColorSpace /DeviceRGB "
+                + "/Coords [";
+        if (axial)
+            body += pt(from) + ' ' + pt(to);
+        else
+            body += pt(from) + " 0 " + pt(from) + ' '
+                    + num(QLineF(from, to).length()); // r0 = 0, r1 = |to-from|
+        body += "] /Extend [true true] /Function " + fn + " >> shfill\ngrestore\n";
+    }
+
+    void paintStroke(const Node &n, const QPainterPath &world, const QTransform &t)
+    {
+        if (n.stroke.paint.kind == Paint::None || world.isEmpty())
+            return;
+        const qreal scale = averageScale(t);
+        const qreal width = n.stroke.hairline ? 1.0 / qMax(scale, 1e-6) : n.stroke.width;
+        if (width <= 0)
+            return;
+        if (n.stroke.paint.isGradient())
+            say(QStringLiteral("a gradient line was written as its first colour: PostScript "
+                               "strokes take a colour, not a shading"));
+
+        body += colour(n.stroke.paint.effective());
+        body += num(width * scale) + " setlinewidth\n";
+        body += QByteArray::number(n.stroke.cap == Qt::RoundCap ? 1
+                                           : n.stroke.cap == Qt::SquareCap ? 2
+                                                                           : 0)
+                + " setlinecap\n";
+        body += QByteArray::number(n.stroke.join == Qt::RoundJoin ? 1
+                                           : n.stroke.join == Qt::BevelJoin ? 2
+                                                                            : 0)
+                + " setlinejoin\n";
+        body += num(qMax(1.0, n.stroke.mitre)) + " setmiterlimit\n";
+        if (n.stroke.dash.isEmpty()) {
+            body += "[] 0 setdash\n";
+        } else {
+            QByteArray dash;
+            for (qreal d : n.stroke.dash)
+                dash += num(d * width * scale) + ' ';
+            body += '[' + dash.trimmed() + "] 0 setdash\n";
+        }
+        body += pathOps(world) + "stroke\n";
+    }
+
+    void paintPicture(const Node &n, const QTransform &t)
+    {
+        const QImage img = Raster::processed(doc, n.pic, QSizeF(n.w, n.h)).convertToFormat(
+                QImage::Format_RGB888);
+        if (img.isNull() || n.w <= 0 || n.h <= 0)
+            return;
+        if (img.hasAlphaChannel() || !n.pic.mask.isEmpty() || n.pic.feather > 0)
+            say(QStringLiteral("a picture's transparency was written opaque: PostScript images "
+                               "have no alpha"));
+
+        QByteArray rgb;
+        rgb.reserve(img.width() * img.height() * 3);
+        for (int y = 0; y < img.height(); ++y)
+            rgb += QByteArray(reinterpret_cast<const char *>(img.constScanLine(y)),
+                              img.width() * 3);
+
+        // The frame's own space: the image is drawn into a unit square and the
+        // frame's transform does the rest, which is how the crop, the scale and
+        // any rotation come out right without a second calculation.
+        body += "gsave\n[" + num(t.m11()) + ' ' + num(t.m12()) + ' ' + num(t.m21()) + ' '
+                + num(t.m22()) + ' ' + num(t.dx()) + ' ' + num(t.dy()) + "] concat\n";
+        body += num(n.w) + ' ' + num(n.h) + " scale\n";
+        body += "/DeviceRGB setcolorspace\n";
+        body += "<< /ImageType 1 /Width " + QByteArray::number(img.width()) + " /Height "
+                + QByteArray::number(img.height())
+                + " /BitsPerComponent 8 /Decode [0 1 0 1 0 1] /ImageMatrix ["
+                + QByteArray::number(img.width()) + " 0 0 " + QByteArray::number(-img.height())
+                + " 0 " + QByteArray::number(img.height())
+                + "] /DataSource currentfile /ASCII85Decode filter >> image\n";
+        body += ascii85(rgb);
+        body += "grestore\n";
+    }
+
+    void node(const Node &n, const QTransform &parent)
+    {
+        if (!n.visible)
+            return;
+        const QTransform t = Geom::mul(parent, n.t);
+
+        if (!n.effects.isEmpty())
+            say(QStringLiteral("the effect stack is not in the EPS: PostScript has no filters, "
+                               "so the objects were written as they are drawn without them"));
+        // Object opacity is transparency too, and it is the easiest kind to
+        // write out silently: the object simply comes out solid.
+        if (n.opacity < 1.0)
+            say(QStringLiteral("PostScript has no transparency: partly transparent objects were "
+                               "written opaque"));
+
+        const QPainterPath clip = n.clipPath();
+        const bool clipped = !clip.isEmpty();
+        if (clipped)
+            body += "gsave\n" + pathOps(t.map(clip)) + "clip\n";
+
+        if (n.type == NodeType::Group) {
+            for (const Node &c : n.children)
+                node(c, t);
+        } else if (n.type == NodeType::Picture) {
+            paintPicture(n, t);
+        } else {
+            const QPainterPath local = n.path();
+            const QPainterPath world = t.map(local);
+            paintFill(n, world, n.localBounds(), t);
+            paintStroke(n, world, t);
+        }
+
+        if (clipped)
+            body += "grestore\n";
+    }
+
+    void page(const Page &p)
+    {
+        for (const Layer &l : p.layers) {
+            if (!l.visible)
+                continue;
+            for (const Node &n : l.children)
+                node(n, QTransform());
+        }
+    }
+};
+
+} // namespace
+
+QByteArray write(const Document &d, const QRectF &area, QStringList *warnings)
+{
+    const Page *page = d.page();
+    const QRectF box = area.isValid() && !area.isEmpty() ? area
+                                                         : (page ? page->rect() : QRectF(0, 0, 1, 1));
+
+    Writer w;
+    w.warnings = warnings;
+    w.doc = &d;
+    if (const Page *master = page ? d.masterById(page->master) : nullptr)
+        w.page(*master);
+    if (page)
+        w.page(*page);
+
+    const qreal wpt = box.width() * kPtPerPx;
+    const qreal hpt = box.height() * kPtPerPx;
+
+    QByteArray out;
+    out += "%!PS-Adobe-3.0 EPSF-3.0\n";
+    out += "%%BoundingBox: 0 0 " + QByteArray::number(int(qCeil(wpt))) + ' '
+            + QByteArray::number(int(qCeil(hpt))) + '\n';
+    out += "%%HiResBoundingBox: 0 0 " + num(wpt) + ' ' + num(hpt) + '\n';
+    out += "%%Creator: just a... ILLUSTRATION " + QByteArray(App::kVersion) + '\n';
+    out += "%%Title: " + d.title.toUtf8() + '\n';
+    out += "%%LanguageLevel: 3\n";
+    // No %%CreationDate: the same drawing has to produce the same bytes, the
+    // same rule §4 holds the `.jai` writer to.
+    out += "%%EndComments\n";
+    out += "%%BeginProlog\n%%EndProlog\n";
+    out += "gsave\n";
+    // Document pixels to points, y flipped, the chosen area's top-left at the
+    // origin — stated once so the body reads in document coordinates.
+    out += '[' + num(kPtPerPx) + " 0 0 " + num(-kPtPerPx) + ' ' + num(-box.x() * kPtPerPx) + ' '
+            + num(hpt + box.y() * kPtPerPx) + "] concat\n";
+    out += "0 0 0 setrgbcolor\n"; // a defined initial colour rather than whatever was left set
+    out += w.body;
+    out += "grestore\n%%EOF\n";
+    return out;
+}
+
+bool save(const QString &path, const Document &d, const QRectF &area, QString *error,
+               QStringList *warnings)
+{
+    const QByteArray bytes = write(d, area, warnings);
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit()) {
+        if (error)
+            *error = QStringLiteral("could not write %1").arg(path);
+        return false;
+    }
+    return true;
+}
+
+} // namespace Eps

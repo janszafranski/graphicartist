@@ -19,7 +19,7 @@ the behaviour works in the app, not when the code exists.
 > against, not evidence that it is built.
 
 - [x] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
-- [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, cut/copy/paste, undo/redo, order, rotate and group are wired to their menu items and driven by the test; **Print, Publish PDF and Options are not**, so this stays unticked
+- [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, **print, publish PDF**, cut/copy/paste, undo/redo, order, rotate and group are all wired to their menu items and driven by the test; **Overlays and Options are not**, so this stays unticked
 - [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
 - [x] Vertical Drawing toolbar, left edge, with flyout groups
 - [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout — tabbed and **resizable by splitter**, and raising a panel gives it room; floating, re-docking and saved layouts are not in
@@ -148,12 +148,12 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## J. Print, publish, share `P1` core / `P8` full
 
-- [ ] Interactive print/PDF preview with imposition (p. 156)
-- [ ] Print: scale, tile, fit, separations basics (p. 159)
-- [ ] PDF publish incl. PDF/X-1, PDF/X-1a, PDF/X-3 (p. 161)
-- [ ] Export: PNG, JPG, TIFF, GIF, BMP, SVG, native EPS, PDF (p. 163)
-- [ ] Export selection / page / drawing / custom area, with DPI and transparency options
-- [ ] Import: SVG, PDF, EPS, common raster formats
+- [x] Interactive print/PDF preview with imposition (p. 156) — UI-SPEC §13's fourth studio, with the Printer, Margins and Imposition toolbars and sheet navigation; the imposition relays live and whatever is set there is carried into the Print or Publish PDF dialog it hands back to. g. 158 does not list the modes, so None, N-up, Booklet and Quarter fold are our set and FORMATS §22.4 says exactly what each does
+- [x] Print: scale, tile, fit, separations basics (p. 159) — Scale/Shrink to Fit/Scale to Fit, auto-rotation, tiling with a shared overlap, copies and collation, and C/M/Y/K plates. The separations are a **rasterised proof**: no ICC profile, no dot gain, no overprint, no spot colours (FORMATS §22.6)
+- [ ] PDF publish incl. PDF/X-1, PDF/X-1a, PDF/X-3 (p. 161) — publishing works, with profiles, ranges, imposition, marks and per-page transparency flattening; the three **X profiles are PDF/X-shaped and not certified**, because this build has no CMYK colour space and embeds no output intent, and they say so in the dialog and in the published file's warnings rather than claiming the standard (FORMATS §22.7)
+- [x] Export: PNG, JPG, TIFF, GIF, BMP, SVG, native EPS, PDF (p. 163) — all eight through one writer, each read back by something that is not us (Qt's own readers, including for the GIF our encoder wrote). The EPS is ours: Level 3, gradients as real shadings, text as outlines, and every PostScript cannot-do named rather than approximated (FORMATS §23.6)
+- [x] Export selection / page / drawing / custom area, with DPI and transparency options — all four areas, the dpi and the pixel size as two views of one number, and transparency written where the format has it and **said** where it has not. The dialog shows the real encoded byte count, not an estimate. The custom area is set numerically: g. 165's draggable **Export Overlay** on the page is not in yet, and the Overlays toolbar button is still inert (FORMATS §23.8)
+- [ ] Import: SVG, PDF, EPS, common raster formats — SVG and the raster formats are in; PDF and EPS are not
 - [x] Native `.jai` document format, forward-compatible schema
 
 ## K. Non-negotiables that are easy to forget

@@ -17,6 +17,10 @@
 #include "ContextBar.h"
 #include "Controls.h"
 #include "ContourDialog.h"
+#include "ExportUi.h"
+#include "PrintUi.h"
+#include "io/Picture.h"
+#include "io/Print.h"
 #include "FxDialog.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
@@ -59,6 +63,7 @@
 #include <QListWidget>
 #include <QSet>
 #include <QSignalSpy>
+#include <QImageReader>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
@@ -84,7 +89,24 @@ QWidget *regionNamed(QWidget *root, const QString &objectName)
 /** With ILLUSTRATION_SHOT_DIR set, the test photographs the states it drives
  *  the window through, so a person can look at what the assertions checked.
  *  Unset, it does nothing and the test is pure. */
-void shot(QWidget *w, const QString &name, QWidget *popup = nullptr)
+void shot(QWidget *w, const QString &name, QWidget *popup = nullptr);
+
+/** Photograph a dialog the suite is *driving* rather than showing. Laid out
+ *  off-screen and grabbed without the event loop running, so the stray-modal
+ *  watchdog never sees a modal it would have to close. */
+void shotDialog(QWidget *dlg, const QString &name)
+{
+    if (qEnvironmentVariable("ILLUSTRATION_SHOT_DIR").isEmpty())
+        return;
+    dlg->setAttribute(Qt::WA_DontShowOnScreen, true);
+    dlg->resize(dlg->sizeHint().expandedTo(dlg->minimumSize()));
+    dlg->show();
+    shot(dlg, name);
+    dlg->hide();
+    dlg->setAttribute(Qt::WA_DontShowOnScreen, false);
+}
+
+void shot(QWidget *w, const QString &name, QWidget *popup)
 {
     static const QString dir = qEnvironmentVariable("ILLUSTRATION_SHOT_DIR");
     if (dir.isEmpty())
@@ -262,6 +284,12 @@ private slots:
     void theInsertMenuAnimationItemsRespectTheMode();
     void theInertAnimationControlsAreTheOnesWeSaidTheyAre();
 
+    // Print, publish and share — §J.
+    void thePrintDialogPreviewsExactlyWhatItPrints();
+    void publishPdfCarriesItsProfileAndSaysWhatItCannotPromise();
+    void thePreviewStudioImposesAndHandsItsSettingsOn();
+    void theExportDialogMeasuresWhatItThenWrites();
+
     void minimumWindowIsUsable();
     void windowRendersSomething();
 
@@ -352,6 +380,12 @@ void ShellTest::declineDialogs()
     // means to drive one installs its own runner, and one that does not gets a
     // cancelled dialog, no document change, and a failed assertion.
     m_w->studioRunner = [](QDialog *) { return false; };
+    // And nothing asks for a path: QFileDialog has no seam to replace, so a
+    // case that reached a save dialog would hang exactly the way an unrouted
+    // modal used to. Cancelling is what a case that did not mean to save wants.
+    m_w->saveChooser = [](const QString &, const QString &, const QString &) {
+        return QString();
+    };
 }
 
 void ShellTest::windowOpens()
@@ -916,6 +950,11 @@ void ShellTest::reset()
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
     declineDialogs(); // the last case may have left a runner of its own behind
+    // §J's print settings are deliberately carried between dialogs and
+    // documents (g. 157), so they outlive a case as well — and a case that
+    // inherited the last one's imposition would be testing the wrong job.
+    m_w->setPrintOptions(Print::Options());
+    m_w->setExportOptions(PictureExport::Options());
     qApp->processEvents();
 }
 
@@ -4686,6 +4725,271 @@ void ShellTest::theArrangePanelOrdersAndFlips()
     while (delta > 180)
         delta -= 360;
     QVERIFY2(qAbs(qAbs(delta) - 90) < 0.1, qPrintable(QString::number(delta)));
+}
+
+// ------------------------------------------- print, publish, share (§J) ---
+
+// File ▸ Print… and the standard toolbar's Print button, driven end to end:
+// the dialog lays the job out, the preview counts the sheets it will produce,
+// and "Print to File (PDF)" writes it — which is the only printer a build
+// machine has, and the same code path a driver gets.
+void ShellTest::thePrintDialogPreviewsExactlyWhatItPrints()
+{
+    reset();
+    drawARectangle(QRectF(100, 100, 200, 120));
+    for (int i = 0; i < 3; ++i)
+        m_w->editor()->addPage();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 4);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("job.pdf"));
+    m_w->saveChooser = [path](const QString &, const QString &, const QString &) { return path; };
+
+    int seen = 0;
+    int sheets = 0;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&seen, &sheets](QDialog *dlg) {
+        auto *p = qobject_cast<PrintDialog *>(dlg);
+        if (!p)
+            return false;
+        ++seen;
+        // Two pages up on one sheet: four pages become two sheets, and the
+        // preview knows that before anything is printed.
+        Print::Options o = p->options();
+        o.imposition = Print::Imposition::NUp;
+        o.rows = 1;
+        o.columns = 2;
+        p->form()->setOptions(o);
+        qApp->processEvents();
+        sheets = p->preview()->sheetCount();
+        p->setPrinterName(QString::fromLatin1(Print::kToFile));
+        shotDialog(p, QStringLiteral("36-print-dialog"));
+        return true;
+    };
+
+    m_w->menuAction(QStringLiteral("File ▸ Print…"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(seen, 1);
+    QCOMPARE(sheets, 2);
+    QVERIFY2(QFileInfo::exists(path), "Print to File wrote nothing");
+
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray bytes = f.readAll();
+    f.close();
+    QVERIFY(bytes.startsWith("%PDF-"));
+    QVERIFY2(bytes.contains("/Count 2"), "the file has a sheet count the preview did not show");
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("2 sheets")),
+             qPrintable(m_w->hintText()));
+
+    // The settings the dialog was accepted with are the window's now, which is
+    // what makes g. 157's "carried over" true of the next print as well.
+    QCOMPARE(m_w->printOptions().imposition, Print::Imposition::NUp);
+
+    // And the toolbar's Print button is the same action, not a second copy.
+    QWidget *host = m_w->standardControl(QStringLiteral("Print"));
+    QVERIFY(host);
+    auto *button = host->findChild<QAbstractButton *>();
+    QVERIFY(button);
+    QTest::mouseClick(button, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(seen, 2);
+    m_w->studioRunner = old;
+}
+
+// g. 161's profiles. The one that matters is PDF/X-1a, because it is the only
+// place in the application where the honest answer is "most of it": the dialog
+// has to say so, and the published file's warnings have to say so too.
+void ShellTest::publishPdfCarriesItsProfileAndSaysWhatItCannotPromise()
+{
+    reset();
+    const int id = drawARectangle(QRectF(80, 80, 240, 160));
+    QVERIFY(id);
+    // Something a PDF/X profile may not carry, so the page has to be flattened.
+    m_w->editor()->setSelection({id});
+    m_w->editor()->setOpacity(0.5);
+    qApp->processEvents();
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("press.pdf"));
+    m_w->saveChooser = [path](const QString &, const QString &, const QString &) { return path; };
+
+    QString note;
+    bool marks = false;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&note, &marks](QDialog *dlg) {
+        auto *p = qobject_cast<PublishPdfDialog *>(dlg);
+        if (!p)
+            return false;
+        p->selectProfile(QStringLiteral("PDF/X-1a"));
+        qApp->processEvents();
+        note = p->profileNote();
+        // A profile that forces the marks on shows them on, rather than
+        // leaving the form saying one thing and the file doing another.
+        marks = p->options().pageMarks;
+        shotDialog(p, QStringLiteral("37-publish-pdf"));
+        return true;
+    };
+
+    m_w->menuAction(QStringLiteral("File ▸ Publish PDF…"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+
+    QVERIFY2(note.contains(QStringLiteral("not certified")), qPrintable(note));
+    QVERIFY(marks);
+    QVERIFY(QFileInfo::exists(path));
+    const QString hint = m_w->hintText();
+    QVERIFY2(hint.contains(QStringLiteral("PDF/X-1a")), qPrintable(hint));
+    QVERIFY2(hint.contains(QStringLiteral("flattened")), qPrintable(hint));
+
+}
+
+// The §13 studio. "Print Preview is interactive because a main feature is to
+// provide print-time imposition" (g. 156): changing the mode relays the sheets
+// under you, and pressing Print hands those settings to the Print dialog.
+void ShellTest::thePreviewStudioImposesAndHandsItsSettingsOn()
+{
+    reset();
+    drawARectangle(QRectF(100, 100, 200, 120));
+    for (int i = 0; i < 7; ++i)
+        m_w->editor()->addPage();
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->doc().pages.size(), 8);
+
+    int plain = 0;
+    int booklet = 0;
+    QString firstLabel;
+    QString secondLabel;
+    Print::Imposition carried = Print::Imposition::None;
+    int dialogs = 0;
+
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        if (auto *studio = qobject_cast<PrintPreviewStudio *>(dlg)) {
+            plain = studio->sheetCount();
+            studio->setImposition(Print::Imposition::Booklet);
+            qApp->processEvents();
+            booklet = studio->sheetCount();
+            firstLabel = studio->preview()->sheetLabel();
+            shotDialog(studio, QStringLiteral("38-print-preview"));
+            studio->nextSheet();
+            qApp->processEvents();
+            secondLabel = studio->preview()->sheetLabel();
+
+            // The Printer toolbar's Print button: the studio closes and the
+            // window opens the Print dialog with these settings (g. 157).
+            for (QAbstractButton *b : studio->findChildren<QAbstractButton *>()) {
+                if (b->property("specLabel").toString() == QStringLiteral("Print")) {
+                    QTest::mouseClick(b, Qt::LeftButton);
+                    // The click already called accept(), which is what the
+                    // production runner's exec() would have returned on.
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (auto *p = qobject_cast<PrintDialog *>(dlg)) {
+            ++dialogs;
+            carried = p->options().imposition;
+            return false; // nothing to print: this case is about the hand-over
+        }
+        return false;
+    };
+
+    m_w->menuAction(QStringLiteral("File ▸ Print/PDF Preview…"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+
+    QCOMPARE(plain, 8);    // eight pages, one to a sheet
+    QCOMPARE(booklet, 4);  // eight pages folded: two sheets, two sides each
+    QVERIFY2(firstLabel.contains(QStringLiteral("Sheet 1 of 4")), qPrintable(firstLabel));
+    QVERIFY2(secondLabel.contains(QStringLiteral("Sheet 2 of 4")), qPrintable(secondLabel));
+    QCOMPARE(dialogs, 1);
+    QCOMPARE(carried, Print::Imposition::Booklet);
+}
+
+// g. 163: "see how your picture will look (and how much space it will take up)
+// before you save it". Both halves of that sentence are the test: the figure
+// the dialog shows is the encoder's own byte count, and the file that comes out
+// is the size the dialog said.
+void ShellTest::theExportDialogMeasuresWhatItThenWrites()
+{
+    reset();
+    const int id = drawARectangle(QRectF(100, 100, 200, 120));
+    QVERIFY(id);
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("picture.jpg"));
+    m_w->saveChooser = [path](const QString &, const QString &, const QString &) { return path; };
+
+    qint64 measured = -1;
+    QString summary;
+    QSize size;
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        auto *e = qobject_cast<ExportPictureDialog *>(dlg);
+        if (!e)
+            return false;
+        PictureExport::Options o = e->options();
+        // The selection, as a JPEG, at twice the document's resolution.
+        o.area = PictureExport::Area::SelectedObjects;
+        o.format = PictureExport::Format::Jpeg;
+        o.dpi = 192;
+        o.pixelSize = QSize();
+        e->setOptions(o);
+        e->measureNow();
+        measured = e->measuredBytes();
+        summary = e->summary();
+        size = e->pixelSize();
+        shotDialog(e, QStringLiteral("39-export-picture"));
+        return true;
+    };
+
+    m_w->menuAction(QStringLiteral("File ▸ Export ▸ Picture…"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+
+    QVERIFY2(measured > 0, "the dialog did not measure the file it was about to write");
+    QVERIFY2(summary.contains(QStringLiteral("JPEG")), qPrintable(summary));
+    // Twice the document's resolution is twice the selection's own box — which
+    // is the box the *drag* left behind, a pixel or two off the nominal 200 x
+    // 120, not the number the case asked for (the lesson the crop case taught).
+    const QRectF bounds = Doc::worldBounds(m_w->editor()->doc(), id);
+    const QSize expected(qRound(bounds.width() * 2), qRound(bounds.height() * 2));
+    QCOMPARE(size, expected);
+
+    QVERIFY2(QFileInfo::exists(path), "Export wrote nothing");
+    const qint64 actual = QFileInfo(path).size();
+    QVERIFY2(qAbs(actual - measured) <= 1,
+             qPrintable(QStringLiteral("the dialog said %1 bytes and the file is %2")
+                                .arg(measured)
+                                .arg(actual)));
+    QImageReader reader(path);
+    QCOMPARE(QString::fromLatin1(reader.format()), QStringLiteral("jpeg"));
+    QCOMPARE(reader.size(), expected);
+    QVERIFY2(m_w->hintText().contains(
+                     QStringLiteral("%1 × %2").arg(expected.width()).arg(expected.height())),
+             qPrintable(m_w->hintText()));
+
+    // Closing the dialog still remembers the settings — g. 165 step 6.
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (auto *e = qobject_cast<ExportPictureDialog *>(dlg)) {
+            PictureExport::Options o = e->options();
+            o.format = PictureExport::Format::Tiff;
+            e->setOptions(o);
+        }
+        return false; // Close, not Export
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Export ▸ Picture…"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+    QCOMPARE(m_w->exportOptions().format, PictureExport::Format::Tiff);
 }
 
 QTEST_MAIN(ShellTest)

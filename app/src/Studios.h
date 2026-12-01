@@ -5,6 +5,7 @@
 #include "doc/Trace.h"
 
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QImage>
 #include <QVector>
 
@@ -61,6 +62,11 @@ protected:
 
     QLabel *footerNote() const { return m_note; }
 
+    /** The footer's own buttons, for a studio whose way out is not "OK". g. 158
+     *  calls the Preview's exit **Close Preview**, and a studio that changes
+     *  nothing has nothing to cancel. */
+    QDialogButtonBox *footerButtons() const { return m_buttons; }
+
     /** The right-hand control stack, for a studio that adds a widget of its
      *  own rather than one of the helpers above. */
     QVBoxLayout *controls() const { return m_controls; }
@@ -71,6 +77,7 @@ private:
     QVBoxLayout *m_controls = nullptr;
     QBoxLayout *m_centre = nullptr;
     QLabel *m_note = nullptr;
+    QDialogButtonBox *m_buttons = nullptr;
     QVector<QToolButton *> m_tools;
 };
 

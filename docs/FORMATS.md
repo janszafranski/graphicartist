@@ -1672,3 +1672,289 @@ that has them, and the panel says so.
 - **Progressive reveal inside a group.** Progressive steps top-level objects.
 - **Stopframe onion skinning in colour.** Neighbouring frames are drawn at
   reduced opacity, not tinted red/green.
+
+---
+
+## 22. Print, publish and share
+
+UI-SPEC §13's fourth modal studio, the File menu's Print/PDF Preview…, Print…
+and Publish PDF…, and the standard toolbar's Print and Publish PDF buttons
+(g. 156–162). `app/src/io/Print.{h,cpp}`, `app/src/PrintUi.{h,cpp}`.
+
+### 22.1 A sheet is a list of placements
+
+The whole chapter stands on one structure:
+
+```
+Sheet     { places[], plate, label, tileRow, tileColumn }
+Placement { page, rect, rotation }
+```
+
+A placement says "page *p*, drawn into this rect on the sheet, turned by this
+much". Imposition, N-up, tiling, scale-to-fit and auto-rotation are then not
+five features but five ways of building the same list, and `Print::sheets()` is
+a **pure function** of the document and the options.
+
+That is what makes the preview trustworthy. The Print/PDF Preview studio, the
+live preview in the Print dialog, the PDF and the paper all call
+`Print::sheets()` and then `Print::paintSheet()`; none of them has a layout of
+its own to disagree with. The same move as §21.7's exporters sharing one
+`Anim::` walk, for the same reason.
+
+### 22.2 Range, then Include, then reverse — in that order
+
+g. 160 stacks three narrowings and the order matters:
+
+1. **Range** chooses pages: the entire drawing, the current page, a written
+   list, or the pages the selection sits on.
+2. **Include** keeps all, odd or even — counted in the *document's* page
+   numbers, not in the range's positions, so "even sheets of 3-8" is 4, 6, 8.
+3. **Reverse** flips what is left.
+
+`parsePageList` reads g. 160's "1,3,5 or 2-5, or any combination" in the order
+written, de-duplicated: `1,3,5,2-5` is 1, 3, 5, 2, 4. A backwards range is a
+range read backwards (`5-2` → 5, 4, 3, 2). A page that is not in the document is
+**named in the warnings and dropped**, never clamped — a typo that silently
+prints page 1 is worse than one that says so.
+
+Range ▸ Current Selection renders the page with everything but the selection
+hidden, matched by id at any depth, so selecting one member of a group prints
+that member. It is the same page through the same scene walk, not a second kind
+of page.
+
+### 22.3 Scale, fit and the turn
+
+| Setting | What it does |
+| --- | --- |
+| Scale *n*% | the page's box at *n*%, centred in the printable area |
+| Shrink to Fit | scales **down** only — a page that already fits is left at 100% |
+| Scale to Fit | scales up or down until one axis touches the printable area |
+| Auto Rotate | turns the placement 90° when the page's orientation is not the sheet's |
+
+Auto-rotation asks one question — is the page's orientation the slot's? — and a
+square page always answers yes, so it is never turned. The fit is computed
+against the footprint *after* the turn, which is the only order that gives
+landscape artwork the whole of a portrait sheet.
+
+### 22.4 The imposition modes are ours
+
+g. 158 says a mode is chosen from the Imposition toolbar and names "folded
+books, booklets, and more" without listing them. So this set is **our choice**,
+written down here rather than approximated from a screenshot:
+
+- **None** — one page per sheet, the Scale field in charge.
+- **N-up** — a rows × columns grid, pages in reading order, each page scaled to
+  fill its slot.
+- **Booklet** — saddle-stitch. The page count is padded to a multiple of four
+  with blanks (not with repeats), and sheet *i* carries `(n−2i, 1+2i)` on its
+  front and `(2+2i, n−1−2i)` on its back, outermost sheet first. Eight pages
+  therefore print 8|1, 2|7, 6|3, 4|5.
+- **Quarter fold** — four panels on one side of one sheet. Page 1 is the front,
+  bottom right; pages 2 and 3 sit above it rotated 180°; page 4 is bottom left.
+  One fold up and one fold left brings 1, 2, 3, 4 out in order.
+
+An imposition slot is **filled**, so the Scale field applies only when there is
+one page on the sheet — a booklet with half-size pages on it is not a booklet.
+
+### 22.5 Tiling
+
+When a scaled page is bigger than the printable area, tiling carries it across
+sheets instead of clipping it. The step is the printable area **less** the
+overlap, so a 10mm overlap appears on both of the two sheets that meet at a
+seam and the join can be trimmed or glued. Tiling and an imposition are two
+answers to "what goes on one sheet", so the dialog lets only one of them be in
+charge.
+
+With tiling off, the part that does not fit is simply not printed, which is what
+every other application does too.
+
+### 22.6 Separations are a proof, not a press-ready plate
+
+g. 159's "separations basics". A plate is **one ink's coverage, rasterised**:
+the composite sheet is rendered once and separated, so a plate cannot disagree
+with the proof about what is on the page. Coverage is the textbook conversion —
+`K = 1 − max(r,g,b)`, then `C = (1−r−K)/(1−K)` and so on — and full coverage is
+drawn as black on white, the way ink reads on a plate.
+
+Said plainly: **there is no colour management anywhere in this.** No ICC
+profile, no dot gain, no total-ink limit, no overprint, no spot colours and no
+trapping. A pure cyan rectangle lands on the cyan plate and not on the other
+three, which makes it a useful proof of *where the ink goes* and not a file to
+send to a press. The document model is RGB throughout; a CMYK primary colour
+space (g. 161) is not implemented, and that is the real reason the PDF/X boxes
+below stay open.
+
+### 22.7 PDF profiles, and what "PDF/X" honestly means here
+
+A `Print::Profile` is a **named set of options and nothing else** — compatibility
+version, raster resolution, marks on, flatten on — so what a profile does is
+readable in one struct instead of spread through the publisher.
+
+| Profile | Compatibility | What it does |
+| --- | --- | --- |
+| Screen-ready | 1.6 | no marks, transparency live |
+| Professional | 1.6 | marks on, transparency live |
+| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | marks on, transparency flattened |
+
+**The three X profiles are PDF/X-shaped, not certified, and they say so** — in
+the dialog under the drop-down, and again in the warnings after publishing.
+What they do: flatten transparency, turn the marks on, write PDF 1.4. What they
+do not: embed a CMYK output intent with a `DestOutputProfile`, convert colours
+to CMYK, or write the `/TrimBox`, `/BleedBox` and XMP identification a validator
+looks for. Two of those need a redistributable CMYK ICC profile this build does
+not ship; the rest need a PDF writer of our own rather than Qt's. So the parity
+box stays open rather than being ticked on a name.
+
+**Flattening** is per page and only where it is needed: `usesTransparency()`
+asks whether a page uses object opacity, a paint alpha, a transparency gradient,
+an effect stack or a feathered or masked picture, and only such a page goes down
+as one image at the profile's raster resolution. Everything else stays vector.
+The pages it happened to are listed in `Result::flattened` and named in the hint
+— flattening that is invisible is flattening that gets discovered in prepress.
+
+### 22.8 Page marks
+
+g. 157's "page marks when generating professional output", all drawn in the
+margin so nothing lands on the artwork: crop marks 2mm clear of each placement's
+corners, a ringed registration cross at the middle of each edge of the printable
+area, a five-step tint bar, and an info line carrying the document's title and
+the sheet's own label ("Sheet 2 of 6 · Cyan"). On a separation the marks are
+drawn **in that ink**, because a registration mark that only appears on the
+composite registers nothing.
+
+### 22.9 Printing is the same job without a driver
+
+`Print::printTo` takes an already-configured `QPrinter` and walks the same
+sheets onto it. Two notes:
+
+- The printer's page size is **set from the options**, not read back from the
+  driver, so the sheet the job was laid out for is the sheet it is printed on.
+- Uncollated copies are page-by-page (1,1,2,2,3,3) and collated ones are
+  job-by-job; a driver only ever sees the order we send, so the order is ours to
+  get right.
+
+The printer drop-down always ends with **Print to File (PDF)**, which is the
+only printer a build machine has and the reason the paper path is testable at
+all: a `QPrinter` in PDF mode is a printer with no driver attached, so copies,
+collation and every sheet go through exactly the code a real printer gets.
+
+### 22.10 What §J still does not do
+
+- **CMYK colour throughout**, and therefore certified PDF/X — see §22.6, §22.7.
+- **Import of PDF and EPS.** SVG and the raster formats come in; those two do
+  not, and the menu items say so rather than failing quietly. (Export as
+  Picture — the other half of §J — is §23.)
+- **Print profiles (`.ppr`)** — g. 160's saved dialog settings. The window
+  carries the last settings used, but nothing writes them to a file.
+- **Double-sided printing and manual duplex** (g. 159's More Options). The
+  booklet imposition produces the sheets; which way up they go back into the
+  printer is left to the printer's own dialog.
+
+---
+
+## 23. Export as picture
+
+File ▸ Export ▸ Picture… and g. 163–166's Export as Picture dialog.
+`app/src/io/Picture.{h,cpp}`, `app/src/io/Eps.{h,cpp}`,
+`app/src/ExportUi.{h,cpp}`.
+
+### 23.1 One writer, eight formats
+
+`PictureExport::write()` is the only way out. The thing a user is choosing in
+that dialog *is* the format, and a dialog whose eight formats are wired to five
+different code paths is a dialog where four of them are subtly wrong — a
+different area, a different resolution, a different idea of transparency.
+
+So the area, the resolution and the scene walk are decided once, and only the
+last step differs: `QImage::save` for PNG, JPEG, TIFF and BMP, our own encoder
+for GIF, `Svg::write` for SVG, `Eps::write` for EPS, and `QPdfWriter` for PDF.
+
+### 23.2 The area
+
+| Area | What it is |
+| --- | --- |
+| Page | the page box |
+| All Pages | each page in turn — several files, except for PDF (§23.4) |
+| Selected Objects | the selection's world bounds, with everything else on the page hidden |
+| Selected Area | a rectangle in document pixels (g. 165's export region) |
+
+Selected Objects with nothing selected is **refused**, not quietly turned into
+the page: "export what I selected" and "export everything" are different
+requests and one should not become the other.
+
+### 23.3 The dpi and the pixel size are two views of one number
+
+g. 164 step 2 offers both, and they are the same setting seen twice: 96dpi is
+1:1 with document pixels, so a 400 × 300 area is 400 × 300 at 96, 800 × 600 at
+192. The dialog moves one when you move the other rather than letting the two
+disagree, and an explicit pixel size wins over the resolution when both are set.
+
+### 23.4 Transparency, and the suffix that disagrees
+
+The transparency tick applies to the formats that have an alpha channel — PNG,
+TIFF, SVG. For JPEG, BMP, GIF, EPS and PDF it is **said rather than ignored**:
+the warning names the format and the page colour goes in behind the artwork.
+
+A file named `.bmp` exported with PNG chosen in the drop-down comes out as a
+BMP, and the warning says so. A file that claims one format and contains
+another is a worse outcome than a drop-down that was overruled.
+
+### 23.5 GIF
+
+Qt's GIF handler reads and does not write, so a still GIF goes through the same
+LZW encoder §21.7's animation does, as a single frame with no delay. It is
+therefore checked the same way: the suite reads our bytes back with **Qt's own
+reader**, which shares no code with the encoder.
+
+### 23.6 EPS is ours, and PostScript is honest about what it lacks
+
+Qt dropped its PostScript paint engine, so `io/Eps` is a writer of our own.
+Level 3, and the decisions worth writing down:
+
+- **One `concat` at the top** maps document pixels to points (0.75pt each) and
+  flips y, so every coordinate in the body is in document pixels and the file
+  reads like the drawing it came from.
+- **Curves are curves.** Qt gives a cubic as a `CurveTo` plus two data
+  elements; PostScript takes all three points in one `curveto`.
+- **Gradients are shadings**, not bands: a linear fill is `ShadingType 2` and a
+  radial one `ShadingType 3`, with the stop list stitched into a
+  `FunctionType 3` of linear legs. A conical gradient has no PostScript
+  equivalent and is written as its first colour, and says so. An elliptical one
+  becomes a circular shading, and says so.
+- **Text comes out as outlines for free**, because a text node's `path()`
+  already *is* its glyph outline (§15) — no font embedding, no missing-font
+  problem, and the counters are counters because they are subpaths.
+- **Pictures** go in as `/ASCII85Decode` RGB image data in the frame's own
+  space, so the crop, the scale and any rotation come out right without a
+  second calculation.
+- **PostScript has no transparency at all.** An object with opacity, a paint
+  alpha, a transparency gradient, a feathered picture or an effect stack is
+  written opaque, and every one of those is named in the warnings. This is the
+  one format where the gap is in the language rather than in our writer.
+- **No `%%CreationDate`**, so the same drawing writes the same bytes — the rule
+  §4 holds the `.jai` writer to, for the same reason.
+
+### 23.7 The figure in the dialog is the file
+
+g. 163 promises you can see "how much space it will take up" before saving. The
+dialog therefore **encodes the picture** — into a `QBuffer` for the raster
+formats, into a temporary file for PDF — and shows the byte count that comes
+back. Debounced by 250ms so a dpi field is still usable, but never estimated
+from a formula: the whole reason to show the number is that the formats differ
+in ways a formula does not know.
+
+### 23.8 What §23 does not do
+
+- **The Export Overlay on the canvas** (g. 165–166): the export region is set
+  numerically and exported as Selected Area, but there is no draggable,
+  nameable overlay layer on the page yet, and the standard toolbar's Overlays
+  button is still inert.
+- **Image slices and hotspots** (g. 164 step 5) — there is no web-element model
+  to export.
+- **Dynamic Preview** (g. 163's "editing during preview").
+- **PDF and EPS import.** Both are write-only here; the File ▸ Import ▸ items
+  for them say so.
+- **CMYK anywhere**, EPS included — see §22.6.
+- **JPEG passthrough for placed photographs.** A placed JPEG is re-encoded as
+  ASCII85 RGB in an EPS rather than carried as `/DCTDecode`, which makes the
+  file larger than it needs to be.

@@ -1426,6 +1426,23 @@ OK/Cancel footer.
 
 Modal studios do not use the context toolbar; they own the whole window.
 
+### 13.1 The Print and Publish PDF dialogs
+
+Not studios — ordinary modal dialogs, specified here because they are the other
+two ways out of Print/PDF Preview and they share its settings (g. 157: "settings
+are carried over from Preview mode"). Each is a form on the left and a navigable
+live preview of the laid-out sheet on the right.
+
+| Dialog | Controls, in order |
+| --- | --- |
+| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
+| **Publish PDF** (g. 161) | Profile `drop` (Screen-ready / Professional / PDF/X-1a / PDF/X-1 / PDF/X-3) · Compatibility, read-only, set by the profile · the profile's own note, which says what it does **and what it does not promise** · then Range, Include, Scale and More Options exactly as Print has them · footer: More Options, Cancel, OK |
+
+Range ▸ Current Selection is offered only once something is selected (g. 160).
+The page-list field takes g. 160's "1,3,5" or "2-5" or any combination. The
+preview shows what the profile will actually do, marks and flattening included,
+rather than what the form says on its own.
+
 ---
 
 ## 14. Document modes

@@ -129,10 +129,10 @@ Studio::Studio(const QString &title, QWidget *parent)
     m_note = new QLabel;
     m_note->setObjectName(QStringLiteral("studioNote"));
     footer->addWidget(m_note, 1);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    footer->addWidget(buttons);
+    m_buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(m_buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    footer->addWidget(m_buttons);
     outer->addLayout(footer);
 
     setStyleSheet(QStringLiteral("#studioTitle { background: %1; color: %2; }"

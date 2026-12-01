@@ -23,6 +23,9 @@
 #include "io/AnimExport.h"
 #include "io/Gif.h"
 #include "io/Jai.h"
+#include "io/Eps.h"
+#include "io/Picture.h"
+#include "io/Print.h"
 #include "io/Svg.h"
 #include "io/Zip.h"
 #include "render/Arrows.h"
@@ -41,6 +44,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QPrinter>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QSet>
@@ -212,6 +216,37 @@ Document kitchenSink()
     l.children << group;
 
     reseedNextId(&d);
+    return d;
+}
+
+/** @a count pages, each with one rectangle in the middle in its own ink, so one
+ *  sheet can be told from the next by looking at it. */
+Document printablePages(int count, QSizeF size = QSizeF(400, 600))
+{
+    static const QColor inks[] = {QColor(0, 160, 220), QColor(220, 0, 160), QColor(240, 200, 0),
+                                  QColor(30, 30, 30)};
+    Document d = Document::blank();
+    d.title = QStringLiteral("print fixture");
+    d.pages.clear();
+    for (int i = 0; i < count; ++i) {
+        Page p;
+        p.id = d.takeId();
+        p.name = QStringLiteral("Page %1").arg(i + 1);
+        p.width = size.width();
+        p.height = size.height();
+        Layer l;
+        l.id = d.takeId();
+        l.name = QStringLiteral("Layer 1");
+        Node n = rect(size.width() / 4, size.height() / 4, size.width() / 2, size.height() / 2);
+        n.id = d.takeId();
+        n.fill = Paint::solid(inks[i % 4]);
+        n.stroke.paint = Paint::none();
+        l.children << n;
+        p.layers << l;
+        p.activeLayer = l.id;
+        d.pages << p;
+    }
+    d.activePage = 0;
     return d;
 }
 
@@ -406,6 +441,22 @@ private slots:
     void slideCamerasSnapToTheRatioAndRevealInSteps();
     void aCutIsInstantAndAPanAndZoomInterpolates();
     void animationRoundTripsThroughJai();
+
+    // ----------------------------------------- print, publish, share (§J) ---
+    void aPageRangeIsReadAsWrittenAndNarrowedByInclude();
+    void aBookletImposesFourPagesToASheetInFoldOrder();
+    void nUpAndTheQuarterFoldPutEachPageInItsOwnPanel();
+    void theFitsAndAutoRotationChooseTheScaleAndTheTurn();
+    void tilingCarriesAnOversizedPageAcrossSheets();
+    void aSeparationPutsEachInkWhereItsOwnColourWas();
+    void publishingWritesOneSheetPerSheetAndSaysWhatItDid();
+    void printingToAFileRunsEverySheetAndEveryCopy();
+    void flatteningAPageKeepsThePictureAndNamesThePage();
+    void everyPictureFormatWritesAFileSomethingElseCanRead();
+    void theExportAreaIsTheRectangleItNames();
+    void theDpiAndThePixelSizeAreTwoViewsOfOneNumber();
+    void transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot();
+    void anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -5465,6 +5516,626 @@ void EngineTest::animationRoundTripsThroughJai()
     QCOMPARE(plain.mode, Mode::Drawing);
     QVERIFY(plain.slides.isEmpty());
     QCOMPARE(plain.pages.at(0).duration, 100);
+}
+
+// ---------------------------------------------- print, publish, share (§J) ---
+
+// g. 160: "enter 1,3,5 or 2-5, or any combination of the two", then Include
+// narrows whatever that chose. Both halves are arithmetic on page numbers, and
+// both are the kind of arithmetic that is wrong by one until it is pinned.
+void EngineTest::aPageRangeIsReadAsWrittenAndNarrowedByInclude()
+{
+    const Document d = printablePages(8);
+    QStringList warnings;
+
+    QCOMPARE(Print::parsePageList(QStringLiteral("1,3,5"), 8), QVector<int>({0, 2, 4}));
+    QCOMPARE(Print::parsePageList(QStringLiteral("2-5"), 8), QVector<int>({1, 2, 3, 4}));
+    // "1,3,5" and "2-5" together, with the overlap counted once.
+    QCOMPARE(Print::parsePageList(QStringLiteral("1,3,5,2-5"), 8),
+             QVector<int>({0, 2, 4, 1, 3}));
+    // A range written backwards is a range, read backwards.
+    QCOMPARE(Print::parsePageList(QStringLiteral("5-2"), 8), QVector<int>({4, 3, 2, 1}));
+    // A page that is not there is named and dropped, not clamped to page 1.
+    QCOMPARE(Print::parsePageList(QStringLiteral("7,9"), 8, &warnings), QVector<int>({6}));
+    QCOMPARE(warnings.size(), 1);
+    QVERIFY(warnings.first().contains(QStringLiteral("no page 9")));
+
+    Print::Options o;
+    o.range = Print::Range::EntireDrawing;
+    QCOMPARE(Print::pagesForRange(d, o).size(), 8);
+
+    o.include = Print::Include::Odd;
+    QCOMPARE(Print::pagesForRange(d, o), QVector<int>({0, 2, 4, 6})); // pages 1,3,5,7
+    o.include = Print::Include::Even;
+    QCOMPARE(Print::pagesForRange(d, o), QVector<int>({1, 3, 5, 7}));
+
+    // Include counts in the document's own page numbers, not in the range's
+    // positions: the even sheets of 3-8 are 4, 6 and 8.
+    o.range = Print::Range::Pages;
+    o.pages = QStringLiteral("3-8");
+    QCOMPARE(Print::pagesForRange(d, o), QVector<int>({3, 5, 7}));
+
+    o.include = Print::Include::All;
+    o.reverse = true;
+    QCOMPARE(Print::pagesForRange(d, o), QVector<int>({7, 6, 5, 4, 3, 2}));
+
+    o.reverse = false;
+    o.range = Print::Range::CurrentPage;
+    Document onPage3 = d;
+    onPage3.activePage = 2;
+    QCOMPARE(Print::pagesForRange(onPage3, o), QVector<int>({2}));
+
+    // Current Selection prints the pages the selected objects are on — and
+    // says so rather than silently printing everything when nothing is.
+    o.range = Print::Range::CurrentSelection;
+    const int id = d.pages.at(4).layers.at(0).children.at(0).id;
+    QCOMPARE(Print::pagesForRange(d, o, {id}), QVector<int>({4}));
+    warnings.clear();
+    QVERIFY(Print::pagesForRange(d, o, {}, &warnings).isEmpty());
+    QCOMPARE(warnings.size(), 1);
+}
+
+// A booklet is the one imposition where getting the order wrong produces
+// something that looks fine on screen and is unreadable once folded.
+void EngineTest::aBookletImposesFourPagesToASheetInFoldOrder()
+{
+    Document d = printablePages(8);
+    Print::Options o;
+    o.imposition = Print::Imposition::Booklet;
+    o.sheet = QSizeF(1122.520, 793.701); // A4 landscape, two portrait pages wide
+
+    const QVector<Print::Sheet> sheets = Print::sheetsForRange(d, o);
+    QCOMPARE(sheets.size(), 4); // 8 pages, two per side, two sides per sheet
+
+    const auto pair = [&](int sheet) {
+        return QVector<int>({sheets.at(sheet).places.at(0).page,
+                             sheets.at(sheet).places.at(1).page});
+    };
+    // 0-based: the outermost sheet carries page 8 beside page 1.
+    QCOMPARE(pair(0), QVector<int>({7, 0}));
+    QCOMPARE(pair(1), QVector<int>({1, 6}));
+    QCOMPARE(pair(2), QVector<int>({5, 2}));
+    QCOMPARE(pair(3), QVector<int>({3, 4}));
+
+    // Left half and right half of the printable area, in that order.
+    const QRectF area = Print::printable(o);
+    QVERIFY(sheets.at(0).places.at(0).rect.center().x() < area.center().x());
+    QVERIFY(sheets.at(0).places.at(1).rect.center().x() > area.center().x());
+
+    // A page count that is not a multiple of four pads with blanks rather than
+    // repeating a page: six pages still fold into two sheets.
+    Document six = printablePages(6);
+    const QVector<Print::Sheet> padded = Print::sheetsForRange(six, o);
+    QCOMPARE(padded.size(), 4);
+    int placed = 0;
+    for (const Print::Sheet &s : padded)
+        placed += s.places.size();
+    QCOMPARE(placed, 6);
+}
+
+void EngineTest::nUpAndTheQuarterFoldPutEachPageInItsOwnPanel()
+{
+    Document d = printablePages(4);
+    Print::Options o;
+    o.imposition = Print::Imposition::NUp;
+    o.rows = 2;
+    o.columns = 2;
+
+    QVector<Print::Sheet> sheets = Print::sheetsForRange(d, o);
+    QCOMPARE(sheets.size(), 1);
+    QCOMPARE(sheets.at(0).places.size(), 4);
+
+    const QRectF area = Print::printable(o);
+    const auto quadrant = [&](const QRectF &r) {
+        return (r.center().x() > area.center().x() ? 1 : 0)
+                + (r.center().y() > area.center().y() ? 2 : 0);
+    };
+    // Reading order: 1 2 / 3 4, and each page in its own quadrant.
+    QSet<int> seen;
+    for (int i = 0; i < 4; ++i) {
+        QCOMPARE(sheets.at(0).places.at(i).page, i);
+        seen << quadrant(sheets.at(0).places.at(i).rect);
+    }
+    QCOMPARE(seen.size(), 4);
+    // Every panel is filled: a quarter-page booklet is not a booklet.
+    QVERIFY(qAbs(sheets.at(0).places.at(0).rect.height() - area.height() / 2) < 1.0);
+
+    // The quarter fold (FORMATS §22.4): page 1 bottom right, the inside pair
+    // above it upside down, page 4 bottom left.
+    o.imposition = Print::Imposition::Fold;
+    sheets = Print::sheetsForRange(d, o);
+    QCOMPARE(sheets.size(), 1);
+    const QVector<Print::Placement> &p = sheets.at(0).places;
+    QCOMPARE(p.size(), 4);
+    QCOMPARE(quadrant(p.at(0).rect), 3); // page 1: bottom right
+    QCOMPARE(quadrant(p.at(1).rect), 1); // page 2: top right, turned
+    QCOMPARE(quadrant(p.at(2).rect), 0); // page 3: top left, turned
+    QCOMPARE(quadrant(p.at(3).rect), 2); // page 4: bottom left
+    QCOMPARE(p.at(0).rotation, 0.0);
+    QCOMPARE(p.at(1).rotation, 180.0);
+    QCOMPARE(p.at(2).rotation, 180.0);
+    QCOMPARE(p.at(3).rotation, 0.0);
+}
+
+void EngineTest::theFitsAndAutoRotationChooseTheScaleAndTheTurn()
+{
+    Document d = printablePages(1, QSizeF(400, 600));
+    Print::Options o;
+    o.autoRotate = false;
+
+    // Percent: the page's box, scaled, centred in the printable area.
+    o.scale = 50;
+    Print::Placement pl = Print::sheetsForRange(d, o).at(0).places.at(0);
+    QVERIFY(nearly(pl.rect.width(), 200, 0.01));
+    QVERIFY(nearly(pl.rect.height(), 300, 0.01));
+    QVERIFY(nearly(pl.rect.center().x(), Print::printable(o).center().x(), 0.01));
+
+    // Scale to Fit enlarges as well as shrinks; Shrink to Fit only shrinks.
+    o.scaling = Print::Scaling::ScaleToFit;
+    pl = Print::sheetsForRange(d, o).at(0).places.at(0);
+    const QRectF area = Print::printable(o);
+    QVERIFY(pl.rect.width() > 400);
+    QVERIFY(nearly(pl.rect.height(), area.height(), 0.5) || nearly(pl.rect.width(), area.width(), 0.5));
+    QVERIFY(pl.rect.width() <= area.width() + 0.5 && pl.rect.height() <= area.height() + 0.5);
+
+    o.scaling = Print::Scaling::ShrinkToFit;
+    pl = Print::sheetsForRange(d, o).at(0).places.at(0);
+    QVERIFY(nearly(pl.rect.width(), 400, 0.01)); // already fits: left alone
+
+    Document big = printablePages(1, QSizeF(2000, 3000));
+    pl = Print::sheetsForRange(big, o).at(0).places.at(0);
+    QVERIFY(pl.rect.width() < 2000);
+    QVERIFY(pl.rect.width() <= area.width() + 0.5);
+
+    // Auto Rotate turns a landscape page onto a portrait sheet, and leaves a
+    // page whose orientation already matches alone.
+    Document landscape = printablePages(1, QSizeF(600, 400));
+    o.scaling = Print::Scaling::Percent;
+    o.scale = 100;
+    o.autoRotate = true;
+    QCOMPARE(Print::sheetsForRange(landscape, o).at(0).places.at(0).rotation, 90.0);
+    QCOMPARE(Print::sheetsForRange(d, o).at(0).places.at(0).rotation, 0.0);
+    o.autoRotate = false;
+    QCOMPARE(Print::sheetsForRange(landscape, o).at(0).places.at(0).rotation, 0.0);
+}
+
+void EngineTest::tilingCarriesAnOversizedPageAcrossSheets()
+{
+    Document d = printablePages(1, QSizeF(400, 600));
+    Print::Options o;
+    o.autoRotate = false;
+    o.scale = 400; // 1600 x 2400 on a 719 x 1047 printable area
+    o.tile = true;
+    o.tileOverlap = 37.8;
+
+    const QVector<Print::Sheet> sheets = Print::sheetsForRange(d, o);
+    const QRectF area = Print::printable(o);
+    const qreal stepX = area.width() - o.tileOverlap;
+    const qreal stepY = area.height() - o.tileOverlap;
+    const int cols = int(qCeil((1600 - area.width()) / stepX)) + 1;
+    const int rows = int(qCeil((2400 - area.height()) / stepY)) + 1;
+    QCOMPARE(sheets.size(), cols * rows);
+
+    // Every sheet carries the whole page, slid by whole tiles — so the seam
+    // between two tiles shows the overlap on both of them.
+    QCOMPARE(sheets.at(0).places.at(0).rect.topLeft(), area.topLeft());
+    const Print::Placement &second = sheets.at(1).places.at(0);
+    QVERIFY(nearly(area.left() - second.rect.left(), stepX, 0.01));
+    QVERIFY(sheets.at(1).tileColumn == 1 && sheets.at(1).tileRow == 0);
+    QVERIFY(sheets.last().label.contains(QStringLiteral("tile")));
+
+    // Tiling off: one sheet, and the parts that do not fit are simply not
+    // printed — which is what every other application does too.
+    o.tile = false;
+    QCOMPARE(Print::sheetsForRange(d, o).size(), 1);
+}
+
+// g. 159's "separations basics". The point of a plate is that the cyan plate is
+// dark where the cyan was: a plate that is merely a grey version of the page
+// would look plausible and be useless.
+void EngineTest::aSeparationPutsEachInkWhereItsOwnColourWas()
+{
+    Document d = printablePages(2);
+    d.pages[0].layers[0].children[0].fill = Paint::solid(QColor(0, 255, 255)); // pure cyan
+    Print::Options o;
+    o.range = Print::Range::CurrentPage;
+    o.plates = {Print::Plate::Cyan, Print::Plate::Magenta, Print::Plate::Yellow,
+                Print::Plate::Black};
+
+    const QVector<Print::Sheet> sheets = Print::sheetsForRange(d, o);
+    QCOMPARE(sheets.size(), 4); // one page, four inks
+    QCOMPARE(sheets.at(0).plate, Print::Plate::Cyan);
+    QVERIFY(sheets.at(0).label.contains(QStringLiteral("Cyan")));
+
+    // The middle of the sheet is inside the rectangle, which is pure cyan.
+    const auto middleOf = [&](const Print::Sheet &s) {
+        const QImage img = Print::renderSheet(d, s, o, 24);
+        return QColor(img.pixel(img.width() / 2, img.height() / 2)).lightness();
+    };
+    QVERIFY2(middleOf(sheets.at(0)) < 60, "the cyan plate is not inked where the cyan was");
+    QVERIFY2(middleOf(sheets.at(1)) > 200, "the magenta plate is inked where there is no magenta");
+    QVERIFY2(middleOf(sheets.at(2)) > 200, "the yellow plate is inked where there is no yellow");
+
+    // And a composite job is one sheet per page, not four.
+    o.plates = {Print::Plate::Composite};
+    QCOMPARE(Print::sheetsForRange(d, o).size(), 1);
+}
+
+void EngineTest::publishingWritesOneSheetPerSheetAndSaysWhatItDid()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(4);
+    const QString path = dir.filePath(QStringLiteral("drawing.pdf"));
+
+    Print::Options o;
+    const Print::Profile screen = *Print::profileByName(QStringLiteral("Screen-ready"));
+    Print::Result r = Print::publishPdf(path, d, o, screen);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.sheets, 4);
+    QCOMPARE(r.pages, 4);
+    QVERIFY(r.flattened.isEmpty());
+
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray bytes = f.readAll();
+    f.close();
+    QVERIFY(bytes.startsWith("%PDF-"));
+    QVERIFY(bytes.contains("%%EOF"));
+    QVERIFY2(bytes.contains("/Count 4"), "the PDF does not declare four pages");
+    QVERIFY2(bytes.contains("print fixture"), "the document's title did not reach the PDF");
+
+    // A booklet publishes the sheets, not the pages — the same imposition the
+    // preview showed.
+    Print::Options booklet = o;
+    booklet.imposition = Print::Imposition::Booklet;
+    booklet.sheet = QSizeF(1122.520, 793.701);
+    const QString two = dir.filePath(QStringLiteral("booklet.pdf"));
+    r = Print::publishPdf(two, d, booklet, screen);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.sheets, 2);
+
+    // An empty range is refused rather than written as a nought-page PDF.
+    Print::Options none = o;
+    none.range = Print::Range::Pages;
+    none.pages = QStringLiteral("9");
+    r = Print::publishPdf(dir.filePath(QStringLiteral("none.pdf")), d, none, screen);
+    QVERIFY(!r.ok);
+    QVERIFY(!r.error.isEmpty());
+}
+
+// Print::printTo is the paper path, and it can be driven here because a QPrinter
+// in PDF mode is a printer with no driver attached: copies, collation and every
+// sheet go through exactly the code a real printer would get.
+void EngineTest::printingToAFileRunsEverySheetAndEveryCopy()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(3);
+
+    const auto pagesIn = [](const QString &path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            return -1;
+        const QByteArray bytes = f.readAll();
+        return int(bytes.count("/Type /Page\n") + bytes.count("/Type /Page "));
+    };
+
+    Print::Options o;
+    {
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(dir.filePath(QStringLiteral("one.pdf")));
+        const Print::Result r = Print::printTo(&printer, d, o);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.sheets, 3);
+    }
+    QCOMPARE(pagesIn(dir.filePath(QStringLiteral("one.pdf"))), 3);
+
+    // Two uncollated copies of three sheets is six sheets, in 1,1,2,2,3,3 order
+    // — the order is the whole difference between collated and not, and it is
+    // ours to get right because a driver only sees the pages we send.
+    {
+        Print::Options twice = o;
+        twice.copies = 2;
+        twice.collate = false;
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(dir.filePath(QStringLiteral("two.pdf")));
+        const Print::Result r = Print::printTo(&printer, d, twice);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.sheets, 6);
+    }
+    QCOMPARE(pagesIn(dir.filePath(QStringLiteral("two.pdf"))), 6);
+}
+
+// A PDF/X profile may not carry transparency, so a page that uses any is
+// rasterised. The two things that matter: it still looks the same, and the
+// publisher says which pages it happened to rather than leaving it to be found
+// in a prepress check.
+void EngineTest::flatteningAPageKeepsThePictureAndNamesThePage()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(2);
+    d.pages[0].layers[0].children[0].opacity = 0.5;
+
+    QVERIFY(Print::usesTransparency(d, d.pages.at(0)));
+    QVERIFY(!Print::usesTransparency(d, d.pages.at(1)));
+
+    Print::Options o;
+    o.range = Print::Range::CurrentPage;
+    o.rasterDpi = 150;
+    const Print::Sheet sheet = Print::sheetsForRange(d, o).at(0);
+
+    const QImage live = Print::renderSheet(d, sheet, o, 72);
+    Print::Options flat = o;
+    flat.flattenTransparency = true;
+    const QImage baked = Print::renderSheet(d, sheet, flat, 72);
+    QCOMPARE(live.size(), baked.size());
+
+    qint64 total = 0;
+    for (int y = 0; y < live.height(); ++y) {
+        for (int x = 0; x < live.width(); ++x) {
+            const QColor a(live.pixel(x, y));
+            const QColor b(baked.pixel(x, y));
+            total += qAbs(a.red() - b.red()) + qAbs(a.green() - b.green())
+                    + qAbs(a.blue() - b.blue());
+        }
+    }
+    const qreal perChannel = qreal(total) / (live.width() * live.height() * 3);
+    QVERIFY2(perChannel < 4.0,
+             qPrintable(QStringLiteral("flattening changed the page by %1 levels per channel")
+                                .arg(perChannel)));
+
+    const Print::Profile x1a = *Print::profileByName(QStringLiteral("PDF/X-1a"));
+    QVERIFY(x1a.flatten);
+    const Print::Result r =
+            Print::publishPdf(dir.filePath(QStringLiteral("x1a.pdf")), d, o, x1a);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.flattened, QVector<int>({0}));
+    QVERIFY(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("Page 1")));
+    // And it does not claim to be certified PDF/X, because it is not.
+    QVERIFY(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("not certified")));
+}
+
+// -------------------------------------------------- export as picture (§J) ---
+
+// g. 164's Format drop-down, every entry of it. A format that writes a file
+// nothing can open is worse than one that refuses, so each is read back — the
+// GIF by **Qt's** reader, which shares no code with our encoder.
+void EngineTest::everyPictureFormatWritesAFileSomethingElseCanRead()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(1, QSizeF(200, 150));
+    d.pages[0].layers[0].children[0].fill = Paint::solid(QColor(0, 160, 220));
+
+    PictureExport::Options o;
+    o.dpi = 96; // 1:1 with document pixels
+
+    struct Case
+    {
+        PictureExport::Format format;
+        const char *reader; // what Qt calls it reading back, or nullptr
+    };
+    const QVector<Case> cases = {{PictureExport::Format::Png, "png"},
+                                 {PictureExport::Format::Jpeg, "jpeg"},
+                                 {PictureExport::Format::Tiff, "tiff"},
+                                 {PictureExport::Format::Gif, "gif"},
+                                 {PictureExport::Format::Bmp, "bmp"}};
+    for (const Case &c : cases) {
+        o.format = c.format;
+        const QString name = QStringLiteral("page.") + PictureExport::suffix(c.format);
+        const QString path = dir.filePath(name);
+        const PictureExport::Result r = PictureExport::write(path, d, {}, o);
+        QVERIFY2(r.ok, qPrintable(QStringLiteral("%1: %2").arg(name, r.error)));
+        QCOMPARE(r.files, QStringList({path}));
+        QVERIFY(r.bytes > 0);
+
+        QImageReader reader(path);
+        QVERIFY2(reader.canRead(), qPrintable(QStringLiteral("%1 is not readable").arg(name)));
+        QCOMPARE(QString::fromLatin1(reader.format()), QString::fromLatin1(c.reader));
+        const QImage back = reader.read();
+        QCOMPARE(back.size(), QSize(200, 150));
+        // The rectangle is in the middle of the page, in its own colour. JPEG
+        // and GIF both approximate, so the test is "blue-ish", not "equal".
+        const QColor middle(back.pixel(100, 75));
+        QVERIFY2(middle.blue() > 150 && middle.red() < 100,
+                 qPrintable(QStringLiteral("%1: middle is %2").arg(name, middle.name())));
+        QCOMPARE(QColor(back.pixel(2, 2)), QColor(Qt::white));
+    }
+
+    // The three vector formats.
+    o.format = PictureExport::Format::Svg;
+    QString svg = dir.filePath(QStringLiteral("page.svg"));
+    QVERIFY(PictureExport::write(svg, d, {}, o).ok);
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::load(svg, &back, &error, &warnings), qPrintable(error));
+    QCOMPARE(back.pages.at(0).layers.at(0).children.size(), 1);
+
+    o.format = PictureExport::Format::Pdf;
+    const QString pdf = dir.filePath(QStringLiteral("page.pdf"));
+    QVERIFY(PictureExport::write(pdf, d, {}, o).ok);
+    QFile f(pdf);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QVERIFY(f.readAll().startsWith("%PDF-"));
+    f.close();
+
+    o.format = PictureExport::Format::Eps;
+    const QString eps = dir.filePath(QStringLiteral("page.eps"));
+    QVERIFY(PictureExport::write(eps, d, {}, o).ok);
+    QFile e(eps);
+    QVERIFY(e.open(QIODevice::ReadOnly));
+    const QByteArray bytes = e.readAll();
+    e.close();
+    QVERIFY(bytes.startsWith("%!PS-Adobe-3.0 EPSF-3.0"));
+    // 200 x 150 document pixels is 150 x 112.5 points.
+    QVERIFY2(bytes.contains("%%BoundingBox: 0 0 150 113"), bytes.left(200).constData());
+    QVERIFY(bytes.contains("%%EOF"));
+}
+
+void EngineTest::theExportAreaIsTheRectangleItNames()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(3, QSizeF(400, 300));
+    const int id = d.pages.at(0).layers.at(0).children.at(0).id;
+
+    PictureExport::Options o;
+    QCOMPARE(PictureExport::areaRect(d, {}, o), QRectF(0, 0, 400, 300));
+
+    o.area = PictureExport::Area::SelectedObjects;
+    QCOMPARE(PictureExport::areaRect(d, {id}, o), QRectF(100, 75, 200, 150));
+    // And with nothing selected it refuses rather than exporting the page by
+    // surprise.
+    const PictureExport::Result none =
+            PictureExport::write(dir.filePath(QStringLiteral("x.png")), d, {}, o);
+    QVERIFY(!none.ok);
+    QVERIFY(none.error.contains(QStringLiteral("nothing is selected")));
+
+    // The rendered picture is the selection, cropped to its own bounds, with
+    // nothing else on the page in it.
+    Document two = d;
+    Node other = rect(0, 0, 40, 40);
+    other.id = two.takeId();
+    other.fill = Paint::solid(QColor(Qt::black));
+    two.pages[0].layers[0].children << other;
+    const QImage sel = PictureExport::render(two, {id}, o);
+    QCOMPARE(sel.size(), QSize(200, 150));
+    QCOMPARE(QColor(sel.pixel(2, 2)), QColor(0, 160, 220)); // the selection fills it
+
+    o.area = PictureExport::Area::SelectedArea;
+    o.region = QRectF(50, 40, 120, 90);
+    QCOMPARE(PictureExport::areaRect(d, {}, o), o.region);
+    QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(120, 90));
+
+    // All Pages writes one file per page, zero-padded, in order.
+    o.area = PictureExport::Area::AllPages;
+    o.region = QRectF();
+    const PictureExport::Result all =
+            PictureExport::write(dir.filePath(QStringLiteral("sheet.png")), d, {}, o);
+    QVERIFY2(all.ok, qPrintable(all.error));
+    QCOMPARE(all.files.size(), 3);
+    QVERIFY(all.files.at(0).endsWith(QStringLiteral("sheet-1.png")));
+    QVERIFY(QFileInfo::exists(all.files.at(2)));
+    QVERIFY(all.bytes > 0);
+
+    // A PDF is the one format where All Pages is one file with three pages.
+    o.format = PictureExport::Format::Pdf;
+    const PictureExport::Result book =
+            PictureExport::write(dir.filePath(QStringLiteral("book.pdf")), d, {}, o);
+    QVERIFY2(book.ok, qPrintable(book.error));
+    QCOMPARE(book.files.size(), 1);
+    QFile f(book.files.first());
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QVERIFY(f.readAll().contains("/Count 3"));
+}
+
+void EngineTest::theDpiAndThePixelSizeAreTwoViewsOfOneNumber()
+{
+    Document d = printablePages(1, QSizeF(400, 300));
+    PictureExport::Options o;
+
+    o.dpi = 96;
+    QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(400, 300));
+    o.dpi = 192;
+    QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(800, 600));
+    o.dpi = 48;
+    QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(200, 150));
+
+    // An explicit pixel size wins over the dpi — the dialog's Width and Height.
+    o.dpi = 96;
+    o.pixelSize = QSize(1000, 750);
+    QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(1000, 750));
+}
+
+void EngineTest::transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(1, QSizeF(100, 100));
+
+    PictureExport::Options o;
+    o.transparent = true;
+    o.format = PictureExport::Format::Png;
+    const QString png = dir.filePath(QStringLiteral("clear.png"));
+    PictureExport::Result r = PictureExport::write(png, d, {}, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(r.warnings.isEmpty());
+    const QImage back(png);
+    QVERIFY(back.hasAlphaChannel());
+    QCOMPARE(qAlpha(back.pixel(2, 2)), 0);                  // the page is not there
+    QCOMPARE(qAlpha(back.pixel(50, 50)), 255);              // the rectangle is
+
+    // JPEG has no alpha. It says so and writes the page colour, rather than
+    // writing a file whose background is a surprise.
+    o.format = PictureExport::Format::Jpeg;
+    const QString jpg = dir.filePath(QStringLiteral("clear.jpg"));
+    r = PictureExport::write(jpg, d, {}, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.warnings.size(), 1);
+    QVERIFY(r.warnings.first().contains(QStringLiteral("cannot carry transparency")));
+    const QImage flat(jpg);
+    QVERIFY(!flat.hasAlphaChannel());
+    QVERIFY(QColor(flat.pixel(2, 2)).lightness() > 240);
+
+    // And a name that disagrees with the Format drop-down: the name wins, and
+    // it says that too.
+    o.format = PictureExport::Format::Png;
+    const QString named = dir.filePath(QStringLiteral("actually.bmp"));
+    r = PictureExport::write(named, d, {}, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(!r.warnings.filter(QStringLiteral("BMP")).isEmpty());
+    QImageReader reader(named);
+    QCOMPARE(QString::fromLatin1(reader.format()), QStringLiteral("bmp"));
+}
+
+// Our own PostScript. The parts worth pinning: the curves are curves, a
+// gradient is a real shading, text comes out as outlines because a text node's
+// path already is its outline, and what PostScript cannot do is named.
+void EngineTest::anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry()
+{
+    Document d = printablePages(1, QSizeF(200, 200));
+    Node &r = d.pages[0].layers[0].children[0];
+    r.fill = Paint::gradient(Paint::Linear, QColor(Qt::red), QColor(Qt::blue));
+    r.stroke.paint = Paint::solid(QColor(Qt::black));
+    r.stroke.width = 3;
+    r.stroke.dash = {4, 2};
+
+    Node disc;
+    disc.id = d.takeId();
+    disc.type = NodeType::Ellipse;
+    disc.w = 40;
+    disc.h = 40;
+    disc.t = Geom::translate(10, 10);
+    disc.opacity = 0.5; // PostScript has no transparency
+    disc.effects << Fx::Effect{};
+    d.pages[0].layers[0].children << disc;
+
+    QStringList warnings;
+    const QByteArray eps = Eps::write(d, d.pages.at(0).rect(), &warnings);
+
+    QVERIFY(eps.contains("moveto"));
+    QVERIFY2(eps.contains("curveto"), "the ellipse did not come out as curves");
+    QVERIFY2(eps.contains("shfill"), "the gradient is not a PostScript shading");
+    QVERIFY2(eps.contains("/ShadingType 2"), "a linear gradient should be an axial shading");
+    QVERIFY(eps.contains("setdash"));
+    QVERIFY(eps.contains("3 setlinewidth"));
+
+    const QString said = warnings.join(QStringLiteral(" | "));
+    QVERIFY2(said.contains(QStringLiteral("effect")), qPrintable(said));
+    QVERIFY2(said.contains(QStringLiteral("transparency")), qPrintable(said));
+
+    // The same drawing writes the same bytes — no timestamp, the rule §4 holds
+    // the `.jai` writer to.
+    QCOMPARE(Eps::write(d, d.pages.at(0).rect(), nullptr), eps);
+
+    // And an area writes that area's bounding box, not the page's.
+    const QByteArray part = Eps::write(d, QRectF(0, 0, 96, 48), nullptr);
+    QVERIFY2(part.contains("%%BoundingBox: 0 0 72 36"), part.left(120).constData());
 }
 
 QTEST_MAIN(EngineTest)
