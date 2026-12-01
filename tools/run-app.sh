@@ -26,6 +26,18 @@ node tools/build-tokens.mjs >/dev/null
 node tools/version.mjs --check >/dev/null
 
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
+
+# Ninja writes its dependency log at the end of a build, so a build that was
+# killed part-way through leaves the log truncated. Ninja then recovers by
+# discarding everything after the tear — which is most of it — so nothing looks
+# up to date and all 132 steps run again. That rebuild gets killed in the same
+# place, and the loop closes: every build from then on is a full one. Dropping
+# the log costs one full rebuild instead of all of them.
+if ninja -C app/build -n 2>&1 | grep -q 'premature end of file'; then
+    echo "ninja: dependency log was torn by an interrupted build — resetting it" >&2
+    rm -f app/build/.ninja_deps
+fi
+
 cmake --build app/build
 
 case "$mode" in

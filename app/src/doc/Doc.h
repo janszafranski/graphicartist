@@ -416,6 +416,50 @@ struct PathCmd
     }
 };
 
+/** §I's easing: a cubic ramp in the unit square, two control points like CSS's
+ *  `cubic-bezier`, plus the name of the preset that set them (FORMATS §21.4).
+ *
+ *  Bounce is not a cubic and is evaluated as a closed form instead, which is
+ *  why the preset name is stored rather than derived from the points. */
+struct Easing
+{
+    QString preset = QStringLiteral("Linear");
+    QPointF c1 = QPointF(0, 0);
+    QPointF c2 = QPointF(1, 1);
+
+    /** The eased fraction at @a t, both in 0–1. */
+    qreal at(qreal t) const;
+
+    bool operator==(const Easing &o) const;
+    bool operator!=(const Easing &o) const { return !(*this == o); }
+
+    /** The Easing panel's preset list, and the control points for one of them.
+     *  An unknown name is Linear rather than an error: a file from a later
+     *  build should open. */
+    static QStringList presets();
+    static Easing fromPreset(const QString &name);
+};
+
+/** The Easing panel's attribute list (UI-SPEC §10.3) — the keys of
+ *  Node::easing. Not an enum, because they are also the panel's labels and the
+ *  file's keys, and three parallel spellings of the same seven things is how
+ *  they drift apart. */
+QStringList easingAttributes();
+
+/** One row of the Actions panel. Stored and round-tripped; nothing fires them
+ *  (FORMATS §21.9). */
+struct Action
+{
+    QString event = QStringLiteral("Click");
+    QString action = QStringLiteral("Go to URL");
+    QString parameter;
+
+    bool operator==(const Action &o) const
+    {
+        return event == o.event && action == o.action && parameter == o.parameter;
+    }
+};
+
 struct Node
 {
     int id = 0;
@@ -460,6 +504,17 @@ struct Node
      *  see, and a file from a build with a different style library still opens
      *  looking right. */
     QString style;
+
+    /** §I: whether this object interpolates between keyframes, or snaps — the
+     *  Storyboard panel's per-object Tween toggle (FORMATS §21.3). */
+    bool tween = true;
+
+    /** Per-attribute easing for the segment that *starts* at this keyframe,
+     *  keyed by easingAttributes(). An attribute with no entry is linear. */
+    QMap<QString, Easing> easing;
+
+    /** The Actions panel's rows. Stored, never fired (FORMATS §21.9). */
+    QVector<Action> actions;
 
     QVector<Node> children; // group
 
@@ -545,6 +600,13 @@ struct Page
     int activeLayer = 0;
     QVector<Layer> layers;
 
+    /** How long this page is shown for when it is a Stopframe frame or a
+     *  Keyframe keyframe — milliseconds, 10–60000. A per-page duration is
+     *  strictly more general than one document frame rate, and the Frames
+     *  panel's Duration spin is the only thing that sets it (FORMATS §21.2).
+     *  Ignored in Drawing and Presentation modes. */
+    int duration = 100;
+
     /** Id of the master page painted underneath this one, or 0 for none. A
      *  master is itself a Page, held in Document::masters, so a master has
      *  layers and guides like any other page and needs no second model. A
@@ -582,6 +644,48 @@ struct DrawingScale
     qreal doc = 1;
     qreal real = 1;
     bool operator==(const DrawingScale &o) const;
+};
+
+/** UI-SPEC §14's four document modes. A lens on one document, not four
+ *  document types: in Stopframe mode the pages are the frames, in Keyframe
+ *  mode they are the keyframes, and switching discards nothing (FORMATS
+ *  §21.1). */
+enum class Mode { Drawing, Stopframe, Keyframe, Presentation };
+
+QString modeName(Mode m);
+bool modeFromName(const QString &name, Mode *out);
+/** The label File ▸ Mode ▸ and File ▸ New ▸ use — "Stopframe Animation". */
+QString modeMenuLabel(Mode m);
+
+/** Document-level animation settings: the Frames panel's onion skinning and
+ *  the loop flag the preview and the GIF carry (FORMATS §21.5). */
+struct AnimSettings
+{
+    bool loop = true;
+    bool onionSkin = false;
+    int onionPrev = 1;
+    int onionNext = 0;
+    int defaultDuration = 100; // ms, what a new frame gets
+
+    bool operator==(const AnimSettings &o) const;
+    bool operator!=(const AnimSettings &o) const { return !(*this == o); }
+};
+
+/** One Presentation slide: a camera over the drawing, not a page (FORMATS
+ *  §21.6). */
+struct Slide
+{
+    int id = 0;
+    QString name;
+    int page = 0;    // the page the camera is over; 0 means the first
+    QRectF camera;   // document space, at the document's slide ratio
+    QString transition = QStringLiteral("Pan + Zoom");
+    int transitionMs = 1000;
+    int holdMs = 2000;
+    QString reveal = QStringLiteral("All at once");
+
+    bool operator==(const Slide &o) const;
+    bool operator!=(const Slide &o) const { return !(*this == o); }
 };
 
 struct Document
@@ -625,6 +729,18 @@ struct Document
      *  send someone arrives with the styles it uses, and there is no hidden
      *  per-machine state for a style to disappear into. */
     QVector<Style> styles;
+
+    // ------------------------------------------------------------- §I ---
+
+    /** Which lens the document is seen through (FORMATS §21.1). */
+    Mode mode = Mode::Drawing;
+    AnimSettings anim;
+
+    /** Presentation mode's slides, and which one the camera tool is on.
+     *  activeSlide is view state and is not saved. */
+    QVector<Slide> slides;
+    int activeSlide = 0;
+    QString slideRatio = QStringLiteral("16:9");
 
     /** Drop assets no picture references any more. Called on save, not on
      *  every edit: an undone delete has to be able to bring its pixels back. */

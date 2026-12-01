@@ -1,5 +1,7 @@
 #include "MainWindow.h"
 
+#include "AnimWidgets.h"
+#include "BottomDock.h"
 #include "CanvasView.h"
 #include "ContextBar.h"
 #include "Controls.h"
@@ -12,12 +14,14 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
+#include "doc/Anim.h"
 #include "doc/Editor.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
+#include "io/AnimExport.h"
 #include "io/Jai.h"
 #include "io/Svg.h"
 #include "render/Scene.h"
@@ -30,6 +34,7 @@
 #include <QListView>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QActionGroup>
 #include <QFileDialog>
 #include <QFontDatabase>
 #include <QFormLayout>
@@ -160,6 +165,12 @@ MainWindow::MainWindow(QWidget *parent)
     mh->addWidget(m_studio);
     v->addWidget(middle, 1);
 
+    // §2.2's bottom dock: full width under everything, collapsing to its 12px
+    // grip. Which panels it carries is the document's mode (§10.1).
+    v->addWidget(Controls::separator(Qt::Horizontal, central));
+    m_bottom = new BottomDock(central);
+    v->addWidget(m_bottom);
+
     v->addWidget(Controls::separator(Qt::Horizontal, central));
     v->addWidget(buildStatusBar());
     v->addWidget(buildHintBar());
@@ -175,9 +186,17 @@ MainWindow::MainWindow(QWidget *parent)
         if (QAction *a = menuAction(path))
             a->trigger();
     };
+    m_panels->onPreviewAnimation = [this] { openPreview(); };
+    m_panels->onFrameProperties = [this] { openFrameProperties(); };
+    m_panels->onSlideProperties = [this] { openSlideProperties(); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
     };
+    m_panels->setBottomDock(m_bottom);
+    m_bottom->onPanelBuilt = [this](const QString &name, QWidget *body) {
+        m_panels->wire(name, body);
+    };
+    m_bottom->announceBuiltPanels();
     // Each group's default tab was built inside the dock's own constructor,
     // before the callback above existed, so those have to be caught up.
     m_studio->announceBuiltPanels();
@@ -200,6 +219,9 @@ MainWindow::MainWindow(QWidget *parent)
     selectTool(QStringLiteral("pointer"));
 
     connect(m_editor, &Editor::changed, this, [this] {
+        // First: an opened file can be in a different mode, and the bottom
+        // dock, the status bar and the File ▸ Mode ▸ ticks all read it.
+        syncMode();
         updateStatus();
         updateTitle();
         syncPointerGeometry();
@@ -380,6 +402,61 @@ void MainWindow::wireMenus()
              else
                  exportPng(p, 300);
          }},
+        // §14's four modes. New ▸ opens a fresh document in one; Mode ▸ changes
+        // the one that is open and discards nothing.
+        {"File ▸ New ▸ Stopframe Animation", {},
+         [this] {
+             newDocument();
+             setDocumentMode(Doc::Mode::Stopframe);
+         }},
+        {"File ▸ New ▸ Keyframe Animation", {},
+         [this] {
+             newDocument();
+             setDocumentMode(Doc::Mode::Keyframe);
+         }},
+        {"File ▸ New ▸ Presentation", {},
+         [this] {
+             newDocument();
+             setDocumentMode(Doc::Mode::Presentation);
+         }},
+
+        {"File ▸ Export ▸ Animated GIF…", {},
+         [this] {
+             const QString p = QFileDialog::getSaveFileName(this, tr("Export Animated GIF"),
+                                                            QStringLiteral("animation.gif"),
+                                                            QStringLiteral("GIF (*.gif)"));
+             if (!p.isEmpty())
+                 exportGif(p);
+         }},
+        {"File ▸ Export ▸ Image Sequence…", {},
+         [this] {
+             const QString p = QFileDialog::getSaveFileName(this, tr("Export Image Sequence"),
+                                                            QStringLiteral("frame.png"),
+                                                            QStringLiteral("PNG (*.png)"));
+             if (!p.isEmpty())
+                 exportSequence(p);
+         }},
+        {"File ▸ Export ▸ Sprite Sheet…", {},
+         [this] {
+             const QString p = QFileDialog::getSaveFileName(this, tr("Export Sprite Sheet"),
+                                                            QStringLiteral("sheet.png"),
+                                                            QStringLiteral("PNG (*.png)"));
+             if (!p.isEmpty())
+                 exportSpriteSheet(p);
+         }},
+        // The two that are not implemented say so rather than writing a file
+        // that is not what it claims to be (FORMATS §21.10).
+        {"File ▸ Export ▸ Video…", {},
+         [this] {
+             setHint(tr("Video export is not implemented — it needs an encoder this build does "
+                        "not ship. Export an Image Sequence and encode it, or export an "
+                        "Animated GIF."));
+         }},
+        {"File ▸ Export ▸ Flash SWF…", {},
+         [this] {
+             setHint(tr("Flash SWF export is not implemented: nothing can play SWF any more. "
+                        "Animated GIF or an Image Sequence instead."));
+         }},
         {"File ▸ Exit", QKeySequence::Quit, [this] { close(); }},
 
         // ------------------------------------------------------------ edit ---
@@ -532,6 +609,38 @@ void MainWindow::wireMenus()
              const Layer *l = ed->doc().layer();
              setHint(l ? tr("Added layer \"%1\" — new objects land on it").arg(l->name)
                        : tr("Added a layer"));
+         }},
+        {"Insert ▸ Frame (Stopframe)", {},
+         [this, ed] {
+             if (ed->doc().mode != Doc::Mode::Stopframe) {
+                 setHint(tr("Insert Frame — this document is not a Stopframe animation "
+                            "(File ▸ Mode ▸ Stopframe Animation)"));
+                 return;
+             }
+             ed->addFrame();
+             setHint(tr("Insert Frame — %1 frames").arg(ed->doc().pages.size()));
+         }},
+        {"Insert ▸ Keyframe (Keyframe)", {},
+         [this, ed] {
+             if (ed->doc().mode != Doc::Mode::Keyframe) {
+                 setHint(tr("Insert Keyframe — this document is not a Keyframe animation "
+                            "(File ▸ Mode ▸ Keyframe Animation)"));
+                 return;
+             }
+             ed->addFrame();
+             setHint(tr("Insert Keyframe — %1 keyframes").arg(ed->doc().pages.size()));
+         }},
+        {"Insert ▸ Slide (Presentation)", {},
+         [this, ed] {
+             if (ed->doc().mode != Doc::Mode::Presentation) {
+                 setHint(tr("Insert Slide — this document is not a Presentation "
+                            "(File ▸ Mode ▸ Presentation)"));
+                 return;
+             }
+             // A new slide frames what the canvas is showing, which is the one
+             // camera the user has actually chosen by now.
+             ed->addSlide(m_canvas->visibleDocRect());
+             setHint(tr("Insert Slide — %1 slides").arg(ed->doc().slides.size()));
          }},
         {"Insert ▸ Page ▸ Insert After", {}, [ed] { ed->addPage(); }},
         {"Insert ▸ Page ▸ Insert Before", {},
@@ -785,6 +894,24 @@ void MainWindow::wireMenus()
             m_viewToggles.push_back({a, t.state});
     }
     syncViewToggles();
+
+    // §14's File ▸ Mode ▸: a checkable radio group over a document property,
+    // so it is read back from the document (syncMode) rather than remembered
+    // here — FORMATS §18.3's trap.
+    auto *modeGroup = new QActionGroup(this);
+    modeGroup->setExclusive(true);
+    for (const Doc::Mode m : {Doc::Mode::Drawing, Doc::Mode::Stopframe, Doc::Mode::Keyframe,
+                              Doc::Mode::Presentation}) {
+        QAction *a = m_actions.value(
+                QStringLiteral("File ▸ Mode ▸ %1").arg(Doc::modeMenuLabel(m)));
+        if (!a)
+            continue;
+        a->disconnect();
+        a->setCheckable(true);
+        modeGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, m] { setDocumentMode(m); });
+    }
+    syncMode();
 
     // The discrete zoom steps.
     for (const QString &label : {QStringLiteral("25%"), QStringLiteral("50%"),
@@ -1177,6 +1304,11 @@ QString MainWindow::selectionReadout() const
     return m_selection ? m_selection->text() : QString();
 }
 
+QString MainWindow::pageReadout() const
+{
+    return m_pageLabel ? m_pageLabel->text() : QString();
+}
+
 void MainWindow::updateStatus()
 {
     if (!m_selection)
@@ -1201,9 +1333,28 @@ void MainWindow::updateStatus()
     }
     if (m_pageLabel) {
         const Document &d = m_editor->doc();
-        QString text = d.editingMaster
-                ? tr("Master %1 of %2").arg(d.activePage + 1).arg(d.masters.size())
-                : tr("Page %1 of %2").arg(d.activePage + 1).arg(d.pages.size());
+        // §12.5: in Stopframe mode the Pages section is frame navigation. The
+        // same control over the same pages — a frame *is* a page (FORMATS
+        // §21.1) — so only what it is called changes.
+        QString text;
+        if (d.editingMaster) {
+            text = tr("Master %1 of %2").arg(d.activePage + 1).arg(d.masters.size());
+        } else if (d.mode == Doc::Mode::Stopframe || d.mode == Doc::Mode::Keyframe) {
+            const Page *page = d.page();
+            text = tr("%1 %2 of %3 · %4 ms of %5")
+                           .arg(d.mode == Doc::Mode::Stopframe ? tr("Frame") : tr("Key"))
+                           .arg(d.activePage + 1)
+                           .arg(d.pages.size())
+                           .arg(page ? page->duration : 0)
+                           .arg(Anim::totalDuration(d));
+        } else if (d.mode == Doc::Mode::Presentation) {
+            text = tr("Slide %1 of %2 · %3 ms")
+                           .arg(d.slides.isEmpty() ? 0 : d.activeSlide + 1)
+                           .arg(d.slides.size())
+                           .arg(Anim::presentationDuration(d));
+        } else {
+            text = tr("Page %1 of %2").arg(d.activePage + 1).arg(d.pages.size());
+        }
         // Inside a group, say so: clicking behaves differently and nothing else
         // on screen would tell you why.
         if (const int depth = m_editor->groupContextStack().size())
@@ -1494,6 +1645,122 @@ bool MainWindow::openAutoTrace(const QString &profile)
     setHint(tr("AutoTrace — %1 region(s) as editable curves, over the picture")
                     .arg(group.children.size()));
     return true;
+}
+
+void MainWindow::loadAnimationSample(Doc::Mode mode)
+{
+    Document d = Document::blank();
+    d.mode = mode;
+
+    const auto ball = [&d](qreal x, qreal y, qreal r, const QColor &c) {
+        Node n = Shapes::make(QStringLiteral("ellipse"), QRectF(x, y, r, r));
+        n.id = d.takeId();
+        n.name = QStringLiteral("Ball");
+        n.fill = Paint::solid(c);
+        n.stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+        n.stroke.width = 2;
+        return n;
+    };
+    const auto floorLine = [&d]() {
+        Node n;
+        n.id = d.takeId();
+        n.type = NodeType::Line;
+        n.name = QStringLiteral("Floor");
+        n.t = Geom::translate(60, 700);
+        n.p2 = QPointF(660, 0);
+        n.fill = Paint::none();
+        n.stroke.paint = Paint::solid(QColor(0x8a, 0x93, 0x9e));
+        n.stroke.width = 2;
+        return n;
+    };
+
+    if (mode == Doc::Mode::Presentation) {
+        // One page, three cameras over it: that is what a presentation is
+        // (FORMATS §21.6).
+        Layer &l = d.pages[0].layers[0];
+        l.children.push_back(ball(90, 120, 180, QColor(0x3f, 0x8e, 0xf0)));
+        l.children.push_back(ball(330, 330, 200, QColor(0xf0, 0xa8, 0x3f)));
+        l.children.push_back(ball(140, 560, 160, QColor(0xe0, 0x4f, 0x5f)));
+        l.children.push_back(floorLine());
+        const QRectF page = d.pages[0].rect();
+        const struct
+        {
+            QRectF frame;
+            const char *transition;
+            const char *reveal;
+        } shots[] = {{page, "Cut", "Progressive"},
+                     {QRectF(60, 90, 300, 300), "Pan + Zoom", "All at once"},
+                     {QRectF(300, 300, 360, 360), "Pan + Zoom", "All at once"}};
+        for (int i = 0; i < 3; ++i) {
+            Slide s;
+            s.id = d.takeId();
+            s.name = QStringLiteral("Slide %1").arg(i + 1);
+            s.page = d.pages[0].id;
+            s.camera = Anim::snapToRatio(shots[i].frame, d.slideRatio);
+            s.transition = QString::fromLatin1(shots[i].transition);
+            s.reveal = QString::fromLatin1(shots[i].reveal);
+            s.holdMs = 1500;
+            d.slides.push_back(s);
+        }
+    } else {
+        // A bounce. Stopframe gets six drawn positions; Keyframe gets three
+        // keys and lets the tweening do the rest — which is the difference
+        // between the two modes in one sample.
+        const int frames = mode == Doc::Mode::Keyframe ? 3 : 6;
+        const int ballId = d.takeId();
+        const int floorId = d.takeId();
+        for (int i = 0; i < frames; ++i) {
+            Page p = d.pages.first();
+            if (i > 0) {
+                p = Page();
+                p.id = d.takeId();
+                p.width = d.pages.first().width;
+                p.height = d.pages.first().height;
+                Layer l;
+                l.id = d.takeId();
+                l.name = QStringLiteral("Layer 1");
+                p.layers.push_back(l);
+            }
+            p.name = QStringLiteral("Frame %1").arg(i + 1);
+            p.duration = mode == Doc::Mode::Keyframe ? 500 : 120;
+            p.layers[0].children.clear();
+
+            const qreal u = frames > 1 ? qreal(i) / (frames - 1) : 0;
+            // A parabola, so the drawn frames and the tween describe the same
+            // motion and the two modes are comparable.
+            const qreal x = 90 + u * 420;
+            const qreal drop = 1 - 4 * (u - 0.5) * (u - 0.5);
+            const qreal y = 160 + drop * 420;
+            Node b = ball(x, y, 140, QColor(0x3f, 0x8e, 0xf0));
+            b.id = ballId; // the same id in every frame: that is what tweens
+            Node f = floorLine();
+            f.id = floorId;
+            if (mode == Doc::Mode::Keyframe && i == 0) {
+                b.easing.insert(QStringLiteral("Position"),
+                                Doc::Easing::fromPreset(QStringLiteral("Ease Out")));
+            }
+            p.layers[0].children.push_back(f);
+            p.layers[0].children.push_back(b);
+            if (i == 0)
+                d.pages[0] = p;
+            else
+                d.pages.push_back(p);
+        }
+        d.anim.onionSkin = mode == Doc::Mode::Stopframe;
+    }
+
+    reseedNextId(&d);
+    m_editor->reset(d);
+    syncMode();
+    m_canvas->fitPage();
+    updateTitle();
+    setHint(tr("%1 sample — %2")
+                    .arg(Doc::modeMenuLabel(mode),
+                         mode == Doc::Mode::Presentation
+                                 ? tr("%n slide(s)", nullptr, m_editor->doc().slides.size())
+                                 : tr("%n frame(s), %1 ms", nullptr,
+                                      m_editor->doc().pages.size())
+                                           .arg(Anim::totalDuration(m_editor->doc()))));
 }
 
 void MainWindow::loadSample()
@@ -2089,6 +2356,9 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- the effects row (§7.31) ---
     wireEffectsRow(rowTool);
     syncEffectsRow();
+
+    // --- the Presentation Camera row (§7.32) ---
+    wireCameraRow(rowTool);
     if (rowTool == QLatin1String("pencil")) {
         if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Smoothness"))))
             edit->setText(QString::number(qRound(canvas->pencilSmoothness())));
@@ -2299,6 +2569,340 @@ bool MainWindow::openFilterEffects()
                               .arg(stack.size()));
     syncEffectsRow();
     return true;
+}
+
+// ---------------------------------------------------------- animation (§I) ---
+
+Doc::Mode MainWindow::documentMode() const
+{
+    return m_editor->doc().mode;
+}
+
+void MainWindow::setDocumentMode(Doc::Mode mode)
+{
+    m_editor->setMode(mode);
+    syncMode();
+    // The mode decides which tool makes sense to be holding: a presentation is
+    // aimed with the camera (§14), and nothing else pre-selects a tool.
+    if (mode == Doc::Mode::Presentation)
+        selectTool(QStringLiteral("presentation-camera"));
+    setHint(tr("%1 — %2")
+                    .arg(Doc::modeMenuLabel(mode),
+                         mode == Doc::Mode::Drawing
+                                 ? tr("the bottom dock is collapsed; nothing is animated")
+                                 : tr("the bottom dock carries %1")
+                                           .arg(m_bottom->panelNames().join(
+                                                   QStringLiteral(" · ")))));
+}
+
+void MainWindow::syncMode()
+{
+    const Doc::Mode mode = m_editor->doc().mode;
+    if (m_bottom && m_bottom->mode() != mode)
+        m_bottom->setMode(mode);
+    // The File ▸ Mode ▸ ticks are document state, so they are read back rather
+    // than set once — the trap FORMATS §18.3 is about.
+    for (const Doc::Mode m : {Doc::Mode::Drawing, Doc::Mode::Stopframe, Doc::Mode::Keyframe,
+                              Doc::Mode::Presentation}) {
+        if (QAction *a = menuAction(QStringLiteral("File ▸ Mode ▸ %1").arg(Doc::modeMenuLabel(m))))
+            a->setChecked(m == mode);
+    }
+    m_canvas->update();
+}
+
+bool MainWindow::openPreview()
+{
+    // A Drawing-mode document is one static page, and AnimExport will render it
+    // quite happily — a one-frame GIF of a drawing is a legitimate export. There
+    // is still nothing to *play*, so the preview refuses rather than opening a
+    // transport over a single frame that cannot move.
+    const Doc::Mode mode = m_editor->doc().mode;
+    if (mode == Doc::Mode::Drawing) {
+        setHint(tr("Preview — there is nothing to play: %1 mode has no frames")
+                        .arg(Doc::modeMenuLabel(mode)));
+        return false;
+    }
+    AnimPreview dlg(m_editor->doc(), this);
+    if (dlg.frameCount() == 0) {
+        // The hint says why rather than a window with an apology in it — and a
+        // modal nobody asked for is a modal a script cannot get out of.
+        setHint(tr("Preview — there is nothing to play: this document has no frames"));
+        return false;
+    }
+    setHint(tr("Preview — %1 frames, %2 ms").arg(dlg.frameCount()).arg(dlg.totalMs()));
+    if (studioRunner)
+        studioRunner(&dlg);
+    return true;
+}
+
+bool MainWindow::openFrameProperties()
+{
+    const Page *page = m_editor->doc().page();
+    if (!page) {
+        setHint(tr("Properties — there is no frame"));
+        return false;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Frame Properties"));
+    auto *form = new QFormLayout(&dlg);
+    auto *name = new QLineEdit(page->name, &dlg);
+    auto *duration = new QSpinBox(&dlg);
+    duration->setRange(10, 60000);
+    duration->setSuffix(tr(" ms"));
+    duration->setValue(page->duration);
+    auto *onion = new QSpinBox(&dlg);
+    onion->setRange(0, 10);
+    onion->setValue(m_editor->doc().anim.onionPrev);
+    form->addRow(tr("Name"), name);
+    form->addRow(tr("Duration"), duration);
+    form->addRow(tr("Onion skin frames"), onion);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+
+    if (!studioRunner || !studioRunner(&dlg))
+        return false;
+
+    const int id = page->id;
+    if (name->text() != page->name)
+        m_editor->renamePage(id, name->text());
+    m_editor->setFrameDuration(id, duration->value());
+    AnimSettings a = m_editor->doc().anim;
+    a.onionPrev = onion->value();
+    m_editor->setAnim(a);
+    setHint(tr("%1 — %2 ms").arg(name->text()).arg(duration->value()));
+    return true;
+}
+
+bool MainWindow::openSlideProperties()
+{
+    const Slide *slide = m_editor->activeSlide();
+    if (!slide) {
+        setHint(tr("Edit Slide — there is no slide; aim the camera to make one"));
+        return false;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Edit Slide"));
+    auto *form = new QFormLayout(&dlg);
+    auto *name = new QLineEdit(slide->name, &dlg);
+    auto *transition = new QComboBox(&dlg);
+    transition->addItems({QStringLiteral("Cut"), QStringLiteral("Fade"), QStringLiteral("Pan"),
+                          QStringLiteral("Pan + Zoom")});
+    transition->setCurrentText(slide->transition);
+    auto *transitionMs = new QSpinBox(&dlg);
+    transitionMs->setRange(0, 10000);
+    transitionMs->setSuffix(tr(" ms"));
+    transitionMs->setValue(slide->transitionMs);
+    auto *hold = new QSpinBox(&dlg);
+    hold->setRange(0, 60000);
+    hold->setSuffix(tr(" ms"));
+    hold->setValue(slide->holdMs);
+    auto *reveal = new QComboBox(&dlg);
+    reveal->addItems({QStringLiteral("All at once"), QStringLiteral("Progressive"),
+                      QStringLiteral("Layer by layer")});
+    reveal->setCurrentText(slide->reveal);
+    form->addRow(tr("Name"), name);
+    form->addRow(tr("Transition"), transition);
+    form->addRow(tr("Transition time"), transitionMs);
+    form->addRow(tr("Hold"), hold);
+    form->addRow(tr("Reveal"), reveal);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+
+    if (!studioRunner || !studioRunner(&dlg))
+        return false;
+
+    const QString newName = name->text();
+    const QString newTransition = transition->currentText();
+    const int newTransitionMs = transitionMs->value();
+    const int newHold = hold->value();
+    const QString newReveal = reveal->currentText();
+    m_editor->mutateSlide(slide->id, tr("Edit Slide"), [&](Slide &s) {
+        s.name = newName;
+        s.transition = newTransition;
+        s.transitionMs = newTransitionMs;
+        s.holdMs = newHold;
+        s.reveal = newReveal;
+    });
+    setHint(tr("%1 — %2, hold %3 ms, %4")
+                    .arg(newName, newTransition)
+                    .arg(newHold)
+                    .arg(newReveal));
+    return true;
+}
+
+bool MainWindow::exportGif(const QString &path, qreal scale)
+{
+    AnimExport::Options o;
+    o.scale = scale;
+    const AnimExport::Result r = AnimExport::gif(path, m_editor->doc(), o);
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not export"), r.error);
+        setHint(tr("Animated GIF — %1").arg(r.error));
+        return false;
+    }
+    setHint(tr("Exported %1 — %2 frames at %3 × %4%5")
+                    .arg(QFileInfo(path).fileName())
+                    .arg(r.frames)
+                    .arg(r.frameSize.width())
+                    .arg(r.frameSize.height())
+                    .arg(r.warnings.isEmpty()
+                                 ? QString()
+                                 : QStringLiteral(" — ") + r.warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::exportSequence(const QString &path, qreal scale)
+{
+    AnimExport::Options o;
+    o.scale = scale;
+    const AnimExport::Result r = AnimExport::sequence(path, m_editor->doc(), o);
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not export"), r.error);
+        setHint(tr("Image Sequence — %1").arg(r.error));
+        return false;
+    }
+    setHint(tr("Exported %1 files, %2 to %3")
+                    .arg(r.files.size())
+                    .arg(QFileInfo(r.files.first()).fileName(),
+                         QFileInfo(r.files.last()).fileName()));
+    return true;
+}
+
+bool MainWindow::exportSpriteSheet(const QString &path, qreal scale, int columns)
+{
+    AnimExport::Options o;
+    o.scale = scale;
+    o.columns = columns;
+    const AnimExport::Result r = AnimExport::spriteSheet(path, m_editor->doc(), o);
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not export"), r.error);
+        setHint(tr("Sprite Sheet — %1").arg(r.error));
+        return false;
+    }
+    setHint(tr("Exported %1 — %2 frames of %3 × %4, with %5")
+                    .arg(QFileInfo(path).fileName())
+                    .arg(r.frames)
+                    .arg(r.frameSize.width())
+                    .arg(r.frameSize.height())
+                    .arg(QFileInfo(r.files.last()).fileName()));
+    return true;
+}
+
+void MainWindow::wireCameraRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("presentation-camera"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    Editor *ed = m_editor;
+    if (!bar)
+        return;
+
+    const auto button = [bar](const char *label, const char *member = nullptr) {
+        return qobject_cast<QAbstractButton *>(
+                bar->control(QString::fromUtf8(label),
+                             member ? QString::fromUtf8(member) : QLatin1String("")));
+    };
+    const auto combo = [bar](const char *label) {
+        return qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)));
+    };
+    const auto spin = [bar](const char *label) {
+        return qobject_cast<QSpinBox *>(bar->control(QString::fromUtf8(label)));
+    };
+
+    if (auto *box = combo("Ratio")) {
+        box->setCurrentText(ed->doc().slideRatio);
+        connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+            ed->setSlideRatio(box->itemText(index));
+            setHint(tr("Slide ratio %1 — every camera follows it").arg(box->itemText(index)));
+        });
+    }
+    if (auto *b = button("Insert Slide")) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            ed->addSlide(m_canvas->visibleDocRect());
+            setHint(tr("Insert Slide — %1 slides").arg(ed->doc().slides.size()));
+        });
+    }
+    if (auto *b = button("Delete Slide")) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            if (const Slide *s = ed->activeSlide())
+                ed->deleteSlide(s->id);
+            else
+                setHint(tr("Delete Slide — there is no slide to delete"));
+        });
+    }
+    if (auto *box = combo("Transition")) {
+        if (const Slide *s = ed->activeSlide())
+            box->setCurrentText(s->transition);
+        connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+            const Slide *s = ed->activeSlide();
+            if (!s) {
+                setHint(tr("Transition — there is no slide yet"));
+                return;
+            }
+            const QString name = box->itemText(index);
+            ed->mutateSlide(s->id, tr("Transition"),
+                            [name](Slide &slide) { slide.transition = name; });
+        });
+    }
+    const struct
+    {
+        const char *label;
+        void (*set)(Slide &, int);
+    } times[] = {{"Transition Time", [](Slide &s, int ms) { s.transitionMs = ms; }},
+                 {"Hold Time", [](Slide &s, int ms) { s.holdMs = ms; }}};
+    for (const auto &t : times) {
+        if (auto *box = spin(t.label)) {
+            if (const Slide *s = ed->activeSlide()) {
+                box->setValue(QLatin1String(t.label) == QLatin1String("Hold Time") ? s->holdMs
+                                                                                   : s->transitionMs);
+            }
+            const auto setter = t.set;
+            connect(box, &QSpinBox::valueChanged, this, [ed, setter](int ms) {
+                if (const Slide *s = ed->activeSlide())
+                    ed->mutateSlide(s->id, tr("Slide Timing"),
+                                    [setter, ms](Slide &slide) { setter(slide, ms); });
+            });
+        }
+    }
+    if (auto *box = combo("Reveal")) {
+        if (const Slide *s = ed->activeSlide())
+            box->setCurrentText(s->reveal);
+        connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+            const Slide *s = ed->activeSlide();
+            if (!s)
+                return;
+            const QString name = box->itemText(index);
+            ed->mutateSlide(s->id, tr("Reveal"), [name](Slide &slide) { slide.reveal = name; });
+            setHint(tr("Reveal — %1, %2 step(s)")
+                            .arg(name)
+                            .arg(Anim::revealSteps(ed->doc(), *ed->activeSlide())));
+        });
+    }
+    if (auto *b = button("Loop")) {
+        b->setCheckable(true);
+        b->setChecked(ed->doc().anim.loop);
+        connect(b, &QAbstractButton::toggled, this, [this, ed](bool on) {
+            AnimSettings a = ed->doc().anim;
+            a.loop = on;
+            ed->setAnim(a);
+            setHint(on ? tr("Loop — the presentation starts again at the end")
+                       : tr("Loop off — the presentation stops on the last slide"));
+        });
+    }
+    if (auto *b = button("Preview"))
+        connect(b, &QAbstractButton::clicked, this, [this] { openPreview(); });
+    if (auto *b = button("Export…")) {
+        connect(b, &QAbstractButton::clicked, this, [this] {
+            if (QAction *a = menuAction(QStringLiteral("File ▸ Export ▸ Animated GIF…")))
+                a->trigger();
+        });
+    }
 }
 
 bool MainWindow::openCreateContour()
@@ -3026,7 +3630,7 @@ void MainWindow::editTextWindow()
     lay->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    if (dlg.exec() != QDialog::Accepted)
+    if (!studioRunner(&dlg))
         return;
 
     const QString text = edit->toPlainText();
@@ -3085,7 +3689,7 @@ void MainWindow::characterDialog()
     lay->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    if (dlg.exec() != QDialog::Accepted)
+    if (!studioRunner(&dlg))
         return;
 
     m_canvas->applyTextFormat(tr("Character"), [&](Doc::CharFmt &f) {
@@ -3139,7 +3743,7 @@ void MainWindow::paragraphDialog()
     lay->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    if (dlg.exec() != QDialog::Accepted)
+    if (!studioRunner(&dlg))
         return;
 
     m_canvas->applyTextParaFormat(tr("Paragraph"), [&](Doc::ParaFmt &p) {
@@ -3171,7 +3775,7 @@ void MainWindow::bulletsDialog()
     lay->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    if (dlg.exec() != QDialog::Accepted)
+    if (!studioRunner(&dlg))
         return;
     m_canvas->applyTextParaFormat(tr("Bullets and Numbering"), [kind](Doc::ParaFmt &p) {
         p.bullet = Doc::ParaFmt::Bullet(kind->currentIndex());

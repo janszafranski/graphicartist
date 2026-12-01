@@ -644,6 +644,8 @@ bool Node::operator==(const Node &o) const
         return false;
     if (effects != o.effects || style != o.style)
         return false;
+    if (tween != o.tween || easing != o.easing || actions != o.actions)
+        return false;
     switch (type) {
     case NodeType::Rect:
         if (!qFuzzyCompare(rx + 1, o.rx + 1))
@@ -776,6 +778,144 @@ bool Layer::operator==(const Layer &o) const
             && children == o.children;
 }
 
+// ---------------------------------------------------------------- §I ---
+
+QString modeName(Mode m)
+{
+    switch (m) {
+    case Mode::Drawing:
+        return QStringLiteral("drawing");
+    case Mode::Stopframe:
+        return QStringLiteral("stopframe");
+    case Mode::Keyframe:
+        return QStringLiteral("keyframe");
+    case Mode::Presentation:
+        return QStringLiteral("presentation");
+    }
+    return QStringLiteral("drawing");
+}
+
+bool modeFromName(const QString &name, Mode *out)
+{
+    static const struct
+    {
+        const char *name;
+        Mode mode;
+    } table[] = {{"drawing", Mode::Drawing},
+                 {"stopframe", Mode::Stopframe},
+                 {"keyframe", Mode::Keyframe},
+                 {"presentation", Mode::Presentation}};
+    for (const auto &e : table) {
+        if (name.compare(QLatin1String(e.name), Qt::CaseInsensitive) == 0) {
+            if (out)
+                *out = e.mode;
+            return true;
+        }
+    }
+    return false;
+}
+
+QString modeMenuLabel(Mode m)
+{
+    switch (m) {
+    case Mode::Drawing:
+        return QStringLiteral("Drawing");
+    case Mode::Stopframe:
+        return QStringLiteral("Stopframe Animation");
+    case Mode::Keyframe:
+        return QStringLiteral("Keyframe Animation");
+    case Mode::Presentation:
+        return QStringLiteral("Presentation");
+    }
+    return QStringLiteral("Drawing");
+}
+
+QStringList easingAttributes()
+{
+    // UI-SPEC §10.3's Easing panel Attribute drop, in its order.
+    return {QStringLiteral("Position"),  QStringLiteral("Morph"),
+            QStringLiteral("Scale"),     QStringLiteral("Rotation"),
+            QStringLiteral("Skew"),      QStringLiteral("Colour"),
+            QStringLiteral("Transparency")};
+}
+
+bool Easing::operator==(const Easing &o) const
+{
+    return preset == o.preset && c1 == o.c1 && c2 == o.c2;
+}
+
+QStringList Easing::presets()
+{
+    return {QStringLiteral("Linear"),   QStringLiteral("Ease In"),
+            QStringLiteral("Ease Out"), QStringLiteral("Ease Both"),
+            QStringLiteral("Bounce"),   QStringLiteral("Custom…")};
+}
+
+Easing Easing::fromPreset(const QString &name)
+{
+    Easing e;
+    e.preset = name;
+    if (name.compare(QStringLiteral("Ease In"), Qt::CaseInsensitive) == 0) {
+        e.c1 = QPointF(0.42, 0);
+        e.c2 = QPointF(1, 1);
+    } else if (name.compare(QStringLiteral("Ease Out"), Qt::CaseInsensitive) == 0) {
+        e.c1 = QPointF(0, 0);
+        e.c2 = QPointF(0.58, 1);
+    } else if (name.compare(QStringLiteral("Ease Both"), Qt::CaseInsensitive) == 0) {
+        e.c1 = QPointF(0.42, 0);
+        e.c2 = QPointF(0.58, 1);
+    } else if (name.compare(QStringLiteral("Bounce"), Qt::CaseInsensitive) == 0) {
+        // Not a cubic; at() evaluates it in closed form. The points are what
+        // the panel draws when it shows the envelope read-only.
+        e.c1 = QPointF(0.3, 1.4);
+        e.c2 = QPointF(0.7, 0.9);
+    } else if (name.compare(QStringLiteral("Linear"), Qt::CaseInsensitive) != 0) {
+        // Custom… keeps whatever the envelope was dragged to; a name this
+        // build does not know is Linear rather than an error (FORMATS §21.4).
+        e.preset = name.isEmpty() ? QStringLiteral("Linear") : name;
+    }
+    return e;
+}
+
+qreal Easing::at(qreal t) const
+{
+    t = qBound(0.0, t, 1.0);
+    if (preset.compare(QStringLiteral("Bounce"), Qt::CaseInsensitive) == 0) {
+        // Three decaying bounces onto 1. Closed form, because a cubic cannot
+        // overshoot and come back twice.
+        const qreal n = 7.5625, d = 2.75;
+        qreal u = 1 - t;
+        qreal y;
+        if (u < 1 / d)
+            y = n * u * u;
+        else if (u < 2 / d)
+            y = n * (u -= 1.5 / d) * u + 0.75;
+        else if (u < 2.5 / d)
+            y = n * (u -= 2.25 / d) * u + 0.9375;
+        else
+            y = n * (u -= 2.625 / d) * u + 0.984375;
+        return 1 - y;
+    }
+    if (preset.compare(QStringLiteral("Linear"), Qt::CaseInsensitive) == 0)
+        return t;
+
+    // Solve x(s) = t by bisection, then answer y(s). 24 halvings of [0,1] is
+    // 6e-8 — well inside a pixel at any zoom — and needs no curve inversion.
+    const auto bez = [](qreal a, qreal b, qreal s) {
+        const qreal u = 1 - s;
+        return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s;
+    };
+    qreal lo = 0, hi = 1;
+    for (int i = 0; i < 24; ++i) {
+        const qreal mid = (lo + hi) / 2;
+        if (bez(c1.x(), c2.x(), mid) < t)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return bez(c1.y(), c2.y(), (lo + hi) / 2);
+}
+
 bool Margins::operator==(const Margins &o) const
 {
     return qFuzzyCompare(left + 1, o.left + 1) && qFuzzyCompare(top + 1, o.top + 1)
@@ -787,7 +927,7 @@ bool Page::operator==(const Page &o) const
     return id == o.id && name == o.name && qFuzzyCompare(width + 1, o.width + 1)
             && qFuzzyCompare(height + 1, o.height + 1) && margins == o.margins
             && guides == o.guides && activeLayer == o.activeLayer && layers == o.layers
-            && master == o.master;
+            && master == o.master && duration == o.duration;
 }
 
 bool Grid::operator==(const Grid &o) const
@@ -814,7 +954,21 @@ bool Document::operator==(const Document &o) const
             && drawingScale == o.drawingScale && activePage == o.activePage && grid == o.grid
             && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
-            && assets == o.assets && styles == o.styles;
+            && assets == o.assets && styles == o.styles && mode == o.mode && anim == o.anim
+            && slides == o.slides && slideRatio == o.slideRatio;
+}
+
+bool AnimSettings::operator==(const AnimSettings &o) const
+{
+    return loop == o.loop && onionSkin == o.onionSkin && onionPrev == o.onionPrev
+            && onionNext == o.onionNext && defaultDuration == o.defaultDuration;
+}
+
+bool Slide::operator==(const Slide &o) const
+{
+    return id == o.id && name == o.name && page == o.page && camera == o.camera
+            && transition == o.transition && transitionMs == o.transitionMs
+            && holdMs == o.holdMs && reveal == o.reveal;
 }
 
 bool Style::operator==(const Style &o) const
@@ -948,17 +1102,37 @@ void maxId(const QVector<Node> &nodes, int *out)
 
 NodeRef locate(const Document &d, int id)
 {
-    // Pages first, then masters: a node id is unique across both, so the order
-    // only decides which list is walked first.
+    const auto scan = [&id](const QVector<Page> &list, int pi, bool master) {
+        const Page &p = list.at(pi);
+        for (int li = 0; li < p.layers.size(); ++li) {
+            QVector<int> path;
+            if (locateIn(p.layers.at(li).children, id, &path))
+                return NodeRef{pi, li, master, path};
+        }
+        return NodeRef{};
+    };
+
+    // The page being edited is searched first. Everywhere else an id is unique
+    // across the document and this changes nothing — but a Keyframe animation
+    // deliberately carries the *same* id in every keyframe, which is what makes
+    // an object the same object to tween against (FORMATS §21.3). Without this,
+    // an edit on keyframe 3 would land on keyframe 1.
+    const QVector<Page> &active = d.activeList();
+    const int here = d.activePage;
+    if (here >= 0 && here < active.size()) {
+        const NodeRef r = scan(active, here, d.editingMaster);
+        if (r.isValid())
+            return r;
+    }
     for (int pass = 0; pass < 2; ++pass) {
         const QVector<Page> &list = pass == 0 ? d.pages : d.masters;
+        const bool master = pass == 1;
         for (int pi = 0; pi < list.size(); ++pi) {
-            const Page &p = list.at(pi);
-            for (int li = 0; li < p.layers.size(); ++li) {
-                QVector<int> path;
-                if (locateIn(p.layers.at(li).children, id, &path))
-                    return NodeRef{pi, li, pass == 1, path};
-            }
+            if (master == d.editingMaster && pi == here)
+                continue; // already scanned
+            const NodeRef r = scan(list, pi, master);
+            if (r.isValid())
+                return r;
         }
     }
     return NodeRef{};

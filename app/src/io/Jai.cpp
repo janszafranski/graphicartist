@@ -632,6 +632,31 @@ QJsonObject nodeJson(const Node &n)
         o.insert(QStringLiteral("effects"), effectsJson(n.effects));
     if (!n.style.isEmpty())
         o.insert(QStringLiteral("style"), n.style);
+    // §I. All optional, so a drawing with no animation in it writes nothing new
+    // and an older file reads unchanged (FORMATS §21.8).
+    if (!n.tween)
+        o.insert(QStringLiteral("tween"), false);
+    if (!n.easing.isEmpty()) {
+        QJsonObject easings;
+        for (auto it = n.easing.cbegin(); it != n.easing.cend(); ++it) {
+            easings.insert(it.key(),
+                           QJsonObject{{QStringLiteral("preset"), it->preset},
+                                       {QStringLiteral("c1"),
+                                        QJsonArray{it->c1.x(), it->c1.y()}},
+                                       {QStringLiteral("c2"),
+                                        QJsonArray{it->c2.x(), it->c2.y()}}});
+        }
+        o.insert(QStringLiteral("easing"), easings);
+    }
+    if (!n.actions.isEmpty()) {
+        QJsonArray actions;
+        for (const Doc::Action &a : n.actions) {
+            actions.append(QJsonObject{{QStringLiteral("event"), a.event},
+                                       {QStringLiteral("action"), a.action},
+                                       {QStringLiteral("parameter"), a.parameter}});
+        }
+        o.insert(QStringLiteral("actions"), actions);
+    }
     return o;
 }
 
@@ -712,6 +737,30 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
     n.effects = effectsFrom(o.value(QStringLiteral("effects")).toArray(), warnings);
     n.style = o.value(QStringLiteral("style")).toString();
+    n.tween = o.value(QStringLiteral("tween")).toBool(true);
+    const QJsonObject easings = o.value(QStringLiteral("easing")).toObject();
+    for (auto it = easings.constBegin(); it != easings.constEnd(); ++it) {
+        const QJsonObject eo = it->toObject();
+        // The preset carries the control points for every preset but Custom…,
+        // so a file written by a build with different curves still eases the
+        // way that build meant.
+        Doc::Easing e = Doc::Easing::fromPreset(eo.value(QStringLiteral("preset")).toString());
+        const QJsonArray c1 = eo.value(QStringLiteral("c1")).toArray();
+        const QJsonArray c2 = eo.value(QStringLiteral("c2")).toArray();
+        if (c1.size() == 2)
+            e.c1 = QPointF(c1.at(0).toDouble(), c1.at(1).toDouble());
+        if (c2.size() == 2)
+            e.c2 = QPointF(c2.at(0).toDouble(), c2.at(1).toDouble());
+        n.easing.insert(it.key(), e);
+    }
+    for (const QJsonValue &av : o.value(QStringLiteral("actions")).toArray()) {
+        const QJsonObject ao = av.toObject();
+        Doc::Action a;
+        a.event = ao.value(QStringLiteral("event")).toString();
+        a.action = ao.value(QStringLiteral("action")).toString();
+        a.parameter = ao.value(QStringLiteral("parameter")).toString();
+        n.actions.push_back(a);
+    }
     *out = n;
     return true;
 }
@@ -803,6 +852,8 @@ QJsonObject documentJson(const Document &d)
         }
         po.insert(QStringLiteral("guides"), guides);
         po.insert(QStringLiteral("activeLayer"), p.activeLayer);
+        if (p.duration != 100)
+            po.insert(QStringLiteral("duration"), p.duration);
 
         QJsonArray layers;
         for (const Layer &l : p.layers) {
@@ -837,6 +888,38 @@ QJsonObject documentJson(const Document &d)
         for (const Style &s : d.styles)
             styles.append(styleJson(s));
         o.insert(QStringLiteral("styles"), styles);
+    }
+
+    // §I (FORMATS §21.8). The mode is always written — it is what the window
+    // opens into — and the rest only when there is something to say.
+    o.insert(QStringLiteral("mode"), modeName(d.mode));
+    if (d.anim != Doc::AnimSettings()) {
+        o.insert(QStringLiteral("anim"),
+                 QJsonObject{{QStringLiteral("loop"), d.anim.loop},
+                             {QStringLiteral("onionSkin"), d.anim.onionSkin},
+                             {QStringLiteral("onionPrev"), d.anim.onionPrev},
+                             {QStringLiteral("onionNext"), d.anim.onionNext},
+                             {QStringLiteral("defaultDuration"), d.anim.defaultDuration}});
+    }
+    if (!d.slides.isEmpty()) {
+        QJsonArray slides;
+        for (const Slide &s : d.slides) {
+            slides.append(QJsonObject{
+                    {QStringLiteral("id"), idString(s.id)},
+                    {QStringLiteral("name"), s.name},
+                    {QStringLiteral("page"), idString(s.page)},
+                    {QStringLiteral("camera"),
+                     QJsonObject{{QStringLiteral("x"), s.camera.x()},
+                                 {QStringLiteral("y"), s.camera.y()},
+                                 {QStringLiteral("w"), s.camera.width()},
+                                 {QStringLiteral("h"), s.camera.height()}}},
+                    {QStringLiteral("transition"), s.transition},
+                    {QStringLiteral("transitionMs"), s.transitionMs},
+                    {QStringLiteral("holdMs"), s.holdMs},
+                    {QStringLiteral("reveal"), s.reveal}});
+        }
+        o.insert(QStringLiteral("slides"), slides);
+        o.insert(QStringLiteral("slideRatio"), d.slideRatio);
     }
     return o;
 }
@@ -979,6 +1062,7 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
             p.guides.push_back(guide);
         }
         p.activeLayer = po.value(QStringLiteral("activeLayer")).toInt(0);
+        p.duration = qBound(10, po.value(QStringLiteral("duration")).toInt(100), 60000);
         for (const QJsonValue &lv : po.value(QStringLiteral("layers")).toArray()) {
             const QJsonObject lo = lv.toObject();
             Layer l;
@@ -1002,6 +1086,37 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         d.pages.push_back(pageFrom(pv.toObject()));
     for (const QJsonValue &pv : o.value(QStringLiteral("masters")).toArray())
         d.masters.push_back(pageFrom(pv.toObject()));
+    // §I. Every field is optional, so a file written before §I opens in
+    // Drawing mode with no slides — which is exactly what it was.
+    Doc::modeFromName(o.value(QStringLiteral("mode")).toString(), &d.mode);
+    if (o.contains(QStringLiteral("anim"))) {
+        const QJsonObject ao = o.value(QStringLiteral("anim")).toObject();
+        d.anim.loop = ao.value(QStringLiteral("loop")).toBool(true);
+        d.anim.onionSkin = ao.value(QStringLiteral("onionSkin")).toBool(false);
+        d.anim.onionPrev = qBound(0, ao.value(QStringLiteral("onionPrev")).toInt(1), 10);
+        d.anim.onionNext = qBound(0, ao.value(QStringLiteral("onionNext")).toInt(0), 10);
+        d.anim.defaultDuration =
+                qBound(10, ao.value(QStringLiteral("defaultDuration")).toInt(100), 60000);
+    }
+    for (const QJsonValue &sv : o.value(QStringLiteral("slides")).toArray()) {
+        const QJsonObject so = sv.toObject();
+        Slide slide;
+        slide.id = idValue(so.value(QStringLiteral("id")).toString());
+        slide.name = so.value(QStringLiteral("name")).toString();
+        slide.page = idValue(so.value(QStringLiteral("page")).toString());
+        const QJsonObject c = so.value(QStringLiteral("camera")).toObject();
+        slide.camera = QRectF(c.value(QStringLiteral("x")).toDouble(),
+                              c.value(QStringLiteral("y")).toDouble(),
+                              c.value(QStringLiteral("w")).toDouble(),
+                              c.value(QStringLiteral("h")).toDouble());
+        slide.transition = so.value(QStringLiteral("transition"))
+                                   .toString(QStringLiteral("Pan + Zoom"));
+        slide.transitionMs = qBound(0, so.value(QStringLiteral("transitionMs")).toInt(1000), 10000);
+        slide.holdMs = qBound(0, so.value(QStringLiteral("holdMs")).toInt(2000), 60000);
+        slide.reveal = so.value(QStringLiteral("reveal")).toString(QStringLiteral("All at once"));
+        d.slides.push_back(slide);
+    }
+    d.slideRatio = o.value(QStringLiteral("slideRatio")).toString(QStringLiteral("16:9"));
     for (const QJsonValue &sv : o.value(QStringLiteral("styles")).toArray()) {
         const Style s = styleFrom(sv.toObject(), warnings);
         if (!s.name.isEmpty())

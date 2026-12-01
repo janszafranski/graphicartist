@@ -458,6 +458,62 @@ public:
     /** Switch between editing the pages and editing the masters. View state. */
     void setEditingMaster(bool on);
 
+    // ------------------------------------------------------ animation (§I) ---
+    // UI-SPEC §14's modes and §10.3's Frames, Storyboard, Easing, Actions and
+    // Slides panels. Frames and keyframes are Pages (FORMATS §21.1), so the
+    // three frame commands are the page commands under different labels and
+    // inherit undo rather than re-implementing it.
+
+    /** File ▸ Mode ▸. One undo entry, because it is a document property —
+     *  and it discards nothing, which is what UI-SPEC §14 promises. */
+    void setMode(Doc::Mode m);
+
+    /** Insert ▸ Frame / Keyframe, and the panels' Insert. A new empty frame
+     *  after the current one, carrying the document's default duration. */
+    int addFrame();
+    /** The Frames panel's Clone: this frame again, ready to be nudged. */
+    int cloneFrame();
+    void deleteFrame();
+    void setFrameDuration(int pageId, int ms);
+
+    /** Onion skinning, the loop flag and the default duration. View state, like
+     *  the grid: saved with the document, no undo entry (FORMATS §21.5). */
+    void setAnim(const Doc::AnimSettings &a);
+
+    /** Storyboard's Run Forward / Backward: copy every object the neighbouring
+     *  keyframe does not have into it, **keeping its id**, which is what makes
+     *  it the same object to tween against. Returns how many were copied. */
+    int runObjects(bool forward);
+
+    /** The Storyboard panel's per-object Tween toggle. */
+    void setSelectionTween(bool on);
+    bool selectionTweens() const;
+
+    /** The Easing panel: the envelope for one attribute of the selection, for
+     *  the segment that starts at the current keyframe. */
+    void setSelectionEasing(const QString &attribute, const Doc::Easing &e);
+    Doc::Easing selectionEasing(const QString &attribute) const;
+
+    /** The Actions panel. Stored, never fired (FORMATS §21.9). */
+    QVector<Doc::Action> selectionActions() const;
+    void addAction(const Doc::Action &a);
+    void removeAction(int index);
+
+    // ------------------------------------------------------------- slides ---
+    // A slide is a camera over the drawing, not a page (FORMATS §21.6).
+
+    /** §7.32's Insert Slide. @a camera is snapped to the document's ratio. */
+    int addSlide(const QRectF &camera);
+    void deleteSlide(int slideId);
+    void moveSlide(int slideId, int delta);
+    /** View state: which slide the camera tool is editing. No undo entry. */
+    void setActiveSlide(int index);
+    void mutateSlide(int slideId, const QString &what,
+                     const std::function<void(Doc::Slide &)> &fn);
+    /** The active slide, or nullptr when there is none. */
+    const Doc::Slide *activeSlide() const;
+    void setSlideRatio(const QString &ratio);
+
     // ---------------------------------------------------- group context ---
 
     /** Arrange ▸ Enter Group: the selected group becomes the context, so

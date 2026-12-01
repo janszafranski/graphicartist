@@ -63,6 +63,7 @@ set(APP_SOURCES
     src/Controls.h src/Controls.cpp
     src/ColourWidgets.h src/ColourWidgets.cpp
     src/DocWidgets.h src/DocWidgets.cpp
+    src/AnimWidgets.h src/AnimWidgets.cpp
     src/ContextBar.h src/ContextBar.cpp
     src/Studios.h src/Studios.cpp
     src/FxDialog.h src/FxDialog.cpp
@@ -70,6 +71,7 @@ set(APP_SOURCES
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Effects.h src/doc/Effects.cpp
     src/doc/Doc.h src/doc/Doc.cpp
+    src/doc/Anim.h src/doc/Anim.cpp
     src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Raster.h src/doc/Raster.cpp
@@ -84,9 +86,13 @@ set(APP_SOURCES
     src/render/Snapping.h src/render/Snapping.cpp
     src/io/Zip.h src/io/Zip.cpp
     src/io/Jai.h src/io/Jai.cpp
+    src/io/Gif.h src/io/Gif.cpp
+    src/io/AnimExport.h src/io/AnimExport.cpp
     src/io/Svg.h src/io/Svg.cpp
     src/CanvasView.h src/CanvasView.cpp
+    src/PanelHost.h
     src/StudioDock.h src/StudioDock.cpp
+    src/BottomDock.h src/BottomDock.cpp
     src/Panels.h src/Panels.cpp
     src/MainWindow.h src/MainWindow.cpp)
 

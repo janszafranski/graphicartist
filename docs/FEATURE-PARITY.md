@@ -141,10 +141,10 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## I. Animation `P7`
 
-- [ ] Stopframe mode: Frames panel, onion skinning, frame duration, duplicate/insert frames (p. 143)
-- [ ] Keyframe mode: Storyboard panel, timeline, per-object keyframes, tweening, Easing panel with editable curves (p. 147)
-- [ ] Presentation Camera: slide-by-slide pan/zoom, transitions, progressive and layer-by-layer reveals, preset slide layouts (p. 168)
-- [ ] Export animation: GIF, video, image sequence, sprite sheet (p. 151)
+- [x] Stopframe mode: Frames panel, onion skinning, frame duration, duplicate/insert frames (p. 143) — onion skinning draws the neighbours at a reducing opacity rather than tinting them red and green (FORMATS §21.10); it is chrome, so it never reaches the export
+- [ ] Keyframe mode: Storyboard panel, timeline, per-object keyframes, tweening, Easing panel with editable curves (p. 147) — the Storyboard and its keyframe strip, tweening with the per-object Tween toggle, and the Easing panel with a draggable envelope are all in and driven; keyframes are still whole-document, so **per-object keyframes** (an object keyed at a time no keyframe sits on) are not, and the box stays open (FORMATS §21.10)
+- [ ] Presentation Camera: slide-by-slide pan/zoom, transitions, progressive and layer-by-layer reveals, preset slide layouts (p. 168) — the camera, the four transitions, and both progressive and layer-by-layer reveals are in and driven; g. 168's **preset slide layouts** are not, so the box stays open
+- [ ] Export animation: GIF, video, image sequence, sprite sheet (p. 151) — GIF (our own LZW encoder, checked by decoding our bytes with Qt's reader), the zero-padded image sequence and the sprite sheet with its JSON timings are all in; **video** is not, because it needs an encoder this build does not link, and it says so rather than writing a file that is not what it claims
 
 ## J. Print, publish, share `P1` core / `P8` full
 

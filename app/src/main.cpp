@@ -5,6 +5,9 @@
 //   illustration --theme dark                 dark theme
 //   illustration --tool pencil                start with a tool selected
 //   illustration --sample                     open with a drawing in it
+//   illustration --mode stopframe             a document mode (§14); with
+//                                             --sample, its animation sample
+//   illustration --frame 3                    show frame 3 of an animation
 //   illustration --panel Colour               raise a Studio panel
 //   illustration --size 1440x900              window size
 //   illustration --screenshot out.png         render, save, exit (works headless
@@ -17,11 +20,14 @@
 
 #include "Controls.h"
 #include "IconLoader.h"
+#include "BottomDock.h"
 #include "MainWindow.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
+#include "doc/Doc.h"
+#include "doc/Editor.h"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -181,6 +187,13 @@ int main(int argc, char **argv)
                                      QStringLiteral("Print every selectable tool id."));
     const QCommandLineOption sampleOpt({QStringLiteral("sample")},
                                        QStringLiteral("Open with a sample drawing."));
+    const QCommandLineOption modeOpt({QStringLiteral("mode")},
+                                     QStringLiteral("Document mode: drawing, stopframe, "
+                                                    "keyframe or presentation."),
+                                     QStringLiteral("name"));
+    const QCommandLineOption frameOpt({QStringLiteral("frame")},
+                                      QStringLiteral("Show frame N of an animation (1-based)."),
+                                      QStringLiteral("n"));
     const QCommandLineOption panelOpt({QStringLiteral("panel")},
                                       QStringLiteral("Raise a Studio panel, e.g. Colour."),
                                       QStringLiteral("name"));
@@ -192,6 +205,8 @@ int main(int argc, char **argv)
     parser.addOption(reportOpt);
     parser.addOption(listOpt);
     parser.addOption(sampleOpt);
+    parser.addOption(modeOpt);
+    parser.addOption(frameOpt);
     parser.addOption(panelOpt);
     parser.process(app);
 
@@ -239,8 +254,31 @@ int main(int argc, char **argv)
     window.show();
     // After show(): fitting the page to the canvas needs the canvas to have a
     // size, which it does not have until the window is laid out.
-    if (parser.isSet(sampleOpt))
-        window.loadSample();
+    Doc::Mode mode = Doc::Mode::Drawing;
+    const bool haveMode = parser.isSet(modeOpt)
+            && Doc::modeFromName(parser.value(modeOpt), &mode);
+    if (parser.isSet(modeOpt) && !haveMode) {
+        err() << QStringLiteral("unknown mode \"%1\"; try drawing, stopframe, keyframe or "
+                                "presentation\n")
+                         .arg(parser.value(modeOpt))
+              << Qt::flush;
+        return 2;
+    }
+    if (parser.isSet(sampleOpt)) {
+        // --sample with a mode gets the animation sample for it: a stopframe
+        // document full of pages is what a screenshot of the Frames panel
+        // needs, and the drawing sample has one page.
+        if (haveMode && mode != Doc::Mode::Drawing)
+            window.loadAnimationSample(mode);
+        else
+            window.loadSample();
+    } else if (haveMode) {
+        window.setDocumentMode(mode);
+    }
+    if (haveMode && parser.isSet(sampleOpt) && mode != Doc::Mode::Drawing)
+        window.bottomDock()->setCollapsed(false);
+    if (parser.isSet(frameOpt))
+        window.editor()->setActivePage(parser.value(frameOpt).toInt() - 1);
     if (parser.isSet(panelOpt) && !window.studio()->showPanel(parser.value(panelOpt))) {
         err() << QStringLiteral("unknown panel \"%1\"\n").arg(parser.value(panelOpt))
               << Qt::flush;
@@ -252,6 +290,14 @@ int main(int argc, char **argv)
         for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars())
             window.selectTool(t.tool);
         window.selectTool(QStringLiteral("pointer"));
+        // And every panel, both docks: a control with no icon in a panel
+        // nobody opened is still a gap in the icon set.
+        for (const QString &name : window.studio()->panelNames())
+            window.studio()->panelWidget(name);
+        for (const UiSpec::DockBottom &b : UiSpec::dockBottom()) {
+            for (const QString &name : b.tabs)
+                window.bottomDock()->panelWidget(name);
+        }
         printReport();
         return 0;
     }

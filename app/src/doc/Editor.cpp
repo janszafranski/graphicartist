@@ -3,11 +3,13 @@
 #include "Raster.h"
 #include "Styles.h"
 #include "TextLayout.h"
+#include "Anim.h"
 #include "Trace.h"
 
 #include <QFileInfo>
 #include <QImage>
 #include <QPainterPathStroker>
+#include <QSet>
 #include <QUndoCommand>
 #include <QtMath>
 
@@ -2484,30 +2486,43 @@ void Editor::moveSelectionToLayer(int layerId)
 
 // ------------------------------------------------------------------ pages ---
 
+namespace {
+
+/** A new empty page after the active one, matching the one you are on: size,
+ *  margins and master. Shared by Add Page and Add Frame, which differ only in
+ *  what they call it and whether they set a duration (FORMATS §21.1). */
+int insertPageAfterActive(Document &d, const QString &name, int duration)
+{
+    QVector<Page> &list = d.activeList();
+    const Page *from = d.page();
+    Page p;
+    p.id = d.takeId();
+    if (from) {
+        p.width = from->width;
+        p.height = from->height;
+        p.margins = from->margins;
+        p.master = from->master;
+    }
+    p.name = name.isEmpty() ? QStringLiteral("Page %1").arg(list.size() + 1) : name;
+    if (duration > 0)
+        p.duration = qBound(10, duration, 60000);
+    Layer l;
+    l.id = d.takeId();
+    l.name = QStringLiteral("Layer 1");
+    p.layers.push_back(l);
+    const int at = qBound(0, d.activePage + 1, list.size());
+    list.insert(at, p);
+    d.activePage = at;
+    return p.id;
+}
+
+} // namespace
+
 int Editor::addPage()
 {
     int made = 0;
     apply(QStringLiteral("Add Page"), QString(), [&](Document &d, QVector<int> &) {
-        QVector<Page> &list = d.activeList();
-        const Page *from = d.page();
-        Page p;
-        p.id = d.takeId();
-        if (from) {
-            // A new page matches the one you are on: size, margins and master.
-            p.width = from->width;
-            p.height = from->height;
-            p.margins = from->margins;
-            p.master = from->master;
-        }
-        p.name = QStringLiteral("Page %1").arg(list.size() + 1);
-        Layer l;
-        l.id = d.takeId();
-        l.name = QStringLiteral("Layer 1");
-        p.layers.push_back(l);
-        const int at = qBound(0, d.activePage + 1, list.size());
-        list.insert(at, p);
-        d.activePage = at;
-        made = p.id;
+        made = insertPageAfterActive(d, QString(), 0);
     });
     return made;
 }
@@ -2652,6 +2667,278 @@ void Editor::assignMaster(int masterId)
         if (masterId != 0 && !d.masterById(masterId))
             return;
         p->master = masterId;
+    });
+}
+
+// ------------------------------------------------------------ animation (§I) ---
+
+void Editor::setMode(Mode m)
+{
+    if (m_state.doc.mode == m)
+        return;
+    apply(QStringLiteral("Change Mode"), QString(), [m](Document &d, QVector<int> &) {
+        d.mode = m;
+        // Entering Presentation mode with no slides gets one framing the page,
+        // because a mode whose only panel is empty looks broken rather than new.
+        if (m == Mode::Presentation && d.slides.isEmpty()) {
+            Slide s;
+            s.id = d.takeId();
+            s.name = QStringLiteral("Slide 1");
+            s.page = d.pages.isEmpty() ? 0 : d.pages.first().id;
+            s.camera = Anim::defaultCamera(d);
+            s.transition = QStringLiteral("Cut"); // nothing to pan from
+            d.slides.push_back(s);
+        }
+    });
+}
+
+int Editor::addFrame()
+{
+    int made = 0;
+    apply(QStringLiteral("Add Frame"), QString(), [&](Document &d, QVector<int> &) {
+        made = insertPageAfterActive(d, QStringLiteral("Frame %1").arg(d.pages.size() + 1),
+                                     d.anim.defaultDuration);
+    });
+    return made;
+}
+
+int Editor::cloneFrame()
+{
+    const Page *here = m_state.doc.page();
+    return here ? duplicatePage(here->id) : 0;
+}
+
+void Editor::deleteFrame()
+{
+    if (const Page *here = m_state.doc.page())
+        deletePage(here->id);
+}
+
+void Editor::setFrameDuration(int pageId, int ms)
+{
+    const int clamped = qBound(10, ms, 60000);
+    apply(QStringLiteral("Frame Duration"), QStringLiteral("frame-duration-%1").arg(pageId),
+          [pageId, clamped](Document &d, QVector<int> &) {
+              for (Page &p : d.pages) {
+                  if (p.id == pageId)
+                      p.duration = clamped;
+              }
+          });
+}
+
+void Editor::setAnim(const Doc::AnimSettings &a)
+{
+    if (m_state.doc.anim == a)
+        return;
+    m_state.doc.anim = a;
+    Q_EMIT changed();
+}
+
+int Editor::runObjects(bool forward)
+{
+    int copied = 0;
+    const int from = m_state.doc.activePage;
+    const int to = from + (forward ? 1 : -1);
+    if (to < 0 || to >= m_state.doc.pages.size())
+        return 0;
+
+    apply(forward ? QStringLiteral("Run Forward") : QStringLiteral("Run Backward"), QString(),
+          [&](Document &d, QVector<int> &) {
+              const Page source = d.pages.at(from);
+              Page &target = d.pages[to];
+              QSet<int> present;
+              for (const Layer &l : target.layers) {
+                  for (const Node &n : l.children)
+                      present.insert(n.id);
+              }
+              for (int li = 0; li < source.layers.size(); ++li) {
+                  const Layer &sl = source.layers.at(li);
+                  // Match the layer by name, not by index: a keyframe can have
+                  // had a layer inserted without the run going to the wrong one.
+                  Layer *tl = nullptr;
+                  for (Layer &candidate : target.layers) {
+                      if (candidate.name == sl.name)
+                          tl = &candidate;
+                  }
+                  if (!tl) {
+                      Layer made;
+                      made.id = d.takeId();
+                      made.name = sl.name;
+                      target.layers.push_back(made);
+                      tl = &target.layers.last();
+                  }
+                  for (const Node &n : sl.children) {
+                      if (present.contains(n.id))
+                          continue;
+                      // The id is deliberately kept: that is what makes this
+                      // the same object to tween against (FORMATS §21.3).
+                      tl->children.push_back(n);
+                      ++copied;
+                  }
+              }
+          });
+    return copied;
+}
+
+void Editor::setSelectionTween(bool on)
+{
+    mutateSelectedTop(on ? QStringLiteral("Tween On") : QStringLiteral("Tween Off"), QString(),
+                      [on](Node &n) { n.tween = on; });
+}
+
+bool Editor::selectionTweens() const
+{
+    const Node *n = firstSelected();
+    return n ? n->tween : true;
+}
+
+void Editor::setSelectionEasing(const QString &attribute, const Doc::Easing &e)
+{
+    mutateSelectedTop(QStringLiteral("Easing"), QString(), [&attribute, e](Node &n) {
+        if (e.preset.compare(QStringLiteral("Linear"), Qt::CaseInsensitive) == 0)
+            n.easing.remove(attribute); // linear is the absence of an entry
+        else
+            n.easing.insert(attribute, e);
+    });
+}
+
+Doc::Easing Editor::selectionEasing(const QString &attribute) const
+{
+    const Node *n = firstSelected();
+    if (!n)
+        return Doc::Easing();
+    return n->easing.value(attribute, Doc::Easing());
+}
+
+QVector<Doc::Action> Editor::selectionActions() const
+{
+    const Node *n = firstSelected();
+    return n ? n->actions : QVector<Doc::Action>();
+}
+
+void Editor::addAction(const Doc::Action &a)
+{
+    mutateSelectedTop(QStringLiteral("Add Action"), QString(),
+                      [a](Node &n) { n.actions.push_back(a); });
+}
+
+void Editor::removeAction(int index)
+{
+    mutateSelectedTop(QStringLiteral("Delete Action"), QString(), [index](Node &n) {
+        if (index >= 0 && index < n.actions.size())
+            n.actions.removeAt(index);
+    });
+}
+
+// ------------------------------------------------------------------ slides ---
+
+namespace {
+
+int slideIndexById(const QVector<Slide> &list, int id)
+{
+    for (int i = 0; i < list.size(); ++i) {
+        if (list.at(i).id == id)
+            return i;
+    }
+    return -1;
+}
+
+} // namespace
+
+int Editor::addSlide(const QRectF &camera)
+{
+    int made = 0;
+    apply(QStringLiteral("Insert Slide"), QString(), [&](Document &d, QVector<int> &) {
+        Slide s;
+        s.id = d.takeId();
+        s.name = QStringLiteral("Slide %1").arg(d.slides.size() + 1);
+        s.page = d.page() ? d.page()->id : 0;
+        s.camera = camera.isEmpty() ? Anim::defaultCamera(d)
+                                    : Anim::snapToRatio(camera, d.slideRatio);
+        if (!d.slides.isEmpty()) {
+            // A new slide inherits the one before it, which is what a
+            // presentation being built up a slide at a time wants.
+            const Slide &prev = d.slides.last();
+            s.transition = prev.transition;
+            s.transitionMs = prev.transitionMs;
+            s.holdMs = prev.holdMs;
+            s.reveal = prev.reveal;
+        }
+        const int at = qBound(0, d.activeSlide + 1, d.slides.size());
+        d.slides.insert(at, s);
+        d.activeSlide = at;
+        made = s.id;
+    });
+    return made;
+}
+
+void Editor::deleteSlide(int slideId)
+{
+    apply(QStringLiteral("Delete Slide"), QString(), [slideId](Document &d, QVector<int> &) {
+        const int i = slideIndexById(d.slides, slideId);
+        if (i < 0)
+            return;
+        d.slides.removeAt(i);
+        d.activeSlide = qBound(0, i >= d.slides.size() ? d.slides.size() - 1 : i,
+                               qMax(0, d.slides.size() - 1));
+    });
+}
+
+void Editor::moveSlide(int slideId, int delta)
+{
+    if (delta == 0)
+        return;
+    apply(QStringLiteral("Move Slide"), QString(), [slideId, delta](Document &d, QVector<int> &) {
+        const int i = slideIndexById(d.slides, slideId);
+        if (i < 0)
+            return;
+        const int to = qBound(0, i + delta, d.slides.size() - 1);
+        if (to == i)
+            return;
+        d.slides.move(i, to);
+        if (d.activeSlide == i)
+            d.activeSlide = to;
+    });
+}
+
+void Editor::setActiveSlide(int index)
+{
+    if (index < 0 || index >= m_state.doc.slides.size() || index == m_state.doc.activeSlide)
+        return;
+    m_state.doc.activeSlide = index;
+    Q_EMIT changed();
+}
+
+void Editor::mutateSlide(int slideId, const QString &what,
+                         const std::function<void(Slide &)> &fn)
+{
+    apply(what, QString(), [slideId, &fn](Document &d, QVector<int> &) {
+        const int i = slideIndexById(d.slides, slideId);
+        if (i < 0)
+            return;
+        fn(d.slides[i]);
+        d.slides[i].camera = Anim::snapToRatio(d.slides[i].camera, d.slideRatio);
+    });
+}
+
+const Slide *Editor::activeSlide() const
+{
+    const Document &d = m_state.doc;
+    if (d.slides.isEmpty())
+        return nullptr;
+    return &d.slides.at(qBound(0, d.activeSlide, d.slides.size() - 1));
+}
+
+void Editor::setSlideRatio(const QString &ratio)
+{
+    if (m_state.doc.slideRatio == ratio)
+        return;
+    apply(QStringLiteral("Slide Ratio"), QString(), [ratio](Document &d, QVector<int> &) {
+        d.slideRatio = ratio;
+        // Every camera follows the ratio, or the strip's thumbnails and the
+        // export would disagree about the shape of a slide.
+        for (Slide &s : d.slides)
+            s.camera = Anim::snapToRatio(s.camera, ratio);
     });
 }
 

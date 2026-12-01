@@ -1,6 +1,7 @@
 #include "Controls.h"
 
 #include "ColourWidgets.h"
+#include "AnimWidgets.h"
 #include "DocWidgets.h"
 #include "IconLoader.h"
 #include "Tokens.h"
@@ -476,7 +477,17 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
     }();
 
     if (t == QLatin1String("label")) {
-        auto *l = fieldLabel(c.label, parent);
+        // Tagged like every other control: a `label` is read-only, not
+        // write-only — §10.3's Total duration is a label whose whole job is to
+        // be set from the document. Untagged, it was unreachable by spec label
+        // and invisible to the coverage test, exactly as `gallery` was (§G).
+        auto *l = tag(fieldLabel(c.label, parent), c.label);
+        // A label's text arrives from the document long after the panel was
+        // built, so the column it sits in was sized when it was still empty.
+        // The bottom dock turns its horizontal scrollbar off, so an unwrapped
+        // summary is not merely narrow — it is cut off with no way to reach the
+        // rest of it. Wrapping is what a read-only line of prose wants anyway.
+        l->setWordWrap(true);
         l->setToolTip(tip);
         return l;
     }
@@ -485,8 +496,14 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         auto *w = tag(row(parent, 0), c.label);
         const QString iconId = c.icon.isEmpty() ? iconForLabel(c.label) : c.icon;
         const QStringList members = memberNames(c);
+        // A run of buttons takes one icon per member, exactly as a `radio` run
+        // does: "Insert / Clone / Delete" is three different operations, and
+        // showing the same glyph three times says the opposite. Falls back to
+        // the whole control's icon, then to initials.
+        const QStringList memberIcons = n > 1 ? radioIcons(c.label, members) : QStringList();
         for (int i = 0; i < n; ++i) {
-            auto *b = glyphButton(c.label, iconId, t == QLatin1String("tgl"), w,
+            const QString glyph = memberIcons.value(i).isEmpty() ? iconId : memberIcons.at(i);
+            auto *b = glyphButton(c.label, glyph, t == QLatin1String("tgl"), w,
                                   n > 1 ? members.value(i) : QString());
             tag(b, c.label, n > 1 ? members.value(i) : QString());
             b->setToolTip(tip);
@@ -718,6 +735,24 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
         return tag(new PageList(panelCellSize(c), parent), c.label);
     if (t == QLatin1String("anchor"))
         return tag(new AnchorPad(parent), c.label);
+
+    // §I's three strips are one widget over different things, so they are
+    // matched on the label the spec gives each (FORMATS §21.1).
+    if (t == QLatin1String("strip")) {
+        const struct
+        {
+            const char *label;
+            FrameStrip::Kind kind;
+        } strips[] = {{"Frame strip", FrameStrip::Kind::Frames},
+                      {"Keyframe strip", FrameStrip::Kind::Keyframes},
+                      {"Slide strip", FrameStrip::Kind::Slides}};
+        for (const auto &s : strips) {
+            if (c.label.compare(QLatin1String(s.label), Qt::CaseInsensitive) == 0)
+                return tag(new FrameStrip(s.kind, panelCellSize(c), parent), c.label);
+        }
+    }
+    if (t == QLatin1String("curve"))
+        return tag(new EasingCurve(parent), c.label);
 
     // The Styles gallery renders whole objects, not paints, so it is its own
     // widget — matched on the panel as well as the label, because Brushes and

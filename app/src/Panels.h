@@ -10,8 +10,10 @@
 
 #include <functional>
 
+class BottomDock;
 class CanvasView;
 class Editor;
+class PanelHost;
 class StudioDock;
 class QWidget;
 
@@ -32,6 +34,11 @@ class Panels : public QObject
     Q_OBJECT
 public:
     Panels(Editor *editor, CanvasView *canvas, StudioDock *dock, QObject *parent = nullptr);
+
+    /** The bottom dock, once the window has built it. §10.1 puts five panels
+     *  there rather than in the Studio dock, and they are wired by exactly the
+     *  same rules — which is what PanelHost is for. */
+    void setBottomDock(BottomDock *bottom);
 
     /** Give one freshly built panel body its behaviour. */
     void wire(const QString &panel, QWidget *body);
@@ -58,8 +65,19 @@ public:
      *  than a second copy of the command — the rule the standard toolbar
      *  already follows (§4). The argument is a spec menu path. */
     std::function<void(QString)> onMenuCommand;
+    /** §I: the Preview button, and the two Properties dialogs. The window owns
+     *  all three — a panel does not open a window of its own. */
+    std::function<void()> onPreviewAnimation;
+    std::function<void()> onFrameProperties;
+    std::function<void()> onSlideProperties;
 
 private:
+    /** Whichever dock carries @a panel right now, or nullptr. */
+    PanelHost *hostFor(const QString &panel) const;
+    /** A control by panel and spec label, from either dock. */
+    QWidget *control(const QString &panel, const QString &label,
+                     const QString &member = QString()) const;
+
     // The one rule for where a colour goes: the front swatch of the pair, or
     // both when they are linked.
     void applyPaint(const Doc::Paint &p);
@@ -76,6 +94,7 @@ private:
     Editor *m_editor;
     CanvasView *m_canvas;
     StudioDock *m_dock;
+    BottomDock *m_bottom = nullptr;
 
     bool m_fillActive = true;
     bool m_linked = false;
@@ -99,6 +118,9 @@ private:
     QString m_styleCategory;
     QString m_styleSubcategory;
     int m_rotateStep = 90; // the Arrange panel's Rotate split button
+    // The Easing panel's Attribute drop. Panel state: which of the seven
+    // attributes the envelope is editing.
+    QString m_easingAttribute = QStringLiteral("Position");
 
     QStringList m_wired;
     QHash<QString, QStringList> m_claimed;

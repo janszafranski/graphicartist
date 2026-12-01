@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Tokens.h"
+#include "doc/Doc.h"
 
 #include <QHash>
 #include <QDialog>
@@ -10,6 +11,7 @@
 
 #include <functional>
 
+class BottomDock;
 class CanvasView;
 class ContextBar;
 class Editor;
@@ -55,6 +57,32 @@ public:
     bool exportSvg(const QString &path);
     bool importSvg(const QString &path);
 
+    // ----------------------------------------------------- animation (§I) ---
+    // UI-SPEC §14's modes, §10.3's five bottom-dock panels and File ▸ Export ▸.
+
+    /** File ▸ Mode ▸ — and what File ▸ New ▸ Stopframe Animation opens into.
+     *  Switches the bottom dock to the panels §10.1 gives the mode and leaves
+     *  every object where it was. */
+    void setDocumentMode(Doc::Mode mode);
+    Doc::Mode documentMode() const;
+
+    /** The preview window (g. 146): the animation played at its own durations.
+     *  Returns false when the document has no frames to play. */
+    bool openPreview();
+
+    /** The Frames panel's Properties… (g. 144) and the Slides panel's Edit
+     *  Slide… (g. 172). Both run through studioRunner, so a test can drive
+     *  them. */
+    bool openFrameProperties();
+    bool openSlideProperties();
+
+    /** File ▸ Export ▸ Animated GIF… / Image Sequence… / Sprite Sheet…. Each
+     *  takes the path and renders the document's own frames; @a scale is 1 for
+     *  the page at 96dpi. */
+    bool exportGif(const QString &path, qreal scale = 1.0);
+    bool exportSequence(const QString &path, qreal scale = 1.0);
+    bool exportSpriteSheet(const QString &path, qreal scale = 1.0, int columns = 0);
+
     // ------------------------------------------------------------ pictures ---
     // UI-SPEC §7.30, §8's Picture overlay and §13's three raster studios.
 
@@ -79,16 +107,26 @@ public:
      *  button. Returns false when nothing is selected or it was cancelled. */
     bool openCreateContour();
 
-    /** How the window asks for picture files, and how it runs a modal studio.
+    /** How the window asks for picture files, and how it runs a modal dialog.
      *  Both are replaceable so the GUI test can drive Insert ▸ Picture… and
-     *  all three studios without a modal dialog blocking the run — a studio
-     *  that can only be driven by a human hand is a studio with no test. */
+     *  every modal the window owns without one blocking the run — a dialog
+     *  that can only be driven by a human hand is a dialog with no test.
+     *
+     *  Every `QDialog` this window opens goes through studioRunner. Nothing
+     *  calls `exec()` directly, because offscreen there is nobody to close it:
+     *  one unrouted modal hangs the whole suite until ctest's timeout instead
+     *  of failing one case. */
     std::function<QStringList()> pictureChooser;
     std::function<bool(QDialog *)> studioRunner;
 
     /** A handful of shapes, for screenshots and for the smoke test: the window
      *  with an empty page proves less than the window with a drawing in it. */
     void loadSample();
+
+    /** A sample animation in @a mode — a bounce in six drawn frames, the same
+     *  bounce in three keyframes, or one drawing under three slide cameras.
+     *  For `--sample --mode`, the screenshots and the GUI test. */
+    void loadAnimationSample(Doc::Mode mode);
 
     // Read-only handles on the window's own state. The smoke test in
     // app/tests drives the window through real input and then asks it what
@@ -97,6 +135,7 @@ public:
     QToolButton *toolButton(const QString &slotId) const { return m_toolButtons.value(slotId); }
     ContextBar *contextToolbar() const { return m_contextToolbar; }
     StudioDock *studio() const { return m_studio; }
+    BottomDock *bottomDock() const { return m_bottom; }
     Panels *panels() const { return m_panels; }
     CanvasView *canvas() const { return m_canvas; }
     QAction *menuAction(const QString &path) const { return m_actions.value(path); }
@@ -107,6 +146,9 @@ public:
     QString statusToolName() const;
     QString pointerReadout() const;
     QString selectionReadout() const;
+    /** The status bar's page section — frame navigation in an animation
+     *  (§12.5), so the test can tell which it is showing. */
+    QString pageReadout() const;
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -131,6 +173,12 @@ private:
     bool confirmDiscard();
     /** The §7.30 and §7.20 rows, and §8's Picture overlay. */
     void wirePictureRows(const QString &rowTool);
+    /** §7.32's Presentation Camera row. */
+    void wireCameraRow(const QString &rowTool);
+    /** Put the bottom dock, the status bar's frame navigation and the File ▸
+     *  Mode ▸ ticks in step with the document's mode. */
+    void syncMode();
+
     /** §8: which selection-type overlay applies right now, or empty. */
     QString overlayForSelection() const;
     /** The picture under the studio buttons, with its decoded source. 0 when
@@ -174,6 +222,7 @@ private:
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
     StudioDock *m_studio = nullptr;
+    BottomDock *m_bottom = nullptr;
     Panels *m_panels = nullptr;
     ContextBar *m_contextToolbar = nullptr;
     QLabel *m_hint = nullptr;

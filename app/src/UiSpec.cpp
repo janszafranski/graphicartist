@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 namespace {
 
@@ -14,6 +15,7 @@ QVector<UiSpec::ToolSlot> g_drawing;
 QVector<UiSpec::ContextToolbar> g_context;
 QVector<UiSpec::SelectionOverlay> g_overlays;
 QVector<UiSpec::DockGroup> g_dockGroups;
+QVector<UiSpec::DockBottom> g_dockBottom;
 QVector<UiSpec::Panel> g_panels;
 
 QString str(const QJsonObject &o, const char *key)
@@ -158,6 +160,21 @@ bool load(QString *error)
             g.tabs << t.toString();
         g_dockGroups.push_back(g);
     }
+    for (const QJsonValue &v : dock.value(QStringLiteral("bottom")).toArray()) {
+        const QJsonObject o = v.toObject();
+        DockBottom b;
+        b.mode = str(o, "mode");
+        for (const QJsonValue &t : o.value(QStringLiteral("tabs")).toArray())
+            b.tabs << t.toString();
+        // "open, 140" / "collapsed" — the spec states both facts in one cell.
+        const QString def = str(o, "default");
+        b.open = !def.contains(QStringLiteral("collapsed"), Qt::CaseInsensitive);
+        static const QRegularExpression px(QStringLiteral("(\\d+)"));
+        const QRegularExpressionMatch m = px.match(def);
+        if (m.hasMatch())
+            b.height = m.captured(1).toInt();
+        g_dockBottom.push_back(b);
+    }
     for (const QJsonValue &v : dock.value(QStringLiteral("panels")).toArray()) {
         const QJsonObject o = v.toObject();
         Panel p;
@@ -224,6 +241,18 @@ const QVector<ContextToolbar> &contextToolbars()
 const QVector<DockGroup> &dockGroups()
 {
     return g_dockGroups;
+}
+const QVector<DockBottom> &dockBottom()
+{
+    return g_dockBottom;
+}
+const DockBottom *dockBottomFor(const QString &mode)
+{
+    for (const DockBottom &b : g_dockBottom) {
+        if (b.mode.compare(mode, Qt::CaseInsensitive) == 0)
+            return &b;
+    }
+    return nullptr;
 }
 const QVector<Panel> &panels()
 {

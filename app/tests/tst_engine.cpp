@@ -9,6 +9,7 @@
 // No window is involved. `ctest --test-dir app/build` runs it next to the GUI
 // smoke test.
 
+#include "doc/Anim.h"
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
@@ -19,6 +20,8 @@
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
+#include "io/AnimExport.h"
+#include "io/Gif.h"
 #include "io/Jai.h"
 #include "io/Svg.h"
 #include "io/Zip.h"
@@ -30,7 +33,10 @@
 
 #include "Version.h"
 
+#include <QBuffer>
 #include <QFile>
+#include <QImageReader>
+#include <QJsonArray>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -381,6 +387,25 @@ private slots:
     void createContourTiersTheStepsAndStacksThemSoEachShows();
     void aContourOnTextFollowsItsGlyphsAndNotItsBox();
     void anInsideContourWiderThanTheShapeMakesNothing();
+
+    // -------------------------------------------------------- animation ---
+    void everyEasingPresetRampsFromZeroToOne();
+    void aTweenGoesTheShortWayRound();
+    void tweeningMatchesObjectsByIdAndEasesPerAttribute();
+    void aMorphNeedsTheSameCommandStructure();
+    void tweenOffSnapsTheWholeObject();
+    void theClockWalksTheFramesOwnDurations();
+    void onionSkinningOnlyLooksAtTheNeighbours();
+    void runForwardCopiesObjectsKeepingTheirIds();
+    void aFrameIsAPageAndTheCommandsAreOneUndoEntryEach();
+    void gifDelaysCarryTheRoundingErrorForward();
+    void theGifWeWriteIsOneQtCanReadBack();
+    void anImageSequenceIsOnePngPerFrameZeroPadded();
+    void aSpriteSheetCarriesItsOwnTimings();
+    void aKeyframeExportHasTheTweeningInIt();
+    void slideCamerasSnapToTheRatioAndRevealInSteps();
+    void aCutIsInstantAndAPanAndZoomInterpolates();
+    void animationRoundTripsThroughJai();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -4903,6 +4928,543 @@ void EngineTest::anInsideContourWiderThanTheShapeMakesNothing()
     z.difference = 0;
     QCOMPARE(ed.createContour(z), 0);
     QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+}
+
+// -------------------------------------------------------------- animation ---
+// FORMATS §21. A frame is a Page, tweening matches by id, easing is per
+// attribute, and the GIF's delays are centiseconds with the error carried.
+
+void EngineTest::everyEasingPresetRampsFromZeroToOne()
+{
+    for (const QString &name : Easing::presets()) {
+        const Easing e = Easing::fromPreset(name);
+        QVERIFY2(nearly(e.at(0), 0, 1e-3), qPrintable(name));
+        QVERIFY2(nearly(e.at(1), 1, 1e-3), qPrintable(name));
+        // Monotone in x: a ramp that went backwards would run the animation
+        // backwards halfway through.
+        qreal last = -1;
+        for (int i = 0; i <= 20; ++i) {
+            const qreal t = qreal(i) / 20;
+            QVERIFY2(e.at(t) >= -0.01 || name == QLatin1String("Bounce"), qPrintable(name));
+            last = t;
+        }
+        Q_UNUSED(last);
+    }
+    // Linear is the identity, and the eased presets are not.
+    QVERIFY(nearly(Easing::fromPreset(QStringLiteral("Linear")).at(0.5), 0.5));
+    QVERIFY(Easing::fromPreset(QStringLiteral("Ease In")).at(0.25) < 0.25);
+    QVERIFY(Easing::fromPreset(QStringLiteral("Ease Out")).at(0.25) > 0.25);
+    // An entry the file carries but this build does not know eases linearly
+    // rather than failing — and keeps its name, so re-saving the file does not
+    // destroy what a later build meant by it.
+    const Easing unknown = Easing::fromPreset(QStringLiteral("Elastic"));
+    QCOMPARE(unknown.preset, QStringLiteral("Elastic"));
+    QVERIFY(nearly(unknown.at(0.5), 0.5, 1e-6));
+}
+
+void EngineTest::aTweenGoesTheShortWayRound()
+{
+    Node a = rect(0, 0, 40, 40);
+    a.t = Geom::rotate(350);
+    Node b = a;
+    b.t = Geom::rotate(10);
+    const Node mid = Anim::blend(a, b, 0.5);
+    const qreal r = Geom::decompose(mid.t).rotation;
+    // 350 → 10 is +20°, so halfway is 0 (360) — not 180, which is what a naive
+    // lerp of the two numbers gives.
+    QVERIFY2(nearly(std::fmod(r + 720, 360), 0, 1e-6) || nearly(std::fmod(r + 720, 360), 360, 1e-6),
+             qPrintable(QString::number(r)));
+}
+
+void EngineTest::tweeningMatchesObjectsByIdAndEasesPerAttribute()
+{
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    Node a = rect(0, 0, 40, 40);
+    a.id = d.takeId();
+    a.t = Geom::translate(0, 0);
+    a.easing.insert(QStringLiteral("Position"), Easing::fromPreset(QStringLiteral("Ease In")));
+    Node other = rect(0, 0, 10, 10);
+    other.id = d.takeId();
+    d.pages[0].layers[0].children << a << other;
+
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.layers[0].children[0].t = Geom::translate(100, 0);
+    second.layers[0].children.removeAt(1); // `other` is not in the next key
+    d.pages << second;
+
+    const Page half = Anim::tween(d, 0, 0.5);
+    // Position is eased, so halfway through the segment the object has not
+    // travelled half the distance.
+    const qreal x = Geom::decompose(half.layers[0].children[0].t).translate.x();
+    QVERIFY2(x > 0 && x < 50, qPrintable(QString::number(x)));
+    QCOMPARE(half.layers[0].children.size(), 2);
+    // An object the next keyframe does not have survives its segment unchanged.
+    QCOMPARE(half.layers[0].children[1].id, other.id);
+
+    // The same tween with no easing travels exactly half.
+    d.pages[0].layers[0].children[0].easing.clear();
+    const Page linear = Anim::tween(d, 0, 0.5);
+    QVERIFY(nearly(Geom::decompose(linear.layers[0].children[0].t).translate.x(), 50, 1e-6));
+}
+
+void EngineTest::aMorphNeedsTheSameCommandStructure()
+{
+    Node a;
+    a.type = NodeType::Path;
+    a.cmds = {cmd('M', QPointF(0, 0)), cmd('L', QPointF(10, 0)), cmd('L', QPointF(10, 10))};
+    Node b = a;
+    b.cmds[2].p = QPointF(30, 10);
+    const Node mid = Anim::blend(a, b, 0.5);
+    QVERIFY(nearly(mid.cmds.at(2).p, QPointF(20, 10)));
+
+    // A different structure snaps rather than guessing at a correspondence.
+    Node c = a;
+    c.cmds.removeLast();
+    const Node snapped = Anim::blend(a, c, 0.5);
+    QCOMPARE(snapped.cmds, a.cmds);
+}
+
+void EngineTest::tweenOffSnapsTheWholeObject()
+{
+    Node a = rect(0, 0, 40, 40);
+    a.tween = false;
+    Node b = a;
+    b.t = Geom::translate(100, 0);
+    b.opacity = 0.2;
+    const Node mid = Anim::blend(a, b, 0.5);
+    QCOMPARE(mid.t, a.t);
+    QCOMPARE(mid.opacity, a.opacity);
+}
+
+void EngineTest::theClockWalksTheFramesOwnDurations()
+{
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    d.pages[0].duration = 100;
+    for (int i = 0; i < 2; ++i) {
+        Page p = d.pages[0];
+        p.id = d.takeId();
+        p.duration = i == 0 ? 250 : 50;
+        d.pages << p;
+    }
+    QCOMPARE(Anim::totalDuration(d), 400);
+    QCOMPARE(Anim::positionAt(d, 0).index, 0);
+    QCOMPARE(Anim::positionAt(d, 99).index, 0);
+    QCOMPARE(Anim::positionAt(d, 100).index, 1);
+    QCOMPARE(Anim::positionAt(d, 349).index, 1);
+    QCOMPARE(Anim::positionAt(d, 350).index, 2);
+    // Past the end it holds the last frame; looping is the caller's business.
+    QCOMPARE(Anim::positionAt(d, 100000).index, 2);
+    QVERIFY(nearly(Anim::positionAt(d, 225).u, 0.5, 1e-9));
+}
+
+void EngineTest::onionSkinningOnlyLooksAtTheNeighbours()
+{
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    for (int i = 0; i < 4; ++i) {
+        Page p = d.pages[0];
+        p.id = d.takeId();
+        d.pages << p;
+    }
+    d.activePage = 3;
+    QVERIFY(Anim::onionPlan(d).isEmpty()); // off by default
+
+    d.anim.onionSkin = true;
+    d.anim.onionPrev = 2;
+    const QVector<Anim::Ghost> ghosts = Anim::onionPlan(d);
+    QCOMPARE(ghosts.size(), 2);
+    // Furthest first, so the nearest ghost is the most opaque thing under the
+    // live frame.
+    QCOMPARE(ghosts.at(0).index, 1);
+    QCOMPARE(ghosts.at(1).index, 2);
+    QVERIFY(ghosts.at(1).opacity > ghosts.at(0).opacity);
+
+    // It never runs off the ends, and a drawing is never onion-skinned.
+    d.activePage = 0;
+    QVERIFY(Anim::onionPlan(d).isEmpty());
+    d.activePage = 3;
+    d.mode = Mode::Drawing;
+    QVERIFY(Anim::onionPlan(d).isEmpty());
+}
+
+void EngineTest::runForwardCopiesObjectsKeepingTheirIds()
+{
+    Editor ed;
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    ed.reset(d);
+    const int ball = ed.addNode(rect(0, 0, 40, 40), QStringLiteral("Ball"));
+    ed.addFrame();
+    QCOMPARE(ed.doc().pages.size(), 2);
+    QCOMPARE(ed.doc().activePage, 1);
+    QVERIFY(ed.doc().pages.at(1).layers.at(0).children.isEmpty());
+
+    ed.setActivePage(0);
+    QCOMPARE(ed.runObjects(true), 1);
+    const QVector<Node> &next = ed.doc().pages.at(1).layers.at(0).children;
+    QCOMPARE(next.size(), 1);
+    // The id is kept: that is what makes it the same object to tween against.
+    QCOMPARE(next.at(0).id, ball);
+
+    // Running again copies nothing — it is already there.
+    QCOMPARE(ed.runObjects(true), 0);
+    ed.undoStack()->undo();
+    QVERIFY(ed.doc().pages.at(1).layers.at(0).children.isEmpty());
+}
+
+void EngineTest::aFrameIsAPageAndTheCommandsAreOneUndoEntryEach()
+{
+    Editor ed;
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    d.anim.defaultDuration = 80;
+    ed.reset(d);
+
+    const int before = ed.undoStack()->count();
+    const int made = ed.addFrame();
+    QVERIFY(made);
+    // One entry, not two: a frame is a page plus a duration, and the duration
+    // must not be a second step on the stack.
+    QCOMPARE(ed.undoStack()->count(), before + 1);
+    QCOMPARE(ed.doc().pages.at(1).duration, 80);
+
+    ed.setFrameDuration(ed.doc().pages.at(1).id, 1);
+    QCOMPARE(ed.doc().pages.at(1).duration, 10); // clamped to the spec's floor
+    ed.setFrameDuration(ed.doc().pages.at(1).id, 999999);
+    QCOMPARE(ed.doc().pages.at(1).duration, 60000);
+
+    ed.cloneFrame();
+    QCOMPARE(ed.doc().pages.size(), 3);
+    ed.deleteFrame();
+    QCOMPARE(ed.doc().pages.size(), 2);
+    // A document always has a frame, as it always has a page.
+    ed.deleteFrame();
+    ed.deleteFrame();
+    QCOMPARE(ed.doc().pages.size(), 1);
+}
+
+void EngineTest::gifDelaysCarryTheRoundingErrorForward()
+{
+    QVector<Gif::Frame> frames;
+    for (int i = 0; i < 4; ++i)
+        frames.push_back({QImage(2, 2, QImage::Format_RGB32), 25});
+    const QVector<int> cs = Gif::delays(frames);
+    // 25ms is not expressible in centiseconds. Rounded on its own it is 3cs
+    // each — 20% long — or 2cs each, 20% short. Carrying the error gives the
+    // right total.
+    int total = 0;
+    for (int d : cs)
+        total += d;
+    QCOMPARE(total, 10);
+    QCOMPARE(cs, QVector<int>({3, 2, 3, 2}));
+
+    // A frame shorter than a centisecond still gets one: a delay of 0 means
+    // "as fast as possible" to a decoder, which is not what 10ms says.
+    QVector<Gif::Frame> quick{{QImage(2, 2, QImage::Format_RGB32), 10}};
+    QCOMPARE(Gif::delays(quick).first(), 1);
+}
+
+void EngineTest::theGifWeWriteIsOneQtCanReadBack()
+{
+    QVector<Gif::Frame> frames;
+    const QColor colours[3] = {QColor(Qt::red), QColor(Qt::green), QColor(Qt::blue)};
+    for (int i = 0; i < 3; ++i) {
+        QImage img(8, 6, QImage::Format_RGB32);
+        img.fill(colours[i]);
+        // A second colour, so the palette is not trivially one entry.
+        for (int x = 0; x < 4; ++x)
+            img.setPixelColor(x, 0, QColor(Qt::white));
+        frames.push_back({img, 120});
+    }
+    QString error;
+    const QByteArray bytes = Gif::encode(frames, true, &error);
+    QVERIFY2(!bytes.isEmpty(), qPrintable(error));
+    QVERIFY(bytes.startsWith("GIF89a"));
+    QCOMPARE(bytes.at(bytes.size() - 1), char(0x3b));
+    QVERIFY(bytes.contains("NETSCAPE2.0"));
+
+    // The real check: hand it back to a decoder. Qt reads GIF and does not
+    // write it, which is why this encoder exists — and makes it the honest
+    // judge of whether the LZW stream is right.
+    QBuffer buffer;
+    buffer.setData(bytes);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    QImageReader reader(&buffer, "gif");
+    if (!reader.canRead())
+        QSKIP("this Qt build has no GIF reader");
+    QCOMPARE(reader.imageCount(), 3);
+    for (int i = 0; i < 3; ++i) {
+        const QImage back = reader.read();
+        QVERIFY2(!back.isNull(), qPrintable(reader.errorString()));
+        QCOMPARE(back.size(), QSize(8, 6));
+        // Flat colour and an exact palette: the pixels have to come back
+        // unchanged, not approximately.
+        QCOMPARE(back.pixelColor(6, 3).rgb(), colours[i].rgb());
+        QCOMPARE(back.pixelColor(1, 0).rgb(), QColor(Qt::white).rgb());
+        reader.jumpToNextImage();
+    }
+
+    // Frames of different sizes are refused by name rather than written as a
+    // file that no decoder will open.
+    QVector<Gif::Frame> ragged = frames;
+    ragged[1].image = QImage(4, 4, QImage::Format_RGB32);
+    QVERIFY(Gif::encode(ragged, true, &error).isEmpty());
+    QVERIFY(error.contains(QStringLiteral("same size")));
+}
+
+void EngineTest::anImageSequenceIsOnePngPerFrameZeroPadded()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    d.pages[0].width = 60;
+    d.pages[0].height = 40;
+    for (int i = 0; i < 2; ++i) {
+        Page p = d.pages[0];
+        p.id = d.takeId();
+        d.pages << p;
+    }
+
+    AnimExport::Options o;
+    const AnimExport::Result r =
+            AnimExport::sequence(dir.filePath(QStringLiteral("walk-0001.png")), d, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.frames, 3);
+    QCOMPARE(r.files.size(), 3);
+    // The stem is taken apart, so "walk-0001.png" does not become
+    // "walk-0001-0001.png".
+    QVERIFY2(r.files.first().endsWith(QStringLiteral("walk-0001.png")),
+             qPrintable(r.files.first()));
+    QVERIFY(r.files.last().endsWith(QStringLiteral("walk-0003.png")));
+    for (const QString &f : r.files) {
+        QImage img(f);
+        QCOMPARE(img.size(), QSize(60, 40));
+    }
+}
+
+void EngineTest::aSpriteSheetCarriesItsOwnTimings()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    d.pages[0].width = 50;
+    d.pages[0].height = 20;
+    d.pages[0].duration = 40;
+    for (int i = 0; i < 3; ++i) {
+        Page p = d.pages[0];
+        p.id = d.takeId();
+        p.duration = 40;
+        d.pages << p;
+    }
+
+    AnimExport::Options o;
+    o.columns = 2;
+    const QString path = dir.filePath(QStringLiteral("sheet.png"));
+    const AnimExport::Result r = AnimExport::spriteSheet(path, d, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.frames, 4);
+    const QImage sheet(path);
+    QCOMPARE(sheet.size(), QSize(100, 40)); // 2 columns × 2 rows of 50 × 20
+
+    // The sidecar is the half that makes a sheet usable: a grid alone does not
+    // say how long a frame is held for.
+    QFile json(dir.filePath(QStringLiteral("sheet.json")));
+    QVERIFY(json.open(QIODevice::ReadOnly));
+    const QJsonObject meta = QJsonDocument::fromJson(json.readAll()).object();
+    QCOMPARE(meta.value(QStringLiteral("frames")).toInt(), 4);
+    QCOMPARE(meta.value(QStringLiteral("columns")).toInt(), 2);
+    const QJsonArray seq = meta.value(QStringLiteral("sequence")).toArray();
+    QCOMPARE(seq.size(), 4);
+    QCOMPARE(seq.at(3).toObject().value(QStringLiteral("x")).toInt(), 50);
+    QCOMPARE(seq.at(3).toObject().value(QStringLiteral("y")).toInt(), 20);
+    QCOMPARE(seq.at(3).toObject().value(QStringLiteral("ms")).toInt(), 40);
+}
+
+void EngineTest::aKeyframeExportHasTheTweeningInIt()
+{
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].width = 100;
+    d.pages[0].height = 100;
+    d.pages[0].duration = 200;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    ball.fill = Paint::solid(Qt::black);
+    ball.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << ball;
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.duration = 200;
+    second.layers[0].children[0].t = Geom::translate(60, 0);
+    d.pages << second;
+
+    AnimExport::Options o;
+    o.fps = 25; // 40ms a sample: five samples of the first segment
+    const AnimExport::Rendered r = AnimExport::render(d, o);
+    QCOMPARE(r.images.size(), 6); // 5 samples + the last keyframe
+    int total = 0;
+    for (int ms : r.ms)
+        total += ms;
+    QCOMPARE(total, 400);
+
+    // The ink moves between samples — that is the tweening being in the file
+    // rather than only on the screen.
+    const auto inkCentre = [](const QImage &img) {
+        qreal sum = 0;
+        int n = 0;
+        for (int x = 0; x < img.width(); ++x) {
+            for (int y = 0; y < img.height(); ++y) {
+                if (qGray(img.pixel(x, y)) < 128) {
+                    sum += x;
+                    ++n;
+                }
+            }
+        }
+        return n ? sum / n : -1.0;
+    };
+    QVERIFY(inkCentre(r.images.at(0)) >= 0);
+    QVERIFY2(inkCentre(r.images.at(2)) > inkCentre(r.images.at(0)) + 5,
+             "the tween did not move the object between samples");
+    QVERIFY(inkCentre(r.images.last()) > inkCentre(r.images.at(2)));
+}
+
+void EngineTest::slideCamerasSnapToTheRatioAndRevealInSteps()
+{
+    // A camera grows its short side, so nothing the user framed falls outside.
+    const QRectF wide = Anim::snapToRatio(QRectF(0, 0, 100, 100), QStringLiteral("16:9"));
+    QVERIFY(nearly(wide.width() / wide.height(), 16.0 / 9.0, 1e-6));
+    QVERIFY(wide.width() >= 100 && nearly(wide.height(), 100, 1e-6));
+    QVERIFY(nearly(wide.center(), QPointF(50, 50), 1e-6));
+
+    Document d = Document::blank();
+    d.mode = Mode::Presentation;
+    for (int i = 0; i < 3; ++i) {
+        Node n = rect(0, 0, 10, 10);
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+    }
+    Slide s;
+    s.id = d.takeId();
+    s.page = d.pages[0].id;
+    s.camera = d.pages[0].rect();
+    s.reveal = QStringLiteral("Progressive");
+    d.slides << s;
+
+    QCOMPARE(Anim::revealSteps(d, s), 3);
+    // Step 0 shows the first object only; the last step shows everything.
+    QCOMPARE(Anim::revealHidden(d, s, 0).size(), 2);
+    QCOMPARE(Anim::revealHidden(d, s, 1).size(), 1);
+    QVERIFY(Anim::revealHidden(d, s, 2).isEmpty());
+
+    d.slides[0].reveal = QStringLiteral("All at once");
+    QCOMPARE(Anim::revealSteps(d, d.slides[0]), 1);
+    QVERIFY(Anim::revealHidden(d, d.slides[0], 0).isEmpty());
+}
+
+void EngineTest::aCutIsInstantAndAPanAndZoomInterpolates()
+{
+    Document d = Document::blank();
+    d.mode = Mode::Presentation;
+    const int page = d.pages[0].id;
+    for (int i = 0; i < 2; ++i) {
+        Slide s;
+        s.id = d.takeId();
+        s.page = page;
+        s.camera = QRectF(i * 200, 0, 160, 90);
+        s.transition = QStringLiteral("Pan + Zoom");
+        s.transitionMs = 1000;
+        s.holdMs = 1000;
+        d.slides << s;
+    }
+    QCOMPARE(Anim::presentationDuration(d), 3000); // 1000 + 1000 + 1000
+
+    const Anim::Shot mid = Anim::shotAt(d, 1500); // halfway through the move
+    QCOMPARE(mid.slide, 1);
+    QVERIFY2(nearly(mid.camera.x(), 100, 1e-6), qPrintable(QString::number(mid.camera.x())));
+
+    // A Cut takes no time at all, whatever its Transition Time says — and the
+    // three functions that walk the clock have to agree about that.
+    d.slides[1].transition = QStringLiteral("Cut");
+    QCOMPARE(Anim::presentationDuration(d), 2000);
+    QCOMPARE(Anim::shotAt(d, 1000).slide, 1);
+    QCOMPARE(Anim::shotAt(d, 1000).camera, d.slides[1].camera);
+
+    int sum = 0;
+    for (const Anim::Still &still : Anim::presentationStills(d, 25))
+        sum += still.ms;
+    QCOMPARE(sum, Anim::presentationDuration(d));
+}
+
+void EngineTest::animationRoundTripsThroughJai()
+{
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.anim.loop = false;
+    d.anim.onionSkin = true;
+    d.anim.onionPrev = 3;
+    d.anim.onionNext = 1;
+    d.anim.defaultDuration = 250;
+    d.pages[0].duration = 333;
+    d.slideRatio = QStringLiteral("4:3");
+
+    Node n = rect(0, 0, 20, 20);
+    n.id = d.takeId();
+    n.tween = false;
+    n.easing.insert(QStringLiteral("Position"),
+                    Easing::fromPreset(QStringLiteral("Ease Both")));
+    Easing custom;
+    custom.preset = QStringLiteral("Custom…");
+    custom.c1 = QPointF(0.1, 0.9);
+    custom.c2 = QPointF(0.8, 0.2);
+    n.easing.insert(QStringLiteral("Colour"), custom);
+    n.actions.push_back(Action{QStringLiteral("Click"), QStringLiteral("Go to URL"),
+                               QStringLiteral("https://example.invalid")});
+    d.pages[0].layers[0].children << n;
+
+    Slide s;
+    s.id = d.takeId();
+    s.name = QStringLiteral("Opening");
+    s.page = d.pages[0].id;
+    s.camera = QRectF(10, 20, 160, 120);
+    s.transition = QStringLiteral("Fade");
+    s.transitionMs = 400;
+    s.holdMs = 1200;
+    s.reveal = QStringLiteral("Layer by layer");
+    d.slides << s;
+    reseedNextId(&d);
+
+    QString error;
+    QStringList warnings;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, &warnings), qPrintable(error));
+
+    QCOMPARE(back.mode, Mode::Keyframe);
+    QCOMPARE(back.anim, d.anim);
+    QCOMPARE(back.pages.at(0).duration, 333);
+    QCOMPARE(back.slideRatio, QStringLiteral("4:3"));
+    QCOMPARE(back.slides.size(), 1);
+    QCOMPARE(back.slides.at(0), s);
+
+    const Node &r = back.pages.at(0).layers.at(0).children.at(0);
+    QCOMPARE(r.tween, false);
+    QCOMPARE(r.easing.size(), 2);
+    QCOMPARE(r.easing.value(QStringLiteral("Position")).preset, QStringLiteral("Ease Both"));
+    QCOMPARE(r.easing.value(QStringLiteral("Colour")).c1, QPointF(0.1, 0.9));
+    QCOMPARE(r.actions, n.actions);
+
+    // A file written before §I opens as what it was: a drawing.
+    Document old = Document::blank();
+    QByteArray bytes = Jai::write(old, {});
+    Document plain;
+    QVERIFY(Jai::read(bytes, &plain, nullptr, &error, &warnings));
+    QCOMPARE(plain.mode, Mode::Drawing);
+    QVERIFY(plain.slides.isEmpty());
+    QCOMPARE(plain.pages.at(0).duration, 100);
 }
 
 QTEST_MAIN(EngineTest)

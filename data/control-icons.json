@@ -119,7 +119,11 @@
     "reset crop": "pic-reset-crop",
     "replicate": "tool-replicate",
     "spacing": "act-spacing",
-    "objects": "panel-layers"
+    "objects": "panel-layers",
+    "onion skinning": "act-onion-skin",
+    "tween": "act-tween",
+    "properties…": "act-properties",
+    "edit slide…": "panel-slides"
   },
   "radioRuns": {
     "direction": [
@@ -219,7 +223,28 @@
       "shear": "mode-shear",
       "replicate": "mode-replicate-count",
       "spacing": "mode-replicate-spacing"
-    }
+    },
+    "insert / clone / delete": [
+      "act-insert-frame",
+      "act-clone-frame",
+      "act-remove"
+    ],
+    "insert / delete": [
+      "act-insert-frame",
+      "act-remove"
+    ],
+    "run forward / backward": [
+      "act-next-page",
+      "act-prev-page"
+    ],
+    "save / delete": [
+      "std-save",
+      "act-remove"
+    ],
+    "save / delete profile": [
+      "std-save",
+      "act-remove"
+    ]
   },
   "textAlign": [
     "text-align-left",

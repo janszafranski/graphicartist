@@ -415,7 +415,9 @@ function readDock() {
     .filter((r) => r[0])
     .map((r) => ({
       mode: r[0].replace(/\*\*/g, ''),
-      tabs: r[1].split('·').map((s) => s.trim()),
+      // A dash means the mode carries nothing — Drawing, which has nothing
+      // timeline-shaped to show.
+      tabs: dash(r[1]) ? r[1].split('·').map((s) => s.trim()) : [],
       default: r[2],
     }));
 
@@ -610,20 +612,24 @@ for (const s of spec.drawingToolbar) {
 }
 
 // 10. every section cross-reference resolves to a real heading, here or in the
-//     document the reference names ("tokens §3.8")
+//     document the reference names ("tokens §3.8", "FORMATS §21.1")
 {
   const numbersOf = (md) =>
     new Set(
       [...md.matchAll(/^#{2,4}\s+(\d+(?:\.\d+)?)/gm)].map((m) => m[1]),
     );
-  const here = numbersOf(text);
-  const tokens = numbersOf(readFileSync(resolve(ROOT, 'docs/DESIGN-TOKENS.md'), 'utf8'));
+  const docs = {
+    'UI-SPEC.md': numbersOf(text),
+    'DESIGN-TOKENS.md': numbersOf(readFileSync(resolve(ROOT, 'docs/DESIGN-TOKENS.md'), 'utf8')),
+    'FORMATS.md': numbersOf(readFileSync(resolve(ROOT, 'docs/FORMATS.md'), 'utf8')),
+  };
   for (const m of text.matchAll(/(\w+\s+)?§(\d+(?:\.\d+)?)/g)) {
-    const elsewhere = /tokens\s*$/i.test(m[1] ?? '');
-    const set = elsewhere ? tokens : here;
-    if (!set.has(m[2])) {
-      fail('cross-reference', `§${m[2]} does not exist in ${elsewhere ? 'DESIGN-TOKENS.md' : 'UI-SPEC.md'}`);
-    }
+    const prefix = (m[1] ?? '').trim().toLowerCase();
+    const file = prefix === 'tokens' ? 'DESIGN-TOKENS.md'
+      : prefix === 'formats' ? 'FORMATS.md'
+      : 'UI-SPEC.md';
+    if (!docs[file].has(m[2]))
+      fail('cross-reference', `§${m[2]} does not exist in ${file}`);
   }
 }
 

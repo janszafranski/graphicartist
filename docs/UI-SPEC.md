@@ -169,7 +169,7 @@ column, right-aligned shortcut text in `--text-muted`.
 
 | Menu | Contents |
 | --- | --- |
-| **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · — · Preview in Browser · — · Exit |
+| **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · Mode ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · — · Preview in Browser · — · Exit |
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
 | **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
@@ -947,7 +947,7 @@ tool. Each is at most six controls, because they are additive.
 | **Group** | Enter Group `btn` · Ungroup `btn` · Objects `label` (count) |
 | **Multiple selection** | Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl` |
 | **Blend group** | Blend Steps `spin` · Reverse `btn` · Fit to Curve `btn` · Release `btn` |
-| **Replicate group** | Mode `radio`×2 · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn` |
+| **Replicate group** | Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn` |
 | **Stencil** | Lift Stencil `btn` (g. 138) · Opacity `slide` |
 | **Export overlay** | Export Name `text` (g. 166) · Export `btn` · Make Bitmap Fill `btn` · Make Vector Fill `btn` |
 | **Dimension line** | the §7.25 row, minus the sub-tool group |
@@ -996,11 +996,14 @@ Groups are separated by a 4px draggable splitter.
 | 3 — Document | flex, min 180 | Layers · Pages · Arrange · Align · Transform · Pressure |
 
 The **bottom dock** carries the wide, timeline-shaped panels, which the guide
-places at the bottom of the workspace (g. 144, 148, 172):
+places at the bottom of the workspace (g. 144, 148, 172). Drawing mode has
+nothing timeline-shaped to show, so it carries nothing and stays collapsed —
+the page strip lives in the Studio dock, and one panel cannot be in two docks
+at once (FORMATS §21.1):
 
 | Mode | Bottom dock tabs | Default |
 | --- | --- | --- |
-| Drawing | Pages | collapsed |
+| Drawing | — | collapsed |
 | Stopframe | Frames | open, 140 |
 | Keyframe | Storyboard · Easing · Actions | open, 140 |
 | Presentation | Slides | open, 140 |
@@ -1200,7 +1203,7 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Frame strip | `strip` | 64px thumbnails with number and duration, drag to reorder (g. 145) |
 | Insert / Clone / Delete | `btn` ×3 | (g. 144) |
 | Duration | `spin` | 10–60000 ms, per frame |
-| Onion Skinning | `split` | on/off; arrow: number of previous frames (g. 145) |
+| Onion Skinning | `split` | on/off; arrow: 1 frame, 2 frames, 3 frames, 5 frames back (g. 145) |
 | Preview | `btn` | opens the preview window (g. 146) |
 | Export | `btn` | animated GIF export (g. 153) |
 | Properties… | `btn` | frame name, onion-skin count (g. 144) |
@@ -1241,8 +1244,8 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | --- | --- | --- |
 | Slide strip | `strip` | 64px thumbnails in sequence (g. 171) |
 | Edit Slide… | `btn` | hold, transition and layer handling (g. 172) |
-| Transition | `drop` | per slide |
-| Hold | `spin` | ms |
+| Transition | `drop` | Cut, Fade, Pan, Pan + Zoom |
+| Hold | `spin` | 0–60000 ms |
 | Reveal | `drop` | All at once, Progressive, Layer by layer |
 | Delete | `btn` | `Del` also (g. 172) |
 
@@ -1434,8 +1437,12 @@ Modal studios do not use the context toolbar; they own the whole window.
 | **Keyframe** | bottom dock opens with Storyboard · Easing · Actions; objects gain keyframe state; Insert menu gains Keyframe (g. 147) |
 | **Presentation** | bottom dock opens with Slides; the Presentation Camera tool is pre-selected; page setup is driven by the slide ratio (g. 168) |
 
-Mode is a document property, set at creation or switched from the File menu
-(g. 143). Switching modes never discards objects.
+Mode is a document property, set at creation by **File ▸ New ▸** or switched on
+the open document by **File ▸ Mode ▸** (g. 143) — a checkable radio group of the
+four, showing which one the document is in. Switching modes never discards
+objects: the pages, the layers and the artwork are the same document seen a
+different way, which is why the frames of a Stopframe animation and the
+keyframes of a Keyframe one are Pages (FORMATS §21.1).
 
 ---
 
