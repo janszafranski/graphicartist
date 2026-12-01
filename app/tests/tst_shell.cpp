@@ -4841,6 +4841,9 @@ void ShellTest::publishPdfCarriesItsProfileAndSaysWhatItCannotPromise()
     QVERIFY2(note.contains(QStringLiteral("not certified")), qPrintable(note));
     QVERIFY(marks);
     QVERIFY(QFileInfo::exists(path));
+    // A PDF is the other thing this project makes that a screenshot cannot
+    // show, so the suite keeps the one it just published.
+    keep(path, QStringLiteral("70-published.pdf"));
     const QString hint = m_w->hintText();
     QVERIFY2(hint.contains(QStringLiteral("PDF/X-1a")), qPrintable(hint));
     QVERIFY2(hint.contains(QStringLiteral("flattened")), qPrintable(hint));
@@ -4990,6 +4993,21 @@ void ShellTest::theExportDialogMeasuresWhatItThenWrites()
     qApp->processEvents();
     m_w->studioRunner = old;
     QCOMPARE(m_w->exportOptions().format, PictureExport::Format::Tiff);
+
+    // And an EPS of the same page, kept for the same reason: our PostScript is
+    // worth being able to open in something that is not us.
+    const QString eps = dir.filePath(QStringLiteral("picture.eps"));
+    PictureExport::Options vector;
+    vector.format = PictureExport::Format::Eps;
+    QVERIFY(m_w->exportPictureTo(eps, vector));
+    keep(eps, QStringLiteral("71-page.eps"));
+    // The same page as pixels, next to it: the EPS is only right if something
+    // else draws it the way we do.
+    const QString twin = dir.filePath(QStringLiteral("picture.png"));
+    PictureExport::Options raster;
+    raster.format = PictureExport::Format::Png;
+    QVERIFY(m_w->exportPictureTo(twin, raster));
+    keep(twin, QStringLiteral("72-page.png"));
 }
 
 QTEST_MAIN(ShellTest)
