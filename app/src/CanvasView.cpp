@@ -221,6 +221,12 @@ void CanvasView::setShowGuides(bool on)
     update();
 }
 
+void CanvasView::setShowDynamicGuides(bool on)
+{
+    m_dynamicGuides = on;
+    update();
+}
+
 void CanvasView::setTool(const QString &toolId)
 {
     if (m_penActive)
@@ -545,7 +551,7 @@ void CanvasView::paintEvent(QPaintEvent *)
     paintWarpHandles(&p);
 
     // 8 — the dynamic guides the current snap caught.
-    if (m_snap.snappedX || m_snap.snappedY) {
+    if (m_dynamicGuides && (m_snap.snappedX || m_snap.snappedY)) {
         p.setPen(QPen(Tokens::colour(QStringLiteral("guide-dynamic")), 1, Qt::DashLine));
         if (m_snap.snappedX) {
             const qreal x = screenAt(QPointF(m_snap.lineX, 0)).x();

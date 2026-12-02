@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QWidget>
 
+class QToolButton;
+
 // Builds a real widget for one spec control.
 //
 // Every metric comes from the tokens and every control type from the spec's
@@ -47,6 +49,15 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel =
  *  "Gallery" and they are not the same control, so the few composites that
  *  have real behaviour are matched on the pair rather than on the label alone. */
 QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &panel = QString());
+
+/** A square icon-only button, @a side pixels, for the chrome that is not
+ *  generated from the spec: §12.5's status bar sits in a 24px region and
+ *  cannot seat the 26px `btn` the toolbars use. Falls back to the label's
+ *  initials when the icon set has no glyph, exactly as the generated controls
+ *  do, so a missing icon shows up in the coverage report rather than as a
+ *  blank button. */
+QToolButton *glyph(const QString &label, const QString &iconId, bool checkable, int side,
+                   QWidget *parent);
 
 QFrame *separator(Qt::Orientation o, QWidget *parent);
 

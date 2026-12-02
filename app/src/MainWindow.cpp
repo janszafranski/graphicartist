@@ -36,6 +36,7 @@
 #include "io/Recovery.h"
 #include "io/Svg.h"
 #include "render/Scene.h"
+#include "render/Viewport.h"
 
 #include <QAbstractButton>
 #include <QCloseEvent>
@@ -66,6 +67,7 @@
 #include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QSet>
+#include <QSlider>
 #include <QSpinBox>
 #include <QPushButton>
 #include <QShortcut>
@@ -75,6 +77,7 @@
 #include <QUndoStack>
 #include <QVBoxLayout>
 
+#include <cmath>
 #include <functional>
 
 using namespace Doc;
@@ -973,13 +976,12 @@ void MainWindow::wireMenus()
              m_editor->setSnap(s);
          },
          [this] { return m_editor->doc().snap.toObjects; }},
+        // Whether the dashed line a snap caught is *drawn*, not whether
+        // snapping happens: that is the document's snap.enabled, and it is
+        // §12.5's Snap button below. Turning the lines off used to turn
+        // snapping off with them, which is not what the item says.
         {"View ▸ Dynamic Guides", true,
-         [this](bool on) {
-             Snap s = m_editor->doc().snap;
-             s.enabled = on;
-             m_editor->setSnap(s);
-         },
-         [this] { return m_editor->doc().snap.enabled; }},
+         [this](bool on) { m_canvas->setShowDynamicGuides(on); }},
     };
     for (const Toggle &t : toggles) {
         QAction *a = m_actions.value(QString::fromUtf8(t.path));
@@ -997,6 +999,35 @@ void MainWindow::wireMenus()
         a->setChecked(t.initial);
         if (t.state)
             m_viewToggles.push_back({a, t.state});
+    }
+
+    // §12.5's view toggles. Grid and Guides are the View items under another
+    // skin — one switch with two faces, kept in step in both directions, so
+    // the tick and the button cannot disagree.
+    for (const QPair<QString, QString> &m :
+         {qMakePair(QStringLiteral("Grid"), QStringLiteral("View ▸ Grid")),
+          qMakePair(QStringLiteral("Guides"), QStringLiteral("View ▸ Guides"))}) {
+        QToolButton *b = m_statusButtons.value(m.first);
+        QAction *a = m_actions.value(m.second);
+        if (!b || !a)
+            continue;
+        b->setChecked(a->isChecked());
+        connect(b, &QToolButton::toggled, a, &QAction::setChecked);
+        connect(a, &QAction::toggled, b, &QToolButton::setChecked);
+        // syncViewToggles blocks the action's signals, so the button would
+        // not hear a change that came from the document.
+        m_statusMirrors.push_back({b, [a] { return a->isChecked(); }});
+    }
+    // Snap is the master snapping flag. It is the document's, so it is read
+    // back like the document-backed menu ticks are.
+    if (QToolButton *b = m_statusButtons.value(QStringLiteral("Snap"))) {
+        connect(b, &QToolButton::toggled, this, [this](bool on) {
+            Snap s = m_editor->doc().snap;
+            s.enabled = on;
+            m_editor->setSnap(s);
+            setHint(on ? tr("Snap — on") : tr("Snap — off"));
+        });
+        m_statusMirrors.push_back({b, [this] { return m_editor->doc().snap.enabled; }});
     }
     syncViewToggles();
 
@@ -1304,6 +1335,7 @@ QWidget *MainWindow::buildCanvasArea()
             if (m_zoomBox->currentText() != text)
                 m_zoomBox->setCurrentText(text);
         }
+        syncZoomSlider(z);
         syncRulers();
     });
     return area;
@@ -1329,12 +1361,86 @@ QWidget *MainWindow::buildStatusBar()
     l->setContentsMargins(tk("sp-3"), 0, tk("sp-3"), 0);
     l->setSpacing(tk("sp-5"));
 
+    // The region is 24px, so every control here is shorter than a toolbar's
+    // and sized from `ctl-h-sm` rather than `btn`. mockups/shell.html's status
+    // bar is the drawing these metrics come from.
+    const int side = tk("ctl-h-sm") + 2;
+    const auto button = [&](const QString &label, const char *icon, bool checkable) {
+        QToolButton *b = Controls::glyph(label, QString::fromLatin1(icon), checkable, side, bar);
+        m_statusButtons.insert(label, b);
+        return b;
+    };
+
     m_toolName = new QLabel(bar);
     m_pointer = new QLabel(QStringLiteral("—, —"), bar);
     m_pointer->setMinimumWidth(110);
     m_selection = new QLabel(bar);
-    m_pageLabel = new QLabel(QStringLiteral("Page 1 of 1"), bar);
-    auto *layer = new QLabel(QStringLiteral("Layer 1"), bar);
+    m_layerLabel = new QLabel(bar);
+
+    // §12.5's Pages section. One editable field reading "1 / 4" with First,
+    // Previous, Next, Last and Add Page around it; in an animation the same
+    // controls over the same pages, because a frame *is* a page (FORMATS
+    // §21.1), with m_pageInfo saying which it is.
+    QToolButton *first = button(tr("First Page"), "act-first-page", false);
+    QToolButton *prev = button(tr("Previous Page"), "act-prev-page", false);
+    m_pageField = new QLineEdit(bar);
+    m_pageField->setObjectName(QStringLiteral("field"));
+    m_pageField->setFixedSize(52, tk("ctl-h-sm"));
+    m_pageField->setAlignment(Qt::AlignCenter);
+    m_pageField->setToolTip(tr("Page — type a number to go to it"));
+    QToolButton *next = button(tr("Next Page"), "act-next-page", false);
+    QToolButton *last = button(tr("Last Page"), "act-last-page", false);
+    QToolButton *add = button(tr("Add Page"), "act-add-page", false);
+    m_pageInfo = new QLabel(bar);
+
+    // A page is not an undoable edit, so these go straight at the editor and
+    // not through the Insert ▸ Page ▸ actions, which do more than navigate.
+    const auto goToPage = [this](int index) {
+        const Document &d = m_editor->doc();
+        m_editor->setActivePage(qBound(0, index, d.activeList().size() - 1));
+        updateStatus();
+    };
+    connect(first, &QToolButton::clicked, this, [goToPage] { goToPage(0); });
+    connect(prev, &QToolButton::clicked, this,
+            [this, goToPage] { goToPage(m_editor->doc().activePage - 1); });
+    connect(next, &QToolButton::clicked, this,
+            [this, goToPage] { goToPage(m_editor->doc().activePage + 1); });
+    connect(last, &QToolButton::clicked, this, [this, goToPage] {
+        goToPage(m_editor->doc().activeList().size() - 1);
+    });
+    connect(add, &QToolButton::clicked, this, [this] {
+        if (QAction *a = m_actions.value(QStringLiteral("Insert ▸ Page ▸ Insert After")))
+            a->trigger();
+    });
+    // The field accepts "3" and "3 / 12" alike — what it shows is what it
+    // reads back — and anything it cannot parse puts the current page back
+    // rather than going somewhere arbitrary.
+    connect(m_pageField, &QLineEdit::editingFinished, this, [this, goToPage] {
+        bool ok = false;
+        const int n = m_pageField->text().split(QLatin1Char('/')).first().trimmed().toInt(&ok);
+        if (ok && n >= 1)
+            goToPage(n - 1);
+        else
+            updateStatus();
+    });
+
+    // §12.5's three view toggles. They are built here and wired in wireMenus,
+    // which is where the View items they mirror come from — the menus do not
+    // exist yet at this point in the constructor.
+    QToolButton *grid = button(tr("Grid"), "act-grid", true);
+    QToolButton *guides = button(tr("Guides"), "act-guides", true);
+    QToolButton *snap = button(tr("Snap"), "act-snap", true);
+
+    // §12.5's Zoom section: out, slider, in, the combo, Fit Page.
+    QToolButton *zoomOut = button(tr("Zoom Out"), "std-zoom-out", false);
+    // Zoom is multiplicative, so the slider is logarithmic: an even drag is an
+    // even *ratio*, and a linear slider over 0.02–50 would spend nine tenths of
+    // its travel above 100%.
+    m_zoomSlider = new QSlider(Qt::Horizontal, bar);
+    m_zoomSlider->setRange(0, 1000);
+    m_zoomSlider->setFixedSize(72, tk("ctl-h-sm"));
+    m_zoomSlider->setToolTip(tr("Zoom"));
+    QToolButton *zoomIn = button(tr("Zoom In"), "std-zoom-in", false);
 
     m_zoomBox = new QComboBox(bar);
     m_zoomBox->setEditable(true);
@@ -1355,6 +1461,19 @@ QWidget *MainWindow::buildStatusBar()
                 m_canvas->setZoom(pct / 100.0);
         }
     });
+    QToolButton *fit = button(tr("Fit Page"), "std-fit-page", false);
+
+    connect(zoomOut, &QToolButton::clicked, m_canvas,
+            [this] { m_canvas->zoomBy(1 / 1.25, QRectF(m_canvas->rect()).center()); });
+    connect(zoomIn, &QToolButton::clicked, m_canvas,
+            [this] { m_canvas->zoomBy(1.25, QRectF(m_canvas->rect()).center()); });
+    connect(fit, &QToolButton::clicked, m_canvas, [this] { m_canvas->fitPage(); });
+    connect(m_zoomSlider, &QSlider::valueChanged, this, [this](int v) {
+        if (m_syncingZoom)
+            return;
+        m_canvas->setZoom(zoomFromSlider(v));
+    });
+    syncZoomSlider(m_canvas->zoom());
 
     l->addWidget(m_toolName);
     l->addWidget(Controls::separator(Qt::Vertical, bar));
@@ -1362,12 +1481,53 @@ QWidget *MainWindow::buildStatusBar()
     l->addWidget(Controls::separator(Qt::Vertical, bar));
     l->addWidget(m_selection);
     l->addStretch();
-    l->addWidget(layer);
+    l->addWidget(m_layerLabel);
     l->addWidget(Controls::separator(Qt::Vertical, bar));
-    l->addWidget(m_pageLabel);
+    l->addWidget(first);
+    l->addWidget(prev);
+    l->addWidget(m_pageField);
+    l->addWidget(next);
+    l->addWidget(last);
+    l->addWidget(add);
+    l->addWidget(m_pageInfo);
     l->addWidget(Controls::separator(Qt::Vertical, bar));
+    l->addWidget(grid);
+    l->addWidget(guides);
+    l->addWidget(snap);
+    l->addWidget(Controls::separator(Qt::Vertical, bar));
+    l->addWidget(zoomOut);
+    l->addWidget(m_zoomSlider);
+    l->addWidget(zoomIn);
     l->addWidget(m_zoomBox);
+    l->addWidget(fit);
     return bar;
+}
+
+// Zoom runs 0.02–50 and the slider is 0–1000 positions over its logarithm, so
+// the thumb sits at the same place for 50% as it does for 200%: equal travel,
+// equal ratio.
+qreal MainWindow::zoomFromSlider(int v) const
+{
+    const qreal lo = std::log(Viewport::kMinZoom);
+    const qreal hi = std::log(Viewport::kMaxZoom);
+    return std::exp(lo + (hi - lo) * v / 1000.0);
+}
+
+void MainWindow::syncZoomSlider(qreal zoom)
+{
+    if (!m_zoomSlider)
+        return;
+    const qreal lo = std::log(Viewport::kMinZoom);
+    const qreal hi = std::log(Viewport::kMaxZoom);
+    const int v = qRound(1000.0 * (std::log(qBound(Viewport::kMinZoom, zoom, Viewport::kMaxZoom))
+                                   - lo)
+                         / (hi - lo));
+    // Setting the value fires valueChanged, which would zoom the canvas to the
+    // rounded position the slider can represent and drift a little further on
+    // every sync.
+    m_syncingZoom = true;
+    m_zoomSlider->setValue(v);
+    m_syncingZoom = false;
 }
 
 QWidget *MainWindow::buildHintBar()
@@ -1381,6 +1541,20 @@ QWidget *MainWindow::buildHintBar()
     m_hint->setObjectName(QStringLiteral("hint"));
     l->addWidget(m_hint);
     l->addStretch();
+
+    // §12.6's right-hand 200px: transient messages — autosaved, exported —
+    // which clear after four seconds. Separate from the hint because they are
+    // not about what is under the pointer, and a hint that said "Autosaved"
+    // would be wrong the moment the pointer moved.
+    m_statusSlot = new QLabel(bar);
+    m_statusSlot->setObjectName(QStringLiteral("statusSlot"));
+    m_statusSlot->setFixedWidth(200);
+    m_statusSlot->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    l->addWidget(m_statusSlot);
+
+    m_slotTimer = new QTimer(this);
+    m_slotTimer->setSingleShot(true);
+    connect(m_slotTimer, &QTimer::timeout, m_statusSlot, &QLabel::clear);
     return bar;
 }
 
@@ -1414,7 +1588,26 @@ QString MainWindow::selectionReadout() const
 
 QString MainWindow::pageReadout() const
 {
-    return m_pageLabel ? m_pageLabel->text() : QString();
+    if (!m_pageField)
+        return QString();
+    const QString info = m_pageInfo ? m_pageInfo->text() : QString();
+    return info.isEmpty() ? m_pageField->text()
+                          : QStringLiteral("%1 · %2").arg(m_pageField->text(), info);
+}
+
+QString MainWindow::statusMessage() const
+{
+    return m_statusSlot ? m_statusSlot->text() : QString();
+}
+
+void MainWindow::setStatusMessage(const QString &text)
+{
+    if (!m_statusSlot)
+        return;
+    m_statusSlot->setText(text);
+    // §12.6: four seconds, and a second message restarts the clock rather than
+    // being wiped by the first one's timer.
+    m_slotTimer->start(4000);
 }
 
 void MainWindow::updateStatus()
@@ -1439,35 +1632,57 @@ void MainWindow::updateStatus()
     } else {
         m_selection->setText(tr("%n selected", nullptr, sel.size()));
     }
-    if (m_pageLabel) {
+    if (m_pageField) {
         const Document &d = m_editor->doc();
-        // §12.5: in Stopframe mode the Pages section is frame navigation. The
-        // same control over the same pages — a frame *is* a page (FORMATS
-        // §21.1) — so only what it is called changes.
-        QString text;
+        const int count = d.activeList().size();
+        // The field is the position and nothing else, so the same five buttons
+        // and the same field serve a page, a master, a frame and a keyframe —
+        // a frame *is* a page (FORMATS §21.1). What they are is m_pageInfo's
+        // job, which is the only part that changes with the mode.
+        m_pageField->setText(QStringLiteral("%1 / %2").arg(d.activePage + 1).arg(count));
+
+        QString info;
         if (d.editingMaster) {
-            text = tr("Master %1 of %2").arg(d.activePage + 1).arg(d.masters.size());
+            info = tr("Master pages");
         } else if (d.mode == Doc::Mode::Stopframe || d.mode == Doc::Mode::Keyframe) {
             const Page *page = d.page();
-            text = tr("%1 %2 of %3 · %4 ms of %5")
+            info = tr("%1 · %2 ms of %3")
                            .arg(d.mode == Doc::Mode::Stopframe ? tr("Frame") : tr("Key"))
-                           .arg(d.activePage + 1)
-                           .arg(d.pages.size())
                            .arg(page ? page->duration : 0)
                            .arg(Anim::totalDuration(d));
         } else if (d.mode == Doc::Mode::Presentation) {
-            text = tr("Slide %1 of %2 · %3 ms")
+            info = tr("Slide %1 of %2 · %3 ms")
                            .arg(d.slides.isEmpty() ? 0 : d.activeSlide + 1)
                            .arg(d.slides.size())
                            .arg(Anim::presentationDuration(d));
-        } else {
-            text = tr("Page %1 of %2").arg(d.activePage + 1).arg(d.pages.size());
         }
         // Inside a group, say so: clicking behaves differently and nothing else
         // on screen would tell you why.
-        if (const int depth = m_editor->groupContextStack().size())
-            text += tr(" · in group (%1 deep)").arg(depth);
-        m_pageLabel->setText(text);
+        if (const int depth = m_editor->groupContextStack().size()) {
+            if (!info.isEmpty())
+                info += QStringLiteral(" · ");
+            info += tr("in group (%1 deep)").arg(depth);
+        }
+        m_pageInfo->setText(info);
+
+        // The ends grey out at the ends. A button that cannot do anything and
+        // looks as though it can is how you learn the page did not turn.
+        const auto enable = [this](const QString &label, bool on) {
+            if (QToolButton *b = m_statusButtons.value(label))
+                b->setEnabled(on);
+        };
+        enable(QStringLiteral("First Page"), d.activePage > 0);
+        enable(QStringLiteral("Previous Page"), d.activePage > 0);
+        enable(QStringLiteral("Next Page"), d.activePage + 1 < count);
+        enable(QStringLiteral("Last Page"), d.activePage + 1 < count);
+        // A master is added from Insert ▸ Master Page ▸, not from here.
+        enable(QStringLiteral("Add Page"), !d.editingMaster);
+    }
+    if (m_layerLabel) {
+        // Not a constant. "Layer 1" was painted on when the window was built
+        // and stayed there through every layer anybody added or renamed.
+        const Layer *layer = m_editor->doc().layer();
+        m_layerLabel->setText(layer ? layer->name : QString());
     }
 }
 
@@ -1852,6 +2067,10 @@ void MainWindow::syncViewToggles()
     // apply lambda would write the value straight back and, for anything
     // document-backed, push an undo entry for a tick nobody clicked.
     for (const QPair<QAction *, std::function<bool()>> &t : m_viewToggles) {
+        QSignalBlocker block(t.first);
+        t.first->setChecked(t.second());
+    }
+    for (const QPair<QToolButton *, std::function<bool()>> &t : m_statusMirrors) {
         QSignalBlocker block(t.first);
         t.first->setChecked(t.second());
     }
@@ -2467,11 +2686,15 @@ QString MainWindow::autosaveNow()
     if (at.isEmpty()) {
         // A status line, not a modal: an autosave that cannot write must not
         // stop someone drawing, and the one thing worse than losing the
-        // snapshot is a dialog over the canvas every five minutes.
+        // snapshot is a dialog over the canvas every five minutes. It goes in
+        // the hint rather than §12.6's transient slot because this one is a
+        // problem and should not clear itself after four seconds.
         setHint(tr("Autosave could not write to %1").arg(m_recovery->directory()));
         return QString();
     }
-    setHint(tr("Autosaved %1").arg(QTime::currentTime().toString(QStringLiteral("HH:mm"))));
+    // §12.6's slot, not the hint: a receipt for something that happened on a
+    // timer, which has nothing to do with what is under the pointer.
+    setStatusMessage(tr("Autosaved %1").arg(QTime::currentTime().toString(QStringLiteral("HH:mm"))));
     return at;
 }
 

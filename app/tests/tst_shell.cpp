@@ -78,6 +78,7 @@
 #include <QPlainTextEdit>
 #include <QTimer>
 #include <QAbstractSlider>
+#include <QSlider>
 #include <QElapsedTimer>
 #include <QScrollBar>
 #include <QAbstractSpinBox>
@@ -222,6 +223,8 @@ private slots:
     void aButtonThatChangesTheSelectionRebuildsItsOwnRowSafely();
     void aTextEditDeclinesTheToolShortcuts();
     void rulersAndStatusBarTrackThePointer();
+    void theStatusBarTurnsPagesAndDrivesTheZoom();
+    void theStatusBarViewTogglesAndTheTransientSlot();
     void viewMenuTogglesCanvasFurniture();
 
     // The first things a person meets — §3's Startup Assistant, the two Help
@@ -1134,6 +1137,191 @@ void ShellTest::rulersAndStatusBarTrackThePointer()
                             .arg(before)));
     QVERIFY(after.endsWith(QStringLiteral("mm")));
     shot(m_w, QStringLiteral("06-pointer-over-canvas"));
+}
+
+// §12.5's Pages and Zoom sections, driven by clicking them.
+//
+// The status bar is the one piece of chrome that is not generated from the
+// spec — the region is 24px and takes its own metrics — so nothing else holds
+// it against §12.5. These two cases are what does.
+void ShellTest::theStatusBarTurnsPagesAndDrivesTheZoom()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    for (int i = 0; i < 3; ++i)
+        ed->addPage();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().pages.size(), 4);
+
+    const auto press = [this](const QString &label) {
+        QToolButton *b = m_w->statusButton(label);
+        QVERIFY2(b, qPrintable(QStringLiteral("§12.5 has no \"%1\" button").arg(label)));
+        QVERIFY2(b->isEnabled(),
+                 qPrintable(QStringLiteral("\"%1\" is greyed out").arg(label)));
+        QTest::mouseClick(b, Qt::LeftButton);
+        qApp->processEvents();
+    };
+
+    // addPage() leaves you on the page it made, which is the last one.
+    QCOMPARE(ed->doc().activePage, 3);
+    QCOMPARE(m_w->pageReadout(), QStringLiteral("4 / 4"));
+    // At the end, the two forward buttons say so rather than doing nothing.
+    QVERIFY(!m_w->statusButton(QStringLiteral("Next Page"))->isEnabled());
+    QVERIFY(!m_w->statusButton(QStringLiteral("Last Page"))->isEnabled());
+
+    press(QStringLiteral("First Page"));
+    QCOMPARE(ed->doc().activePage, 0);
+    QCOMPARE(m_w->pageReadout(), QStringLiteral("1 / 4"));
+    QVERIFY(!m_w->statusButton(QStringLiteral("Previous Page"))->isEnabled());
+
+    press(QStringLiteral("Next Page"));
+    QCOMPARE(ed->doc().activePage, 1);
+    press(QStringLiteral("Last Page"));
+    QCOMPARE(ed->doc().activePage, 3);
+    press(QStringLiteral("Previous Page"));
+    QCOMPARE(ed->doc().activePage, 2);
+
+    press(QStringLiteral("Add Page"));
+    QCOMPARE(ed->doc().pages.size(), 5);
+
+    // The field is typed into, not set: "2 / 5" is what it shows, so "2 / 5"
+    // is what it has to accept back.
+    QLineEdit *field = m_w->pageField();
+    QVERIFY(field);
+    field->setText(QStringLiteral("2 / 5"));
+    Q_EMIT field->editingFinished();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().activePage, 1);
+    // A page that does not exist clamps rather than going somewhere arbitrary,
+    // and nonsense puts the current page back.
+    field->setText(QStringLiteral("99"));
+    Q_EMIT field->editingFinished();
+    QCOMPARE(ed->doc().activePage, 4);
+    field->setText(QStringLiteral("not a page"));
+    Q_EMIT field->editingFinished();
+    QCOMPARE(m_w->pageReadout(), QStringLiteral("5 / 5"));
+
+    // Zoom. Out and In are ratios, so the test compares ratios.
+    CanvasView *canvas = m_w->canvas();
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    press(QStringLiteral("Zoom Out"));
+    const qreal out = canvas->zoom();
+    QVERIFY2(out < 1.0, qPrintable(QStringLiteral("Zoom Out left the zoom at %1").arg(out)));
+    press(QStringLiteral("Zoom In"));
+    QVERIFY(qAbs(canvas->zoom() - 1.0) < 1e-6);
+
+    // The slider is logarithmic over the viewport's own range, and the two
+    // ends are that range: a slider that stopped short of either would make
+    // part of the zoom unreachable by dragging.
+    QSlider *slider = m_w->zoomSlider();
+    QVERIFY(slider);
+    slider->setValue(slider->maximum());
+    qApp->processEvents();
+    QVERIFY2(canvas->zoom() > 40.0, qPrintable(QString::number(canvas->zoom())));
+    slider->setValue(slider->minimum());
+    qApp->processEvents();
+    QVERIFY2(canvas->zoom() < 0.03, qPrintable(QString::number(canvas->zoom())));
+
+    // And it follows the canvas back: zooming any other way has to move it, or
+    // the next drag jumps from wherever the thumb was left.
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    const int at100 = slider->value();
+    canvas->setZoom(4.0);
+    qApp->processEvents();
+    QVERIFY2(slider->value() > at100,
+             "the zoom slider did not follow a zoom made somewhere else");
+    // Following it must not then re-zoom the canvas off the value it was set
+    // to — the echo that drifts a little further on every sync.
+    QVERIFY(qAbs(canvas->zoom() - 4.0) < 1e-6);
+
+    press(QStringLiteral("Fit Page"));
+    QVERIFY(qAbs(canvas->zoom() - 4.0) > 1e-6);
+    shot(m_w, QStringLiteral("06b-status-bar"));
+
+    // §12.5: in an animation the same controls over the same pages, with the
+    // info label saying which it is.
+    ed->setMode(Doc::Mode::Stopframe);
+    qApp->processEvents();
+    QVERIFY2(m_w->pageReadout().contains(QStringLiteral("Frame")),
+             qPrintable(m_w->pageReadout()));
+    QVERIFY(m_w->statusButton(QStringLiteral("Next Page"))->isEnabled()
+            || ed->doc().activePage + 1 == ed->doc().pages.size());
+    ed->setMode(Doc::Mode::Drawing);
+    reset();
+}
+
+void ShellTest::theStatusBarViewTogglesAndTheTransientSlot()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+
+    // Grid and Guides are the View items under another skin. One switch, two
+    // faces: it has to work from either side, or the tick and the button drift
+    // apart and whichever you looked at last is a lie.
+    QToolButton *grid = m_w->statusButton(QStringLiteral("Grid"));
+    QAction *gridItem = m_w->menuAction(QStringLiteral("View ▸ Grid"));
+    QVERIFY(grid && gridItem);
+    QCOMPARE(grid->isChecked(), canvas->showGrid());
+
+    const bool was = canvas->showGrid();
+    QTest::mouseClick(grid, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(canvas->showGrid(), !was);
+    QCOMPARE(gridItem->isChecked(), !was);
+    gridItem->trigger(); // and back, from the menu
+    qApp->processEvents();
+    QCOMPARE(canvas->showGrid(), was);
+    QCOMPARE(grid->isChecked(), was);
+
+    QToolButton *guides = m_w->statusButton(QStringLiteral("Guides"));
+    QAction *guidesItem = m_w->menuAction(QStringLiteral("View ▸ Guides"));
+    QVERIFY(guides && guidesItem);
+    QTest::mouseClick(guides, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(guidesItem->isChecked(), guides->isChecked());
+    QTest::mouseClick(guides, Qt::LeftButton);
+    qApp->processEvents();
+
+    // Snap is the master snapping flag, and it lives in the document — so it
+    // has to be read back, not remembered. Opening a file whose snapping was
+    // off must leave the button off.
+    QToolButton *snap = m_w->statusButton(QStringLiteral("Snap"));
+    QVERIFY(snap);
+    QVERIFY(snap->isChecked());
+    QTest::mouseClick(snap, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(!m_w->editor()->doc().snap.enabled, "§12.5's Snap button is not wired to snapping");
+
+    Doc::Document d = Doc::Document::blank();
+    d.snap.enabled = true;
+    m_w->editor()->reset(d);
+    qApp->processEvents();
+    QVERIFY2(snap->isChecked(),
+             "Snap was left off after a document that has snapping on was loaded");
+
+    // View ▸ Dynamic Guides is whether the dashed line is *drawn*. It used to
+    // be snapping itself, which meant turning the lines off stopped the thing
+    // they were drawing.
+    QAction *dyn = m_w->menuAction(QStringLiteral("View ▸ Dynamic Guides"));
+    QVERIFY(dyn);
+    QVERIFY(canvas->showDynamicGuides());
+    dyn->trigger();
+    qApp->processEvents();
+    QVERIFY(!canvas->showDynamicGuides());
+    QVERIFY2(m_w->editor()->doc().snap.enabled,
+             "turning the dynamic guides off turned snapping off with them");
+    dyn->trigger();
+    qApp->processEvents();
+
+    // §12.6's transient slot: a receipt, not a hint, and it clears itself.
+    const QString hint = m_w->hintText();
+    m_w->setStatusMessage(QStringLiteral("Autosaved 10:32"));
+    QCOMPARE(m_w->statusMessage(), QStringLiteral("Autosaved 10:32"));
+    QCOMPARE(m_w->hintText(), hint); // it is not the hint
+    QTRY_VERIFY_WITH_TIMEOUT(m_w->statusMessage().isEmpty(), 6000);
+    reset();
 }
 
 void ShellTest::viewMenuTogglesCanvasFurniture()

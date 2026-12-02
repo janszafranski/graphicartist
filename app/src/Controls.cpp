@@ -188,15 +188,20 @@ QLabel *fieldLabel(const QString &text, QWidget *parent)
     return l;
 }
 
-/** A 26×26 icon button; falls back to initials when the set has no icon.
+/** A square icon button; falls back to initials when the set has no icon.
  *  @a name is what the initials are taken from, which for a radio member is
  *  the member and not the run — seven buttons all reading "LS" because they
- *  share the label "Line Style" is not a fallback, it is noise. */
+ *  share the label "Line Style" is not a fallback, it is noise.
+ *
+ *  @a side defaults to the `btn` token; 0 means that default. §12.5's status
+ *  bar is the one caller that passes its own, because a 26px button does not
+ *  fit a 24px region. */
 QToolButton *glyphButton(const QString &label, const QString &iconId, bool checkable,
-                         QWidget *parent, const QString &name = QString())
+                         QWidget *parent, const QString &name = QString(), int side = 0)
 {
     auto *b = new QToolButton(parent);
-    const int side = tk("btn");
+    if (side <= 0)
+        side = tk("btn");
     b->setFixedSize(side, side);
     b->setCheckable(checkable);
     b->setToolTip(label);
@@ -204,7 +209,10 @@ QToolButton *glyphButton(const QString &label, const QString &iconId, bool check
 
     if (!iconId.isEmpty() && Icons::exists(iconId)) {
         b->setIcon(Icons::icon(iconId));
-        b->setIconSize(QSize(tk("icon"), tk("icon")));
+        // The glyph is drawn at the icon token, or smaller when the button is
+        // too short to seat it with any breathing room at all.
+        const int glyph = qMin(tk("icon"), side - 4);
+        b->setIconSize(QSize(glyph, glyph));
         // Kept on the button so the suite can ask which glyph a member got.
         // A QIcon has no id of its own and two QIcons built from the same file
         // do not compare equal, so "these five buttons are all the same glyph"
@@ -510,6 +518,14 @@ QStringList memberNames(const UiSpec::Control &c)
         }
     }
     return valueItems(c);
+}
+
+QToolButton *glyph(const QString &label, const QString &iconId, bool checkable, int side,
+                   QWidget *parent)
+{
+    return tag(glyphButton(label, iconId.isEmpty() ? iconForLabel(label) : iconId, checkable,
+                           parent, QString(), side),
+               label);
 }
 
 QFrame *separator(Qt::Orientation o, QWidget *parent)

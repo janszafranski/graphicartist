@@ -57,6 +57,14 @@ public:
     bool showMargins() const { return m_margins; }
     void setShowGuides(bool on);
 
+    /** §12.3's dynamic guides: whether the line a snap caught is *drawn*
+     *  during the drag. Separate from whether snapping happens at all, which
+     *  is `Document::snap.enabled` and lives in §12.5's Snap toggle — one
+     *  switch for the behaviour and one for its feedback, because turning the
+     *  dashed lines off is not the same request as turning snapping off. */
+    void setShowDynamicGuides(bool on);
+    bool showDynamicGuides() const { return m_dynamicGuides; }
+
     /** The active tool, as a spec tool id. Unknown ids leave the canvas inert
      *  rather than guessing at a behaviour. */
     void setTool(const QString &toolId);
@@ -393,6 +401,7 @@ private:
     Viewport m_vp;
     bool m_margins = true;
     bool m_guides = true;
+    bool m_dynamicGuides = true;
     bool m_fitPending = true;
 
     QString m_toolId;

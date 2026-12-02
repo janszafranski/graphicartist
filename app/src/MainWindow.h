@@ -28,6 +28,8 @@ class QComboBox;
 class QMenu;
 class QLabel;
 class QHBoxLayout;
+class QLineEdit;
+class QSlider;
 class QTimer;
 class QToolButton;
 
@@ -272,6 +274,16 @@ public:
     /** The status bar's page section — frame navigation in an animation
      *  (§12.5), so the test can tell which it is showing. */
     QString pageReadout() const;
+    /** A §12.5 status-bar button by its label: "Next Page", "Snap", "Fit
+     *  Page". These are not generated from the spec — the region is 24px and
+     *  takes its own metrics — so they have their own lookup. */
+    QToolButton *statusButton(const QString &label) const { return m_statusButtons.value(label); }
+    QSlider *zoomSlider() const { return m_zoomSlider; }
+    QLineEdit *pageField() const { return m_pageField; }
+    /** §12.6's transient slot, right of the hint. Empty once it has cleared. */
+    QString statusMessage() const;
+    /** Put @a text in that slot for four seconds. */
+    void setStatusMessage(const QString &text);
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -288,6 +300,9 @@ private:
     QWidget *buildCanvasArea();
     QWidget *buildStatusBar();
     QWidget *buildHintBar();
+    /** §12.5's zoom slider is logarithmic over Viewport's zoom range. */
+    qreal zoomFromSlider(int value) const;
+    void syncZoomSlider(qreal zoom);
     void rebuildContextToolbar(const QString &toolId);
     void setHint(const QString &text);
     void syncRulers();
@@ -372,8 +387,14 @@ private:
     QLabel *m_toolName = nullptr;
     QLabel *m_pointer = nullptr;
     QLabel *m_selection = nullptr;
-    QLabel *m_pageLabel = nullptr;
+    QLabel *m_layerLabel = nullptr;
+    QLineEdit *m_pageField = nullptr; // §12.5's editable "1 / 4"
+    QLabel *m_pageInfo = nullptr;     // what the field cannot say: mode, masters, group depth
     QComboBox *m_zoomBox = nullptr;
+    QSlider *m_zoomSlider = nullptr;
+    QLabel *m_statusSlot = nullptr; // §12.6's transient slot, right of the hint
+    QTimer *m_slotTimer = nullptr;
+    QMap<QString, QToolButton *> m_statusButtons; // "Next Page" -> its button
     QString m_tool;
     QString m_overlay; // §8: the overlay the row was last built with
     bool m_syncingRow = false; // guards the Pointer row's own fields
@@ -385,6 +406,10 @@ private:
     // The checkable View items whose state is document-backed, with the reader
     // that answers what the document currently says. See syncViewToggles().
     QVector<QPair<QAction *, std::function<bool()>>> m_viewToggles;
+    // §12.5's view toggles, read back the same way: syncViewToggles blocks the
+    // mirrored action's signals, so the button has to be told separately.
+    QVector<QPair<QToolButton *, std::function<bool()>>> m_statusMirrors;
+    bool m_syncingZoom = false; // guards the zoom slider against its own echo
     Print::Options m_printOptions;
     QString m_printerName;  // carried between the preview and the Print dialog
     QString m_pdfProfile;   // the profile Publish PDF last used

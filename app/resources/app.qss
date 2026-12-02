@@ -448,6 +448,13 @@ QLabel#hint {
   font-size: %{type-small-size}px;
 }
 
+/* §12.6's transient slot. Dimmer than the hint: it is a receipt for something
+ * that already happened, not an instruction. */
+QLabel#statusSlot {
+  color: %{text-faint};
+  font-size: %{type-small-size}px;
+}
+
 QToolTip {
   background: %{surface-raised};
   color: %{text};

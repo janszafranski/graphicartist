@@ -119,7 +119,7 @@ something is selected.
 ├────┴──┴─────────────────────────────────────────────────────┴────────────────┤
 │ ═══════════════════ bottom dock grip (collapsed) ════════════════════════════│ 12
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ ⌖ 142.0, 88.5 mm │ ◀ ◀ 1/4 ▶ ▶ │ ⊞ grid ⌶ guides ⌁ snap │ ⊖ ──●── ⊕  100% ▾ │ 24  status bar
+│ Pencil │ ⌖ 142.0, 88.5 mm │ Background │ ◀◀ ◀ 1/4 ▶ ▶▶ + │ ⊞ ⌶ ⌁ │ ⊖─●─⊕ 100%▾ ⛶│ 24  status bar
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ Drag to draw a freehand line. Hold Shift to constrain.                       │ 22  hint bar
 └──────────────────────────────────────────────────────────────────────────────┘
@@ -1402,16 +1402,36 @@ not change with zoom. Holding `Alt` suspends snapping during a drag.
 
 24px, left to right:
 
+Its controls are shorter than a toolbar's — `ctl-h-sm` and a 20px button, not
+`btn` — because 24px will not seat a 26px control. It is the one region not
+generated from the spec for that reason.
+
 | Section | Contents |
 | --- | --- |
+| Tool | the active tool's name, so the hint bar below is never the only thing saying which it is |
 | Cursor | `⌖ 142.0, 88.5 mm` — live position in ruler units, `--type-numeric` |
-| Selection | `W 64.0 × H 32.0 mm` when something is selected, blank otherwise |
-| Pages | First · Previous · `1 / 4` (editable) · Next · Last · Add Page (g. 21) |
+| Selection | the selection: its name and size, `3 selected`, or how many objects are on an empty page |
+| Layer | the active layer's name |
+| Pages | First · Previous · `1 / 4` (editable) · Next · Last · Add Page (g. 21), then what the field cannot say: the mode, `Master pages`, and the group depth when you are inside one |
 | View toggles | Grid · Guides · Snap — three `tgl`, icon only |
 | Zoom | Zoom Out · slider · Zoom In · `100%` `combo` · Fit Page (g. 22) |
 
-In Stopframe mode the Pages section is replaced by frame navigation and the
-current frame's name (g. 144).
+Grid and Guides are the View items under another skin, kept in step both ways.
+**Snap** is the master snapping flag, which has no View item of its own —
+View ▸ Dynamic Guides is whether the line a snap caught is *drawn*, not whether
+snapping happens.
+
+The page field takes `3` and `3 / 12` alike, clamps a number past the end, and
+puts the current page back for anything it cannot read. First/Previous and
+Next/Last grey out at the ends.
+
+The zoom slider is logarithmic over the viewport's 2%–5000%, so equal travel is
+an equal ratio and the thumb sits as far from 100% at 50% as it does at 200%.
+
+In Stopframe mode the Pages section navigates frames rather than pages — the
+same controls over the same list, because a frame *is* a page (FORMATS §21.1) —
+and the label beside the field says which it is, with the frame's duration
+(g. 144).
 
 ### 12.6 Hint bar
 
@@ -1429,7 +1449,11 @@ Priority of what it shows:
 4. Otherwise, empty.
 
 The right-hand 200px is a status slot for transient messages (autosave,
-background export) which clear after 4 seconds.
+background export) which clear after 4 seconds, right-aligned and dimmer than
+the hint. A receipt for something that already happened goes here rather than
+in the hint, because a hint reading `Autosaved 10:32` is wrong the moment the
+pointer moves. A message that *failed* is the exception: it stays in the hint,
+where nothing clears it after four seconds.
 
 ---
 

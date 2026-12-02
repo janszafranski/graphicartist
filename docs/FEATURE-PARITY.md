@@ -23,8 +23,8 @@ the behaviour works in the app, not when the code exists.
 - [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
 - [x] Vertical Drawing toolbar, left edge, with flyout groups
 - [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout — tabbed and **resizable by splitter**, and raising a panel gives it room; floating, re-docking and saved layouts are not in
-- [ ] Status bar with cursor position, page/zoom controls, snapping toggles
-- [x] Hint bar: one-line contextual help for the hovered control or active tool
+- [x] Status bar with cursor position, page/zoom controls, snapping toggles — all of §12.5: the active tool, a live cursor readout in ruler units, the selection, the active layer, First/Previous/Next/Last/Add Page around an editable `1 / 4` field that greys out at the ends, Grid/Guides/Snap toggles, and Zoom Out/slider/Zoom In/combo/Fit Page. The zoom slider is logarithmic over the viewport's own range, so equal travel is an equal ratio and both ends of the zoom are reachable by dragging. **Snap** is the master snapping flag and is read back from the document; View ▸ Dynamic Guides is now only whether the line a snap caught is drawn, which is what the item has always said and not what it did
+- [x] Hint bar: one-line contextual help for the hovered control or active tool — with §12.6's right-hand transient slot, which is where the autosave receipt goes now; a hint reading `Autosaved 10:32` was wrong the moment the pointer moved
 - [ ] Startup screen: new / open recent / templates / learning links (p. 10)
 - [ ] Restore last session on launch (p. 16)
 - [ ] Measurement units + drawing scale, per document (p. 18)
