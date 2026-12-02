@@ -23,6 +23,7 @@
 #include "BottomDock.h"
 #include "MainWindow.h"
 #include "ModernStyle.h"
+#include "Fonts.h"
 #include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
@@ -240,6 +241,12 @@ int main(int argc, char **argv)
         Tokens::setTheme(Tokens::Theme::Dark);
     Icons::themeChanged();
 
+    // The bundled typefaces, before anything is built: the context toolbar's
+    // family drop-down and the Text panel's are filled from
+    // QFontDatabase::families() while they are being constructed, so a face
+    // registered after the window exists is simply not in the list.
+    Fonts::loadBundled();
+
     // Style, font and stylesheet in one call, so the application and the GUI
     // suite cannot end up looking at two differently-painted windows.
     ModernStyle::install();
@@ -305,8 +312,18 @@ int main(int argc, char **argv)
     // ordinary start because there is nothing to offer. Not under
     // --screenshot or --measure: those are not someone sitting down to work,
     // and a modal over the shot is not a shot of the application.
-    if (!parser.isSet(shotOpt) && !parser.isSet(measureOpt) && !parser.isSet(reportOpt))
-        window.offerRecovery();
+    const bool unattended =
+            parser.isSet(shotOpt) || parser.isSet(measureOpt) || parser.isSet(reportOpt);
+    const int recovered = unattended ? 0 : window.offerRecovery();
+
+    // §3's Startup Assistant, last of the three things that can be in front of
+    // a new window. Not under the unattended switches, for the reason above;
+    // not when --sample put a drawing in the window, since there is nothing
+    // left to start; and **not when something was just recovered**, because
+    // offering to start a new drawing over work the application has only this
+    // second handed back is the one place a launcher could do real harm.
+    if (!unattended && recovered == 0 && !parser.isSet(sampleOpt))
+        window.offerStartScreen();
 
     if (parser.isSet(panelOpt) && !window.studio()->showPanel(parser.value(panelOpt))) {
         err() << QStringLiteral("unknown panel \"%1\"\n").arg(parser.value(panelOpt))

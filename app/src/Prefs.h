@@ -42,8 +42,19 @@ struct Settings
     /** "light", "dark", or empty for whatever the desktop asks for. */
     QString theme;
 
-    /** How many files File ▸ Open Recent remembers. */
+    /** How many files File ▸ Open Recent remembers. 0 switches the list off
+     *  and empties the file it is kept in (see Recent.h). */
     int recentLimit = 10;
+
+    /** Show the Startup Assistant when the application opens (UI-SPEC §3's
+     *  File ▸ Start Screen…).
+     *
+     *  On by default, which is only defensible because dismissing the
+     *  Assistant leaves a blank page and a usable window. The dialog's own
+     *  `Don't show this at startup` box writes this on **both** outcomes —
+     *  ticking it and then dismissing the dialog is precisely how someone says
+     *  "not again", so an accept-only write would ignore the clearest case. */
+    bool showStartScreen = true;
 
     // ----------------------------------------------------------- autosave ---
 

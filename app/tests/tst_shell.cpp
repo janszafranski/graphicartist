@@ -18,7 +18,11 @@
 #include "Controls.h"
 #include "ContourDialog.h"
 #include "ExportUi.h"
+#include "Fonts.h"
+#include "Help.h"
 #include "PrintUi.h"
+#include "Recent.h"
+#include "StartScreen.h"
 #include "io/Jai.h"
 #include "render/Scene.h"
 #include "io/Recovery.h"
@@ -58,8 +62,14 @@
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFontDatabase>
+#include <QFontInfo>
+#include <QFontMetrics>
 #include <QImage>
 #include <QPainter>
+#include <QPushButton>
+#include <QTextBrowser>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -213,6 +223,13 @@ private slots:
     void aTextEditDeclinesTheToolShortcuts();
     void rulersAndStatusBarTrackThePointer();
     void viewMenuTogglesCanvasFurniture();
+
+    // The first things a person meets — §3's Startup Assistant, the two Help
+    // guides, File ▸ Open Recent ▸ and the bundled typefaces.
+    void theStartupAssistantStartsADrawingAndRemembersBeingTurnedOff();
+    void theHelpMenuOpensBothGuidesInAWindowOfTheirOwn();
+    void aSavedDocumentGoesToTheTopOfTheRecentList();
+    void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
     // Drawing — the application doing its actual job, driven by the mouse.
     void draggingWithAShapeToolDrawsIt();
@@ -385,6 +402,10 @@ void ShellTest::initTestCase()
     QVERIFY2(UiSpec::load(&error), qPrintable(error));
     QVERIFY2(Controls::loadIconMap(&error), qPrintable(error));
     Icons::themeChanged();
+    // Before the window, exactly as main() does it: the text row's font list
+    // is filled once, from QFontDatabase, while the row is being built — so a
+    // face registered after that is in no picker the suite can see.
+    QVERIFY2(Fonts::loadBundled() > 0, "no bundled typefaces were registered");
     // The same one call main() makes: style, font and stylesheet. The suite
     // checking a window painted by a different style than the one that ships
     // would be worth nothing.
@@ -644,8 +665,9 @@ void ShellTest::menusOpenAndMatchTheSpec()
     }
     // §3: every menu item the spec declares, bar separators. §I added File ▸
     // Mode ▸ and §H added Format ▸ Warp ▸, each of which is one item here and
-    // its members inside it.
-    QCOMPARE(items, 113);
+    // its members inside it; §3's Help row replaced one `Help…` with `User
+    // Guide` and `Quick Start Guide`, which is the 114th.
+    QCOMPARE(items, 114);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -1132,6 +1154,298 @@ void ShellTest::viewMenuTogglesCanvasFurniture()
     QCOMPARE(canvas->showGrid(), !was);
     grid->trigger();
     QCOMPARE(canvas->showGrid(), was);
+}
+
+// ------------------------------------- the first things a person meets ---
+
+namespace {
+
+/** A dialog's own push button, by the label on it. The Assistant is driven
+ *  through these rather than through its private handlers, so what the case
+ *  exercises is what a click exercises. */
+QPushButton *dialogButton(QDialog *dlg, const QString &label)
+{
+    for (QPushButton *b : dlg->findChildren<QPushButton *>()) {
+        if (b->text().remove(QLatin1Char('&')) == label)
+            return b;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// §3's Startup Assistant. Three properties: a preset starts a drawing at that
+// page size, the banner is really on it, and `Don't show this at startup`
+// sticks when it is ticked on the way *out* — which is the gesture an
+// accept-only write loses, and the one that matters most.
+void ShellTest::theStartupAssistantStartsADrawingAndRemembersBeingTurnedOff()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    QVERIFY2(before.showStartScreen, "the Assistant is on by default or nobody ever meets it");
+
+    // Eleven presets with A4 portrait selected: what someone gets for opening
+    // the application and pressing Return without reading the list.
+    QCOMPARE(int(StartScreen::presets().size()), 11);
+    QCOMPARE(QString::fromUtf8(StartScreen::presets().at(4).name),
+             QStringLiteral("A4 portrait"));
+
+    const auto old = m_w->studioRunner;
+    int selected = -1;
+    int bannerWidth = -1;
+    int recentRows = -1;
+    bool recentEnabled = true;
+    m_w->studioRunner = [this, &selected, &bannerWidth, &recentRows,
+                         &recentEnabled](QDialog *dlg) {
+        auto *pages = dlg->findChild<QListWidget *>(QStringLiteral("start-pages"));
+        auto *art = dlg->findChild<QLabel *>(QStringLiteral("start-banner"));
+        auto *recent = dlg->findChild<QListWidget *>(QStringLiteral("start-recent"));
+        if (!pages || !art || !recent)
+            return false;
+        selected = pages->currentRow();
+        bannerWidth = art->pixmap().isNull() ? 0 : art->pixmap().width();
+        recentRows = int(recent->count());
+        recentEnabled = recent->isEnabled();
+        shotDialog(dlg, QStringLiteral("87-startup-assistant"));
+        // A6 portrait — the first row, and nothing like the A4 the window
+        // already has, so the page size it leaves behind says which one it
+        // read rather than agreeing by accident.
+        pages->setCurrentRow(0);
+        QPushButton *go = dialogButton(dlg, QStringLiteral("New Drawing"));
+        if (!go)
+            return false;
+        go->click();
+        return true;
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Start Screen…"))->trigger();
+    qApp->processEvents();
+
+    QCOMPARE(selected, 4);
+    QVERIFY2(bannerWidth > 0, "the Startup Assistant has no banner on it");
+    QCOMPARE(bannerWidth, tk("start-w"));
+    // An empty recent list is a disabled box with one line in it, not a
+    // missing box: the dialog has to be the same shape on a first run as on a
+    // hundredth. (The case that fills it is the next one but one.)
+    if (m_w->recentFiles().isEmpty()) {
+        QCOMPARE(recentRows, 1);
+        QVERIFY2(!recentEnabled, "an empty recent list must be a disabled placeholder");
+    } else {
+        QCOMPARE(recentRows, int(m_w->recentFiles().size()));
+        QVERIFY(recentEnabled);
+    }
+
+    const QSizeF want = StartScreen::presets().at(0).pixels();
+    const Doc::Page *page = m_w->editor()->doc().page();
+    QVERIFY(page);
+    QVERIFY2(qAbs(page->width - want.width()) < 0.5 && qAbs(page->height - want.height()) < 0.5,
+             qPrintable(QStringLiteral("A6 portrait gave a %1 × %2 page, wanted %3 × %4")
+                                .arg(page->width)
+                                .arg(page->height)
+                                .arg(want.width())
+                                .arg(want.height())));
+    // And it is a *new* document, not an edited one. A page size that arrived
+    // as an undoable edit would make the first Ctrl+Z on a new drawing mean
+    // "go back to A4", which is not something anybody asked for.
+    QVERIFY2(!m_w->editor()->undoStack()->canUndo(),
+             "the Assistant's page size must not be an undo entry");
+
+    // Tick the box, then dismiss — the clearest way anybody says "not again".
+    bool wasTicked = true;
+    m_w->studioRunner = [&wasTicked](QDialog *dlg) {
+        auto *box = dlg->findChild<QCheckBox *>(QStringLiteral("start-dont-show"));
+        QPushButton *blank = dialogButton(dlg, QStringLiteral("Start with a blank page"));
+        if (!box || !blank)
+            return false;
+        wasTicked = box->isChecked();
+        box->setChecked(true);
+        blank->click();
+        return false; // rejected, which is what the real runner returns for it
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Start Screen…"))->trigger();
+    qApp->processEvents();
+    QVERIFY2(!wasTicked, "the box must come up reading the preference, which is on");
+    QVERIFY2(!Prefs::current().showStartScreen,
+             "ticking the box and then dismissing the dialog did not stick");
+
+    // So the next ordinary start opens straight onto a blank page...
+    bool opened = false;
+    m_w->studioRunner = [&opened](QDialog *) {
+        opened = true;
+        return false;
+    };
+    QVERIFY(!m_w->offerStartScreen());
+    QVERIFY2(!opened, "the Assistant appeared at startup with the preference off");
+
+    // ...and File ▸ Start Screen… still opens it, which is the only way the
+    // preference can be turned back on.
+    m_w->menuAction(QStringLiteral("File ▸ Start Screen…"))->trigger();
+    qApp->processEvents();
+    QVERIFY2(opened, "File ▸ Start Screen… did nothing once the preference was off");
+
+    m_w->studioRunner = old;
+    m_w->applyPreferences(before);
+}
+
+// §3's Help row. The two guides were the one item on JAN-146 that could have
+// shipped as a menu entry that does nothing, so the case is about them opening
+// something with the application's own words in it.
+void ShellTest::theHelpMenuOpensBothGuidesInAWindowOfTheirOwn()
+{
+    reset();
+    struct Item
+    {
+        const char *path;
+        Help::Guide guide;
+    };
+    const Item items[] = {
+        {"Help ▸ User Guide", Help::Guide::UserGuide},
+        {"Help ▸ Quick Start Guide", Help::Guide::QuickStart},
+    };
+
+    for (const Item &it : items) {
+        QVERIFY2(QFile::exists(Help::resourcePath(it.guide)),
+                 qPrintable(QStringLiteral("%1 is not in this build")
+                                    .arg(Help::resourcePath(it.guide))));
+
+        QAction *a = m_w->menuAction(QString::fromUtf8(it.path));
+        QVERIFY2(a, it.path);
+        a->trigger();
+        qApp->processEvents();
+
+        const auto windowFor = [this](const QString &title) -> QDialog * {
+            for (QDialog *d :
+                 m_w->findChildren<QDialog *>(QStringLiteral("help-window"))) {
+                if (d->windowTitle() == title)
+                    return d;
+            }
+            return nullptr;
+        };
+        QDialog *win = windowFor(Help::title(it.guide));
+        QVERIFY2(win, qPrintable(QStringLiteral("%1 opened no window").arg(it.path)));
+        // Not modal, deliberately: a guide you cannot keep open beside the
+        // drawing it is explaining is a guide nobody reads.
+        QVERIFY2(!win->isModal(), "a help window must not be modal");
+
+        auto *view = win->findChild<QTextBrowser *>(QStringLiteral("help"));
+        QVERIFY2(view, "the help window has no document in it");
+        const QString text = view->toPlainText();
+        QVERIFY2(text.size() > 1000,
+                 qPrintable(QStringLiteral("%1 is %2 characters long")
+                                    .arg(it.path)
+                                    .arg(text.size())));
+        QVERIFY2(text.contains(QString::fromUtf8(App::kName)),
+                 "the guide does not name the application it is a guide to");
+        shot(win, it.guide == Help::Guide::UserGuide ? QStringLiteral("88-user-guide")
+                                                     : QStringLiteral("89-quick-start"));
+
+        // Asking again raises the window that is open rather than stacking a
+        // second copy of the same guide on top of it.
+        a->trigger();
+        qApp->processEvents();
+        QCOMPARE(windowFor(Help::title(it.guide)), win);
+        win->close();
+        qApp->processEvents();
+    }
+}
+
+// File ▸ Open Recent ▸ — the other half of the Assistant's right-hand column,
+// and the list it reads.
+void ShellTest::aSavedDocumentGoesToTheTopOfTheRecentList()
+{
+    reset();
+    QVERIFY2(Recent::path().startsWith(m_sandbox.path()),
+             qPrintable(QStringLiteral("the recent list is at %1, outside the sandbox")
+                                .arg(Recent::path())));
+    Recent::clear(Recent::path());
+
+    // The menu, found the way a person finds it rather than through a handle
+    // the window hands out.
+    QMenu *recent = nullptr;
+    for (QAction *a : m_w->menuBar()->actions().first()->menu()->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Open Recent"))
+            recent = a->menu();
+    }
+    QVERIFY2(recent, "File has no Open Recent submenu");
+
+    const QString first = m_sandbox.filePath(QStringLiteral("recent-one.jai"));
+    const QString second = m_sandbox.filePath(QStringLiteral("recent-two.jai"));
+    drawARectangle(QRectF(60, 60, 120, 90));
+    QVERIFY(m_w->saveTo(first));
+    QVERIFY(m_w->saveTo(second));
+
+    // Newest first, and saving the same document twice does not list it twice.
+    QVERIFY(m_w->saveTo(second));
+    QCOMPARE(m_w->recentFiles(), QStringList({second, first}));
+    QCOMPARE(recent->actions().first()->text(), QStringLiteral("recent-two.jai"));
+    QCOMPARE(recent->actions().at(1)->text(), QStringLiteral("recent-one.jai"));
+
+    // A file that is no longer there is dropped on the way out, not on the way
+    // in: a drawing on an unplugged drive is not gone.
+    QVERIFY(QFile::remove(first));
+    QCOMPARE(m_w->recentFiles(), QStringList({second}));
+
+    // And the list can be emptied from the menu it is in.
+    QAction *clear = recent->actions().last();
+    QCOMPARE(clear->text(), QStringLiteral("Clear the list"));
+    clear->trigger();
+    qApp->processEvents();
+    QVERIFY(m_w->recentFiles().isEmpty());
+    QCOMPARE(recent->actions().size(), 1);
+    QCOMPARE(recent->actions().first()->text(), QStringLiteral("(none)"));
+    QVERIFY2(!recent->actions().first()->isEnabled(),
+             "an empty Open Recent must be a disabled line, not a clickable one");
+
+    m_w->editor()->markSaved();
+}
+
+// The 64 bundled faces. The point of carrying them is that a drawing looks the
+// same on a machine that has none of them installed, so the property is that
+// they are in the font picker — not merely that the files are in the binary.
+void ShellTest::theBundledTypefacesAreRegisteredAndInTheFontPicker()
+{
+    const QStringList bundled = Fonts::bundledFamilies();
+    QVERIFY2(bundled.size() >= 60,
+             qPrintable(QStringLiteral("only %1 bundled families registered")
+                                .arg(bundled.size())));
+
+    const QStringList known = QFontDatabase::families();
+    QStringList missing;
+    for (const QString &family : bundled) {
+        if (!known.contains(family))
+            missing << family;
+    }
+    QVERIFY2(missing.isEmpty(),
+             qPrintable(QStringLiteral("registered but not in QFontDatabase: %1")
+                                .arg(missing.join(QStringLiteral(", ")))));
+
+    // §7.28 #1's own drop-down, which is filled from QFontDatabase once while
+    // the row is built — the reason main() registers the faces before it makes
+    // a window at all.
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    qApp->processEvents();
+    auto *fontBox = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Font")));
+    QVERIFY2(fontBox, "the text row must have a Font combo");
+
+    QStringList absent;
+    for (const QString &family : bundled) {
+        if (fontBox->findText(family) < 0)
+            absent << family;
+    }
+    QVERIFY2(absent.isEmpty(),
+             qPrintable(QStringLiteral("bundled but not offered in the text row: %1")
+                                .arg(absent.join(QStringLiteral(", ")))));
+
+    // One of them actually renders — a family Qt knows the name of but cannot
+    // draw with would pass every check above.
+    const QString sample = bundled.first();
+    QFontMetrics fm(QFont(sample, 24));
+    QVERIFY2(fm.horizontalAdvance(QStringLiteral("Handgloves")) > 0,
+             qPrintable(QStringLiteral("%1 measures nothing").arg(sample)));
+    QCOMPARE(QFontInfo(QFont(sample, 24)).family(), sample);
+
+    m_w->selectTool(QStringLiteral("pointer"));
 }
 
 // --------------------------------------------------------------- drawing ---

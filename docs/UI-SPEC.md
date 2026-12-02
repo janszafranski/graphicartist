@@ -177,7 +177,20 @@ column, right-aligned shortcut text in `--text-muted`.
 | **Tools** | Create Contour… (g. 78) · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
 | **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
-| **Help** | Help… · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About |
+| **Help** | User Guide · Quick Start Guide · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About |
+
+**Help is the one row that is not DrawPlus's.** X8 opens a single `Help…` into a
+compiled help file; we ship two guides written for this application —
+`docs/guide/user-guide.md` and `docs/guide/quick-start.md`, built into
+`assets/help/` by `tools/build-guide.mjs` and shown in a `QTextBrowser` window
+(`app/src/Help.*`), because there is no web runtime to hand them to. Both items
+open something real; `Keyboard Shortcuts…`, `Tutorials` and `Release Notes` are
+still inert and say so in the hint bar.
+
+`File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
+which is also what the application opens with unless the preference is off.
+`File ▸ Open Recent ▸` is built from `recents.json` (`app/src/Recent.*`) and
+carries a disabled `(none)` until there is something in it.
 
 ---
 

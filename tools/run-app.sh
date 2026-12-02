@@ -38,6 +38,14 @@ node tools/check-dialog-seams.mjs >/dev/null
 # A widget class with no rule is drawn by the platform style, and a rule for a
 # glyph with no image draws nothing at all.
 node tools/check-qss-coverage.mjs >/dev/null
+# Help ▸ User Guide and Quick Start Guide open these, so they are rebuilt from
+# docs/guide/ with everything else rather than left to whoever edited the
+# Markdown to remember that the application reads the HTML.
+node tools/build-guide.mjs >/dev/null
+# assets/fonts/ is the one directory where dropping in a file ships somebody
+# else's work inside our binary. Each face's licence is read out of its own
+# name table, and this fails on one we may not redistribute.
+node tools/check-fonts.mjs >/dev/null
 
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
 

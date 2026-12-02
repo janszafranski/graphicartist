@@ -25,6 +25,7 @@ class Ruler;
 class StudioDock;
 class QAction;
 class QComboBox;
+class QMenu;
 class QLabel;
 class QHBoxLayout;
 class QTimer;
@@ -57,6 +58,9 @@ public:
     Editor *editor() const { return m_editor; }
 
     void newDocument();
+    /** File ▸ New ▸ Drawing at a page size other than the default — what the
+     *  Startup Assistant's presets open. @a page is in document pixels. */
+    void newDocument(const QSizeF &page);
     bool openFile(const QString &path);
     bool saveTo(const QString &path);
     bool exportPng(const QString &path, qreal dpi);
@@ -207,6 +211,37 @@ public:
     /** The session this window's autosaves belong to. */
     Recovery::Session *recoverySession() const { return m_recovery.get(); }
 
+    // ---------------------------------------- the Startup Assistant (§3) ---
+
+    /** File ▸ Start Screen… — show the Assistant now, whatever the preference
+     *  says, because this one is somebody asking for it.
+     *
+     *  Runs through studioRunner like every other modal the window owns, and
+     *  then does what was asked: a new document at the chosen page size, an
+     *  open, or a guide. Dismissing it does nothing at all, which is the point
+     *  — the window behind it is already a usable blank page.
+     *
+     *  Writes Prefs::showStartScreen from the dialog's checkbox on **both**
+     *  outcomes, so ticking the box and then dismissing it sticks. Which is
+     *  also how the preference gets turned back *on* from in here.
+     *
+     *  @returns false when it was dismissed without a choice. */
+    bool showStartScreen();
+
+    /** The startup path: the Assistant if Prefs::showStartScreen is on, and
+     *  nothing at all if it is off. Named like offerRecovery() because it is
+     *  the same kind of thing — something main() offers once, which usually
+     *  declines to appear.
+     *
+     *  @returns what showStartScreen() returned, or false when the preference
+     *  is off, so main() can call it unconditionally. */
+    bool offerStartScreen();
+
+    /** The recent-document list this window is showing, newest first. For the
+     *  smoke test, which has to be able to check that opening a document put
+     *  it at the top without reading the menu back. */
+    QStringList recentFiles() const;
+
     /** A handful of shapes, for screenshots and for the smoke test: the window
      *  with an empty page proves less than the window with a drawing in it. */
     void loadSample();
@@ -318,6 +353,13 @@ private:
      *  someone changing a preference. */
     void syncToPreferences();
 
+    /** Put @a path at the top of the recent list and rebuild the menu. Called
+     *  from openFile() and saveTo(), which is every way a document gets a
+     *  path. */
+    void noteRecent(const QString &path);
+    /** Fill File ▸ Open Recent ▸ from the list on disk. */
+    void rebuildRecentMenu();
+
     Editor *m_editor = nullptr;
     CanvasView *m_canvas = nullptr;
     Ruler *m_hRuler = nullptr;
@@ -339,6 +381,7 @@ private:
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
     QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
+    QMenu *m_recentMenu = nullptr;        // File ▸ Open Recent ▸, refilled as it changes
     // The checkable View items whose state is document-backed, with the reader
     // that answers what the document currently says. See syncViewToggles().
     QVector<QPair<QAction *, std::function<bool()>>> m_viewToggles;

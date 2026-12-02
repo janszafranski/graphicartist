@@ -81,6 +81,9 @@ app/              the application: CMake + Qt 6 Widgets, C++17
     io/             zip, the .jai format, SVG in and out
   resources/        app.qss, the token-driven stylesheet
 assets/icons      our 16px two-tone SVG icon set (generated)
+assets/fonts      the 64 bundled typefaces, open-licence; see its README.txt
+assets/help       the two guides Help ▸ opens (generated from docs/guide/)
+assets/brand      the product banner the Startup Assistant wears as its header
 data/             hand-authored build data (control -> icon map)
 spec/             the UI spec as data (generated from docs/)
 mockups/          static HTML mockups of the chrome — pictures, not the app
@@ -105,6 +108,9 @@ interchange.
 - `spec/ui-spec.json` — the UI spec as data: every region, toolbar, context
   toolbar, overlay and panel. Generated from `docs/UI-SPEC.md`; this is what
   the app should read, not the prose.
+- `docs/guide/` — our own User Guide and Quick Start, written for this
+  application. `tools/build-guide.mjs` turns them into the `assets/help/` HTML
+  that `Help ▸ User Guide` and `Help ▸ Quick Start Guide` show in-app.
 - `docs/reference/` — the published DrawPlus X8 user guide, our behavioural spec.
 
 ## Build steps that exist today
@@ -117,6 +123,8 @@ node tools/build-ui-spec.mjs          # docs/UI-SPEC.md -> spec/ui-spec.json, an
 node tools/build-context-toolbars.mjs # spec -> mockups/context-toolbars.html, measure every row
 node tools/build-standalone.mjs       # mockups -> mockups/standalone/, one self-contained file each
 node tools/build-tokens.mjs           # mockups/tokens.css -> spec/tokens.json, flattened per theme
+node tools/build-guide.mjs            # docs/guide/*.md -> assets/help/*.html, what Help ▸ opens
+node tools/check-fonts.mjs            # every bundled typeface carries a licence we may ship under
 node tools/check-native-layout.mjs    # hold the spec to the app's real layout (needs the app built)
 node tools/check-app-name.mjs         # one name, spelled one way, with no old one left
 node tools/version.mjs --check        # VERSION is D.YMM-NN and not dated in the future

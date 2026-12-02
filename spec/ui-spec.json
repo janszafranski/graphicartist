@@ -1277,8 +1277,14 @@
       "items": [
         {
           "kind": "item",
-          "label": "Help…",
-          "id": "help",
+          "label": "User Guide",
+          "id": "user-guide",
+          "ref": null
+        },
+        {
+          "kind": "item",
+          "label": "Quick Start Guide",
+          "id": "quick-start-guide",
           "ref": null
         },
         {
@@ -7824,7 +7830,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 170,
+    "menuItems": 171,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,

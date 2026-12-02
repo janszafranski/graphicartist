@@ -120,6 +120,7 @@
 <symbol id="ic-bool-exclude" viewBox="0 0 16 16"><title>Exclude</title><path class="af" d="M2.5 2.5h7v4h-3v3h-4zM9.5 6.5h4v7h-7v-4h3z"/><rect class="b" x="2.5" y="2.5" width="7" height="7"/><rect class="b" x="6.5" y="6.5" width="7" height="7"/></symbol>
 <symbol id="ic-bool-divide" viewBox="0 0 16 16"><title>Divide</title><rect class="b" x="2.5" y="2.5" width="7" height="7"/><rect class="b" x="6.5" y="6.5" width="7" height="7"/><path class="a" d="M6.5 6.5L9.5 6.5"/><path class="a" d="M6.5 6.5L6.5 9.5"/></symbol>
 <symbol id="ic-obj-contour" viewBox="0 0 16 16"><title>Create contour</title><rect class="b" x="5.5" y="5.5" width="5" height="5"/><rect class="a" x="3.5" y="3.5" width="9" height="9"/><rect class="a" x="1.5" y="1.5" width="13" height="13"/></symbol>
+<symbol id="ic-obj-warp-bake" viewBox="0 0 16 16"><title>Convert warp to curves</title><polygon class="b" points="2.5,4.5 13.5,2.5 13.5,13.5 2.5,11.5"/><rect class="af" x="1" y="3" width="3" height="3"/><rect class="af" x="12" y="1" width="3" height="3"/><rect class="af" x="12" y="12" width="3" height="3"/><rect class="af" x="1" y="10" width="3" height="3"/></symbol>
 <symbol id="ic-obj-smart-sizing" viewBox="0 0 16 16"><title>Smart sizing</title><rect class="b" x="1.5" y="1.5" width="13" height="13" rx="1" stroke-dasharray="2 1.6"/><rect class="af" x="3" y="3" width="4" height="4"/><rect class="a" x="9" y="9" width="4" height="4"/><path class="a" d="M7.5 7.5 12 12"/></symbol>
 <symbol id="ic-align-left" viewBox="0 0 16 16"><title>Align left</title><path class="b" d="M2.5 1.5L2.5 14.5"/><rect class="af" x="4" y="3.5" width="10" height="3.5"/><rect class="af" x="4" y="9" width="6" height="3.5"/></symbol>
 <symbol id="ic-align-centre-h" viewBox="0 0 16 16"><title>Centre horizontally</title><path class="b" d="M8 1.5L8 14.5"/><rect class="af" x="3" y="3.5" width="10" height="3.5"/><rect class="af" x="5" y="9" width="6" height="3.5"/></symbol>
@@ -197,6 +198,8 @@
 <symbol id="ic-act-last-page" viewBox="0 0 16 16"><title>Last page</title><path class="b" d="M12.5 3L12.5 13"/><path class="bf" d="M3 3.5 10 8l-7 4.5z"/></symbol>
 <symbol id="ic-act-add-page" viewBox="0 0 16 16"><title>Add page</title><rect class="b" x="3.5" y="1.5" width="9" height="13"/><path class="a" d="M8 5v6M5 8h6"/></symbol>
 <symbol id="ic-act-insert-frame" viewBox="0 0 16 16"><title>Insert frame</title><rect class="b" x="1.5" y="3.5" width="6" height="9"/><rect class="b" x="9.5" y="3.5" width="5" height="9" stroke-dasharray="2 1.6"/><path class="a" d="M12 6v4M10 8h4"/></symbol>
+<symbol id="ic-act-tween" viewBox="0 0 16 16"><title>Tween</title><circle class="b" cx="3" cy="8" r="2"/><circle class="b" cx="13" cy="8" r="2"/><path class="a" d="M5.5 8q2.5-4 5 0t0 0" stroke-dasharray="2 1.5"/></symbol>
+<symbol id="ic-act-properties" viewBox="0 0 16 16"><title>Properties</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="a" d="M5 6L11 6"/><path class="a" d="M5 8.5L11 8.5"/><path class="a" d="M5 11L8.5 11"/></symbol>
 <symbol id="ic-act-clone-frame" viewBox="0 0 16 16"><title>Clone frame</title><rect class="b" x="1.5" y="2.5" width="7" height="10"/><rect class="a" x="7.5" y="4.5" width="7" height="10"/></symbol>
 <symbol id="ic-act-snap" viewBox="0 0 16 16"><title>Snapping</title><path class="b" d="M3.5 2.5v5a4.5 4.5 0 0 0 9 0v-5"/><path class="a" d="M8 9.5L8 14.5"/><path class="a" d="M1.5 2.5L5.5 2.5"/><path class="a" d="M10.5 2.5L14.5 2.5"/></symbol>
 <symbol id="ic-act-grid" viewBox="0 0 16 16"><title>Grid</title><path class="b" d="M5.5 1.5L5.5 14.5"/><path class="b" d="M10.5 1.5L10.5 14.5"/><path class="b" d="M1.5 5.5L14.5 5.5"/><path class="b" d="M1.5 10.5L14.5 10.5"/><rect class="a" x="1.5" y="1.5" width="13" height="13"/></symbol>
@@ -251,7 +254,39 @@
 <symbol id="ic-fx-trail" viewBox="0 0 16 16"><title>Trail</title><rect class="b" x="9.5" y="4.5" width="5" height="7" rx="1"/><rect class="a" x="6" y="5.5" width="5" height="5" rx="1"/><rect class="a" x="2.5" y="6.5" width="5" height="3" rx="1"/></symbol>
 <symbol id="ic-fx-3d" viewBox="0 0 16 16"><title>3D</title><path class="b" d="M8 1.5 14.5 5v6L8 14.5 1.5 11V5z"/><path class="a" d="M8 1.5 14.5 5 8 8.5 1.5 5z"/><path class="a" d="M8 8.5L8 14.5"/></symbol>
 <symbol id="ic-apply-both" viewBox="0 0 16 16"><title>Apply to line and fill</title><circle class="b" cx="8" cy="8" r="5"/><circle class="af" cx="8" cy="8" r="3"/><path class="a" d="M8 1.5L8 4"/><path class="a" d="M8 12L8 14.5"/></symbol>
-<symbol id="ic-line-style" viewBox="0 0 16 16"><title>Line style</title><path class="b" d="M2.5 4.5L13.5 4.5"/><path class="b" d="M2.5 8.5L13.5 8.5" stroke-dasharray="2 1.6"/><path class="a" d="M2.5 12L13.5 12"/><path class="a" d="M2.5 13.5L13.5 13.5"/></symbol></svg>
+<symbol id="ic-line-style" viewBox="0 0 16 16"><title>Line style</title><path class="b" d="M2.5 4.5L13.5 4.5"/><path class="b" d="M2.5 8.5L13.5 8.5" stroke-dasharray="2 1.6"/><path class="a" d="M2.5 12L13.5 12"/><path class="a" d="M2.5 13.5L13.5 13.5"/></symbol>
+<symbol id="ic-mode-line-solid" viewBox="0 0 16 16"><title>Solid</title><rect class="bf" x="2" y="7.2" width="7" height="1.6" rx="0.8"/><rect class="af" x="9" y="7.2" width="5" height="1.6" rx="0.8"/></symbol>
+<symbol id="ic-mode-line-dash" viewBox="0 0 16 16"><title>Dash</title><rect class="bf" x="2" y="7.2" width="3.2" height="1.6" rx="0.8"/><rect class="bf" x="6.4" y="7.2" width="3.2" height="1.6" rx="0.8"/><rect class="af" x="10.8" y="7.2" width="3.2" height="1.6" rx="0.8"/></symbol>
+<symbol id="ic-mode-line-double" viewBox="0 0 16 16"><title>Double</title><rect class="bf" x="2" y="5.2" width="12" height="1.4" rx="0.7"/><rect class="af" x="2" y="9.4" width="12" height="1.4" rx="0.7"/></symbol>
+<symbol id="ic-mode-line-calligraphic" viewBox="0 0 16 16"><title>Calligraphic</title><polygon class="bf" points="2,11 4.4,5 8.2,5 5.8,11"/><polygon class="af" points="8,11 10.4,5 14,5 11.6,11"/></symbol>
+<symbol id="ic-mode-line-brush" viewBox="0 0 16 16"><title>Brush Stroke</title><polygon class="bf" points="2.6,9.4 14,6.2 14,9.8 2.6,10.6"/><circle class="af" cx="2.6" cy="10" r="1.4"/></symbol>
+<symbol id="ic-mode-line-edge" viewBox="0 0 16 16"><title>Edge Effect</title><path class="b" d="M2 11l2.4-3.4L6.8 11l2.4-3.4L11.6 11 14 7.6"/><path class="a" d="M2 13.4L14 13.4"/></symbol>
+<symbol id="ic-mode-cap-butt" viewBox="0 0 16 16"><title>Butt</title><path class="b" d="M9 3.5L9 12.5"/><rect class="bf" x="2.5" y="6" width="6.5" height="4"/><rect class="af" x="7.5" y="6" width="1.5" height="4"/></symbol>
+<symbol id="ic-mode-cap-round" viewBox="0 0 16 16"><title>Round</title><path class="b" d="M9 3.5L9 12.5"/><rect class="bf" x="2.5" y="6" width="6.5" height="4"/><path class="af" d="M9 6a2 2 0 0 1 0 4z"/></symbol>
+<symbol id="ic-mode-cap-square" viewBox="0 0 16 16"><title>Square</title><path class="b" d="M9 3.5L9 12.5"/><rect class="bf" x="2.5" y="6" width="6.5" height="4"/><rect class="af" x="9" y="6" width="2" height="4"/></symbol>
+<symbol id="ic-mode-join-mitre" viewBox="0 0 16 16"><title>Mitre</title><rect class="bf" x="7.5" y="6.5" width="6" height="4"/><rect class="bf" x="3.5" y="10.5" width="4" height="3"/><rect class="af" x="3.5" y="6.5" width="4" height="4"/></symbol>
+<symbol id="ic-mode-join-round" viewBox="0 0 16 16"><title>Round</title><rect class="bf" x="7.5" y="6.5" width="6" height="4"/><rect class="bf" x="3.5" y="10.5" width="4" height="3"/><path class="af" d="M7.5 6.5v4h-4a4 4 0 0 1 4-4z"/></symbol>
+<symbol id="ic-mode-join-bevel" viewBox="0 0 16 16"><title>Bevel</title><rect class="bf" x="7.5" y="6.5" width="6" height="4"/><rect class="bf" x="3.5" y="10.5" width="4" height="3"/><path class="af" d="M7.5 6.5v4h-4z"/></symbol>
+<symbol id="ic-mode-stroke-centre" viewBox="0 0 16 16"><title>Centre</title><rect class="b" x="2.5" y="2.5" width="5.5" height="11"/><rect class="af" x="6.5" y="3.5" width="3" height="9"/></symbol>
+<symbol id="ic-mode-stroke-inside" viewBox="0 0 16 16"><title>Inside</title><rect class="b" x="2.5" y="2.5" width="5.5" height="11"/><rect class="af" x="5" y="3.5" width="3" height="9"/></symbol>
+<symbol id="ic-mode-stroke-outside" viewBox="0 0 16 16"><title>Outside</title><rect class="b" x="2.5" y="2.5" width="5.5" height="11"/><rect class="af" x="8" y="3.5" width="3" height="9"/></symbol>
+<symbol id="ic-mode-paint-solid" viewBox="0 0 16 16"><title>Solid</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><rect class="af" x="4.5" y="4.5" width="7" height="7"/></symbol>
+<symbol id="ic-mode-paint-gradient" viewBox="0 0 16 16"><title>Gradient</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="af" d="M4.5 11.5V4.5h7z"/></symbol>
+<symbol id="ic-mode-paint-bitmap" viewBox="0 0 16 16"><title>Bitmap</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><rect class="af" x="4.5" y="4.5" width="3.5" height="3.5"/><rect class="af" x="8" y="8" width="3.5" height="3.5"/></symbol>
+<symbol id="ic-mode-paint-plasma" viewBox="0 0 16 16"><title>Plasma</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="a" d="M4.5 6.5c2-2.5 3.6 2 7-.5"/><path class="a" d="M4.5 10.5c2-2.5 3.6 2 7-.5"/></symbol>
+<symbol id="ic-mode-paint-vector" viewBox="0 0 16 16"><title>Vector</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="a" d="M4.5 11.5C4.5 6 11.5 10 11.5 4.5"/><rect class="af" x="3.5" y="10.5" width="2" height="2"/><rect class="af" x="10.5" y="3.5" width="2" height="2"/></symbol>
+<symbol id="ic-mode-view-pages" viewBox="0 0 16 16"><title>Pages</title><rect class="b" x="2.5" y="3.5" width="5" height="9"/><rect class="b" x="8.5" y="3.5" width="5" height="9"/><path class="a" d="M4 6.5L6 6.5"/><path class="a" d="M10 6.5L12 6.5"/></symbol>
+<symbol id="ic-mode-view-master-pages" viewBox="0 0 16 16"><title>Master Pages</title><rect class="b" x="2.5" y="2.5" width="9" height="9"/><rect class="b" x="4.5" y="4.5" width="9" height="9"/><rect class="af" x="4" y="4" width="6" height="1.4"/><rect class="af" x="6" y="6" width="6" height="1.4"/></symbol>
+<symbol id="ic-act-rename" viewBox="0 0 16 16"><title>Rename</title><path class="b" d="M2.5 13.5L13.5 13.5"/><path class="bf" d="M3.6 10.6 10.4 3.8l1.8 1.8-6.8 6.8H3.6z"/><path class="af" d="M10.4 3.8 11.9 2.3l1.8 1.8-1.5 1.5z"/></symbol>
+<symbol id="ic-act-merge-down" viewBox="0 0 16 16"><title>Merge Down</title><rect class="b" x="2.5" y="2.5" width="11" height="3.5"/><rect class="b" x="2.5" y="10" width="11" height="3.5"/><path class="af" d="M8 9.4 10.2 6.4H5.8z"/></symbol>
+<symbol id="ic-act-add-from-selection" viewBox="0 0 16 16"><title>Add from Selection</title><rect class="b" x="2.5" y="2.5" width="8" height="8" stroke-dasharray="2 1.6"/><path class="a" d="M11.5 8.5v5M9 11h5"/></symbol>
+<symbol id="ic-act-combine" viewBox="0 0 16 16"><title>Combine</title><rect class="b" x="2.5" y="2.5" width="8" height="8"/><rect class="b" x="5.5" y="5.5" width="8" height="8"/><rect class="af" x="5.5" y="5.5" width="5" height="5"/></symbol>
+<symbol id="ic-act-split" viewBox="0 0 16 16"><title>Split</title><rect class="bf" x="2" y="3.5" width="4.4" height="9"/><rect class="bf" x="9.6" y="3.5" width="4.4" height="9"/><path class="af" d="M6.9 8 4.9 6.4v3.2z"/><path class="af" d="M9.1 8l2-1.6v3.2z"/></symbol>
+<symbol id="ic-act-apply" viewBox="0 0 16 16"><title>Apply</title><circle class="b" cx="8" cy="8" r="6"/><path class="a" d="M4.8 8.2 7 10.4l4.2-4.4"/></symbol>
+<symbol id="ic-act-edit-all-layers" viewBox="0 0 16 16"><title>Edit All Layers</title><rect class="b" x="2.5" y="3.5" width="11" height="2.5"/><rect class="b" x="2.5" y="7.5" width="11" height="2.5"/><rect class="b" x="2.5" y="11.5" width="11" height="2.5"/><path class="a" d="M8 1.6L8 15"/></symbol>
+<symbol id="ic-act-include-page" viewBox="0 0 16 16"><title>Include Page</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><rect class="af" x="3.5" y="6.5" width="3" height="3"/><rect class="af" x="9.5" y="6.5" width="3" height="3"/></symbol>
+<symbol id="ic-act-page-manager" viewBox="0 0 16 16"><title>Page Manager</title><rect class="b" x="2.5" y="2.5" width="5" height="5"/><rect class="b" x="8.5" y="2.5" width="5" height="5"/><rect class="b" x="2.5" y="8.5" width="5" height="5"/><rect class="af" x="8.5" y="8.5" width="5" height="5"/></symbol>
+<symbol id="ic-act-tilt" viewBox="0 0 16 16"><title>Tilt</title><path class="b" d="M8 1.8L8 13" stroke-dasharray="2 1.6"/><path class="bf" d="M11.4 2.4 13.6 4 7.5 12.4 5.3 10.8z"/><path class="af" d="M5.3 10.8 7.5 12.4 4.2 13.6z"/></symbol></svg>
 
 <section data-theme="light">
 <h2>tool <span>36</span></h2><div class="g"><figure title="Select, move, resize and rotate objects">
@@ -537,7 +572,7 @@
   <svg class="a"><use href="#ic-curve-unclamp"/></svg>
   <svg class="b"><use href="#ic-curve-unclamp"/></svg>
   <figcaption>curve-unclamp</figcaption></figure></div>
-<h2>bool <span>7</span></h2><div class="g"><figure title="Union of the selected shapes">
+<h2>bool <span>8</span></h2><div class="g"><figure title="Union of the selected shapes">
   <svg class="a"><use href="#ic-bool-add"/></svg>
   <svg class="b"><use href="#ic-bool-add"/></svg>
   <figcaption>bool-add</figcaption></figure><figure title="Subtract the front shape from the back shape">
@@ -555,7 +590,10 @@
   <figcaption>bool-divide</figcaption></figure><figure title="Tiered inner or outer copies with a greyscale ramp">
   <svg class="a"><use href="#ic-obj-contour"/></svg>
   <svg class="b"><use href="#ic-obj-contour"/></svg>
-  <figcaption>obj-contour</figcaption></figure><figure title="Scale, rotate or shear a selection proportionally">
+  <figcaption>obj-contour</figcaption></figure><figure title="Bake the warped outline into the object's own geometry">
+  <svg class="a"><use href="#ic-obj-warp-bake"/></svg>
+  <svg class="b"><use href="#ic-obj-warp-bake"/></svg>
+  <figcaption>obj-warp-bake</figcaption></figure><figure title="Scale, rotate or shear a selection proportionally">
   <svg class="a"><use href="#ic-obj-smart-sizing"/></svg>
   <svg class="b"><use href="#ic-obj-smart-sizing"/></svg>
   <figcaption>obj-smart-sizing</figcaption></figure></div>
@@ -688,7 +726,7 @@
   <svg class="a"><use href="#ic-panel-actions"/></svg>
   <svg class="b"><use href="#ic-panel-actions"/></svg>
   <figcaption>panel-actions</figcaption></figure></div>
-<h2>act <span>52</span></h2><div class="g"><figure title="Add a new item">
+<h2>act <span>64</span></h2><div class="g"><figure title="Add a new item">
   <svg class="a"><use href="#ic-act-add"/></svg>
   <svg class="b"><use href="#ic-act-add"/></svg>
   <figcaption>act-add</figcaption></figure><figure title="Delete the selected item">
@@ -790,7 +828,13 @@
   <figcaption>act-add-page</figcaption></figure><figure title="Insert a blank frame">
   <svg class="a"><use href="#ic-act-insert-frame"/></svg>
   <svg class="b"><use href="#ic-act-insert-frame"/></svg>
-  <figcaption>act-insert-frame</figcaption></figure><figure title="Duplicate the selected frame">
+  <figcaption>act-insert-frame</figcaption></figure><figure title="Interpolate this object between keyframes">
+  <svg class="a"><use href="#ic-act-tween"/></svg>
+  <svg class="b"><use href="#ic-act-tween"/></svg>
+  <figcaption>act-tween</figcaption></figure><figure title="Open the properties of the selected item">
+  <svg class="a"><use href="#ic-act-properties"/></svg>
+  <svg class="b"><use href="#ic-act-properties"/></svg>
+  <figcaption>act-properties</figcaption></figure><figure title="Duplicate the selected frame">
   <svg class="a"><use href="#ic-act-clone-frame"/></svg>
   <svg class="b"><use href="#ic-act-clone-frame"/></svg>
   <figcaption>act-clone-frame</figcaption></figure><figure title="Snap to grid, guides and objects">
@@ -844,8 +888,38 @@
   <figcaption>pic-replace</figcaption></figure><figure title="Gives the whole picture back">
   <svg class="a"><use href="#ic-pic-reset-crop"/></svg>
   <svg class="b"><use href="#ic-pic-reset-crop"/></svg>
-  <figcaption>pic-reset-crop</figcaption></figure></div>
-<h2>mode <span>24</span></h2><div class="g"><figure title="Pen draws curved segments through every node">
+  <figcaption>pic-reset-crop</figcaption></figure><figure title="Rename the selected item">
+  <svg class="a"><use href="#ic-act-rename"/></svg>
+  <svg class="b"><use href="#ic-act-rename"/></svg>
+  <figcaption>act-rename</figcaption></figure><figure title="Merge this layer into the one below it">
+  <svg class="a"><use href="#ic-act-merge-down"/></svg>
+  <svg class="b"><use href="#ic-act-merge-down"/></svg>
+  <figcaption>act-merge-down</figcaption></figure><figure title="Add the selected objects to the panel">
+  <svg class="a"><use href="#ic-act-add-from-selection"/></svg>
+  <svg class="b"><use href="#ic-act-add-from-selection"/></svg>
+  <figcaption>act-add-from-selection</figcaption></figure><figure title="Combine the selected objects, keeping the overlaps as holes">
+  <svg class="a"><use href="#ic-act-combine"/></svg>
+  <svg class="b"><use href="#ic-act-combine"/></svg>
+  <figcaption>act-combine</figcaption></figure><figure title="Split a combined object back into its parts">
+  <svg class="a"><use href="#ic-act-split"/></svg>
+  <svg class="b"><use href="#ic-act-split"/></svg>
+  <figcaption>act-split</figcaption></figure><figure title="Apply the values in this panel">
+  <svg class="a"><use href="#ic-act-apply"/></svg>
+  <svg class="b"><use href="#ic-act-apply"/></svg>
+  <figcaption>act-apply</figcaption></figure><figure title="Let selections cross layers">
+  <svg class="a"><use href="#ic-act-edit-all-layers"/></svg>
+  <svg class="b"><use href="#ic-act-edit-all-layers"/></svg>
+  <figcaption>act-edit-all-layers</figcaption></figure><figure title="Distribute against the page edges rather than the endmost objects">
+  <svg class="a"><use href="#ic-act-include-page"/></svg>
+  <svg class="b"><use href="#ic-act-include-page"/></svg>
+  <figcaption>act-include-page</figcaption></figure><figure title="Insert and delete pages in bulk">
+  <svg class="a"><use href="#ic-act-page-manager"/></svg>
+  <svg class="b"><use href="#ic-act-page-manager"/></svg>
+  <figcaption>act-page-manager</figcaption></figure><figure title="Use the tablet pen's tilt">
+  <svg class="a"><use href="#ic-act-tilt"/></svg>
+  <svg class="b"><use href="#ic-act-tilt"/></svg>
+  <figcaption>act-tilt</figcaption></figure></div>
+<h2>mode <span>46</span></h2><div class="g"><figure title="Pen draws curved segments through every node">
   <svg class="a"><use href="#ic-mode-pen-smooth"/></svg>
   <svg class="b"><use href="#ic-mode-pen-smooth"/></svg>
   <figcaption>mode-pen-smooth</figcaption></figure><figure title="Pen fits the curve to the drag automatically">
@@ -917,7 +991,73 @@
   <figcaption>apply-both</figcaption></figure><figure title="Solid, dashed, double or calligraphic">
   <svg class="a"><use href="#ic-line-style"/></svg>
   <svg class="b"><use href="#ic-line-style"/></svg>
-  <figcaption>line-style</figcaption></figure></div>
+  <figcaption>line-style</figcaption></figure><figure title="An unbroken line">
+  <svg class="a"><use href="#ic-mode-line-solid"/></svg>
+  <svg class="b"><use href="#ic-mode-line-solid"/></svg>
+  <figcaption>mode-line-solid</figcaption></figure><figure title="A dashed line">
+  <svg class="a"><use href="#ic-mode-line-dash"/></svg>
+  <svg class="b"><use href="#ic-mode-line-dash"/></svg>
+  <figcaption>mode-line-dash</figcaption></figure><figure title="Two parallel lines">
+  <svg class="a"><use href="#ic-mode-line-double"/></svg>
+  <svg class="b"><use href="#ic-mode-line-double"/></svg>
+  <figcaption>mode-line-double</figcaption></figure><figure title="A nib held at a fixed angle, so the width varies with direction">
+  <svg class="a"><use href="#ic-mode-line-calligraphic"/></svg>
+  <svg class="b"><use href="#ic-mode-line-calligraphic"/></svg>
+  <figcaption>mode-line-calligraphic</figcaption></figure><figure title="A brush along the line">
+  <svg class="a"><use href="#ic-mode-line-brush"/></svg>
+  <svg class="b"><use href="#ic-mode-line-brush"/></svg>
+  <figcaption>mode-line-brush</figcaption></figure><figure title="A worked edge along the line">
+  <svg class="a"><use href="#ic-mode-line-edge"/></svg>
+  <svg class="b"><use href="#ic-mode-line-edge"/></svg>
+  <figcaption>mode-line-edge</figcaption></figure><figure title="The line stops square at its end point">
+  <svg class="a"><use href="#ic-mode-cap-butt"/></svg>
+  <svg class="b"><use href="#ic-mode-cap-butt"/></svg>
+  <figcaption>mode-cap-butt</figcaption></figure><figure title="A half-round cap past the end point">
+  <svg class="a"><use href="#ic-mode-cap-round"/></svg>
+  <svg class="b"><use href="#ic-mode-cap-round"/></svg>
+  <figcaption>mode-cap-round</figcaption></figure><figure title="A square cap past the end point">
+  <svg class="a"><use href="#ic-mode-cap-square"/></svg>
+  <svg class="b"><use href="#ic-mode-cap-square"/></svg>
+  <figcaption>mode-cap-square</figcaption></figure><figure title="The outer edges meet at a point">
+  <svg class="a"><use href="#ic-mode-join-mitre"/></svg>
+  <svg class="b"><use href="#ic-mode-join-mitre"/></svg>
+  <figcaption>mode-join-mitre</figcaption></figure><figure title="The corner is rounded off">
+  <svg class="a"><use href="#ic-mode-join-round"/></svg>
+  <svg class="b"><use href="#ic-mode-join-round"/></svg>
+  <figcaption>mode-join-round</figcaption></figure><figure title="The corner is cut flat">
+  <svg class="a"><use href="#ic-mode-join-bevel"/></svg>
+  <svg class="b"><use href="#ic-mode-join-bevel"/></svg>
+  <figcaption>mode-join-bevel</figcaption></figure><figure title="The stroke straddles the path">
+  <svg class="a"><use href="#ic-mode-stroke-centre"/></svg>
+  <svg class="b"><use href="#ic-mode-stroke-centre"/></svg>
+  <figcaption>mode-stroke-centre</figcaption></figure><figure title="The stroke falls inside the path">
+  <svg class="a"><use href="#ic-mode-stroke-inside"/></svg>
+  <svg class="b"><use href="#ic-mode-stroke-inside"/></svg>
+  <figcaption>mode-stroke-inside</figcaption></figure><figure title="The stroke falls outside the path">
+  <svg class="a"><use href="#ic-mode-stroke-outside"/></svg>
+  <svg class="b"><use href="#ic-mode-stroke-outside"/></svg>
+  <figcaption>mode-stroke-outside</figcaption></figure><figure title="A flat colour">
+  <svg class="a"><use href="#ic-mode-paint-solid"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-solid"/></svg>
+  <figcaption>mode-paint-solid</figcaption></figure><figure title="A colour ramp">
+  <svg class="a"><use href="#ic-mode-paint-gradient"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-gradient"/></svg>
+  <figcaption>mode-paint-gradient</figcaption></figure><figure title="A bitmap fill">
+  <svg class="a"><use href="#ic-mode-paint-bitmap"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-bitmap"/></svg>
+  <figcaption>mode-paint-bitmap</figcaption></figure><figure title="A generated cloud fill">
+  <svg class="a"><use href="#ic-mode-paint-plasma"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-plasma"/></svg>
+  <figcaption>mode-paint-plasma</figcaption></figure><figure title="A vector fill">
+  <svg class="a"><use href="#ic-mode-paint-vector"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-vector"/></svg>
+  <figcaption>mode-paint-vector</figcaption></figure><figure title="Show the document's pages">
+  <svg class="a"><use href="#ic-mode-view-pages"/></svg>
+  <svg class="b"><use href="#ic-mode-view-pages"/></svg>
+  <figcaption>mode-view-pages</figcaption></figure><figure title="Show the masters the pages are built on">
+  <svg class="a"><use href="#ic-mode-view-master-pages"/></svg>
+  <svg class="b"><use href="#ic-mode-view-master-pages"/></svg>
+  <figcaption>mode-view-master-pages</figcaption></figure></div>
 <h2>fx <span>13</span></h2><div class="g"><figure title="A blurred copy offset behind the object">
   <svg class="a"><use href="#ic-fx-drop-shadow"/></svg>
   <svg class="b"><use href="#ic-fx-drop-shadow"/></svg>
@@ -1244,7 +1384,7 @@
   <svg class="a"><use href="#ic-curve-unclamp"/></svg>
   <svg class="b"><use href="#ic-curve-unclamp"/></svg>
   <figcaption>curve-unclamp</figcaption></figure></div>
-<h2>bool <span>7</span></h2><div class="g"><figure title="Union of the selected shapes">
+<h2>bool <span>8</span></h2><div class="g"><figure title="Union of the selected shapes">
   <svg class="a"><use href="#ic-bool-add"/></svg>
   <svg class="b"><use href="#ic-bool-add"/></svg>
   <figcaption>bool-add</figcaption></figure><figure title="Subtract the front shape from the back shape">
@@ -1262,7 +1402,10 @@
   <figcaption>bool-divide</figcaption></figure><figure title="Tiered inner or outer copies with a greyscale ramp">
   <svg class="a"><use href="#ic-obj-contour"/></svg>
   <svg class="b"><use href="#ic-obj-contour"/></svg>
-  <figcaption>obj-contour</figcaption></figure><figure title="Scale, rotate or shear a selection proportionally">
+  <figcaption>obj-contour</figcaption></figure><figure title="Bake the warped outline into the object's own geometry">
+  <svg class="a"><use href="#ic-obj-warp-bake"/></svg>
+  <svg class="b"><use href="#ic-obj-warp-bake"/></svg>
+  <figcaption>obj-warp-bake</figcaption></figure><figure title="Scale, rotate or shear a selection proportionally">
   <svg class="a"><use href="#ic-obj-smart-sizing"/></svg>
   <svg class="b"><use href="#ic-obj-smart-sizing"/></svg>
   <figcaption>obj-smart-sizing</figcaption></figure></div>
@@ -1395,7 +1538,7 @@
   <svg class="a"><use href="#ic-panel-actions"/></svg>
   <svg class="b"><use href="#ic-panel-actions"/></svg>
   <figcaption>panel-actions</figcaption></figure></div>
-<h2>act <span>52</span></h2><div class="g"><figure title="Add a new item">
+<h2>act <span>64</span></h2><div class="g"><figure title="Add a new item">
   <svg class="a"><use href="#ic-act-add"/></svg>
   <svg class="b"><use href="#ic-act-add"/></svg>
   <figcaption>act-add</figcaption></figure><figure title="Delete the selected item">
@@ -1497,7 +1640,13 @@
   <figcaption>act-add-page</figcaption></figure><figure title="Insert a blank frame">
   <svg class="a"><use href="#ic-act-insert-frame"/></svg>
   <svg class="b"><use href="#ic-act-insert-frame"/></svg>
-  <figcaption>act-insert-frame</figcaption></figure><figure title="Duplicate the selected frame">
+  <figcaption>act-insert-frame</figcaption></figure><figure title="Interpolate this object between keyframes">
+  <svg class="a"><use href="#ic-act-tween"/></svg>
+  <svg class="b"><use href="#ic-act-tween"/></svg>
+  <figcaption>act-tween</figcaption></figure><figure title="Open the properties of the selected item">
+  <svg class="a"><use href="#ic-act-properties"/></svg>
+  <svg class="b"><use href="#ic-act-properties"/></svg>
+  <figcaption>act-properties</figcaption></figure><figure title="Duplicate the selected frame">
   <svg class="a"><use href="#ic-act-clone-frame"/></svg>
   <svg class="b"><use href="#ic-act-clone-frame"/></svg>
   <figcaption>act-clone-frame</figcaption></figure><figure title="Snap to grid, guides and objects">
@@ -1551,8 +1700,38 @@
   <figcaption>pic-replace</figcaption></figure><figure title="Gives the whole picture back">
   <svg class="a"><use href="#ic-pic-reset-crop"/></svg>
   <svg class="b"><use href="#ic-pic-reset-crop"/></svg>
-  <figcaption>pic-reset-crop</figcaption></figure></div>
-<h2>mode <span>24</span></h2><div class="g"><figure title="Pen draws curved segments through every node">
+  <figcaption>pic-reset-crop</figcaption></figure><figure title="Rename the selected item">
+  <svg class="a"><use href="#ic-act-rename"/></svg>
+  <svg class="b"><use href="#ic-act-rename"/></svg>
+  <figcaption>act-rename</figcaption></figure><figure title="Merge this layer into the one below it">
+  <svg class="a"><use href="#ic-act-merge-down"/></svg>
+  <svg class="b"><use href="#ic-act-merge-down"/></svg>
+  <figcaption>act-merge-down</figcaption></figure><figure title="Add the selected objects to the panel">
+  <svg class="a"><use href="#ic-act-add-from-selection"/></svg>
+  <svg class="b"><use href="#ic-act-add-from-selection"/></svg>
+  <figcaption>act-add-from-selection</figcaption></figure><figure title="Combine the selected objects, keeping the overlaps as holes">
+  <svg class="a"><use href="#ic-act-combine"/></svg>
+  <svg class="b"><use href="#ic-act-combine"/></svg>
+  <figcaption>act-combine</figcaption></figure><figure title="Split a combined object back into its parts">
+  <svg class="a"><use href="#ic-act-split"/></svg>
+  <svg class="b"><use href="#ic-act-split"/></svg>
+  <figcaption>act-split</figcaption></figure><figure title="Apply the values in this panel">
+  <svg class="a"><use href="#ic-act-apply"/></svg>
+  <svg class="b"><use href="#ic-act-apply"/></svg>
+  <figcaption>act-apply</figcaption></figure><figure title="Let selections cross layers">
+  <svg class="a"><use href="#ic-act-edit-all-layers"/></svg>
+  <svg class="b"><use href="#ic-act-edit-all-layers"/></svg>
+  <figcaption>act-edit-all-layers</figcaption></figure><figure title="Distribute against the page edges rather than the endmost objects">
+  <svg class="a"><use href="#ic-act-include-page"/></svg>
+  <svg class="b"><use href="#ic-act-include-page"/></svg>
+  <figcaption>act-include-page</figcaption></figure><figure title="Insert and delete pages in bulk">
+  <svg class="a"><use href="#ic-act-page-manager"/></svg>
+  <svg class="b"><use href="#ic-act-page-manager"/></svg>
+  <figcaption>act-page-manager</figcaption></figure><figure title="Use the tablet pen's tilt">
+  <svg class="a"><use href="#ic-act-tilt"/></svg>
+  <svg class="b"><use href="#ic-act-tilt"/></svg>
+  <figcaption>act-tilt</figcaption></figure></div>
+<h2>mode <span>46</span></h2><div class="g"><figure title="Pen draws curved segments through every node">
   <svg class="a"><use href="#ic-mode-pen-smooth"/></svg>
   <svg class="b"><use href="#ic-mode-pen-smooth"/></svg>
   <figcaption>mode-pen-smooth</figcaption></figure><figure title="Pen fits the curve to the drag automatically">
@@ -1624,7 +1803,73 @@
   <figcaption>apply-both</figcaption></figure><figure title="Solid, dashed, double or calligraphic">
   <svg class="a"><use href="#ic-line-style"/></svg>
   <svg class="b"><use href="#ic-line-style"/></svg>
-  <figcaption>line-style</figcaption></figure></div>
+  <figcaption>line-style</figcaption></figure><figure title="An unbroken line">
+  <svg class="a"><use href="#ic-mode-line-solid"/></svg>
+  <svg class="b"><use href="#ic-mode-line-solid"/></svg>
+  <figcaption>mode-line-solid</figcaption></figure><figure title="A dashed line">
+  <svg class="a"><use href="#ic-mode-line-dash"/></svg>
+  <svg class="b"><use href="#ic-mode-line-dash"/></svg>
+  <figcaption>mode-line-dash</figcaption></figure><figure title="Two parallel lines">
+  <svg class="a"><use href="#ic-mode-line-double"/></svg>
+  <svg class="b"><use href="#ic-mode-line-double"/></svg>
+  <figcaption>mode-line-double</figcaption></figure><figure title="A nib held at a fixed angle, so the width varies with direction">
+  <svg class="a"><use href="#ic-mode-line-calligraphic"/></svg>
+  <svg class="b"><use href="#ic-mode-line-calligraphic"/></svg>
+  <figcaption>mode-line-calligraphic</figcaption></figure><figure title="A brush along the line">
+  <svg class="a"><use href="#ic-mode-line-brush"/></svg>
+  <svg class="b"><use href="#ic-mode-line-brush"/></svg>
+  <figcaption>mode-line-brush</figcaption></figure><figure title="A worked edge along the line">
+  <svg class="a"><use href="#ic-mode-line-edge"/></svg>
+  <svg class="b"><use href="#ic-mode-line-edge"/></svg>
+  <figcaption>mode-line-edge</figcaption></figure><figure title="The line stops square at its end point">
+  <svg class="a"><use href="#ic-mode-cap-butt"/></svg>
+  <svg class="b"><use href="#ic-mode-cap-butt"/></svg>
+  <figcaption>mode-cap-butt</figcaption></figure><figure title="A half-round cap past the end point">
+  <svg class="a"><use href="#ic-mode-cap-round"/></svg>
+  <svg class="b"><use href="#ic-mode-cap-round"/></svg>
+  <figcaption>mode-cap-round</figcaption></figure><figure title="A square cap past the end point">
+  <svg class="a"><use href="#ic-mode-cap-square"/></svg>
+  <svg class="b"><use href="#ic-mode-cap-square"/></svg>
+  <figcaption>mode-cap-square</figcaption></figure><figure title="The outer edges meet at a point">
+  <svg class="a"><use href="#ic-mode-join-mitre"/></svg>
+  <svg class="b"><use href="#ic-mode-join-mitre"/></svg>
+  <figcaption>mode-join-mitre</figcaption></figure><figure title="The corner is rounded off">
+  <svg class="a"><use href="#ic-mode-join-round"/></svg>
+  <svg class="b"><use href="#ic-mode-join-round"/></svg>
+  <figcaption>mode-join-round</figcaption></figure><figure title="The corner is cut flat">
+  <svg class="a"><use href="#ic-mode-join-bevel"/></svg>
+  <svg class="b"><use href="#ic-mode-join-bevel"/></svg>
+  <figcaption>mode-join-bevel</figcaption></figure><figure title="The stroke straddles the path">
+  <svg class="a"><use href="#ic-mode-stroke-centre"/></svg>
+  <svg class="b"><use href="#ic-mode-stroke-centre"/></svg>
+  <figcaption>mode-stroke-centre</figcaption></figure><figure title="The stroke falls inside the path">
+  <svg class="a"><use href="#ic-mode-stroke-inside"/></svg>
+  <svg class="b"><use href="#ic-mode-stroke-inside"/></svg>
+  <figcaption>mode-stroke-inside</figcaption></figure><figure title="The stroke falls outside the path">
+  <svg class="a"><use href="#ic-mode-stroke-outside"/></svg>
+  <svg class="b"><use href="#ic-mode-stroke-outside"/></svg>
+  <figcaption>mode-stroke-outside</figcaption></figure><figure title="A flat colour">
+  <svg class="a"><use href="#ic-mode-paint-solid"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-solid"/></svg>
+  <figcaption>mode-paint-solid</figcaption></figure><figure title="A colour ramp">
+  <svg class="a"><use href="#ic-mode-paint-gradient"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-gradient"/></svg>
+  <figcaption>mode-paint-gradient</figcaption></figure><figure title="A bitmap fill">
+  <svg class="a"><use href="#ic-mode-paint-bitmap"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-bitmap"/></svg>
+  <figcaption>mode-paint-bitmap</figcaption></figure><figure title="A generated cloud fill">
+  <svg class="a"><use href="#ic-mode-paint-plasma"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-plasma"/></svg>
+  <figcaption>mode-paint-plasma</figcaption></figure><figure title="A vector fill">
+  <svg class="a"><use href="#ic-mode-paint-vector"/></svg>
+  <svg class="b"><use href="#ic-mode-paint-vector"/></svg>
+  <figcaption>mode-paint-vector</figcaption></figure><figure title="Show the document's pages">
+  <svg class="a"><use href="#ic-mode-view-pages"/></svg>
+  <svg class="b"><use href="#ic-mode-view-pages"/></svg>
+  <figcaption>mode-view-pages</figcaption></figure><figure title="Show the masters the pages are built on">
+  <svg class="a"><use href="#ic-mode-view-master-pages"/></svg>
+  <svg class="b"><use href="#ic-mode-view-master-pages"/></svg>
+  <figcaption>mode-view-master-pages</figcaption></figure></div>
 <h2>fx <span>13</span></h2><div class="g"><figure title="A blurred copy offset behind the object">
   <svg class="a"><use href="#ic-fx-drop-shadow"/></svg>
   <svg class="b"><use href="#ic-fx-drop-shadow"/></svg>

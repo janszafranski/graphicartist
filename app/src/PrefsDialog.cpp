@@ -95,6 +95,15 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         keep(QStringLiteral("recent-limit"), recent);
         sizeField(recent, "field-count");
         form->addRow(tr("Recent files kept"), recent);
+
+        auto *startScreen = new QCheckBox(tr("Show the Startup Assistant at startup"));
+        keep(QStringLiteral("show-start-screen"), startScreen);
+        form->addRow(QString(), startScreen);
+        form->addRow(QString(),
+                     note(tr("The Assistant's own \"Don't show this at startup\" box sets the "
+                             "same preference. File ▸ Start Screen… opens it either "
+                             "way."),
+                          this));
     }
 
     // ------------------------------------------------------------ snapping ---
@@ -345,6 +354,7 @@ void PrefsDialog::setSettings(const Prefs::Settings &s)
     combo(QStringLiteral("theme"))->setCurrentIndex(qMax(0, combo(QStringLiteral("theme"))
                                                                     ->findData(s.theme)));
     spin(QStringLiteral("recent-limit"))->setValue(s.recentLimit);
+    check(QStringLiteral("show-start-screen"))->setChecked(s.showStartScreen);
 
     check(QStringLiteral("autosave"))->setChecked(s.autosave);
     spin(QStringLiteral("autosave-minutes"))->setValue(s.autosaveMinutes);
@@ -389,6 +399,7 @@ Prefs::Settings PrefsDialog::settings() const
                             int(std::size(kUnits)) - 1)];
     s.theme = combo(QStringLiteral("theme"))->currentData().toString();
     s.recentLimit = spin(QStringLiteral("recent-limit"))->value();
+    s.showStartScreen = check(QStringLiteral("show-start-screen"))->isChecked();
 
     s.autosave = check(QStringLiteral("autosave"))->isChecked();
     s.autosaveMinutes = spin(QStringLiteral("autosave-minutes"))->value();

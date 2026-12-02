@@ -1,0 +1,49 @@
+#pragma once
+
+#include <QString>
+
+class QWidget;
+
+// Help ▸ User Guide and Help ▸ Quick Start Guide — UI-SPEC §3.
+//
+// The guides are written as Markdown in docs/guide/, converted to Qt-flavoured
+// HTML by tools/build-guide.mjs and compiled into the binary. They are shown
+// in a QTextBrowser in a window of our own, not handed to a browser: this
+// application has no web runtime (docs/STACK.md), and a help window that only
+// works on a machine with a configured default browser is a help window that
+// fails exactly where it is needed.
+//
+// The window is **not modal** — you read the guide with the drawing still in
+// front of you, and nothing waits for it to be closed. That is also why
+// nothing here goes through MainWindow::studioRunner: there is no exec() to
+// route, which is what tools/check-dialog-seams.mjs is protecting against.
+namespace Help {
+
+enum class Guide {
+    UserGuide,  //!< docs/guide/user-guide.md
+    QuickStart, //!< docs/guide/quick-start.md
+};
+
+/** Open @a guide in its own window, or raise the one that is already open —
+ *  one window per guide, so clicking the menu item twice does not stack two
+ *  copies of the manual.
+ *
+ *  @a parent is the window the help belongs to; the help window is a sibling
+ *  of it rather than a child, so it gets a task-bar entry and can be left open
+ *  behind the drawing.
+ *
+ *  @returns false when the guide is not in this build — which means a target
+ *  that was linked without the help resource, since the guides otherwise ship
+ *  inside the executable. The caller reports it; there is nowhere else to
+ *  look. */
+bool open(Guide guide, QWidget *parent);
+
+/** Where @a guide lives in the resource tree. Public for the smoke test, which
+ *  asserts that both guides are actually compiled in — a Help menu with two
+ *  items that open nothing is the thing this whole file exists to avoid. */
+QString resourcePath(Guide guide);
+
+/** The window title for @a guide, e.g. "just a… GRAPHICartist — User Guide". */
+QString title(Guide guide);
+
+} // namespace Help

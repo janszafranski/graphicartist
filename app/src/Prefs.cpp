@@ -61,7 +61,8 @@ bool boolOr(const QJsonObject &o, const QString &key, bool fallback)
 bool Settings::operator==(const Settings &o) const
 {
     return units == o.units && theme == o.theme && recentLimit == o.recentLimit
-            && autosave == o.autosave && autosaveMinutes == o.autosaveMinutes && snap == o.snap
+            && showStartScreen == o.showStartScreen && autosave == o.autosave
+            && autosaveMinutes == o.autosaveMinutes && snap == o.snap
             && pressure == o.pressure && qFuzzyCompare(pressureGamma, o.pressureGamma)
             && qFuzzyCompare(pressureRange, o.pressureRange) && undoLimit == o.undoLimit
             && cullOffscreen == o.cullOffscreen && qFuzzyCompare(uiScale, o.uiScale)
@@ -86,6 +87,7 @@ QByteArray write(const Settings &s)
     o.insert(QStringLiteral("units"), Geom::unitName(s.units));
     o.insert(QStringLiteral("theme"), s.theme);
     o.insert(QStringLiteral("recentLimit"), s.recentLimit);
+    o.insert(QStringLiteral("showStartScreen"), s.showStartScreen);
 
     o.insert(QStringLiteral("autosave"), s.autosave);
     o.insert(QStringLiteral("autosaveMinutes"), s.autosaveMinutes);
@@ -128,6 +130,7 @@ Settings read(const QByteArray &json, QStringList *fixed)
         s.units = Geom::unitFromName(o.value(QStringLiteral("units")).toString());
     s.theme = o.value(QStringLiteral("theme")).toString(s.theme);
     s.recentLimit = clamped(o, QStringLiteral("recentLimit"), s.recentLimit, 0, 50, fixed);
+    s.showStartScreen = boolOr(o, QStringLiteral("showStartScreen"), s.showStartScreen);
 
     s.autosave = boolOr(o, QStringLiteral("autosave"), s.autosave);
     s.autosaveMinutes =

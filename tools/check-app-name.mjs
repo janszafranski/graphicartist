@@ -37,14 +37,18 @@ const UNCHECKED = new Map([
  * the project's record of what it used to be called and what it nearly was. */
 const HISTORY = 'README.md';
 
-/* "illustration" is also an ordinary English word, and four places use it as
- * one — a vector drawing application, and two test comments about a figure in
- * the guide. They are listed rather than pattern-matched: a rule loose enough
- * to pass "a dense, tool-driven illustration application" is loose enough to
- * pass a rename that was missed. */
+/* "illustration" is also an ordinary English word, and six places use it as
+ * one — "a vector drawing and illustration application", in the README, in
+ * STACK.md and in the User Guide's own opening line (which is why the built
+ * copy of it is here too), and two test comments about a figure in the guide.
+ * They are listed rather than pattern-matched: a rule loose enough to pass "a
+ * dense, tool-driven illustration application" is loose enough to pass a
+ * rename that was missed. */
 const WORD_NOT_NAME = new Set([
   'README.md',
   'docs/STACK.md',
+  'docs/guide/user-guide.md',
+  'assets/help/user-guide.html',
   'app/tests/tst_engine.cpp',
   'app/tests/tst_shell.cpp',
 ]);

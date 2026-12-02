@@ -6,11 +6,15 @@
 #include "ContextBar.h"
 #include "Controls.h"
 #include "ContourDialog.h"
+#include "Fonts.h"
 #include "FxDialog.h"
+#include "Help.h"
 #include "IconLoader.h"
 #include "Panels.h"
 #include "Prefs.h"
 #include "PrefsDialog.h"
+#include "Recent.h"
+#include "StartScreen.h"
 #include "StudioDock.h"
 #include "Studios.h"
 #include "Tokens.h"
@@ -355,6 +359,16 @@ void MainWindow::buildMenus()
                     QMenu *sub = into->addMenu(item.label);
                     QVector<UiSpec::MenuItem> members = item.items;
 
+                    // Open Recent ▸ is neither a list in the spec nor a rule
+                    // that can be turned into one here: its members are files
+                    // that change while the application is running. Kept as a
+                    // menu handle and refilled by rebuildRecentMenu().
+                    if (item.id == QLatin1String("open-recent")) {
+                        m_recentMenu = sub;
+                        rebuildRecentMenu();
+                        continue;
+                    }
+
                     // §10.1: "Studio ▸ (one item per panel)" is a rule, not a list.
                     if (item.id == QLatin1String("studio")) {
                         members.clear();
@@ -428,6 +442,7 @@ void MainWindow::wireMenus()
                  saveTo(p);
          }},
         {"File ▸ Close", QKeySequence::Close, [this] { newDocument(); }},
+        {"File ▸ Start Screen…", {}, [this] { showStartScreen(); }},
         {"File ▸ Import ▸ Picture…", {},
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
@@ -845,6 +860,19 @@ void MainWindow::wireMenus()
         {"Tools ▸ Measurement Units ▸ Pixels", {}, [ed] { ed->setUnits(Geom::Unit::Px); }},
 
         // ------------------------------------------------------------ help ---
+        // The two guides are opened, not run: Help::open() shows a window and
+        // returns, so nothing here goes through studioRunner and there is no
+        // exec() for check-dialog-seams.mjs to object to.
+        {"Help ▸ User Guide", {},
+         [this] {
+             if (!Help::open(Help::Guide::UserGuide, this))
+                 setHint(tr("The User Guide is not in this build"));
+         }},
+        {"Help ▸ Quick Start Guide", {},
+         [this] {
+             if (!Help::open(Help::Guide::QuickStart, this))
+                 setHint(tr("The Quick Start Guide is not in this build"));
+         }},
         {"Help ▸ About", {},
          [this] {
              QMessageBox::about(
@@ -853,10 +881,13 @@ void MainWindow::wireMenus()
                         "A native vector drawing application.<br>"
                         "Qt %2 · C++17 · no web runtime.<br><br>"
                         "The window, the menus and all 32 context toolbars are generated from "
-                        "docs/UI-SPEC.md.")
+                        "docs/UI-SPEC.md.<br>"
+                        "%4 bundled typefaces, all open-licence — see "
+                        "assets/fonts/README.txt.")
                              .arg(QString::fromLatin1(App::kVersion),
                                   QLatin1String(qVersion()),
-                                  QString::fromUtf8(App::kName)));
+                                  QString::fromUtf8(App::kName))
+                             .arg(Fonts::bundledFamilies().size()));
          }},
     };
 
@@ -1465,9 +1496,23 @@ bool MainWindow::confirmDiscard()
 
 void MainWindow::newDocument()
 {
+    newDocument(QSizeF());
+}
+
+void MainWindow::newDocument(const QSizeF &page)
+{
     if (!confirmDiscard())
         return;
-    m_editor->reset(Document::blank());
+    Document d = Document::blank();
+    // Set on the blank document rather than through Editor::setPageSize():
+    // resizing the page is an undoable edit, and a new document that opens
+    // with one entry already in its history — "undo" being "go back to A4" —
+    // is not a new document.
+    if (page.isValid() && !page.isEmpty() && !d.pages.isEmpty()) {
+        d.pages[0].width = page.width();
+        d.pages[0].height = page.height();
+    }
+    m_editor->reset(d);
     m_canvas->fitPage();
     setHint(tr("New drawing"));
     updateTitle();
@@ -1489,6 +1534,7 @@ bool MainWindow::openFile(const QString &path)
     m_editor->setSelection(selection);
     m_canvas->fitPage();
     updateTitle();
+    noteRecent(path);
     setHint(warnings.isEmpty() ? tr("Opened %1").arg(QFileInfo(path).fileName())
                                : tr("Opened %1 — %2")
                                          .arg(QFileInfo(path).fileName(),
@@ -1511,6 +1557,7 @@ bool MainWindow::saveTo(const QString &path)
     if (m_recovery)
         m_recovery->clear(0);
     updateTitle();
+    noteRecent(path);
     setHint(tr("Saved %1").arg(QFileInfo(path).fileName()));
     return true;
 }
@@ -2510,6 +2557,109 @@ int MainWindow::offerRecovery()
         }
     }
     return found.size();
+}
+
+// --------------------------------------- the Startup Assistant, recents ---
+
+QStringList MainWindow::recentFiles() const
+{
+    return Recent::load(Recent::path());
+}
+
+void MainWindow::noteRecent(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Recent::note(path, Recent::path(), Prefs::current().recentLimit);
+    rebuildRecentMenu();
+}
+
+void MainWindow::rebuildRecentMenu()
+{
+    if (!m_recentMenu)
+        return;
+    m_recentMenu->clear();
+
+    const QStringList files = recentFiles();
+    if (files.isEmpty()) {
+        // The same disabled "(none)" the generated submenus get when the spec
+        // states no members, so an empty Open Recent looks like every other
+        // empty submenu rather than like a menu that failed to build.
+        QAction *empty = m_recentMenu->addAction(tr("(none)"));
+        empty->setEnabled(false);
+        return;
+    }
+
+    for (const QString &path : files) {
+        QAction *a = m_recentMenu->addAction(QFileInfo(path).fileName());
+        a->setStatusTip(path);
+        a->setToolTip(path);
+        connect(a, &QAction::triggered, this, [this, path] {
+            if (confirmDiscard())
+                openFile(path);
+        });
+    }
+    m_recentMenu->addSeparator();
+    QAction *forget = m_recentMenu->addAction(tr("Clear the list"));
+    connect(forget, &QAction::triggered, this, [this] {
+        Recent::clear(Recent::path());
+        rebuildRecentMenu();
+        setHint(tr("Open Recent — the list is empty"));
+    });
+}
+
+bool MainWindow::offerStartScreen()
+{
+    // The preference is tested here and not inside showStartScreen(), because
+    // File ▸ Start Screen… is somebody asking for the Assistant and the one
+    // person who most needs it to open is the one who turned it off and wants
+    // it back.
+    return Prefs::current().showStartScreen && showStartScreen();
+}
+
+bool MainWindow::showStartScreen()
+{
+    const QString filter = QStringLiteral("%1 (*.jai)").arg(QString::fromUtf8(App::kName));
+    StartScreen dlg(
+            recentFiles(),
+            [this, filter] { return openChooser ? openChooser(tr("Open"), filter) : QString(); },
+            Prefs::current().showStartScreen, this);
+
+    const bool accepted = studioRunner(&dlg);
+
+    // Written on both outcomes, and before anything is acted on. Ticking the
+    // box and then pressing "Start with a blank page" is the clearest way
+    // anybody says "do not show me this again", and it is the one an
+    // accept-only write would throw away.
+    if (dlg.showAtStartup() != Prefs::current().showStartScreen) {
+        Prefs::Settings s = Prefs::current();
+        s.showStartScreen = dlg.showAtStartup();
+        applyPreferences(s);
+    }
+
+    if (!accepted)
+        return false;
+
+    const StartScreen::Choice choice = dlg.choice();
+    switch (choice.what) {
+    case StartScreen::Choice::What::NewPage:
+        newDocument(choice.page);
+        return true;
+    case StartScreen::Choice::What::OpenFile:
+        return openFile(choice.path);
+    case StartScreen::Choice::What::ReadGuide:
+        // The Assistant closed itself to get out of the guide's way — see the
+        // note on the Learn buttons. The blank page it leaves behind is the
+        // one the window already had.
+        if (!Help::open(choice.guide, this)) {
+            setHint(tr("%1 is not in this build").arg(Help::title(choice.guide)));
+            return false;
+        }
+        return true;
+    case StartScreen::Choice::What::Nothing:
+        break;
+    }
+    return false;
 }
 
 void MainWindow::closeEvent(QCloseEvent *e)

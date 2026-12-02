@@ -275,6 +275,20 @@ what reads as dated.
 | `--dialog-pad` | 16 | margin round a dialog's outermost layout |
 | `--dialog-gap` | 10 | spacing between its rows |
 
+Two windows are *sized* rather than laid out from the region metrics, because
+neither sits in the chrome: the Startup Assistant, which is the first thing the
+application shows (§3's File ▸ Start Screen…), and the help window Help ▸ opens.
+The Assistant's height is the height of its **body**; its banner adds whatever
+the artwork's own aspect ratio makes of the width, so there is no second number
+here to keep in step with a PNG.
+
+| Token | px | Notes |
+| --- | --- | --- |
+| `--start-w` | 560 | Startup Assistant width |
+| `--start-h` | 420 | Startup Assistant body height, below the banner |
+| `--help-w` | 920 | help window width |
+| `--help-h` | 840 | help window height |
+
 Minimum widths for numeric fields, so a toolbar never reflows mid-drag:
 
 | Field | px |

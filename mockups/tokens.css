@@ -81,6 +81,16 @@
   --dialog-pad: 16px;
   --dialog-gap: 10px;
 
+  /* The two windows that are sized rather than laid out from the region
+   * metrics: the Startup Assistant and the help window. --start-h is the
+   * Assistant's *body*; the banner above it is as tall as the artwork's own
+   * aspect ratio makes it at --start-w, so there is no second number here to
+   * fall out of step with a PNG. */
+  --start-w: 560px;
+  --start-h: 420px;
+  --help-w: 920px;
+  --help-h: 840px;
+
   --field-pct: 52px;
   --field-angle: 60px;
   --field-len: 76px;

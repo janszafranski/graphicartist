@@ -473,6 +473,35 @@ QLabel:disabled {
   color: %{text-muted};
 }
 
+/* --------------------------------------------- the Startup Assistant (§3) --- */
+
+/* The banner sits flush in the dialog's top corners with no padding of its
+ * own, so the artwork is the header rather than a picture inside one. */
+QLabel#start-banner {
+  background: %{surface-sunken};
+}
+
+/* The three column headings. Bold rather than a larger size: the Assistant is
+ * one dialog, and a type scale inside it would make it look like a web page. */
+QLabel#start-heading {
+  font-weight: 600;
+  color: %{text};
+}
+
+/* ------------------------------------------------------------- help (§3) --- */
+
+/* The guide is a white page in both themes, and deliberately so: a manual
+ * reads as a document and a document is not re-skinned by the application it
+ * came from. The generated HTML carries its own colours (tools/build-guide.mjs),
+ * and a dark surface under light-on-white text would be unreadable — so the
+ * window does not follow the theme rather than half-following it. */
+QTextBrowser#help {
+  background: #ffffff;
+  color: #1a1a1a;
+  selection-background-color: %{accent};
+  selection-color: %{text-on-accent};
+}
+
 /* ---------------------------------------------------------- push buttons --- */
 
 QPushButton {

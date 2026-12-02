@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html><head>
+<meta charset="utf-8" />
+<title>Quick Start — just a… GRAPHICartist</title>
+<style type="text/css">
+    body { font-family: sans-serif; font-size: 10.5pt; color: #1a1a1a; }
+    h1 { font-size: 20pt; color: #1d4e73; margin-bottom: 2pt; }
+    h2 { font-size: 14pt; color: #1d4e73; margin-top: 18pt; margin-bottom: 2pt; }
+    h3 { font-size: 11.5pt; margin-top: 12pt; margin-bottom: 2pt; }
+    p { margin-top: 4pt; margin-bottom: 4pt; line-height: 135%; }
+    li { margin-top: 2pt; margin-bottom: 2pt; }
+    code { font-family: monospace; font-size: 10pt; color: #7a3b14; }
+    pre { font-family: monospace; font-size: 9.5pt; background-color: #f2f4f6; padding: 6pt; }
+    th { background-color: #e8edf1; text-align: left; }
+    a { color: #1d4e73; }
+    .contents { background-color: #f2f4f6; padding: 6pt; }
+</style>
+</head><body>
+<h1>Quick Start</h1>
+<p class="contents"><b>Contents</b><br /><a href="#the-window">The window</a> &#183; <a href="#draw-something">Draw something</a> &#183; <a href="#move-scale-rotate">Move, scale, rotate</a> &#183; <a href="#the-context-toolbar">The context toolbar</a> &#183; <a href="#save-and-export">Save and export</a> &#183; <a href="#where-to-go-next">Where to go next</a> &#183; <a href="#the-shortcuts-worth-learning-first">The shortcuts worth learning first</a></p>
+<p>Ten minutes in <b>just a… GRAPHICartist</b>, from an empty page to a drawing you have saved and exported. If you have used a vector drawing application before, the shape of this will be familiar; the one thing worth reading anyway is <b>The context toolbar</b>, which is where most of the controls in this application live.</p>
+<hr />
+<h2><a name="the-window" />The window</h2>
+<p>Five regions, in the order you will use them.</p>
+<table width="100%" border="1" cellpadding="5" cellspacing="0"><tr><th>Region</th><th>Where</th><th>What it is</th></tr><tr><td>Standard toolbar</td><td>across the top</td><td>New, Open, Save, Print, Export, Cut/Copy/Paste, Undo/Redo, zoom</td></tr><tr><td>Context toolbar</td><td>the row below it</td><td>the controls for whatever tool you have picked — it changes completely as you change tools</td></tr><tr><td>Drawing toolbar</td><td>left edge, vertical</td><td>the tools themselves. A button with a small corner arrow is a flyout: press and hold to see the rest of the group</td></tr><tr><td>Studio</td><td>right edge</td><td>Colour, Swatch, Line, Transparency, then Brushes, Styles, Gallery, Stencils, then Layers, Pages, Arrange, Align, Transform, Pressure</td></tr><tr><td>Hint bar</td><td>across the bottom</td><td>one line about whatever you are pointing at, or about the tool you are holding</td></tr></table>
+<p>The hint bar is worth a glance whenever something is not doing what you expected. It is the fastest answer in the application.</p>
+<h2><a name="draw-something" />Draw something</h2>
+<ol><li><b>Pick a shape.</b> Press <code>Q</code> for Smart Shapes, or press and hold the Smart Shapes button on the Drawing toolbar and pick one of the fourteen — square, ellipse, star, arrow, heart, spiral, speech bubble and the rest.</li><li><b>Drag on the page.</b> Hold <code>Shift</code> while you drag to keep it square or circular. Smart shapes keep their parameters after you draw them: select one and drag the small handles on it to change the number of star points or the corner radius, without turning it into a dead outline first.</li><li><b>Colour it.</b> With the shape still selected, click a swatch in the <b>Colour</b> panel at the top right. It lands on whichever half of the fill/line swatch pair is in front — click the other half to aim at the other one, or turn the link on to set both at once. With nothing selected at all, a colour sets the default the next shape will be drawn with.</li><li><b>Draw a line.</b> Press <code>P</code> for the line tools. Pencil draws freehand and fits a curve to it as you go; Pen places Bézier segments click by click; B-Spline draws through a polygon framework. With the Pen, finish an open path by pressing <code>Enter</code> or double-clicking, and close a shape by clicking its first node again. <code>Esc</code> abandons a path you have not finished.</li><li><b>Fix the curve.</b> Press <code>N</code> for the Node tool and drag a node or one of its handles. The context toolbar switches the selected node between sharp, smooth and symmetric, and adds, deletes, joins and breaks nodes.</li></ol>
+<h2><a name="move-scale-rotate" />Move, scale, rotate</h2>
+<p>Press <code>V</code> for the Pointer. Drag an object to move it; drag a corner handle to scale it; hold <code>Shift</code> to keep the proportions. Press <code>R</code> for Rotate and drag outside the selection to turn it, or drag the centre marker first to turn it around somewhere else.</p>
+<p>Select several objects with a rubber band, or by holding <code>Shift</code> and clicking each one. <code>Ctrl+G</code> groups them, <code>Ctrl+Shift+G</code> ungroups.</p>
+<h2><a name="the-context-toolbar" />The context toolbar</h2>
+<p>The row under the Standard toolbar is <b>the</b> control surface of this application. Pick the Pencil and it offers smoothing and the stroke width; pick the Node tool and it offers node types; select a text object and it offers the font, the size and the alignment. There are thirty-two of these rows and they are the reason there are so few dialogs.</p>
+<p>Two things follow from that:</p>
+<ul><li>If a control you want is not on screen, you are probably holding the wrong tool. Pick the tool that owns the thing you want to change.</li><li>When the window is too narrow for a whole row, the end of it collapses into a chevron at the right-hand end rather than wrapping onto a second line. The controls are still there.</li></ul>
+<h2><a name="save-and-export" />Save and export</h2>
+<p><code>Ctrl+S</code> saves a <b><code>.jai</code></b> document — the application's own format, a zipped bundle of JSON and embedded pictures. That is the one to keep: it is the only format that round-trips everything, including layers, pages, effects and live smart shapes.</p>
+<p>To give the drawing to somebody else, use <b>File ▸ Export ▸ Picture…</b> for PNG or JPEG, or <b>File ▸ Export ▸ SVG</b> for a vector file other applications can read. <b>File ▸ Publish PDF…</b> writes a PDF, and <b>File ▸ Print…</b> will print to a file if the machine has no printer attached.</p>
+<p>Autosave is on by default and writes a recovery snapshot every five minutes. If the application stops without closing, the next start offers that work back before you draw anything. Change the interval, or switch it off, in <b>Tools ▸ Options…</b>.</p>
+<h2><a name="where-to-go-next" />Where to go next</h2>
+<p>The <b>User Guide</b> — <code>Help ▸ User Guide</code> — covers the same ground in order and then keeps going: fills and gradients, transparency, line styles, text on a curve, pictures and the photo tools, filter effects, blends and warps, layers and master pages, the three animation modes, and printing.</p>
+<hr />
+<h2><a name="the-shortcuts-worth-learning-first" />The shortcuts worth learning first</h2>
+<table width="100%" border="1" cellpadding="5" cellspacing="0"><tr><th>Key</th><th></th></tr><tr><td><code>V</code> <code>N</code> <code>R</code> <code>H</code> <code>Z</code></td><td>Pointer, Node, Rotate, Pan, Zoom</td></tr><tr><td><code>P</code> <code>Q</code> <code>T</code></td><td>line tools, Smart Shapes, Text</td></tr><tr><td><code>G</code> <code>B</code> <code>E</code></td><td>Fill, Brush, vector-edit tools</td></tr><tr><td><code>Ctrl+Z</code> / <code>Ctrl+Y</code></td><td>Undo / Redo</td></tr><tr><td><code>Ctrl+Shift+P</code></td><td>Fit the page in the window</td></tr><tr><td><code>Ctrl+1</code></td><td>Actual size</td></tr><tr><td><code>Ctrl+G</code> / <code>Ctrl+Shift+G</code></td><td>Group / Ungroup</td></tr><tr><td><code>Ctrl+Shift+Q</code></td><td>Convert to curves</td></tr></table>
+</body></html>

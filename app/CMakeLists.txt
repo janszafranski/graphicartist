@@ -57,6 +57,40 @@ list(FILTER ICON_FILES EXCLUDE REGEX "/sprite\\.svg$")
 list(LENGTH ICON_FILES ICON_COUNT)
 message(STATUS "embedding ${ICON_COUNT} icons")
 
+# The bundled typefaces (assets/fonts/) and the product banner the Startup
+# Assistant wears as its header. Both are compiled in for the same reason the
+# icons are: the executable needs nothing from the source tree at run time, and
+# a font picker that is 64 families shorter on an installed build would be a
+# document that reflows depending on where it was opened.
+#
+# `node tools/check-fonts.mjs` reads each face's own licence out of its `name`
+# table and fails the build on one we may not ship — this glob is the only
+# place in the repository where dropping a binary file into a directory ships
+# it, so the guard is on the glob rather than in a README.
+file(GLOB FONT_FILES CONFIGURE_DEPENDS ${REPO_ROOT}/assets/fonts/*.ttf
+                                       ${REPO_ROOT}/assets/fonts/*.otf)
+if(NOT FONT_FILES)
+    message(FATAL_ERROR "assets/fonts/ is empty — the bundled typefaces are missing.")
+endif()
+list(LENGTH FONT_FILES FONT_COUNT)
+message(STATUS "embedding ${FONT_COUNT} fonts")
+
+set(BRAND_FILES ${REPO_ROOT}/assets/brand/banner.png)
+
+# The guides Help ▸ opens, built from docs/guide/ by tools/build-guide.mjs.
+# A missing one is fatal rather than a Help menu with two items that do
+# nothing, which is the state this whole set of files exists to leave behind.
+set(HELP_FILES
+    ${REPO_ROOT}/assets/help/user-guide.html
+    ${REPO_ROOT}/assets/help/quick-start.html)
+foreach(f ${BRAND_FILES} ${HELP_FILES})
+    if(NOT EXISTS ${f})
+        message(FATAL_ERROR
+            "${f} is missing. Run:\n"
+            "  node tools/build-guide.mjs")
+    endif()
+endforeach()
+
 # The stylesheet's own glyphs — the chevron a styled drop-down has to supply
 # as an image because Qt stops asking the style for one. Generated per theme
 # by tools/build-chrome-glyphs.mjs; see the note at the top of app.qss.
@@ -74,6 +108,9 @@ set(APP_SOURCES
     src/Tokens.h src/Tokens.cpp
     src/ModernStyle.h src/ModernStyle.cpp
     src/Prefs.h src/Prefs.cpp
+    src/Recent.h src/Recent.cpp
+    src/Fonts.h src/Fonts.cpp
+    src/Help.h src/Help.cpp
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp
@@ -86,6 +123,7 @@ set(APP_SOURCES
     src/ContourDialog.h src/ContourDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
     src/PrefsDialog.h src/PrefsDialog.cpp
+    src/StartScreen.h src/StartScreen.cpp
     src/ExportUi.h src/ExportUi.cpp
     src/geom/Geom.h src/geom/Geom.cpp
     src/doc/Effects.h src/doc/Effects.cpp
@@ -137,6 +175,38 @@ function(graphicartist_add_resources target)
         PREFIX "/"
         BASE ${REPO_ROOT}
         FILES ${CHROME_FILES})
+    qt_add_resources(${target} "brand"
+        PREFIX "/"
+        BASE ${REPO_ROOT}
+        FILES ${BRAND_FILES})
+    qt_add_resources(${target} "help"
+        PREFIX "/"
+        BASE ${REPO_ROOT}
+        FILES ${HELP_FILES})
+    # BIG_RESOURCES, unlike the four above: 11MB of font data compiled as a C++
+    # array is minutes of compiler time per target, and rcc's binary payload
+    # linked as an object is seconds. The fonts are the only resource here big
+    # enough for the difference to matter.
+    #
+    # The name carries the target, which the others do not need to. A
+    # BIG_RESOURCES pass writes `.qt/rcc/qrc_<name>.o` into the build directory
+    # without the target in the path, so three targets sharing the name
+    # "fonts" is three custom rules for one output file and CMake refuses to
+    # generate at all.
+    qt_add_resources(${target} "fonts-${target}"
+        BIG_RESOURCES
+        PREFIX "/"
+        BASE ${REPO_ROOT}
+        FILES ${FONT_FILES})
+    # The pass-1 code rcc generates is compiled by an object library Qt makes
+    # for us, and Qt makes it a plain one: no position-independent code, while
+    # the executable it is linked into is a position-independent one. The
+    # reference it holds to QtCore's `qt_resourceFeatureZstd` then has to be
+    # resolved by copying that symbol into our .bss, which GNU ld cannot do
+    # because QtCore declares it protected — the link fails outright. PIC
+    # resolves the same reference through the GOT and the copy never arises.
+    set_target_properties(${target}_fonts-${target}_obj
+        PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
     qt_add_resources(${target} "style"
         PREFIX "/app"
         BASE ${CMAKE_CURRENT_SOURCE_DIR}/resources
@@ -165,3 +235,10 @@ add_test(NAME shell COMMAND tst_shell)
 set_tests_properties(engine shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 install(TARGETS graphicartist RUNTIME DESTINATION bin)
+
+# The fonts are inside the binary, but their licences have to be readable
+# without one: OFL-1.1 §2 requires the notice to travel with the faces, and a
+# notice that only exists in a resource nobody can open does not travel.
+install(FILES ${REPO_ROOT}/assets/fonts/README.txt
+        DESTINATION share/doc/graphicartist
+        RENAME bundled-fonts.txt)
