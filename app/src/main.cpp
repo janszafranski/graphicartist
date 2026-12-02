@@ -1,19 +1,19 @@
-// just a... ILLUSTRATION — native application entry point.
+// just a... GRAPHICartist — native application entry point.
 //
-//   illustration                              open the window
-//   illustration --version                    print the version, e.g. 2.611-01
-//   illustration --theme dark                 dark theme
-//   illustration --tool pencil                start with a tool selected
-//   illustration --sample                     open with a drawing in it
-//   illustration --mode stopframe             a document mode (§14); with
+//   graphicartist                              open the window
+//   graphicartist --version                    print the version, e.g. 2.611-01
+//   graphicartist --theme dark                 dark theme
+//   graphicartist --tool pencil                start with a tool selected
+//   graphicartist --sample                     open with a drawing in it
+//   graphicartist --mode stopframe             a document mode (§14); with
 //                                             --sample, its animation sample
-//   illustration --frame 3                    show frame 3 of an animation
-//   illustration --panel Colour               raise a Studio panel
-//   illustration --size 1440x900              window size
-//   illustration --screenshot out.png         render, save, exit (works headless
+//   graphicartist --frame 3                    show frame 3 of an animation
+//   graphicartist --panel Colour               raise a Studio panel
+//   graphicartist --size 1440x900              window size
+//   graphicartist --screenshot out.png         render, save, exit (works headless
 //                                             under QT_QPA_PLATFORM=offscreen)
-//   illustration --measure                    print context-toolbar widths as JSON
-//   illustration --report                     spec and icon coverage
+//   graphicartist --measure                    print context-toolbar widths as JSON
+//   graphicartist --report                     spec and icon coverage
 //
 // --screenshot and --measure exist so the chrome can be checked in a build
 // without a human looking at it.
@@ -150,23 +150,26 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i) {
         const QByteArray arg(argv[i]);
         if (arg == "--version" || arg == "-v") {
-            out() << QStringLiteral("just a... ILLUSTRATION ")
+            out() << QString::fromUtf8(App::kNameAscii) << QLatin1Char(' ')
                   << QString::fromLatin1(App::kVersion) << Qt::endl;
             return 0;
         }
     }
 
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("just a... ILLUSTRATION"));
+    // ASCII, not kName: QStandardPaths builds the config and recovery
+    // directories out of these two, and an ellipsis in a path is a trap.
+    QApplication::setApplicationName(QString::fromUtf8(App::kNameAscii));
     QApplication::setApplicationVersion(QString::fromLatin1(App::kVersion));
-    QApplication::setOrganizationName(QStringLiteral("just a... ILLUSTRATION"));
-    QApplication::setDesktopFileName(QStringLiteral("illustration"));
+    QApplication::setOrganizationName(QString::fromUtf8(App::kNameAscii));
+    QApplication::setDesktopFileName(QStringLiteral("graphicartist"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("just a... ILLUSTRATION — a native vector drawing application.\n"
-                       "Shapes, curves, nodes, booleans, gradients, line styles, save and "
-                       "export all work; the chrome is driven by spec/ui-spec.json."));
+        QString::fromUtf8(App::kNameAscii)
+        + QStringLiteral(" — a native vector drawing application.\n"
+                         "Shapes, curves, nodes, booleans, gradients, line styles, save and "
+                         "export all work; the chrome is driven by spec/ui-spec.json."));
     parser.addHelpOption();
     parser.addVersionOption();
 

@@ -717,7 +717,8 @@ Result publishPdf(const QString &path, const Document &d, const Options &options
 
     QPdfWriter w(path);
     w.setTitle(d.title);
-    w.setCreator(QStringLiteral("just a… ILLUSTRATION %1").arg(QLatin1String(App::kVersion)));
+    w.setCreator(QStringLiteral("%1 %2").arg(QString::fromUtf8(App::kName),
+                                             QLatin1String(App::kVersion)));
     w.setPdfVersion(profile.compatibility == QStringLiteral("1.4") ? QPdfWriter::PdfVersion_1_4
                                                                    : QPdfWriter::PdfVersion_1_6);
     w.setResolution(int(qRound(qMax(72.0, profile.rasterDpi))));

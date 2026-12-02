@@ -85,7 +85,8 @@ bool writePdf(const QString &path, const Document &d, const QVector<QPair<Page, 
     const QRectF area = pages.first().second;
     QPdfWriter w(path);
     w.setTitle(d.title);
-    w.setCreator(QStringLiteral("just a… ILLUSTRATION %1").arg(QLatin1String(App::kVersion)));
+    w.setCreator(QStringLiteral("%1 %2").arg(QString::fromUtf8(App::kName),
+                                             QLatin1String(App::kVersion)));
     w.setResolution(300);
     w.setPageSize(QPageSize(QSizeF(area.width() / kPxPerMm, area.height() / kPxPerMm),
                             QPageSize::Millimeter, QString(), QPageSize::ExactMatch));

@@ -1,4 +1,4 @@
-// just a... ILLUSTRATION — GUI smoke test.
+// just a... GRAPHICartist — GUI smoke test.
 //
 // This builds the real MainWindow and drives it the way a person would: real
 // mouse clicks on real widgets, real key presses, real menu popups. Then it
@@ -34,6 +34,7 @@
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "Version.h"
 #include "doc/Curve.h"
 #include "doc/Anim.h"
 #include "doc/Blend.h"
@@ -102,7 +103,7 @@ QWidget *regionNamed(QWidget *root, const QString &objectName)
     return root->findChild<QWidget *>(objectName);
 }
 
-/** With ILLUSTRATION_SHOT_DIR set, the test photographs the states it drives
+/** With GRAPHICARTIST_SHOT_DIR set, the test photographs the states it drives
  *  the window through, so a person can look at what the assertions checked.
  *  Unset, it does nothing and the test is pure. */
 void shot(QWidget *w, const QString &name, QWidget *popup = nullptr);
@@ -112,7 +113,7 @@ void shot(QWidget *w, const QString &name, QWidget *popup = nullptr);
  *  watchdog never sees a modal it would have to close. */
 void shotDialog(QWidget *dlg, const QString &name)
 {
-    if (qEnvironmentVariable("ILLUSTRATION_SHOT_DIR").isEmpty())
+    if (qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR").isEmpty())
         return;
     dlg->setAttribute(Qt::WA_DontShowOnScreen, true);
     dlg->resize(dlg->sizeHint().expandedTo(dlg->minimumSize()));
@@ -124,7 +125,7 @@ void shotDialog(QWidget *dlg, const QString &name)
 
 void shot(QWidget *w, const QString &name, QWidget *popup)
 {
-    static const QString dir = qEnvironmentVariable("ILLUSTRATION_SHOT_DIR");
+    static const QString dir = qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR");
     if (dir.isEmpty())
         return;
     QDir().mkpath(dir);
@@ -143,11 +144,11 @@ void shot(QWidget *w, const QString &name, QWidget *popup)
 }
 
 /** The same idea for a file the case wrote rather than a state it drove: with
- *  ILLUSTRATION_SHOT_DIR set, keep a copy. An animated GIF is the one thing
+ *  GRAPHICARTIST_SHOT_DIR set, keep a copy. An animated GIF is the one thing
  *  this project makes that a screenshot cannot show. */
 void keep(const QString &produced, const QString &name)
 {
-    static const QString dir = qEnvironmentVariable("ILLUSTRATION_SHOT_DIR");
+    static const QString dir = qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR");
     if (dir.isEmpty())
         return;
     QDir().mkpath(dir);
@@ -333,6 +334,7 @@ private slots:
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
 
+    void theTitleBarNamesTheApplication();
     void minimumWindowIsUsable();
     void windowRendersSomething();
 
@@ -374,8 +376,8 @@ private:
 void ShellTest::initTestCase()
 {
     QVERIFY(m_sandbox.isValid());
-    qputenv("ILLUSTRATION_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
-    qputenv("ILLUSTRATION_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
+    qputenv("GRAPHICARTIST_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
+    qputenv("GRAPHICARTIST_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
     Prefs::setCurrent(Prefs::Settings());
 
     QString error;
@@ -6115,6 +6117,19 @@ void ShellTest::aTickBoxIsOursAndFillsWithTheAccent()
     QVERIFY2(accentWhenOff == 0,
              qPrintable(QStringLiteral("an unticked box is filled: %1 accent pixels")
                                 .arg(accentWhenOff)));
+}
+
+// UI-SPEC §2.1's title bar: the document, then the application. The name is one
+// constant (App::kName) rather than the dozen literals the 2026-12-02 rename
+// had to go and find, and the title bar is the one place a user reads it
+// without opening anything.
+void ShellTest::theTitleBarNamesTheApplication()
+{
+    const QString name = QString::fromUtf8(App::kName);
+    QVERIFY2(m_w->windowTitle().endsWith(name),
+             qPrintable(QStringLiteral("the title bar reads \"%1\"").arg(m_w->windowTitle())));
+    // And the document is in front of it, which is the half that changes.
+    QVERIFY(m_w->windowTitle().length() > name.length() + 3);
 }
 
 void ShellTest::minimumWindowIsUsable()

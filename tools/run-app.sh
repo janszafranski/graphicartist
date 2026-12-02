@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# just a... ILLUSTRATION — build and run.
+# just a... GRAPHICartist — build and run.
 #
 #   tools/run-app.sh                 build if needed, then open the window
 #   tools/run-app.sh --theme dark    arguments are passed to the binary
@@ -27,6 +27,9 @@ node tools/build-tokens.mjs >/dev/null
 # with the tokens rather than left to drift behind a theme change.
 node tools/build-chrome-glyphs.mjs >/dev/null
 node tools/version.mjs --check >/dev/null
+# The product name is one constant and one spelling; the 2026-12-02 rename had
+# to find it in a dozen literals, and this is so the next one does not.
+node tools/check-app-name.mjs >/dev/null
 # §K: a new Editor mutator has to be in the undo census before it compiles,
 # and every modal the window opens has to go through a replaceable seam —
 # offscreen, an unrouted one wedges the whole suite instead of failing a case.
@@ -57,8 +60,8 @@ case "$mode" in
         ;;
     shots)
         mkdir -p "$shots"
-        QT_QPA_PLATFORM=offscreen ILLUSTRATION_SHOT_DIR="$shots" ./app/build/tst_shell
-        QT_QPA_PLATFORM=offscreen ./app/build/illustration \
+        QT_QPA_PLATFORM=offscreen GRAPHICARTIST_SHOT_DIR="$shots" ./app/build/tst_shell
+        QT_QPA_PLATFORM=offscreen ./app/build/graphicartist \
             --theme dark --tool node --screenshot "$shots/08-dark-theme.png"
         echo "wrote $(ls -1 "$shots" | wc -l) frames to $shots"
         ;;
@@ -68,6 +71,6 @@ case "$mode" in
             echo "Try: tools/run-app.sh --check   or   tools/run-app.sh --shots out/" >&2
             exit 1
         fi
-        exec ./app/build/illustration "$@"
+        exec ./app/build/graphicartist "$@"
         ;;
 esac

@@ -19,7 +19,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const BINARY = resolve(ROOT, 'app/build/illustration');
+const BINARY = resolve(ROOT, 'app/build/graphicartist');
 const ESTIMATES = resolve(ROOT, 'spec/context-toolbar-widths.json');
 
 if (!existsSync(BINARY)) {

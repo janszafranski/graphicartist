@@ -1081,9 +1081,9 @@ QByteArray write(const Document &d, const QVector<int> &selection)
     // on it, so it cannot become a second, informal compatibility rule. It is
     // the build's version string, decade.year+month-increment (VERSIONING.md).
     const QJsonObject meta{
-            {QStringLiteral("format"), QStringLiteral("just-a-illustration")},
+            {QStringLiteral("format"), QStringLiteral("just-a-graphicartist")},
             {QStringLiteral("schema"), kSchema},
-            {QStringLiteral("application"), QStringLiteral("just a… ILLUSTRATION")},
+            {QStringLiteral("application"), QString::fromUtf8(App::kName)},
             {QStringLiteral("appVersion"), QString::fromLatin1(App::kVersion)},
     };
 

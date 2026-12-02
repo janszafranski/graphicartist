@@ -17,4 +17,23 @@ namespace App {
 
 constexpr const char *kVersion = APP_VERSION;
 
+// The product name, here for the same reason the version is: it was in a dozen
+// string literals — the title bar, About, the file filter, the splash, the
+// creator stamp in an EPS, a PDF and a PNG, meta.json in a saved document —
+// and the 2026-12-02 rename had to find every one of them. Now it is one line,
+// and tools/check-app-name.mjs fails the build on a second copy.
+//
+// Two spellings, and the difference is not cosmetic. kName carries U+2026,
+// because a title bar is typography. kNameAscii is for the places that are
+// ASCII by contract or by consequence:
+//
+//   - an EPS `%%Creator:` line — PostScript DSC comments are ASCII, and a
+//     three-byte ellipsis in a header is a file some interpreters will refuse;
+//   - QApplication's application and organization name, which QStandardPaths
+//     turns into a *directory*, and an ellipsis in a path is a trap.
+//
+// Both are UTF-8 `char *` rather than QString so this header stays Qt-free.
+constexpr const char *kName = "just a… GRAPHICartist";
+constexpr const char *kNameAscii = "just a... GRAPHICartist";
+
 } // namespace App

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* just a... ILLUSTRATION — chrome glyphs for the stylesheet.
+/* just a... GRAPHICartist — chrome glyphs for the stylesheet.
  *
  *   node tools/build-chrome-glyphs.mjs          build
  *   node tools/build-chrome-glyphs.mjs --check  verify only, no write

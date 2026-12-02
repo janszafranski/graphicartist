@@ -162,6 +162,13 @@ older reader simply ignores.
 must decide what it can read from `schema`, which is an integer, and must never
 branch on `appVersion`. Two builds of the same schema are interchangeable.
 
+The same goes for `format`, which the 2026-12-02 rename changed to
+`just-a-graphicartist`: it is a provenance stamp and **nothing reads it**, so a
+file written by an older build opens unchanged. The **extension stays `.jai`**.
+An extension is a compatibility promise rather than branding — every document
+already saved is named with it, and the reader is still `app/src/io/Jai.*`,
+named after the extension rather than after the product.
+
 **Fix the entry timestamps** (to the ZIP epoch, 1980-01-01) so saving the
 same document twice produces the same bytes. Note that ZIP cannot represent
 anything before 1980 — a "zero" mtime is not a valid choice and will be
@@ -2075,10 +2082,19 @@ depending on who opened it.
 ### 25.2 The file
 
 `AppConfigLocation/preferences.json`, overridable with
-`ILLUSTRATION_CONFIG_DIR` — which is what lets the suite run against a
+`GRAPHICARTIST_CONFIG_DIR` — which is what lets the suite run against a
 temporary directory instead of the settings of whoever is running it. Written
 through `QSaveFile`, so an interrupted write leaves yesterday's preferences
 rather than half of today's.
+
+`AppConfigLocation` is built by Qt out of the organization and application
+names, so the 2026-12-02 rename **moved it** — preferences written before the
+rename are still on disk under the old name and are not read. Nothing migrates
+them, deliberately: a preferences file is six numbers and four flags with a
+documented default for every one of them, and a migration path that runs once
+is a code path that is never exercised again. Those two names are the one place
+the application uses the ASCII spelling of its own name rather than the
+display one, because this is a *directory*.
 
 Reading is forgiving and **loud**: a key that is missing keeps its default, a
 value out of range is clamped, and each correction is named in the `fixed` list
@@ -2155,7 +2171,7 @@ back work the application lost **without ever being mistaken for your own
 save**.
 
 - An autosave goes to its **own file** in a recovery directory
-  (`AppDataLocation/recovery`, overridable with `ILLUSTRATION_RECOVERY_DIR`),
+  (`AppDataLocation/recovery`, overridable with `GRAPHICARTIST_RECOVERY_DIR`),
   never to the document's path. So an autosave of a file you had opened and
   changed your mind about, or had not saved yet, cannot overwrite anything.
 - The snapshot is a **whole `.jai`** written by `Jai::write`, not a diff. It

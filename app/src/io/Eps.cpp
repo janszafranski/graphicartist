@@ -348,7 +348,8 @@ QByteArray write(const Document &d, const QRectF &area, QStringList *warnings)
     out += "%%BoundingBox: 0 0 " + QByteArray::number(int(qCeil(wpt))) + ' '
             + QByteArray::number(int(qCeil(hpt))) + '\n';
     out += "%%HiResBoundingBox: 0 0 " + num(wpt) + ' ' + num(hpt) + '\n';
-    out += "%%Creator: just a... ILLUSTRATION " + QByteArray(App::kVersion) + '\n';
+    // kNameAscii, not kName: a DSC comment is ASCII by contract.
+    out += "%%Creator: " + QByteArray(App::kNameAscii) + ' ' + QByteArray(App::kVersion) + '\n';
     out += "%%Title: " + d.title.toUtf8() + '\n';
     out += "%%LanguageLevel: 3\n";
     // No %%CreationDate: the same drawing has to produce the same bytes, the

@@ -105,7 +105,7 @@ struct Settings
 };
 
 /** The file preferences are kept in: AppConfigLocation/preferences.json.
- *  Overridable with ILLUSTRATION_CONFIG_DIR, which is what lets the test run
+ *  Overridable with GRAPHICARTIST_CONFIG_DIR, which is what lets the test run
  *  against a temporary directory instead of the real user's settings. */
 QString path();
 

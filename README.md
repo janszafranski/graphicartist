@@ -1,4 +1,4 @@
-# just a... ILLUSTRATION
+# just a... GRAPHICartist
 
 A vector drawing and illustration application, rebuilt from the ground up as a
 clean-room reimplementation of the feature set and working style of Serif
@@ -20,11 +20,25 @@ export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
 
 ## Naming
 
-The working name is "just a... ILLUSTRATION". Jan's instruction (2026-11-29,
-JAN-127) is that **when the app is complete it is renamed to "just a...
-GRAPHICSapp"**, in the product and in every document. That rename is a single
-sweep at the end, not a running change — doing it now would churn every doc
-and every screenshot while the app is still being built.
+The app is **just a... GRAPHICartist**. Jan's instruction of 2026-12-02
+(JAN-127) names it that, superseding both the working name "just a...
+ILLUSTRATION" and the "just a... GRAPHICSapp" recorded on 2026-11-29 as the
+name to rename *to*. The sweep was done in one commit rather than held to the
+end of the project, so there is no second name in flight: the product string,
+every document, the mockups, the binary (`graphicartist`) and the
+`GRAPHICARTIST_*` environment variables all read the same name.
+
+Two things deliberately keep the old initials, because they are surfaces on
+disk rather than names on a screen:
+
+- the document extension **`.jai`**, which every file already saved is named
+  with — renaming it strands them, and an extension is a compatibility promise
+  rather than branding;
+- `app/src/io/Jai.*`, which is named after the extension it reads and writes.
+
+`meta.json`'s `format` field inside a `.jai` *does* change, to
+`just-a-graphicartist`. Nothing reads it — it is a provenance stamp — so a file
+written by an older build opens unchanged.
 
 ## Versioning
 
@@ -104,6 +118,7 @@ node tools/build-context-toolbars.mjs # spec -> mockups/context-toolbars.html, m
 node tools/build-standalone.mjs       # mockups -> mockups/standalone/, one self-contained file each
 node tools/build-tokens.mjs           # mockups/tokens.css -> spec/tokens.json, flattened per theme
 node tools/check-native-layout.mjs    # hold the spec to the app's real layout (needs the app built)
+node tools/check-app-name.mjs         # one name, spelled one way, with no old one left
 node tools/version.mjs --check        # VERSION is D.YMM-NN and not dated in the future
 ```
 
@@ -139,7 +154,7 @@ Or by hand:
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build app/build
-./app/build/illustration
+./app/build/graphicartist
 ```
 
 The spec and the whole icon set are compiled into the binary, so it runs from
@@ -149,14 +164,14 @@ anywhere once built. Re-run the two spec builds and rebuild whenever
 Useful flags:
 
 ```
-./app/build/illustration --theme dark
-./app/build/illustration --tool pencil
-./app/build/illustration --sample                 # open with a drawing in it
-./app/build/illustration --panel Colour           # raise a Studio panel
-./app/build/illustration --list-tools
-./app/build/illustration --report                 # spec and icon coverage
-./app/build/illustration --measure                # context-toolbar widths, as JSON
-QT_QPA_PLATFORM=offscreen ./app/build/illustration --screenshot shot.png
+./app/build/graphicartist --theme dark
+./app/build/graphicartist --tool pencil
+./app/build/graphicartist --sample                 # open with a drawing in it
+./app/build/graphicartist --panel Colour           # raise a Studio panel
+./app/build/graphicartist --list-tools
+./app/build/graphicartist --report                 # spec and icon coverage
+./app/build/graphicartist --measure                # context-toolbar widths, as JSON
+QT_QPA_PLATFORM=offscreen ./app/build/graphicartist --screenshot shot.png
 ```
 
 `--screenshot` works with no display, which is how the chrome is checked
@@ -174,7 +189,7 @@ of the code.
 ctest --test-dir app/build --output-on-failure   # or tools/run-app.sh --check
 ```
 
-Set `ILLUSTRATION_SHOT_DIR` and it photographs each state it drives the window
+Set `GRAPHICARTIST_SHOT_DIR` and it photographs each state it drives the window
 through, popups composited in, so the assertions can be looked at as well as
 read. Without the variable it writes nothing.
 

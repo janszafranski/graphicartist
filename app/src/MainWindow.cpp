@@ -396,7 +396,8 @@ void MainWindow::wireMenus()
     };
 
     Editor *ed = m_editor;
-    const auto fileFilterJai = QStringLiteral("just a… ILLUSTRATION (*.jai)");
+    const auto fileFilterJai =
+            QStringLiteral("%1 (*.jai)").arg(QString::fromUtf8(App::kName));
 
     const QVector<Binding> bindings = {
         // ------------------------------------------------------------ file ---
@@ -848,13 +849,14 @@ void MainWindow::wireMenus()
          [this] {
              QMessageBox::about(
                      this, tr("About"),
-                     tr("<b>just a… ILLUSTRATION</b><br>Version %1<br>"
+                     tr("<b>%3</b><br>Version %1<br>"
                         "A native vector drawing application.<br>"
                         "Qt %2 · C++17 · no web runtime.<br><br>"
                         "The window, the menus and all 32 context toolbars are generated from "
                         "docs/UI-SPEC.md.")
                              .arg(QString::fromLatin1(App::kVersion),
-                                  QLatin1String(qVersion())));
+                                  QLatin1String(qVersion()),
+                                  QString::fromUtf8(App::kName)));
          }},
     };
 
@@ -1353,7 +1355,7 @@ QWidget *MainWindow::buildHintBar()
 
 void MainWindow::setHint(const QString &text)
 {
-    if (qEnvironmentVariableIsSet("ILLUSTRATION_TRACE_HINTS"))
+    if (qEnvironmentVariableIsSet("GRAPHICARTIST_TRACE_HINTS"))
         qWarning().noquote() << "hint:" << text;
     if (m_hint)
         m_hint->setText(text);
@@ -1443,8 +1445,9 @@ void MainWindow::updateTitle()
     const QString name = m_editor->path().isEmpty()
             ? tr("Untitled")
             : QFileInfo(m_editor->path()).completeBaseName();
-    setWindowTitle(QStringLiteral("%1%2 — just a… ILLUSTRATION")
-                           .arg(name, m_editor->isDirty() ? QStringLiteral("*") : QString()));
+    setWindowTitle(QStringLiteral("%1%2 — %3")
+                           .arg(name, m_editor->isDirty() ? QStringLiteral("*") : QString(),
+                                QString::fromUtf8(App::kName)));
 }
 
 // -------------------------------------------------------------- documents ---
@@ -2122,7 +2125,7 @@ void MainWindow::loadSample()
     CharFmt big = base;
     big.size = 44;
     big.bold = true;
-    title.text = TextBody::of(QStringLiteral("just a… ILLUSTRATION"), big);
+    title.text = TextBody::of(QString::fromUtf8(App::kName), big);
     title.stroke.paint = Paint::none();
     Paint ink = Paint::gradient(Paint::Linear, QColor(0x1b, 0x20, 0x26), QColor(0x3f, 0x8e, 0xf0));
     ink.from = QPointF(0, 0);

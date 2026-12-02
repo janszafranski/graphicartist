@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* just a... ILLUSTRATION — icon lint. The checks in docs/ICONS.md §6, as code:
+/* just a... GRAPHICartist — icon lint. The checks in docs/ICONS.md §6, as code:
  *
  *   - every drawn element carries exactly one of b / a / bf / af
  *   - no fill class on an open subpath (renders nothing — silent failure)
