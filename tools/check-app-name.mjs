@@ -79,6 +79,28 @@ const WORD_NOT_NAME = new Set([
   'app/tests/tst_shell.cpp',
 ]);
 
+/* One CamelCase spelling is not the product name at all: an XDG desktop-entry
+ * vendor key, which the specification spells `X-Vendor-Key`. install.sh writes
+ * it into the stale Python DRAWmaster's `.desktop` file as the marker that
+ * says who hid that entry, and reads it back to un-hide it again. The spelling
+ * is not ours to choose — entries carrying this exact key are on disk already,
+ * so renaming it would leave the installer unable to recognise its own markers
+ * and the Python entry hidden with nothing able to restore it.
+ *
+ * Exempted by the whole key and by its one file, not by the word inside it: a
+ * mis-spelling anywhere else on the same line is still a separate match and
+ * still fails. */
+const VENDOR_KEY = 'X-GraphicArtist-Hidden-By';
+const VENDOR_KEY_IN = 'install.sh';
+
+/* True when the match at `index` is the name inside that key rather than a
+ * spelling of the name. */
+const isVendorKey = (file, line, match, index) => {
+  if (file !== VENDOR_KEY_IN) return false;
+  const within = VENDOR_KEY.indexOf(match);
+  return within > 0 && line.startsWith(VENDOR_KEY, index - within);
+};
+
 const BANNED = [
   [new RegExp(OLD), 'the old app name'],
   [new RegExp(DROPPED), 'the name the rename was once going to use'],
@@ -136,6 +158,7 @@ for (const file of files) {
           problems.push(`${at}: the name as a literal — it is App::kName, from ${ONE_PLACE}`);
       } else if (m[0] !== 'graphicartist' && m[0] !== 'GRAPHICARTIST') {
         // lowercase is the binary and the desktop file, uppercase the env prefix
+        if (isVendorKey(file, line, m[0], m.index)) continue;
         problems.push(`${at}: the name spelled "${m[0]}" — ${line.trim()}`);
       }
     }
