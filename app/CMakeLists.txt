@@ -75,7 +75,13 @@ endif()
 list(LENGTH FONT_FILES FONT_COUNT)
 message(STATUS "embedding ${FONT_COUNT} fonts")
 
-set(BRAND_FILES ${REPO_ROOT}/assets/brand/banner.png)
+# The banner the Startup Assistant wears, and the application icon. The icon is
+# compiled in as well as installed into hicolor because the two are read by
+# different things: the menu entry and the taskbar look it up in hicolor by
+# name, QApplication::setWindowIcon reads this copy, and a build that has not
+# been through install.sh has only this one.
+set(BRAND_FILES ${REPO_ROOT}/assets/brand/banner.png
+                ${REPO_ROOT}/assets/brand/icon.svg)
 
 # The guides Help ▸ opens, built from docs/guide/ by tools/build-guide.mjs.
 # A missing one is fatal rather than a Help menu with two items that do
@@ -83,11 +89,19 @@ set(BRAND_FILES ${REPO_ROOT}/assets/brand/banner.png)
 set(HELP_FILES
     ${REPO_ROOT}/assets/help/user-guide.html
     ${REPO_ROOT}/assets/help/quick-start.html)
-foreach(f ${BRAND_FILES} ${HELP_FILES})
+foreach(f ${HELP_FILES})
     if(NOT EXISTS ${f})
         message(FATAL_ERROR
             "${f} is missing. Run:\n"
             "  node tools/build-guide.mjs")
+    endif()
+endforeach()
+foreach(f ${BRAND_FILES})
+    if(NOT EXISTS ${f})
+        message(FATAL_ERROR
+            "${f} is missing. The banner is a copy of artwork from\n"
+            "  just-a-collection-of-apps (tools/check-brand.mjs says which\n"
+            "  revision); the icon is rendered by tools/build-app-icon.sh.")
     endif()
 endforeach()
 

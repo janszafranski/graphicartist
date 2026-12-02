@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# install.sh — just a... GRAPHICartist (Qt/C++) into ~/.local. No root.
+#
+#   ./install.sh                install or upgrade, as "just a... GRAPHICartist (Qt preview)"
+#   ./install.sh --replace-draw install under the plain name and take the menu
+#                               entry over from the Python build
+#   ./install.sh --restore-draw put the Python build's menu entry back
+#   ./install.sh --check        report whether the install matches this checkout
+#                               AND whether it is where your session will find it
+#   ./install.sh --where        print the destinations and where each came from
+#   ./install.sh --uninstall    remove everything this script installs
+#
+# Build first — this installs app/build/graphicartist, it does not compile it:
+#
+#   tools/run-app.sh --check
+#
+# Two things this script is careful about, both of them scars:
+#
+# The name. "just a... GRAPHICartist" is already in Jan's menu, pointing at the
+# Python build in just-a-collection-of-apps. Two entries with one name is worse
+# than no entry at all, so by default this one is labelled "(Qt preview)" and
+# the Python one is left exactly as it is. --replace-draw is the other answer:
+# the plain name here, and the Python entry hidden rather than deleted, so
+# --restore-draw can put it back and `draw` still runs from a terminal.
+#
+# The destinations. They are resolved from the SESSION's environment, never
+# from this shell's — see tools/xdg-session-paths.sh for why that distinction
+# is load-bearing, and JAN-78 for the five installers it had already bitten.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+log() { printf '\033[1;35m::\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
+
+[ "${EUID:-$(id -u)}" -eq 0 ] && die "Run as your normal user, not root."
+
+CHECK=0
+WHERE=0
+REPLACE=0
+RESTORE=0
+UNINSTALL=0
+for arg in "$@"; do
+    case "$arg" in
+        --check) CHECK=1 ;;
+        --where) WHERE=1 ;;
+        --replace-draw) REPLACE=1 ;;
+        --restore-draw) RESTORE=1 ;;
+        --uninstall) UNINSTALL=1 ;;
+        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+# A reference build (--check) runs this same script into a throwaway tree, so
+# it must not touch the real menu, the icon cache or the Python build's entry.
+REFERENCE="${GRAPHICARTIST_REFERENCE_BUILD:-}"
+
+# shellcheck source=tools/xdg-session-paths.sh
+. "$SRC/tools/xdg-session-paths.sh"
+xdg_session_paths_resolve
+
+# QApplication::setDesktopFileName() in app/src/main.cpp says "graphicartist",
+# so that is the stem of the entry whether or not the label changes: a
+# compositor matches the running window to the file by that name, and a
+# mismatch is a window with the wrong icon and its own taskbar group.
+ID=graphicartist
+BIN="$XDGS_BIN_DIR"
+DATA="$XDGS_DATA_HOME/$ID"
+APPS="$XDGS_DATA_HOME/applications"
+ICONS="$XDGS_DATA_HOME/icons/hicolor"
+DESKTOP="$APPS/$ID.desktop"
+# The Python build's entry, which --replace-draw hides and --restore-draw
+# shows. Hidden, not deleted: it is another repository's file.
+DRAW_DESKTOP="$APPS/draw.desktop"
+
+SIZES=(32 48 64 128 256)
+VERSION="$(cat "$SRC/VERSION")"
+
+# Ask the installed binary where it keeps settings and recovery snapshots,
+# under the roots the SESSION resolves rather than this shell's. Offscreen
+# because QApplication aborts outright with no display, and an installer is
+# very often run from a terminal that has none.
+app_paths() {
+    QT_QPA_PLATFORM=offscreen \
+    XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
+    XDG_DATA_HOME="$XDGS_DATA_HOME" \
+        "$BIN/$ID" --paths 2>/dev/null
+}
+
+if [ "$REPLACE" = 1 ]; then
+    LABEL="just a... GRAPHICartist"
+else
+    # Pre-release, and the Python build is the one that opens a finished
+    # drawing today. The parenthesis is the whole distinction, so it is in the
+    # Name rather than only in the Comment, where a menu would never show it.
+    LABEL="just a... GRAPHICartist (Qt preview)"
+fi
+
+if [ "$WHERE" = 1 ]; then
+    echo "just a... GRAPHICartist (Qt) destinations:"
+    xdg_session_paths_report
+    echo
+    printf '  %-14s %s\n' 'command' "$BIN/$ID"
+    printf '  %-14s %s\n' 'payload' "$DATA"
+    printf '  %-14s %s\n' 'menu'    "$DESKTOP"
+    printf '  %-14s %s\n' 'label'   "$LABEL"
+    printf '  %-14s %s\n' 'icons'   "$ICONS/<size>/apps/$ID.png"
+    echo
+    # This script writes no config at all; the application does, and it
+    # resolves the directory itself through QStandardPaths. Printing what it
+    # would resolve is the only honest way to say where settings go.
+    if [ -x "$BIN/$ID" ]; then
+        printf '  %-14s %s\n' 'settings' "$(app_paths | sed -n 's/^config\t//p')"
+        printf '  %-14s   %s\n' '' 'from: the installed binary, asked directly'
+        printf '  %-14s %s\n' 'recovery' "$(app_paths | sed -n 's/^data\t//p')"
+    else
+        printf '  %-14s %s\n' 'settings' "under $XDGS_CONFIG_HOME (not installed yet)"
+    fi
+    exit 0
+fi
+
+if [ "$RESTORE" = 1 ]; then
+    if [ ! -f "$DRAW_DESKTOP" ]; then
+        die "$DRAW_DESKTOP does not exist — there is no Python entry to restore."
+    fi
+    if grep -q '^NoDisplay=true' "$DRAW_DESKTOP"; then
+        sed -i '/^NoDisplay=true$/d; /^X-GraphicArtist-Hidden-By=/d' "$DRAW_DESKTOP"
+        command -v update-desktop-database >/dev/null && \
+            update-desktop-database "$APPS" 2>/dev/null || true
+        log "The Python build is back in your menu."
+    else
+        log "The Python build was already showing — nothing to do."
+    fi
+    exit 0
+fi
+
+if [ "$UNINSTALL" = 1 ]; then
+    rm -f "$BIN/$ID" "$DESKTOP"
+    rm -rf "$DATA"
+    for size in "${SIZES[@]}"; do
+        rm -f "$ICONS/${size}x${size}/apps/$ID.png"
+    done
+    rm -f "$ICONS/scalable/apps/$ID.svg"
+    command -v update-desktop-database >/dev/null && \
+        update-desktop-database "$APPS" 2>/dev/null || true
+    command -v gtk-update-icon-cache >/dev/null && \
+        gtk-update-icon-cache -q -t -f "$ICONS" 2>/dev/null || true
+    log "Removed. Your settings and recovery files were left alone."
+    if [ -f "$DRAW_DESKTOP" ] && grep -q '^X-GraphicArtist-Hidden-By=' "$DRAW_DESKTOP"; then
+        warn "The Python build's menu entry is still hidden. Put it back with:"
+        warn "  ./install.sh --restore-draw"
+    fi
+    exit 0
+fi
+
+# --- --check -----------------------------------------------------------------
+# Two questions. The first is "does the install match this checkout", answered
+# by building a pristine reference install into a throwaway tree and comparing
+# payload by payload, so a file added to this script tomorrow is covered the
+# day it is added. The second is the one JAN-78 was actually about: does the
+# application resolve the same config root this script resolved? An install can
+# be complete, current and running and still be reading settings out of a
+# directory nothing ever writes to.
+if [ "$CHECK" = 1 ]; then
+    STALE=()
+
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/graphicartist-check.XXXXXX")"
+    trap 'rm -rf "$WORK"' EXIT
+
+    if ! GRAPHICARTIST_REFERENCE_BUILD=1 \
+         XDG_SESSION_PATHS_HOME="$WORK" \
+         XDG_SESSION_PATHS_XDG_CONFIG_HOME="$WORK/config" \
+         XDG_SESSION_PATHS_XDG_DATA_HOME="$WORK/share" \
+         XDG_SESSION_PATHS_BIN_DIR="$WORK/bin" \
+         bash "$SRC/install.sh" $([ "$REPLACE" = 1 ] && echo --replace-draw) \
+         >"$WORK/log" 2>&1; then
+        echo "could not build a reference install from $SRC:" >&2
+        cat "$WORK/log" >&2
+        exit 1
+    fi
+
+    # The desktop entry embeds the install path, so rewrite the reference's
+    # throwaway paths to the real ones before comparing.
+    find "$WORK/share/applications" -type f \
+        -exec sed -i "s|$WORK/bin|$BIN|g; s|$WORK/share|$XDGS_DATA_HOME|g; s|$WORK|$XDGS_HOME|g" {} + \
+        2>/dev/null || true
+
+    compare_tree() { # compare_tree <reference root> <live root>
+        local reference="$1" live="$2" file relative
+        [ -d "$reference" ] || return 0
+        while IFS= read -r -d '' file; do
+            relative="${file#"$reference/"}"
+            if [ ! -e "$live/$relative" ]; then
+                STALE+=("$live/$relative is missing")
+            elif ! cmp -s "$file" "$live/$relative"; then
+                STALE+=("$live/$relative is not the version in this checkout")
+            fi
+        done < <(find "$reference" -type f -print0)
+    }
+
+    compare_tree "$WORK/share/$ID"           "$DATA"
+    compare_tree "$WORK/share/applications"  "$APPS"
+    compare_tree "$WORK/share/icons/hicolor" "$ICONS"
+    compare_tree "$WORK/bin"                 "$BIN"
+
+    # --- the destination question --------------------------------------------
+    if [ -x "$BIN/$ID" ]; then
+        paths="$(app_paths)"
+        resolved="$(printf '%s\n' "$paths" | sed -n 's/^config\t//p')"
+        resolved_data="$(printf '%s\n' "$paths" | sed -n 's/^data\t//p')"
+        if [ -z "$resolved" ]; then
+            STALE+=("the installed $ID would not say where it keeps settings (--paths printed nothing)")
+        else
+            case "$resolved" in
+                "$XDGS_CONFIG_HOME"/*) ;;
+                *) STALE+=("the installed $ID keeps settings in $resolved, which is not under the config root your session reads ($XDGS_CONFIG_HOME)") ;;
+            esac
+        fi
+        # Recovery snapshots: the same question for the data root. An
+        # autosave written somewhere the next run does not look at is a
+        # crash recovery that silently never offers anything.
+        case "${resolved_data:-}" in
+            '') ;;
+            "$XDGS_DATA_HOME"/*) ;;
+            *) STALE+=("the installed $ID keeps recovery snapshots in $resolved_data, which is not under the data root your session reads ($XDGS_DATA_HOME)") ;;
+        esac
+        # Settings in a root the session does not read are the JAN-78 symptom
+        # exactly: the app starts, looks right, and silently has defaults.
+        for orphan in "$XDGS_HOME"/.config*/"just a... "*artist; do
+            [ -e "$orphan" ] || continue
+            case "$orphan" in
+                "$XDGS_CONFIG_HOME"/*) ;;
+                *) STALE+=("$orphan holds settings in a root your session does not read (it reads $XDGS_CONFIG_HOME)") ;;
+            esac
+        done
+    fi
+
+    # The name collision, measured rather than remembered: whatever else is
+    # true, your menu must not offer two entries reading the same thing.
+    if [ -f "$DESKTOP" ] && [ -f "$DRAW_DESKTOP" ]; then
+        mine="$(sed -n 's/^Name=//p' "$DESKTOP" | head -1)"
+        theirs="$(sed -n 's/^Name=//p' "$DRAW_DESKTOP" | head -1)"
+        if [ "$mine" = "$theirs" ] && ! grep -q '^NoDisplay=true' "$DRAW_DESKTOP"; then
+            STALE+=("your menu has two entries called \"$mine\" ($DESKTOP and $DRAW_DESKTOP) — run ./install.sh or ./install.sh --replace-draw")
+        fi
+    fi
+
+    if [ "${#STALE[@]}" -eq 0 ]; then
+        echo "just a... GRAPHICartist $VERSION matches this checkout and is where your session looks:"
+        xdg_session_paths_report
+        printf '  %-14s %s\n' 'label' "$LABEL"
+        [ -n "${resolved:-}" ] && printf '  %-14s %s\n' 'settings' "$resolved"
+        exit 0
+    fi
+
+    echo "just a... GRAPHICartist: ${#STALE[@]} problem(s)" >&2
+    printf '  %s\n' "${STALE[@]}" >&2
+    echo >&2
+    xdg_session_paths_report >&2
+    exit 1
+fi
+
+# --- install -----------------------------------------------------------------
+EXE="$SRC/app/build/$ID"
+[ -x "$EXE" ] || die "$EXE is not built. Run:  tools/run-app.sh --check"
+
+if [ -z "$REFERENCE" ]; then
+    echo "just a... GRAPHICartist $VERSION — installing as \"$LABEL\""
+    xdg_session_paths_report
+    echo
+fi
+
+log "Installing the application"
+# 97 MB of statically-embedded icons, fonts, guides and spec. Nothing in the
+# source tree is read at run time, so this one file is the whole program.
+install -Dm755 "$EXE" "$BIN/$ID"
+
+log "Installing the shared files"
+# The banner is what just a... CREATORsuite draws this app's launcher row with,
+# and it is the one piece of this install another program reads.
+install -Dm644 "$SRC/assets/brand/banner.png" "$DATA/banner.png"
+install -Dm644 "$SRC/assets/help/user-guide.html" "$DATA/user-guide.html"
+install -Dm644 "$SRC/assets/help/quick-start.html" "$DATA/quick-start.html"
+# OFL-1.1 §2 wants the notice to travel with the faces, and the faces travel
+# inside the binary — so the notice has to be readable without opening it.
+install -Dm644 "$SRC/assets/fonts/README.txt" "$DATA/bundled-fonts.txt"
+printf '%s\n' "$VERSION" > "$DATA/VERSION"
+chmod 644 "$DATA/VERSION"
+
+log "Installing the icon"
+for size in "${SIZES[@]}"; do
+    install -Dm644 "$SRC/assets/brand/icon-$size.png" \
+        "$ICONS/${size}x${size}/apps/$ID.png"
+done
+install -Dm644 "$SRC/assets/brand/icon.svg" "$ICONS/scalable/apps/$ID.svg"
+
+log "Installing the menu entry"
+install -d "$APPS"
+# Written here rather than copied from a template, because the label and the
+# Exec path are both resolved above and a template holding either would be a
+# second place for them to disagree.
+#
+# No %f and no MimeType, deliberately. app/src/main.cpp registers no
+# positional argument, so a path on the command line is parsed and dropped —
+# an entry claiming image/svg+xml would put this build in "Open With" for
+# every SVG Jan has and then open empty on all of them. Both lines go in when
+# the application takes a file to open, and not before.
+#
+# StartupWMClass has to match what the window reports, which is the desktop
+# file name main.cpp sets. Without it the taskbar shows a second, iconless
+# group next to the launcher.
+cat > "$DESKTOP" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=$LABEL
+GenericName=Vector Graphics Editor
+Comment=Draw with vectors — shapes, curves, nodes and gradients — and save an SVG
+Exec=$BIN/$ID
+Icon=$ID
+Terminal=false
+StartupNotify=true
+StartupWMClass=$ID
+Categories=Graphics;2DGraphics;VectorGraphics;
+ENTRY
+chmod 644 "$DESKTOP"
+
+if [ "$REPLACE" = 1 ] && [ -z "$REFERENCE" ]; then
+    if [ -f "$DRAW_DESKTOP" ]; then
+        if ! grep -q '^NoDisplay=true' "$DRAW_DESKTOP"; then
+            # Hidden, not removed. draw.desktop belongs to another repository
+            # and `draw` still runs; this only takes it out of the menu, and
+            # the stamp says who did it so --restore-draw can undo exactly it.
+            printf 'NoDisplay=true\nX-GraphicArtist-Hidden-By=%s\n' "$ID" >> "$DRAW_DESKTOP"
+            log "Hid the Python build's menu entry (./install.sh --restore-draw puts it back)"
+        fi
+    else
+        warn "No $DRAW_DESKTOP to hide — the Python build is not installed here."
+    fi
+fi
+
+if [ -z "$REFERENCE" ]; then
+    command -v update-desktop-database >/dev/null && \
+        update-desktop-database "$APPS" 2>/dev/null || true
+    command -v gtk-update-icon-cache >/dev/null && \
+        gtk-update-icon-cache -q -t -f "$ICONS" 2>/dev/null || true
+
+    # The two entries are only a problem when they read the same, so say so
+    # only when they do — and say what to run, not just that it is wrong.
+    if [ "$REPLACE" = 0 ] && [ -f "$DRAW_DESKTOP" ] && \
+       [ "$(sed -n 's/^Name=//p' "$DRAW_DESKTOP" | head -1)" = "$LABEL" ]; then
+        warn "Your menu now has two entries called \"$LABEL\"."
+        warn "  ./install.sh --replace-draw   gives this one the plain name and hides the other"
+    fi
+
+    echo
+    log "Done. Open \"$LABEL\" from your app menu, or run: $ID"
+    case ":$PATH:" in
+        *":$BIN:"*) ;;
+        *) warn "$BIN is not on your PATH, so the menu entry works but the command will not." ;;
+    esac
+    echo "to confirm it landed where your session looks:"
+    echo "  ./install.sh --check"
+fi

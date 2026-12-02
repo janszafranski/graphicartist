@@ -14,6 +14,7 @@
 //                                              under QT_QPA_PLATFORM=offscreen)
 //   graphicartist --measure                    print context-toolbar widths as JSON
 //   graphicartist --report                     spec and icon coverage
+//   graphicartist --paths                      where settings and recovery live
 //
 // --screenshot and --measure exist so the chrome can be checked in a build
 // without a human looking at it.
@@ -38,8 +39,10 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QFileInfo>
+#include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStandardPaths>
 #include <QTextStream>
 #include <QTimer>
 
@@ -165,6 +168,12 @@ int main(int argc, char **argv)
     QApplication::setApplicationVersion(QString::fromLatin1(App::kVersion));
     QApplication::setOrganizationName(QString::fromUtf8(App::kNameAscii));
     QApplication::setDesktopFileName(QStringLiteral("graphicartist"));
+    // The name of the entry install.sh writes, and of the icon it puts in
+    // hicolor — that is the pairing a compositor uses to put artwork on a
+    // window. The compiled-in copy is the fallback for the two cases where
+    // that lookup has nothing to find: a build run straight out of app/build/,
+    // and a session whose icon theme does not include hicolor.
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/assets/brand/icon.svg")));
     // The application and organisation names are what QStandardPaths builds
     // the config and data directories out of, so this has to come after them
     // and before anything reads a preference: it carries those directories
@@ -210,6 +219,9 @@ int main(int argc, char **argv)
     const QCommandLineOption panelOpt({QStringLiteral("panel")},
                                       QStringLiteral("Raise a Studio panel, e.g. Colour."),
                                       QStringLiteral("name"));
+    const QCommandLineOption pathsOpt({QStringLiteral("paths")},
+                                      QStringLiteral("Print the directories this build reads "
+                                                     "and writes, and exit."));
     parser.addOption(themeOpt);
     parser.addOption(toolOpt);
     parser.addOption(sizeOpt);
@@ -221,7 +233,27 @@ int main(int argc, char **argv)
     parser.addOption(modeOpt);
     parser.addOption(frameOpt);
     parser.addOption(panelOpt);
+    parser.addOption(pathsOpt);
     parser.process(app);
+
+    // Before the spec loads, because this has to answer on a build that is
+    // broken in every other way — "where would you keep my settings" is the
+    // question you ask when the settings are not where you expected.
+    //
+    // It exists because of JAN-78: Jan's session sets XDG_CONFIG_HOME to
+    // ~/.config-ii, and the standing failure there is an installer that
+    // resolves one config root while the application it installed resolves
+    // another, with nothing printing either. install.sh --check runs this and
+    // compares the answer with the root it resolved from the session, so the
+    // two agreeing is measured rather than assumed. Tab-separated, one
+    // key per line, so the shell can cut it.
+    if (parser.isSet(pathsOpt)) {
+        out() << QStringLiteral("config\t%1\n").arg(QFileInfo(Prefs::path()).absolutePath())
+              << QStringLiteral("data\t%1\n")
+                         .arg(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+              << Qt::flush;
+        return 0;
+    }
 
     QString error;
     if (!Tokens::load(&error) || !UiSpec::load(&error) || !Controls::loadIconMap(&error)) {

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- just a... GRAPHICartist — the application icon.
+
+     The same mark the Python build has carried since November: a rounded tile,
+     a curve, its two end nodes and the two control points above them. The
+     drawing is the suite's, so it is not redrawn here; only the palette moves.
+
+     The palette is the amber banner's, sampled from assets/brand/banner.png:
+     the tile is the banner's own diagonal gradient, the curve is the white of
+     "GRAPHIC" and the end nodes are the cream of "artist". That is deliberate
+     and it is the point of this file existing at all — while the Python build
+     is still installed, its blue tile and this amber one sit next to each
+     other in the menu, and the colour is the only thing telling them apart at
+     32px. Recolouring the Python icon to match would take that away.
+
+     Five PNGs are rendered from this by tools/build-app-icon.sh; install.sh
+     puts them in hicolor and this file in hicolor/scalable. Geometry is in a
+     256 box because that is the largest raster size and it keeps the numbers
+     whole. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d68e2e"/>
+      <stop offset="1" stop-color="#8c5212"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="8" y="8" width="240" height="240" rx="38" ry="38" fill="url(#tile)"/>
+
+  <!-- The curve, drawn before the nodes so they cap its ends. -->
+  <path d="M 66 184 Q 126.5 31 189 158"
+        fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round"/>
+
+  <!-- Its two control points, the pair the Node tool would show above the
+       curve, and then the end nodes themselves. -->
+  <circle cx="101.5" cy="76.5" r="11" fill="#ffffff"/>
+  <circle cx="158.5" cy="76.5" r="11" fill="#ffffff"/>
+  <circle cx="66" cy="184" r="16" fill="#f3dcb8"/>
+  <circle cx="189" cy="158" r="16" fill="#f3dcb8"/>
+</svg>
