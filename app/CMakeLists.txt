@@ -134,6 +134,7 @@ set(APP_SOURCES
     src/doc/Warp.h src/doc/Warp.cpp
     src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Stencils.h src/doc/Stencils.cpp
+    src/doc/Brushes.h src/doc/Brushes.cpp
     src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Raster.h src/doc/Raster.cpp
     src/doc/Trace.h src/doc/Trace.cpp

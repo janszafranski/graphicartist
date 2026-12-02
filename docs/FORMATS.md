@@ -2814,3 +2814,169 @@ then, and there is a case that checks an ordinary drawing's JSON contains no
 `"warp"` at all. An unknown kind reads as no warp rather than as an error, the
 same way an unknown easing preset reads as Linear: a file from a later build
 should open and show the artwork it has.
+
+---
+
+## 30. The brush engine
+
+§D's Brush tool (UI-SPEC §7.16), its Brushes panel (§10.3) and three of the
+Line panel's seven line styles are one mechanism. This section is what that
+mechanism is and, more usefully, what it deliberately is not.
+
+### 30.1 A brush is a nib and a rhythm, not a bitmap
+
+`Doc::BrushDef` is a nib shape, a stamp pitch, and the amount each stamp may
+differ from the last: thirteen numbers and one of five nib shapes. There is no
+image anywhere in it, and that is the decision the rest of the section follows
+from.
+
+A stamped bitmap is what most brush engines are, and it would have had to be
+resampled for the screen at every zoom, resampled again for a 1200dpi print,
+and written into an EPS as a pile of pixels. Geometry is one definition that
+the canvas, both vector exporters, the printer, hit-testing, the painted bounds
+and the gallery thumbnail all read, and it is resolution-independent by
+construction. It also keeps the library free: a brush is a row in a table
+rather than an asset, exactly like a graphic style or a stencil, and the
+twenty-six built-ins cost nothing in the binary.
+
+Every number in a brush is a **multiple of the stroke width**, so one brush
+looks like itself at 2pt and at 60pt.
+
+What the choice costs is named rather than hidden: there are no photo brushes,
+so the Brushes panel's `Photo` category is empty and says why when you open it,
+and §7.16 #8's `Repeat` — which maps a brush bitmap along a stroke — has
+nothing to map and says so too.
+
+### 30.2 The ink is one path, not a stack of stamps
+
+`Brushes::outline()` returns a single `QPainterPath` with a winding fill rule.
+Stamps overlap, and the winding rule is what makes the overlap read as one body
+of ink rather than as holes where two of them cross.
+
+One path is the whole architecture. It is something an EPS, a PDF and an SVG
+can each say in one object; something hit-testing can measure; and something a
+gradient or a transparency ramp applies *across*, as a whole, because the ink
+takes the same `Stroke::paint` the pen would have taken.
+
+The alternative — a list of stamps each with its own opacity — would have
+bought a wetter, more convincing wash and cost all four. A brush's character is
+carried by its *rhythm* instead: spacing, scatter, size and angle jitter,
+dropout, taper and a sine wave, none of which costs anything in any of those
+places. Bristle brushes get their dry, streaky look from each bristle rolling
+its own dropout rather than from a soft edge.
+
+### 30.3 The stamps are hashed, not sequential, and there is a cap
+
+Each jitter draws from `rnd(seed, stampIndex, channel)` — SplitMix64's
+finaliser over the three. Hashed rather than sequential because a stamp's
+scatter has to be identical whether the stroke is being painted whole, clipped
+to a repaint rectangle, or written to a file; none of those visit the stamps in
+the same order, and only one of them visits all of them. The seed is *stored* on
+the brush, so a stroke looks the same on every repaint, in every export and on
+every machine. Scatter that changed under a redraw would not be a brush, it
+would be a flicker.
+
+One stroke is built from at most **1200 stamps**, of at most **5 bristles**. A
+cap rather than a budget: past it the pitch grows and the rhythm stretches, so
+a very long stroke reads slightly coarser than a short one of the same brush.
+The alternative was a stroke across a 10,000px page costing 80,000 subpaths on
+every repaint.
+
+### 30.4 Bounds and hit-testing
+
+A brush reaches further from the spine than a pen does. `Brushes::reach()` is
+an upper bound in multiples of the width — half the longest the nib can get
+(a stamp is rotated, so its length along the stroke can end up across it),
+grown by the size jitter, plus the scatter and the wave. The painted bounds use
+it, which means the culling test and the effect layer do too; bounds that said
+otherwise would clip the artwork, and with culling on would make a stroke
+vanish at the edge of a repaint.
+
+**Hit-testing widens the grab region to the whole reach rather than testing the
+ink.** The spray brushes are the argument: their ink *is* a scatter of specks
+with gaps between them, and a test that demanded a hit on one would leave most
+of a stroke you can plainly see unclickable. The spine is what you drew, so the
+region around it is what you reach for.
+
+### 30.5 `Stroke::brush` is a name
+
+A name, not a definition. The built-in library is a table in `Brushes.cpp`; a
+brush you make yourself rides in the document's `brushes` array beside My
+Styles and My Stencils. Here that is load-bearing rather than tidy — a drawing
+that travelled without the brushes it was drawn with would arrive drawn with
+the plain pen.
+
+Resolution is built-ins first, so a document cannot shadow one by reusing its
+name. A name nothing resolves **falls back to the pen the stroke already
+describes** rather than to nothing at all: `outlineFor()` answers an empty path,
+the renderer sees no ink, and the `QPen` beside it draws. That is also what
+`deleteBrush` relies on — the strokes drawn with a deleted brush keep the name,
+so undoing the delete restores every one of them.
+
+A `BrushDef` writes all fifteen of its fields, including the seed, because the
+seed is what the artwork looks like and not a detail of how it was made.
+
+### 30.6 Arrowheads became geometry
+
+A brush stroke's ink is a *fill*, so it cannot be an attribute on the shape the
+way a pen is: in the SVG it is a path of its own beside the fill. SVG draws a
+`marker-start` only on an element that *has* a stroke, so a brushed arrow would
+have lost its heads.
+
+`Arrows::outline()` is the fix and it is a simplification: every head a node
+carries, placed, as one filled path in local space. The renderer draws
+arrowheads that way, the SVG writer appends them to the ink, and the EPS writer
+paints them — which it did not do at all before. One geometric answer keeps a
+brushed arrow on the screen, in the SVG, in the EPS and in the PDF.
+
+The PDF and the printer needed nothing: both go through `Scene`.
+
+One soft spot, stated rather than discovered. A **gradient-filled** brush
+stroke exports to SVG with its ramp measured across the *ink's* bounding box
+rather than the object's, because SVG anchors an `objectBoundingBox` gradient
+to the element it is on and the ink is its own element. The difference is the
+brush's reach — a few percent at ordinary widths. The canvas and the PDF are
+exact.
+
+### 30.7 Three line styles, one engine
+
+§10.3's Line Style radio offers seven. Three of the four that were open are
+brush strokes and are now the same mechanism with a name attached:
+
+| Style | What it sets |
+| --- | --- |
+| Calligraphic | the `Calligraphy Flat` brush — a flat nib held at a fixed angle, which *is* calligraphy |
+| Edge Effect | the `Rough Edge` brush — a deckle rather than a rule |
+| Brush Stroke | whatever brush the Brush tool is holding |
+
+The three pen styles — None, Solid, Dash — clear the brush. A line style is a
+choice between seven alternatives, so picking Solid after Brush Stroke has to
+put the pen back; a brush that quietly outlived the style that set it would be
+a stroke nothing in the panel could explain.
+
+**Double** stays open. It is two parallel strokes rather than one brushed one,
+so it is genuinely not this engine's to do.
+
+### 30.8 What the Brushes panel's Add can honestly mean
+
+There is no brush editor, so Add cannot mean "make a brush". It copies the
+brush in hand into My Brushes **with a fresh seed** — which is the one useful
+thing it can mean without an editor behind it, because two strokes of the same
+scatter brush that scattered identically would look like a copy rather than
+like the same brush used twice.
+
+Delete removes one of your own and refuses a built-in by name. The library is
+not the document's to delete from, and a Delete that silently did nothing would
+be worse than one that says why.
+
+### 30.9 Pressure, and what §25.5 still says
+
+§25.5 is unchanged and still true: `Doc::Stroke` carries **one width per path**,
+and pen pressure maps to the width of the stroke it is committing rather than
+along it. A brush's `taper` narrows both ends of a stroke, which is a property
+of the brush and the same on every stroke drawn with it — it is not pressure.
+
+§7.16 #6's Pressure Profile drop-down therefore stays inert, and the Pressure
+panel it would read from is still §G's work. Said in the tooltip rather than
+wired to the taper: a profile that silently meant "taper" would be a control
+that looked like it did something else.

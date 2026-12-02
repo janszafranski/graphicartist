@@ -163,6 +163,16 @@ struct Stroke
     Arrow endArrow = Arrow::None;
     StrokeAlign align = StrokeAlign::Centre;
 
+    /** §D's brush: the name of the brush this stroke is drawn with, or empty
+     *  for the plain pen above (FORMATS §30).
+     *
+     *  A *name*, not a definition. The built-in library is a table in
+     *  Brushes.cpp and a brush you make yourself rides in the document beside
+     *  My Styles and My Stencils, so a drawing arrives with what it was drawn
+     *  with — and a name nothing resolves falls back to the pen rather than to
+     *  nothing at all. */
+    QString brush;
+
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
 };
@@ -559,6 +569,60 @@ struct StencilDef
     bool operator!=(const StencilDef &o) const { return !(*this == o); }
 };
 
+/** One entry of the Brushes panel's gallery — FORMATS §30.
+ *
+ *  A brush here is a **nib and a rhythm**, not a bitmap: a shape, how often it
+ *  is stamped along the stroke, and how much each stamp is allowed to differ
+ *  from the last. That is a deliberate choice and not a shortcut. A stamped
+ *  bitmap would have to be resampled for the screen, again for a 1200dpi
+ *  print, and would arrive at an EPS as a pile of pixels; geometry is one
+ *  definition that the canvas, both vector exporters, hit-testing and the
+ *  gallery thumbnail all read, and it is resolution-independent by
+ *  construction. It also keeps the library free: a brush is a row in a table
+ *  rather than an asset, exactly like a stencil.
+ *
+ *  Every number is a multiple of the stroke width, so one brush looks like
+ *  itself at 2pt and at 60pt.
+ */
+struct BrushDef
+{
+    /** The five nib shapes. Deliberately few — a brush's character comes from
+     *  its rhythm far more than from the outline of one stamp. */
+    enum class Nib { Round, Square, Diamond, Chisel, Star };
+
+    QString name;
+    QString category;
+    Nib nib = Nib::Round;
+
+    qreal aspect = 1.0;  // the nib's length along the stroke ÷ its width
+    qreal angle = 0;     // the nib's own rotation, degrees
+    /** Whether the nib turns with the stroke. False is what makes a pen
+     *  calligraphic: a flat nib held at one angle is wide across the sweep and
+     *  thin along it, and that is the whole effect. */
+    bool follow = true;
+
+    qreal spacing = 0.12;  // stamp pitch, × width
+    qreal scatter = 0;     // perpendicular offset, ± this × width
+    qreal sizeJitter = 0;  // ± this fraction of the width
+    qreal angleJitter = 0; // ± this many degrees
+    qreal dropout = 0;     // 0–1: how often a stamp is skipped entirely
+    qreal taper = 0;       // 0–1: the fraction of the stroke each end narrows over
+    qreal wave = 0;        // perpendicular sine, ± this × width
+    qreal wavePitch = 4;   // stamps per wave cycle
+    int bristles = 1;      // >1: the nib is a comb of this many strips
+    /** The seed of the one pseudo-random stream every jitter above draws from.
+     *  Stored, so a brush stroke looks the same on every repaint, in every
+     *  export and on every machine — scatter that changed under a redraw would
+     *  not be a brush, it would be a flicker. */
+    int seed = 1;
+
+    bool operator==(const BrushDef &o) const;
+    bool operator!=(const BrushDef &o) const { return !(*this == o); }
+};
+
+QString brushNibName(BrushDef::Nib n);
+bool brushNibFromName(const QString &name, BrushDef::Nib *out);
+
 struct Node
 {
     int id = 0;
@@ -895,6 +959,12 @@ struct Document
      *  reason My Styles is: a drawing you send someone arrives with what it
      *  was made from. */
     QVector<StencilDef> stencils;
+
+    /** The Brushes panel's My Brushes. In the document for the same reason My
+     *  Styles and My Stencils are, and here it is load-bearing rather than
+     *  tidy: `Stroke::brush` is a *name*, so a drawing that travelled without
+     *  the brushes it was drawn with would arrive drawn with the plain pen. */
+    QVector<BrushDef> brushes;
 
     // ------------------------------------------------------------- §I ---
 

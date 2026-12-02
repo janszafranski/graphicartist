@@ -365,7 +365,50 @@ bool Stroke::operator==(const Stroke &o) const
     return paint == o.paint && qFuzzyCompare(width + 1, o.width + 1) && hairline == o.hairline
             && cap == o.cap && join == o.join && qFuzzyCompare(mitre + 1, o.mitre + 1)
             && dash == o.dash && startArrow == o.startArrow && endArrow == o.endArrow
-            && align == o.align;
+            && align == o.align && brush == o.brush;
+}
+
+bool BrushDef::operator==(const BrushDef &o) const
+{
+    const auto same = [](qreal a, qreal b) { return qFuzzyCompare(a + 1, b + 1); };
+    return name == o.name && category == o.category && nib == o.nib && same(aspect, o.aspect)
+            && same(angle, o.angle) && follow == o.follow && same(spacing, o.spacing)
+            && same(scatter, o.scatter) && same(sizeJitter, o.sizeJitter)
+            && same(angleJitter, o.angleJitter) && same(dropout, o.dropout)
+            && same(taper, o.taper) && same(wave, o.wave) && same(wavePitch, o.wavePitch)
+            && bristles == o.bristles && seed == o.seed;
+}
+
+QString brushNibName(BrushDef::Nib n)
+{
+    switch (n) {
+    case BrushDef::Nib::Round:
+        return QStringLiteral("round");
+    case BrushDef::Nib::Square:
+        return QStringLiteral("square");
+    case BrushDef::Nib::Diamond:
+        return QStringLiteral("diamond");
+    case BrushDef::Nib::Chisel:
+        return QStringLiteral("chisel");
+    case BrushDef::Nib::Star:
+        return QStringLiteral("star");
+    }
+    return QStringLiteral("round");
+}
+
+bool brushNibFromName(const QString &name, BrushDef::Nib *out)
+{
+    static const QVector<BrushDef::Nib> all = {BrushDef::Nib::Round, BrushDef::Nib::Square,
+                                               BrushDef::Nib::Diamond, BrushDef::Nib::Chisel,
+                                               BrushDef::Nib::Star};
+    for (BrushDef::Nib n : all) {
+        if (brushNibName(n) == name) {
+            if (out)
+                *out = n;
+            return true;
+        }
+    }
+    return false;
 }
 
 namespace Dashes {
@@ -1082,7 +1125,7 @@ bool Document::operator==(const Document &o) const
             && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
-            && mode == o.mode && anim == o.anim
+            && brushes == o.brushes && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
 
