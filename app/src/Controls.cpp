@@ -20,6 +20,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QHash>
 #include <QSet>
 #include <QSlider>
 #include <QSpinBox>
@@ -28,8 +29,18 @@
 
 namespace {
 
-QJsonObject g_byLabel;
-QJsonObject g_radioRuns;
+// Read out of the JSON into a hash at load rather than queried as a
+// QJsonObject. A QJsonObject keeps its keys sorted and looks them up by binary
+// search, and one key here — "convert to bézier" — is not ASCII. That is
+// enough to put the search and the stored order out of step: the neighbouring
+// key "convert to curves" was present, listed by keys(), and *unreachable* by
+// value(), so Convert to Curves drew as the letters "CT" in five context
+// toolbars, one panel and one overlay. A QHash has no ordering to disagree
+// with. The test asserts every row in the file resolves, which is the property
+// that was quietly false.
+QHash<QString, QString> g_byLabel;
+QHash<QString, QStringList> g_radioRunsInOrder; // run -> one icon per member slot
+QHash<QString, QHash<QString, QString>> g_radioRunsByMember; // run -> member -> icon
 QStringList g_textAlign;
 QSet<QString> g_unmapped;
 
@@ -139,6 +150,21 @@ bool needsLabel(const UiSpec::Control &c)
                                                 QRegularExpression::CaseInsensitiveOption));
 }
 
+/** The key a control label is looked up under, applied to both sides of the
+ *  map so the two can never disagree. The spec's convention is that a command
+ *  opening a dialog ends in an ellipsis — "Create Contour…", "Layer
+ *  Properties…", "Page Manager…". That is punctuation on the label, not a
+ *  different command, so it is not a second row in the file. */
+QString iconMapKey(const QString &label)
+{
+    QString key = label.toLower();
+    while (!key.isEmpty()
+           && (key.endsWith(QChar(0x2026)) || key.endsWith(QLatin1Char('.'))
+               || key.endsWith(QLatin1Char(' '))))
+        key.chop(1);
+    return key;
+}
+
 QString initials(const QString &label)
 {
     static const QRegularExpression junk(QStringLiteral("[^A-Za-z0-9 ]"));
@@ -179,8 +205,18 @@ QToolButton *glyphButton(const QString &label, const QString &iconId, bool check
     if (!iconId.isEmpty() && Icons::exists(iconId)) {
         b->setIcon(Icons::icon(iconId));
         b->setIconSize(QSize(tk("icon"), tk("icon")));
+        // Kept on the button so the suite can ask which glyph a member got.
+        // A QIcon has no id of its own and two QIcons built from the same file
+        // do not compare equal, so "these five buttons are all the same glyph"
+        // is not answerable from the icon itself.
+        b->setProperty("iconId", iconId);
     } else {
-        g_unmapped.insert(label);
+        // Record *why* there is no glyph, not merely that there is none: a
+        // label with no row in control-icons.json and a label whose row names
+        // an icon that was never drawn are two different repairs.
+        g_unmapped.insert(iconId.isEmpty()
+                              ? QStringLiteral("%1 — no mapping").arg(label)
+                              : QStringLiteral("%1 — %2 not drawn").arg(label, iconId));
         b->setText(initials(name.isEmpty() ? label : name));
         b->setProperty("initials", true);
     }
@@ -343,8 +379,32 @@ bool loadIconMap(QString *error)
         return false;
     }
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
-    g_byLabel = root.value(QStringLiteral("byLabel")).toObject();
-    g_radioRuns = root.value(QStringLiteral("radioRuns")).toObject();
+    // Walked with the iterator rather than keys() + value(): value() is the
+    // broken half, so reading the file *through* it would copy the hole into
+    // the hash. The iterator hands back the pair it is standing on.
+    const QJsonObject byLabel = root.value(QStringLiteral("byLabel")).toObject();
+    for (auto it = byLabel.constBegin(); it != byLabel.constEnd(); ++it) {
+        if (it.key().startsWith(QLatin1Char('$')))
+            continue;
+        g_byLabel.insert(iconMapKey(it.key()), it.value().toString());
+    }
+
+    const QJsonObject runs = root.value(QStringLiteral("radioRuns")).toObject();
+    for (auto it = runs.constBegin(); it != runs.constEnd(); ++it) {
+        if (it.value().isArray()) {
+            QStringList icons;
+            for (const QJsonValue &v : it.value().toArray())
+                icons << v.toString();
+            g_radioRunsInOrder.insert(iconMapKey(it.key()), icons);
+        } else if (it.value().isObject()) {
+            QHash<QString, QString> members;
+            const QJsonObject o = it.value().toObject();
+            for (auto m = o.constBegin(); m != o.constEnd(); ++m)
+                members.insert(iconMapKey(m.key()), m.value().toString());
+            g_radioRunsByMember.insert(iconMapKey(it.key()), members);
+        }
+    }
+
     for (const QJsonValue &v : root.value(QStringLiteral("textAlign")).toArray())
         g_textAlign << v.toString();
 
@@ -358,31 +418,44 @@ bool loadIconMap(QString *error)
 
 QString iconForLabel(const QString &label)
 {
-    return g_byLabel.value(label.toLower()).toString();
+    return g_byLabel.value(iconMapKey(label));
+}
+
+QStringList mappedIconIds()
+{
+    QStringList out = g_byLabel.values();
+    for (auto it = g_radioRunsInOrder.constBegin(); it != g_radioRunsInOrder.constEnd(); ++it)
+        out << it.value();
+    for (auto it = g_radioRunsByMember.constBegin(); it != g_radioRunsByMember.constEnd(); ++it)
+        out << it.value().values();
+    out << g_textAlign;
+    return out;
 }
 
 QStringList radioIcons(const QString &label, const QStringList &members)
 {
-    const QJsonValue run = g_radioRuns.value(label.toLower());
+    const QString run = iconMapKey(label);
     QStringList out;
 
-    if (run.isArray()) {
-        const QJsonArray a = run.toArray();
+    if (g_radioRunsInOrder.contains(run)) {
+        const QStringList a = g_radioRunsInOrder.value(run);
         for (int i = 0; i < members.size(); ++i)
-            out << a.at(i).toString();
+            out << a.value(i);
         return out;
     }
-    if (run.isObject()) {
-        const QJsonObject o = run.toObject();
-        for (const QString &m : members)
-            out << o.value(m.toLower()).toString();
-        return out;
-    }
-    if (label.compare(QStringLiteral("Align"), Qt::CaseInsensitive) == 0)
+    if (label.compare(QStringLiteral("Align"), Qt::CaseInsensitive) == 0
+        && !g_radioRunsByMember.contains(run))
         return g_textAlign;
 
-    for (int i = 0; i < members.size(); ++i)
-        out << iconForLabel(members.at(i));
+    // A by-member run *refines* the label map rather than replacing it, which
+    // is what lets one label carry two different controls: "Join" is the Line
+    // panel's three corner treatments and the Arrange panel's five booleans.
+    // The run names the three; the other five fall through to their own rows.
+    const QHash<QString, QString> byMember = g_radioRunsByMember.value(run);
+    for (const QString &m : members) {
+        const QString fromRun = byMember.value(iconMapKey(m));
+        out << (fromRun.isEmpty() ? iconForLabel(m) : fromRun);
+    }
     return out;
 }
 

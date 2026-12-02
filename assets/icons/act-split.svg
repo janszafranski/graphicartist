@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Split" shape-rendering="geometricPrecision"><title>Split</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><rect class="bf" x="2" y="3.5" width="4.4" height="9"/><rect class="bf" x="9.6" y="3.5" width="4.4" height="9"/><path class="af" d="M6.9 8 4.9 6.4v3.2z"/><path class="af" d="M9.1 8l2-1.6v3.2z"/></svg>

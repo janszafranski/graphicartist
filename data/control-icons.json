@@ -69,7 +69,7 @@
     "opentype features": "text-fit",
     "link frames": "act-link",
     "unlink": "act-unlink",
-    "apply": "act-add",
+    "apply": "act-apply",
     "add to document palette": "act-add",
     "browse…": "act-folder",
     "edit…": "act-menu",
@@ -122,8 +122,28 @@
     "objects": "panel-layers",
     "onion skinning": "act-onion-skin",
     "tween": "act-tween",
-    "properties…": "act-properties",
-    "edit slide…": "panel-slides"
+    "add": "act-add",
+    "delete": "act-remove",
+    "duplicate": "act-duplicate",
+    "rename": "act-rename",
+    "merge down": "act-merge-down",
+    "add from selection": "act-add-from-selection",
+    "combine": "act-combine",
+    "split": "act-split",
+    "reset": "act-reset",
+    "colour picker": "tool-colour-picker",
+    "palette menu": "act-menu",
+    "panel menu": "act-menu",
+    "detach style": "act-unlink",
+    "edit all layers": "act-edit-all-layers",
+    "layer properties": "act-properties",
+    "page manager": "act-page-manager",
+    "rotate": "std-rotate-right",
+    "spaced": "act-spacing",
+    "include page": "act-include-page",
+    "tilt": "act-tilt",
+    "properties": "act-properties",
+    "edit slide": "panel-slides"
   },
   "radioRuns": {
     "direction": [
@@ -244,7 +264,47 @@
     "save / delete profile": [
       "std-save",
       "act-remove"
-    ]
+    ],
+    "line style": {
+      "none": "act-none",
+      "solid": "mode-line-solid",
+      "dash": "mode-line-dash",
+      "double": "mode-line-double",
+      "calligraphic": "mode-line-calligraphic",
+      "brush stroke": "mode-line-brush",
+      "edge effect": "mode-line-edge"
+    },
+    "cap": {
+      "butt": "mode-cap-butt",
+      "round": "mode-cap-round",
+      "square": "mode-cap-square"
+    },
+    "join": {
+      "mitre": "mode-join-mitre",
+      "round": "mode-join-round",
+      "bevel": "mode-join-bevel",
+      "add": "bool-add",
+      "subtract": "bool-subtract",
+      "intersect": "bool-intersect",
+      "exclude": "bool-exclude",
+      "divide": "bool-divide"
+    },
+    "align stroke": {
+      "centre": "mode-stroke-centre",
+      "inside": "mode-stroke-inside",
+      "outside": "mode-stroke-outside"
+    },
+    "category": {
+      "solid": "mode-paint-solid",
+      "gradient": "mode-paint-gradient",
+      "bitmap": "mode-paint-bitmap",
+      "plasma": "mode-paint-plasma",
+      "vector": "mode-paint-vector"
+    },
+    "view": {
+      "pages": "mode-view-pages",
+      "master pages": "mode-view-master-pages"
+    }
   },
   "textAlign": [
     "text-align-left",

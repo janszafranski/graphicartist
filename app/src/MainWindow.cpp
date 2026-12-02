@@ -276,6 +276,16 @@ MainWindow::MainWindow(QWidget *parent)
     // every --screenshot run rewriting the user's settings.
     syncToPreferences();
 
+    // Everything above is the document's *initial* state, not an edit to it —
+    // but the ten setters §K exempted from the undo stack still mark the file
+    // dirty, and syncToPreferences and the View ▸ Grid/Guides defaults go
+    // through four of them. So a window that had just opened reported unsaved
+    // changes, and closing it asked whether to discard a drawing nobody had
+    // made. Offscreen that question is a modal nobody can answer: it is why
+    // `--screenshot` never returned, and why tools/run-app.sh --shots hung
+    // after writing its last frame.
+    m_editor->markSaved();
+
     updateTitle();
     updateStatus();
 }

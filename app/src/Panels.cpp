@@ -387,25 +387,38 @@ void Panels::wire(const QString &panel, QWidget *body)
         return;
     m_wired << panel;
 
-    PanelHost *dock = hostFor(panel);
+    // Every lookup below goes through Panels::control(), which asks both docks,
+    // rather than through hostFor() — which asks only the dock the *current*
+    // mode puts this panel in.
+    //
+    // A bottom-dock panel is built once and kept for the window's life, and it
+    // can be built while a different mode is showing: Panels::control()'s own
+    // fallback reaches an out-of-mode panel, and reaching it realises it. With
+    // hostFor() here, wiring such a panel looked its controls up in the Studio
+    // dock, found none of them, and connected and claimed nothing — while
+    // m_wired had already recorded the panel as done. So the panel stayed
+    // inert for the rest of the window's life: Frames took no durations,
+    // Storyboard added no keyframes, Slides never changed the active slide,
+    // and all five of the Actions panel's controls reported themselves
+    // unimplemented. Which dock is showing is not a property of the wiring.
     Editor *ed = m_editor;
 
     // The same small vocabulary of lookups the context toolbar's wiring uses.
-    const auto button = [dock, &panel](const char *label, const char *member = nullptr) {
+    const auto button = [this, &panel](const char *label, const char *member = nullptr) {
         return qobject_cast<QAbstractButton *>(
-                dock->control(panel, QString::fromUtf8(label),
+                control(panel, QString::fromUtf8(label),
                               member ? QString(QString::fromUtf8(member)) : QString()));
     };
-    const auto combo = [dock, &panel](const char *label, const char *member = nullptr) {
+    const auto combo = [this, &panel](const char *label, const char *member = nullptr) {
         return qobject_cast<QComboBox *>(
-                dock->control(panel, QString::fromUtf8(label),
+                control(panel, QString::fromUtf8(label),
                               member ? QString(QString::fromUtf8(member)) : QString()));
     };
-    const auto field = [dock, &panel](const char *label) {
-        return qobject_cast<QLineEdit *>(dock->control(panel, QString::fromUtf8(label)));
+    const auto field = [this, &panel](const char *label) {
+        return qobject_cast<QLineEdit *>(control(panel, QString::fromUtf8(label)));
     };
-    const auto spin = [dock, &panel](const char *label) {
-        return qobject_cast<QSpinBox *>(dock->control(panel, QString::fromUtf8(label)));
+    const auto spin = [this, &panel](const char *label) {
+        return qobject_cast<QSpinBox *>(control(panel, QString::fromUtf8(label)));
     };
     const auto onClick = [this, &panel](QAbstractButton *b, const char *label,
                                         std::function<void()> run) {
@@ -439,9 +452,9 @@ void Panels::wire(const QString &panel, QWidget *body)
         });
     };
 
-    const auto wirePair = [this, dock, &panel, ed] {
+    const auto wirePair = [this, &panel, ed] {
         auto *pair = qobject_cast<SwatchPair *>(
-                dock->control(panel, QStringLiteral("Line / Fill swatch pair")));
+                control(panel, QStringLiteral("Line / Fill swatch pair")));
         if (!pair)
             return;
         claim(panel, QStringLiteral("Line / Fill swatch pair"));
@@ -474,7 +487,7 @@ void Panels::wire(const QString &panel, QWidget *body)
         wirePair();
 
         auto *body2 = qobject_cast<ColourBody *>(
-                dock->control(panel, QStringLiteral("Model body")));
+                control(panel, QStringLiteral("Model body")));
         if (body2) {
             claim(panel, QStringLiteral("Model body"));
             connect(body2, &ColourBody::colourPicked, this, [this](const QColor &c) {
@@ -510,14 +523,14 @@ void Panels::wire(const QString &panel, QWidget *body)
                 onSelectTool(QStringLiteral("colour-picker"));
         });
         if (auto *recent = qobject_cast<PaintGrid *>(
-                    dock->control(panel, QStringLiteral("Recent")))) {
+                    control(panel, QStringLiteral("Recent")))) {
             claim(panel, QStringLiteral("Recent"));
             connect(recent, &PaintGrid::picked, this,
                     [this](const Paint &p) { applyPaint(p); });
         }
         // Picked Colour reports rather than chooses, so it has no signal to
         // connect — sync() keeps it showing the last colour picked.
-        if (dock->control(panel, QStringLiteral("Picked Colour")))
+        if (control(panel, QStringLiteral("Picked Colour")))
             claim(panel, QStringLiteral("Picked Colour"));
         // Blend Mode is specified but there is no blend field in the document
         // model, so it is left inert rather than made to look as if it works.
@@ -542,7 +555,7 @@ void Panels::wire(const QString &panel, QWidget *body)
              {QStringLiteral("Solid"), QStringLiteral("Gradient"), QStringLiteral("Bitmap"),
               QStringLiteral("Plasma"), QStringLiteral("Vector")}) {
             auto *b = qobject_cast<QAbstractButton *>(
-                    dock->control(panel, QStringLiteral("Category"), category));
+                    control(panel, QStringLiteral("Category"), category));
             if (!b)
                 continue;
             claim(panel, QStringLiteral("Category"));
@@ -552,7 +565,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             });
         }
         if (auto *grid = qobject_cast<PaintGrid *>(
-                    dock->control(panel, QStringLiteral("Swatch grid")))) {
+                    control(panel, QStringLiteral("Swatch grid")))) {
             claim(panel, QStringLiteral("Swatch grid"));
             connect(grid, &PaintGrid::picked, this, [this](const Paint &p) { applyPaint(p); });
         }
@@ -744,7 +757,7 @@ void Panels::wire(const QString &panel, QWidget *body)
 
     if (panel == QLatin1String("Transparency")) {
         if (auto *gallery = qobject_cast<PaintGrid *>(
-                    dock->control(panel, QStringLiteral("Gallery")))) {
+                    control(panel, QStringLiteral("Gallery")))) {
             claim(panel, QStringLiteral("Gallery"));
             gallery->setPaints(Palettes::transparencyRamps());
             connect(gallery, &PaintGrid::picked, this, [this, ed](const Paint &p) {
@@ -779,9 +792,9 @@ void Panels::wire(const QString &panel, QWidget *body)
     // from inside connect() callbacks that outlive wire(), and `panel` is one
     // of wire()'s own parameters.
     const QString panelName = panel;
-    const auto dspin = [dock, panelName](const char *label, const char *member = nullptr) {
+    const auto dspin = [this, panelName](const char *label, const char *member = nullptr) {
         return qobject_cast<QDoubleSpinBox *>(
-                dock->control(panelName, QString::fromUtf8(label),
+                control(panelName, QString::fromUtf8(label),
                               member ? QString(QString::fromUtf8(member)) : QString()));
     };
     const auto onToggle = [this, &button, &panel](const char *label,
@@ -804,7 +817,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             b->setChecked(ed->doc().editAllLayers);
 
         if (auto *tree = qobject_cast<LayerTree *>(
-                    dock->control(panel, QStringLiteral("Layer list")))) {
+                    control(panel, QStringLiteral("Layer list")))) {
             claim(panel, QStringLiteral("Layer list"));
             connect(tree, &LayerTree::layerActivated, this,
                     [ed](int id) { ed->setActiveLayer(id); });
@@ -816,7 +829,7 @@ void Panels::wire(const QString &panel, QWidget *body)
                     [ed](int id, const QString &name) { ed->renameLayer(id, name); });
         }
         if (auto *tree = qobject_cast<ObjectTree *>(
-                    dock->control(panel, QStringLiteral("Object tree")))) {
+                    control(panel, QStringLiteral("Object tree")))) {
             claim(panel, QStringLiteral("Object tree"));
             connect(tree, &ObjectTree::selectionRequested, this,
                     [ed](const QVector<int> &ids) { ed->setSelection(ids); });
@@ -829,9 +842,9 @@ void Panels::wire(const QString &panel, QWidget *body)
                              [name](Doc::Node &n) { n.name = name; });
             });
         }
-        const auto currentLayer = [this, dock] {
+        const auto currentLayer = [this] {
             auto *tree = qobject_cast<LayerTree *>(
-                    dock->control(QStringLiteral("Layers"), QStringLiteral("Layer list")));
+                    control(QStringLiteral("Layers"), QStringLiteral("Layer list")));
             if (tree && tree->currentLayerId())
                 return tree->currentLayerId();
             const Doc::Layer *l = m_editor->doc().layer();
@@ -863,7 +876,7 @@ void Panels::wire(const QString &panel, QWidget *body)
         // exactly like a control nobody wired.
         const QString properties = QStringLiteral("Layer Properties…");
         auto *propertiesButton =
-                qobject_cast<QAbstractButton *>(dock->control(panel, properties));
+                qobject_cast<QAbstractButton *>(control(panel, properties));
         if (propertiesButton) {
             claim(panel, properties);
             propertiesButton->setToolTip(
@@ -888,7 +901,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             });
         }
         if (auto *b = qobject_cast<QToolButton *>(
-                    dock->control(panel, QStringLiteral("Panel menu")))) {
+                    control(panel, QStringLiteral("Panel menu")))) {
             claim(panel, QStringLiteral("Panel menu"));
             auto *menu = new QMenu(b);
             menu->addAction(tr("Move Layer Up"), this,
@@ -927,11 +940,11 @@ void Panels::wire(const QString &panel, QWidget *body)
             });
         }
         if (auto *b = qobject_cast<QAbstractButton *>(
-                    dock->control(panel, QStringLiteral("View"), QStringLiteral("Pages"))))
+                    control(panel, QStringLiteral("View"), QStringLiteral("Pages"))))
             b->setChecked(true);
 
         if (auto *list = qobject_cast<PageList *>(
-                    dock->control(panel, QStringLiteral("Thumbnail list")))) {
+                    control(panel, QStringLiteral("Thumbnail list")))) {
             claim(panel, QStringLiteral("Thumbnail list"));
             connect(list, &PageList::pageActivated, this,
                     [ed](int index) { ed->setActivePage(index); });
@@ -972,7 +985,7 @@ void Panels::wire(const QString &panel, QWidget *body)
         // Page Manager… is bulk insert/delete and has no dialog yet; it says so
         // rather than looking as if it works.
         if (auto *b = qobject_cast<QAbstractButton *>(
-                    dock->control(panel, QStringLiteral("Page Manager…")))) {
+                    control(panel, QStringLiteral("Page Manager…")))) {
             b->setToolTip(tr("Page Manager… — bulk insert/delete is not implemented yet "
                              "(FEATURE-PARITY §E)"));
         }
@@ -1035,7 +1048,7 @@ void Panels::wire(const QString &panel, QWidget *body)
         // The Rotate split button: the menu picks the angle, the button
         // re-applies it, which is what "split" means in §1.1.
         if (auto *b = qobject_cast<QAbstractButton *>(
-                    dock->control(panel, QStringLiteral("Rotate")))) {
+                    control(panel, QStringLiteral("Rotate")))) {
             claim(panel, QStringLiteral("Rotate"));
             connect(b, &QAbstractButton::clicked, this, [this, ed] {
                 ed->transformAboutCentre(Geom::rotate(m_rotateStep),
@@ -1061,7 +1074,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             });
         }
         if (auto *b = qobject_cast<QAbstractButton *>(
-                    dock->control(panel, QStringLiteral("Create Contour…")))) {
+                    control(panel, QStringLiteral("Create Contour…")))) {
             connect(b, &QAbstractButton::clicked, this, [this] {
                 if (onMenuCommand)
                     onMenuCommand(QStringLiteral("Tools ▸ Create Contour…"));
@@ -1114,7 +1127,7 @@ void Panels::wire(const QString &panel, QWidget *body)
 
     if (panel == QLatin1String("Styles")) {
         if (auto *grid = qobject_cast<StyleGrid *>(
-                    dock->control(panel, QStringLiteral("Gallery")))) {
+                    control(panel, QStringLiteral("Gallery")))) {
             claim(panel, QStringLiteral("Gallery"));
             connect(grid, &StyleGrid::styleChosen, this, [this, ed](const Doc::Style &s) {
                 if (ed->selection().isEmpty()) {
@@ -1156,7 +1169,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             hint(tr("Detached — the appearance is unchanged, the style link is gone"));
         });
         if (auto *b = qobject_cast<QToolButton *>(
-                    dock->control(panel, QStringLiteral("Panel menu")))) {
+                    control(panel, QStringLiteral("Panel menu")))) {
             claim(panel, QStringLiteral("Panel menu"));
             auto *menu = new QMenu(b);
             connect(menu->addAction(tr("Add Style from Selection")), &QAction::triggered, this,
@@ -1187,7 +1200,7 @@ void Panels::wire(const QString &panel, QWidget *body)
 
     if (panel == QLatin1String("Stencils")) {
         if (auto *grid = qobject_cast<StencilGrid *>(
-                    dock->control(panel, QStringLiteral("Grid")))) {
+                    control(panel, QStringLiteral("Grid")))) {
             claim(panel, QStringLiteral("Grid"));
             connect(grid, &StencilGrid::stencilChosen, this,
                     [this, ed](const Doc::StencilDef &def) {
@@ -1229,9 +1242,9 @@ void Panels::wire(const QString &panel, QWidget *body)
             hint(tr("\"%1\" is in My Stencils, and travels with the document").arg(name));
             rebuildStencilGallery();
         });
-        onPick("Add from Selection / Delete", "Delete", [this, ed, dock, panel] {
+        onPick("Add from Selection / Delete", "Delete", [this, ed, panel] {
             auto *grid = qobject_cast<StencilGrid *>(
-                    dock->control(panel, QStringLiteral("Grid")));
+                    control(panel, QStringLiteral("Grid")));
             const Doc::StencilDef *chosen = grid ? grid->chosen() : nullptr;
             if (!chosen) {
                 hint(tr("Delete — choose a stencil in the gallery first"));
@@ -1255,7 +1268,7 @@ void Panels::wire(const QString &panel, QWidget *body)
 
     if (panel == QLatin1String("Transform")) {
         if (auto *pad = qobject_cast<AnchorPad *>(
-                    dock->control(panel, QStringLiteral("Anchor")))) {
+                    control(panel, QStringLiteral("Anchor")))) {
             claim(panel, QStringLiteral("Anchor"));
             connect(pad, &AnchorPad::anchorChanged, this, [this](int index) {
                 m_anchor = Editor::Anchor(index);
@@ -1370,8 +1383,8 @@ void Panels::wire(const QString &panel, QWidget *body)
     // by the spec label the widget was generated from, and anything this does
     // not connect stays visibly inert.
 
-    const auto strip = [dock, panelName](const char *label) {
-        return qobject_cast<FrameStrip *>(dock->control(panelName, QString::fromUtf8(label)));
+    const auto strip = [this, panelName](const char *label) {
+        return qobject_cast<FrameStrip *>(control(panelName, QString::fromUtf8(label)));
     };
 
     if (panel == QLatin1String("Frames") || panel == QLatin1String("Storyboard")) {
@@ -1504,7 +1517,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             });
         }
         if (auto *curve = qobject_cast<EasingCurve *>(
-                    dock->control(panel, QStringLiteral("Envelope")))) {
+                    control(panel, QStringLiteral("Envelope")))) {
             claim(panel, QStringLiteral("Envelope"));
             connect(curve, &EasingCurve::changed, this, [this, ed](const Doc::Easing &e) {
                 if (m_syncing)
@@ -1544,13 +1557,13 @@ void Panels::wire(const QString &panel, QWidget *body)
         }
         if (auto *edit = field("Parameter"))
             claim(panel, QStringLiteral("Parameter"));
-        onPick("Add / Delete", "Add", [this, ed, dock, panelName] {
+        onPick("Add / Delete", "Add", [this, ed, panelName] {
             if (ed->selection().isEmpty()) {
                 hint(tr("Add Action — select the object it belongs to"));
                 return;
             }
-            const auto at = [dock, panelName](const char *label) {
-                return dock->control(panelName, QString::fromUtf8(label));
+            const auto at = [this, panelName](const char *label) {
+                return control(panelName, QString::fromUtf8(label));
             };
             Doc::Action a;
             if (auto *box = qobject_cast<QComboBox *>(at("Event")))
@@ -1662,6 +1675,19 @@ void Panels::sync()
             pair->setFillActive(m_fillActive);
         }
     }
+
+    // The two swatch categories whose cells are *derived* rather than fixed:
+    // the Document Palette is the colours the drawing uses, and the Gradient
+    // category's first ramps are built from the active paint. Both were filled
+    // in once, when the panel was first shown, and then never again — so
+    // drawing a red rectangle with the Swatch panel already open left red out
+    // of the palette that claims to list what the drawing uses, until you
+    // switched palettes and back. A fixed palette ("Greys") owes the document
+    // nothing and is deliberately left alone.
+    if (m_wired.contains(QStringLiteral("Swatch"))
+        && (m_palette == QLatin1String("Document Palette")
+            || m_swatchCategory == QLatin1String("Gradient")))
+        rebuildSwatchGrid();
 
     if (m_wired.contains(QStringLiteral("Colour"))) {
         const QString colour = QStringLiteral("Colour");

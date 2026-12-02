@@ -475,9 +475,13 @@ const spec = {
 
 // ------------------------------------------------------------------ lints ---
 
+// sprite.svg is the set as one <symbol> sheet and not an icon, so it is not in
+// here — otherwise the spec could name `sprite` and the existence lint below
+// would wave it through, and the reported count would be one more than the
+// number of icons. tools/lint-icons.mjs skips it the same way.
 const icons = new Set(
   readdirSync(ICON_DIR)
-    .filter((f) => f.endsWith('.svg'))
+    .filter((f) => f.endsWith('.svg') && f !== 'sprite.svg')
     .map((f) => f.replace(/\.svg$/, '')),
 );
 

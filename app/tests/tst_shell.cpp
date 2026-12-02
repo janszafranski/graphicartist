@@ -203,6 +203,10 @@ private slots:
     void everyRowFitsTheMinimumWindow();
     void everyRowLaysOutWithoutOverlapping();
     void collapsedControlsAreReachableFromTheChevron();
+    void everyControlInTheWindowHasAGlyph();
+    void aRunOfButtonsShowsADifferentGlyphPerMember();
+    void everyRowInTheIconMapResolves();
+    void aWindowThatJustOpenedHasNothingToSave();
     void swappingTheTextRowOutDoesNotStall();
     void aButtonThatChangesTheSelectionRebuildsItsOwnRowSafely();
     void aTextEditDeclinesTheToolShortcuts();
@@ -945,6 +949,146 @@ void ShellTest::collapsedControlsAreReachableFromTheChevron()
     }
 }
 
+namespace {
+
+/** Build every surface that makes controls, so a gap in one of them cannot
+ *  hide behind a panel nobody opened. */
+void buildEverySurface(MainWindow *w)
+{
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
+        w->selectTool(t.tool);
+        qApp->processEvents();
+    }
+    w->selectTool(QStringLiteral("pointer"));
+    for (const QString &name : w->studio()->panelNames())
+        w->studio()->panelWidget(name);
+    for (const UiSpec::DockBottom &b : UiSpec::dockBottom()) {
+        for (const QString &name : b.tabs)
+            w->bottomDock()->panelWidget(name);
+    }
+    qApp->processEvents();
+}
+
+} // namespace
+
+void ShellTest::everyControlInTheWindowHasAGlyph()
+{
+    // An icon-bearing control with no glyph draws two letters instead. That is
+    // the right *fallback* — it keeps the gap visible rather than borrowing an
+    // unrelated picture — but it is not a finished panel, and for a long time
+    // it was 44 controls across the Studio dock: "CP", "EA", "MD", "CT".
+    buildEverySurface(m_w);
+    const QStringList gaps = Controls::unmappedLabels();
+    QVERIFY2(gaps.isEmpty(),
+             qPrintable(QStringLiteral("%1 control(s) fell back to initials: %2")
+                                .arg(gaps.size())
+                                .arg(gaps.join(QStringLiteral("; ")))));
+}
+
+void ShellTest::aRunOfButtonsShowsADifferentGlyphPerMember()
+{
+    // A run of buttons is several operations side by side, so the same glyph
+    // repeated across it says the opposite of what is true. The Arrange
+    // panel's Join drew bool-add five times — Add, Subtract, Intersect,
+    // Exclude and Divide, all identical — because the run had no per-member
+    // row and every button fell back to the *control's* icon.
+    buildEverySurface(m_w);
+
+    int runsChecked = 0;
+    for (QWidget *root : QList<QWidget *>{m_w}) {
+        for (QWidget *container : root->findChildren<QWidget *>()) {
+            const QString label = container->property("specLabel").toString();
+            if (label.isEmpty() || !container->property("specMember").isNull())
+                continue;
+            const QList<QToolButton *> buttons =
+                    container->findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly);
+            if (buttons.size() < 2)
+                continue;
+
+            QStringList ids;
+            for (QToolButton *b : buttons) {
+                // A split's arrow is chrome, not a member.
+                if (b->objectName() == QLatin1String("splitArrow")
+                    || b->objectName() == QLatin1String("slideArrow"))
+                    continue;
+                ids << b->property("iconId").toString();
+            }
+            if (ids.size() < 2 || ids.contains(QString()))
+                continue; // a run with initials in it is the other case's job
+            ++runsChecked;
+            QSet<QString> distinct(ids.cbegin(), ids.cend());
+            QVERIFY2(distinct.size() == ids.size(),
+                     qPrintable(QStringLiteral("\"%1\" draws the same glyph for more than one "
+                                               "of its members: %2")
+                                        .arg(label, ids.join(QStringLiteral(", ")))));
+        }
+    }
+    QVERIFY2(runsChecked > 10,
+             qPrintable(QStringLiteral("only %1 button runs were checked, so this proves "
+                                       "nothing")
+                                .arg(runsChecked)));
+}
+
+void ShellTest::everyRowInTheIconMapResolves()
+{
+    // data/control-icons.json is read through a QHash rather than queried as a
+    // QJsonObject, because a QJsonObject looks its keys up by binary search
+    // over a sorted order that one non-ASCII key — "convert to bézier" — was
+    // enough to disagree with. Its neighbour "convert to curves" was present,
+    // listed by keys(), and unreachable by value(). Nothing failed; Convert to
+    // Curves simply drew as "CT" everywhere it appears.
+    //
+    // So the property worth holding is not "the file parses" but "every row in
+    // it reaches a glyph that exists".
+    const QStringList ids = Controls::mappedIconIds();
+    QVERIFY2(ids.size() > 150,
+             qPrintable(QStringLiteral("only %1 icon ids came out of the map").arg(ids.size())));
+    QStringList missing;
+    for (const QString &id : ids)
+        if (!id.isEmpty() && !Icons::exists(id))
+            missing << id;
+    QVERIFY2(missing.isEmpty(),
+             qPrintable(QStringLiteral("control-icons.json names icons that are not in "
+                                       "assets/icons: %1")
+                                .arg(missing.join(QStringLiteral(", ")))));
+
+    // And the lookup itself, end to end: a label the file maps has to come
+    // back through the same call the window makes.
+    QCOMPARE(Controls::iconForLabel(QStringLiteral("Convert to Curves")),
+             QStringLiteral("curve-convert"));
+    // An ellipsis is punctuation on the label, not a different command.
+    QCOMPARE(Controls::iconForLabel(QStringLiteral("Create Contour…")),
+             QStringLiteral("obj-contour"));
+
+    // assets/icons/sprite.svg is the whole set as one <symbol> sheet, for the
+    // HTML mockups. It sits beside the icons and is not one, but the CMake
+    // glob that embeds the directory took it: it became a ~40KB resource
+    // under the id "sprite", which Icons::exists() answered yes to, and the
+    // spec's own icon count was one more than the number of icons.
+    QVERIFY2(!Icons::exists(QStringLiteral("sprite")),
+             "the sprite sheet is embedded as though it were an icon");
+}
+
+void ShellTest::aWindowThatJustOpenedHasNothingToSave()
+{
+    // Opening the application is not editing a drawing. The ten setters §K
+    // exempted from the undo stack still mark the file dirty, and the window's
+    // own start-up goes through four of them — so a window that had just
+    // opened reported unsaved changes, and closing it asked whether to discard
+    // work nobody had done.
+    //
+    // Offscreen, that question is a QMessageBox with nobody to answer it:
+    // `--screenshot` wrote its PNG and then never returned, which is why
+    // tools/run-app.sh --shots hung after its last frame.
+    MainWindow w;
+    QVERIFY2(!w.editor()->isDirty(), "a window that has just opened says it has unsaved changes");
+
+    // And it closes without asking. A stray modal would be caught by cleanup()
+    // as well, but naming it here says which window it came from.
+    QVERIFY2(w.close(), "closing an untouched window was refused");
+    QVERIFY(!QApplication::activeModalWidget());
+}
+
 void ShellTest::rulersAndStatusBarTrackThePointer()
 {
     CanvasView *canvas = m_w->canvas();
@@ -994,6 +1138,13 @@ void ShellTest::reset()
     Doc::CharFmt fresh;
     fresh.family = TextLayout::defaultFamily();
     m_w->canvas()->setTextFormat(fresh);
+    // The same thing again for paint, and for the same reason: picking a
+    // swatch sets what the *next* shape is drawn with, deliberately, and that
+    // outlives the document. So a case that picked a gradient handed a
+    // gradient fill to every case after it — which the transparency case then
+    // ramped, measuring something no one had set up.
+    m_w->canvas()->setFillPaint(CanvasView::defaultFill());
+    m_w->canvas()->setStrokeStyle(Doc::Stroke());
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();

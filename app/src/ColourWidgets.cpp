@@ -874,7 +874,14 @@ void PaintGrid::pick(int index)
 {
     if (index < 0 || index >= m_paints.size())
         return;
-    Q_EMIT picked(m_paints.at(index));
+    // Copied onto this frame before it goes out, not passed straight out of
+    // m_paints. A handler is allowed to repopulate this grid — the Document
+    // Palette lists the colours the drawing uses, so applying one refills the
+    // cells — and the reference a direct connection hands the handler would
+    // then point into storage that had just been freed underneath it. The
+    // copy outlives every handler, because pick() returns after they do.
+    const Doc::Paint chosen = m_paints.at(index);
+    Q_EMIT picked(chosen);
 }
 
 // --------------------------------------------------------------- Palettes ---

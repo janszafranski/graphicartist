@@ -96,6 +96,12 @@ public:
     Doc::Paint fillPaint() const { return m_fill; }
     Doc::Stroke strokeStyle() const { return m_stroke; }
 
+    /** The fill a shape gets before anyone has chosen one. Named rather than
+     *  written twice: picking a swatch deliberately outlives the document it
+     *  was picked in, so the suite's reset() has to put this back, and a
+     *  second copy of the colour is a copy that drifts. */
+    static Doc::Paint defaultFill() { return Doc::Paint::solid(QColor(0x3f, 0x8e, 0xf0)); }
+
     /** Pen pressure for the stroke being drawn, 0..1 — §K's Tablet page.
      *
      *  Set from tabletEvent() for every point of a real pen stroke, and
@@ -422,7 +428,7 @@ private:
     bool m_pictureEmbed = true;   // §7.30 #2
     CropMode m_cropMode = CropMode::Crop;
 
-    Doc::Paint m_fill = Doc::Paint::solid(QColor(0x3f, 0x8e, 0xf0));
+    Doc::Paint m_fill = defaultFill();
     Doc::Stroke m_stroke;
     // §K's tablet pressure, accumulated over the stroke being drawn.
     qreal m_pressureSum = 0;

@@ -48,14 +48,19 @@ foreach(f ${SPEC_FILES})
     endif()
 endforeach()
 
-file(GLOB ICON_FILES ${REPO_ROOT}/assets/icons/*.svg)
+file(GLOB ICON_FILES CONFIGURE_DEPENDS ${REPO_ROOT}/assets/icons/*.svg)
+# sprite.svg is the whole set as one <symbol> sheet, for the HTML mockups. It
+# lives beside the icons but is not one: embedded by the glob it became a
+# ~40KB resource under the icon id "sprite", which Icons::exists() then
+# answered yes to. tools/lint-icons.mjs has always skipped it by name.
+list(FILTER ICON_FILES EXCLUDE REGEX "/sprite\\.svg$")
 list(LENGTH ICON_FILES ICON_COUNT)
 message(STATUS "embedding ${ICON_COUNT} icons")
 
 # The stylesheet's own glyphs — the chevron a styled drop-down has to supply
 # as an image because Qt stops asking the style for one. Generated per theme
 # by tools/build-chrome-glyphs.mjs; see the note at the top of app.qss.
-file(GLOB CHROME_FILES ${REPO_ROOT}/assets/chrome/*.svg)
+file(GLOB CHROME_FILES CONFIGURE_DEPENDS ${REPO_ROOT}/assets/chrome/*.svg)
 if(NOT CHROME_FILES)
     message(FATAL_ERROR
         "assets/chrome/ is empty. Run:\n  node tools/build-chrome-glyphs.mjs")

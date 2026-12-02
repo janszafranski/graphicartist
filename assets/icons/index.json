@@ -1396,5 +1396,197 @@
     "category": "mode",
     "label": "Line style",
     "hint": "Solid, dashed, double or calligraphic"
+  },
+  {
+    "name": "mode-line-solid",
+    "category": "mode",
+    "label": "Solid",
+    "hint": "An unbroken line"
+  },
+  {
+    "name": "mode-line-dash",
+    "category": "mode",
+    "label": "Dash",
+    "hint": "A dashed line"
+  },
+  {
+    "name": "mode-line-double",
+    "category": "mode",
+    "label": "Double",
+    "hint": "Two parallel lines"
+  },
+  {
+    "name": "mode-line-calligraphic",
+    "category": "mode",
+    "label": "Calligraphic",
+    "hint": "A nib held at a fixed angle, so the width varies with direction"
+  },
+  {
+    "name": "mode-line-brush",
+    "category": "mode",
+    "label": "Brush Stroke",
+    "hint": "A brush along the line"
+  },
+  {
+    "name": "mode-line-edge",
+    "category": "mode",
+    "label": "Edge Effect",
+    "hint": "A worked edge along the line"
+  },
+  {
+    "name": "mode-cap-butt",
+    "category": "mode",
+    "label": "Butt",
+    "hint": "The line stops square at its end point"
+  },
+  {
+    "name": "mode-cap-round",
+    "category": "mode",
+    "label": "Round",
+    "hint": "A half-round cap past the end point"
+  },
+  {
+    "name": "mode-cap-square",
+    "category": "mode",
+    "label": "Square",
+    "hint": "A square cap past the end point"
+  },
+  {
+    "name": "mode-join-mitre",
+    "category": "mode",
+    "label": "Mitre",
+    "hint": "The outer edges meet at a point"
+  },
+  {
+    "name": "mode-join-round",
+    "category": "mode",
+    "label": "Round",
+    "hint": "The corner is rounded off"
+  },
+  {
+    "name": "mode-join-bevel",
+    "category": "mode",
+    "label": "Bevel",
+    "hint": "The corner is cut flat"
+  },
+  {
+    "name": "mode-stroke-centre",
+    "category": "mode",
+    "label": "Centre",
+    "hint": "The stroke straddles the path"
+  },
+  {
+    "name": "mode-stroke-inside",
+    "category": "mode",
+    "label": "Inside",
+    "hint": "The stroke falls inside the path"
+  },
+  {
+    "name": "mode-stroke-outside",
+    "category": "mode",
+    "label": "Outside",
+    "hint": "The stroke falls outside the path"
+  },
+  {
+    "name": "mode-paint-solid",
+    "category": "mode",
+    "label": "Solid",
+    "hint": "A flat colour"
+  },
+  {
+    "name": "mode-paint-gradient",
+    "category": "mode",
+    "label": "Gradient",
+    "hint": "A colour ramp"
+  },
+  {
+    "name": "mode-paint-bitmap",
+    "category": "mode",
+    "label": "Bitmap",
+    "hint": "A bitmap fill"
+  },
+  {
+    "name": "mode-paint-plasma",
+    "category": "mode",
+    "label": "Plasma",
+    "hint": "A generated cloud fill"
+  },
+  {
+    "name": "mode-paint-vector",
+    "category": "mode",
+    "label": "Vector",
+    "hint": "A vector fill"
+  },
+  {
+    "name": "mode-view-pages",
+    "category": "mode",
+    "label": "Pages",
+    "hint": "Show the document's pages"
+  },
+  {
+    "name": "mode-view-master-pages",
+    "category": "mode",
+    "label": "Master Pages",
+    "hint": "Show the masters the pages are built on"
+  },
+  {
+    "name": "act-rename",
+    "category": "act",
+    "label": "Rename",
+    "hint": "Rename the selected item"
+  },
+  {
+    "name": "act-merge-down",
+    "category": "act",
+    "label": "Merge Down",
+    "hint": "Merge this layer into the one below it"
+  },
+  {
+    "name": "act-add-from-selection",
+    "category": "act",
+    "label": "Add from Selection",
+    "hint": "Add the selected objects to the panel"
+  },
+  {
+    "name": "act-combine",
+    "category": "act",
+    "label": "Combine",
+    "hint": "Combine the selected objects, keeping the overlaps as holes"
+  },
+  {
+    "name": "act-split",
+    "category": "act",
+    "label": "Split",
+    "hint": "Split a combined object back into its parts"
+  },
+  {
+    "name": "act-apply",
+    "category": "act",
+    "label": "Apply",
+    "hint": "Apply the values in this panel"
+  },
+  {
+    "name": "act-edit-all-layers",
+    "category": "act",
+    "label": "Edit All Layers",
+    "hint": "Let selections cross layers"
+  },
+  {
+    "name": "act-include-page",
+    "category": "act",
+    "label": "Include Page",
+    "hint": "Distribute against the page edges rather than the endmost objects"
+  },
+  {
+    "name": "act-page-manager",
+    "category": "act",
+    "label": "Page Manager",
+    "hint": "Insert and delete pages in bulk"
+  },
+  {
+    "name": "act-tilt",
+    "category": "act",
+    "label": "Tilt",
+    "hint": "Use the tablet pen's tilt"
   }
 ]

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Rename" shape-rendering="geometricPrecision"><title>Rename</title><style>.b,.a{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1}
+.b{stroke:var(--icon-base,#5a646f)}
+.a{stroke:var(--icon-accent,#3d7ad6)}
+.bf{fill:var(--icon-base,#5a646f);stroke:none}
+.af{fill:var(--icon-accent,#3d7ad6);stroke:none}</style><path class="b" d="M2.5 13.5L13.5 13.5"/><path class="bf" d="M3.6 10.6 10.4 3.8l1.8 1.8-6.8 6.8H3.6z"/><path class="af" d="M10.4 3.8 11.9 2.3l1.8 1.8-1.5 1.5z"/></svg>

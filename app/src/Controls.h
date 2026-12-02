@@ -22,6 +22,11 @@ bool loadIconMap(QString *error);
 /** Icon id for a control label, or empty if the set has no icon for it. */
 QString iconForLabel(const QString &label);
 
+/** Every icon id data/control-icons.json names, from all three of its maps.
+ *  A row naming a glyph nobody drew is a control that silently falls back to
+ *  initials, so the test holds this set against the icon set itself. */
+QStringList mappedIconIds();
+
 /** Per-member icon ids for a radio run; entries may be empty. */
 QStringList radioIcons(const QString &label, const QStringList &members);
 

@@ -1849,6 +1849,232 @@ const ICONS = {
     "Solid, dashed, double or calligraphic",
     [l("b", 2.5, 4.5, 13.5, 4.5), l("b", 2.5, 8.5, 13.5, 8.5, DASH), l("a", 2.5, 12, 13.5, 12), l("a", 2.5, 13.5, 13.5, 13.5)],
   ],
+
+  /* =============== STUDIO PANEL RADIO RUNS — Line panel ================= */
+  /* `line-style` above is the *control's* icon. These seven are its members,
+   * and a run is a choice between siblings: they have to be told apart from
+   * each other at 16px, not merely recognised one at a time. Each one draws
+   * the sample the setting produces. */
+  "mode-line-solid": [
+    "mode",
+    "Solid",
+    "An unbroken line",
+    [r("bf", 2, 7.2, 7, 1.6, 0.8), r("af", 9, 7.2, 5, 1.6, 0.8)],
+  ],
+  "mode-line-dash": [
+    "mode",
+    "Dash",
+    "A dashed line",
+    [r("bf", 2, 7.2, 3.2, 1.6, 0.8), r("bf", 6.4, 7.2, 3.2, 1.6, 0.8), r("af", 10.8, 7.2, 3.2, 1.6, 0.8)],
+  ],
+  "mode-line-double": [
+    "mode",
+    "Double",
+    "Two parallel lines",
+    [r("bf", 2, 5.2, 12, 1.4, 0.7), r("af", 2, 9.4, 12, 1.4, 0.7)],
+  ],
+  "mode-line-calligraphic": [
+    "mode",
+    "Calligraphic",
+    "A nib held at a fixed angle, so the width varies with direction",
+    [pg("bf", "2,11 4.4,5 8.2,5 5.8,11"), pg("af", "8,11 10.4,5 14,5 11.6,11")],
+  ],
+  "mode-line-brush": [
+    "mode",
+    "Brush Stroke",
+    "A brush along the line",
+    [pg("bf", "2.6,9.4 14,6.2 14,9.8 2.6,10.6"), c("af", 2.6, 10, 1.4)],
+  ],
+  "mode-line-edge": [
+    "mode",
+    "Edge Effect",
+    "A worked edge along the line",
+    [p("b", "M2 11l2.4-3.4L6.8 11l2.4-3.4L11.6 11 14 7.6"), l("a", 2, 13.4, 14, 13.4)],
+  ],
+
+  /* The cap family shares a base guide at the line's nominal end, so the
+   * accent is exactly what the cap adds beyond it — nothing, a half-round, or
+   * a square. Three icons that differ only in length would be unreadable
+   * without the guide to measure against. */
+  "mode-cap-butt": [
+    "mode",
+    "Butt",
+    "The line stops square at its end point",
+    [l("b", 9, 3.5, 9, 12.5), r("bf", 2.5, 6, 6.5, 4), r("af", 7.5, 6, 1.5, 4)],
+  ],
+  "mode-cap-round": [
+    "mode",
+    "Round",
+    "A half-round cap past the end point",
+    [l("b", 9, 3.5, 9, 12.5), r("bf", 2.5, 6, 6.5, 4), p("af", "M9 6a2 2 0 0 1 0 4z")],
+  ],
+  "mode-cap-square": [
+    "mode",
+    "Square",
+    "A square cap past the end point",
+    [l("b", 9, 3.5, 9, 12.5), r("bf", 2.5, 6, 6.5, 4), r("af", 9, 6, 2, 4)],
+  ],
+
+  /* The join family is one L with its corner cell left to the accent: the
+   * corner *is* what the setting changes. Drop the accent and all three
+   * collapse to the same L, which is correct — they are the same corner. */
+  "mode-join-mitre": [
+    "mode",
+    "Mitre",
+    "The outer edges meet at a point",
+    [r("bf", 7.5, 6.5, 6, 4), r("bf", 3.5, 10.5, 4, 3), r("af", 3.5, 6.5, 4, 4)],
+  ],
+  "mode-join-round": [
+    "mode",
+    "Round",
+    "The corner is rounded off",
+    [r("bf", 7.5, 6.5, 6, 4), r("bf", 3.5, 10.5, 4, 3), p("af", "M7.5 6.5v4h-4a4 4 0 0 1 4-4z")],
+  ],
+  "mode-join-bevel": [
+    "mode",
+    "Bevel",
+    "The corner is cut flat",
+    [r("bf", 7.5, 6.5, 6, 4), r("bf", 3.5, 10.5, 4, 3), p("af", "M7.5 6.5v4h-4z")],
+  ],
+
+  /* Stroke alignment: the base is the object, its right edge is the path, and
+   * the accent band is the stroke sitting on, inside or outside that edge. */
+  "mode-stroke-centre": [
+    "mode",
+    "Centre",
+    "The stroke straddles the path",
+    [r("b", 2.5, 2.5, 5.5, 11), r("af", 6.5, 3.5, 3, 9)],
+  ],
+  "mode-stroke-inside": [
+    "mode",
+    "Inside",
+    "The stroke falls inside the path",
+    [r("b", 2.5, 2.5, 5.5, 11), r("af", 5, 3.5, 3, 9)],
+  ],
+  "mode-stroke-outside": [
+    "mode",
+    "Outside",
+    "The stroke falls outside the path",
+    [r("b", 2.5, 2.5, 5.5, 11), r("af", 8, 3.5, 3, 9)],
+  ],
+
+  /* ============ STUDIO PANEL RADIO RUNS — Swatch, Transparency ========== */
+  /* One swatch frame in base, the kind of paint in accent. The Transparency
+   * panel's two-member run reuses the gradient and bitmap members. */
+  "mode-paint-solid": ["mode", "Solid", "A flat colour", [frame(), r("af", 4.5, 4.5, 7, 7)]],
+  "mode-paint-gradient": [
+    "mode",
+    "Gradient",
+    "A colour ramp",
+    [frame(), p("af", "M4.5 11.5V4.5h7z")],
+  ],
+  "mode-paint-bitmap": [
+    "mode",
+    "Bitmap",
+    "A bitmap fill",
+    [frame(), r("af", 4.5, 4.5, 3.5, 3.5), r("af", 8, 8, 3.5, 3.5)],
+  ],
+  "mode-paint-plasma": [
+    "mode",
+    "Plasma",
+    "A generated cloud fill",
+    [frame(), p("a", "M4.5 6.5c2-2.5 3.6 2 7-.5"), p("a", "M4.5 10.5c2-2.5 3.6 2 7-.5")],
+  ],
+  "mode-paint-vector": [
+    "mode",
+    "Vector",
+    "A vector fill",
+    [frame(), p("a", "M4.5 11.5C4.5 6 11.5 10 11.5 4.5"), r("af", 3.5, 10.5, 2, 2), r("af", 10.5, 3.5, 2, 2)],
+  ],
+
+  /* ================= STUDIO PANEL RADIO RUNS — Pages =================== */
+  "mode-view-pages": [
+    "mode",
+    "Pages",
+    "Show the document's pages",
+    [r("b", 2.5, 3.5, 5, 9), r("b", 8.5, 3.5, 5, 9), l("a", 4, 6.5, 6, 6.5), l("a", 10, 6.5, 12, 6.5)],
+  ],
+  "mode-view-master-pages": [
+    "mode",
+    "Master Pages",
+    "Show the masters the pages are built on",
+    [r("b", 2.5, 2.5, 9, 9), r("b", 4.5, 4.5, 9, 9), r("af", 4, 4, 6, 1.4), r("af", 6, 6, 6, 1.4)],
+  ],
+
+  /* ===================== STUDIO PANEL ACTIONS ========================== */
+  "act-rename": [
+    "act",
+    "Rename",
+    "Rename the selected item",
+    [
+      l("b", 2.5, 13.5, 13.5, 13.5),
+      p("bf", "M3.6 10.6 10.4 3.8l1.8 1.8-6.8 6.8H3.6z"),
+      p("af", "M10.4 3.8 11.9 2.3l1.8 1.8-1.5 1.5z"),
+    ],
+  ],
+  "act-merge-down": [
+    "act",
+    "Merge Down",
+    "Merge this layer into the one below it",
+    [r("b", 2.5, 2.5, 11, 3.5), r("b", 2.5, 10, 11, 3.5), p("af", "M8 9.4 10.2 6.4H5.8z")],
+  ],
+  "act-add-from-selection": [
+    "act",
+    "Add from Selection",
+    "Add the selected objects to the panel",
+    [r("b", 2.5, 2.5, 8, 8, 0, DASH), p("a", "M11.5 8.5v5M9 11h5")],
+  ],
+  "act-combine": [
+    "act",
+    "Combine",
+    "Combine the selected objects, keeping the overlaps as holes",
+    [r("b", 2.5, 2.5, 8, 8), r("b", 5.5, 5.5, 8, 8), r("af", 5.5, 5.5, 5, 5)],
+  ],
+  "act-split": [
+    "act",
+    "Split",
+    "Split a combined object back into its parts",
+    [
+      r("bf", 2, 3.5, 4.4, 9),
+      r("bf", 9.6, 3.5, 4.4, 9),
+      p("af", "M6.9 8 4.9 6.4v3.2z"),
+      p("af", "M9.1 8l2-1.6v3.2z"),
+    ],
+  ],
+  "act-apply": [
+    "act",
+    "Apply",
+    "Apply the values in this panel",
+    [c("b", 8, 8, 6), p("a", "M4.8 8.2 7 10.4l4.2-4.4")],
+  ],
+  "act-edit-all-layers": [
+    "act",
+    "Edit All Layers",
+    "Let selections cross layers",
+    [r("b", 2.5, 3.5, 11, 2.5), r("b", 2.5, 7.5, 11, 2.5), r("b", 2.5, 11.5, 11, 2.5), l("a", 8, 1.6, 8, 15)],
+  ],
+  "act-include-page": [
+    "act",
+    "Include Page",
+    "Distribute against the page edges rather than the endmost objects",
+    [frame(), r("af", 3.5, 6.5, 3, 3), r("af", 9.5, 6.5, 3, 3)],
+  ],
+  "act-page-manager": [
+    "act",
+    "Page Manager",
+    "Insert and delete pages in bulk",
+    [r("b", 2.5, 2.5, 5, 5), r("b", 8.5, 2.5, 5, 5), r("b", 2.5, 8.5, 5, 5), r("af", 8.5, 8.5, 5, 5)],
+  ],
+  "act-tilt": [
+    "act",
+    "Tilt",
+    "Use the tablet pen's tilt",
+    [
+      l("b", 8, 1.8, 8, 13, DASH),
+      p("bf", "M11.4 2.4 13.6 4 7.5 12.4 5.3 10.8z"),
+      p("af", "M5.3 10.8 7.5 12.4 4.2 13.6z"),
+    ],
+  ],
 };
 
 /* ------------------------------------------------------------------- emit */
