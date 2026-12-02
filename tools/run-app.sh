@@ -30,6 +30,11 @@ node tools/version.mjs --check >/dev/null
 # The product name is one constant and one spelling; the 2026-12-02 rename had
 # to find it in a dozen literals, and this is so the next one does not.
 node tools/check-app-name.mjs >/dev/null
+# The name is half the brand and the banner is the other half, but the banner
+# is a copy of artwork kept in another repository, so it drifts without anyone
+# editing a line here. Jan's amber recolour left ours blue for an afternoon;
+# the bytes are pinned now rather than remembered.
+node tools/check-brand.mjs >/dev/null
 # §K: a new Editor mutator has to be in the undo census before it compiles,
 # and every modal the window opens has to go through a replaceable seam —
 # offscreen, an unrouted one wedges the whole suite instead of failing a case.
