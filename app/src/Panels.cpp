@@ -9,6 +9,7 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Editor.h"
+#include "doc/Brushes.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Anim.h"
@@ -379,6 +380,48 @@ void Panels::rebuildStencilGallery()
         grid->setStencils(Stencils::inCategory(all, m_stencilCategory));
 }
 
+void Panels::rebuildBrushGallery()
+{
+    const QString panel = QStringLiteral("Brushes");
+    if (!m_wired.contains(panel))
+        return;
+    const QStringList categories = Brushes::panelCategories();
+    if (m_brushCategory.isEmpty() || !categories.contains(m_brushCategory))
+        m_brushCategory = categories.value(1); // Natural Media, §7.16's default
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    if (auto *box = qobject_cast<QComboBox *>(control(panel, QStringLiteral("Category")))) {
+        QStringList shown;
+        for (int i = 0; i < box->count(); ++i)
+            shown << box->itemText(i);
+        if (shown != categories) {
+            box->clear();
+            box->addItems(categories);
+        }
+        box->setCurrentText(m_brushCategory);
+    }
+    m_syncing = wasSyncing;
+
+    QVector<Doc::BrushDef> shown = Brushes::forCategory(m_editor->doc(), m_brushCategory);
+    if (!m_brushSearch.isEmpty()) {
+        // The Search box filters the *library*, not the category: looking for
+        // "chalk" and being told the Spray category has none of it would be a
+        // search that made you pick the right drawer first.
+        shown = Brushes::available(m_editor->doc());
+        QVector<Doc::BrushDef> hits;
+        for (const Doc::BrushDef &b : shown) {
+            if (b.name.contains(m_brushSearch, Qt::CaseInsensitive))
+                hits.push_back(b);
+        }
+        shown = hits;
+    }
+    if (auto *grid = qobject_cast<BrushGrid *>(control(panel, QStringLiteral("Gallery")))) {
+        grid->setBrushes(shown);
+        grid->select(m_canvas->brushName());
+    }
+}
+
 // ------------------------------------------------------------------ wiring ---
 
 void Panels::wire(const QString &panel, QWidget *body)
@@ -595,6 +638,10 @@ void Panels::wire(const QString &panel, QWidget *body)
     if (panel == QLatin1String("Line")) {
         // Line Style. Four of the seven are brush and effect work that does not
         // exist yet; they say so instead of doing something else.
+        // The three pen styles clear §D's brush as well. A line style is a
+        // choice between seven alternatives, so picking Solid after Brush
+        // Stroke has to put the pen back — otherwise the brush would quietly
+        // outlive the style that set it.
         onPick("Line Style", "None", [this, ed] {
             ed->setStrokePaint(Paint::none());
             Stroke s = m_canvas->strokeStyle();
@@ -604,28 +651,58 @@ void Panels::wire(const QString &panel, QWidget *body)
         onPick("Line Style", "Solid", [this, ed] {
             ed->mutateStroke(tr("Solid line"), QString(), [](Stroke &s) {
                 s.dash.clear();
+                s.brush.clear();
                 if (s.paint.kind == Paint::None)
                     s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
             });
             Stroke s = m_canvas->strokeStyle();
             s.dash.clear();
+            s.brush.clear();
             m_canvas->setStrokeStyle(s);
         });
         onPick("Line Style", "Dash", [this, ed] {
             const QVector<qreal> pattern =
                     Doc::Dashes::presets().at(qBound(1, m_dashPreset, 7)).pattern;
-            ed->mutateStroke(tr("Dashed line"), QString(),
-                             [pattern](Stroke &s) { s.dash = pattern; });
+            ed->mutateStroke(tr("Dashed line"), QString(), [pattern](Stroke &s) {
+                s.dash = pattern;
+                s.brush.clear();
+            });
             Stroke s = m_canvas->strokeStyle();
             s.dash = pattern;
+            s.brush.clear();
             m_canvas->setStrokeStyle(s);
         });
-        for (const char *member : {"Double", "Calligraphic", "Brush Stroke", "Edge Effect"}) {
-            const QString name = QString::fromUtf8(member);
-            onPick("Line Style", member, [this, name] {
-                hint(tr("Line Style — %1 is not implemented yet (FEATURE-PARITY §D)").arg(name));
+        // Three of the remaining four are brush strokes, and a brush stroke is
+        // what §D's engine makes: Calligraphic is a flat nib held at a fixed
+        // angle, Edge Effect is a deckle, and Brush Stroke is whatever brush
+        // the Brush tool is holding. One mechanism, three entry points
+        // (FORMATS §30.7).
+        const auto applyBrush = [this, ed](const QString &style, const QString &brush) {
+            ed->mutateStroke(tr("%1 line").arg(style), QString(), [brush](Stroke &s) {
+                s.brush = brush;
+                s.dash.clear(); // a dash is the pen's, and the pen is not drawing
+                if (s.paint.kind == Paint::None)
+                    s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
             });
-        }
+            Stroke s = m_canvas->strokeStyle();
+            s.brush = brush;
+            s.dash.clear();
+            m_canvas->setStrokeStyle(s);
+            m_canvas->setBrush(brush);
+            hint(tr("%1 — the \"%2\" brush; the Brushes panel has the rest").arg(style, brush));
+            rebuildBrushGallery();
+        };
+        onPick("Line Style", "Calligraphic",
+               [applyBrush] { applyBrush(tr("Calligraphic"), QStringLiteral("Calligraphy Flat")); });
+        onPick("Line Style", "Edge Effect",
+               [applyBrush] { applyBrush(tr("Edge Effect"), QStringLiteral("Rough Edge")); });
+        onPick("Line Style", "Brush Stroke",
+               [this, applyBrush] { applyBrush(tr("Brush Stroke"), m_canvas->brushName()); });
+        // Double is two parallel strokes rather than one brushed one, so it is
+        // genuinely not this engine's to do, and says so.
+        onPick("Line Style", "Double", [this] {
+            hint(tr("Line Style — Double is not implemented yet (FEATURE-PARITY §D)"));
+        });
 
         if (auto *variations = combo("Style variations")) {
             claim(panel, QStringLiteral("Style variations"));
@@ -746,13 +823,101 @@ void Panels::wire(const QString &panel, QWidget *body)
 
         onClick(button("Current brush"), "Current brush", [this] {
             m_dock->showPanel(QStringLiteral("Brushes"));
-            hint(tr("Brushes — the brush engine is not implemented yet (FEATURE-PARITY §D)"));
+            rebuildBrushGallery();
+            hint(tr("Brushes — \"%1\" is the current brush").arg(m_canvas->brushName()));
         });
         if (auto *pressure = combo("Pressure profile")) {
             pressure->setToolTip(
                     tr("Pressure profile — the Pressure panel is not implemented yet "
                        "(FEATURE-PARITY §G)"));
         }
+    }
+
+    if (panel == QLatin1String("Brushes")) {
+        if (auto *grid = qobject_cast<BrushGrid *>(control(panel, QStringLiteral("Gallery")))) {
+            claim(panel, QStringLiteral("Gallery"));
+            connect(grid, &BrushGrid::brushChosen, this, [this, ed](const Doc::BrushDef &b) {
+                // Two things at once, and both are what the click means: the
+                // Brush tool picks the brush up, and anything selected is
+                // redrawn with it — g. 56's "click a brush then paint", and
+                // g. 111's "drag a thumbnail onto an object", which this
+                // panel's click is the aimless version of.
+                m_canvas->setBrush(b.name);
+                const QString brush = b.name;
+                if (!ed->selection().isEmpty()) {
+                    ed->mutateStroke(tr("Brush \"%1\"").arg(brush), QString(),
+                                     [brush](Stroke &s) {
+                                         s.brush = brush;
+                                         s.dash.clear();
+                                         if (s.paint.kind == Paint::None)
+                                             s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+                                     });
+                    hint(tr("\"%1\" — applied to %2 object(s)")
+                                 .arg(brush)
+                                 .arg(ed->selection().size()));
+                } else {
+                    hint(tr("\"%1\" — the Brush tool draws with it").arg(brush));
+                }
+                Stroke s = m_canvas->strokeStyle();
+                s.brush = brush;
+                m_canvas->setStrokeStyle(s);
+                rebuildBrushGallery();
+            });
+        }
+        if (auto *box = combo("Category")) {
+            claim(panel, QStringLiteral("Category"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_brushCategory = text;
+                rebuildBrushGallery();
+            });
+        }
+        if (auto *search = field("Search")) {
+            claim(panel, QStringLiteral("Search"));
+            connect(search, &QLineEdit::textChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_brushSearch = text.trimmed();
+                rebuildBrushGallery();
+            });
+        }
+        // Add copies the brush in hand into My Brushes with a fresh seed, so
+        // the same scatter brush used twice does not scatter identically —
+        // which is the only honest thing a one-button Add can mean without a
+        // brush editor behind it (FORMATS §30.8).
+        onPick("Add / Delete", "Add", [this, ed] {
+            const Doc::BrushDef *b = Brushes::resolve(m_canvas->brushName(), &ed->doc());
+            if (!b)
+                return;
+            const QString name = tr("My Brush %1").arg(ed->doc().brushes.size() + 1);
+            ed->addBrush(Brushes::variant(*b, name));
+            m_canvas->setBrush(name);
+            m_brushCategory = QStringLiteral("My Brushes");
+            m_brushSearch.clear();
+            hint(tr("\"%1\" is in My Brushes, and travels with the document").arg(name));
+            rebuildBrushGallery();
+        });
+        onPick("Add / Delete", "Delete", [this, ed, panel] {
+            auto *grid = qobject_cast<BrushGrid *>(control(panel, QStringLiteral("Gallery")));
+            const Doc::BrushDef *chosen = grid ? grid->chosen() : nullptr;
+            if (!chosen) {
+                hint(tr("Delete — choose a brush in the gallery first"));
+                return;
+            }
+            // Only the document's own. The built-in library is not the
+            // document's to delete from, and a Delete that silently did
+            // nothing would be worse than one that says why.
+            const QString name = chosen->name;
+            if (!Brushes::byName(ed->doc().brushes, name)) {
+                hint(tr("Delete — \"%1\" is a built-in brush; only your own can go").arg(name));
+                return;
+            }
+            ed->deleteBrush(name);
+            hint(tr("Deleted \"%1\"").arg(name));
+            rebuildBrushGallery();
+        });
+        rebuildBrushGallery();
     }
 
     if (panel == QLatin1String("Transparency")) {

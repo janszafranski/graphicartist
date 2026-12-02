@@ -90,6 +90,9 @@ private:
     /** The Stencils gallery for the current category — the built-in library
      *  plus the document's own My Stencils. */
     void rebuildStencilGallery();
+    /** The Brushes gallery for the current category and search text — the
+     *  built-in library plus the document's own My Brushes. */
+    void rebuildBrushGallery();
     void hint(const QString &text);
     /** Mark a spec label as connected, for inertLabels(). */
     void claim(const QString &panel, const QString &label);
@@ -122,6 +125,10 @@ private:
     QString m_styleSubcategory;
     // The Stencils panel's category drop. Panel state, not document state.
     QString m_stencilCategory;
+    // The Brushes panel's category drop and Search box. Panel state, not
+    // document state.
+    QString m_brushCategory = QStringLiteral("Natural Media");
+    QString m_brushSearch;
     int m_rotateStep = 90; // the Arrange panel's Rotate split button
     // The Easing panel's Attribute drop. Panel state: which of the seven
     // attributes the envelope is editing.

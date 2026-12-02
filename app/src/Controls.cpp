@@ -855,6 +855,15 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
         return tag(grid, c.label);
     }
 
+    // The Brushes gallery renders a stroke of each brush, which no paint
+    // swatch and no whole-object preview can show — matched on the panel for
+    // the same reason the Styles and Stencils ones are.
+    if (t == QLatin1String("grid") && panel == QStringLiteral("Brushes")) {
+        auto *grid = new BrushGrid(panelCellSize(c), parent);
+        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        return tag(grid, c.label);
+    }
+
     if (t == QLatin1String("grid") && panel == QStringLiteral("Styles")) {
         auto *grid = new StyleGrid(panelCellSize(c), parent);
         grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));

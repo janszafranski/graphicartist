@@ -343,6 +343,16 @@ private:
     void wireEffectsRow(const QString &rowTool);
     void syncEffectsRow();
 
+    /** §7.16's Brush row. Kept apart from wireContextToolbar() because its
+     *  Brush control is a gallery whose contents depend on the Category
+     *  beside it, so the two have to be built together. */
+    void wireBrushRow(const QString &rowTool);
+    /** Refill the Brush row's gallery from @a category and show @a chosen on
+     *  the button. */
+    void syncBrushRow(const QString &category);
+    /** Which category the Brush row's gallery is showing. */
+    QString m_brushCategory = QStringLiteral("Natural Media");
+
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen
      *  whenever a blend is selected, whatever tool that is. */

@@ -172,6 +172,39 @@ private:
     QVector<Doc::StencilDef> m_shown;
 };
 
+/** §10.3's Brushes panel gallery: a grid of stroke previews.
+ *
+ *  A stencil's thumbnail is the stencil; a brush's cannot be, because a brush
+ *  has no shape of its own until something is drawn with it. So the cell holds
+ *  an S-stroke of the brush, built by the same `Brushes::outline` the canvas
+ *  uses — which is what stops a gallery from promising a rhythm the stroke
+ *  does not have. */
+class BrushGrid : public QListWidget
+{
+    Q_OBJECT
+public:
+    explicit BrushGrid(int cell, QWidget *parent = nullptr);
+
+    void setBrushes(const QVector<Doc::BrushDef> &brushes);
+    const Doc::BrushDef *brushAt(int index) const;
+    /** The one selected, or nullptr — what Delete acts on. */
+    const Doc::BrushDef *chosen() const;
+    /** Show @a name as the selected cell, if it is in the grid. */
+    void select(const QString &name);
+
+    /** One brush's stroke preview at @a cell pixels square, ready for a
+     *  QIcon. Static, because the context toolbar's gallery button wants the
+     *  same picture at 20px and has no grid to ask. */
+    static QPixmap thumbnail(const Doc::BrushDef &b, int cell, qreal dpr = 1.0);
+
+Q_SIGNALS:
+    void brushChosen(const Doc::BrushDef &b);
+
+private:
+    int m_cell;
+    QVector<Doc::BrushDef> m_brushes;
+};
+
 /** §10.3's Transform panel anchor pad: the nine points a numeric resize or
  *  rotation can hold still. */
 class AnchorPad : public QWidget
