@@ -185,6 +185,12 @@ QJsonObject strokeJson(const Stroke &s)
         o.insert(QStringLiteral("endArrow"), arrowName(s.endArrow));
     if (s.align != StrokeAlign::Centre)
         o.insert(QStringLiteral("align"), strokeAlignName(s.align));
+    // §D's brush, by name. A built-in resolves out of the library; one of your
+    // own resolves out of the document's `brushes` below; a name neither has
+    // resolves to nothing, and the stroke draws as the plain pen the rest of
+    // this object already describes (FORMATS §30.5).
+    if (!s.brush.isEmpty())
+        o.insert(QStringLiteral("brush"), s.brush);
     return o;
 }
 
@@ -207,6 +213,7 @@ Stroke strokeFrom(const QJsonObject &o)
     arrowFromName(o.value(QStringLiteral("startArrow")).toString(), &s.startArrow);
     arrowFromName(o.value(QStringLiteral("endArrow")).toString(), &s.endArrow);
     strokeAlignFromName(o.value(QStringLiteral("align")).toString(), &s.align);
+    s.brush = o.value(QStringLiteral("brush")).toString();
     return s;
 }
 
@@ -1037,6 +1044,31 @@ QJsonObject documentJson(const Document &d)
         }
         o.insert(QStringLiteral("stencils"), stencils);
     }
+    // §D's My Brushes. Thirteen numbers and a nib name, which is the whole of
+    // what a brush is here (FORMATS §30.1) — so a document carries the brushes
+    // it was drawn with rather than a reference to a library the other machine
+    // may not have.
+    if (!d.brushes.isEmpty()) {
+        QJsonArray brushes;
+        for (const BrushDef &b : d.brushes) {
+            brushes.append(QJsonObject{{QStringLiteral("name"), b.name},
+                                       {QStringLiteral("nib"), brushNibName(b.nib)},
+                                       {QStringLiteral("aspect"), b.aspect},
+                                       {QStringLiteral("angle"), b.angle},
+                                       {QStringLiteral("follow"), b.follow},
+                                       {QStringLiteral("spacing"), b.spacing},
+                                       {QStringLiteral("scatter"), b.scatter},
+                                       {QStringLiteral("sizeJitter"), b.sizeJitter},
+                                       {QStringLiteral("angleJitter"), b.angleJitter},
+                                       {QStringLiteral("dropout"), b.dropout},
+                                       {QStringLiteral("taper"), b.taper},
+                                       {QStringLiteral("wave"), b.wave},
+                                       {QStringLiteral("wavePitch"), b.wavePitch},
+                                       {QStringLiteral("bristles"), b.bristles},
+                                       {QStringLiteral("seed"), b.seed}});
+        }
+        o.insert(QStringLiteral("brushes"), brushes);
+    }
 
     // §I (FORMATS §21.8). The mode is always written — it is what the window
     // opens into — and the rest only when there is something to say.
@@ -1279,6 +1311,31 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         def.cmds = cmdsFrom(so.value(QStringLiteral("commands")).toArray());
         if (!def.name.isEmpty() && !def.cmds.isEmpty())
             d.stencils.push_back(def);
+    }
+    for (const QJsonValue &bv : o.value(QStringLiteral("brushes")).toArray()) {
+        const QJsonObject bo = bv.toObject();
+        BrushDef b;
+        b.name = bo.value(QStringLiteral("name")).toString();
+        if (b.name.isEmpty())
+            continue;
+        b.category = QStringLiteral("My Brushes");
+        // A nib this build does not know reads as Round rather than refusing
+        // the file (§4), and the rest default to the plain pen's own rhythm.
+        brushNibFromName(bo.value(QStringLiteral("nib")).toString(), &b.nib);
+        b.aspect = bo.value(QStringLiteral("aspect")).toDouble(1.0);
+        b.angle = bo.value(QStringLiteral("angle")).toDouble(0.0);
+        b.follow = bo.value(QStringLiteral("follow")).toBool(true);
+        b.spacing = bo.value(QStringLiteral("spacing")).toDouble(0.12);
+        b.scatter = bo.value(QStringLiteral("scatter")).toDouble(0.0);
+        b.sizeJitter = bo.value(QStringLiteral("sizeJitter")).toDouble(0.0);
+        b.angleJitter = bo.value(QStringLiteral("angleJitter")).toDouble(0.0);
+        b.dropout = bo.value(QStringLiteral("dropout")).toDouble(0.0);
+        b.taper = bo.value(QStringLiteral("taper")).toDouble(0.0);
+        b.wave = bo.value(QStringLiteral("wave")).toDouble(0.0);
+        b.wavePitch = bo.value(QStringLiteral("wavePitch")).toDouble(4.0);
+        b.bristles = bo.value(QStringLiteral("bristles")).toInt(1);
+        b.seed = bo.value(QStringLiteral("seed")).toInt(1);
+        d.brushes.push_back(b);
     }
     if (d.pages.isEmpty())
         d = Document::blank();
