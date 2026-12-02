@@ -1,6 +1,7 @@
 #include "Svg.h"
 
 #include "doc/Blend.h"
+#include "doc/Brushes.h"
 #include "doc/Curve.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
@@ -606,6 +607,56 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
     } closeFilter{w, filtered};
 
     const QString id = QStringLiteral("n%1").arg(n.id);
+
+    // §D's brush, before the warp and before the switch. A brush stroke's ink
+    // is a *fill*, so it cannot be an attribute on the shape the way a pen is
+    // — it is a path of its own beside it, and the arrowheads go in with it
+    // because SVG draws a marker only on an element that has a stroke
+    // (FORMATS §30.6).
+    if (const QPainterPath ink = Brushes::outlineFor(n, doc);
+        !ink.isEmpty() && n.type != NodeType::Group) {
+        w->writeStartElement(QStringLiteral("g"));
+        w->writeAttribute(QStringLiteral("id"), id);
+        if (!n.name.isEmpty())
+            w->writeAttribute(QStringLiteral("data-name"), n.name);
+        if (!n.t.isIdentity())
+            w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+        if (!qFuzzyCompare(n.opacity, 1.0))
+            w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+
+        // The fill goes down first and under its own element, exactly as the
+        // renderer puts it under the ink.
+        if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
+            w->writeStartElement(QStringLiteral("path"));
+            w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(n.path())));
+            if (n.type == NodeType::Path && n.evenOdd)
+                w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
+            w->writeAttribute(QStringLiteral("fill"), paintRef(n.fill, defs));
+            if (!qFuzzyCompare(n.fill.alpha, 1.0))
+                w->writeAttribute(QStringLiteral("fill-opacity"), num(n.fill.alpha));
+            w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
+            w->writeEndElement();
+        }
+
+        QPainterPath marks = ink;
+        marks.addPath(Arrows::outline(n));
+        w->writeStartElement(QStringLiteral("path"));
+        w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(marks)));
+        // Stamps overlap, and a winding fill is what makes the overlap read as
+        // one body of ink rather than as holes where two of them cross.
+        w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("nonzero"));
+        w->writeAttribute(QStringLiteral("fill"), paintRef(n.stroke.paint, defs));
+        if (!qFuzzyCompare(n.stroke.paint.alpha, 1.0))
+            w->writeAttribute(QStringLiteral("fill-opacity"), num(n.stroke.paint.alpha));
+        w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
+        // Which brush drew it, so our own files round-trip the name rather than
+        // reading back as a pile of stamps.
+        w->writeAttribute(QStringLiteral("data-brush"), n.stroke.brush);
+        w->writeEndElement();
+
+        w->writeEndElement();
+        return;
+    }
 
     // §H's warp, before the switch. A warped rectangle is not a rectangle and
     // a warped text run is not text: SVG 1.1 has neither a projective

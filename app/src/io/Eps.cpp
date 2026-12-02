@@ -2,8 +2,10 @@
 
 #include "Version.h"
 #include "doc/Blend.h"
+#include "doc/Brushes.h"
 #include "doc/Raster.h"
 #include "geom/Geom.h"
+#include "render/Arrows.h"
 
 #include <QPainterPath>
 #include <QSaveFile>
@@ -236,6 +238,19 @@ struct Writer
         body += pathOps(world) + "stroke\n";
     }
 
+    /** §D's brush ink, and the arrowheads, which are the two things this
+     *  writer paints as a *fill* taken from the stroke's own colour
+     *  (FORMATS §30.6). @a local is in the node's own space. */
+    void paintInk(const Node &n, const QPainterPath &local, const QTransform &t)
+    {
+        if (local.isEmpty() || n.stroke.paint.kind == Paint::None)
+            return;
+        if (n.stroke.paint.isGradient())
+            say(QStringLiteral("a gradient brush stroke was written as its first colour: "
+                               "PostScript fills a path with a colour, not a shading"));
+        body += colour(n.stroke.paint.effective()) + pathOps(t.map(local)) + "fill\n";
+    }
+
     void paintPicture(const Node &n, const QTransform &t)
     {
         const QImage img = Raster::processed(doc, n.pic, QSizeF(n.w, n.h)).convertToFormat(
@@ -306,7 +321,13 @@ struct Writer
             const QPainterPath local = n.path();
             const QPainterPath world = t.map(local);
             paintFill(n, world, n.localBounds(), t);
-            paintStroke(n, world, t);
+            // §D: ink where the pen would have gone, never both.
+            const QPainterPath ink = Brushes::outlineFor(n, local, doc);
+            if (ink.isEmpty())
+                paintStroke(n, world, t);
+            else
+                paintInk(n, ink, t);
+            paintInk(n, Arrows::outline(n), t);
         }
 
         if (clipped)
