@@ -1,4 +1,4 @@
-// just a... GRAPHICSartist — GUI smoke test.
+// just a... GRAPHICartist — GUI smoke test.
 //
 // This builds the real MainWindow and drives it the way a person would: real
 // mouse clicks on real widgets, real key presses, real menu popups. Then it
@@ -114,7 +114,7 @@ QWidget *regionNamed(QWidget *root, const QString &objectName)
     return root->findChild<QWidget *>(objectName);
 }
 
-/** With GRAPHICSARTIST_SHOT_DIR set, the test photographs the states it drives
+/** With GRAPHICARTIST_SHOT_DIR set, the test photographs the states it drives
  *  the window through, so a person can look at what the assertions checked.
  *  Unset, it does nothing and the test is pure. */
 void shot(QWidget *w, const QString &name, QWidget *popup = nullptr);
@@ -124,7 +124,7 @@ void shot(QWidget *w, const QString &name, QWidget *popup = nullptr);
  *  watchdog never sees a modal it would have to close. */
 void shotDialog(QWidget *dlg, const QString &name)
 {
-    if (qEnvironmentVariable("GRAPHICSARTIST_SHOT_DIR").isEmpty())
+    if (qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR").isEmpty())
         return;
     dlg->setAttribute(Qt::WA_DontShowOnScreen, true);
     dlg->resize(dlg->sizeHint().expandedTo(dlg->minimumSize()));
@@ -136,7 +136,7 @@ void shotDialog(QWidget *dlg, const QString &name)
 
 void shot(QWidget *w, const QString &name, QWidget *popup)
 {
-    static const QString dir = qEnvironmentVariable("GRAPHICSARTIST_SHOT_DIR");
+    static const QString dir = qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR");
     if (dir.isEmpty())
         return;
     QDir().mkpath(dir);
@@ -155,11 +155,11 @@ void shot(QWidget *w, const QString &name, QWidget *popup)
 }
 
 /** The same idea for a file the case wrote rather than a state it drove: with
- *  GRAPHICSARTIST_SHOT_DIR set, keep a copy. An animated GIF is the one thing
+ *  GRAPHICARTIST_SHOT_DIR set, keep a copy. An animated GIF is the one thing
  *  this project makes that a screenshot cannot show. */
 void keep(const QString &produced, const QString &name)
 {
-    static const QString dir = qEnvironmentVariable("GRAPHICSARTIST_SHOT_DIR");
+    static const QString dir = qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR");
     if (dir.isEmpty())
         return;
     QDir().mkpath(dir);
@@ -396,8 +396,8 @@ private:
 void ShellTest::initTestCase()
 {
     QVERIFY(m_sandbox.isValid());
-    qputenv("GRAPHICSARTIST_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
-    qputenv("GRAPHICSARTIST_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
+    qputenv("GRAPHICARTIST_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
+    qputenv("GRAPHICARTIST_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
     Prefs::setCurrent(Prefs::Settings());
 
     QString error;

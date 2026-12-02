@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* just a... GRAPHICSartist — one name, spelled one way.
+/* just a... GRAPHICartist — one name, spelled one way.
  *
  * The product name is in thirty-odd places: the title bar, About, the file
  * filter, the EPS/PDF/PNG creator stamps, the splash the sample document
@@ -13,12 +13,16 @@
  * old name, on the old binary and environment names, and on the new name
  * spelled any way but ours.
  *
- * That has now been tested the hard way. The 2026-12-02 sweep landed on
- * GRAPHICartist, one letter short of the GRAPHICSartist the rest of the
- * project had been renamed to, and the check happily enforced the wrong
- * spelling across a hundred places — a check is only ever as right as the
- * spelling at the top of it. So the superseded spelling is banned here too,
- * which is what makes the correction a one-pass job rather than another sweep.
+ * That has now been tested the hard way, twice in one day and in opposite
+ * directions. The sweep of 2026-12-02 landed on GRAPHICartist; a correction
+ * that afternoon spelled an S into it on the strength of a plan file and a
+ * sibling repository, and this check — rewritten to match — then enforced the
+ * extra letter across a hundred places until Jan said the S was a typo. A
+ * check is only ever as right as the spelling at the top of it, and the
+ * spelling at the top of it is only ever as right as its source: the product
+ * name comes from Jan, not from a sweep's own paperwork. Both superseded
+ * spellings are banned here, which is what makes a correction a one-pass job
+ * rather than another sweep.
  *
  * Two spellings of the ellipsis are both correct and deliberate: source
  * comments, shell scripts and Markdown use three dots, and a string the user
@@ -29,17 +33,17 @@ import { execFileSync } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), '..');
-const NAME = 'GRAPHICSartist';
+const NAME = 'GRAPHICartist';
 const ONE_PLACE = 'app/src/Version.h'; // where the application holds its name
 const OLD = ['ILLUST', 'RATION'].join(''); // spelled in halves so this file is not its own violation
 const DROPPED = ['GRAPHICS', 'app'].join('');
 
-/* The spelling of 2026-12-02 that dropped the S, matched without regard to
- * case so that the binary (`graphicartist`), the environment prefix
- * (`GRAPHICARTIST_*`) and the format id (`just-a-graphicartist`) are caught
- * along with the product name. It cannot match the right spelling: nothing in
- * GRAPHICSartist puts "graphic" directly against "artist". */
-const SUPERSEDED = /graphicartist/i;
+/* The spelling of 2026-12-02 that added an S, matched without regard to case
+ * so that the binary (`graphicsartist`), the environment prefix
+ * (`GRAPHICSARTIST_*`) and the format id (`just-a-graphicsartist`) are caught
+ * along with the product name. It cannot match the right spelling, which has
+ * no S between the two words to match. */
+const SUPERSEDED = /graphicsartist/i;
 
 /* …and it is allowed in exactly one place in the application: Migrate.cpp has
  * to name the configuration directory it carries forward, because a directory
@@ -78,7 +82,7 @@ const WORD_NOT_NAME = new Set([
 const BANNED = [
   [new RegExp(OLD), 'the old app name'],
   [new RegExp(DROPPED), 'the name the rename was once going to use'],
-  [SUPERSEDED, 'the spelling that dropped the S — it is GRAPHICSartist'],
+  [SUPERSEDED, 'the spelling with the extra S — it is GRAPHICartist'],
   [/build\/illustration\b/, 'the old binary name'],
   [/\billustration_add_resources\b/, 'the old CMake function'],
   [/(?:project|qt_add_executable|target_link_libraries)\(illustration\b/, 'the old CMake target'],
@@ -118,7 +122,7 @@ for (const file of files) {
     if (/\billustration\b/.test(line) && !WORD_NOT_NAME.has(file))
       problems.push(`${at}: "illustration" where the app is meant — ${line.trim()}`);
 
-    for (const m of line.matchAll(/graphicsartist/gi)) {
+    for (const m of line.matchAll(/graphicartist/gi)) {
       if (m[0] === NAME) {
         named++;
         const before = line.slice(0, m.index);
@@ -130,7 +134,7 @@ for (const file of files) {
         const inString = (before.match(/"/g) || []).length % 2 === 1;
         if (inString && file.startsWith('app/src/') && file !== ONE_PLACE)
           problems.push(`${at}: the name as a literal — it is App::kName, from ${ONE_PLACE}`);
-      } else if (m[0] !== 'graphicsartist' && m[0] !== 'GRAPHICSARTIST') {
+      } else if (m[0] !== 'graphicartist' && m[0] !== 'GRAPHICARTIST') {
         // lowercase is the binary and the desktop file, uppercase the env prefix
         problems.push(`${at}: the name spelled "${m[0]}" — ${line.trim()}`);
       }

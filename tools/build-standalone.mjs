@@ -105,7 +105,7 @@ function bundle(view) {
 const INDEX = (views) => `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>just a… GRAPHICSartist — mockups</title>
+<title>just a… GRAPHICartist — mockups</title>
 <style>
   :root { color-scheme: light dark; }
   body { margin: 0; padding: 48px 32px; background: #2b3138; color: #e8eaed;
@@ -122,7 +122,7 @@ const INDEX = (views) => `<!doctype html>
   footer { color: #7d858e; font-size: 12px; margin-top: 28px; }
 </style>
 <main>
-  <h1>just a… GRAPHICSartist — mockups</h1>
+  <h1>just a… GRAPHICartist — mockups</h1>
   <p class="lede">Static pictures of the chrome. Not the application: nothing
      here draws. Each file is self-contained — open it from anywhere.</p>
   ${views

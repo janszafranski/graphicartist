@@ -27,7 +27,7 @@ is a licensing decision, not a build flag.
 | CMake | 4.4.4 (minimum 3.21) | BSD-3-Clause |
 | Ninja | 1.13.2 | Apache-2.0 |
 | GCC / libstdc++ | system | GPL-3.0 **with the Runtime Library Exception** — which is what makes a compiled binary unencumbered |
-| `Qt6::Test` | 6.12.0 | LGPL-3.0 — links into `tst_shell` only, never into `graphicsartist` |
+| `Qt6::Test` | 6.12.0 | LGPL-3.0 — links into `tst_shell` only, never into `graphicartist` |
 | Node.js | 26.11.1 (minimum 20) | MIT |
 
 The Node scripts in `tools/` import **only** `node:` builtins — no npm

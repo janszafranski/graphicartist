@@ -51,7 +51,7 @@ bool write(const QString &file, const QStringList &files)
 
 QString path()
 {
-    const QString dir = qEnvironmentVariable("GRAPHICSARTIST_CONFIG_DIR");
+    const QString dir = qEnvironmentVariable("GRAPHICARTIST_CONFIG_DIR");
     if (!dir.isEmpty())
         return QDir(dir).filePath(QStringLiteral("recents.json"));
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))

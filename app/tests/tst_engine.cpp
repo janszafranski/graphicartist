@@ -1,4 +1,4 @@
-// just a... GRAPHICSartist — engine tests.
+// just a... GRAPHICartist — engine tests.
 //
 // The rules these pin are the ones docs/FORMATS.md says were learned the hard
 // way: multiplication order, decompose over reflections, zoomAt holding a
@@ -568,7 +568,7 @@ void EngineTest::everyFileWeWriteNamesTheApplicationTheSameWay()
             QJsonDocument::fromJson(parts.value(QStringLiteral("meta.json"))).object();
     QCOMPARE(meta.value(QStringLiteral("application")).toString(), name);
     QCOMPARE(meta.value(QStringLiteral("format")).toString(),
-             QStringLiteral("just-a-graphicsartist"));
+             QStringLiteral("just-a-graphicartist"));
 
     Document d = kitchenSink();
     const QByteArray eps = Eps::write(d, d.pages.at(0).rect(), nullptr);

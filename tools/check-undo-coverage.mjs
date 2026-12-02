@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// just a... GRAPHICSartist — the undo census has to cover every mutator.
+// just a... GRAPHICartist — the undo census has to cover every mutator.
 //
 // docs/FEATURE-PARITY.md §K's first box is "undo/redo across **every**
 // operation". `EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot` proves

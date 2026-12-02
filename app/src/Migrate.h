@@ -14,9 +14,11 @@
 // nothing will look in again. Nothing is lost, but nothing is found either,
 // which is the worse failure of the two because it looks like working.
 //
-// The 2026-12-02 correction of the product name — one letter, added back into
-// it — is exactly that case, and this is the answer to it: the directory moves
-// with the name, once, on the first run of a build that carries the new one.
+// The product name picked up a letter it does not have for part of
+// 2026-12-02, and lost it again when Jan called that a typo, so a build from
+// either half of that day wrote its settings under a name no later build
+// resolves. This is the answer to it: the directory moves with the name, once,
+// on the first run of a build that carries the current one.
 // The superseded spelling itself is written down in Migrate.cpp and nowhere
 // else, which is the only place the name check permits it.
 namespace Migrate {

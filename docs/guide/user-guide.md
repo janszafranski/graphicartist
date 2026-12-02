@@ -1,6 +1,6 @@
 # User Guide
 
-**just a… GRAPHICSartist** is a vector drawing and illustration application:
+**just a… GRAPHICartist** is a vector drawing and illustration application:
 shapes and curves you can go back and edit, on pages you can print, with the
 panels and the per-tool toolbars of the working style it was built to match.
 

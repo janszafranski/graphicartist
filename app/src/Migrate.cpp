@@ -10,14 +10,14 @@
 namespace Migrate {
 namespace {
 
-// The spelling the application carried for one morning: the 2026-12-02 rename
-// off the working name landed on it, and the correction later the same day
-// added the S the product name has. It is written out here, and this is the
-// only place in app/ allowed to say it — a directory already on disk is the
-// one thing that still answers to it. tools/check-app-name.mjs permits the
+// The spelling the application carried for part of 2026-12-02: a correction
+// that afternoon spelled an extra letter into the product name, and Jan called
+// it a typo the same evening. It is written out here, and this is the only
+// place in app/ allowed to say it — a directory already on disk is the one
+// thing that still answers to it. tools/check-app-name.mjs permits the
 // superseded spelling on a line naming this constant and nowhere else, so a
 // regression that puts it back in App::kName is still a failed build.
-constexpr const char *kLegacyNameAscii = "just a... GRAPHICartist";
+constexpr const char *kLegacyNameAscii = "just a... GRAPHICSartist";
 
 /** @a current with the product name replaced by the superseded spelling.
  *

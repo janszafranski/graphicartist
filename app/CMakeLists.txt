@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-# just a... GRAPHICSartist — the native desktop application.
+# just a... GRAPHICartist — the native desktop application.
 #
 # Qt 6 Widgets, C++17, no web runtime. The UI spec and the icon set are compiled
 # into the binary as Qt resources, so the executable needs nothing from the
@@ -22,7 +22,7 @@ set(APP_VERSION_CMAKE "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}${CMAKE_MATCH_3}.${CMAKE
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/../VERSION)
 
-project(graphicsartist VERSION ${APP_VERSION_CMAKE} LANGUAGES CXX)
+project(graphicartist VERSION ${APP_VERSION_CMAKE} LANGUAGES CXX)
 message(STATUS "version ${APP_VERSION}")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -163,7 +163,7 @@ set(APP_SOURCES
 
 # The spec, the icons and the stylesheet are compiled in, so a target that has
 # the sources but not the resources would fail at run time rather than at link.
-function(graphicsartist_add_resources target)
+function(graphicartist_add_resources target)
     qt_add_resources(${target} "spec"
         PREFIX "/"
         BASE ${REPO_ROOT}
@@ -216,18 +216,18 @@ function(graphicsartist_add_resources target)
     target_compile_definitions(${target} PRIVATE APP_VERSION="${APP_VERSION}")
 endfunction()
 
-qt_add_executable(graphicsartist src/main.cpp ${APP_SOURCES})
-graphicsartist_add_resources(graphicsartist)
-target_link_libraries(graphicsartist PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport)
+qt_add_executable(graphicartist src/main.cpp ${APP_SOURCES})
+graphicartist_add_resources(graphicartist)
+target_link_libraries(graphicartist PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport)
 
 qt_add_executable(tst_shell tests/tst_shell.cpp ${APP_SOURCES})
-graphicsartist_add_resources(tst_shell)
+graphicartist_add_resources(tst_shell)
 target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
 
 # The engine — geometry, the document model, undo, hit-testing and the file
 # formats — with no window involved.
 qt_add_executable(tst_engine tests/tst_engine.cpp ${APP_SOURCES})
-graphicsartist_add_resources(tst_engine)
+graphicartist_add_resources(tst_engine)
 target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
 
 # No display on a build machine, so the tests render offscreen.
@@ -235,11 +235,11 @@ add_test(NAME engine COMMAND tst_engine)
 add_test(NAME shell COMMAND tst_shell)
 set_tests_properties(engine shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-install(TARGETS graphicsartist RUNTIME DESTINATION bin)
+install(TARGETS graphicartist RUNTIME DESTINATION bin)
 
 # The fonts are inside the binary, but their licences have to be readable
 # without one: OFL-1.1 §2 requires the notice to travel with the faces, and a
 # notice that only exists in a resource nobody can open does not travel.
 install(FILES ${REPO_ROOT}/assets/fonts/README.txt
-        DESTINATION share/doc/graphicsartist
+        DESTINATION share/doc/graphicartist
         RENAME bundled-fonts.txt)

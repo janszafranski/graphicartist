@@ -89,7 +89,7 @@ something is selected.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│ ▣ just a… GRAPHICSartist — untitled-1                          ─  □  ✕       │ 30  title bar
+│ ▣ just a… GRAPHICartist — untitled-1                          ─  □  ✕       │ 30  title bar
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ File  Edit  View  Insert  Format  Tools  Arrange  Window  Help               │ 24  menu bar
 ├──────────────────────────────────────────────────────────────────────────────┤

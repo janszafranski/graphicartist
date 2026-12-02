@@ -43,7 +43,7 @@ bool open(Guide guide, QWidget *parent);
  *  items that open nothing is the thing this whole file exists to avoid. */
 QString resourcePath(Guide guide);
 
-/** The window title for @a guide, e.g. “just a… GRAPHICSartist — User Guide”.
+/** The window title for @a guide, e.g. “just a… GRAPHICartist — User Guide”.
  *  Typographic quotes, because tools/check-app-name.mjs reads an ASCII quote
  *  before the name as the start of a second string copy of it. */
 QString title(Guide guide);
