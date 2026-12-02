@@ -11,6 +11,7 @@
 
 #include "doc/Anim.h"
 #include "doc/Blend.h"
+#include "doc/Brushes.h"
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
@@ -452,6 +453,12 @@ private slots:
     void paintThatLandedOnTheCardComesAwayWithIt();
     void aStencilFromTheSelectionCutsOutItsOutline();
     void stencilsRoundTripBothWaysRound();
+
+    // ------------------------------------------------- the brush engine (§D) ---
+    void everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse();
+    void aBrushsRhythmIsTheThingThatCarriesItsCharacter();
+    void oneCallIsTheWholeOfWhatABrushStrokeLooksLike();
+    void aBrushIsANameAndAnUnresolvedOneIsThePenAgain();
 
     // -------------------------------------------------------- warps (§H) ---
     void anIdentityWarpOfEitherKindChangesNothing();
@@ -5906,6 +5913,334 @@ void EngineTest::stencilsRoundTripBothWaysRound()
              "an ordinary drawing wrote a stencil field");
 }
 
+// ----------------------------------------------------------- brush engine ---
+// FORMATS §30. A brush is a nib and a rhythm; the ink it lays down is one
+// filled path, and `Brushes::outline` is the only place that knows how a brush
+// works.
+
+namespace {
+
+/** A horizontal spine of @a length at y = 0, which is what lets the
+ *  expectations below be written as numbers: across the stroke is y, along it
+ *  is x. */
+QPainterPath spine(qreal length)
+{
+    QPainterPath p;
+    p.moveTo(0, 0);
+    p.lineTo(length, 0);
+    return p;
+}
+
+/** How tall the ink is in a thin column at @a x — the stroke's width *there*,
+ *  which is the only way to see a taper or a scatter. Sampled, because a
+ *  QPainterPath has no such thing as a width. */
+qreal inkHeightAt(const QPainterPath &ink, qreal x, qreal span = 400, int samples = 801)
+{
+    qreal top = span, bottom = -span;
+    for (int i = 0; i < samples; ++i) {
+        const qreal y = -span + 2 * span * i / (samples - 1);
+        if (ink.contains(QPointF(x, y))) {
+            top = qMin(top, y);
+            bottom = qMax(bottom, y);
+        }
+    }
+    return bottom < top ? 0.0 : bottom - top;
+}
+
+/** How many separate stamps went into @a ink. `QPainterPath` counts a MoveTo
+ *  per subpath, and a stamp is exactly one subpath. */
+int stampCount(const QPainterPath &ink)
+{
+    int moves = 0;
+    for (int i = 0; i < ink.elementCount(); ++i) {
+        if (ink.elementAt(i).type == QPainterPath::MoveToElement)
+            ++moves;
+    }
+    return moves;
+}
+
+} // namespace
+
+void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
+{
+    const QVector<BrushDef> all = Brushes::builtIn();
+    QVERIFY2(all.size() >= 20, "the library is too thin to fill a gallery");
+    // Five categories of built-ins. Photo is a sixth name in the panel with
+    // nothing in it, deliberately, and it is checked below.
+    QSet<QString> cats;
+    QStringList names;
+    const qreal width = 12;
+    const QPainterPath path = spine(300);
+
+    for (const BrushDef &b : all) {
+        QVERIFY2(!names.contains(b.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(b.name)));
+        names << b.name;
+        cats << b.category;
+        QVERIFY2(!b.category.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no category").arg(b.name)));
+        QVERIFY2(b.spacing > 0,
+                 qPrintable(QStringLiteral("\"%1\" would stamp forever").arg(b.name)));
+
+        const QPainterPath ink = Brushes::outline(path, b, width);
+        QVERIFY2(!ink.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" laid no ink").arg(b.name)));
+        // A winding fill is what makes overlapping stamps read as one body of
+        // ink rather than as holes where two of them cross (§30.2).
+        QCOMPARE(ink.fillRule(), Qt::WindingFill);
+
+        // The stated reach is an upper bound and the ink has to be inside it,
+        // because the painted bounds and the culling test both believe it
+        // (§30.4). Half a pixel of slack for the sampling, no more.
+        const qreal reach = Brushes::reach(b) * width;
+        const QRectF box = ink.boundingRect();
+        QVERIFY2(box.top() >= -reach - 0.5 && box.bottom() <= reach + 0.5,
+                 qPrintable(QStringLiteral("\"%1\" inks %2px off the spine, reach says %3")
+                                    .arg(b.name)
+                                    .arg(qMax(-box.top(), box.bottom()))
+                                    .arg(reach)));
+        QVERIFY2(box.left() >= -reach - 0.5 && box.right() <= 300 + reach + 0.5,
+                 qPrintable(QStringLiteral("\"%1\" inks past the ends of the stroke")
+                                    .arg(b.name)));
+
+        // Determinism. The seed is stored, so the same stroke is the same ink
+        // every time it is asked for — on a repaint, in an export, on another
+        // machine (§30.3).
+        QVERIFY2(Brushes::outline(path, b, width) == ink,
+                 qPrintable(QStringLiteral("\"%1\" drew itself differently twice").arg(b.name)));
+
+        // And the gallery can show it. A brush with no preview is a brush
+        // nobody can pick.
+        QVERIFY2(!Brushes::preview(b, 44, 44).isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no gallery preview").arg(b.name)));
+    }
+    QCOMPARE(cats.size(), 5);
+
+    // The panel's eight categories, and the two of them that are not lists of
+    // built-ins.
+    Document d = Document::blank();
+    QCOMPARE(Brushes::panelCategories().size(), 8);
+    QVERIFY(Brushes::panelCategories().contains(QStringLiteral("Photo")));
+    QVERIFY2(Brushes::forCategory(d, QStringLiteral("Photo")).isEmpty(),
+             "a photo brush stamps a bitmap, and these are geometry");
+    QVERIFY(Brushes::forCategory(d, QStringLiteral("Document")).isEmpty());
+    QVERIFY(Brushes::forCategory(d, QStringLiteral("My Brushes")).isEmpty());
+
+    // Document is computed from the drawing, exactly like the document palette.
+    Editor ed;
+    Node stroked = rect(0, 0, 80, 40);
+    stroked.stroke.brush = QStringLiteral("Charcoal");
+    ed.addNode(stroked, QStringLiteral("Stroked"));
+    QCOMPARE(Brushes::used(ed.doc()), QStringList{QStringLiteral("Charcoal")});
+    QCOMPARE(Brushes::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+
+    // A brush of your own lands in My Brushes and cannot shadow a built-in.
+    ed.addBrush(Brushes::variant(*Brushes::byName(all, QStringLiteral("Chalk")),
+                                 QStringLiteral("Mine")));
+    QCOMPARE(Brushes::forCategory(ed.doc(), QStringLiteral("My Brushes")).size(), 1);
+    QCOMPARE(Brushes::forCategory(ed.doc(), QStringLiteral("My Brushes")).first().category,
+             QStringLiteral("My Brushes"));
+    QVERIFY(Brushes::resolve(QStringLiteral("Mine"), &ed.doc()));
+    QVERIFY(!Brushes::resolve(QStringLiteral("Mine"), nullptr));
+}
+
+void EngineTest::aBrushsRhythmIsTheThingThatCarriesItsCharacter()
+{
+    // §30.2: there is no per-stamp alpha, so every bit of a brush's character
+    // has to be geometric. Each of these says one field does what it claims —
+    // and in the direction it claims, which is what a mutation of the sign
+    // would break.
+    const QPainterPath path = spine(400);
+    const qreal width = 16;
+
+    BrushDef plain;
+    plain.name = QStringLiteral("Plain");
+    plain.spacing = 0.1;
+    const QPainterPath flat = Brushes::outline(path, plain, width);
+    // A round nib stamped every 1.6px is a stroke of even width, and it is
+    // the width asked for.
+    QVERIFY(nearly(inkHeightAt(flat, 200), width, 0.3));
+    QVERIFY(nearly(inkHeightAt(flat, 40), width, 0.3));
+
+    // Taper: narrow at both ends, full in the middle, and never nothing at all
+    // — a stroke whose ends were empty would stop short of where it was drawn.
+    BrushDef tapered = plain;
+    tapered.taper = 0.25;
+    const QPainterPath thin = Brushes::outline(path, tapered, width);
+    QVERIFY(nearly(inkHeightAt(thin, 200), width, 0.3));
+    QVERIFY(inkHeightAt(thin, 6) > 0);
+    QVERIFY2(inkHeightAt(thin, 6) < width * 0.5,
+             "the taper did not narrow the start of the stroke");
+    QVERIFY2(inkHeightAt(thin, 394) < width * 0.5,
+             "the taper narrowed one end and not the other");
+
+    // Dropout takes stamps out. Fewer stamps, same reach.
+    BrushDef dry = plain;
+    dry.dropout = 0.5;
+    const QPainterPath broken = Brushes::outline(path, dry, width);
+    QVERIFY2(stampCount(broken) < stampCount(flat) * 0.7,
+             "dropout left as many stamps as it started with");
+    QVERIFY(stampCount(broken) > 0);
+
+    // Scatter throws them clear of the spine, so the ink is wider than the
+    // nib — which is the whole reason hit-testing measures the reach and not
+    // the ink (§30.4).
+    BrushDef sprayed = plain;
+    sprayed.scatter = 0.8;
+    const QPainterPath thrown = Brushes::outline(path, sprayed, width);
+    QVERIFY2(thrown.boundingRect().height() > flat.boundingRect().height() * 1.5,
+             "scatter did not move anything off the spine");
+    QVERIFY(Brushes::reach(sprayed) > Brushes::reach(plain));
+
+    // The seed changes the ink and not the kind of ink it is.
+    BrushDef reseeded = sprayed;
+    reseeded.seed = sprayed.seed + 1;
+    const QPainterPath other = Brushes::outline(path, reseeded, width);
+    QVERIFY2(other != thrown, "two seeds scattered identically");
+    QCOMPARE(stampCount(other), stampCount(thrown));
+
+    // A brush is a multiple of the width, so one brush looks like itself at
+    // any size: double the width, double the ink (§30.1).
+    const QPainterPath big = Brushes::outline(path, plain, width * 2);
+    QVERIFY(nearly(inkHeightAt(big, 200), width * 2, 0.6));
+
+    // And the stamp cap holds, which is what stops a stroke across a large
+    // page costing tens of thousands of subpaths every repaint (§30.3).
+    BrushDef fine = plain;
+    fine.spacing = 0.02;
+    const QPainterPath huge = Brushes::outline(spine(20000), fine, 2);
+    QVERIFY2(stampCount(huge) <= 1200,
+             qPrintable(QStringLiteral("a long stroke built %1 stamps").arg(stampCount(huge))));
+    QVERIFY(!huge.isEmpty());
+}
+
+void EngineTest::oneCallIsTheWholeOfWhatABrushStrokeLooksLike()
+{
+    // The point of §30.2's one path: the renderer, both vector exporters,
+    // hit-testing and the painted bounds all read the same call. This case is
+    // the four of them agreeing about one stroke.
+    Editor ed;
+    Node n;
+    n.type = NodeType::Path;
+    n.cmds = {PathCmd{'M', {}, {}, QPointF(0, 0)}, PathCmd{'L', {}, {}, QPointF(300, 0)}};
+    n.t = Geom::translate(100, 400);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::solid(QColor(Qt::black));
+    n.stroke.width = 14;
+    n.stroke.brush = QStringLiteral("Dots"); // a scatter brush, so reach matters
+    const int id = ed.addNode(n, QStringLiteral("Brushed"));
+
+    const BrushDef *dots = Brushes::resolve(QStringLiteral("Dots"), &ed.doc());
+    QVERIFY(dots);
+    QVERIFY(Brushes::isBrushStroke(*find(ed.doc(), id), &ed.doc()));
+    const QPainterPath ink = Brushes::outlineFor(*find(ed.doc(), id), &ed.doc());
+    QVERIFY(!ink.isEmpty());
+
+    // Hit-testing. The ink is a scatter of specks with gaps between them, so
+    // the grab region is the brush's whole reach — including a point on the
+    // spine that happens to fall in a gap, which is the case that makes a
+    // spray stroke clickable at all (§30.4).
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(250, 400), 0, 1), id);
+    const qreal reach = Brushes::reach(*dots) * 14;
+    QVERIFY2(reach > 7, "a scatter brush should reach past its own half width");
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(250, 400 + reach * 0.8), 0, 1), id);
+    // And not arbitrarily far: well outside the reach is still a miss.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(250, 400 + reach * 3), 0, 1), 0);
+
+    // The SVG. The ink is a *fill* and cannot be an attribute on the shape, so
+    // it is a path of its own that names the brush and carries no stroke
+    // (§30.6).
+    const QByteArray svg = Svg::write(ed.doc());
+    QVERIFY2(svg.contains("data-brush=\"Dots\""), "the SVG did not name the brush");
+    const int inkAt = svg.indexOf("data-brush");
+    const int elementAt = svg.lastIndexOf("<path", inkAt);
+    QVERIFY(elementAt > 0);
+    const QByteArray element = svg.mid(elementAt, inkAt - elementAt);
+    QVERIFY2(element.contains("stroke=\"none\""), "the ink was written with a pen on it");
+    QVERIFY2(element.contains("fill-rule=\"nonzero\""),
+             "an even-odd fill would punch holes where two stamps cross");
+
+    // The EPS fills it too, rather than stroking a spine that is not what the
+    // brush drew.
+    QStringList warnings;
+    const QByteArray eps = Eps::write(ed.doc(), QRectF(0, 0, 800, 800), &warnings);
+    QVERIFY(!eps.isEmpty());
+    QVERIFY2(!eps.contains("stroke\n"), "the EPS stroked a brushed path");
+    QVERIFY(eps.contains("fill\n"));
+
+    // The painted bounds have to contain the ink, or the effect layer clips
+    // the artwork and culling drops the stroke at the edge of a repaint.
+    const QRectF painted = Scene::paintedBounds(*find(ed.doc(), id), &ed.doc());
+    QVERIFY2(painted.contains(ink.boundingRect()),
+             qPrintable(QStringLiteral("painted bounds %1,%2 %3x%4 do not hold the ink")
+                                .arg(painted.x())
+                                .arg(painted.y())
+                                .arg(painted.width())
+                                .arg(painted.height())));
+
+    // Arrowheads are geometry now, in every writer, because SVG draws a marker
+    // only on an element that has a stroke (§30.6).
+    Node arrowed = *find(ed.doc(), id);
+    arrowed.stroke.startArrow = Arrow::Arrow;
+    QVERIFY2(!Arrows::outline(arrowed).isEmpty(), "the head did not come out as a path");
+    arrowed.stroke.startArrow = Arrow::None;
+    QVERIFY(Arrows::outline(arrowed).isEmpty());
+}
+
+void EngineTest::aBrushIsANameAndAnUnresolvedOneIsThePenAgain()
+{
+    // §30.5. The stroke carries a name; the library and the document between
+    // them carry the brush. Both halves of that have to survive the file.
+    Editor ed;
+    Node n = rect(0, 0, 120, 60);
+    n.stroke.width = 9;
+    n.stroke.brush = QStringLiteral("Mine");
+    const int id = ed.addNode(n, QStringLiteral("Brushed"));
+    ed.addBrush(Brushes::variant(
+            *Brushes::byName(Brushes::builtIn(), QStringLiteral("Stars")),
+            QStringLiteral("Mine")));
+
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.brush, QStringLiteral("Mine"));
+    QCOMPARE(back.brushes.size(), 1);
+    // Every field, the seed included: the seed is what the artwork looks like
+    // and not a detail of how it was made.
+    QCOMPARE(back.brushes.first(), ed.doc().brushes.first());
+    QVERIFY(Brushes::outlineFor(*find(back, id), &back)
+            == Brushes::outlineFor(*find(ed.doc(), id), &ed.doc()));
+
+    // A name nothing resolves falls back to the pen the stroke already
+    // describes, rather than to nothing at all.
+    Document orphan = back;
+    orphan.brushes.clear();
+    QVERIFY2(!Brushes::isBrushStroke(*find(orphan, id), &orphan),
+             "an unresolved brush claimed to be one");
+    QVERIFY(Brushes::outlineFor(*find(orphan, id), &orphan).isEmpty());
+    QCOMPARE(Brushes::reachFor(*find(orphan, id), &orphan), 0.0);
+
+    // Which is exactly what Delete relies on: the strokes keep the name, so
+    // undoing the delete brings every one of them back.
+    ed.deleteBrush(QStringLiteral("Mine"));
+    QCOMPARE(ed.doc().brushes.size(), 0);
+    QCOMPARE(find(ed.doc(), id)->stroke.brush, QStringLiteral("Mine"));
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().brushes.size(), 1);
+    QVERIFY(Brushes::isBrushStroke(*find(ed.doc(), id), &ed.doc()));
+
+    // An ordinary stroke writes no brush key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"brush\""),
+             "an ordinary drawing wrote a brush field");
+}
+
 // ------------------------------------------------------------------ warps ---
 // FORMATS §29. A warp is a point-mapping laid over the object's own outline and
 // nothing is baked: the geometry beside it is still what was drawn.
@@ -7839,6 +8174,16 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"liftStencil", Undoable,
          [](Editor &e) { QVERIFY(e.liftStencil(e.selection().value(0), false) >= 0); },
          [](Editor &e) { e.addStencil(Stencils::builtIn().first(), QPointF(200, 200)); }},
+
+        // ------------------------------------------------------ brushes ---
+        {"addBrush", Undoable,
+         [](Editor &e) {
+             e.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
+         }},
+        {"deleteBrush", Undoable, [](Editor &e) { e.deleteBrush(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             e.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
+         }},
 
         // --------------------------------------------------------- text ---
         {"editText", Undoable,

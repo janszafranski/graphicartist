@@ -42,6 +42,7 @@
 #include "doc/Curve.h"
 #include "doc/Anim.h"
 #include "doc/Blend.h"
+#include "doc/Brushes.h"
 #include "doc/Stencils.h"
 #include "doc/Editor.h"
 #include "Studios.h"
@@ -337,6 +338,8 @@ private slots:
     void theBlendGroupOverlayIsASubsetOfTheBlendRow();
     void theStencilsPanelPutsACardOnThePageAndLiftsIt();
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
+    void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
+    void theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument();
     void theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn();
     void aWarpHandleIsWhereItIsDrawnAndOneDragIsOneUndoEntry();
     void theInstantThreeDGripTurnsTheObjectOnTheCanvas();
@@ -5176,6 +5179,219 @@ void ShellTest::theStencilsPanelPutsACardOnThePageAndLiftsIt()
     ed->undoStack()->undo();
     QVERIFY(Doc::find(ed->doc(), stencilId));
     QVERIFY(Doc::find(ed->doc(), paintId)->clip.isEmpty());
+}
+
+void ShellTest::theBrushToolPaintsWithWhatItsOwnRowIsHolding()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+
+    QVERIFY2(m_w->selectTool(QStringLiteral("brush")), "§7.16's Brush tool is not selectable");
+    qApp->processEvents();
+    ContextBar *bar = m_w->contextToolbar();
+
+    // The row's own category and gallery. The gallery is a menu of the
+    // category beside it, so choosing a category has to refill it.
+    auto *category =
+            qobject_cast<QComboBox *>(bar->control(QStringLiteral("Brush Category")));
+    QVERIFY2(category, "§7.16 #1's Brush Category is not on the row");
+    QCOMPARE(category->count(), Brushes::panelCategories().size());
+    auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Brush")));
+    QVERIFY2(gallery && gallery->menu(), "§7.16 #2's Brush gallery is not on the row");
+
+    const int spray = category->findText(QStringLiteral("Spray"));
+    QVERIFY(spray >= 0);
+    category->setCurrentIndex(spray);
+    qApp->processEvents();
+    const QList<QAction *> sprays = gallery->menu()->actions();
+    QVERIFY2(sprays.size() >= 4 && sprays.first()->isEnabled(),
+             "choosing Spray did not refill the gallery");
+
+    // The Photo category is in the list and is empty, and says why rather
+    // than looking broken (FORMATS §30.1).
+    const int photo = category->findText(QStringLiteral("Photo"));
+    QVERIFY(photo >= 0);
+    category->setCurrentIndex(photo);
+    qApp->processEvents();
+    QCOMPARE(gallery->menu()->actions().size(), 1);
+    QVERIFY(!gallery->menu()->actions().first()->isEnabled());
+    QVERIFY2(gallery->menu()->actions().first()->text().contains(QStringLiteral("bitmap")),
+             qPrintable(gallery->menu()->actions().first()->text()));
+
+    // Pick a brush by clicking the gallery, which is the only way a user has.
+    category->setCurrentIndex(spray);
+    qApp->processEvents();
+    QAction *stars = nullptr;
+    for (QAction *a : gallery->menu()->actions()) {
+        if (a->text() == QStringLiteral("Stars"))
+            stars = a;
+    }
+    QVERIFY2(stars, "the Spray category has no Stars brush");
+    QVERIFY2(!stars->icon().isNull(), "a gallery entry has no stroke preview");
+    stars->trigger();
+    qApp->processEvents();
+    QCOMPARE(canvas->brushName(), QStringLiteral("Stars"));
+
+    // The row's Width is in points and the document is in pixels of 1/96 inch.
+    auto *width = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Width")));
+    QVERIFY2(width, "§7.16 #4's Width is not on the row");
+    width->setText(QStringLiteral("18"));
+    qApp->processEvents();
+    auto *opacity = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Opacity")));
+    QVERIFY2(opacity, "§7.16 #5's Opacity is not on the row");
+    opacity->setText(QStringLiteral("60"));
+    qApp->processEvents();
+    shot(m_w, QStringLiteral("82-brush-row"));
+
+    // Paint. The same freehand drag the Pencil takes, and the difference is
+    // what comes out of it.
+    const QPointF start = screenFor(QPointF(140, 480));
+    QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+    for (int i = 1; i <= 40; ++i) {
+        const qreal x = 140 + i * 9;
+        const qreal y = 480 + 70 * std::sin(i / 5.0);
+        QTest::mouseMove(canvas, screenFor(QPointF(x, y)).toPoint());
+    }
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(500, 480)).toPoint());
+    qApp->processEvents();
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    const Doc::Node *n = Doc::find(ed->doc(), ids.first());
+    QVERIFY(n);
+    QCOMPARE(n->type, Doc::NodeType::Path);
+    QCOMPARE(n->name, QStringLiteral("Brush"));
+    QCOMPARE(n->stroke.brush, QStringLiteral("Stars"));
+    QVERIFY2(qAbs(n->stroke.width - 18 * 96.0 / 72.0) < 0.01,
+             qPrintable(QStringLiteral("the stroke came out %1px wide").arg(n->stroke.width)));
+    QVERIFY(qAbs(n->stroke.paint.alpha - 0.6) < 0.01);
+    QCOMPARE(n->fill.kind, Doc::Paint::None);
+    QVERIFY2(!n->stroke.hairline, "a brush stroke is ink, and a hairline has no width to ink");
+
+    // And the renderer agrees it is a brush stroke rather than a pen one.
+    QVERIFY(Brushes::isBrushStroke(*n, &ed->doc()));
+    QVERIFY(!Brushes::outlineFor(*n, &ed->doc()).isEmpty());
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Stars")), qPrintable(m_w->hintText()));
+    shot(m_w, QStringLiteral("83-brush-stroke"));
+}
+
+void ShellTest::theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->studio()->showPanel(QStringLiteral("Brushes")));
+    qApp->processEvents();
+
+    // Nothing in the panel is a dead widget — read off the panel, so a control
+    // the spec declares and nothing wires shows up here instead of shipping.
+    QStringList inert = m_w->panels()->inertLabels(QStringLiteral("Brushes"));
+    QVERIFY2(inert.isEmpty(),
+             qPrintable(QStringLiteral("the Brushes panel has unwired controls: [%1]")
+                                .arg(inert.join(QStringLiteral(", ")))));
+
+    auto *grid = qobject_cast<BrushGrid *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Gallery")));
+    QVERIFY2(grid, "§10.3's Brushes panel has no gallery");
+    QVERIFY2(grid->count() >= 5, "the Natural Media category came up nearly empty");
+    for (int i = 0; i < grid->count(); ++i)
+        QVERIFY2(!grid->item(i)->icon().isNull(), "a brush thumbnail is blank");
+    shot(m_w, QStringLiteral("84-brushes-panel"));
+
+    // The Search box filters the whole library rather than the open category,
+    // so looking for a brush does not mean picking its drawer first.
+    auto *search = qobject_cast<QLineEdit *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Search")));
+    QVERIFY2(search, "§10.3's Brushes panel has no Search box");
+    search->setText(QStringLiteral("rope")); // Effects, not Natural Media
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+    QCOMPARE(grid->brushAt(0)->name, QStringLiteral("Rope"));
+    search->clear();
+    qApp->processEvents();
+
+    // Clicking a cell with something selected paints it with the brush —
+    // g. 111's "drag a thumbnail onto an object" without the aim.
+    const int id = drawARectangle();
+    QVERIFY(id);
+    ed->setSelection({id});
+    const int charcoal = [grid] {
+        for (int i = 0; i < grid->count(); ++i) {
+            if (grid->brushAt(i)->name == QStringLiteral("Charcoal"))
+                return i;
+        }
+        return -1;
+    }();
+    QVERIFY(charcoal >= 0);
+    QTest::mouseClick(grid->viewport(), Qt::LeftButton, {},
+                      grid->visualItemRect(grid->item(charcoal)).center());
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.brush, QStringLiteral("Charcoal"));
+    QCOMPARE(m_w->canvas()->brushName(), QStringLiteral("Charcoal"));
+    QVERIFY(ed->undoStack()->count() > 0);
+    shot(m_w, QStringLiteral("85-brush-applied"));
+
+    // Add copies the brush in hand into My Brushes with a fresh seed, which is
+    // the one thing a one-button Add can honestly mean (FORMATS §30.8).
+    auto *add = qobject_cast<QAbstractButton *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Add / Delete"),
+                                   QStringLiteral("Add")));
+    auto *remove = qobject_cast<QAbstractButton *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Add / Delete"),
+                                   QStringLiteral("Delete")));
+    QVERIFY2(add && remove, "§10.3's two Brushes buttons are not both there");
+    add->click();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().brushes.size(), 1);
+    const Doc::BrushDef mine = ed->doc().brushes.first();
+    QCOMPARE(mine.category, QStringLiteral("My Brushes"));
+    QCOMPARE(mine.nib, Brushes::byName(Brushes::builtIn(), QStringLiteral("Charcoal"))->nib);
+    QVERIFY2(mine.seed != Brushes::byName(Brushes::builtIn(), QStringLiteral("Charcoal"))->seed,
+             "the copy scatters identically to the brush it came from");
+    QCOMPARE(m_w->canvas()->brushName(), mine.name);
+
+    // A built-in is not the document's to delete from, and it says so.
+    auto *category = qobject_cast<QComboBox *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Category")));
+    QVERIFY(category);
+    category->setCurrentText(QStringLiteral("Natural Media"));
+    qApp->processEvents();
+    grid->select(QStringLiteral("Charcoal"));
+    remove->click();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().brushes.size(), 1);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("built-in")), qPrintable(m_w->hintText()));
+
+    // Yours goes, and undo brings it back with every stroke that named it.
+    category->setCurrentText(QStringLiteral("My Brushes"));
+    qApp->processEvents();
+    grid->select(mine.name);
+    remove->click();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().brushes.size(), 0);
+    ed->undoStack()->undo();
+    QCOMPARE(ed->doc().brushes.size(), 1);
+
+    // And §10.3's Line panel reaches the same engine from the other side:
+    // Calligraphic is a flat nib held at a fixed angle (FORMATS §30.7).
+    ed->setSelection({id});
+    auto *calligraphic = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Line Style"),
+                         QStringLiteral("Calligraphic")));
+    QVERIFY2(calligraphic, "the Line panel has no Calligraphic style");
+    calligraphic->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.brush, QStringLiteral("Calligraphy Flat"));
+    // And Solid puts the pen back: a line style is a choice between seven,
+    // not a pile of them.
+    auto *solid = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Line Style"),
+                         QStringLiteral("Solid")));
+    QVERIFY(solid);
+    solid->click();
+    qApp->processEvents();
+    QVERIFY2(Doc::find(ed->doc(), id)->stroke.brush.isEmpty(),
+             "Solid left the brush on the stroke");
 }
 
 void ShellTest::theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns()
