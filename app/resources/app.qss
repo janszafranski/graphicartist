@@ -1,4 +1,4 @@
-/* just a... GRAPHICartist — application stylesheet.
+/* just a... GRAPHICSartist — application stylesheet.
  *
  * Every token reference is substituted at load time by Tokens.cpp from
  * spec/tokens.json. No colour or metric is written here literally: if a value

@@ -1,4 +1,4 @@
-Bundled fonts — just a... GRAPHICartist
+Bundled fonts — just a... GRAPHICSartist
 ======================================
 
 64 display, poster, serif, script and slab faces that ship inside the binary as

@@ -1386,7 +1386,7 @@ QWidget *MainWindow::buildHintBar()
 
 void MainWindow::setHint(const QString &text)
 {
-    if (qEnvironmentVariableIsSet("GRAPHICARTIST_TRACE_HINTS"))
+    if (qEnvironmentVariableIsSet("GRAPHICSARTIST_TRACE_HINTS"))
         qWarning().noquote() << "hint:" << text;
     if (m_hint)
         m_hint->setText(text);

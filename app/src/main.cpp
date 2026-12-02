@@ -1,19 +1,19 @@
-// just a... GRAPHICartist — native application entry point.
+// just a... GRAPHICSartist — native application entry point.
 //
-//   graphicartist                              open the window
-//   graphicartist --version                    print the version, e.g. 2.611-01
-//   graphicartist --theme dark                 dark theme
-//   graphicartist --tool pencil                start with a tool selected
-//   graphicartist --sample                     open with a drawing in it
-//   graphicartist --mode stopframe             a document mode (§14); with
-//                                             --sample, its animation sample
-//   graphicartist --frame 3                    show frame 3 of an animation
-//   graphicartist --panel Colour               raise a Studio panel
-//   graphicartist --size 1440x900              window size
-//   graphicartist --screenshot out.png         render, save, exit (works headless
-//                                             under QT_QPA_PLATFORM=offscreen)
-//   graphicartist --measure                    print context-toolbar widths as JSON
-//   graphicartist --report                     spec and icon coverage
+//   graphicsartist                              open the window
+//   graphicsartist --version                    print the version, e.g. 2.611-01
+//   graphicsartist --theme dark                 dark theme
+//   graphicsartist --tool pencil                start with a tool selected
+//   graphicsartist --sample                     open with a drawing in it
+//   graphicsartist --mode stopframe             a document mode (§14); with
+//                                              --sample, its animation sample
+//   graphicsartist --frame 3                    show frame 3 of an animation
+//   graphicsartist --panel Colour               raise a Studio panel
+//   graphicsartist --size 1440x900              window size
+//   graphicsartist --screenshot out.png         render, save, exit (works headless
+//                                              under QT_QPA_PLATFORM=offscreen)
+//   graphicsartist --measure                    print context-toolbar widths as JSON
+//   graphicsartist --report                     spec and icon coverage
 //
 // --screenshot and --measure exist so the chrome can be checked in a build
 // without a human looking at it.
@@ -22,6 +22,7 @@
 #include "IconLoader.h"
 #include "BottomDock.h"
 #include "MainWindow.h"
+#include "Migrate.h"
 #include "ModernStyle.h"
 #include "Fonts.h"
 #include "Prefs.h"
@@ -163,7 +164,12 @@ int main(int argc, char **argv)
     QApplication::setApplicationName(QString::fromUtf8(App::kNameAscii));
     QApplication::setApplicationVersion(QString::fromLatin1(App::kVersion));
     QApplication::setOrganizationName(QString::fromUtf8(App::kNameAscii));
-    QApplication::setDesktopFileName(QStringLiteral("graphicartist"));
+    QApplication::setDesktopFileName(QStringLiteral("graphicsartist"));
+    // The application and organisation names are what QStandardPaths builds
+    // the config and data directories out of, so this has to come after them
+    // and before anything reads a preference: it carries those directories
+    // across from the superseded spelling of the name, once (src/Migrate.h).
+    Migrate::legacyDirectories();
 
     QCommandLineParser parser;
     parser.setApplicationDescription(

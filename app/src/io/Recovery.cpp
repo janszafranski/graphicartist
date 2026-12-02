@@ -34,7 +34,7 @@ QString sidecarFor(const QString &snapshot)
 
 QString directory()
 {
-    const QString dir = qEnvironmentVariable("GRAPHICARTIST_RECOVERY_DIR");
+    const QString dir = qEnvironmentVariable("GRAPHICSARTIST_RECOVERY_DIR");
     if (!dir.isEmpty())
         return dir;
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))

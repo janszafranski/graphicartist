@@ -17,7 +17,7 @@
 // them under "Open Recent" would promise something File ▸ Open cannot do.
 namespace Recent {
 
-/** AppConfigLocation/recents.json, or `$GRAPHICARTIST_CONFIG_DIR/recents.json`
+/** AppConfigLocation/recents.json, or `$GRAPHICSARTIST_CONFIG_DIR/recents.json`
  *  when that is set — the same override Prefs::path() takes, so a test and a
  *  side-by-side build get their own. */
 QString path();

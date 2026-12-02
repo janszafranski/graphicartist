@@ -1,6 +1,6 @@
 # Quick Start
 
-Ten minutes in **just a… GRAPHICartist**, from an empty page to a drawing you
+Ten minutes in **just a… GRAPHICSartist**, from an empty page to a drawing you
 have saved and exported. If you have used a vector drawing application before,
 the shape of this will be familiar; the one thing worth reading anyway is
 **The context toolbar**, which is where most of the controls in this

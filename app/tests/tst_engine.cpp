@@ -1,4 +1,4 @@
-// just a... GRAPHICartist — engine tests.
+// just a... GRAPHICSartist — engine tests.
 //
 // The rules these pin are the ones docs/FORMATS.md says were learned the hard
 // way: multiplication order, decompose over reflections, zoomAt holding a
@@ -37,6 +37,7 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "Migrate.h"
 #include "Prefs.h"
 #include "Tokens.h"
 #include "Version.h"
@@ -267,6 +268,7 @@ private slots:
     // version
     void theBuiltVersionIsTheOneInTheVersionFile();
     void everyFileWeWriteNamesTheApplicationTheSameWay();
+    void settingsFollowTheNameButNeverOverwriteSettings();
 
     // geom
     void multiplicationOrderIsNFirst();
@@ -566,7 +568,7 @@ void EngineTest::everyFileWeWriteNamesTheApplicationTheSameWay()
             QJsonDocument::fromJson(parts.value(QStringLiteral("meta.json"))).object();
     QCOMPARE(meta.value(QStringLiteral("application")).toString(), name);
     QCOMPARE(meta.value(QStringLiteral("format")).toString(),
-             QStringLiteral("just-a-graphicartist"));
+             QStringLiteral("just-a-graphicsartist"));
 
     Document d = kitchenSink();
     const QByteArray eps = Eps::write(d, d.pages.at(0).rect(), nullptr);
@@ -577,6 +579,46 @@ void EngineTest::everyFileWeWriteNamesTheApplicationTheSameWay()
     const QByteArray header = eps.left(eps.indexOf("%%LanguageLevel"));
     QVERIFY2(!header.contains(QString(QChar(0x2026)).toUtf8()),
              "a UTF-8 ellipsis reached the EPS header");
+}
+
+// The name is also a directory name — QStandardPaths builds the config and
+// data directories out of it — so correcting the spelling on 2026-12-02 moved
+// a directory with preferences, the recent list and the crash snapshots in it.
+// Migrate carries it across, and the only way that can go wrong is by carrying
+// it over settings that are already there, so that is what is tested. The real
+// locations are not: a test must not be able to reach the user's own settings.
+void EngineTest::settingsFollowTheNameButNeverOverwriteSettings()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString legacy = dir.filePath(QStringLiteral("old"));
+    const QString current = dir.filePath(QStringLiteral("new/nested"));
+
+    // Nothing to carry: no old directory, and no new one invented for it.
+    QVERIFY(!Migrate::moveDirectory(legacy, current));
+    QVERIFY(!QFileInfo::exists(current));
+
+    QVERIFY(QDir().mkpath(legacy));
+    QFile prefs(QDir(legacy).filePath(QStringLiteral("preferences.json")));
+    QVERIFY(prefs.open(QIODevice::WriteOnly));
+    prefs.write("{\"theme\":\"dark\"}");
+    prefs.close();
+
+    // Carried, intermediate directories and all.
+    QVERIFY(Migrate::moveDirectory(legacy, current));
+    QVERIFY(!QFileInfo::exists(legacy));
+    QFile moved(QDir(current).filePath(QStringLiteral("preferences.json")));
+    QVERIFY(moved.open(QIODevice::ReadOnly));
+    QCOMPARE(moved.readAll(), QByteArray("{\"theme\":\"dark\"}"));
+    moved.close();
+
+    // And a second run does not do it again, nor would a first run on a
+    // machine that already has settings under the new name: the one thing
+    // worse than losing the old preferences is losing the new ones.
+    QVERIFY(QDir().mkpath(legacy));
+    QVERIFY(!Migrate::moveDirectory(legacy, current));
+    QVERIFY(QFileInfo(legacy).isDir());
+    QVERIFY(QFileInfo::exists(QDir(current).filePath(QStringLiteral("preferences.json"))));
 }
 
 // ------------------------------------------------------------------- geom ---

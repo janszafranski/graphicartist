@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* just a... GRAPHICartist — icon set builder.
+/* just a... GRAPHICSartist — icon set builder.
  *
  * Every icon in assets/icons/ is generated from the geometry table below.
  * The table IS the source of truth: edit it, re-run `node tools/build-icons.mjs`,

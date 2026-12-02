@@ -163,7 +163,7 @@ must decide what it can read from `schema`, which is an integer, and must never
 branch on `appVersion`. Two builds of the same schema are interchangeable.
 
 The same goes for `format`, which the 2026-12-02 rename changed to
-`just-a-graphicartist`: it is a provenance stamp and **nothing reads it**, so a
+`just-a-graphicsartist`: it is a provenance stamp and **nothing reads it**, so a
 file written by an older build opens unchanged. The **extension stays `.jai`**.
 An extension is a compatibility promise rather than branding — every document
 already saved is named with it, and the reader is still `app/src/io/Jai.*`,
@@ -2082,7 +2082,7 @@ depending on who opened it.
 ### 25.2 The file
 
 `AppConfigLocation/preferences.json`, overridable with
-`GRAPHICARTIST_CONFIG_DIR` — which is what lets the suite run against a
+`GRAPHICSARTIST_CONFIG_DIR` — which is what lets the suite run against a
 temporary directory instead of the settings of whoever is running it. Written
 through `QSaveFile`, so an interrupted write leaves yesterday's preferences
 rather than half of today's.
@@ -2171,7 +2171,7 @@ back work the application lost **without ever being mistaken for your own
 save**.
 
 - An autosave goes to its **own file** in a recovery directory
-  (`AppDataLocation/recovery`, overridable with `GRAPHICARTIST_RECOVERY_DIR`),
+  (`AppDataLocation/recovery`, overridable with `GRAPHICSARTIST_RECOVERY_DIR`),
   never to the document's path. So an autosave of a file you had opened and
   changed your mind about, or had not saved yet, cannot overwrite anything.
 - The snapshot is a **whole `.jai`** written by `Jai::write`, not a diff. It

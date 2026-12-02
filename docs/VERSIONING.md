@@ -46,8 +46,8 @@ else in the file. Everything else reads it:
 | --- | --- |
 | `app/CMakeLists.txt` | reads the file, refuses to configure if it is malformed, and defines `APP_VERSION` for every target |
 | `app/src/Version.h` | `App::kVersion`; `#error`s if the define is missing, so a build cannot silently report an empty version |
-| `graphicartist --version` | prints it |
-| `graphicartist --report` | first line |
+| `graphicsartist --version` | prints it |
+| `graphicsartist --report` | first line |
 | `.jai` `meta.json` | `appVersion`, as a breadcrumb for whoever opens a file that misbehaves |
 | `docs/` | this file; nothing else quotes a version number |
 

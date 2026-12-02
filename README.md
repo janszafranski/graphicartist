@@ -1,4 +1,4 @@
-# just a... GRAPHICartist
+# just a... GRAPHICSartist
 
 A vector drawing and illustration application, rebuilt from the ground up as a
 clean-room reimplementation of the feature set and working style of Serif
@@ -20,13 +20,21 @@ export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
 
 ## Naming
 
-The app is **just a... GRAPHICartist**. Jan's instruction of 2026-12-02
-(JAN-127) names it that, superseding both the working name "just a...
-ILLUSTRATION" and the "just a... GRAPHICSapp" recorded on 2026-11-29 as the
-name to rename *to*. The sweep was done in one commit rather than held to the
-end of the project, so there is no second name in flight: the product string,
-every document, the mockups, the binary (`graphicartist`) and the
-`GRAPHICARTIST_*` environment variables all read the same name.
+The app is **just a... GRAPHICSartist**. The rename plan Jan agreed on
+2026-11-30 renames **just a... DRAWmaster** to this, superseding both the
+working name "just a... ILLUSTRATION" and the "just a... GRAPHICSapp" recorded
+on 2026-11-29 as the name to rename *to*. The sweep was done in one commit
+rather than held to the end of the project, so there is no second name in
+flight: the product string, every document, the mockups, the binary
+(`graphicsartist`) and the `GRAPHICSARTIST_*` environment variables all read
+the same name.
+
+The sweep of 2026-12-02 landed on "just a... GRAPHICartist" first — one letter
+short, matching how the name was typed in JAN-145 rather than how it is spelled
+— and so did the check that was written to hold it. JAN-147 corrected both, and
+`tools/check-app-name.mjs` now fails on the spelling without the S as well as
+on the two names before it. One directory still answers to that spelling, and
+`app/src/Migrate.cpp` carries it forward: see **Settings on disk** below.
 
 Two things deliberately keep the old initials, because they are surfaces on
 disk rather than names on a screen:
@@ -37,8 +45,30 @@ disk rather than names on a screen:
 - `app/src/io/Jai.*`, which is named after the extension it reads and writes.
 
 `meta.json`'s `format` field inside a `.jai` *does* change, to
-`just-a-graphicartist`. Nothing reads it — it is a provenance stamp — so a file
-written by an older build opens unchanged.
+`just-a-graphicsartist`. Nothing reads it — it is a provenance stamp, written
+by `Jai::write` and never looked at by `Jai::read`, which is checked rather
+than assumed — so a file written by an older build opens unchanged.
+
+### Settings on disk
+
+`App::kNameAscii` is also a directory name: `QStandardPaths` builds the
+configuration and data directories out of it, and `preferences.json`,
+`recents.json` and the recovery snapshots live there. A rename therefore moves
+a person's settings out from under them, and the application comes up looking
+factory-fresh — nothing lost, nothing found.
+
+So the directory follows the name, and `Migrate::legacyDirectories()`
+(`app/src/Migrate.cpp`) renames the old directory onto the new one on the first
+run of a build carrying the new name. It moves only into an absence: a
+directory already under the new name means settings have been written there,
+and a half-merge of two sets of preferences is worse than leaving the old copy
+to be looked at by hand. That is the one place in `app/` allowed to spell the
+superseded name, and `tools/check-app-name.mjs` allows it only on a line naming
+the constant it is held in.
+
+The suite's Python `DRAWmaster` took the other option for the same problem —
+`QSettings(ORG, 'DRAWmaster')` kept its old key, with a comment saying why —
+because there a *key* is invisible, while here it is a path the user can see.
 
 ## Versioning
 
@@ -162,7 +192,7 @@ Or by hand:
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build app/build
-./app/build/graphicartist
+./app/build/graphicsartist
 ```
 
 The spec and the whole icon set are compiled into the binary, so it runs from
@@ -172,14 +202,14 @@ anywhere once built. Re-run the two spec builds and rebuild whenever
 Useful flags:
 
 ```
-./app/build/graphicartist --theme dark
-./app/build/graphicartist --tool pencil
-./app/build/graphicartist --sample                 # open with a drawing in it
-./app/build/graphicartist --panel Colour           # raise a Studio panel
-./app/build/graphicartist --list-tools
-./app/build/graphicartist --report                 # spec and icon coverage
-./app/build/graphicartist --measure                # context-toolbar widths, as JSON
-QT_QPA_PLATFORM=offscreen ./app/build/graphicartist --screenshot shot.png
+./app/build/graphicsartist --theme dark
+./app/build/graphicsartist --tool pencil
+./app/build/graphicsartist --sample                 # open with a drawing in it
+./app/build/graphicsartist --panel Colour           # raise a Studio panel
+./app/build/graphicsartist --list-tools
+./app/build/graphicsartist --report                 # spec and icon coverage
+./app/build/graphicsartist --measure                # context-toolbar widths, as JSON
+QT_QPA_PLATFORM=offscreen ./app/build/graphicsartist --screenshot shot.png
 ```
 
 `--screenshot` works with no display, which is how the chrome is checked
@@ -197,7 +227,7 @@ of the code.
 ctest --test-dir app/build --output-on-failure   # or tools/run-app.sh --check
 ```
 
-Set `GRAPHICARTIST_SHOT_DIR` and it photographs each state it drives the window
+Set `GRAPHICSARTIST_SHOT_DIR` and it photographs each state it drives the window
 through, popups composited in, so the assertions can be looked at as well as
 read. Without the variable it writes nothing.
 

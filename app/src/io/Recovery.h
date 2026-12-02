@@ -55,7 +55,7 @@ struct Orphan
 };
 
 /** The recovery directory: AppDataLocation/recovery, or
- *  GRAPHICARTIST_RECOVERY_DIR when it is set. */
+ *  GRAPHICSARTIST_RECOVERY_DIR when it is set. */
 QString directory();
 
 /** Whether @a lockPath belongs to a session that is no longer running.

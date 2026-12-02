@@ -73,7 +73,7 @@ QString path()
 {
     // The override exists for the test, and for running two builds side by
     // side without one inheriting the other's settings.
-    const QString dir = qEnvironmentVariable("GRAPHICARTIST_CONFIG_DIR");
+    const QString dir = qEnvironmentVariable("GRAPHICSARTIST_CONFIG_DIR");
     if (!dir.isEmpty())
         return QDir(dir).filePath(QStringLiteral("preferences.json"));
     return QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))

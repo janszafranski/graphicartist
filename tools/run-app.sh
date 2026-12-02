@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# just a... GRAPHICartist — build and run.
+# just a... GRAPHICSartist — build and run.
 #
 #   tools/run-app.sh                 build if needed, then open the window
 #   tools/run-app.sh --theme dark    arguments are passed to the binary
@@ -68,8 +68,8 @@ case "$mode" in
         ;;
     shots)
         mkdir -p "$shots"
-        QT_QPA_PLATFORM=offscreen GRAPHICARTIST_SHOT_DIR="$shots" ./app/build/tst_shell
-        QT_QPA_PLATFORM=offscreen ./app/build/graphicartist \
+        QT_QPA_PLATFORM=offscreen GRAPHICSARTIST_SHOT_DIR="$shots" ./app/build/tst_shell
+        QT_QPA_PLATFORM=offscreen ./app/build/graphicsartist \
             --theme dark --tool node --screenshot "$shots/08-dark-theme.png"
         echo "wrote $(ls -1 "$shots" | wc -l) frames to $shots"
         ;;
@@ -79,6 +79,6 @@ case "$mode" in
             echo "Try: tools/run-app.sh --check   or   tools/run-app.sh --shots out/" >&2
             exit 1
         fi
-        exec ./app/build/graphicartist "$@"
+        exec ./app/build/graphicsartist "$@"
         ;;
 esac

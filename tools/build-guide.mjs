@@ -34,7 +34,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = resolve(ROOT, 'docs/guide');
 const OUT = resolve(ROOT, 'assets/help');
 
-const NAME = 'just a… GRAPHICartist';
+const NAME = 'just a… GRAPHICSartist';
 
 /* ---------------------------------------------------------------- inline --- */
 

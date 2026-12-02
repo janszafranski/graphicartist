@@ -33,7 +33,14 @@ constexpr const char *kVersion = APP_VERSION;
 //     turns into a *directory*, and an ellipsis in a path is a trap.
 //
 // Both are UTF-8 `char *` rather than QString so this header stays Qt-free.
-constexpr const char *kName = "just a… GRAPHICartist";
-constexpr const char *kNameAscii = "just a... GRAPHICartist";
+//
+// kNameAscii is also the name of a *directory*, so the 2026-12-02 correction
+// of the spelling moved one: preferences.json, recents.json and the recovery
+// snapshots all live under it. Keeping the old spelling here to keep the path
+// would have left the superseded name on disk for good, so the directory
+// moves with the name and Migrate::legacyDirectories() (src/Migrate.h)
+// carries the old one across on the first run instead.
+constexpr const char *kName = "just a… GRAPHICSartist";
+constexpr const char *kNameAscii = "just a... GRAPHICSartist";
 
 } // namespace App

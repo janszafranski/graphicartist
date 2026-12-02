@@ -39,7 +39,7 @@ ${Object.entries(cats)
 writeFileSync(
   join(DIR, "contact-sheet.html"),
   `<!doctype html><html lang="en"><meta charset="utf-8">
-<title>just a… GRAPHICartist — icon contact sheet</title>
+<title>just a… GRAPHICSartist — icon contact sheet</title>
 <link rel="stylesheet" href="../../mockups/tokens.css">
 <style>
   body{margin:0;font:11px/1.4 var(--font-ui);display:grid;grid-template-columns:1fr 1fr}
