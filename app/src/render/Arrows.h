@@ -32,4 +32,14 @@ struct Tip
  *  or a closed path, one pair per open subpath otherwise. */
 QVector<Tip> tips(const Doc::Node &n);
 
+/** Every head @a n carries, placed, as one filled path in local space — empty
+ *  when it carries none.
+ *
+ *  The renderer draws arrowheads this way and so does every exporter. SVG's
+ *  `marker-start`/`marker-end` are a shorter way to say it, but they are only
+ *  drawn on an element that has a stroke, and a brush stroke has none — its ink
+ *  is a fill (FORMATS §30.6). One geometric answer is what keeps a brushed
+ *  arrow on the screen, in the SVG, in the EPS and in the PDF. */
+QPainterPath outline(const Doc::Node &n);
+
 } // namespace Arrows

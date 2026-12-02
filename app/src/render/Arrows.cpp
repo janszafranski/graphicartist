@@ -155,4 +155,31 @@ QVector<Tip> tips(const Node &n)
     return out;
 }
 
+QPainterPath outline(const Node &n)
+{
+    QPainterPath out;
+    if (n.stroke.startArrow == Arrow::None && n.stroke.endArrow == Arrow::None)
+        return out;
+    if (n.stroke.paint.kind == Paint::None)
+        return out;
+    const qreal w = n.stroke.hairline ? 1.0 : n.stroke.width;
+    if (w <= 0)
+        return out;
+    out.setFillRule(Qt::WindingFill);
+    for (const Tip &t : tips(n)) {
+        const Arrow which = t.start ? n.stroke.startArrow : n.stroke.endArrow;
+        if (which == Arrow::None)
+            continue;
+        const QPainterPath head = path(which, w);
+        if (head.isEmpty())
+            continue;
+        // Rotate the head's +X axis onto the outward tangent, then move it to
+        // the end point — in that order, which is what Geom::mul says.
+        out.addPath(Geom::mul(Geom::translate(t.at.x(), t.at.y()),
+                              Geom::rotate(qRadiansToDegrees(t.radians)))
+                            .map(head));
+    }
+    return out;
+}
+
 } // namespace Arrows
