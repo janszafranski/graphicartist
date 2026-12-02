@@ -404,13 +404,35 @@ QPainterPath outlineFor(const Node &n, const QPainterPath &spine, const Document
 
 qreal reach(const BrushDef &b)
 {
-    // Half of the longest the nib can get — a stamp is rotated, so its length
-    // along the stroke can end up across it — grown by the size jitter, plus
-    // everything that moves a stamp sideways. The chisel's own slant is the
-    // 0.8 half-width in `strip()`.
-    const qreal nib = qMax(qreal(1), b.aspect) * (1.0 + qMax(qreal(0), b.sizeJitter)) / 2.0;
-    const qreal slant = b.nib == BrushDef::Nib::Chisel ? 0.4 : 0.0;
-    return nib + slant + qAbs(b.scatter) + qAbs(b.wave);
+    // How far the nib's own outline can get from the point it is stamped on,
+    // as a multiple of the width. A stamp is rotated — by the tangent, by the
+    // brush's angle, by the angle jitter — so this has to be the furthest
+    // point of the nib in *any* direction, which for a nib with corners is a
+    // corner and not the middle of a side. Half the longest side would be
+    // right only for a nib that is a circle or a diamond.
+    const qreal hl = qMax(qreal(0), b.aspect) / 2.0; // half the nib along the stroke
+    const qreal hw = 0.5;                            // and half of it across
+    qreal nib = 0;
+    switch (b.nib) {
+    case BrushDef::Nib::Round:
+    case BrushDef::Nib::Diamond:
+        // An ellipse's semi-major axis and a diamond's vertex are both on an
+        // axis, so neither reaches past the longer of the two half-extents.
+        nib = qMax(hl, hw);
+        break;
+    case BrushDef::Nib::Chisel:
+        // Sheared along the stroke by the 0.8 half-width in `strip()`, so the
+        // corner it carries is that much further out.
+        nib = std::hypot(hl + 0.4, hw);
+        break;
+    case BrushDef::Nib::Square:
+    case BrushDef::Nib::Star:
+        nib = std::hypot(hl, hw);
+        break;
+    }
+    // The size jitter scales the whole stamp, so it scales the corner too.
+    nib *= 1.0 + qMax(qreal(0), b.sizeJitter);
+    return nib + qAbs(b.scatter) + qAbs(b.wave);
 }
 
 qreal reachFor(const Node &n, const Document *d)

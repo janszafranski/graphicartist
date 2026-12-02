@@ -5933,18 +5933,29 @@ QPainterPath spine(qreal length)
 
 /** How tall the ink is in a thin column at @a x — the stroke's width *there*,
  *  which is the only way to see a taper or a scatter. Sampled, because a
- *  QPainterPath has no such thing as a width. */
-qreal inkHeightAt(const QPainterPath &ink, qreal x, qreal span = 400, int samples = 801)
+ *  QPainterPath has no such thing as a width.
+ *
+ *  The column is scanned over the ink's own bounding rect at @a step, so the
+ *  answer is good to @a step whatever the stroke's size: a fixed number of
+ *  samples over a fixed span measures a 16px stroke to the nearest pixel,
+ *  which is not enough to tell a stroke of the width asked for from one a
+ *  pixel under it. `contains()` excludes the boundary, so the error is one
+ *  step at each edge and never more. */
+qreal inkHeightAt(const QPainterPath &ink, qreal x, qreal step = 0.05)
 {
-    qreal top = span, bottom = -span;
-    for (int i = 0; i < samples; ++i) {
-        const qreal y = -span + 2 * span * i / (samples - 1);
-        if (ink.contains(QPointF(x, y))) {
-            top = qMin(top, y);
-            bottom = qMax(bottom, y);
-        }
+    const QRectF box = ink.boundingRect();
+    if (box.isEmpty())
+        return 0.0;
+    qreal top = 0, bottom = 0;
+    bool any = false;
+    for (qreal y = box.top(); y <= box.bottom(); y += step) {
+        if (!ink.contains(QPointF(x, y)))
+            continue;
+        top = any ? qMin(top, y) : y;
+        bottom = any ? qMax(bottom, y) : y;
+        any = true;
     }
-    return bottom < top ? 0.0 : bottom - top;
+    return any ? bottom - top : 0.0;
 }
 
 /** How many separate stamps went into @a ink. `QPainterPath` counts a MoveTo
