@@ -14,9 +14,11 @@
 // nothing will look in again. Nothing is lost, but nothing is found either,
 // which is the worse failure of the two because it looks like working.
 //
-// The 2026-12-02 correction of GRAPHICartist to GRAPHICSartist is exactly that
-// case, and this is the answer to it: the directory moves with the name, once,
-// on the first run of a build that carries the new one.
+// The 2026-12-02 correction of the product name — one letter, added back into
+// it — is exactly that case, and this is the answer to it: the directory moves
+// with the name, once, on the first run of a build that carries the new one.
+// The superseded spelling itself is written down in Migrate.cpp and nowhere
+// else, which is the only place the name check permits it.
 namespace Migrate {
 
 /** Move the directories of the superseded spelling onto the current ones.
