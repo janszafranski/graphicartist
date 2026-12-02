@@ -20,7 +20,9 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
+#include "DocWidgets.h"
 #include "doc/Anim.h"
+#include "doc/Brushes.h"
 #include "doc/Editor.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
@@ -3094,7 +3096,11 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         s.hairline = false;
         canvas->setStrokeStyle(s);
     });
-    onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
+    // Object opacity — except on the Brush row, where §7.16 #5's Opacity is
+    // the brush's own paint and not the object's. One label, two rows, two
+    // meanings, and the spec says which is which.
+    if (rowTool != QLatin1String("brush"))
+        onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
     // §7's Fill Type drop-down, where a row has one: the gradient kinds.
     if (auto *fillType = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")))) {
         connect(fillType, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
@@ -3188,9 +3194,13 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onPick("Creation Mode", "Smart", [canvas] { canvas->setPenMode(CanvasView::PenMode::Smart); });
     onPick("Creation Mode", "Line", [canvas] { canvas->setPenMode(CanvasView::PenMode::Line); });
 
-    // --- the Pencil's fitting (§7.4) ---
+    // --- the Pencil's fitting (§7.4), and the Brush's, which is the same ---
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
+
+    // --- §7.16's Brush row ---
+
+    wireBrushRow(rowTool);
 
     // --- §8's Stencil overlay (g. 138) ---
     // The same two commands the object bar carries, which is the §9 rule the
@@ -3409,6 +3419,122 @@ void MainWindow::syncEffectsRow()
         b->setEnabled(!stack.isEmpty());
 
     m_syncingRow = false;
+}
+
+// ------------------------------------------------------ the brush row (§7.16) ---
+
+void MainWindow::wireBrushRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("brush"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Brush Category")))) {
+        box->clear();
+        box->addItems(Brushes::panelCategories());
+        box->setCurrentText(m_brushCategory);
+        connect(box, &QComboBox::currentTextChanged, this,
+                [this](const QString &name) { syncBrushRow(name); });
+    }
+
+    // #4's Width is in points and the document is in pixels of 1/96 inch, so
+    // this is a conversion and not a copy — the same arithmetic the Line
+    // panel's own Width field does.
+    if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Width")))) {
+        edit->setText(QString::number(Geom::toUnit(canvas->brushWidth(), Geom::Unit::Pt), 'f', 1));
+        connect(edit, &QLineEdit::textChanged, this, [canvas](const QString &text) {
+            bool ok = false;
+            const qreal pt = text.toDouble(&ok);
+            if (ok)
+                canvas->setBrushWidth(Geom::fromUnit(pt, Geom::Unit::Pt));
+        });
+    }
+    if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Opacity")))) {
+        edit->setText(QString::number(qRound(canvas->brushOpacity())));
+        connect(edit, &QLineEdit::textChanged, this, [canvas](const QString &text) {
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (ok)
+                canvas->setBrushOpacity(v);
+        });
+    }
+
+    // #6's Pressure Profile reads the Pressure panel, which is §G's work.
+    // Deliberately not wired to the brush's own taper: a taper is a property
+    // of the brush and the same on every stroke drawn with it, so a profile
+    // that silently meant "taper" would be a control that looked like it did
+    // something else (FORMATS §30.9).
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Pressure Profile")))) {
+        box->setToolTip(tr("Pressure Profile — the Pressure panel is not implemented yet "
+                           "(FEATURE-PARITY §G). A brush's taper is its own, not a profile "
+                           "(FORMATS §30.9)"));
+    }
+
+    // #8's Repeat maps a brush *bitmap* along the stroke, and every brush here
+    // is geometry (FORMATS §30.1). It says so rather than doing something else.
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Repeat")))) {
+        connect(box, &QComboBox::currentTextChanged, this, [this](const QString &name) {
+            setHint(tr("Repeat — \"%1\" maps a brush bitmap along the stroke, and these "
+                       "brushes are geometry (FORMATS §30.1)")
+                            .arg(name));
+        });
+    }
+
+    syncBrushRow(m_brushCategory);
+}
+
+void MainWindow::syncBrushRow(const QString &category)
+{
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+    m_brushCategory = category;
+
+    auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Brush")));
+    if (!gallery)
+        return;
+
+    const QVector<Doc::BrushDef> shown =
+            Brushes::forCategory(m_editor->doc(), m_brushCategory);
+    QMenu *menu = gallery->menu();
+    if (!menu) {
+        menu = new QMenu(gallery);
+        gallery->setMenu(menu);
+    }
+    menu->clear();
+    if (shown.isEmpty()) {
+        // An empty category is a real answer for two of the eight, and which
+        // two it is matters: Photo has no brushes because a photo brush stamps
+        // a bitmap, and the other two are empty until the drawing fills them.
+        QAction *why = menu->addAction(
+                m_brushCategory == QLatin1String("Photo")
+                        ? tr("Photo brushes stamp a bitmap — these are geometry")
+                        : tr("Nothing in %1 yet").arg(m_brushCategory));
+        why->setEnabled(false);
+        gallery->setText(tr("—"));
+        return;
+    }
+    for (const Doc::BrushDef &b : shown) {
+        QAction *a = menu->addAction(b.name);
+        a->setIcon(QIcon(BrushGrid::thumbnail(b, 20, devicePixelRatioF())));
+        const QString name = b.name;
+        connect(a, &QAction::triggered, this, [this, name] {
+            m_canvas->setBrush(name);
+            syncBrushRow(m_brushCategory);
+            setHint(tr("Brush — %1").arg(name));
+        });
+    }
+
+    // The button shows what the tool will actually draw with, which is not
+    // always something in the category being browsed.
+    const QString active = canvas->brushName();
+    gallery->setText(active);
+    if (const Doc::BrushDef *b = Brushes::resolve(active, &m_editor->doc()))
+        gallery->setIcon(QIcon(BrushGrid::thumbnail(*b, 20, devicePixelRatioF())));
 }
 
 // ------------------------------------------------------------- blends (§H) ---

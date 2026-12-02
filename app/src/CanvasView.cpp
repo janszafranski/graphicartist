@@ -3,6 +3,7 @@
 #include "Prefs.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "doc/Brushes.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "doc/Anim.h"
@@ -250,6 +251,7 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("zoom"), Mode::Zoom},
         {QStringLiteral("straight-line"), Mode::Line},
         {QStringLiteral("pencil"), Mode::Pencil},
+        {QStringLiteral("brush"), Mode::Brush},
         {QStringLiteral("pen"), Mode::Pen},
         {QStringLiteral("b-spline"), Mode::Pen},
         {QStringLiteral("fill"), Mode::Fill},
@@ -285,6 +287,7 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Shape:
     case Mode::Line:
     case Mode::Pencil:
+    case Mode::Brush:
     case Mode::Pen:
     case Mode::Picture:
     case Mode::Crop:
@@ -316,6 +319,34 @@ void CanvasView::setStrokeStyle(const Stroke &s)
 {
     m_stroke = s;
     update();
+}
+
+// ----------------------------------------------------- the Brush tool (§7.16) ---
+
+void CanvasView::setBrush(const QString &name)
+{
+    m_brush = name;
+}
+
+QString CanvasView::brushName() const
+{
+    // Resolved on read rather than defaulted in the member, so the fallback is
+    // the library's own first brush even if the library changes — and so a
+    // name the document has lost does not silently become the plain pen while
+    // the Brush tool is the active one.
+    if (!m_brush.isEmpty() && Brushes::resolve(m_brush, &m_editor->doc()))
+        return m_brush;
+    return Brushes::defaultName();
+}
+
+void CanvasView::setBrushWidth(qreal px)
+{
+    m_brushWidth = qBound(0.1 * 96.0 / 72.0, px, 200.0 * 96.0 / 72.0);
+}
+
+void CanvasView::setBrushOpacity(qreal percent)
+{
+    m_brushOpacity = qBound(0.0, percent, 100.0) / 100.0;
 }
 
 // ---------------------------------------------------- gradients on canvas ---
@@ -1322,7 +1353,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
-    if (m_mode == Mode::Pencil) {
+    if (m_mode == Mode::Pencil || m_mode == Mode::Brush) {
         m_freehand = {doc};
         m_drag = Drag::Freehand;
         return;
@@ -1971,9 +2002,15 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 
     case Drag::Freehand: {
         if (m_freehand.size() > 1) {
+            // One drag, two tools. The Brush draws the same fitted curve the
+            // Pencil does and differs in what it hangs on it: a brush name and
+            // the Brush row's own width and opacity (§7.16). Fitting it twice
+            // in two places is how the two would end up disagreeing about what
+            // a smooth stroke is.
+            const bool brushing = m_mode == Mode::Brush;
             Node n;
             n.type = NodeType::Path;
-            n.name = QStringLiteral("Pencil");
+            n.name = brushing ? QStringLiteral("Brush") : QStringLiteral("Pencil");
             const QPointF first = m_freehand.first();
             n.t = Geom::translate(first.x(), first.y());
             // Curve fitting, not a polyline of samples: the Smoothness slider
@@ -1986,6 +2023,15 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             n.cmds = Curve::fitFreehand(local, m_smoothness);
             n.fill = Paint::none();
             n.stroke = m_stroke;
+            if (brushing) {
+                n.stroke.brush = brushName();
+                n.stroke.hairline = false;
+                n.stroke.width = m_brushWidth;
+                n.stroke.dash.clear(); // a dash is the pen's, and the pen is not drawing
+                if (n.stroke.paint.kind == Paint::None)
+                    n.stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+                n.stroke.paint.alpha = m_brushOpacity;
+            }
             // §K's Tablet page. A mouse reports no pressure at all, and
             // penPressure() says so with -1 rather than with 0 — which would
             // be the lightest possible touch and would make every
@@ -1996,13 +2042,16 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                     : Prefs::widthFactor(Prefs::current(), pressure);
             if (!qFuzzyCompare(factor, 1.0) && !n.stroke.hairline)
                 n.stroke.width = qMax(qreal(0.05), n.stroke.width * factor);
-            m_editor->addNode(n, QStringLiteral("Pencil"));
+            m_editor->addNode(n, n.name);
+            const QString what = brushing ? QStringLiteral("%1 brush").arg(brushName()) : n.name;
             hint(pressure < 0
-                         ? QStringLiteral("Pencil — %1 samples fitted to %2 nodes")
+                         ? QStringLiteral("%1 — %2 samples fitted to %3 nodes")
+                                   .arg(what)
                                    .arg(m_freehand.size())
                                    .arg(n.cmds.size())
-                         : QStringLiteral("Pencil — %1 samples fitted to %2 nodes, width ×%3 "
-                                          "at %4% pressure")
+                         : QStringLiteral("%1 — %2 samples fitted to %3 nodes, width ×%4 "
+                                          "at %5% pressure")
+                                   .arg(what)
                                    .arg(m_freehand.size())
                                    .arg(n.cmds.size())
                                    .arg(factor, 0, 'f', 2)

@@ -2,6 +2,7 @@
 
 #include "IconLoader.h"
 #include "Tokens.h"
+#include "doc/Brushes.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "render/Scene.h"
@@ -506,6 +507,91 @@ void StencilGrid::setStencils(const QVector<Doc::StencilDef> &stencils)
         }
         item->setIcon(QIcon(pm));
     }
+}
+
+// ----------------------------------------------------------- brush gallery ---
+
+BrushGrid::BrushGrid(int cell, QWidget *parent)
+    : QListWidget(parent)
+    , m_cell(qBound(24, cell, 96))
+{
+    setViewMode(QListView::IconMode);
+    setFlow(QListView::LeftToRight);
+    setWrapping(true);
+    setResizeMode(QListView::Adjust);
+    setMovement(QListView::Static);
+    setIconSize(QSize(m_cell, m_cell));
+    setGridSize(QSize(m_cell + 10, m_cell + 10));
+    setSpacing(2);
+    setUniformItemSizes(true);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setMinimumHeight(m_cell * 2 + 16);
+    setWordWrap(false);
+
+    connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (const Doc::BrushDef *b = brushAt(row(item)))
+            Q_EMIT brushChosen(*b);
+    });
+}
+
+const Doc::BrushDef *BrushGrid::brushAt(int index) const
+{
+    if (index < 0 || index >= m_brushes.size())
+        return nullptr;
+    return &m_brushes.at(index);
+}
+
+const Doc::BrushDef *BrushGrid::chosen() const
+{
+    return brushAt(currentRow());
+}
+
+void BrushGrid::select(const QString &name)
+{
+    for (int i = 0; i < m_brushes.size(); ++i) {
+        if (m_brushes.at(i).name == name) {
+            setCurrentRow(i);
+            return;
+        }
+    }
+}
+
+QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr)
+{
+    const qreal ratio = dpr > 0 ? dpr : 1.0;
+    QPixmap pm(QSize(cell, cell) * ratio);
+    pm.setDevicePixelRatio(ratio);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0x1b, 0x20, 0x26));
+    p.drawPath(Brushes::preview(b, cell, cell));
+    return pm;
+}
+
+void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes)
+{
+    // An unchanged list is left alone: the panels sync on every document
+    // change, including every frame of a drag, and every thumbnail here is a
+    // whole stroke built stamp by stamp.
+    if (brushes == m_brushes && count() == brushes.size())
+        return;
+    const QString was = currentRow() >= 0 && currentRow() < m_brushes.size()
+            ? m_brushes.at(currentRow()).name
+            : QString();
+    m_brushes = brushes;
+
+    clear();
+    for (const Doc::BrushDef &b : brushes) {
+        auto *item = new QListWidgetItem(QString(), this);
+        item->setToolTip(b.category.isEmpty() ? b.name
+                                              : QStringLiteral("%1 — %2").arg(b.name, b.category));
+        item->setData(Qt::UserRole, b.name);
+        item->setIcon(QIcon(thumbnail(b, m_cell, devicePixelRatioF())));
+    }
+    if (!was.isEmpty())
+        select(was);
 }
 
 // ------------------------------------------------------------ anchor pad ---

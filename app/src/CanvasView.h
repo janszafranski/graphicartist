@@ -199,9 +199,33 @@ public:
     void setCropMode(CropMode m) { m_cropMode = m; }
     CropMode cropMode() const { return m_cropMode; }
 
-    /** The Pencil tool's Smoothness slider, 0–100 (§7.4). */
+    /** The Pencil tool's Smoothness slider, 0–100 (§7.4). The Brush carries
+     *  the same control and the same value: both are freehand curve fitting,
+     *  and two sliders that meant the same thing would be two to keep in step
+     *  (§7.16 #7). */
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
+
+    // --------------------------------------------- the Brush tool (§7.16) ---
+
+    /** Which brush the Brush tool draws with, and what the Line panel's Brush
+     *  Stroke style applies — a name, resolved against the built-in library
+     *  and the document's own My Brushes (FORMATS §30.5). */
+    void setBrush(const QString &name);
+    /** Never empty: a name nothing resolves answers the library's first brush,
+     *  so the Brush tool always has one to draw with. */
+    QString brushName() const;
+
+    /** §7.16 #4's Width, in document pixels. Kept apart from the pen's own
+     *  width on purpose: a brush is used at a scale a line is not, and a
+     *  shared number would make switching tools resize both. */
+    void setBrushWidth(qreal px);
+    qreal brushWidth() const { return m_brushWidth; }
+
+    /** §7.16 #5's Opacity, 0–100. Applies to the stroke's paint, which is the
+     *  same place a gradient's own alpha lives (FORMATS §13.2). */
+    void setBrushOpacity(qreal percent);
+    qreal brushOpacity() const { return m_brushOpacity * 100; }
 
     // ------------------------------------------------- the object bar (§9) ---
     // A small bar under the selection holding at most four buttons, chosen by
@@ -301,7 +325,7 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend
+        Text, Picture, Crop, Camera, Blend, Brush
     };
     enum class Drag {
         None,
@@ -418,6 +442,9 @@ private:
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
     qreal m_smoothness = 50; // the Pencil's Smoothness slider
+    QString m_brush;         // §7.16: the Brush tool's brush, set on first use
+    qreal m_brushWidth = 8 * 96.0 / 72.0; // §7.16 #4's default, 8pt in document px
+    qreal m_brushOpacity = 1.0;           // §7.16 #5, 0–1
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
     int m_blendFrom = 0;     // the object a blend drag started on
     int m_warpNode = 0;      // §H: the object whose warp is being dragged
