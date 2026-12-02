@@ -956,6 +956,12 @@
         },
         {
           "kind": "item",
+          "label": "Roughen…",
+          "id": "roughen",
+          "ref": null
+        },
+        {
+          "kind": "item",
           "label": "Transform…",
           "id": "transform",
           "ref": "g. 73"
@@ -7830,7 +7836,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 171,
+    "menuItems": 172,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,

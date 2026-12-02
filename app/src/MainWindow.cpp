@@ -14,6 +14,7 @@
 #include "Prefs.h"
 #include "PrefsDialog.h"
 #include "Recent.h"
+#include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "StudioDock.h"
 #include "Studios.h"
@@ -838,6 +839,8 @@ void MainWindow::wireMenus()
         // ----------------------------------------------------------- tools ---
         {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
         {"Tools ▸ Create Contour…", {}, [this] { openCreateContour(); }},
+        // Not DrawPlus's — see §3's menu note and openRoughen().
+        {"Tools ▸ Roughen…", {}, [this] { openRoughen(); }},
         // g. 135. It needs a blend *and* a curve selected, so the failure is
         // named rather than silent: this is the one menu item whose
         // precondition is two objects of two different kinds.
@@ -4222,6 +4225,27 @@ bool MainWindow::openCreateContour()
                  : tr("Create Contour — nothing to contour: an inside contour that wide "
                       "consumes the shape"));
     return made > 0;
+}
+
+bool MainWindow::openRoughen()
+{
+    if (m_editor->selection().isEmpty()) {
+        setHint(tr("Roughen — select an object first"));
+        return false;
+    }
+    RoughenDialog dialog(this);
+    if (!studioRunner(&dialog))
+        return false;
+    const int n = m_editor->roughenSelection(dialog.roughen());
+    // Worth saying that the object is a curve now: a rectangle that went in
+    // comes out as nodes you can drag, and the Node tool is the thing to reach
+    // for next rather than the rectangle's own width and height.
+    setHint(n ? tr("Roughen — %1 object(s) roughened; each is now an editable curve, so the "
+                   "Node tool can tidy any spike you did not want")
+                        .arg(n)
+              : tr("Roughen — nothing roughened: a picture or a text object has no outline to "
+                   "perturb (Convert to Curves first)"));
+    return n > 0;
 }
 
 // ---------------------------------------------------------- picture rows ---

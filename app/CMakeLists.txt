@@ -136,6 +136,7 @@ set(APP_SOURCES
     src/Studios.h src/Studios.cpp
     src/FxDialog.h src/FxDialog.cpp
     src/ContourDialog.h src/ContourDialog.cpp
+    src/RoughenDialog.h src/RoughenDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
     src/PrefsDialog.h src/PrefsDialog.cpp
     src/StartScreen.h src/StartScreen.cpp

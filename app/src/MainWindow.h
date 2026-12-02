@@ -153,6 +153,12 @@ public:
      *  button. Returns false when nothing is selected or it was cancelled. */
     bool openCreateContour();
 
+    /** Tools ▸ Roughen… — one of the three commands the Python DRAWmaster had
+     *  and this application did not (JAN-160), so it carries no guide
+     *  reference. Returns false when nothing is selected, the dialog was
+     *  cancelled, or the selection had no outline to perturb. */
+    bool openRoughen();
+
     /** How the window asks for picture files, and how it runs a modal dialog.
      *  Both are replaceable so the GUI test can drive Insert ▸ Picture… and
      *  every modal the window owns without one blocking the run — a dialog

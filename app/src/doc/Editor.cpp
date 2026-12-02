@@ -699,6 +699,48 @@ int Editor::createContour(const Contour &c)
     return made;
 }
 
+int Editor::roughenSelection(const Curve::Roughen &r)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return 0;
+
+    int changed = 0;
+    apply(tr("Roughen"), QString(), [&](Document &d, QVector<int> &) {
+        // Local space, unlike createContour's world space: roughening perturbs
+        // the object's *own* outline, so a scaled object keeps its scale and
+        // comes out with jitter scaled to match. A contour is a distance on the
+        // page and has to be measured there; a wobble is part of the drawing.
+        quint32 seed = r.seed;
+        std::function<void(Node &)> rough = [&](Node &n) {
+            if (n.type == NodeType::Group) {
+                for (Node &c : n.children)
+                    rough(c);
+                return;
+            }
+            // On a copy, so an object that turns out to have no outline is not
+            // left converted to a curve it was never roughened into.
+            Node work = n;
+            if (work.type != NodeType::Path && !Curve::toCurves(&work))
+                return; // a picture or a text object: nothing to perturb
+            Curve::Roughen own = r;
+            own.seed = seed++;
+            const QVector<PathCmd> cmds =
+                    Curve::toCmds(Curve::roughen(Curve::fromCmds(work.cmds), own));
+            if (cmds.isEmpty())
+                return;
+            work.cmds = cmds;
+            n = work;
+            ++changed;
+        };
+        for (int id : ids) {
+            if (Node *n = find(d, id); n && !n->locked)
+                rough(*n);
+        }
+    });
+    return changed;
+}
+
 // ----------------------------------------------------------------- blends ---
 
 int Editor::createBlend(int firstId, int secondId, const Blend &settings)

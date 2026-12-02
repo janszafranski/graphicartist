@@ -314,6 +314,9 @@ private slots:
     void booleanOperationsOnTwoOverlappingSquares();
     void combineThenSplitReturnsTheOperands();
     void everyCurveEditIsOneUndoEntry();
+    void roughenGivesTheSameOutlineForTheSameSeedAndAnotherForAnother();
+    void roughenStaysWithinItsAmplitudeAndPinsAnOpenPathsEnds();
+    void roughenConvertsAShapeAndLeavesWhatHasNoOutlineAlone();
 
     // fills, lines and colour
     void aGradientIsRelativeToItsBoundingBox();
@@ -1540,6 +1543,205 @@ void EngineTest::everyCurveEditIsOneUndoEntry()
                      [i](QVector<Curve::Sub> &subs) { subs[0].anchors[0].p = QPointF(i, i); });
     }
     QCOMPARE(ed.undoStack()->index(), before + 1);
+}
+
+// ------------------------------------------------------------------ roughen ---
+// Tools ▸ Roughen…, which is not DrawPlus's — see UI-SPEC §3's menu note. The
+// three cases are the three claims the feature makes: it is deterministic, it
+// stays inside the amplitude it was given and does not move the ends of an open
+// path, and it leaves alone what has no outline.
+
+namespace {
+
+/** A regular polygon as a polyline, with its closing point left off — the shape
+ *  `Sub::closed` describes rather than repeats. */
+QVector<QPointF> ringPoints(QPointF centre, qreal radius, int count)
+{
+    QVector<QPointF> pts;
+    for (int i = 0; i < count; ++i) {
+        const qreal a = qDegreesToRadians(i * 360.0 / count);
+        pts << centre + QPointF(radius * std::cos(a), radius * std::sin(a));
+    }
+    return pts;
+}
+
+} // namespace
+
+void EngineTest::roughenGivesTheSameOutlineForTheSameSeedAndAnotherForAnother()
+{
+    // The property the whole design stands on (Curve::roughenPolyline): the
+    // same points, the same settings and the same seed give the same outline.
+    // Without it Roughen is a thing that can only be looked at, and a drawing
+    // that reopened rougher than it was saved would be nobody's bug in
+    // particular.
+    const QVector<QPointF> ring = ringPoints(QPointF(200, 150), 90, 24);
+
+    Curve::Roughen r;
+    r.amplitude = 14;
+    r.detail = 20;
+    r.seed = 7;
+
+    const QVector<QPointF> once = Curve::roughenPolyline(ring, true, r);
+    const QVector<QPointF> again = Curve::roughenPolyline(ring, true, r);
+    QVERIFY(once.size() > ring.size());
+    QCOMPARE(again.size(), once.size());
+    for (int i = 0; i < once.size(); ++i) {
+        // Bit for bit, not fuzzily: it is the same arithmetic in the same order.
+        QVERIFY2(once.at(i).x() == again.at(i).x() && once.at(i).y() == again.at(i).y(),
+                 qPrintable(QStringLiteral("seed 7 moved point %1").arg(i)));
+    }
+
+    Curve::Roughen other = r;
+    other.seed = 8;
+    const QVector<QPointF> different = Curve::roughenPolyline(ring, true, other);
+    QCOMPARE(different.size(), once.size());
+    int moved = 0;
+    for (int i = 0; i < once.size(); ++i) {
+        if (QLineF(once.at(i), different.at(i)).length() > 1.0)
+            ++moved;
+    }
+    QVERIFY2(moved > once.size() / 2,
+             qPrintable(QStringLiteral("the next seed moved only %1 of %2 points")
+                                .arg(moved)
+                                .arg(once.size())));
+
+    // And through the Editor, measured as the bytes it writes: a seed that only
+    // reached the core would be a seed the document does not actually honour.
+    const auto bytesWithSeed = [](quint32 seed) {
+        Editor ed;
+        const int id = ed.addNode(rect(40, 50, 120, 80), QStringLiteral("Rect"));
+        ed.setSelection({id});
+        Curve::Roughen p;
+        p.amplitude = 9;
+        p.seed = seed;
+        ed.roughenSelection(p);
+        return Jai::write(ed.doc(), {});
+    };
+    QCOMPARE(bytesWithSeed(3), bytesWithSeed(3));
+    QVERIFY(bytesWithSeed(3) != bytesWithSeed(4));
+}
+
+void EngineTest::roughenStaysWithinItsAmplitudeAndPinsAnOpenPathsEnds()
+{
+    const QVector<QPointF> line{QPointF(0, 100), QPointF(400, 100)};
+    Curve::Roughen r;
+    r.amplitude = 12;
+    r.detail = 25;
+
+    const QVector<QPointF> open = Curve::roughenPolyline(line, false, r);
+    QVERIFY2(open.size() > 50,
+             qPrintable(QStringLiteral("detail 25 over 400px gave %1 points").arg(open.size())));
+
+    // A line roughened away from whatever it was drawn to meet is a line that
+    // has to be dragged back, so the two ends do not move.
+    QCOMPARE(open.first(), line.first());
+    QCOMPARE(open.last(), line.last());
+
+    // Amplitude is a bound, not a scale factor: nothing lands further off the
+    // outline than it asked for, and something lands a useful way off it.
+    qreal worst = 0;
+    for (const QPointF &p : open)
+        worst = qMax(worst, Geom::distanceToSegment(p, line.first(), line.last()));
+    QVERIFY2(worst <= r.amplitude + 1e-9,
+             qPrintable(QStringLiteral("amplitude 12 displaced a point by %1").arg(worst)));
+    QVERIFY2(worst > r.amplitude / 3,
+             qPrintable(QStringLiteral("amplitude 12 displaced nothing by more than %1")
+                                .arg(worst)));
+
+    // Smoothness takes the spikes off and keeps the promise about the ends.
+    Curve::Roughen flowing = r;
+    flowing.smoothness = 100;
+    const QVector<QPointF> smooth = Curve::roughenPolyline(line, false, flowing);
+    QCOMPARE(smooth.first(), line.first());
+    QCOMPARE(smooth.last(), line.last());
+    const auto zigzag = [](const QVector<QPointF> &pts) {
+        qreal total = 0;
+        for (int i = 1; i < pts.size(); ++i)
+            total += qAbs(pts.at(i).y() - pts.at(i - 1).y());
+        return total;
+    };
+    QVERIFY2(zigzag(smooth) < zigzag(open) / 2,
+             qPrintable(QStringLiteral("smoothness 100 left %1 of %2 of the zigzag")
+                                .arg(zigzag(smooth))
+                                .arg(zigzag(open))));
+
+    // Amplitude 0 is a resample and nothing else: every point is still on the
+    // outline it came from.
+    const QVector<QPointF> ring = ringPoints(QPointF(100, 100), 80, 36);
+    Curve::Roughen none;
+    none.amplitude = 0;
+    const QVector<QPointF> flat = Curve::roughenPolyline(ring, true, none);
+    QVERIFY(flat.size() >= ring.size());
+    for (const QPointF &p : flat) {
+        // The polyline is inscribed in the circle, so a resampled point sits
+        // between the chord's midpoint radius and the full one.
+        const qreal radius = QLineF(QPointF(100, 100), p).length();
+        QVERIFY2(radius > 79 && radius <= 80.001,
+                 qPrintable(QStringLiteral("amplitude 0 moved a point to radius %1").arg(radius)));
+    }
+}
+
+void EngineTest::roughenConvertsAShapeAndLeavesWhatHasNoOutlineAlone()
+{
+    Editor ed;
+    Node r = rect(40, 50, 120, 80);
+    r.fill = Paint::solid(QColor(0x3f, 0x8e, 0xf0));
+    r.stroke.width = 3;
+    const int rectId = ed.addNode(r, QStringLiteral("Rect"));
+
+    Node pic;
+    pic.type = NodeType::Picture;
+    pic.name = QStringLiteral("Picture");
+    pic.w = 60;
+    pic.h = 40;
+    const int picId = ed.addNode(pic, QStringLiteral("Picture"));
+
+    ed.setSelection({rectId, picId});
+    Curve::Roughen p;
+    p.amplitude = 6;
+    QCOMPARE(ed.roughenSelection(p), 1);
+
+    const Node *n = Doc::find(ed.doc(), rectId);
+    // A rect comes out as a curve, exactly as Convert to Curves would leave it:
+    // there is no such thing as a roughened rectangle to store. Its style and
+    // its transform are its own.
+    QCOMPARE(n->type, NodeType::Path);
+    QCOMPARE(n->stroke.width, 3.0);
+    QCOMPARE(n->t, Geom::translate(40, 50));
+    const QVector<Curve::Sub> subs = Curve::fromCmds(n->cmds);
+    QCOMPARE(subs.size(), 1);
+    QVERIFY2(subs.at(0).closed, "a roughened ring is still a ring");
+    QVERIFY2(Curve::anchorCount(subs) > 20,
+             qPrintable(QStringLiteral("only %1 nodes").arg(Curve::anchorCount(subs))));
+    // Smoothness 0 means corner nodes, which is the spiky end of the slider.
+    QVERIFY(!subs.at(0).anchors.at(0).hasOut);
+    // And the box grew by the amplitude at most, not by some multiple of it.
+    const QRectF box = n->path().boundingRect();
+    QVERIFY2(box.width() >= 119.9 && box.width() <= 120 + 2 * p.amplitude + 0.1,
+             qPrintable(QStringLiteral("a 120px rect became %1px wide").arg(box.width())));
+
+    // The picture had no outline to perturb and was left as it was, rather than
+    // converted into an empty curve.
+    const Node *untouched = Doc::find(ed.doc(), picId);
+    QCOMPARE(untouched->type, NodeType::Picture);
+    QVERIFY(untouched->cmds.isEmpty());
+
+    // Recurses into a group, and each child draws from its own seed — so two
+    // identical squares in one group do not come out identically jittered.
+    Editor g;
+    Node group;
+    group.type = NodeType::Group;
+    group.name = QStringLiteral("Group");
+    group.children << rect(0, 0, 40, 40) << rect(60, 0, 40, 40);
+    const int groupId = g.addNode(group, QStringLiteral("Group"));
+    g.setSelection({groupId});
+    QCOMPARE(g.roughenSelection(p), 2);
+    const Node *gn = Doc::find(g.doc(), groupId);
+    QCOMPARE(gn->children.size(), 2);
+    for (const Node &c : gn->children)
+        QCOMPARE(c.type, NodeType::Path);
+    QVERIFY2(!(gn->children.at(0).cmds == gn->children.at(1).cmds),
+             "two identical squares came out of one Roughen identically jittered");
 }
 
 // ------------------------------------------------ fills, lines and colour ---
@@ -8122,6 +8324,11 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              Editor::Contour c;
              c.steps = 3;
              e.createContour(c);
+         }},
+        {"roughenSelection", Undoable,
+         [](Editor &e) {
+             Curve::Roughen r;
+             QCOMPARE(e.roughenSelection(r), 1);
          }},
 
         // ------------------------------------------------------- blends ---

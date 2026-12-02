@@ -22,6 +22,7 @@
 #include "Help.h"
 #include "PrintUi.h"
 #include "Recent.h"
+#include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "io/Jai.h"
 #include "render/Scene.h"
@@ -307,6 +308,7 @@ private slots:
     void theRowsThreeParameterSlidersRetargetPerEffect();
     void theFilterEffectsDialogIsGeneratedFromTheSchema();
     void createContourRunsFromTheMenuTheRowAndThePanel();
+    void roughenRunsFromItsMenuItemAndIsUndoneInOne();
     void theStylesPanelAppliesAStyleAndDetachesIt();
     void theStylesPanelSlidersAdjustTheObjectsOwnStack();
     void theGraphicStyleMenuCoversTheWholeLibrary();
@@ -672,8 +674,9 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // §3: every menu item the spec declares, bar separators. §I added File ▸
     // Mode ▸ and §H added Format ▸ Warp ▸, each of which is one item here and
     // its members inside it; §3's Help row replaced one `Help…` with `User
-    // Guide` and `Quick Start Guide`, which is the 114th.
-    QCOMPARE(items, 114);
+    // Guide` and `Quick Start Guide`, which is the 114th. JAN-160 added Tools ▸
+    // Roughen…, the 115th and the only one that is not X8's.
+    QCOMPARE(items, 115);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -3735,6 +3738,11 @@ void ShellTest::thePhotoFiltersStudioStacksFiltersNonDestructively()
         studio->addFilter(QStringLiteral("greyscale"));
         studio->addFilter(QStringLiteral("vibrance"));
         studio->setTrialZone(true);
+        // The studio itself, not only what it leaves on the page: this is the
+        // window the Python DRAWmaster called PhotoLab (docs/CLEAN-ROOM.md's
+        // rename table), and a picture of the result alone does not show that
+        // the sliders, the stack and the before/after are all here.
+        shotDialog(studio, QStringLiteral("50-photo-filters-studio"));
         return true;
     };
     auto *filters = qobject_cast<QAbstractButton *>(
@@ -4146,6 +4154,71 @@ void ShellTest::createContourRunsFromTheMenuTheRowAndThePanel()
         return false;
     };
     QVERIFY(!m_w->openCreateContour());
+    QVERIFY(m_w->hintText().contains(QStringLiteral("select an object")));
+    m_w->studioRunner = old;
+}
+
+// Tools ▸ Roughen… — not DrawPlus's (UI-SPEC §3's menu note). The engine cases
+// hold the arithmetic; this one is about the command being reachable, landing
+// on a real document and coming off it again in one Ctrl+Z.
+void ShellTest::roughenRunsFromItsMenuItemAndIsUndoneInOne()
+{
+    reset();
+    const int id = drawARectangle(QRectF(180, 170, 220, 150));
+    QVERIFY(id);
+    m_w->editor()->setSelection({id});
+    const QVector<Doc::PathCmd> before = Doc::find(m_w->editor()->doc(), id)->cmds;
+    QVERIFY2(before.isEmpty(), "a rectangle has no path commands until it is roughened");
+    const int entries = m_w->editor()->undoStack()->index();
+
+    const auto old = m_w->studioRunner;
+    RoughenDialog *seen = nullptr;
+    m_w->studioRunner = [&seen](QDialog *dlg) {
+        auto *r = qobject_cast<RoughenDialog *>(dlg);
+        if (!r)
+            return false;
+        seen = r;
+        r->setAmplitude(9);
+        r->setDetail(18);
+        r->setSmoothness(0);
+        r->setSeed(42);
+        shotDialog(r, QStringLiteral("67-roughen-dialog"));
+        return true;
+    };
+
+    QAction *item = m_w->menuAction(QStringLiteral("Tools ▸ Roughen…"));
+    QVERIFY2(item, "Tools ▸ Roughen… is not in the menu bar");
+    item->trigger();
+    qApp->processEvents();
+    QVERIFY2(seen, "Tools ▸ Roughen… opened no RoughenDialog");
+
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(n->type, Doc::NodeType::Path);
+    QVERIFY2(Curve::anchorCount(Curve::fromCmds(n->cmds)) > 20,
+             qPrintable(QStringLiteral("%1 nodes from an 18-per-100px roughen of a 740px "
+                                       "perimeter")
+                                .arg(Curve::anchorCount(Curve::fromCmds(n->cmds)))));
+    QVERIFY(m_w->hintText().contains(QStringLiteral("editable curve")));
+
+    // It reaches the canvas, not just the document: the outline the renderer
+    // walks is the roughened one.
+    const QImage shown = m_w->canvas()->renderPage(96);
+    QVERIFY(!shown.isNull());
+    shot(m_w, QStringLiteral("67-roughen"));
+
+    // One gesture, one entry — and undo puts the rectangle back as a rectangle.
+    QCOMPARE(m_w->editor()->undoStack()->index(), entries + 1);
+    m_w->editor()->undoStack()->undo();
+    const Doc::Node *back = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(back->type, Doc::NodeType::Rect);
+    QCOMPARE(back->cmds, before);
+
+    // Nothing selected is a hint, not a dialog with nothing to work on.
+    m_w->editor()->clearSelection();
+    m_w->studioRunner = [](QDialog *) {
+        return false;
+    };
+    QVERIFY(!m_w->openRoughen());
     QVERIFY(m_w->hintText().contains(QStringLiteral("select an object")));
     m_w->studioRunner = old;
 }

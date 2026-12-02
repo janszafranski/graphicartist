@@ -136,6 +136,51 @@ QVector<Sub> simplify(const QVector<Sub> &subs, qreal tolerance);
  *  0 keeps every sample as a corner, 100 fits the loosest curve. */
 QVector<Doc::PathCmd> fitFreehand(const QVector<QPointF> &points, qreal smoothness);
 
+// ----------------------------------------------------------------- roughen ---
+
+/** Tools ▸ Roughen's settings.
+ *
+ *  Roughen is **not** DrawPlus's: it comes from the Python DRAWmaster this
+ *  application replaces (`apps/draw/draw.py`), which is why it is in §3's menu
+ *  note and not in docs/reference/. See roughenPolyline() for the one property
+ *  that shapes the whole design. */
+struct Roughen
+{
+    qreal amplitude = 10;  // document px of jitter, either side of the outline
+    qreal detail = 12;     // jitter points per 100px of outline
+    qreal smoothness = 0;  // 0 spiky … 100 flowing
+    quint32 seed = 1;
+};
+
+/** Roughen's pure core: @a points resampled evenly along its own length and
+ *  each sample pushed off the outline by a seeded random amount.
+ *
+ *  **Deterministic by construction**, which is the point. The same polyline,
+ *  the same settings and the same seed give the same output in every build, so
+ *  Roughen is a thing a test can state rather than a thing that has to be
+ *  looked at — and a seed the user can change is how you ask for a second
+ *  variation of the same jaggedness without touching the other three numbers.
+ *  The generator is five lines of our own arithmetic for exactly that reason:
+ *  neither QRandomGenerator nor <random> promises a stable sequence across
+ *  library versions, and a drawing that reopened rougher would be a bug.
+ *
+ *  A ring (@a closed) perturbs every sample. An open path's two ends are
+ *  pinned instead — a line that moved its own endpoints would come away from
+ *  whatever it was drawn to meet — and the smoothing pass leaves them alone
+ *  too, so the promise holds however flowing the result is asked to be.
+ *
+ *  The closing point of a ring is neither needed on the way in nor repeated on
+ *  the way out; @a closed says it is one. */
+QVector<QPointF> roughenPolyline(const QVector<QPointF> &points, bool closed, const Roughen &r);
+
+/** Every subpath of @a subs flattened, roughened and rebuilt as anchors —
+ *  corner nodes at smoothness 0, handled ones above it.
+ *
+ *  Each subpath draws from its own seed (@a r's, then the next, and so on), so
+ *  a ring and the hole in it do not come out jittered identically. A subpath of
+ *  fewer than two anchors has no outline to perturb and is passed through. */
+QVector<Sub> roughen(const QVector<Sub> &subs, const Roughen &r);
+
 // ------------------------------------------------------------ shape to curves ---
 
 /** Rewrite a rect, ellipse or line as an equivalent path node, in place. The

@@ -174,7 +174,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
 | **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
-| **Tools** | Create Contour… (g. 78) · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
+| **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
 | **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
 | **Help** | User Guide · Quick Start Guide · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About |
@@ -186,6 +186,15 @@ compiled help file; we ship two guides written for this application —
 (`app/src/Help.*`), because there is no web runtime to hand them to. Both items
 open something real; `Keyboard Shortcuts…`, `Tutorials` and `Release Notes` are
 still inert and say so in the hint bar.
+
+**`Tools ▸ Roughen…` is the one item that is not DrawPlus's either**, which is
+why it is the only entry in the table above with no guide reference. It comes
+from the Python DRAWmaster this application replaces (JAN-160): the selected
+object's outline is flattened, each point pushed off it by a seeded random
+amount, and the result rebuilt as a curve — `Curve::roughen`,
+`Editor::roughenSelection`, `app/src/RoughenDialog.*`. Deterministic for a
+given seed, and the dialog shows the seed for that reason. Everything else in
+the row is X8's, under X8's own names.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
 which is also what the application opens with unless the preference is off.

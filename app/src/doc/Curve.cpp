@@ -124,6 +124,79 @@ QVector<int> survivors(const QVector<QPointF> &pts, qreal tol, bool closed)
     return keep;
 }
 
+// ----------------------------------------------------------------- roughen ---
+
+/** A 32-bit linear congruential generator (Numerical Recipes' constants)
+ *  yielding qreal in [-1, 1). See Curve::roughenPolyline for why Roughen
+ *  carries its own rather than using one of the two in the standard library. */
+class Lcg
+{
+public:
+    explicit Lcg(quint32 seed)
+        : m_state(seed)
+    {
+    }
+    qreal next()
+    {
+        m_state = 1664525u * m_state + 1013904223u; // unsigned, so the wrap is defined
+        return qreal(m_state) / qreal(0xFFFFFFFFu) * 2.0 - 1.0;
+    }
+
+private:
+    quint32 m_state;
+};
+
+/** One subpath as a polyline, fine enough that the arc-length resample in
+ *  roughenPolyline cannot see the difference: a straight segment needs only its
+ *  two ends, a curve a sample every few pixels of its chord. The closing point
+ *  of a ring is not repeated. */
+QVector<QPointF> flatten(const Curve::Sub &s)
+{
+    QVector<QPointF> pts;
+    if (s.anchors.isEmpty())
+        return pts;
+    pts.push_back(s.anchors.first().p);
+    const int segs = segmentCount(s);
+    for (int i = 0; i < segs; ++i) {
+        const Segment seg = segmentOf(s, i);
+        const int steps =
+                seg.straight
+                ? 1
+                : qBound(2, int(std::ceil(QLineF(seg.p0, seg.p3).length() / 3.0)), 64);
+        for (int k = 1; k <= steps; ++k)
+            pts.push_back(evalSegment(seg, qreal(k) / steps));
+    }
+    if (s.closed && pts.size() > 1 && same(pts.first(), pts.last()))
+        pts.removeLast();
+    return pts;
+}
+
+/** A polyline as anchors. @a smoothness 0 leaves corner nodes, which is the
+ *  spiky end of the slider; above it each anchor takes collinear handles along
+ *  the line between its neighbours, scaled by @a smoothness — the same
+ *  Catmull-Rom third fitFreehand uses, so a roughened outline and a drawn one
+ *  flow the same way. */
+Curve::Sub anchorsFrom(const QVector<QPointF> &pts, bool closed, qreal smoothness)
+{
+    Curve::Sub s;
+    s.closed = closed;
+    const int n = pts.size();
+    for (int i = 0; i < n; ++i) {
+        Curve::Anchor a;
+        a.p = pts.at(i);
+        if (smoothness > 0 && n >= 3) {
+            const QPointF prev = closed ? pts.at((i - 1 + n) % n) : pts.at(qMax(0, i - 1));
+            const QPointF next = closed ? pts.at((i + 1) % n) : pts.at(qMin(n - 1, i + 1));
+            const QPointF tangent = (next - prev) * (smoothness / 3.0);
+            a.in = a.p - tangent;
+            a.out = a.p + tangent;
+            a.hasIn = a.hasOut = true;
+        }
+        s.anchors.push_back(a);
+    }
+    return s;
+}
+
 } // namespace
 
 namespace Curve {
@@ -779,6 +852,112 @@ QVector<PathCmd> fitFreehand(const QVector<QPointF> &points, qreal smoothness)
         c.c2 = at(i + 1) - (at(i + 2) - at(i)) * (k / 6.0);
         c.p = at(i + 1);
         out.push_back(c);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- roughen ---
+
+QVector<QPointF> roughenPolyline(const QVector<QPointF> &points, bool closed, const Roughen &r)
+{
+    if (points.size() < 2)
+        return points;
+
+    // A ring's closing segment is part of its length and part of its outline,
+    // so the working copy carries it even though the result does not.
+    QVector<QPointF> work = points;
+    if (closed && !same(work.first(), work.last()))
+        work.push_back(work.first());
+
+    QVector<qreal> cum{0.0};
+    for (int i = 0; i + 1 < work.size(); ++i)
+        cum.push_back(cum.last() + QLineF(work.at(i), work.at(i + 1)).length());
+    const qreal total = cum.last();
+    if (total <= kWeld)
+        return points;
+
+    // `detail` jitter points per 100px, and never fewer points than came in: an
+    // outline that arrived with detail in it does not lose any to being
+    // roughened.
+    const int segs = work.size() - 1;
+    const int n = qMax(points.size(), int(total / 100.0 * qMax(1.0, r.detail)) + 1);
+    const int count = closed ? n : n + 1; // an open path ends *on* its last point
+
+    QVector<QPointF> samples;
+    samples.reserve(count);
+    int seg = 0;
+    for (int k = 0; k < count; ++k) {
+        const qreal d = total * k / n;
+        while (seg + 1 < segs && cum.at(seg + 1) < d)
+            ++seg;
+        const qreal len = cum.at(seg + 1) - cum.at(seg);
+        samples.push_back(lerp(work.at(seg), work.at(seg + 1), len > 0 ? (d - cum.at(seg)) / len : 0.0));
+    }
+
+    Lcg rng(r.seed);
+    const int m = samples.size();
+    QVector<QPointF> out;
+    out.reserve(m);
+    for (int i = 0; i < m; ++i) {
+        // The normal is taken from the neighbours rather than from one
+        // adjoining segment, so a sample that landed on a corner is pushed
+        // along the corner's bisector instead of along one of its two sides.
+        const QPointF a = closed ? samples.at((i - 1 + m) % m) : samples.at(qMax(0, i - 1));
+        const QPointF b = closed ? samples.at((i + 1) % m) : samples.at(qMin(m - 1, i + 1));
+        const QPointF tangent = b - a;
+        const qreal len = QLineF(QPointF(), tangent).length();
+        // Drawn whether or not it is used, so the sequence depends on the
+        // settings and the seed alone — not on which samples happen to be
+        // pinned, which would make an open path and a ring of the same points
+        // diverge from their second sample on.
+        const qreal jitter = rng.next() * r.amplitude;
+        const bool pinned = !closed && (i == 0 || i == m - 1);
+        out.push_back(pinned || len <= 0
+                              ? samples.at(i)
+                              : samples.at(i) + QPointF(-tangent.y(), tangent.x()) / len * jitter);
+    }
+
+    // Smoothing: blend each point towards the average of its neighbours. One
+    // pass at the bottom of the slider up to four at the top, which is what
+    // takes the spikes off without taking the roughness with them.
+    const qreal s = qBound(0.0, r.smoothness / 100.0, 1.0);
+    const int passes = s > 0 ? 1 + int(s * 3) : 0;
+    for (int pass = 0; pass < passes; ++pass) {
+        QVector<QPointF> next;
+        next.reserve(m);
+        for (int i = 0; i < m; ++i) {
+            if (!closed && (i == 0 || i == m - 1)) {
+                next.push_back(out.at(i)); // still pinned
+                continue;
+            }
+            const QPointF a = closed ? out.at((i - 1 + m) % m) : out.at(i - 1);
+            const QPointF b = closed ? out.at((i + 1) % m) : out.at(i + 1);
+            next.push_back(out.at(i) * (1 - s) + (a + b) / 2.0 * s);
+        }
+        out = next;
+    }
+    return out;
+}
+
+QVector<Sub> roughen(const QVector<Sub> &subs, const Roughen &r)
+{
+    const qreal smoothness = qBound(0.0, r.smoothness / 100.0, 1.0);
+    QVector<Sub> out;
+    out.reserve(subs.size());
+    quint32 seed = r.seed;
+    for (const Sub &s : subs) {
+        if (s.anchors.size() < 2) {
+            out.push_back(s);
+            continue;
+        }
+        Roughen own = r;
+        own.seed = seed++;
+        const QVector<QPointF> pts = roughenPolyline(flatten(s), s.closed, own);
+        if (pts.size() < 2) {
+            out.push_back(s);
+            continue;
+        }
+        out.push_back(anchorsFrom(pts, s.closed, smoothness));
     }
     return out;
 }
