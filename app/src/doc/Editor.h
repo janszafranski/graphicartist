@@ -318,6 +318,15 @@ public:
     bool addStencilFromSelection(const QString &name);
     void deleteStencil(const QString &name);
 
+    // §D and UI-SPEC §10.3's Brushes panel. A brush you add rides in the
+    // document, like My Styles and My Stencils, and for a stronger reason:
+    // `Stroke::brush` is a name, so a drawing without them would arrive drawn
+    // with the plain pen (FORMATS §30.5).
+
+    /** Add @a def to My Brushes, replacing one of the same name. */
+    void addBrush(const Doc::BrushDef &def);
+    void deleteBrush(const QString &name);
+
     /** g. 138's Lift Stencil. Everything the card covered is clipped to the
      *  openings and the card is removed; objects clear of the card are left
      *  alone, which is the guide's own note that paint outside the stencil

@@ -1151,6 +1151,36 @@ void Editor::deleteStencil(const QString &name)
     });
 }
 
+void Editor::addBrush(const BrushDef &def)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(tr("Add Brush"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.brushes.size(); ++i) {
+            if (d.brushes.at(i).name == def.name) {
+                d.brushes[i] = def;
+                return;
+            }
+        }
+        d.brushes.push_back(def);
+    });
+}
+
+void Editor::deleteBrush(const QString &name)
+{
+    // The strokes drawn with it keep the name. That is deliberate: a brush
+    // comes back by name, so deleting one and undoing the delete restores
+    // every stroke it drew, and a document that had the name scrubbed out of
+    // its objects could not. Until then they draw as the plain pen, which is
+    // the same fallback a file from another machine gets (FORMATS §30.5).
+    apply(tr("Delete Brush"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = d.brushes.size() - 1; i >= 0; --i) {
+            if (d.brushes.at(i).name == name)
+                d.brushes.removeAt(i);
+        }
+    });
+}
+
 int Editor::liftStencil(int id, bool tidy)
 {
     const Node *stencil = find(m_state.doc, id);
