@@ -35,6 +35,15 @@ bool culling();
 int lastCulled();
 int lastConsidered();
 
+/** Local bounds including everything the node actually puts ink on: the stroke
+ *  straddles the outline, an arrowhead sticks out past the end, and §D's brush
+ *  reaches further than its own width (FORMATS §30.4).
+ *
+ *  The effect layer is sized from this and the culling test measures it, so
+ *  getting it wrong clips the artwork rather than just the effect — which is
+ *  why it is named here rather than being a detail of the walk. */
+QRectF paintedBounds(const Doc::Node &n, const Doc::Document *d = nullptr);
+
 /** Artwork only — step 5 of the frame. Layers bottom to top, nodes back to
  *  front, invisible layers and nodes skipped. */
 void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);

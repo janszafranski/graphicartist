@@ -3,6 +3,7 @@
 #include "Arrows.h"
 
 #include "doc/Blend.h"
+#include "doc/Brushes.h"
 #include "doc/Effects.h"
 #include "doc/Raster.h"
 #include "doc/TextLayout.h"
@@ -92,33 +93,15 @@ bool clipForAlign(QPainter *p, const Node &n, const QPainterPath &shape)
 
 void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
 {
-    if (n.stroke.startArrow == Arrow::None && n.stroke.endArrow == Arrow::None)
+    // The heads are geometry, built once in Arrows and drawn here, in the SVG,
+    // in the EPS and in the PDF from the same call.
+    const QPainterPath heads = Arrows::outline(n);
+    if (heads.isEmpty())
         return;
-    if (n.stroke.paint.kind == Paint::None)
-        return;
-    const qreal w = n.stroke.hairline ? 1.0 : n.stroke.width;
-    if (w <= 0)
-        return;
-
     p->save();
     p->setPen(Qt::NoPen);
     p->setBrush(n.stroke.paint.brush(bounds));
-    for (const Arrows::Tip &t : Arrows::tips(n)) {
-        const Arrow which = t.start ? n.stroke.startArrow : n.stroke.endArrow;
-        if (which == Arrow::None)
-            continue;
-        const QPainterPath head = Arrows::path(which, w);
-        if (head.isEmpty())
-            continue;
-        // Rotate the head's +X axis onto the outward tangent, then move it to
-        // the end point — in that order, which is what Geom::mul says.
-        const QTransform place = Geom::mul(Geom::translate(t.at.x(), t.at.y()),
-                                           Geom::rotate(qRadiansToDegrees(t.radians)));
-        p->save();
-        p->setWorldTransform(place, true);
-        p->drawPath(head);
-        p->restore();
-    }
+    p->drawPath(heads);
     p->restore();
 }
 
@@ -146,11 +129,9 @@ void paintPicture(QPainter *p, const Node &n, const Document *d)
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
               const Document *d, const QRectF *cull = nullptr);
 
-/** Local bounds including everything the node actually puts ink on: the stroke
- *  straddles the outline and an arrowhead sticks out past the end. The effect
- *  layer is sized from this, so getting it wrong clips the artwork itself
- *  rather than just the effect. */
-QRectF paintedLocalBounds(const Node &n, const Document *d)
+} // namespace
+
+QRectF paintedBounds(const Node &n, const Document *d)
 {
     QRectF r = n.type == NodeType::Text && !Doc::warpActive(n.warp) ? TextLayout::bounds(n, d)
                                                                    : n.localBounds();
@@ -158,9 +139,14 @@ QRectF paintedLocalBounds(const Node &n, const Document *d)
             ? 0.0
             : (n.stroke.hairline ? 1.0 : qMax(0.0, n.stroke.width));
     const bool arrows = n.stroke.startArrow != Arrow::None || n.stroke.endArrow != Arrow::None;
-    const qreal pad = sw + (arrows ? sw * 4 : 0.0) + 1.0;
+    // A brush reaches further than its width: a scatter brush throws stamps
+    // clear of the spine, and a long nib rotated across it sticks out by its
+    // length rather than by its width (FORMATS §30.4).
+    const qreal pad = qMax(sw, Brushes::reachFor(n, d)) + (arrows ? sw * 4 : 0.0) + 1.0;
     return r.adjusted(-pad, -pad, pad, pad);
 }
+
+namespace {
 
 /** §H's effect stack. The node is rasterised once into a padded offscreen
  *  layer, the stack is run over it, and the result is composited back in base
@@ -181,7 +167,7 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
                   const Document *d)
 {
     const QTransform world = Geom::mul(base, n.t);
-    const QRectF local = paintedLocalBounds(n, d);
+    const QRectF local = paintedBounds(n, d);
     if (local.isEmpty())
         return;
 
@@ -258,7 +244,7 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
 bool mightBeVisible(const Node &n, const QTransform &base, const Document *d,
                     const QRectF &cull)
 {
-    const QRectF local = paintedLocalBounds(n, d);
+    const QRectF local = paintedBounds(n, d);
     if (local.isNull())
         return true; // nothing to measure; draw it and find out
     const QTransform world = Geom::mul(base, n.t);
@@ -355,7 +341,23 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     if (n.type == NodeType::Picture)
         paintPicture(p, n, d);
 
-    const QPen pen = penFor(n, bounds);
+    // §D's brush, where the pen would have gone. A brush stroke is *ink*, not
+    // a pen: a filled outline whose width varies along the stroke and whose
+    // edge is a rhythm of stamps (FORMATS §30). Nothing else changes — it
+    // takes the same paint the pen would have taken, so a gradient or a
+    // transparency ramp applies across the whole stroke, and the arrowheads
+    // below still go on the ends.
+    const QPainterPath ink = Brushes::outlineFor(
+            n, n.type == NodeType::Line ? n.path() : shape, d);
+    if (!ink.isEmpty()) {
+        p->save();
+        p->setPen(Qt::NoPen);
+        p->setBrush(n.stroke.paint.brush(bounds));
+        p->drawPath(ink);
+        p->restore();
+    }
+
+    const QPen pen = ink.isEmpty() ? penFor(n, bounds) : QPen(Qt::NoPen);
     if (pen.style() != Qt::NoPen) {
         p->save();
         const bool clipped = clipForAlign(p, n, shape);
@@ -389,10 +391,18 @@ qreal nodeScale(const QTransform &world)
     return s > 1e-9 ? s : 1e-9;
 }
 
-bool hitsGeometry(const Node &n, QPointF local, qreal tol)
+bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
 {
     const bool filled = n.fill.kind != Paint::None;
-    const qreal edge = tol + (n.stroke.hairline ? 1.0 : n.stroke.width) / 2;
+    // §D's brush widens the grab region to the brush's whole reach, rather
+    // than testing the ink itself (FORMATS §30.4). Deliberate, and the spray
+    // brushes are the argument: their ink *is* a scatter of specks with gaps
+    // between them, and a hit test that demanded one would leave most of a
+    // stroke you can plainly see unclickable. The spine is what you drew, so
+    // the region around it is what you reach for.
+    const qreal halfWidth =
+            qMax((n.stroke.hairline ? 1.0 : n.stroke.width) / 2, Brushes::reachFor(n, d));
+    const qreal edge = tol + halfWidth;
 
     // §H's warp, ahead of the per-type shortcuts below. Each of those answers
     // from the geometry the object *says* — a rect from its box, an ellipse
@@ -471,7 +481,8 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol)
     return false;
 }
 
-int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal tolDoc)
+int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal tolDoc,
+            const Document *d)
 {
     if (!n.visible)
         return 0;
@@ -482,7 +493,7 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
         // FORMATS §10: this is O(n) in the group's size on every pointer move,
         // and wants a cached bounds check in front of it when that matters.
         for (int i = n.children.size() - 1; i >= 0; --i) {
-            if (hitNode(n.children.at(i), world, docPt, tolDoc))
+            if (hitNode(n.children.at(i), world, docPt, tolDoc, d))
                 return n.id;
         }
         // A blend's generated steps are the artwork between its two objects,
@@ -495,7 +506,7 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
                 // asked under the blend's own id, which is what it answers for.
                 Node probe = step;
                 probe.id = n.id;
-                if (hitNode(probe, world, docPt, tolDoc))
+                if (hitNode(probe, world, docPt, tolDoc, d))
                     return n.id;
             }
         }
@@ -507,7 +518,7 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
     if (!invertible)
         return 0;
     const qreal tolLocal = tolDoc / nodeScale(world);
-    return hitsGeometry(n, inv.map(docPt), tolLocal) ? n.id : 0;
+    return hitsGeometry(n, inv.map(docPt), tolLocal, d) ? n.id : 0;
 }
 
 } // namespace
@@ -585,7 +596,7 @@ int hitTest(const Document &d, QPointF docPt, qreal screenTolerance, qreal zoom)
         if (!d.editAllLayers && li != page->activeLayer)
             continue;
         for (int i = l.children.size() - 1; i >= 0; --i) {
-            if (const int id = hitNode(l.children.at(i), QTransform(), docPt, tolDoc))
+            if (const int id = hitNode(l.children.at(i), QTransform(), docPt, tolDoc, &d))
                 return id;
         }
     }
@@ -601,7 +612,7 @@ int hitTestInGroup(const Document &d, int groupId, QPointF docPt, qreal screenTo
     const qreal tolDoc = screenTolerance / qMax(1e-6, zoom);
     const QTransform world = worldTransform(d, groupId);
     for (int i = g->children.size() - 1; i >= 0; --i) {
-        if (const int id = hitNode(g->children.at(i), world, docPt, tolDoc))
+        if (const int id = hitNode(g->children.at(i), world, docPt, tolDoc, &d))
             return id;
     }
     return 0;
