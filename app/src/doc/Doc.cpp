@@ -55,6 +55,12 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
     return false; // an unknown type is dropped, not fatal (§4)
 }
 
+bool warpSupported(NodeType t)
+{
+    return t == NodeType::Rect || t == NodeType::Ellipse || t == NodeType::Line
+            || t == NodeType::Path || t == NodeType::Text;
+}
+
 // ------------------------------------------------------------------ paint ---
 
 bool Stop::operator==(const Stop &o) const
@@ -642,7 +648,7 @@ bool Node::operator==(const Node &o) const
         return false;
     if (fill != o.fill || stroke != o.stroke || clip != o.clip)
         return false;
-    if (effects != o.effects || style != o.style)
+    if (effects != o.effects || style != o.style || warp != o.warp)
         return false;
     if (tween != o.tween || easing != o.easing || actions != o.actions)
         return false;
@@ -713,7 +719,21 @@ QPainterPath Node::clipPath() const
         return QPainterPath();
     QPainterPath p = pathOfCmds(clip, true);
     p.closeSubpath();
-    return p;
+    return warped(p);
+}
+
+QPainterPath Node::warped(const QPainterPath &p) const
+{
+    return warpActive(warp) ? warpPath(p, warp) : p;
+}
+
+QRectF Node::unwarpedBounds() const
+{
+    if (!warpActive(warp))
+        return localBounds();
+    Node flat = *this;
+    flat.warp = Warp();
+    return flat.localBounds();
 }
 
 QPainterPath Node::path() const
@@ -750,7 +770,11 @@ QPainterPath Node::path() const
     case NodeType::Group:
         break;
     }
-    return p;
+    // §H's warp, last: every consumer of an outline — the renderer, the
+    // exporters, hit-testing, the marquee, Create Contour, a blend's morph —
+    // asks for it here, so one call is the whole of "a warped object is warped
+    // everywhere" rather than a change at each of them.
+    return warped(p);
 }
 
 bool Node::isBlend() const
@@ -791,6 +815,9 @@ QPainterPath Node::stencilCard() const
     card.type = NodeType::Path;
     card.cmds = firstSubpath(cmds);
     card.evenOdd = evenOdd;
+    // The card goes through the same warp as the openings, or a warped stencil
+    // would mask through a card that is not where it is drawn.
+    card.warp = warp;
     return card.path();
 }
 
@@ -825,6 +852,13 @@ QRectF Node::localBounds() const
             add(s);
         return box;
     }
+    // A warped object's bounds are its warped outline's, whatever its type: the
+    // four shortcuts below are the box the geometry *says*, and under a warp
+    // that box is not where the ink is. Handles drawn from it would float off
+    // the artwork, the marquee would miss, a gradient would start in the wrong
+    // place and culling would skip an object that is on screen.
+    if (warpActive(warp))
+        return path().boundingRect();
     if (type == NodeType::Rect || type == NodeType::Ellipse || type == NodeType::Picture)
         return QRectF(0, 0, w, h);
     if (type == NodeType::Line)

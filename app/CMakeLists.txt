@@ -92,6 +92,7 @@ set(APP_SOURCES
     src/doc/Doc.h src/doc/Doc.cpp
     src/doc/Anim.h src/doc/Anim.cpp
     src/doc/Blend.h src/doc/Blend.cpp
+    src/doc/Warp.h src/doc/Warp.cpp
     src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Stencils.h src/doc/Stencils.cpp
     src/doc/Curve.h src/doc/Curve.cpp

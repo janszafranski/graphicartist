@@ -594,6 +594,12 @@
     "hint": "Tiered inner or outer copies with a greyscale ramp"
   },
   {
+    "name": "obj-warp-bake",
+    "category": "bool",
+    "label": "Convert warp to curves",
+    "hint": "Bake the warped outline into the object's own geometry"
+  },
+  {
     "name": "obj-smart-sizing",
     "category": "bool",
     "label": "Smart sizing",

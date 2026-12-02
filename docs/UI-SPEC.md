@@ -173,7 +173,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
 | **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
-| **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
+| **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
 | **Tools** | Create Contour… (g. 78) · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
 | **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
@@ -949,6 +949,7 @@ tool. Each is at most six controls, because they are additive.
 | **Blend group** | Blend Steps `spin` · Reverse `btn` · Fit to Curve `btn` · Release `btn` |
 | **Replicate group** | Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn` |
 | **Stencil** | Lift Stencil `btn` (g. 138) · Opacity `slide` |
+| **Warped object** | Warp `drop` (None, Instant 3D, Perspective, Envelope) · Envelope `drop` (Envelope, Arch, Arch Down, Bulge, Pinch, Flag, Fisheye) · Rotate `spin`×2 (X, Y) · Distance `spin` (1.0…50.0 box widths) · Convert Warp to Curves `btn` |
 | **Export overlay** | Export Name `text` (g. 166) · Export `btn` · Make Bitmap Fill `btn` · Make Vector Fill `btn` |
 | **Dimension line** | the §7.25 row, minus the sub-tool group |
 | **Curve / shape** | Close Curve `btn` · Convert to Curves `btn` · Create Contour `btn` · Join `split` (Add, Subtract, Intersect, Exclude, Divide) |

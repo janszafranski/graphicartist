@@ -340,9 +340,11 @@ function readContextToolbars() {
 // with no values builds a combo holding one placeholder, so everything
 // looked present and nothing could be wired to it.
 function overlayValues(seg, type) {
-  // Only the types that have members: "Objects `label` (count)" describes its
-  // own content, it does not list values.
-  if (!['split', 'drop', 'combo', 'radio'].includes(type)) return null;
+  // The types that have members, and the two numeric ones. "Objects `label`
+  // (count)" describes its own content, it does not list values — and a §8
+  // `spin` with no range stated builds as a whole-number field, which is why
+  // the two that need decimals say so.
+  if (!['split', 'drop', 'combo', 'radio', 'spin', 'slide'].includes(type)) return null;
   const after = seg.slice(seg.lastIndexOf('`') + 1);
   for (const m of after.matchAll(/\(([^)]*)\)/g)) {
     const inner = m[1].trim();

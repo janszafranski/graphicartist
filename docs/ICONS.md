@@ -1,6 +1,6 @@
 # Icon set
 
-265 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
+266 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
 table in `tools/build-icons.mjs`; the SVG files in `assets/icons/` are generated
 from it.
 
@@ -22,11 +22,11 @@ Commit the table change and the regenerated SVGs together.
 
 ## 1. Why generated
 
-265 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
-two-tone class contract. A table enforces that; 265 separately hand-edited files
+266 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
+two-tone class contract. A table enforces that; 266 separately hand-edited files
 drift within a week. It also means a restyle — different stroke weight, a
 three-tone variant for a high-contrast theme, a 20px grid for the Comfortable
-density mode — is one change to the emitter rather than 265 edits.
+density mode — is one change to the emitter rather than 266 edits.
 
 The builder emits three things into `assets/icons/`:
 

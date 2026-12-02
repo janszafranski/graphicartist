@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Effects.h"
+#include "Warp.h"
 #include "geom/Geom.h"
 
 #include <QBrush>
@@ -28,6 +29,16 @@ enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group };
 
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
+
+/** Whether §H's warp means anything on this type: every shape and text, which
+ *  is everything whose appearance *is* its outline.
+ *
+ *  Not a group and not a picture, and both for the same reason — their
+ *  appearance is more than one path. A group would need its own box threaded
+ *  down to each child, and a picture's *pixels* would need mesh-drawing;
+ *  warping a picture's frame alone would leave the photograph inside it
+ *  rectangular, which is worse than not warping it (FORMATS §29.6). */
+bool warpSupported(NodeType t);
 
 /** One stop of a gradient: a position along the ramp, a colour, and its own
  *  opacity.
@@ -612,16 +623,41 @@ struct Node
      *  node type. */
     Stencil stencil;
 
+    /** §H's warp: perspective, envelope or Instant 3D, laid over this object's
+     *  own outline (FORMATS §29).
+     *
+     *  Like the effect stack and a blend's steps, nothing is baked — the warp
+     *  is applied by `path()` on the way out, so the geometry beside it is
+     *  still the geometry you drew. That is what makes Reset Warp a one-field
+     *  edit and reshaping a warped object with the Node tool reshape what goes
+     *  *into* the warp. */
+    Warp warp;
+
     QVector<Node> children; // group
 
     bool operator==(const Node &o) const;
     bool operator!=(const Node &o) const { return !(*this == o); }
 
-    /** The outline in local space. Empty for a group. */
+    /** The outline in local space, through the warp. Empty for a group. */
     QPainterPath path() const;
 
-    /** The clip outline in local space, or an empty path for no clip. */
+    /** The clip outline in local space, or an empty path for no clip. Through
+     *  the warp as well: a clip is measured against the artwork, so a clip
+     *  that stayed behind while the outline moved would mask the wrong part of
+     *  the object. */
     QPainterPath clipPath() const;
+
+    /** @a p through this node's warp, or @a p unchanged when there is none.
+     *
+     *  Public because text is the one type whose outline needs the document —
+     *  a continuation frame cannot shape its own text — so the renderer builds
+     *  that outline itself and has to be able to put it through the same warp
+     *  `path()` would have. */
+    QPainterPath warped(const QPainterPath &p) const;
+
+    /** This object's bounds with the warp taken off: the box a new warp is
+     *  measured against. */
+    QRectF unwarpedBounds() const;
 
     /** Local bounds, stroke excluded. A group unions its mapped children — and
      *  a blend group unions its generated steps too, because with Fit Blend to

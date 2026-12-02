@@ -316,6 +316,9 @@ private slots:
     void theBlendGroupOverlayIsASubsetOfTheBlendRow();
     void theStencilsPanelPutsACardOnThePageAndLiftsIt();
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
+    void theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn();
+    void aWarpHandleIsWhereItIsDrawnAndOneDragIsOneUndoEntry();
+    void theInstantThreeDGripTurnsTheObjectOnTheCanvas();
     void theObjectBarIsTheSpecsTableAndObeysItsOwnRules();
     void aContinuousControlSweepIsOneUndoEntry();
     void aChangeThatIsNotAnEditStillAsksBeforeClosing();
@@ -638,8 +641,9 @@ void ShellTest::menusOpenAndMatchTheSpec()
         }
     }
     // §3: every menu item the spec declares, bar separators. §I added File ▸
-    // Mode ▸, which is one item here and four inside it.
-    QCOMPARE(items, 112);
+    // Mode ▸ and §H added Format ▸ Warp ▸, each of which is one item here and
+    // its members inside it.
+    QCOMPARE(items, 113);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -4721,6 +4725,222 @@ void ShellTest::theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns()
              qPrintable(m_w->hintText()));
     QCOMPARE(grid->count(), Stencils::inCategory(Stencils::builtIn(),
                                                  category->currentText()).size());
+}
+
+// ------------------------------------------------------------- warps (§H) ---
+
+void ShellTest::theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    ContextBar *bar = m_w->contextToolbar();
+    const int id = drawARectangle(QRectF(120, 140, 260, 160));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    ed->setSelection({id});
+    qApp->processEvents();
+
+    QAction *perspective = m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Perspective"));
+    QVERIFY2(perspective, "Format ▸ Warp ▸ Perspective is not in the menu");
+    perspective->trigger();
+    qApp->processEvents();
+    const Doc::Node *n = Doc::find(ed->doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->warp.kind, Doc::Warp::Perspective);
+    QCOMPARE(n->warp.pts.size(), 4);
+
+    // §8's overlay takes over while there is a warp on, which is what puts the
+    // six controls that edit it within reach. The drop-down shows the object's
+    // *own* kind, not the last one the row was set to.
+    auto *kind = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Warp")));
+    QVERIFY2(kind, "the warped-object overlay has no Warp drop-down");
+    QCOMPARE(kind->currentText(), QStringLiteral("Perspective"));
+
+    // The three Instant 3D fields are off under a perspective: a spin box that
+    // took a number and did nothing with it is worse than one plainly off.
+    const auto angleField = [bar](const char *member) {
+        return qobject_cast<QSpinBox *>(
+                bar->control(QStringLiteral("Rotate"), QString::fromUtf8(member)));
+    };
+    auto *distance = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Distance")));
+    QVERIFY2(angleField("X") && angleField("Y") && distance,
+             "the warped-object overlay is missing its Instant 3D fields");
+    QVERIFY(!angleField("X")->isEnabled());
+    QVERIFY(!angleField("Y")->isEnabled());
+    QVERIFY(!distance->isEnabled());
+
+    // Switching to Instant 3D from the row keeps the corners the perspective
+    // had — and turns the angle fields on.
+    kind->setCurrentIndex(kind->findText(QStringLiteral("Instant 3D")));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->warp.kind, Doc::Warp::Rotate);
+    QVERIFY(angleField("X")->isEnabled());
+    QVERIFY(angleField("Y")->isEnabled());
+    QVERIFY(distance->isEnabled());
+    angleField("Y")->setValue(35);
+    qApp->processEvents();
+    QCOMPARE(qRound(Doc::find(ed->doc(), id)->warp.ry), 35);
+    QVERIFY2(qFuzzyIsNull(Doc::find(ed->doc(), id)->warp.rx),
+             "setting one angle moved the other");
+
+    // Where this row actually is at 1440: the Pointer row with a selection
+    // already wants 1217px of the window, so six appended controls do not fit
+    // beside it and zone C goes into §6.2's overflow. That is the mechanism
+    // doing its job rather than a row that vanished, and it is photographed
+    // open rather than left as a surprise to whoever looks for it.
+    QWidget *chevron = bar->findChild<QWidget *>(QStringLiteral("contextOverflow"));
+    QVERIFY(chevron);
+    QVERIFY2(!chevron->isHidden() && bar->collapsedZones().contains(QStringLiteral("C")),
+             "the warped-object overlay fitted beside the Pointer row — if the row has been "
+             "narrowed, photograph it in place instead");
+    const auto shotWithOverflow = [this, bar, chevron](const QString &name) {
+        QTest::mouseClick(chevron, Qt::LeftButton);
+        qApp->processEvents();
+        QWidget *popup = bar->findChild<QWidget *>(QStringLiteral("contextOverflowPopup"));
+        QVERIFY(popup);
+        shot(m_w, name, popup);
+        popup->close();
+        qApp->processEvents();
+    };
+    shotWithOverflow(QStringLiteral("83-instant-3d"));
+
+    // An envelope preset, and the Envelope drop-down only lives while there is
+    // a mesh to apply it to.
+    auto *preset = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Envelope")));
+    QVERIFY(preset);
+    QVERIFY2(!preset->isEnabled(), "the Envelope presets were live under Instant 3D");
+    kind->setCurrentIndex(kind->findText(QStringLiteral("Envelope")));
+    qApp->processEvents();
+    QVERIFY(preset->isEnabled());
+    preset->setCurrentIndex(preset->findText(QStringLiteral("Arch")));
+    qApp->processEvents();
+    const Doc::Node *arched = Doc::find(ed->doc(), id);
+    QCOMPARE(arched->warp.kind, Doc::Warp::Mesh);
+    QCOMPARE(arched->warp.preset, QStringLiteral("Arch"));
+    QCOMPARE(arched->warp.pts.size(), 16);
+    shotWithOverflow(QStringLiteral("84-envelope-arch"));
+
+    // Reset Warp is one field: the object is back to its own outline and the
+    // row goes away with it.
+    m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Reset Warp"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->warp.kind, Doc::Warp::None);
+    QVERIFY2(!bar->control(QStringLiteral("Warp")),
+             "the warped-object overlay stayed up with no warp on anything");
+
+    // And a group cannot take one, which is said rather than silently ignored.
+    const int second = drawARectangle(QRectF(500, 140, 120, 120));
+    ed->setSelection({id, second});
+    ed->groupSelection();
+    qApp->processEvents();
+    m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Perspective"))->trigger();
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("group")), qPrintable(m_w->hintText()));
+}
+
+void ShellTest::aWarpHandleIsWhereItIsDrawnAndOneDragIsOneUndoEntry()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    const int id = drawARectangle(QRectF(140, 160, 280, 180));
+    m_w->selectTool(QStringLiteral("pointer"));
+    ed->setSelection({id});
+    m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Perspective"))->trigger();
+    qApp->processEvents();
+
+    const Doc::Node *before = Doc::find(ed->doc(), id);
+    QVERIFY(before && Doc::warpActive(before->warp));
+    const QVector<QPointF> pts = before->warp.pts;
+    const int entries = ed->undoStack()->count();
+
+    // The top-left corner, grabbed where it is drawn. The press and the paint
+    // read the same warpHandles(), so a handle drawn somewhere it cannot be
+    // grabbed is not expressible — what this checks is that the quad's corner
+    // really is on the artwork's corner, which is the claim a person makes
+    // with their mouse.
+    const QPointF handle = screenFor(before->t.map(pts.at(0)));
+    drag(canvas, handle, handle + QPointF(90, -40));
+    qApp->processEvents();
+
+    const Doc::Node *after = Doc::find(ed->doc(), id);
+    QVERIFY(after);
+    QVERIFY2(QLineF(after->warp.pts.at(0), pts.at(0)).length() > 40,
+             "the drag did not move the corner it started on");
+    for (int i = 1; i < 4; ++i) {
+        QVERIFY2(QLineF(after->warp.pts.at(i), pts.at(i)).length() < 0.5,
+                 qPrintable(QStringLiteral("corner %1 moved as well").arg(i)));
+    }
+    // The geometry is untouched: a warp is a field (FORMATS §29.1).
+    QCOMPARE(after->w, before->w);
+    QCOMPARE(after->type, Doc::NodeType::Rect);
+
+    // One entry for the whole gesture. Six mouse moves landing six snapshots
+    // would evict every real edit behind them, which is the §K lesson the
+    // Mitre slider taught.
+    QCOMPARE(ed->undoStack()->count(), entries + 1);
+    ed->undoStack()->undo();
+    QVERIFY(QLineF(Doc::find(ed->doc(), id)->warp.pts.at(0), pts.at(0)).length() < 1e-6);
+    ed->undoStack()->redo();
+
+    // A warped object is grabbable where it is drawn and not where its box
+    // used to be — the four per-type shortcuts in hitsGeometry answer from the
+    // geometry the object *says*, and under a warp that is somewhere else.
+    const Doc::Node *warped = Doc::find(ed->doc(), id);
+    const QPointF gone = warped->t.map(warped->warp.box.topLeft()) + QPointF(6, 6);
+    ed->clearSelection();
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(gone).toPoint());
+    qApp->processEvents();
+    QVERIFY2(ed->selection().isEmpty(),
+             "the object was picked up in the corner the warp pulled it away from");
+    QTest::mouseClick(canvas, Qt::LeftButton, {},
+                      screenFor(warped->t.map(warped->localBounds().center())).toPoint());
+    qApp->processEvents();
+    QCOMPARE(ed->selection(), QVector<int>{id});
+    shot(m_w, QStringLiteral("85-perspective-dragged"));
+}
+
+void ShellTest::theInstantThreeDGripTurnsTheObjectOnTheCanvas()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    const int id = drawARectangle(QRectF(160, 180, 280, 180));
+    m_w->selectTool(QStringLiteral("pointer"));
+    ed->setSelection({id});
+    m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Instant 3D"))->trigger();
+    qApp->processEvents();
+
+    const Doc::Node *n = Doc::find(ed->doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->warp.kind, Doc::Warp::Rotate);
+    QVERIFY(n->warp.pts.isEmpty()); // its corners are computed, not stored
+
+    // The grip is at the object's own centre, and dragging sideways swings it.
+    const QPointF grip = screenFor(n->t.map(n->warp.box.center()));
+    const int entries = ed->undoStack()->count();
+    drag(canvas, grip, grip + QPointF(70, 0));
+    qApp->processEvents();
+
+    const Doc::Node *turned = Doc::find(ed->doc(), id);
+    QVERIFY2(turned->warp.ry > 20, qPrintable(QStringLiteral("ry is %1").arg(turned->warp.ry)));
+    QVERIFY2(qAbs(turned->warp.rx) < 1,
+             qPrintable(QStringLiteral("a sideways drag tipped it as well: rx %1")
+                                .arg(turned->warp.rx)));
+    QCOMPARE(ed->undoStack()->count(), entries + 1);
+
+    // The far edge is foreshortened — the object is genuinely turned rather
+    // than merely sheared, and the handles follow it because they are computed
+    // from the same angles.
+    const QVector<QPointF> quad = Doc::warpQuad(turned->warp);
+    QCOMPARE(quad.size(), 4);
+    QVERIFY(QLineF(quad.at(0), quad.at(3)).length()
+            < QLineF(quad.at(1), quad.at(2)).length() * 0.92);
+
+    // Dragging up tips the top away rather than towards you (FORMATS §29.3).
+    drag(canvas, grip, grip - QPointF(0, 60));
+    QVERIFY2(Doc::find(ed->doc(), id)->warp.rx > 20,
+             qPrintable(QStringLiteral("rx is %1").arg(Doc::find(ed->doc(), id)->warp.rx)));
+    shot(m_w, QStringLiteral("86-instant-3d-dragged"));
 }
 
 void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()

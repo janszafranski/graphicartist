@@ -568,6 +568,57 @@ Doc::Easing easingFrom(const QJsonObject &o)
     return e;
 }
 
+/** §H's warp (FORMATS §29.7). Each kind writes only the fields it uses: a
+ *  perspective has no angles and a rotation has no point list, so neither
+ *  carries the other's defaults around in the file. */
+QJsonObject warpJson(const Doc::Warp &w)
+{
+    QJsonObject o{{QStringLiteral("kind"), Doc::warpKindName(w.kind)},
+                  {QStringLiteral("box"),
+                   QJsonArray{w.box.x(), w.box.y(), w.box.width(), w.box.height()}}};
+    if (!w.pts.isEmpty()) {
+        QJsonArray pts;
+        for (const QPointF &p : w.pts) {
+            pts.append(p.x());
+            pts.append(p.y());
+        }
+        o.insert(QStringLiteral("points"), pts);
+    }
+    if (w.kind == Doc::Warp::Rotate) {
+        o.insert(QStringLiteral("rx"), w.rx);
+        o.insert(QStringLiteral("ry"), w.ry);
+        if (!qFuzzyIsNull(w.rz))
+            o.insert(QStringLiteral("rz"), w.rz);
+        o.insert(QStringLiteral("distance"), w.distance);
+    }
+    if (!w.preset.isEmpty())
+        o.insert(QStringLiteral("preset"), w.preset);
+    return o;
+}
+
+Doc::Warp warpFrom(const QJsonObject &o)
+{
+    Doc::Warp w;
+    // An unknown kind reads as no warp rather than as an error, the same way an
+    // unknown easing preset reads as Linear: a file from a later build should
+    // open, showing the artwork it has rather than nothing at all.
+    Doc::warpKindFromName(o.value(QStringLiteral("kind")).toString(), &w.kind);
+    const QJsonArray box = o.value(QStringLiteral("box")).toArray();
+    if (box.size() == 4) {
+        w.box = QRectF(box.at(0).toDouble(), box.at(1).toDouble(), box.at(2).toDouble(),
+                       box.at(3).toDouble());
+    }
+    const QJsonArray pts = o.value(QStringLiteral("points")).toArray();
+    for (int i = 0; i + 1 < pts.size(); i += 2)
+        w.pts.push_back(QPointF(pts.at(i).toDouble(), pts.at(i + 1).toDouble()));
+    w.rx = o.value(QStringLiteral("rx")).toDouble();
+    w.ry = o.value(QStringLiteral("ry")).toDouble();
+    w.rz = o.value(QStringLiteral("rz")).toDouble();
+    w.distance = o.value(QStringLiteral("distance")).toDouble(3.0);
+    w.preset = o.value(QStringLiteral("preset")).toString();
+    return w;
+}
+
 QJsonObject nodeJson(const Node &n);
 
 QJsonArray nodesJson(const QVector<Node> &nodes)
@@ -670,6 +721,10 @@ QJsonObject nodeJson(const Node &n)
     }
     if (!n.clip.isEmpty())
         o.insert(QStringLiteral("clip"), cmdsJson(n.clip));
+    // §H's warp. Written only when there is one, so every unwarped object in
+    // every existing file writes exactly the bytes it did before.
+    if (n.warp.kind != Doc::Warp::None)
+        o.insert(QStringLiteral("warp"), warpJson(n.warp));
     if (!n.effects.isEmpty())
         o.insert(QStringLiteral("effects"), effectsJson(n.effects));
     if (!n.style.isEmpty())
@@ -803,6 +858,22 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         break;
     }
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
+    if (o.contains(QStringLiteral("warp"))) {
+        n.warp = warpFrom(o.value(QStringLiteral("warp")).toObject());
+        // A warp on a type this build cannot warp is dropped and said, not
+        // half-applied: a group's would need its box threaded down to every
+        // child and a picture's would need its *pixels* mesh-drawn, and a
+        // picture whose frame warped while its photograph stayed rectangular
+        // is worse than one that did not warp at all (FORMATS §29.6).
+        if (n.warp.kind != Doc::Warp::None && !Doc::warpSupported(n.type)) {
+            if (warnings) {
+                warnings->append(QStringLiteral("a warp on a %1 was dropped; this build warps "
+                                                "shapes and text")
+                                         .arg(Doc::nodeTypeName(n.type)));
+            }
+            n.warp = Doc::Warp();
+        }
+    }
     n.effects = effectsFrom(o.value(QStringLiteral("effects")).toArray(), warnings);
     n.style = o.value(QStringLiteral("style")).toString();
     n.tween = o.value(QStringLiteral("tween")).toBool(true);

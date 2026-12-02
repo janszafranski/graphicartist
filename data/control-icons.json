@@ -18,6 +18,7 @@
     "enter group": "act-expand",
     "convert to curves": "curve-convert",
     "create contour": "obj-contour",
+    "convert warp to curves": "obj-warp-bake",
     "add node": "node-add",
     "delete node": "node-delete",
     "join curves": "curve-join",

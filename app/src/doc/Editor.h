@@ -245,6 +245,59 @@ public:
      *  made, or 0 when nothing selected was a blend. */
     int releaseBlend();
 
+    // ------------------------------------------------------------- warps ---
+    // §H's last box and FORMATS §29: perspective, envelope and Instant 3D.
+    // Every one of these edits `Node::warp` and nothing else — the geometry
+    // beside it is untouched, which is what makes Reset Warp a one-field edit
+    // and what makes a 3D rotation cost four numbers rather than a new outline.
+    // Only a shape or a text object can take one (Doc::warpSupported).
+
+    /** Put a warp of @a kind on the selection, measured against each object's
+     *  own unwarped bounds. `None` takes it off — the menu's Reset Warp.
+     *
+     *  Perspective and Mesh start as the **identity**: the object, with handles
+     *  on it, and nothing visibly changed until a point moves. The one
+     *  exception is Perspective taking over from a Rotate, which keeps that
+     *  rotation's own four corners rather than snapping back to the box — the
+     *  whole point of switching is to go on dragging what you were looking at.
+     *
+     *  Returns how many objects took it. */
+    int setWarpKind(Doc::Warp::Kind kind);
+
+    /** Drag one control point: a corner 0–3 of a Perspective, or 0–15 of a
+     *  Mesh, to @a to in the node's own local space.
+     *
+     *  False for a Rotate, whose corners are *computed* from its angles — a
+     *  handle that moved one of them would be claiming the object is somewhere
+     *  the projection says it is not. The canvas turns a Rotate by dragging
+     *  inside it instead (setWarpRotation). */
+    bool moveWarpPoint(int id, int index, QPointF to);
+
+    /** Instant 3D's angles, in degrees about the object's own centre. The
+     *  canvas's orbit drag and the §8 row are the same call. */
+    void setWarpRotation(qreal rx, qreal ry, qreal rz);
+
+    /** How far the eye is from the object, in box widths. Clamped at 1, where
+     *  the nearest corner would otherwise reach it. */
+    void setWarpDistance(qreal boxWidths);
+
+    /** An envelope preset by name (Doc::meshPresets), which switches the
+     *  selection to Mesh. Switching presets keeps the box, so one can be tried
+     *  after another without the object creeping. */
+    int applyWarpPreset(const QString &name);
+
+    /** Convert Warp to Curves: bake. The warped outline becomes the object's
+     *  own geometry and the warp is gone — the one command here that changes
+     *  the drawing rather than a field. A text object stops being text, which
+     *  is why it is a command and not something that happens quietly.
+     *  Returns how many objects were baked. */
+    int bakeWarp();
+
+    /** The first selected object a warp can go on, or null. The §8 row and the
+     *  canvas handles read its `warp` — so they show the object's own warp
+     *  rather than the last one the row was set to. */
+    const Doc::Node *selectedWarpable() const;
+
     // ---------------------------------------------------------- stencils ---
     // §H and UI-SPEC §10.3's Stencils panel (g. 136). A stencil is a card with
     // shapes cut out of it, laid *over* the artwork; you draw across it and

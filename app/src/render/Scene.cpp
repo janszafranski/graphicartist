@@ -152,7 +152,8 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
  *  rather than just the effect. */
 QRectF paintedLocalBounds(const Node &n, const Document *d)
 {
-    QRectF r = n.type == NodeType::Text ? TextLayout::bounds(n, d) : n.localBounds();
+    QRectF r = n.type == NodeType::Text && !Doc::warpActive(n.warp) ? TextLayout::bounds(n, d)
+                                                                   : n.localBounds();
     const qreal sw = n.stroke.paint.kind == Paint::None
             ? 0.0
             : (n.stroke.hairline ? 1.0 : qMax(0.0, n.stroke.width));
@@ -316,15 +317,21 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
         return;
     }
 
-    // Gradients are in bounding-box units, so every paint needs the node's own
-    // local bounds — which is also why this is read once and passed down.
-    const QRectF bounds = n.type == NodeType::Text ? TextLayout::bounds(n, d) : n.localBounds();
     // Text is the one type whose outline depends on more than the node: a
     // continuation frame cannot know where its text starts without the frames
     // before it, which is why the document comes this far down (FORMATS §15.2).
+    // Built here, it has to go through the node's own warp by hand — `path()`
+    // would have done that, and this is the one place that does not call it.
     const QPainterPath shape = n.type == NodeType::Line
             ? QPainterPath()
-            : (n.type == NodeType::Text ? TextLayout::outline(n, d) : n.path());
+            : (n.type == NodeType::Text ? n.warped(TextLayout::outline(n, d)) : n.path());
+    // Gradients are in bounding-box units, so every paint needs the node's own
+    // local bounds — which is also why this is read once and passed down. A
+    // warped text frame measures the warped glyphs: a gradient anchored to the
+    // frame the text was typed in would start somewhere the object no longer is.
+    const QRectF bounds = n.type == NodeType::Text
+            ? (Doc::warpActive(n.warp) ? shape.boundingRect() : TextLayout::bounds(n, d))
+            : n.localBounds();
 
     p->save();
     p->setOpacity(alpha);
@@ -386,6 +393,30 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol)
 {
     const bool filled = n.fill.kind != Paint::None;
     const qreal edge = tol + (n.stroke.hairline ? 1.0 : n.stroke.width) / 2;
+
+    // §H's warp, ahead of the per-type shortcuts below. Each of those answers
+    // from the geometry the object *says* — a rect from its box, an ellipse
+    // from its own equation, text from its frame — and under a warp the
+    // artwork is somewhere else entirely. Left to them, a warped object would
+    // be grabbable in the empty space its box used to fill and not grabbable
+    // where it is now drawn. Its outline is the only honest answer, and it is
+    // the one the renderer put on screen.
+    if (Doc::warpActive(n.warp) && n.type != NodeType::Group) {
+        QPainterPath path = n.path();
+        if (n.type == NodeType::Text) {
+            // A text frame is hit anywhere inside it, which is the only way an
+            // empty one can be picked up at all — so the warped frame goes in
+            // alongside the warped glyphs.
+            QPainterPath frame;
+            frame.addRect(TextLayout::bounds(n));
+            path.addPath(n.warped(frame));
+        }
+        if (filled && path.contains(local))
+            return true;
+        QPainterPathStroker stroker;
+        stroker.setWidth(qMax(0.01, 2 * edge));
+        return stroker.createStroke(path).contains(local);
+    }
 
     switch (n.type) {
     case NodeType::Rect: {

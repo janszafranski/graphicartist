@@ -1,6 +1,7 @@
 #include "Svg.h"
 
 #include "doc/Blend.h"
+#include "doc/Curve.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
@@ -605,6 +606,29 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
     } closeFilter{w, filtered};
 
     const QString id = QStringLiteral("n%1").arg(n.id);
+
+    // §H's warp, before the switch. A warped rectangle is not a rectangle and
+    // a warped text run is not text: SVG 1.1 has neither a projective
+    // transform nor a patch, so the one honest thing to write is the outline
+    // the warp actually produced. `path()` has already applied it, which is
+    // what makes this one branch rather than one per type.
+    if (Doc::warpActive(n.warp) && n.type != NodeType::Group) {
+        w->writeStartElement(QStringLiteral("path"));
+        w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(n.path())));
+        if (n.type == NodeType::Path && n.evenOdd)
+            w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
+        w->writeAttribute(QStringLiteral("id"), id);
+        if (!n.name.isEmpty())
+            w->writeAttribute(QStringLiteral("data-name"), n.name);
+        if (!n.t.isIdentity())
+            w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+        if (!qFuzzyCompare(n.opacity, 1.0))
+            w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+        writePaint(w, n, defs);
+        w->writeEndElement();
+        return;
+    }
+
     switch (n.type) {
     case NodeType::Group:
         w->writeStartElement(QStringLiteral("g"));

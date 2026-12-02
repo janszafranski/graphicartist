@@ -450,6 +450,16 @@ private slots:
     void aStencilFromTheSelectionCutsOutItsOutline();
     void stencilsRoundTripBothWaysRound();
 
+    // -------------------------------------------------------- warps (§H) ---
+    void anIdentityWarpOfEitherKindChangesNothing();
+    void aPerspectiveKeepsStraightLinesStraightAndSpacesThemUnevenly();
+    void anEnvelopeBendsTheEdgeAPerspectiveLeavesStraight();
+    void instantThreeDTurnsTheObjectAndTheFarEdgeIsShorter();
+    void aWarpThatCannotBeSolvedMapsNothing();
+    void aWarpIsAFieldAndNotABakeUntilYouBakeIt();
+    void aWarpedObjectIsWarpedEverywhereItIsAsked();
+    void warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid();
+
     // -------------------------------------------------------- animation ---
     void everyEasingPresetRampsFromZeroToOne();
     void aTweenGoesTheShortWayRound();
@@ -5818,6 +5828,415 @@ void EngineTest::stencilsRoundTripBothWaysRound()
              "an ordinary drawing wrote a stencil field");
 }
 
+// ------------------------------------------------------------------ warps ---
+// FORMATS §29. A warp is a point-mapping laid over the object's own outline and
+// nothing is baked: the geometry beside it is still what was drawn.
+
+namespace {
+
+/** A 200 × 120 rectangle at the origin with a warp of @a kind already on it,
+ *  measured against its own box. The box is (0,0,200,120) in every case here,
+ *  which is what lets the expectations below be written as numbers. */
+Node warpedRect(Doc::Warp::Kind kind)
+{
+    Node n = rect(0, 0, 200, 120);
+    n.warp.kind = kind;
+    n.warp.box = QRectF(0, 0, 200, 120);
+    if (kind == Doc::Warp::Perspective) {
+        n.warp.pts = {QPointF(0, 0), QPointF(200, 0), QPointF(200, 120), QPointF(0, 120)};
+    } else if (kind == Doc::Warp::Mesh) {
+        n.warp.pts = Doc::meshLattice(n.warp.box);
+    }
+    return n;
+}
+
+/** Where the outline crosses a vertical line, at the top. Used to ask what the
+ *  warp did to the *middle* of an edge, which is the one question that
+ *  separates a projective map from a patch from an identity. */
+qreal topEdgeAt(const QPainterPath &p, qreal x)
+{
+    qreal best = 1e9;
+    for (const QPolygonF &poly : p.toSubpathPolygons()) {
+        for (int i = 1; i < poly.size(); ++i) {
+            const QPointF a = poly.at(i - 1), b = poly.at(i);
+            if ((x < qMin(a.x(), b.x()) - 1e-9) || (x > qMax(a.x(), b.x()) + 1e-9))
+                continue;
+            const qreal t = qFuzzyCompare(a.x(), b.x()) ? 0 : (x - a.x()) / (b.x() - a.x());
+            best = qMin(best, a.y() + (b.y() - a.y()) * t);
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+void EngineTest::anIdentityWarpOfEitherKindChangesNothing()
+{
+    const QPainterPath plain = rect(0, 0, 200, 120).path();
+
+    // The box's own corners, and the box's own 4×4 lattice. Both have to be
+    // *exactly* the identity rather than nearly it — an envelope that nudged
+    // the artwork the moment it was switched on would be unusable, and the
+    // reason it does not is that a bicubic Bernstein patch reproduces an affine
+    // map exactly when its control net is evenly spaced.
+    for (Doc::Warp::Kind kind : {Doc::Warp::Perspective, Doc::Warp::Mesh}) {
+        const Node n = warpedRect(kind);
+        QVERIFY(Doc::warpActive(n.warp));
+        const QPainterPath got = n.path();
+        QCOMPARE(got.boundingRect().toRect(), plain.boundingRect().toRect());
+        for (qreal x : {0.0, 37.0, 100.0, 163.0, 200.0}) {
+            QVERIFY2(nearly(topEdgeAt(got, x), 0.0, 1e-6),
+                     qPrintable(QStringLiteral("%1 moved the top edge at x=%2 to %3")
+                                        .arg(Doc::warpKindName(kind))
+                                        .arg(x)
+                                        .arg(topEdgeAt(got, x))));
+        }
+    }
+
+    // And a rotation of nothing at all is the identity too, which is what makes
+    // Format ▸ Warp ▸ Instant 3D a safe thing to click.
+    const Node still = warpedRect(Doc::Warp::Rotate);
+    QCOMPARE(still.path().boundingRect().toRect(), plain.boundingRect().toRect());
+}
+
+void EngineTest::aPerspectiveKeepsStraightLinesStraightAndSpacesThemUnevenly()
+{
+    Node n = warpedRect(Doc::Warp::Perspective);
+    // The top edge pulled in at both ends: the classic receding plane.
+    n.warp.pts[0] = QPointF(50, 0);
+    n.warp.pts[1] = QPointF(150, 0);
+    const QPainterPath got = n.path();
+
+    // The corners are where they were put, to the pixel.
+    const QRectF box = got.boundingRect();
+    QVERIFY(nearly(box.left(), 0, 1e-6));
+    QVERIFY(nearly(box.right(), 200, 1e-6));
+    QVERIFY(nearly(box.top(), 0, 1e-6));
+    QVERIFY(nearly(box.bottom(), 120, 1e-6));
+
+    // A projective map takes a straight line to a straight line, so the top
+    // edge is still flat all the way across — this is the property that lets
+    // the warp skip subdividing a perspective at all.
+    for (qreal x : {55.0, 90.0, 125.0, 145.0})
+        QVERIFY2(nearly(topEdgeAt(got, x), 0.0, 1e-6), qPrintable(QString::number(x)));
+
+    // But it does *not* space points evenly. The centre of the object lands on
+    // the diagonals' crossing, which in a trapezoid is nearer the *short* side
+    // — so the middle of a receding plane sits above the half-way line, the
+    // way the middle of a perspective-mapped chequerboard does. That uneven
+    // spacing is the whole difference between a perspective and a shear, and a
+    // warp that mapped a curve's control points rather than sampling it would
+    // get exactly this wrong.
+    const QPointF middle = Doc::warpPoint(n.warp, QPointF(100, 60));
+    QVERIFY(nearly(middle.x(), 100, 1e-6));
+    QVERIFY2(middle.y() < 60.0 - 1.0,
+             qPrintable(QStringLiteral("the centre of a receding plane stayed at %1")
+                                .arg(middle.y())));
+
+    // The left edge of the warped box leans: at the top it is at x=50 and at
+    // the bottom at x=0, and halfway down it is between the two rather than at
+    // either.
+    const QPointF halfway = Doc::warpPoint(n.warp, QPointF(0, 60));
+    QVERIFY(halfway.x() > 0 && halfway.x() < 50);
+}
+
+void EngineTest::anEnvelopeBendsTheEdgeAPerspectiveLeavesStraight()
+{
+    Node arch = warpedRect(Doc::Warp::Mesh);
+    arch.warp.pts = Doc::meshPreset(QStringLiteral("Arch"), arch.warp.box);
+    arch.warp.preset = QStringLiteral("Arch");
+
+    const QPainterPath got = arch.path();
+    // The corners stay put — an arch lifts the middle of the top edge, and a
+    // preset that moved the corners would have moved the whole object.
+    QVERIFY(nearly(topEdgeAt(got, 0.0), 0.0, 0.5));
+    QVERIFY(nearly(topEdgeAt(got, 200.0), 0.0, 0.5));
+    // And the middle of it is genuinely lifted, which a perspective cannot do
+    // at all.
+    const qreal lift = topEdgeAt(got, 100.0);
+    QVERIFY2(lift < -20.0, qPrintable(QStringLiteral("the arch only lifted to %1").arg(lift)));
+
+    // The bend is *sampled*, not two straight lines meeting in the middle: a
+    // quarter of the way along, the edge is between the corner and the apex
+    // rather than on the chord between them.
+    const qreal quarter = topEdgeAt(got, 50.0);
+    const qreal chord = lift * 0.5; // where a straight line from corner to apex would be
+    QVERIFY2(quarter < chord - 1.0,
+             qPrintable(QStringLiteral("the arch is a chord, not a curve: %1 vs %2")
+                                .arg(quarter)
+                                .arg(chord)));
+
+    // Every preset is a net of the right size over the box it was given, and
+    // none of them is the identity — a preset that changed nothing would be a
+    // menu item that looks broken.
+    for (const QString &name : Doc::meshPresets()) {
+        const QVector<QPointF> net = Doc::meshPreset(name, QRectF(0, 0, 200, 120));
+        QCOMPARE(net.size(), 16);
+        const bool moved = net != Doc::meshLattice(QRectF(0, 0, 200, 120));
+        QCOMPARE(moved, name != QStringLiteral("Envelope"));
+    }
+}
+
+void EngineTest::instantThreeDTurnsTheObjectAndTheFarEdgeIsShorter()
+{
+    Node n = warpedRect(Doc::Warp::Rotate);
+    n.warp.ry = 45; // the left edge swings away from you
+
+    const QVector<QPointF> quad = Doc::warpQuad(n.warp);
+    QCOMPARE(quad.size(), 4);
+    const qreal leftEdge = QLineF(quad.at(0), quad.at(3)).length();
+    const qreal rightEdge = QLineF(quad.at(1), quad.at(2)).length();
+    QVERIFY2(leftEdge < rightEdge * 0.9,
+             qPrintable(QStringLiteral("left %1, right %2 — the far edge is not foreshortened")
+                                .arg(leftEdge)
+                                .arg(rightEdge)));
+
+    // The same angle the other way is the mirror image of it, which is what
+    // makes the orbit drag symmetrical about where it started.
+    Node other = n;
+    other.warp.ry = -45;
+    const QVector<QPointF> mirror = Doc::warpQuad(other.warp);
+    QVERIFY(nearly(QLineF(mirror.at(1), mirror.at(2)).length(), leftEdge, 1e-6));
+
+    // Tipping on x shortens the top edge instead, and it is the *top* that
+    // goes away: a positive angle must not light the object from the floor,
+    // which is the convention FORMATS §29.3 fixes.
+    Node tipped = warpedRect(Doc::Warp::Rotate);
+    tipped.warp.rx = 45;
+    const QVector<QPointF> up = Doc::warpQuad(tipped.warp);
+    QVERIFY(QLineF(up.at(0), up.at(1)).length() < QLineF(up.at(3), up.at(2)).length());
+
+    // The eye distance is what makes it a perspective rather than an
+    // isometric: close in, the convergence is violent; far out it approaches
+    // no convergence at all. And it is clamped, so no angle can put a corner
+    // behind the eye and divide by nothing.
+    Node near = tipped, far = tipped;
+    near.warp.distance = 1.0;
+    far.warp.distance = 40.0;
+    const auto converge = [](const Node &node) {
+        const QVector<QPointF> q = Doc::warpQuad(node.warp);
+        return QLineF(q.at(3), q.at(2)).length() - QLineF(q.at(0), q.at(1)).length();
+    };
+    QVERIFY(converge(near) > converge(far) * 3);
+    Node absurd = tipped;
+    absurd.warp.distance = 0.0; // clamped to 1 inside warpQuad
+    for (const QPointF &p : Doc::warpQuad(absurd.warp)) {
+        QVERIFY(std::isfinite(p.x()));
+        QVERIFY(std::isfinite(p.y()));
+    }
+
+    // Switching to a free perspective keeps the corners the rotation worked
+    // out to, and its box with them. It is a change of kind rather than a
+    // conversion — the whole point of switching is to go on dragging what you
+    // were looking at, and recomputing the box under the old corners would be a
+    // different warp.
+    Editor ed;
+    const int id = ed.addNode(rect(40, 60, 200, 120), QStringLiteral("Shape"));
+    ed.setSelection({id});
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Rotate), 1);
+    ed.setWarpRotation(0, 45, 0);
+    const Doc::Warp spun = find(ed.doc(), id)->warp;
+    const QVector<QPointF> was = Doc::warpQuad(spun);
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Perspective), 1);
+    const Doc::Warp now = find(ed.doc(), id)->warp;
+    QCOMPARE(now.kind, Doc::Warp::Perspective);
+    QCOMPARE(now.box, spun.box);
+    QCOMPARE(now.pts.size(), 4);
+    for (int i = 0; i < 4; ++i)
+        QVERIFY2(nearly(now.pts.at(i), was.at(i), 1e-6), qPrintable(QString::number(i)));
+
+    // And a rotation's corners have no handles to move, because they are
+    // computed: a drag that edited one would be claiming the object is
+    // somewhere the projection says it is not.
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Rotate), 1);
+    QVERIFY2(!ed.moveWarpPoint(id, 0, QPointF(10, 10)),
+             "a computed corner accepted a drag");
+}
+
+void EngineTest::aWarpThatCannotBeSolvedMapsNothing()
+{
+    // Four corners dragged onto each other. There is no projective map from a
+    // box to a point, and the one thing that must not happen is that the
+    // artwork disappears or comes out as garbage: a drag that went one pixel
+    // too far would otherwise lose the drawing.
+    Node collapsed = warpedRect(Doc::Warp::Perspective);
+    collapsed.warp.pts = {QPointF(60, 60), QPointF(60, 60), QPointF(60, 60), QPointF(60, 60)};
+    QCOMPARE(collapsed.path().boundingRect().toRect(),
+             rect(0, 0, 200, 120).path().boundingRect().toRect());
+
+    // The same for a warp whose box has no area, and for a point list the
+    // wrong length — which is what a hand-edited file can carry.
+    Node flat = warpedRect(Doc::Warp::Perspective);
+    flat.warp.box = QRectF(0, 0, 200, 0);
+    QVERIFY(!Doc::warpActive(flat.warp));
+    Node short_ = warpedRect(Doc::Warp::Mesh);
+    short_.warp.pts.removeLast();
+    QVERIFY(!Doc::warpActive(short_.warp));
+    QCOMPARE(short_.path().boundingRect().toRect(),
+             rect(0, 0, 200, 120).path().boundingRect().toRect());
+}
+
+void EngineTest::aWarpIsAFieldAndNotABakeUntilYouBakeIt()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(100, 100, 200, 120), QStringLiteral("Shape"));
+    ed.setSelection({id});
+    const QByteArray before = Jai::write(ed.doc(), {});
+
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Rotate), 1);
+    ed.setWarpRotation(30, 40, 0);
+    const Node *warped = find(ed.doc(), id);
+    QVERIFY(warped);
+    QVERIFY(Doc::warpActive(warped->warp));
+
+    // The geometry is untouched. A 40° turn costs four numbers, not a new
+    // outline — which is the whole decision FORMATS §29.1 is about, and the
+    // reason Reset Warp can be a one-field edit.
+    QCOMPARE(warped->w, 200.0);
+    QCOMPARE(warped->h, 120.0);
+    QCOMPARE(warped->type, NodeType::Rect);
+
+    // Taking it off restores the bytes exactly, which is a stronger claim than
+    // "it looks the same": a warp that had quietly rewritten the geometry on
+    // its way in would leave a different file behind.
+    QCOMPARE(ed.setWarpKind(Doc::Warp::None), 1);
+    QCOMPARE(Jai::write(ed.doc(), {}), before);
+
+    // Baking is the one command that does change the drawing, and it changes
+    // it to exactly what was on screen.
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Perspective), 1);
+    ed.moveWarpPoint(id, 0, QPointF(60, 0));
+    const QPainterPath shown = find(ed.doc(), id)->path();
+    QCOMPARE(ed.bakeWarp(), 1);
+    const Node *baked = find(ed.doc(), id);
+    QCOMPARE(baked->type, NodeType::Path);
+    QCOMPARE(baked->warp.kind, Doc::Warp::None);
+    QCOMPARE(baked->path().boundingRect().toRect(), shown.boundingRect().toRect());
+    QVERIFY(!baked->cmds.isEmpty());
+
+    // And undo brings the live warp back, because baking is an ordinary edit.
+    ed.undoStack()->undo();
+    QVERIFY(Doc::warpActive(find(ed.doc(), id)->warp));
+}
+
+void EngineTest::aWarpedObjectIsWarpedEverywhereItIsAsked()
+{
+    // One call in Node::path() is what makes this true, so this case asks the
+    // four things that read an outline without knowing about warps at all.
+    Node n = warpedRect(Doc::Warp::Perspective);
+    n.warp.pts[0] = QPointF(80, 0);
+    n.warp.pts[1] = QPointF(120, 0);
+
+    // Bounds: the warped outline's, not the box the geometry says. Handles
+    // drawn from the second would float clear of the artwork.
+    const QRectF bounds = n.localBounds();
+    QVERIFY2(nearly(bounds.width(), 200, 0.5) && nearly(bounds.height(), 120, 0.5),
+             qPrintable(QStringLiteral("%1 × %2").arg(bounds.width()).arg(bounds.height())));
+    Node tall = n;
+    tall.warp.pts[0] = QPointF(80, -60);
+    QVERIFY2(tall.localBounds().top() < -50,
+             "bounds ignored a corner dragged outside the geometry's own box");
+
+    // Hit-testing: the point under the removed corner is no longer inside the
+    // object, and the point the corner was dragged to is.
+    Document d;
+    d.pages.push_back(Page());
+    d.pages[0].layers.push_back(Layer());
+    n.id = 1;
+    d.pages[0].layers[0].children.push_back(n);
+    QCOMPARE(Scene::hitTest(d, QPointF(100, 60), 2, 1), 1);
+    QCOMPARE(Scene::hitTest(d, QPointF(10, 5), 2, 1), 0);
+
+    // The clip comes through the same warp: a clip that stayed behind while the
+    // outline moved would mask a part of the object that is no longer there.
+    Node clipped = n;
+    clipped.clip = {cmd('M', QPointF(0, 0)), cmd('L', QPointF(100, 0)),
+                    cmd('L', QPointF(100, 120)), cmd('L', QPointF(0, 120)), cmd('Z')};
+    Node unwarped = clipped;
+    unwarped.warp = Doc::Warp();
+    QVERIFY(unwarped.clipPath().contains(QPointF(10, 5)));
+    QVERIFY2(!clipped.clipPath().contains(QPointF(10, 5)),
+             "the clip still covers a corner the warp pulled the artwork away from");
+    QVERIFY2(clipped.clipPath().contains(QPointF(85, 5)),
+             "the clip did not follow the outline to where it now is");
+
+    // And the SVG writer: a warped rectangle is not a rectangle, so it comes
+    // out as the outline rather than as a <rect> in the place it never went.
+    const QByteArray svg = Svg::write(d);
+    QVERIFY2(!svg.contains("<rect"), svg.left(400).constData());
+    QVERIFY(svg.contains("<path"));
+}
+
+void EngineTest::warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid()
+{
+    Editor ed;
+    const int quad = ed.addNode(rect(20, 20, 200, 120), QStringLiteral("Perspective"));
+    const int net = ed.addNode(rect(260, 20, 200, 120), QStringLiteral("Envelope"));
+    const int spun = ed.addNode(rect(20, 200, 200, 120), QStringLiteral("Instant 3D"));
+    ed.setSelection({quad});
+    ed.setWarpKind(Doc::Warp::Perspective);
+    ed.moveWarpPoint(quad, 1, QPointF(170, -15));
+    ed.setSelection({net});
+    ed.applyWarpPreset(QStringLiteral("Bulge"));
+    ed.setSelection({spun});
+    ed.setWarpKind(Doc::Warp::Rotate);
+    ed.setWarpRotation(12, -34, 5);
+    ed.setWarpDistance(2.5);
+
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    for (int id : {quad, net, spun}) {
+        const Node *there = find(back, id);
+        QVERIFY(there);
+        QCOMPARE(there->warp, find(ed.doc(), id)->warp);
+    }
+    QCOMPARE(find(back, net)->warp.preset, QStringLiteral("Bulge"));
+    QVERIFY(warnings.isEmpty());
+
+    // An unwarped drawing writes no warp key at all, so every file written
+    // before this section writes the same bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 60, 60), QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"warp\""),
+             "an ordinary drawing wrote a warp field");
+
+    // A warp on a group or a picture is dropped on the way in and said, not
+    // half-applied: this build warps what is made of one outline, and a
+    // picture whose frame warped while its photograph stayed rectangular would
+    // be worse than one that did not warp (FORMATS §29.6).
+    QVERIFY(!Doc::warpSupported(NodeType::Group));
+    QVERIFY(!Doc::warpSupported(NodeType::Picture));
+    Editor grouped;
+    const int a = grouped.addNode(rect(0, 0, 50, 50), QStringLiteral("A"));
+    const int b = grouped.addNode(rect(80, 0, 50, 50), QStringLiteral("B"));
+    grouped.setSelection({a, b});
+    grouped.groupSelection();
+    const int groupId = grouped.selection().value(0);
+    QVERIFY(groupId);
+    // Put one there by hand, the way an edited file carries one: the Editor
+    // itself refuses, which is the other half of the same rule.
+    grouped.setSelection({groupId});
+    QCOMPARE(grouped.setWarpKind(Doc::Warp::Perspective), 0);
+
+    Document hand = grouped.doc();
+    Node *g = find(hand, groupId);
+    QVERIFY(g);
+    g->warp.kind = Doc::Warp::Perspective;
+    g->warp.box = QRectF(0, 0, 130, 50);
+    g->warp.pts = {QPointF(0, 0), QPointF(130, 0), QPointF(130, 50), QPointF(0, 50)};
+    Document reread;
+    warnings.clear();
+    QVERIFY(Jai::read(Jai::write(hand, {}), &reread, nullptr, &error, &warnings));
+    QCOMPARE(find(reread, groupId)->warp.kind, Doc::Warp::None);
+    QVERIFY2(warnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warp on a group")),
+             qPrintable(warnings.join(QStringLiteral(" | "))));
+}
+
 // -------------------------------------------------------------- animation ---
 // FORMATS §21. A frame is a Page, tweening matches by id, easing is per
 // attribute, and the GIF's delays are centiseconds with the error carried.
@@ -7207,6 +7626,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     const std::function<void(Editor &)> blended = [&](Editor &e) {
         e.createBlend(b.rectId, b.ellipseId, Doc::Blend());
     };
+    // Two of the warp rows need a warp to act on, and the perspective is the
+    // one with control points in it to move.
+    const std::function<void(Editor &)> warped = [&](Editor &e) {
+        e.setSelection({b.rectId});
+        e.setWarpKind(Doc::Warp::Perspective);
+    };
 
     const QVector<Census> table = {
         // ---------------------------------------------------- selection ---
@@ -7296,6 +7721,30 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({e.selection().value(0), b.pathId});
          }},
         {"releaseBlend", Undoable, [](Editor &e) { QVERIFY(e.releaseBlend() > 0); }, blended},
+
+        // -------------------------------------------------------- warps ---
+        // Every one of these is one field on one node, which is why the file
+        // diff stays tiny: a 45° turn that had rewritten the outline would
+        // show up here as a very large one.
+        {"setWarpKind", Undoable,
+         [](Editor &e) { QCOMPARE(e.setWarpKind(Doc::Warp::Perspective), 1); },
+         [&](Editor &e) { e.setSelection({b.rectId}); }},
+        {"moveWarpPoint", Undoable,
+         [&](Editor &e) { QVERIFY(e.moveWarpPoint(b.rectId, 1, QPointF(90, -20))); }, warped},
+        {"setWarpRotation", Undoable, [](Editor &e) { e.setWarpRotation(20, -30, 0); },
+         [&](Editor &e) {
+             e.setSelection({b.rectId});
+             e.setWarpKind(Doc::Warp::Rotate);
+         }},
+        {"setWarpDistance", Undoable, [](Editor &e) { e.setWarpDistance(1.5); },
+         [&](Editor &e) {
+             e.setSelection({b.rectId});
+             e.setWarpKind(Doc::Warp::Rotate);
+         }},
+        {"applyWarpPreset", Undoable,
+         [](Editor &e) { QCOMPARE(e.applyWarpPreset(QStringLiteral("Arch")), 1); },
+         [&](Editor &e) { e.setSelection({b.rectId}); }},
+        {"bakeWarp", Undoable, [](Editor &e) { QCOMPARE(e.bakeWarp(), 1); }, warped},
 
         // ----------------------------------------------------- stencils ---
         {"addStencil", Undoable,

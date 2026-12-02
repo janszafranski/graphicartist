@@ -313,7 +313,12 @@ private:
         TextSelect,
         /** §7.21's drag: from the object under the press to the object under
          *  the release, drawing a dashed line as it goes (g. 135). */
-        BlendTo
+        BlendTo,
+        /** §H: one control point of a perspective quad or an envelope net. */
+        WarpPoint,
+        /** §H: Instant 3D's centre grip — sideways swings the object, up and
+         *  down tips it. */
+        WarpOrbit
     };
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
@@ -331,6 +336,14 @@ private:
     void paintSlideCameras(QPainter *p);
     /** §9's on-canvas object bar under the selection. */
     void paintObjectBar(QPainter *p);
+
+    /** §H: the single selected object whose warp has handles, or 0. */
+    int warpTarget() const;
+    /** Those handles in screen coordinates: the control net, or one centre
+     *  grip for Instant 3D. One definition, read by both the paint and the
+     *  press, so a handle can never be drawn where it cannot be grabbed. */
+    QVector<QPointF> warpHandles() const;
+    void paintWarpHandles(QPainter *p);
     /** The bar's buttons, in order, with their rectangles. */
     QVector<QPair<QString, QRectF>> objectBarLayout() const;
 
@@ -398,6 +411,9 @@ private:
     qreal m_smoothness = 50; // the Pencil's Smoothness slider
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
     int m_blendFrom = 0;     // the object a blend drag started on
+    int m_warpNode = 0;      // §H: the object whose warp is being dragged
+    int m_warpIndex = -1;    // which control point, or 0 for the orbit grip
+    QPointF m_warpFrom;      // the angles the orbit drag started from
 
     Curve::Sub m_pen;        // the curve being drawn, in document space
     bool m_penActive = false;

@@ -540,6 +540,9 @@ void CanvasView::paintEvent(QPaintEvent *)
         paintNodePoints(&p);
     else
         Handles::paint(&p, m_editor->doc(), frame, m_vp); // 7
+    // §H's warp handles, over the frame: they are what a press lands on first
+    // (see mousePressEvent), so they have to be drawn on top of it too.
+    paintWarpHandles(&p);
 
     // 8 — the dynamic guides the current snap caught.
     if (m_snap.snappedX || m_snap.snappedY) {
@@ -833,6 +836,99 @@ void CanvasView::paintGuides(QPainter *p)
             p->drawLine(QPointF(0, y), QPointF(width(), y));
         }
     }
+}
+
+// ------------------------------------------------------------- warps (§H) ---
+
+int CanvasView::warpTarget() const
+{
+    // One object at a time. A warp is measured against *that* object's box, so
+    // two selected objects have two different nets and one set of handles
+    // could not stand for both.
+    if (m_editor->selection().size() != 1)
+        return 0;
+    const int id = m_editor->selection().first();
+    const Node *n = Doc::find(m_editor->doc(), id);
+    return n && !n->locked && Doc::warpActive(n->warp) ? id : 0;
+}
+
+QVector<QPointF> CanvasView::warpHandles() const
+{
+    const int id = warpTarget();
+    if (!id)
+        return {};
+    const Node *n = Doc::find(m_editor->doc(), id);
+    const QTransform toScreen = Geom::mul(m_vp.matrix(), worldTransform(m_editor->doc(), id));
+    QVector<QPointF> out;
+    if (n->warp.kind == Doc::Warp::Rotate) {
+        // Instant 3D has no control points — its corners are *computed* from
+        // its angles, so a handle on one would be claiming the object is
+        // somewhere the projection says it is not. What it has instead is one
+        // grip at the centre: drag it to turn the object in space.
+        out.push_back(toScreen.map(n->warp.box.center()));
+        return out;
+    }
+    for (const QPointF &pt : n->warp.pts)
+        out.push_back(toScreen.map(pt));
+    return out;
+}
+
+void CanvasView::paintWarpHandles(QPainter *p)
+{
+    const QVector<QPointF> pts = warpHandles();
+    if (pts.isEmpty())
+        return;
+    const int id = warpTarget();
+    const Node *n = Doc::find(m_editor->doc(), id);
+    const QColor stroke = Tokens::colour(QStringLiteral("handle-stroke"));
+    const QColor accent = Tokens::colour(QStringLiteral("selection"));
+
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, true);
+
+    if (n->warp.kind == Doc::Warp::Rotate) {
+        // A ring with the two axes through it: the shape of the gesture, which
+        // is a drag sideways for one angle and up for the other.
+        const QPointF c = pts.first();
+        p->setPen(QPen(accent, 1.5));
+        p->setBrush(Tokens::colour(QStringLiteral("handle-fill")));
+        p->drawEllipse(c, 7, 7);
+        p->setPen(QPen(accent, 1));
+        p->drawLine(c - QPointF(4, 0), c + QPointF(4, 0));
+        p->drawLine(c - QPointF(0, 4), c + QPointF(0, 4));
+        p->restore();
+        return;
+    }
+
+    // The net itself, so a mesh reads as a grid rather than as sixteen loose
+    // dots. Perspective has four points and one quad; a mesh is four rows and
+    // four columns of its own control net — not of the *patch*, which bends
+    // between them, but the net is what the handles belong to and drawing the
+    // bent patch would suggest you can drag the curve rather than the point.
+    p->setPen(QPen(accent, 1, Qt::DotLine));
+    p->setBrush(Qt::NoBrush);
+    if (n->warp.kind == Doc::Warp::Mesh && pts.size() == 16) {
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 3; ++i) {
+                p->drawLine(pts.at(j * 4 + i), pts.at(j * 4 + i + 1));
+                p->drawLine(pts.at(i * 4 + j), pts.at((i + 1) * 4 + j));
+            }
+        }
+    } else if (pts.size() == 4) {
+        p->drawPolygon(QPolygonF(pts));
+    }
+
+    p->setPen(QPen(stroke, 1));
+    for (int i = 0; i < pts.size(); ++i) {
+        // The four corners are filled and the rest are hollow: a mesh's corner
+        // is the point most people reach for, and sixteen identical dots give
+        // no clue which of them frames the object.
+        const bool corner = n->warp.kind != Doc::Warp::Mesh || i == 0 || i == 3 || i == 12
+                || i == 15;
+        p->setBrush(corner ? accent : Tokens::colour(QStringLiteral("handle-fill")));
+        p->drawEllipse(pts.at(i), corner ? 3.5 : 2.5, corner ? 3.5 : 2.5);
+    }
+    p->restore();
 }
 
 void CanvasView::paintNodePoints(QPainter *p)
@@ -1346,6 +1442,33 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
+    // §H's warp handles, ahead of the resize frame.
+    //
+    // They have to come first or the corners could not be reached at all: a
+    // perspective corner sits at or near the box corner a resize handle is
+    // drawn on. Resizing a warped object still works — the four mid-edge
+    // handles are untouched, and no control point of either kind lands on an
+    // edge *midpoint* (a 4×4 net sits at 0, ⅓, ⅔ and 1).
+    if (const int warped = warpTarget(); warped && e->button() == Qt::LeftButton) {
+        const QVector<QPointF> pts = warpHandles();
+        const Node *n = Doc::find(m_editor->doc(), warped);
+        const bool orbit = n->warp.kind == Doc::Warp::Rotate;
+        for (int i = 0; i < pts.size(); ++i) {
+            if (QLineF(pos, pts.at(i)).length() > (orbit ? 9 : 6))
+                continue;
+            m_warpNode = warped;
+            m_warpIndex = i;
+            m_warpFrom = QPointF(n->warp.rx, n->warp.ry);
+            m_drag = orbit ? Drag::WarpOrbit : Drag::WarpPoint;
+            m_editor->beginGesture(orbit ? QStringLiteral("3D Rotation")
+                                         : QStringLiteral("Warp"));
+            hint(orbit ? QStringLiteral("Instant 3D — drag to turn the object; sideways swings "
+                                        "it, up and down tips it")
+                       : QStringLiteral("Warp — point %1 of %2").arg(i + 1).arg(pts.size()));
+            return;
+        }
+    }
+
     // Pointer, and the node tool's fallback.
     const Handles::Frame frame = Handles::frameFor(m_editor->doc(), m_editor->selection());
     const Handles::Kind handle = Handles::hitHandle(frame, m_vp, pos);
@@ -1418,6 +1541,42 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     case Drag::BlendTo:
         update();
         return;
+
+    case Drag::WarpPoint: {
+        // The point goes where the pointer is, in the node's own local space —
+        // which is the space the net is measured in, so a warped object inside
+        // a rotated group drags the way it looks rather than the way its
+        // parent is turned.
+        const Node *n = Doc::find(m_editor->doc(), m_warpNode);
+        if (!n)
+            return;
+        bool ok = false;
+        const QTransform toLocal =
+                Geom::mul(m_vp.matrix(), worldTransform(m_editor->doc(), m_warpNode))
+                        .inverted(&ok);
+        if (!ok)
+            return;
+        m_editor->moveWarpPoint(m_warpNode, m_warpIndex, toLocal.map(pos));
+        update();
+        return;
+    }
+
+    case Drag::WarpOrbit: {
+        // Half a degree per pixel: a 180px drag is a 90° turn, which is as far
+        // as the projection goes before you are looking at the back of it.
+        // Sideways swings the object (ry) and up and down tips it (rx) —
+        // dragging *up* tips the top away, so the sign follows the screen.
+        const QPointF moved = pos - m_pressPos;
+        const qreal rx = qBound(-89.0, m_warpFrom.x() - moved.y() * 0.5, 89.0);
+        const qreal ry = qBound(-89.0, m_warpFrom.y() + moved.x() * 0.5, 89.0);
+        const Node *n = Doc::find(m_editor->doc(), m_warpNode);
+        m_editor->setWarpRotation(rx, ry, n ? n->warp.rz : 0);
+        hint(QStringLiteral("Instant 3D — %1° / %2°")
+                     .arg(qRound(rx))
+                     .arg(qRound(ry)));
+        update();
+        return;
+    }
 
     case Drag::Create: {
         QPointF to = Snapping::snapPoint(m_editor->doc(), m_vp, doc, {}).point;
@@ -1860,6 +2019,13 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
     case Drag::Scale:
     case Drag::Rotate:
         m_editor->endGesture();
+        break;
+
+    case Drag::WarpPoint:
+    case Drag::WarpOrbit:
+        m_editor->endGesture();
+        m_warpNode = 0;
+        m_warpIndex = -1;
         break;
 
     case Drag::PointMove:

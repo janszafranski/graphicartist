@@ -2626,3 +2626,175 @@ whatever is underneath.
 the card and the openings are already in `commands`. `stencils` at the document
 level carries your own. Both are omitted when empty, so every drawing made
 before this section writes exactly the bytes it wrote then.
+
+---
+
+## 29. Warps — perspective, envelope and Instant 3D
+
+§H's last box, and the only one in the section the guide says nothing at all
+about. There is no figure to match, no dialog to copy and no tool in UI-SPEC
+§6 for it — so the entry point is ours as much as the behaviour is, and every
+number below is a decision rather than a measurement.
+
+### 29.1 A warp is a field, not a bake
+
+`Node::warp` is a point-mapping laid over the object's own outline, applied by
+`Node::path()` on the way out. **The geometry beside it is still what was
+drawn.** A 45° turn costs four numbers, and a rectangle turned in space still
+reports a clean 200 × 120 in the Transform fields.
+
+This is the same decision as §H's effect stack, §H's blend steps and §H's
+stencil openings, for the same reasons: Reset Warp is a one-field edit,
+switching a warp off restores *exactly* the artwork that was underneath it, and
+reshaping a warped object with the Node tool reshapes what goes **into** the
+warp. `Format ▸ Warp ▸ Convert Warp to Curves` is the one command here that
+changes the drawing, and it is a command rather than something that happens
+quietly because a text object stops being text on the way through it.
+
+One call in `path()` is what makes "a warped object is warped everywhere" true
+rather than hopeful: the renderer, both exporters, hit-testing, the marquee,
+Create Contour and a blend's morph all ask for the outline there.
+
+### 29.2 One mapping, not three
+
+There are three kinds and they are all the same arithmetic:
+
+| Kind | What is stored | Where the quad comes from |
+| --- | --- | --- |
+| Perspective | four corners | they *are* the corners |
+| Instant 3D | two angles, a spin and an eye distance | projected from the box |
+| Envelope | sixteen control points | — it is a patch, not a quad |
+
+Perspective and Instant 3D both end in `QTransform::quadToQuad` from the
+warp's box to its four corners, which is why **switching from a rotation to a
+free perspective keeps the corners it had** — it is a change of kind, not a
+conversion, and the artwork does not move. An envelope is a bicubic Bézier
+patch over a 4 × 4 net. Four a side is the patch's own degree plus one: three
+control points along an edge is a quadratic, which cannot make an S-bend, and
+five would need a second mechanism (knots) for the same job.
+
+The net's identity really is the identity. A bicubic Bernstein patch reproduces
+an affine map **exactly** when its control net is evenly spaced, so switching
+Envelope on changes nothing at all until a point moves — there is a case that
+checks the top edge has not shifted by so much as 10⁻⁶.
+
+### 29.3 The conventions Instant 3D fixes
+
+Nothing in the guide fixes these, so they are written down here as ours:
+
+- **A positive X angle tips the top away from you**, and a positive Y angle
+  swings the left edge away. Dragging the grip *up* therefore tips the top
+  away, which is the direction that matches the object following your hand.
+- **Z spins in the plane**, through `Geom::rotate`, so it agrees with every
+  other rotation in the application.
+- The order is **Z, then X, then Y.** The in-plane spin happens to the object
+  and the two tips then happen to the view of it; turning them round the other
+  way makes the two angle fields interact, so dragging the tip handle would
+  move the spin.
+- **The eye distance is in box widths of the larger side**, never closer than
+  one. Measured against the width alone, a tall thin object would be flung
+  through the eye by a perfectly ordinary setting; and since the furthest
+  corner is only half a diagonal deep — at most 0.71 boxes — one box is what
+  keeps the divisor positive and the projection finite at every angle.
+- Both angles stop at **±89°**. At 90° you are looking at the edge of a sheet
+  of paper, and past it at the back of it.
+
+### 29.4 The box is stored
+
+`Warp::box` is the object's bounds **with no warp on it**, taken when the warp
+was put there, and it is stored rather than recomputed. Two defects are avoided
+by that, and each would have been subtle:
+
+- Recomputing it would mean asking for the object's bounds, which under a warp
+  are the *warped* bounds, which are computed from the warp — a recursion.
+- A box that tracked the live geometry would silently redefine the warp every
+  time the Node tool moved a point: the artwork would stay still while the warp
+  slid off it.
+
+It is also what makes Convert to Curves on a warped text object a no-op
+visually: the glyph outline goes into `cmds`, the box is unchanged, and the
+same mapping lands it in exactly the same place.
+
+### 29.5 A warped outline is a polyline
+
+The same answer, for the same reason, as a morphed blend step (§27.3). A
+projective map takes a cubic Bézier to a *rational* cubic and a patch takes it
+somewhere with no closed form at all, so there is no curve to map the control
+points to; mapping them anyway is exactly what makes a cheap perspective warp
+bulge away from its own corners.
+
+So the path is flattened and sampled. A **perspective is not subdivided** —
+a projective map takes a straight line to a straight line, so the corners and
+the edges between them are enough, and subdividing would be forty times the
+points for an identical result on every repaint. A **mesh is** subdivided, to
+segments of a sixty-fourth of the box, because a patch bends an edge that a
+quad leaves straight.
+
+Two costs, stated rather than discovered:
+
+- the outline is a polyline, invisible at any working zoom and not invisible at
+  800%;
+- the **stroke width does not vary.** A strongly receding edge keeps its
+  weight, because the stroke is applied to the warped outline rather than
+  warped itself.
+
+### 29.6 What cannot be warped, and why
+
+A warp goes on anything whose appearance *is* one outline: a rectangle, an
+ellipse, a line, a path, a text object. `Doc::warpSupported` is the one place
+that decides.
+
+**Not a group and not a picture**, and both for the same reason — their
+appearance is more than one path. A group would need its own box threaded down
+to every child and composed with whatever warp that child already has; a
+picture's *pixels* would need mesh-drawing, cell by cell. Warping a picture's
+frame while the photograph inside it stayed rectangular would be worse than not
+warping it at all, so neither pretends: `Editor::setWarpKind` returns 0 and the
+hint says which, and a warp a hand-edited file carries on one of them is
+**dropped on the way in with a warning** rather than half-applied.
+
+### 29.7 Safety: a warp that cannot be solved maps nothing
+
+Four corners dragged onto each other have no projective map from a box to
+them. `QTransform::quadToQuad` says so, and the answer is that the warp maps
+*nothing* — the artwork comes through unchanged. The same for a box with no
+area and for a point list of the wrong length, which is what an edited file can
+carry. Drawing the garbage an unsolvable matrix produces would lose the drawing
+to a drag that went one pixel too far.
+
+### 29.8 On the canvas
+
+Under the Pointer tool, a warped object carries its own handles, and they are
+read from **one** function (`CanvasView::warpHandles`) by both the paint and
+the press — so a handle drawn where it cannot be grabbed is not expressible.
+
+- A **perspective** shows its four corners and the quad between them.
+- An **envelope** shows its 4 × 4 net, corners filled and the rest hollow: the
+  corner is what most people reach for, and sixteen identical dots give no clue
+  which four frame the object. The net is drawn, not the patch — the patch
+  bends between the points, and drawing it would suggest you can drag the curve
+  rather than the point.
+- **Instant 3D** shows one grip at the centre instead, because its corners are
+  *computed*: a handle on one would be claiming the object is somewhere the
+  projection says it is not. Dragging the grip sideways swings the object and
+  up or down tips it, at half a degree per pixel.
+
+The handles are hit **ahead of the resize frame**, or the corners could not be
+reached at all — a perspective corner sits on the box corner a resize handle is
+drawn on. Resizing a warped object still works: the four mid-edge handles are
+untouched, and no control point of either kind ever lands on an edge *midpoint*
+(a 4 × 4 net sits at 0, ⅓, ⅔ and 1).
+
+A whole drag is one undo entry, merge-keyed on the object **and the point**:
+letting go of one corner and picking up another is two edits, and merging them
+would undo both.
+
+### 29.9 The file
+
+`warp` is written only on a node that has one, and each kind writes only the
+fields it uses — a perspective has no angles and a rotation has no point list.
+So every drawing made before this section writes exactly the bytes it wrote
+then, and there is a case that checks an ordinary drawing's JSON contains no
+`"warp"` at all. An unknown kind reads as no warp rather than as an error, the
+same way an unknown easing preset reads as Linear: a file from a later build
+should open and show the artwork it has.

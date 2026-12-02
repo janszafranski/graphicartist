@@ -298,6 +298,9 @@ private:
      *  whenever a blend is selected, whatever tool that is. */
     void wireBlendRow();
     void syncBlendRow();
+    void warpSelection(Doc::Warp::Kind kind);
+    void wireWarpRow();
+    void syncWarpRow();
     /** §7.28 #17's Edit Text window: the whole object as plain text, for when
      *  typing on the canvas is the wrong tool for the job. */
     void editTextWindow();

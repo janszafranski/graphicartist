@@ -837,6 +837,21 @@ const ICONS = {
     "Tiered inner or outer copies with a greyscale ramp",
     [r("b", 5.5, 5.5, 5, 5), r("a", 3.5, 3.5, 9, 9), r("a", 1.5, 1.5, 13, 13)],
   ],
+  // §H's warp. The silhouette is the trapezoid — a box seen in perspective —
+  // and the accent is the four node handles the bake leaves behind, so with
+  // the accent dropped it still reads as "warped" rather than as nothing.
+  "obj-warp-bake": [
+    "bool",
+    "Convert warp to curves",
+    "Bake the warped outline into the object's own geometry",
+    [
+      pg("b", "2.5,4.5 13.5,2.5 13.5,13.5 2.5,11.5"),
+      r("af", 1, 3, 3, 3),
+      r("af", 12, 1, 3, 3),
+      r("af", 12, 12, 3, 3),
+      r("af", 1, 10, 3, 3),
+    ],
+  ],
   "obj-smart-sizing": [
     "bool",
     "Smart sizing",

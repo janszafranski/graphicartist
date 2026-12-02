@@ -874,6 +874,39 @@
           "ref": null
         },
         {
+          "kind": "submenu",
+          "label": "Warp",
+          "id": "warp",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Instant 3D",
+              "id": "instant-3d"
+            },
+            {
+              "kind": "item",
+              "label": "Perspective",
+              "id": "perspective"
+            },
+            {
+              "kind": "item",
+              "label": "Envelope",
+              "id": "envelope"
+            },
+            {
+              "kind": "item",
+              "label": "Convert Warp to Curves",
+              "id": "convert-warp-to-curves"
+            },
+            {
+              "kind": "item",
+              "label": "Reset Warp",
+              "id": "reset-warp"
+            }
+          ],
+          "ref": null
+        },
+        {
           "kind": "sep"
         },
         {
@@ -6553,6 +6586,49 @@
       ]
     },
     {
+      "selection": "Warped object",
+      "id": "warped-object",
+      "kind": "append",
+      "raw": "Warp `drop` (None, Instant 3D, Perspective, Envelope) · Envelope `drop` (Envelope, Arch, Arch Down, Bulge, Pinch, Flag, Fisheye) · Rotate `spin`×2 (X, Y) · Distance `spin` (1.0…50.0 box widths) · Convert Warp to Curves `btn`",
+      "controls": [
+        {
+          "label": "Warp",
+          "type": "drop",
+          "count": 1,
+          "values": "None, Instant 3D, Perspective, Envelope",
+          "raw": "Warp `drop` (None, Instant 3D, Perspective, Envelope)"
+        },
+        {
+          "label": "Envelope",
+          "type": "drop",
+          "count": 1,
+          "values": "Envelope, Arch, Arch Down, Bulge, Pinch, Flag, Fisheye",
+          "raw": "Envelope `drop` (Envelope, Arch, Arch Down, Bulge, Pinch, Flag, Fisheye)"
+        },
+        {
+          "label": "Rotate",
+          "type": "spin",
+          "count": 2,
+          "values": "X, Y",
+          "raw": "Rotate `spin`×2 (X, Y)"
+        },
+        {
+          "label": "Distance",
+          "type": "spin",
+          "count": 1,
+          "values": "1.0…50.0 box widths",
+          "raw": "Distance `spin` (1.0…50.0 box widths)"
+        },
+        {
+          "label": "Convert Warp to Curves",
+          "type": "btn",
+          "count": 1,
+          "values": null,
+          "raw": "Convert Warp to Curves `btn`"
+        }
+      ]
+    },
+    {
       "selection": "Export overlay",
       "id": "export-overlay",
       "kind": "append",
@@ -7748,14 +7824,14 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 164,
+    "menuItems": 170,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,
     "flyoutMembers": 32,
     "panels": 20,
     "panelControls": 117,
-    "overlays": 10,
-    "icons": 265
+    "overlays": 11,
+    "icons": 266
   }
 }

@@ -912,6 +912,202 @@ int Editor::releaseBlend()
     return made;
 }
 
+// ------------------------------------------------------------------ warps ---
+
+const Node *Editor::selectedWarpable() const
+{
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (n && warpSupported(n->type))
+            return n;
+    }
+    return nullptr;
+}
+
+namespace {
+
+/** Every warped object in the selection, with the one rule that keeps the rest
+ *  of this honest: a warp only goes where it means something. */
+void eachWarpable(Document &d, const QVector<int> &ids, const std::function<void(Node &)> &fn)
+{
+    for (int id : ids) {
+        Node *n = find(d, id);
+        if (n && !n->locked && warpSupported(n->type))
+            fn(*n);
+    }
+}
+
+} // namespace
+
+int Editor::setWarpKind(Warp::Kind kind)
+{
+    const QVector<int> ids = m_state.selection;
+    int took = 0;
+    apply(kind == Warp::None ? tr("Reset Warp") : tr("Warp"), QString(),
+          [&](Document &d, QVector<int> &) {
+              eachWarpable(d, ids, [&](Node &n) {
+                  if (kind == Warp::None) {
+                      if (n.warp.kind == Warp::None)
+                          return;
+                      n.warp = Warp();
+                      ++took;
+                      return;
+                  }
+                  // Perspective taking over from a rotation keeps that
+                  // rotation's corners *and its box*. Recomputing the box here
+                  // would move the artwork: the box is what the corners are
+                  // measured against, so a new box under old corners is a
+                  // different warp.
+                  const bool inherit = kind == Warp::Perspective && warpActive(n.warp)
+                          && (n.warp.kind == Warp::Rotate || n.warp.kind == Warp::Perspective);
+                  if (inherit) {
+                      const QVector<QPointF> quad = warpQuad(n.warp);
+                      n.warp.pts = quad;
+                      n.warp.kind = Warp::Perspective;
+                      n.warp.preset.clear();
+                      ++took;
+                      return;
+                  }
+
+                  const QRectF box = n.unwarpedBounds();
+                  if (box.width() <= 0 || box.height() <= 0)
+                      return; // nothing with no inside to map
+                  Warp w;
+                  w.kind = kind;
+                  w.box = box;
+                  if (kind == Warp::Perspective) {
+                      w.pts = {box.topLeft(), box.topRight(), box.bottomRight(),
+                               box.bottomLeft()};
+                  } else if (kind == Warp::Mesh) {
+                      w.pts = meshLattice(box);
+                      w.preset = QStringLiteral("Envelope");
+                  } else {
+                      // A rotation that is already on keeps its angles, so
+                      // Perspective → 3D → Perspective does not lose them.
+                      w.rx = n.warp.rx;
+                      w.ry = n.warp.ry;
+                      w.rz = n.warp.rz;
+                      w.distance = n.warp.distance;
+                  }
+                  n.warp = w;
+                  ++took;
+              });
+          });
+    return took;
+}
+
+bool Editor::moveWarpPoint(int id, int index, QPointF to)
+{
+    const Node *probe = find(m_state.doc, id);
+    if (!probe || probe->locked || !warpActive(probe->warp))
+        return false;
+    if (probe->warp.kind == Warp::Rotate)
+        return false; // its corners are computed; see the header
+    if (index < 0 || index >= probe->warp.pts.size())
+        return false;
+
+    // One merge key for the whole drag, so a handle dragged across the canvas
+    // is one undo entry rather than one per mouse move. The point's own index
+    // is in the key: letting go of one corner and picking up another is two
+    // edits, and merging them would undo both.
+    apply(tr("Warp"), QStringLiteral("warp-point-%1-%2").arg(id).arg(index),
+          [&](Document &d, QVector<int> &) {
+              if (Node *n = find(d, id); n && index < n->warp.pts.size())
+                  n->warp.pts[index] = to;
+          });
+    return true;
+}
+
+void Editor::setWarpRotation(qreal rx, qreal ry, qreal rz)
+{
+    const QVector<int> ids = m_state.selection;
+    apply(tr("3D Rotation"), QStringLiteral("warp-rotate"), [&](Document &d, QVector<int> &) {
+        eachWarpable(d, ids, [&](Node &n) {
+            if (n.warp.kind != Warp::Rotate)
+                return;
+            n.warp.rx = rx;
+            n.warp.ry = ry;
+            n.warp.rz = rz;
+        });
+    });
+}
+
+void Editor::setWarpDistance(qreal boxWidths)
+{
+    const qreal want = qBound(1.0, boxWidths, 50.0);
+    const QVector<int> ids = m_state.selection;
+    apply(tr("Perspective Distance"), QStringLiteral("warp-distance"),
+          [&](Document &d, QVector<int> &) {
+              eachWarpable(d, ids, [&](Node &n) {
+                  if (n.warp.kind == Warp::Rotate)
+                      n.warp.distance = want;
+              });
+          });
+}
+
+int Editor::applyWarpPreset(const QString &name)
+{
+    const QVector<int> ids = m_state.selection;
+    int took = 0;
+    apply(tr("Envelope"), QString(), [&](Document &d, QVector<int> &) {
+        eachWarpable(d, ids, [&](Node &n) {
+            // An existing mesh keeps its box, so one preset can be tried after
+            // another without the object creeping across the page each time.
+            const QRectF box = n.warp.kind == Warp::Mesh && warpActive(n.warp)
+                    ? n.warp.box
+                    : n.unwarpedBounds();
+            if (box.width() <= 0 || box.height() <= 0)
+                return;
+            Warp w;
+            w.kind = Warp::Mesh;
+            w.box = box;
+            w.pts = meshPreset(name, box);
+            w.preset = name;
+            n.warp = w;
+            ++took;
+        });
+    });
+    return took;
+}
+
+int Editor::bakeWarp()
+{
+    const QVector<int> ids = m_state.selection;
+    int baked = 0;
+    apply(tr("Convert Warp to Curves"), QString(), [&](Document &d, QVector<int> &) {
+        eachWarpable(d, ids, [&](Node &n) {
+            if (!warpActive(n.warp))
+                return;
+            // Text is the one type whose outline needs the document: a
+            // continuation frame cannot shape its own text without the frames
+            // before it, and `path()` cannot see them (§15.2).
+            const QPainterPath out = n.type == NodeType::Text
+                    ? n.warped(TextLayout::outline(n, &d))
+                    : n.path();
+            const QVector<PathCmd> cmds = Curve::fromPainterPath(out);
+            if (cmds.isEmpty())
+                return;
+            // Text stops being text, and a linked frame has to leave the chain
+            // on its way out — the same two things Convert to Curves does,
+            // because this is Convert to Curves with a warp in front of it.
+            if (n.type == NodeType::Text) {
+                if (Node *prev = n.text.prev ? find(d, n.text.prev) : nullptr)
+                    prev->text.next = n.text.next;
+                if (Node *next = n.text.next ? find(d, n.text.next) : nullptr)
+                    next->text.prev = n.text.prev;
+                n.text = TextBody();
+                n.w = n.h = 0;
+            }
+            n.type = NodeType::Path;
+            n.cmds = cmds;
+            n.evenOdd = false;
+            n.warp = Warp();
+            ++baked;
+        });
+    });
+    return baked;
+}
+
 // --------------------------------------------------------------- stencils ---
 
 int Editor::addStencil(const StencilDef &def, QPointF at)

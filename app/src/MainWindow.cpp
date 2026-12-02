@@ -243,8 +243,18 @@ MainWindow::MainWindow(QWidget *parent)
         updateStatus();
         updateTitle();
         syncPointerGeometry();
+        // An *edit* can change which §8 overlay applies, with the selection
+        // never moving: putting a warp on, taking it off, releasing a blend,
+        // lifting a stencil. Without this the row went on showing the overlay
+        // for what the object used to be — six warp controls over an object
+        // with no warp, or none over one that has just been given one.
+        if (const QString overlay = overlayForSelection(); overlay != m_overlay) {
+            m_overlay = overlay;
+            rebuildContextToolbar(m_tool);
+        }
         syncTextRow();
         syncEffectsRow();
+        syncWarpRow();
         syncViewToggles();
         m_panels->sync();
     });
@@ -261,6 +271,7 @@ MainWindow::MainWindow(QWidget *parent)
         syncTextRow();
         syncEffectsRow();
         syncBlendRow();
+        syncWarpRow();
         updateStatus();
         m_panels->sync();
     });
@@ -785,6 +796,23 @@ void MainWindow::wireMenus()
              setHint(n ? tr("Convert to Curves — %1 object(s) are now editable curves").arg(n)
                        : tr("Convert to Curves — nothing to convert"));
          }},
+
+        // §H's warp (FORMATS §29). The three kinds and the two ways out. Each
+        // reports what it did to how many objects, because a warp put on a
+        // group or a picture does nothing at all and has to say so rather than
+        // leave someone clicking it again.
+        {"Format ▸ Warp ▸ Instant 3D", {}, [this] { warpSelection(Doc::Warp::Rotate); }},
+        {"Format ▸ Warp ▸ Perspective", {}, [this] { warpSelection(Doc::Warp::Perspective); }},
+        {"Format ▸ Warp ▸ Envelope", {}, [this] { warpSelection(Doc::Warp::Mesh); }},
+        {"Format ▸ Warp ▸ Convert Warp to Curves", {},
+         [this] {
+             const int n = m_editor->bakeWarp();
+             setHint(n ? tr("Convert Warp to Curves — %1 object(s) baked; the warped outline "
+                            "is now the geometry")
+                                 .arg(n)
+                       : tr("Convert Warp to Curves — select a warped object first"));
+         }},
+        {"Format ▸ Warp ▸ Reset Warp", {}, [this] { warpSelection(Doc::Warp::None); }},
 
         // ----------------------------------------------------------- tools ---
         {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
@@ -2579,6 +2607,12 @@ QString MainWindow::overlayForSelection() const
     // path/rect/ellipse row below rather than inside it.
     if (n->isStencil())
         return QStringLiteral("stencil");
+    // §H's warp, ahead of the shape row for the same reason: a warped object is
+    // still a rectangle or a text run, and while there is a warp on it the six
+    // controls that edit the warp are the ones worth having. Format ▸ Warp ▸ is
+    // how one goes on, so the row never has to be the only way back.
+    if (Doc::warpActive(n->warp))
+        return QStringLiteral("warped-object");
     switch (n->type) {
     case NodeType::Picture:
         return QStringLiteral("picture");
@@ -2792,6 +2826,9 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- §7.21's Blend row, and §8's Blend group overlay ---
     wireBlendRow();
 
+    // --- §8's Warped object overlay (§H, FORMATS §29) ---
+    wireWarpRow();
+
     // --- pictures: §7.30, §7.20 and §8's Picture overlay ---
     wirePictureRows(rowTool);
 
@@ -2803,6 +2840,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     wireEffectsRow(rowTool);
     syncEffectsRow();
     syncBlendRow();
+    syncWarpRow();
 
     // --- the Presentation Camera row (§7.32) ---
     wireCameraRow(rowTool);
@@ -3130,6 +3168,182 @@ void MainWindow::syncBlendRow()
                     bar->control(QString::fromUtf8(label))))
             button->setEnabled(blend != nullptr);
     }
+    m_syncingRow = false;
+}
+
+// --------------------------------------------------------------- warps (§H) ---
+
+namespace {
+
+/** §8's Warp drop-down, which names the kinds rather than spelling the enum.
+ *  One table, read both ways, so the row cannot offer a name the handler does
+ *  not know. */
+const QVector<QPair<QString, Doc::Warp::Kind>> &warpKindChoices()
+{
+    static const QVector<QPair<QString, Doc::Warp::Kind>> table = {
+        {QStringLiteral("None"), Doc::Warp::None},
+        {QStringLiteral("Instant 3D"), Doc::Warp::Rotate},
+        {QStringLiteral("Perspective"), Doc::Warp::Perspective},
+        {QStringLiteral("Envelope"), Doc::Warp::Mesh},
+    };
+    return table;
+}
+
+} // namespace
+
+void MainWindow::warpSelection(Doc::Warp::Kind kind)
+{
+    if (m_editor->selection().isEmpty()) {
+        setHint(tr("Warp — select a shape or a text object first"));
+        return;
+    }
+    const int took = m_editor->setWarpKind(kind);
+    if (!took) {
+        // Nothing took it, and the two reasons are different: a group or a
+        // picture cannot be warped at all, and a reset with no warp on had
+        // nothing to undo.
+        setHint(kind == Doc::Warp::None
+                        ? tr("Reset Warp — nothing selected is warped")
+                        : tr("Warp — this build warps shapes and text; a group or a picture "
+                             "cannot take one"));
+        return;
+    }
+    QString name = tr("Reset Warp");
+    for (const auto &choice : warpKindChoices()) {
+        if (choice.second == kind && kind != Doc::Warp::None)
+            name = choice.first;
+    }
+    setHint(kind == Doc::Warp::None
+                    ? tr("Reset Warp — %1 object(s) back to their own outline").arg(took)
+                    : tr("%1 — drag it on the canvas, or use the row").arg(name));
+}
+
+void MainWindow::wireWarpRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    Editor *ed = m_editor;
+    if (!bar)
+        return;
+
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Warp")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
+            if (m_syncingRow)
+                return;
+            for (const auto &choice : warpKindChoices()) {
+                if (choice.first != name)
+                    continue;
+                ed->setWarpKind(choice.second);
+                setHint(choice.second == Doc::Warp::None
+                                ? tr("Warp — reset; the object is back to its own outline")
+                                : tr("Warp — %1").arg(name));
+                return;
+            }
+        });
+    }
+
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Envelope")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
+            if (m_syncingRow)
+                return;
+            const int took = ed->applyWarpPreset(name);
+            setHint(took ? tr("Envelope — %1").arg(name)
+                         : tr("Envelope — select a shape or a text object first"));
+        });
+    }
+
+    // The two angles are one call, because a projection is one thing: setting
+    // X while holding Y is what a spin box does, not two independent edits.
+    // Whole degrees — the row is a nudge, and the canvas grip is where a turn
+    // is actually chosen.
+    const auto angle = [this, bar, ed](const char *member, bool isX) {
+        auto *spin = qobject_cast<QSpinBox *>(
+                bar->control(QStringLiteral("Rotate"), QString::fromUtf8(member)));
+        if (!spin)
+            return;
+        spin->setRange(-89, 89); // past 90° the face you are looking at is the back of it
+        spin->setSuffix(QStringLiteral("°"));
+        connect(spin, &QSpinBox::valueChanged, this, [this, ed, isX](int v) {
+            if (m_syncingRow)
+                return;
+            const Doc::Node *n = ed->selectedWarpable();
+            if (!n)
+                return;
+            ed->setWarpRotation(isX ? v : n->warp.rx, isX ? n->warp.ry : v, n->warp.rz);
+        });
+    };
+    angle("X", true);
+    angle("Y", false);
+
+    if (auto *spin = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Distance")))) {
+        spin->setRange(1, 50);
+        spin->setDecimals(1);
+        spin->setSingleStep(0.5);
+        connect(spin, &QDoubleSpinBox::valueChanged, this, [this, ed](double v) {
+            if (m_syncingRow)
+                return;
+            ed->setWarpDistance(v);
+        });
+    }
+
+    if (auto *b = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Convert Warp to Curves")))) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            const int baked = ed->bakeWarp();
+            setHint(baked ? tr("Convert Warp to Curves — %1 object(s) baked; the warp is now "
+                               "the outline")
+                                    .arg(baked)
+                          : tr("Convert Warp to Curves — select a warped object first"));
+        });
+    }
+}
+
+void MainWindow::syncWarpRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar)
+        return;
+    const Doc::Node *n = m_editor->selectedWarpable();
+    const Doc::Warp w = n ? n->warp : Doc::Warp();
+
+    m_syncingRow = true;
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Warp")))) {
+        for (const auto &choice : warpKindChoices()) {
+            if (choice.second != w.kind)
+                continue;
+            const int at = drop->findText(choice.first, Qt::MatchFixedString);
+            if (at >= 0)
+                drop->setCurrentIndex(at);
+            break;
+        }
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Envelope")))) {
+        const int at = drop->findText(w.preset, Qt::MatchFixedString);
+        if (at >= 0)
+            drop->setCurrentIndex(at);
+        // A hand-dragged net is no longer any of the presets, and the
+        // drop-down has nothing true to show: it is disabled rather than
+        // claiming the shape is still the preset it started from.
+        drop->setEnabled(w.kind == Doc::Warp::Mesh);
+    }
+    // Only Instant 3D has angles and an eye distance. A field that accepted a
+    // number and did nothing with it is worse than one that is plainly off.
+    const bool rotating = w.kind == Doc::Warp::Rotate;
+    const auto setAngle = [bar, rotating](const char *member, qreal v) {
+        if (auto *spin = qobject_cast<QSpinBox *>(
+                    bar->control(QStringLiteral("Rotate"), QString::fromUtf8(member)))) {
+            spin->setValue(qRound(v));
+            spin->setEnabled(rotating);
+        }
+    };
+    setAngle("X", w.rx);
+    setAngle("Y", w.ry);
+    if (auto *spin = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Distance")))) {
+        spin->setValue(w.distance);
+        spin->setEnabled(rotating);
+    }
+    if (auto *b = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Convert Warp to Curves"))))
+        b->setEnabled(n && Doc::warpActive(w));
     m_syncingRow = false;
 }
 
