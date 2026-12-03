@@ -22,6 +22,9 @@
 # the Python one is left exactly as it is. --replace-draw is the other answer:
 # the plain name here, and the Python entry hidden rather than deleted, so
 # --restore-draw can put it back and `draw` still runs from a terminal.
+# *When* to run --replace-draw is not a judgement call either: ask
+# `node tools/check-rename-gate.mjs`, which reads the chapter of
+# docs/FEATURE-PARITY.md that decides whether the window feels finished.
 #
 # The destinations. They are resolved from the SESSION's environment, never
 # from this shell's — see tools/xdg-session-paths.sh for why that distinction

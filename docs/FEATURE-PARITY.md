@@ -19,7 +19,7 @@ the behaviour works in the app, not when the code exists.
 > against, not evidence that it is built.
 
 - [x] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
-- [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, **print, publish PDF**, cut/copy/paste, undo/redo, order, rotate and group are all wired to their menu items and driven by the test; **Overlays and Options are not**, so this stays unticked
+- [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, **print, publish PDF**, cut/copy/paste, undo/redo, order, rotate and group are all wired to their menu items and driven by the test, and so is **Options**: §K.4's case *counts* the ways into the Preferences dialog rather than asserting one at a time, which is what caught this button inert in the first place. **Overlays is not** — there is nothing for it to toggle until §J's draggable Export Overlay is on the page — so this stays unticked
 - [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
 - [x] Vertical Drawing toolbar, left edge, with flyout groups
 - [ ] Right-hand Studio dock: tabbed, collapsible, detachable, re-dockable, remembered per workspace layout — tabbed and **resizable by splitter**, and raising a panel gives it room; floating, re-docking and saved layouts are not in
@@ -31,6 +31,20 @@ the behaviour works in the app, not when the code exists.
 - [ ] Rulers, guides, dynamic guides, grid, snapping, pasteboard around the page
 - [ ] Saved workspace layouts; High-DPI crispness at 100/125/150/200%
 - [ ] Full keyboard shortcut parity `P8`
+
+> **This chapter is the rename gate.** The `(Qt preview)` label comes off the
+> menu entry when every `P1` box above is ticked — JAN-164's condition, made
+> checkable rather than judged: `node tools/check-rename-gate.mjs` names what
+> is left and exits 0 only when nothing is. The keyboard line is excluded
+> because it carries its own `P8` tag, and so was never chapter A's to hold.
+>
+> It is this chapter and **not a whole-document percentage**, because Jan's
+> complaint on JAN-156 was about *opening* the thing: the test is whether the
+> window feels finished, not how many features sit behind it. Until the gate
+> opens the Qt build installs *beside* the Python one as
+> `just a... GRAPHICartist (Qt preview)`, because two menu entries with the
+> same name is worse than one entry too many. When it opens,
+> `./install.sh --replace-draw` takes the plain name.
 
 ## B. Drawing toolbar — complete tool list
 
