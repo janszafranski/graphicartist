@@ -9,6 +9,12 @@
 # On a machine with no display the app cannot open a window at all — Qt aborts.
 # --check and --shots render offscreen instead, which is how the build machine
 # and the agent run it.
+#
+# Two environment variables, both for the build:
+#
+#   CMAKE_BUILD_PARALLEL_LEVEL=2     how many compilers at once (default 4)
+#   GRAPHICARTIST_BUILD_LOCK_WAIT=0  do not queue behind another build; exit 75
+#
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -19,6 +25,194 @@ case "${1-}" in
     --check) mode=check; shift ;;
     --shots) mode=shots; shots="${2:?--shots needs a directory}"; shift 2 ;;
 esac
+
+# ---------------------------------------------------------------------------
+# One build at a time.
+#
+# On 2026-12-03 two agents ran this script against the same app/build inside
+# the same minute and the builds interleaved. What it looks like afterwards is
+# not a collision: AUTOMOC's stamp said graphicartist_autogen/include/ was up
+# to date while the other ninja had just emptied it, so the next build hit
+# "fatal error: moc_DocWidgets.cpp: No such file or directory" — which reads
+# like a broken Qt install. It cost three runs to find.
+#
+# A caller cannot avoid this by looking first. Builds here are routinely
+# started detached and outlive the run that started them, so "nobody else is
+# building" is not something anyone can see. flock can.
+#
+# The lock covers the generators as well as cmake: they write spec/ui-spec.json,
+# spec/tokens.json and assets/chrome/*.svg, which the build then embeds, so a
+# second run rewriting them mid-compile is the same class of fault. It is
+# released before the application, the test suite or the screenshot run starts —
+# those are long, and they do not write to app/build.
+# ---------------------------------------------------------------------------
+lock_file=app/build.lock
+lock_info=app/build.lock.info
+lock_wait=${GRAPHICARTIST_BUILD_LOCK_WAIT-1800}
+lock_held=0
+
+# Who to name to the next caller. A Paperclip run id is worth more than a pid
+# here, because the pid belongs to a detached process nobody is watching.
+lock_identity() {
+    local who="pid $$ on $(uname -n)"
+    if [[ -n ${PAPERCLIP_RUN_ID-} ]]; then who+=", run ${PAPERCLIP_RUN_ID}"; fi
+    if [[ -n ${PAPERCLIP_TASK_ID-} ]]; then who+=", issue ${PAPERCLIP_TASK_ID}"; fi
+    printf '%s (started %s)\n' "$who" "$(date -Is)"
+}
+
+# The holder writes this file, so read it rather than guess. The file's own
+# mtime is how long they have had the lock — no timestamp to parse, and it is
+# written by rename so a reader never sees it half-built.
+lock_holder() {
+    local info age
+    info=$(cat "$lock_info" 2>/dev/null) || info=""
+    [[ -n $info ]] || { printf 'another process'; return; }
+    age=$(( $(date +%s) - $(stat -c %Y "$lock_info" 2>/dev/null || date +%s) ))
+    printf '%s — %dm%02ds ago' "$info" $((age / 60)) $((age % 60))
+}
+
+take_build_lock() {
+    exec 9>"$lock_file"
+    if ! flock -n 9; then
+        echo "build lock $lock_file is held by $(lock_holder)" >&2
+        if [[ $lock_wait == 0 ]]; then
+            echo "not waiting (GRAPHICARTIST_BUILD_LOCK_WAIT=0)." >&2
+            exit 75
+        fi
+        echo "waiting up to ${lock_wait}s for it to finish..." >&2
+        if ! flock -w "$lock_wait" 9; then
+            echo "waited ${lock_wait}s and it is still held by $(lock_holder)." >&2
+            echo "If that holder is gone the lock would have been released with it," >&2
+            echo "so it is still building. Wait, or build elsewhere with -B." >&2
+            exit 75
+        fi
+    fi
+    lock_held=1
+    lock_identity > "$lock_info.$$" && mv -f "$lock_info.$$" "$lock_info"
+}
+
+release_build_lock() {
+    (( lock_held )) || return 0
+    lock_held=0
+    rm -f "$lock_info"
+    exec 9>&-
+}
+
+# The lock itself is released by the kernel whatever happens to us; this is
+# only so the next caller is not told about a holder that has already died.
+lock_cleanup() {
+    rm -f "$lock_info.$$"
+    if (( lock_held )); then rm -f "$lock_info"; fi
+}
+trap lock_cleanup EXIT
+
+# ---------------------------------------------------------------------------
+# A bounded build, and a death that says what killed it.
+#
+# `cmake --build` with no -j runs one compiler per core — eight cc1plus on Qt
+# translation units at -O2 -g here, which peaked at 2.2G and got the whole
+# build SIGTERMed by systemd-oomd on a 15G machine with its zram swap already
+# 60% full. Four fits. Anyone who knows better can say so through
+# CMAKE_BUILD_PARALLEL_LEVEL, which is also what cmake itself reads.
+# ---------------------------------------------------------------------------
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-}
+if [[ -z $jobs ]]; then
+    cpus=$(nproc 2>/dev/null) || cpus=4
+    jobs=$(( cpus < 4 ? cpus : 4 ))
+fi
+export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
+
+mem_read() {
+    mem_avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+    swap_total=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+    swap_used=$(( swap_total - $(awk '/^SwapFree:/ {print int($2 / 1024)}' /proc/meminfo) ))
+}
+
+mem_summary() {
+    mem_read
+    printf '%s MiB available' "$mem_avail"
+    if (( swap_total > 0 )); then
+        printf ', %s of %s MiB swap in use' "$swap_used" "$swap_total"
+    fi
+}
+
+# Both of these read the journal without privileges, which is the only way to
+# tell "somebody killed this" from "I was killed for using memory". Finding
+# nothing is the normal case and is not an error, hence the || true: without it
+# errexit kills the diagnosis half-written, which is worse than no diagnosis.
+oomd_evidence() {
+    {   journalctl -t systemd-oomd --since "-15min" --no-pager 2>/dev/null |
+            grep -i 'for killing' | tail -3
+        journalctl -k --since "-15min" --no-pager 2>/dev/null |
+            grep -i 'Out of memory: Killed process' | tail -3
+    } || true
+}
+
+# True when the journal has something, and it prints what it found.
+report_memory_kill() {
+    local evidence
+    evidence=$(oomd_evidence)
+    [[ -n $evidence ]] || return 1
+    echo >&2
+    echo "The journal recorded a memory kill in the last 15 minutes:" >&2
+    printf '%s\n' "$evidence" | sed 's/^/    /' >&2
+}
+
+memory_advice() {
+    echo >&2
+    echo "Memory now: $(mem_summary). This build ran with -j$jobs." >&2
+    echo "To take oomd out of the loop, use fewer compilers or a cgroup it will" >&2
+    echo "not choose:" >&2
+    echo "    CMAKE_BUILD_PARALLEL_LEVEL=2 tools/run-app.sh ..." >&2
+    echo "    systemd-run --user --scope -p MemoryHigh=6G -p ManagedOOMPreference=avoid \\" >&2
+    echo "        tools/run-app.sh ..." >&2
+    echo "(systemd-run needs XDG_RUNTIME_DIR and the session bus — see" >&2
+    echo "tools/xdg-session-paths.sh if you are running detached.)" >&2
+}
+
+# oomd aims at a cgroup, not at a process, so when it fires the signal arrives
+# here as well as at ninja. Without a trap bash dies without running the EXIT
+# trap, which leaves app/build.lock.info naming a process that no longer
+# exists — and leaves the run with no record of what killed it.
+on_signal() { # on_signal <name> <number>
+    trap - "$1"
+    echo >&2
+    echo "tools/run-app.sh itself was killed by SIG$1." >&2
+    if report_memory_kill; then memory_advice; fi
+    exit $(( 128 + $2 ))
+}
+trap 'on_signal TERM 15' TERM
+trap 'on_signal INT 2' INT
+trap 'on_signal HUP 1' HUP
+
+# Called with cmake's status after a failed build. An ordinary compile error
+# needs nothing from us — the compiler already said it. A signal does, because
+# the message ninja leaves behind is actively misleading.
+explain_build_death() {
+    local status=$1 sig name evidence suspect=0
+    if (( status == 130 )); then
+        suspect=1
+        echo >&2
+        echo "The build stopped on a signal (exit 130)." >&2
+        echo "ninja prints \"interrupted by user\" and exits 130 for SIGTERM exactly as" >&2
+        echo "it does for SIGINT, so that line is not evidence that a human, or the" >&2
+        echo "harness, stopped this. On this machine the usual sender is systemd-oomd." >&2
+    elif (( status > 128 )); then
+        suspect=1
+        sig=$(( status - 128 ))
+        name=$(kill -l "$sig" 2>/dev/null) || name="signal $sig"
+        echo >&2
+        echo "The build was killed by SIG$name (exit $status)." >&2
+    fi
+
+    if report_memory_kill; then suspect=1; fi
+
+    (( suspect )) || return 0
+    memory_advice
+    echo "A killed build also tears .ninja_deps; the next run resets it and says so." >&2
+}
+
+take_build_lock
 
 # The window is generated from the spec, so the spec builds first.
 node tools/build-ui-spec.mjs >/dev/null
@@ -68,12 +262,32 @@ cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
 # up to date and all 132 steps run again. That rebuild gets killed in the same
 # place, and the loop closes: every build from then on is a full one. Dropping
 # the log costs one full rebuild instead of all of them.
-if ninja -C app/build -n 2>&1 | grep -q 'premature end of file'; then
+#
+# grep -c, not grep -q: -q closes the pipe at its first match, ninja dies of
+# SIGPIPE, and under `set -o pipefail` the pipeline then reports 141 — so this
+# condition was false every time and the reset had never once run. The tell was
+# "premature end of file; recovering" printed by the build immediately after a
+# check that claimed to have handled it.
+if ninja -C app/build -n 2>&1 | grep -c 'premature end of file' >/dev/null; then
     echo "ninja: dependency log was torn by an interrupted build — resetting it" >&2
     rm -f app/build/.ninja_deps
 fi
 
-cmake --build app/build
+mem_read
+if (( mem_avail < 2048 || (swap_total > 0 && swap_used * 100 / swap_total > 75) )); then
+    echo "note: memory is tight — $(mem_summary). Building with -j$jobs." >&2
+fi
+
+set +e
+cmake --build app/build -j "$jobs"
+build_status=$?
+set -e
+if (( build_status != 0 )); then
+    explain_build_death "$build_status"
+    exit "$build_status"
+fi
+
+release_build_lock
 
 case "$mode" in
     check)

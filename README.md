@@ -193,13 +193,48 @@ Or by hand:
 ```
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build app/build
+flock app/build.lock cmake --build app/build -j4
 ./app/build/graphicartist
 ```
+
+The `flock` is not decoration: it is the same lock `tools/run-app.sh` takes, and
+a bare `cmake --build app/build` or `ninja -C app/build` takes nothing, so it
+will happily interleave with somebody else's build. See below for what that
+costs.
 
 The spec and the whole icon set are compiled into the binary, so it runs from
 anywhere once built. Re-run the two spec builds and rebuild whenever
 `docs/UI-SPEC.md` or `docs/DESIGN-TOKENS.md` changes.
+
+### One build at a time, and a bounded one
+
+`tools/run-app.sh` holds an exclusive `flock` on `app/build.lock` across the
+generators and the compile, and releases it before the window, the test suite
+or the screenshot run starts. Two builds in one `app/build` do not fail
+honestly: on 2026-12-03 they left `graphicartist_autogen/include/` empty behind
+an AUTOMOC stamp that said it was current, and the next build stopped at
+`fatal error: moc_DocWidgets.cpp: No such file or directory` — which reads like
+a broken Qt install, not a collision. Builds here are often started detached
+and outlive the shell that started them, so looking first does not work. A
+second caller is told who holds the lock and since when, and queues.
+
+```
+GRAPHICARTIST_BUILD_LOCK_WAIT=0 tools/run-app.sh --check   # don't queue, exit 75 instead
+CMAKE_BUILD_PARALLEL_LEVEL=2 tools/run-app.sh --check      # fewer compilers than the default 4
+```
+
+Four compilers, not one per core. Eight `cc1plus` on these translation units at
+`-O2 -g` peaked at 2.2G and `systemd-oomd` SIGTERMed the whole build on a 15G
+machine whose zram swap was already half full. Ninja prints `interrupted by
+user` and exits 130 for SIGTERM exactly as it does for Ctrl-C, so the script
+reports the signal and checks the journal for an `oomd` kill instead of leaving
+that message as the explanation. For a full build on a loaded machine, a cgroup
+oomd will not pick first:
+
+```
+systemd-run --user --scope -p MemoryHigh=6G -p ManagedOOMPreference=avoid \
+    tools/run-app.sh --check
+```
 
 Useful flags:
 

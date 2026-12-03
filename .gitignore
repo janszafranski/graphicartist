@@ -3,6 +3,8 @@ mockups/standalone/
 *.log
 .claude/
 
-# CMake build tree for the native app
+# CMake build tree for the native app, and the lock that keeps one build in it
 app/build/
+app/build.lock
+app/build.lock.info*
 release/
