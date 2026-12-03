@@ -48,4 +48,24 @@ QString resourcePath(Guide guide);
  *  before the name as the start of a second string copy of it. */
 QString title(Guide guide);
 
+/** Help ▸ Buy Me a Coffee ☕ — UI-SPEC §3, last item in the menu.
+ *
+ *  The same page `just a... PAGEdesigner` and `just a... WEBcreator` open, so
+ *  it is a fact about the collection rather than about this application, and
+ *  it lives in one place here. */
+constexpr const char *kCoffeeUrl = "https://buymeacoffee.com/janszafranski";
+
+/** Hand @a url to the desktop. True when something took it.
+ *
+ *  `xdg-open` first and QDesktopServices only as the fallback, which is the
+ *  wrong way round until you have seen it fail: Qt's openUrl() returns false
+ *  and does nothing at all on some Wayland desktops, and that is how the
+ *  sibling Python app's links became dead buttons. `xdg-open` honours the
+ *  user's own default browser and works there.
+ *
+ *  Nothing in this window calls it directly — MainWindow::urlOpener is the
+ *  seam, because a test driving the menu item for real would open a browser on
+ *  the build machine. */
+bool openExternal(const QString &url);
+
 } // namespace Help

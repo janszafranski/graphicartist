@@ -4,11 +4,14 @@
 #include "Version.h"
 
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QPointer>
+#include <QProcess>
 #include <QPushButton>
+#include <QStandardPaths>
 #include <QTextBrowser>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -112,6 +115,17 @@ bool open(Guide guide, QWidget *parent)
     slot(guide) = win;
     win->show();
     return true;
+}
+
+bool openExternal(const QString &url)
+{
+    // Detached, and with no handle kept: the browser outlives us if the user
+    // quits with the page still open, and waiting on it would freeze the
+    // window behind a process we do not own.
+    const QString opener = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
+    if (!opener.isEmpty() && QProcess::startDetached(opener, {url}))
+        return true;
+    return QDesktopServices::openUrl(QUrl(url));
 }
 
 } // namespace Help

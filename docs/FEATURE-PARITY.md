@@ -18,7 +18,7 @@ the behaviour works in the app, not when the code exists.
 > running window through the behaviour; the spec is the thing you build
 > against, not evidence that it is built.
 
-- [x] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help
+- [x] Title bar, menu bar: File, Edit, View, Insert, Format, Tools, Arrange, Window, Help — the Help row is not X8's (§3): two guides of our own that open in a window, and, last and behind its own separator, **Buy Me a Coffee ☕**, which is where it sits in every other app in the collection and what Jan asked for here on JAN-128. It is the one item that leaves the application, so it goes out through `xdg-open` before Qt — `QDesktopServices::openUrl` returns false and does nothing on some Wayland desktops, which is how the sibling app's links became dead buttons
 - [ ] Standard toolbar (new/open/save, print, cut/copy/paste, undo/redo, zoom) — new/open/save, export, **print, publish PDF**, cut/copy/paste, undo/redo, order, rotate and group are all wired to their menu items and driven by the test, and so is **Options**: §K.4's case *counts* the ways into the Preferences dialog rather than asserting one at a time, which is what caught this button inert in the first place. **Overlays is not** — there is nothing for it to toggle until §J's draggable Export Overlay is on the page — so this stays unticked
 - [x] Context toolbar below the standard toolbar that fully swaps contents per active tool and per selection type — this is the backbone of the whole UI
 - [x] Vertical Drawing toolbar, left edge, with flyout groups

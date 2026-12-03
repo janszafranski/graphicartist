@@ -177,7 +177,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
 | **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
-| **Help** | User Guide · Quick Start Guide · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About |
+| **Help** | User Guide · Quick Start Guide · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About · — · Buy Me a Coffee ☕ |
 
 **Help is the one row that is not DrawPlus's.** X8 opens a single `Help…` into a
 compiled help file; we ship two guides written for this application —
@@ -186,6 +186,22 @@ compiled help file; we ship two guides written for this application —
 (`app/src/Help.*`), because there is no web runtime to hand them to. Both items
 open something real; `Keyboard Shortcuts…`, `Tutorials` and `Release Notes` are
 still inert and say so in the hint bar.
+
+**`Buy Me a Coffee ☕` is last, after `About`, behind its own separator**, which
+is where it sits in every other app in the collection — Jan asked for it here
+on JAN-128 and `just a... PAGEdesigner`'s `docs/CARRY-OVER.md` §1 holds the
+whole Help menu to that order. It opens `https://buymeacoffee.com/janszafranski`
+— the same page `pagecreator.py` opens, and the one place in this tree that
+holds it is `Help::kCoffeeUrl`.
+
+It leaves the application to do it, which nothing else in this window does, so
+how matters: `xdg-open` first and `QDesktopServices::openUrl` only as the
+fallback (`Help::openExternal`). Qt's call returns false and does nothing on
+some Wayland desktops, which is how the sibling app's links came to be dead
+buttons; `xdg-open` honours the user's own default browser and works there.
+The window reaches it through `MainWindow::urlOpener`, a replaceable seam for
+the same reason the file choosers are: a test that drove this item for real
+would launch a browser on the build machine.
 
 **`Tools ▸ Roughen…` is the one item that is not DrawPlus's either**, which is
 why it is the only entry in the table above with no guide reference. It comes

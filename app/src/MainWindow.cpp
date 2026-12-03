@@ -294,6 +294,7 @@ MainWindow::MainWindow(QWidget *parent)
                 QInputDialog::getText(this, title, label, QLineEdit::Normal, initial, &ok);
         return ok ? text.trimmed() : QString();
     };
+    urlOpener = [](const QString &url) { return Help::openExternal(url); };
 
     // Before the menus: View ▸ Workspace ▸ lists the user's saved layouts as
     // well as the four built-ins, and the submenu is filled as it is built.
@@ -981,6 +982,19 @@ void MainWindow::wireMenus()
                                   QString::fromUtf8(App::kName))
                              .arg(Fonts::bundledFamilies().size()));
          }},
+        // The one item in the window that leaves the application. Through
+        // urlOpener, so the test can assert *which* page it opens without a
+        // browser appearing on the build machine; the hint bar carries the
+        // result either way, because a menu item that silently did nothing is
+        // exactly how this went wrong in the sibling app.
+        {"Help ▸ Buy Me a Coffee ☕", {},
+         [this] {
+             const QString url = QString::fromLatin1(Help::kCoffeeUrl);
+             if (urlOpener && urlOpener(url))
+                 setHint(tr("Thank you — %1 is opening in your browser").arg(url));
+             else
+                 setHint(tr("Could not open %1 — no browser answered").arg(url));
+         }},
     };
 
     QStringList missing;
@@ -1002,6 +1016,14 @@ void MainWindow::wireMenus()
         qWarning("menu paths with a handler but no item: %s",
                  qPrintable(missing.join(QStringLiteral(", "))));
     }
+
+    // The one item whose destination cannot be read off its label. Every other
+    // status tip comes from the spec's guide reference (buildMenus); this one
+    // names the address, so hovering it tells you where the click goes.
+    if (QAction *a = m_actions.value(QStringLiteral("Help ▸ Buy Me a Coffee ☕")))
+        a->setStatusTip(tr("Enjoying %1? Buy its maker a coffee — opens %2 in your browser")
+                                .arg(QString::fromUtf8(App::kName),
+                                     QString::fromLatin1(Help::kCoffeeUrl)));
 
     // Undo and Redo say what they will undo, and grey out when there is nothing.
     const auto syncUndo = [this] {

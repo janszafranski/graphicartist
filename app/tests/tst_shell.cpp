@@ -238,6 +238,7 @@ private slots:
     // guides, File ▸ Open Recent ▸ and the bundled typefaces.
     void theStartupAssistantStartsADrawingAndRemembersBeingTurnedOff();
     void theHelpMenuOpensBothGuidesInAWindowOfTheirOwn();
+    void theHelpMenuAsksForACoffeeLast();
     void aSavedDocumentGoesToTheTopOfTheRecentList();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
@@ -372,6 +373,8 @@ private slots:
     void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
     void theSplitterResizesTheDockOnlyWithinItsClamp();
     void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
+    void aTabDraggedToAnotherStripJoinsItThere();
+    void aTabDraggedOutOfTheDockFloatsAndEscapeCancelsTheDrag();
     void aWorkspaceRemembersTheWholeLayoutAndABuiltInResetsIt();
     void theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten();
 
@@ -691,8 +694,9 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // Mode ▸ and §H added Format ▸ Warp ▸, each of which is one item here and
     // its members inside it; §3's Help row replaced one `Help…` with `User
     // Guide` and `Quick Start Guide`, which is the 114th. JAN-160 added Tools ▸
-    // Roughen…, the 115th and the only one that is not X8's.
-    QCOMPARE(items, 115);
+    // Roughen…, the 115th and the only one that is not X8's. Jan added Help ▸
+    // Buy Me a Coffee ☕ on JAN-128, the 116th and the second.
+    QCOMPARE(items, 116);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -1564,6 +1568,60 @@ void ShellTest::theHelpMenuOpensBothGuidesInAWindowOfTheirOwn()
         win->close();
         qApp->processEvents();
     }
+}
+
+// Help ▸ Buy Me a Coffee ☕ — the last item in the menu, and the only thing in
+// the window that leaves the application. Driven through urlOpener, so this
+// asserts the address without a browser opening on the build machine.
+void ShellTest::theHelpMenuAsksForACoffeeLast()
+{
+    reset();
+
+    // Found the way a person finds it: the bottom of the Help menu, behind its
+    // own separator, after About. The order is what docs/CARRY-OVER.md §1 asks
+    // of every app in the collection, so position is part of the behaviour.
+    QMenu *help = m_w->menuBar()->actions().last()->menu();
+    QVERIFY(help);
+    const QList<QAction *> rows = help->actions();
+    QCOMPARE(rows.last()->text().remove(QLatin1Char('&')),
+             QStringLiteral("Buy Me a Coffee ☕"));
+    QVERIFY2(rows.at(rows.size() - 2)->isSeparator(), "the coffee stands on its own");
+    QCOMPARE(rows.at(rows.size() - 3)->text().remove(QLatin1Char('&')),
+             QStringLiteral("About"));
+
+    help->popup(m_w->mapToGlobal(QPoint(m_w->width() - 80, 40)));
+    QVERIFY2(QTest::qWaitFor([help] { return help->isVisible(); }, 2000),
+             "the Help menu did not open");
+    shot(m_w, QStringLiteral("90-help-menu"), help);
+    help->close();
+
+    QAction *a = m_w->menuAction(QStringLiteral("Help ▸ Buy Me a Coffee ☕"));
+    QVERIFY(a);
+    // Hovering it says where the click goes, which is the whole point of an
+    // item whose label names no destination.
+    QVERIFY2(a->statusTip().contains(QString::fromLatin1(Help::kCoffeeUrl)),
+             qPrintable(a->statusTip()));
+
+    const auto old = m_w->urlOpener;
+    QStringList asked;
+    m_w->urlOpener = [&asked](const QString &url) {
+        asked << url;
+        return true;
+    };
+    a->trigger();
+    QCOMPARE(asked, QStringList{QString::fromLatin1(Help::kCoffeeUrl)});
+    QVERIFY2(m_w->hintText().contains(QString::fromLatin1(Help::kCoffeeUrl)),
+             qPrintable(m_w->hintText()));
+
+    // And the failure a desktop with no browser produces is reported, not
+    // swallowed — a menu item that silently does nothing is how the sibling
+    // app's links came to be dead for an afternoon.
+    m_w->urlOpener = [](const QString &) { return false; };
+    a->trigger();
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Could not open")),
+             qPrintable(m_w->hintText()));
+
+    m_w->urlOpener = old;
 }
 
 // File ▸ Open Recent ▸ — the other half of the Assistant's right-hand column,
@@ -7326,6 +7384,126 @@ void ShellTest::aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack()
     QCOMPARE(dock->groupOf(panel), 0);
     QCOMPARE(tabLabels(dock, 0), UiSpec::dockGroups().at(0).tabs);
     QVERIFY(!tabLabels(dock, 2).contains(panel));
+}
+
+// §11.2's drag: a tab dragged onto another group's strip joins it there, at
+// the position the caret was showing. The indicator is drawn in the chrome —
+// the spec is explicit that it is not a ghost window — so the case can look at
+// it rather than at a screenshot.
+void ShellTest::aTabDraggedToAnotherStripJoinsItThere()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QTabBar *from = dockTabs(dock, 0);
+    QTabBar *onto = dockTabs(dock, 2);
+    QVERIFY(from && onto);
+
+    const QString panel = QStringLiteral("Transparency");
+    const int at = dock->groupTabs(0).indexOf(panel);
+    QVERIFY(at >= 0);
+    const QStringList was = tabLabels(dock, 2);
+
+    // Picked up, and carried to the front of group 3's strip.
+    QTest::mousePress(from, Qt::LeftButton, {}, from->tabRect(at).center());
+    const QPoint target = onto->mapToGlobal(QPoint(2, onto->height() / 2));
+    QTest::mouseMove(from, from->mapFromGlobal(target));
+    qApp->processEvents();
+
+    QCOMPARE(dock->draggingPanel(), panel);
+    QWidget *zone = dock->dropZone();
+    QVERIFY2(zone && zone->isVisible(), "no drop indicator was drawn in the chrome");
+    QCOMPARE(zone->geometry(),
+             QRect(dock->groupWidget(2)->mapTo(dock, QPoint(0, 0)),
+                   dock->groupWidget(2)->size()));
+
+    QTest::mouseRelease(from, Qt::LeftButton, {}, from->mapFromGlobal(target));
+    qApp->processEvents();
+
+    QVERIFY2(dock->draggingPanel().isEmpty(), "the drag outlived the mouse button");
+    QVERIFY2(!dock->dropZone()->isVisible(), "the drop indicator was left on screen");
+    QCOMPARE(dock->groupOf(panel), 2);
+    // At the front, which is where the caret was — not appended to the end.
+    QCOMPARE(tabLabels(dock, 2), QStringList({panel}) + was);
+    QCOMPARE(dock->currentPanel(2), panel);
+
+    // And dragged inside the group it is already in, it reorders rather than
+    // moving group. Dropped on the body rather than between two tabs, which
+    // §11.2 has joining the strip at the end — a seven-tab strip in a 272px
+    // dock does not have room to aim at the far side of the last tab.
+    QTabBar *strip = dockTabs(dock, 2);
+    const QPoint onBody = dock->groupWidget(2)->mapToGlobal(
+            QPoint(20, tk("region-tabstrip") + tk("region-panelhdr") + 20));
+    QTest::mousePress(strip, Qt::LeftButton, {}, strip->tabRect(0).center());
+    QTest::mouseMove(strip, strip->mapFromGlobal(onBody));
+    QTest::mouseRelease(strip, Qt::LeftButton, {}, strip->mapFromGlobal(onBody));
+    qApp->processEvents();
+    QCOMPARE(dock->groupOf(panel), 2);
+    QCOMPARE(dock->groupTabs(2).last(), panel);
+
+    dock->resetGroup(0);
+    qApp->processEvents();
+    QCOMPARE(dock->groupOf(panel), 0);
+}
+
+// The rest of §11.2: out of the dock is a float, Ctrl says float wherever you
+// are, and Esc puts everything back.
+void ShellTest::aTabDraggedOutOfTheDockFloatsAndEscapeCancelsTheDrag()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QTabBar *tabs = dockTabs(dock, 1);
+    QVERIFY(tabs);
+    const QString panel = dock->groupTabs(1).value(1);
+    QVERIFY(!panel.isEmpty());
+    const QStringList before = tabLabels(dock, 1);
+
+    // Carried onto the canvas and dropped there.
+    const QPoint onCanvas = m_w->canvas()->mapToGlobal(QPoint(300, 300));
+    QTest::mousePress(tabs, Qt::LeftButton, {}, tabs->tabRect(1).center());
+    QTest::mouseMove(tabs, tabs->mapFromGlobal(onCanvas));
+    qApp->processEvents();
+    QCOMPARE(dock->draggingPanel(), panel);
+    QVERIFY2(!dock->dropZone() || !dock->dropZone()->isVisible(),
+             "the canvas is not a drop zone");
+    QTest::mouseRelease(tabs, Qt::LeftButton, {}, tabs->mapFromGlobal(onCanvas));
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(panel), StudioDock::State::Floating);
+
+    // §11.2: a floating panel's title bar is a dock drag too, so it goes back
+    // the way it came — dragged over a strip, not through a button.
+    FloatingPanel *window = dock->floatingWindow(panel);
+    QVERIFY(window);
+    QWidget *bar = window->titleBar();
+    QTest::mousePress(bar, Qt::LeftButton, {}, QPoint(40, 10));
+    const QPoint ontoStrip = tabs->mapToGlobal(QPoint(2, tabs->height() / 2));
+    QTest::mouseMove(bar, bar->mapFromGlobal(ontoStrip));
+    qApp->processEvents();
+    QVERIFY2(dock->dropZone() && dock->dropZone()->isVisible(),
+             "dragging a floating panel over a strip drew no indicator");
+    QTest::mouseRelease(bar, Qt::LeftButton, {}, bar->mapFromGlobal(ontoStrip));
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(panel), StudioDock::State::Tabbed);
+    QCOMPARE(dock->groupOf(panel), 1);
+    QCOMPARE(dock->groupTabs(1).first(), panel);
+
+    // Esc, mid-drag: nothing moves.
+    const QStringList arranged = tabLabels(dock, 1);
+    QTest::mousePress(tabs, Qt::LeftButton, {}, tabs->tabRect(0).center());
+    QTest::mouseMove(tabs, tabs->mapFromGlobal(m_w->canvas()->mapToGlobal(QPoint(200, 200))));
+    qApp->processEvents();
+    QVERIFY(!dock->draggingPanel().isEmpty());
+    QTest::keyClick(m_w, Qt::Key_Escape);
+    qApp->processEvents();
+    QVERIFY2(dock->draggingPanel().isEmpty(), "Esc did not cancel the drag");
+    QTest::mouseRelease(tabs, Qt::LeftButton, {},
+                        tabs->mapFromGlobal(m_w->canvas()->mapToGlobal(QPoint(200, 200))));
+    qApp->processEvents();
+    QCOMPARE(tabLabels(dock, 1), arranged);
+    QCOMPARE(dock->panelState(panel), StudioDock::State::Tabbed);
+
+    dock->resetGroup(1);
+    qApp->processEvents();
+    QCOMPARE(tabLabels(dock, 1), before);
 }
 
 // §11.5: a workspace is dock width, group composition, the active tab, what is

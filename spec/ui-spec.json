@@ -1322,6 +1322,15 @@
           "label": "About",
           "id": "about",
           "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
+          "label": "Buy Me a Coffee ☕",
+          "id": "buy-me-a-coffee",
+          "ref": null
         }
       ]
     }
@@ -7836,7 +7845,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 172,
+    "menuItems": 173,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,

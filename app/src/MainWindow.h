@@ -196,6 +196,14 @@ public:
     std::function<QString(const QString &title, const QString &label,
                           const QString &initial)> textChooser;
 
+    /** How the window hands a URL to the desktop — Help ▸ Buy Me a Coffee ☕,
+     *  and the only thing in the chrome that leaves the application.
+     *
+     *  A seam for a different reason from the choosers above: nothing blocks
+     *  here, but the real behaviour launches a web browser, and a test that
+     *  drove the menu item would launch one on the build machine. */
+    std::function<bool(const QString &url)> urlOpener;
+
     // -------------------------------------------- saved layouts (§11.5) ---
 
     /** Everything the chrome looks like right now, as a workspace. */
