@@ -26,8 +26,11 @@ class Ruler : public QWidget
 public:
     Ruler(Qt::Orientation orientation, QWidget *parent = nullptr);
 
-    /** The mapping the canvas is using, so the numerals are real. */
-    void setViewport(qreal zoom, qreal docAtZero, Geom::Unit unit, qreal pageExtent);
+    /** The mapping the canvas is using, so the numerals are real. @a scale is
+     *  the document's drawing scale in ruler units per page unit (g. 20) — 1
+     *  for an unscaled drawing, 50 for one page centimetre to half a metre. */
+    void setViewport(qreal zoom, qreal docAtZero, Geom::Unit unit, qreal pageExtent,
+                     qreal scale = 1);
     void setCursor(int pos);
 
 protected:
@@ -39,6 +42,7 @@ private:
     qreal m_doc0 = 0;
     qreal m_pageExtent = 0;
     Geom::Unit m_unit = Geom::Unit::Mm;
+    qreal m_scale = 1;
     int m_cursor = -1;
 };
 

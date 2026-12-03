@@ -55,15 +55,20 @@ Ruler::Ruler(Qt::Orientation orientation, QWidget *parent)
     setObjectName(QStringLiteral("ruler"));
 }
 
-void Ruler::setViewport(qreal zoom, qreal docAtZero, Geom::Unit unit, qreal pageExtent)
+void Ruler::setViewport(qreal zoom, qreal docAtZero, Geom::Unit unit, qreal pageExtent,
+                        qreal scale)
 {
+    if (scale <= 0)
+        scale = 1;
     if (qFuzzyCompare(m_zoom, zoom) && qFuzzyCompare(m_doc0 + 1, docAtZero + 1) && m_unit == unit
-        && qFuzzyCompare(m_pageExtent + 1, pageExtent + 1))
+        && qFuzzyCompare(m_pageExtent + 1, pageExtent + 1)
+        && qFuzzyCompare(m_scale, scale))
         return;
     m_zoom = zoom;
     m_doc0 = docAtZero;
     m_unit = unit;
     m_pageExtent = pageExtent;
+    m_scale = scale;
     update();
 }
 
@@ -94,7 +99,14 @@ void Ruler::paintEvent(QPaintEvent *)
 
     // Choose a major division that leaves at least 48px between numerals, from
     // the 1-2-5 sequence in the document's own unit.
-    const qreal perUnit = Geom::perUnit(m_unit) * m_zoom; // screen px per unit
+    //
+    // The numerals are **ruler units**, not page units — UI-SPEC §12.1: "the
+    // ruler always shows ruler units". With a 1:50 drawing scale a page
+    // centimetre is fifty ruler centimetres, so one ruler unit is 1/50th of
+    // the screen width it would otherwise have, and the 1-2-5 sequence picks a
+    // coarser step to suit. m_scale is 1 for an unscaled drawing, which leaves
+    // every line below exactly the arithmetic it had before the scale existed.
+    const qreal perUnit = Geom::perUnit(m_unit) * m_zoom / m_scale; // screen px per ruler unit
     qreal step = 1;
     const qreal steps[] = {1, 2, 5, 10, 20, 50, 100, 200, 500, 1000};
     for (qreal s : steps) {
@@ -109,10 +121,11 @@ void Ruler::paintEvent(QPaintEvent *)
     const QColor text = Tokens::colour(QStringLiteral("text-muted"));
     p.setFont(Tokens::uiFont(tk("type-micro-size")));
 
-    const qreal firstUnit = std::floor(Geom::toUnit(m_doc0, m_unit) / step) * step;
+    const qreal firstUnit =
+            std::floor(Geom::toUnit(m_doc0, m_unit) * m_scale / step) * step;
     for (int i = 0;; ++i) {
         const qreal unitValue = firstUnit + i * step;
-        const qreal pos = (Geom::fromUnit(unitValue, m_unit) - m_doc0) * m_zoom;
+        const qreal pos = (Geom::fromUnit(unitValue / m_scale, m_unit) - m_doc0) * m_zoom;
         if (pos > length + majorPx)
             break;
         if (i > 4000)

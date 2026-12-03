@@ -17,6 +17,7 @@
 #include "ContextBar.h"
 #include "Controls.h"
 #include "ContourDialog.h"
+#include "DrawingScaleDialog.h"
 #include "ExportUi.h"
 #include "Fonts.h"
 #include "Help.h"
@@ -248,6 +249,7 @@ private slots:
     void aButtonThatChangesTheSelectionRebuildsItsOwnRowSafely();
     void aTextEditDeclinesTheToolShortcuts();
     void rulersAndStatusBarTrackThePointer();
+    void aDrawingScaleChangesEveryMeasurementAndMovesNothing();
     void theStatusBarTurnsPagesAndDrivesTheZoom();
     void theStatusBarViewTogglesAndTheTransientSlot();
     void viewMenuTogglesCanvasFurniture();
@@ -1181,6 +1183,118 @@ void ShellTest::rulersAndStatusBarTrackThePointer()
                             .arg(before)));
     QVERIFY(after.endsWith(QStringLiteral("mm")));
     shot(m_w, QStringLiteral("06-pointer-over-canvas"));
+}
+
+// Tools ▸ Drawing Scale… (g. 20). The whole feature is one claim — every
+// *measurement* is in ruler units and the artwork does not move — so the case
+// is written as that claim: set 1:50, then check the four readouts changed and
+// the geometry did not.
+void ShellTest::aDrawingScaleChangesEveryMeasurementAndMovesNothing()
+{
+    reset();
+    const int id = drawARectangle(QRectF(100, 100, 200, 120));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+
+    const auto box = [this](const char *label) {
+        return qobject_cast<QDoubleSpinBox *>(
+                m_w->contextToolbar()->control(QLatin1String(label), QLatin1String("")));
+    };
+    auto *w = box("W");
+    QVERIFY2(w, "§7.1's Pointer row has no W field to read the scale off");
+
+    const QRectF geometry = Doc::worldBounds(m_w->editor()->doc(), id);
+    const qreal unscaledW = w->value();
+    QVERIFY(unscaledW > 0);
+    const int entries = m_w->editor()->undoStack()->index();
+
+    // Cancel first, so what the rest of the case measures is the scale being
+    // applied and not merely the dialog having been opened.
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [](QDialog *dlg) {
+        return qobject_cast<DrawingScaleDialog *>(dlg) == nullptr;
+    };
+    QAction *item = m_w->menuAction(QStringLiteral("Tools ▸ Drawing Scale…"));
+    QVERIFY2(item, "Tools ▸ Drawing Scale… is not in the menu bar");
+    item->trigger();
+    qApp->processEvents();
+    QVERIFY2(!m_w->editor()->doc().drawingScale.enabled,
+             "Cancel on the Drawing Scale dialog scaled the drawing anyway");
+
+    // The dialog lives on openDrawingScale's stack, so everything asked of it
+    // is asked here — a pointer kept past the runner dangles the moment the
+    // window returns.
+    bool opened = false;
+    QString readout;
+    m_w->studioRunner = [&opened, &readout](QDialog *dlg) {
+        auto *d = qobject_cast<DrawingScaleDialog *>(dlg);
+        if (!d)
+            return false;
+        opened = true;
+        d->setScaleDrawing(true);
+        d->setPageDistance(1);
+        d->setRulerDistance(50);
+        readout = d->readout();
+        shotDialog(d, QStringLiteral("73-drawing-scale-dialog"));
+        return true;
+    };
+    item->trigger();
+    qApp->processEvents();
+    QVERIFY2(opened, "Tools ▸ Drawing Scale… opened no DrawingScaleDialog");
+
+    // The dialog's own sentence is the only place the ratio is stated the way
+    // the guide states it, so it is read rather than assumed.
+    QVERIFY2(readout.contains(QStringLiteral("1.00:50.00")), qPrintable(readout));
+
+    const Doc::DrawingScale s = m_w->editor()->doc().drawingScale;
+    QVERIFY(s.enabled);
+    QCOMPARE(s.factor(), 50.0);
+    QVERIFY(m_w->hintText().contains(QStringLiteral("1.00:50.00")));
+
+    // Nothing moved. This is the half of the feature that is about what did
+    // *not* happen, and the only check that would catch a drawing scale
+    // implemented as a transform on the page.
+    QCOMPARE(Doc::worldBounds(m_w->editor()->doc(), id), geometry);
+    QCOMPARE(m_w->editor()->undoStack()->index(), entries);
+
+    // Every measurement did. The W field and the status bar's selection line
+    // are two different code paths to the same conversion, which is why both
+    // are here.
+    QVERIFY2(qAbs(w->value() - unscaledW * 50) < 0.5,
+             qPrintable(QStringLiteral("W reads %1, not 50 × %2")
+                                .arg(w->value())
+                                .arg(unscaledW)));
+    const Geom::Unit u = m_w->editor()->doc().units;
+    QVERIFY2(m_w->selectionReadout().contains(
+                     QString::number(Geom::toUnit(geometry.width(), u) * 50, 'f',
+                                     Geom::unitPrecision(u))),
+             qPrintable(m_w->selectionReadout()));
+
+    // And the field reads back the way it reads out: typing a ruler
+    // measurement into W gives a page measurement fifty times smaller, not an
+    // object fifty times too big.
+    w->setValue(Geom::toUnit(50, u) * 50);
+    qApp->processEvents();
+    QVERIFY2(qAbs(Doc::worldBounds(m_w->editor()->doc(), id).width() - 50) < 1.0,
+             qPrintable(QString::number(
+                     Doc::worldBounds(m_w->editor()->doc(), id).width())));
+    shot(m_w, QStringLiteral("73-drawing-scale"));
+
+    // §7.1 #2: the document-level Pointer row — the one showing when nothing
+    // is selected — reaches the same dialog, which is the route g. 20 gives.
+    m_w->editor()->clearSelection();
+    qApp->processEvents();
+    auto *button = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Drawing Scale"), QString()));
+    QVERIFY2(button, "§7.1 #2's Drawing Scale button is not on the row");
+    opened = false;
+    QTest::mouseClick(button, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(opened, "the row's Drawing Scale button opened no dialog");
+
+    m_w->studioRunner = old;
 }
 
 // §12.5's Pages and Zoom sections, driven by clicking them.

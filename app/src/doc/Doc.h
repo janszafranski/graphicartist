@@ -863,10 +863,27 @@ struct Snap
     bool operator==(const Snap &o) const;
 };
 
+/** g. 20's drawing scale: a ratio other than 1:1 between **page units**, which
+ *  are the document's actual printing dimensions, and **ruler units**, which
+ *  represent the real-world thing being depicted. A garden designed at one page
+ *  centimetre to half a metre is `{true, 1, 50}` in centimetres.
+ *
+ *  Nothing in the artwork moves. A drawing scale changes what a measurement
+ *  *says*, never where anything is — which is why Editor::setDrawingScale sits
+ *  with setUnits and makes no undo entry, and why `enabled` is a field rather
+ *  than `doc != real`: g. 20's "Scale Drawing" box can be unchecked without
+ *  the ratio underneath it being forgotten. */
 struct DrawingScale
 {
-    qreal doc = 1;
-    qreal real = 1;
+    bool enabled = false;
+    qreal doc = 1;  // Page Distance
+    qreal real = 1; // Ruler Distance
+
+    /** Ruler units per page unit — 1 when the drawing is not scaled. A
+     *  Page Distance of zero would be a division by zero on every repaint, so
+     *  it is refused here rather than validated at each of the call sites. */
+    qreal factor() const;
+
     bool operator==(const DrawingScale &o) const;
 };
 
@@ -1006,6 +1023,28 @@ struct Document
     const Page *activeMaster() const;
 
     const Page *masterById(int id) const;
+
+    // ------------------------------------------------------ measurement ---
+
+    /** A length in document pixels as the rulers and the measurement readouts
+     *  show it: the document's units, scaled by the drawing scale (g. 20).
+     *  `fromRuler` is its inverse, for a field the user types into.
+     *
+     *  These two are what "ruler units" means in UI-SPEC §12.1, and the pair
+     *  every *position or size* readout goes through — the rulers, the status
+     *  bar's cursor and selection lines, and the X/Y/W/H fields on the context
+     *  row and in the geometry panel.
+     *
+     *  Deliberately **not** every length in the UI. A stroke width, a text
+     *  inset and a paragraph's space-before are measurements of the printed
+     *  page, not of the garden on it: at 1:50 a 2pt rule is still a 2pt rule,
+     *  so those keep using Geom::toUnit directly and the SVG's `width="210mm"`
+     *  stays the page's real printing size. */
+    qreal toRuler(qreal px) const { return Geom::toUnit(px, units) * drawingScale.factor(); }
+    qreal fromRuler(qreal value) const
+    {
+        return Geom::fromUnit(value / drawingScale.factor(), units);
+    }
 };
 
 // ------------------------------------------------------------- navigation ---

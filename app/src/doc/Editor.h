@@ -771,6 +771,9 @@ public:
     void setSnap(const Doc::Snap &s);
     void setGrid(const Doc::Grid &g);
     void setUnits(Geom::Unit u);
+    /** g. 20's drawing scale. One of these rather than an artwork edit because
+     *  it moves nothing: it changes what a measurement says. */
+    void setDrawingScale(const Doc::DrawingScale &s);
     /** The page's own size: artwork, and one undo entry. */
     void setPageSize(qreal w, qreal h);
 

@@ -3702,6 +3702,15 @@ void Editor::setUnits(Geom::Unit u)
     Q_EMIT changed();
 }
 
+void Editor::setDrawingScale(const Doc::DrawingScale &s)
+{
+    if (m_state.doc.drawingScale == s)
+        return;
+    m_state.doc.drawingScale = s;
+    touch();
+    Q_EMIT changed();
+}
+
 void Editor::setPageSize(qreal w, qreal h)
 {
     apply(QStringLiteral("Page Size"), QString(), [&](Document &d, QVector<int> &) {

@@ -1447,9 +1447,10 @@ void Panels::wire(const QString &panel, QWidget *body)
             {
                 qreal x = 0, y = 0, w = 0, h = 0;
             } f;
-            const Geom::Unit u = m_editor->doc().units;
-            const auto read = [u](QDoubleSpinBox *b, qreal fallback) {
-                return b ? Geom::fromUnit(b->value(), u) : fallback;
+            // The fields are in ruler units, so a drawing scale comes back out
+            // here — the same conversion the context row's X/Y/W/H make.
+            const auto read = [this](QDoubleSpinBox *b, qreal fallback) {
+                return b ? m_editor->doc().fromRuler(b->value()) : fallback;
             };
             const Editor::Placement now = m_editor->placement(m_anchor);
             f.x = read(dspin("X, Y", "X"), now.pos.x());
@@ -1997,7 +1998,7 @@ void Panels::sync()
                 box->setValue(value);
             box->setEnabled(p.valid);
         };
-        const auto len = [u](qreal px) { return Geom::toUnit(px, u); };
+        const auto len = [&d](qreal px) { return d.toRuler(px); };
         show("X, Y", "X", len(p.pos.x()), true);
         show("X, Y", "Y", len(p.pos.y()), true);
         show("W, H", "W", len(p.w), true);

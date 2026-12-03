@@ -137,6 +137,7 @@ set(APP_SOURCES
     src/FxDialog.h src/FxDialog.cpp
     src/ContourDialog.h src/ContourDialog.cpp
     src/RoughenDialog.h src/RoughenDialog.cpp
+    src/DrawingScaleDialog.h src/DrawingScaleDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
     src/PrefsDialog.h src/PrefsDialog.cpp
     src/StartScreen.h src/StartScreen.cpp

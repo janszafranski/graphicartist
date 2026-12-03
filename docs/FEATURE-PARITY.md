@@ -27,7 +27,7 @@ the behaviour works in the app, not when the code exists.
 - [x] Hint bar: one-line contextual help for the hovered control or active tool — with §12.6's right-hand transient slot, which is where the autosave receipt goes now; a hint reading `Autosaved 10:32` was wrong the moment the pointer moved
 - [ ] Startup screen: new / open recent / templates / learning links (p. 10)
 - [ ] Restore last session on launch (p. 16)
-- [ ] Measurement units + drawing scale, per document (p. 18)
+- [x] Measurement units + drawing scale, per document (p. 18) — Tools ▸ Measurement Units ▸ was already in; **Drawing Scale…** (g. 20) is now, from the Tools menu and from §7.1 #2's button on the document-level Pointer row, with `Scale Drawing` and the Page/Ruler Distance pair. It changes what a measurement *says* and moves nothing: `Document::toRuler`/`fromRuler` are the one conversion, and the ruler numerals, the cursor and selection readouts and every X/Y/W/H field go through it, two-way — type 50 m into W at 1:50 and the object becomes one page metre wide. A stroke width stays a stroke width, because that measures the page and not the thing drawn on it (FORMATS §1). No undo entry, for the same reason as a unit change, and `DirtyOnly` in §K's census
 - [ ] Rulers, guides, dynamic guides, grid, snapping, pasteboard around the page
 - [ ] Saved workspace layouts; High-DPI crispness at 100/125/150/200% — the layouts are in (§11.5, above); **High-DPI** is not measured, so the box stays open
 - [ ] Full keyboard shortcut parity `P8`

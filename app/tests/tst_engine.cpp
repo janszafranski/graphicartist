@@ -111,7 +111,7 @@ Document kitchenSink()
     Document d = Document::blank();
     d.title = QStringLiteral("round trip");
     d.units = Geom::Unit::In;
-    d.drawingScale = {2, 50};
+    d.drawingScale = {true, 2, 50};
     d.grid.spacing = 24;
     d.grid.divisions = 4;
     d.grid.visible = true;
@@ -350,6 +350,7 @@ private slots:
     void jaiRefusesANewerSchema();
     void jaiDropsAnUnknownNodeType();
     void jaiRaisesNextIdAboveEveryIdPresent();
+    void aFileWrittenBeforeTheScaleHadASwitchKeepsItsRatio();
     void svgRoundTripsThroughAGroup();
     void svgTransformListsApplyLeftToRight();
     void svgPathGrammar();
@@ -2420,6 +2421,68 @@ void EngineTest::jaiRaisesNextIdAboveEveryIdPresent()
     QVERIFY2(Jai::read(forged, &out, nullptr, &error, nullptr), qPrintable(error));
     for (int id : Doc::allIds(out))
         QVERIFY2(out.nextId > id, "nextId would reissue a live object's id");
+}
+
+// `drawingScale.enabled` is newer than the `{doc, real}` ratio it governs, so
+// every .jai written before it exists has the ratio and not the switch. Read
+// as a plain missing boolean that would be false, which would quietly unscale
+// exactly the drawings that cared — the ones that bothered to say 1:50.
+//
+// The inference is in Jai::read, where this reaches it the way the real files
+// do: by taking the key back out of bytes we just wrote.
+void EngineTest::aFileWrittenBeforeTheScaleHadASwitchKeepsItsRatio()
+{
+    // The key is dropped through the JSON rather than by a byte replace: the
+    // document has more than one `enabled` — snap has one too — and taking out
+    // both would be testing something else.
+    // `forged` is the guard against the case passing for the wrong reason: if
+    // the writer ever stops emitting the key, removing it is a no-op and every
+    // assertion below would be about today's format instead of an old file.
+    bool forged = true;
+    const auto readBack = [&forged](const Document &d) {
+        QString error;
+        QMap<QString, QByteArray> parts = Zip::read(Jai::write(d, {}), &error);
+        QJsonObject doc =
+                QJsonDocument::fromJson(parts.value(QStringLiteral("document.json"))).object();
+        QJsonObject ds = doc.value(QStringLiteral("drawingScale")).toObject();
+        forged = forged && ds.contains(QStringLiteral("enabled"));
+        ds.remove(QStringLiteral("enabled"));
+        doc.insert(QStringLiteral("drawingScale"), ds);
+        Document out;
+        Jai::read(Zip::write({{QStringLiteral("document.json"),
+                               QJsonDocument(doc).toJson(QJsonDocument::Compact)}}),
+                  &out, nullptr, &error, nullptr);
+        return out;
+    };
+
+    // A scaled drawing: the ratio is the evidence that it was switched on.
+    Document scaled = Document::blank();
+    scaled.drawingScale = {true, 1, 50};
+    const Document backScaled = readBack(scaled);
+    QVERIFY2(forged, "the writer no longer emits drawingScale.enabled — this case forges nothing");
+    QVERIFY2(!backScaled.pages.isEmpty(), "the forged document did not read back at all");
+    QVERIFY2(backScaled.drawingScale.enabled,
+             "a file saying 1:50 came back unscaled, so its measurements all read 50× small");
+    QCOMPARE(backScaled.drawingScale.factor(), 50.0);
+
+    // An unscaled one: 1:1 is no evidence of anything, and reads as off.
+    Document plain = Document::blank();
+    plain.drawingScale = {false, 1, 1};
+    const Document backPlain = readBack(plain);
+    QVERIFY2(!backPlain.pages.isEmpty(), "the forged document did not read back at all");
+    QVERIFY(!backPlain.drawingScale.enabled);
+    QCOMPARE(backPlain.drawingScale.factor(), 1.0);
+
+    // Today's writer states it, so a switched-off ratio survives as itself
+    // rather than being re-inferred from 1:50 on the next open.
+    Document kept = Document::blank();
+    kept.drawingScale = {false, 1, 50};
+    Document back;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(kept, {}), &back, nullptr, &error, nullptr), qPrintable(error));
+    QVERIFY2(back.drawingScale == kept.drawingScale,
+             "a switched-off 1:50 was re-inferred as switched on");
+    QCOMPARE(back.drawingScale.factor(), 1.0);
 }
 
 void EngineTest::svgRoundTripsThroughAGroup()
@@ -8746,6 +8809,19 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setGrid(g);
          }},
         {"setUnits", DirtyOnly, [](Editor &e) { e.setUnits(Geom::Unit::In); }},
+        // DirtyOnly for the same reason as setUnits: a drawing scale moves
+        // nothing on the page, it changes what a measurement of the page
+        // *says*. It belongs in the file, so it dirties the document — but a
+        // Ctrl+Z after it would have to undo the user's last real edit or the
+        // ratio, and the ratio is the Tools menu's to set back.
+        {"setDrawingScale", DirtyOnly,
+         [](Editor &e) {
+             DrawingScale s;
+             s.enabled = true;
+             s.doc = 1;
+             s.real = 50;
+             e.setDrawingScale(s);
+         }},
         {"setPageSize", Undoable, [](Editor &e) { e.setPageSize(500, 700); }},
     };
 

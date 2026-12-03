@@ -32,9 +32,26 @@ becomes a single multiply, `scale = dpi / 96`.
 
 A4 portrait is therefore 793.701 × 1122.52 document pixels.
 
-**Drawing scale** (`{doc, real}`) is applied only when a length is shown to
-the user — the status bar, the ruler numerals, the numeric fields. It never
-touches stored geometry.
+**Drawing scale** (`{enabled, doc, real}`) is applied only when a length is
+shown to the user — the status bar, the ruler numerals, the numeric fields. It
+never touches stored geometry.
+
+`Document::toRuler` / `fromRuler` are that conversion, and the pair every
+*position or size* readout goes through. Deliberately not every length in the
+UI: a stroke width, a text inset and a paragraph's space-before measure the
+printed page, not the garden drawn on it, so at 1:50 a 2pt rule is still a 2pt
+rule. Those keep calling `Geom::toUnit` directly, and the SVG's `width="210mm"`
+stays the page's real printing size.
+
+`enabled` is a field rather than `doc != real`, because g. 20's *Scale
+Drawing* box can be unchecked without the ratio under it being forgotten. It
+is newer than the ratio, so a file that lacks it is read as scaled when the
+ratio is not 1:1 — a file that bothered to say 1:50 meant it, and defaulting
+to `false` would silently unscale exactly those drawings.
+
+Setting the scale is `Editor::setDrawingScale`, which sits with `setUnits` and
+makes **no undo entry**: it moves nothing, so a Ctrl+Z after it would have to
+undo the user's last real edit instead. It is `DirtyOnly` in the §K census.
 
 ---
 
@@ -179,7 +196,7 @@ rejected by a conforming writer.
   "schema": 1,
   "title": "untitled-1",
   "units": "mm",                       // display unit only
-  "drawingScale": { "doc": 1, "real": 1 },
+  "drawingScale": { "enabled": false, "doc": 1, "real": 1 },
   "activePage": 0,
   "grid":  { "spacing": 18.9, "divisions": 5, "visible": false },
   "snap":  { "enabled": true, "toGrid": true, "toGuides": true,

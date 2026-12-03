@@ -6,6 +6,7 @@
 #include "ContextBar.h"
 #include "Controls.h"
 #include "ContourDialog.h"
+#include "DrawingScaleDialog.h"
 #include "Fonts.h"
 #include "FxDialog.h"
 #include "Help.h"
@@ -944,6 +945,9 @@ void MainWindow::wireMenus()
          [this] { openAutoTrace(QStringLiteral("Logo")); }},
         {"Tools ▸ AutoTrace ▸ Photo", {},
          [this] { openAutoTrace(QStringLiteral("Photo")); }},
+        // g. 20. Ahead of Measurement Units because the scale is the ratio
+        // those units are then read in, which is §3's own order for the row.
+        {"Tools ▸ Drawing Scale…", {}, [this] { openDrawingScale(); }},
         {"Tools ▸ Measurement Units ▸ Millimetres", {},
          [ed] { ed->setUnits(Geom::Unit::Mm); }},
         {"Tools ▸ Measurement Units ▸ Centimetres", {},
@@ -1705,12 +1709,13 @@ QWidget *MainWindow::buildCanvasArea()
         m_hRuler->setCursor(pos.x());
         m_vRuler->setCursor(pos.y());
 
-        const Geom::Unit u = m_editor->doc().units;
+        const Document &d = m_editor->doc();
+        const Geom::Unit u = d.units;
         const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
         const int dp = Geom::unitPrecision(u);
         m_pointer->setText(QStringLiteral("%1, %2 %3")
-                                   .arg(Geom::toUnit(doc.x(), u), 0, 'f', dp)
-                                   .arg(Geom::toUnit(doc.y(), u), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.x()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.y()), 0, 'f', dp)
                                    .arg(Geom::unitSuffix(u)));
     };
     connect(m_canvas, &CanvasView::zoomChanged, this, [this](qreal z) {
@@ -1727,11 +1732,13 @@ QWidget *MainWindow::buildCanvasArea()
 
 void MainWindow::syncRulers()
 {
-    const Page *page = m_editor->doc().page();
+    const Document &d = m_editor->doc();
+    const Page *page = d.page();
     const Viewport &vp = m_canvas->viewport();
-    const Geom::Unit u = m_editor->doc().units;
-    m_hRuler->setViewport(vp.zoom, vp.origin.x(), u, page ? page->width : 0);
-    m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0);
+    const Geom::Unit u = d.units;
+    const qreal scale = d.drawingScale.factor();
+    m_hRuler->setViewport(vp.zoom, vp.origin.x(), u, page ? page->width : 0, scale);
+    m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0, scale);
 }
 
 // ----------------------------------------------------- status and hint bar ---
@@ -2006,12 +2013,13 @@ void MainWindow::updateStatus()
     } else if (sel.size() == 1) {
         const Node *n = Doc::find(m_editor->doc(), sel.first());
         const QRectF b = worldBounds(m_editor->doc(), sel.first());
-        const Geom::Unit u = m_editor->doc().units;
+        const Document &d = m_editor->doc();
+        const Geom::Unit u = d.units;
         const int dp = Geom::unitPrecision(u);
         m_selection->setText(QStringLiteral("%1 — %2 × %3 %4")
                                      .arg(n ? n->name : tr("object"))
-                                     .arg(Geom::toUnit(b.width(), u), 0, 'f', dp)
-                                     .arg(Geom::toUnit(b.height(), u), 0, 'f', dp)
+                                     .arg(d.toRuler(b.width()), 0, 'f', dp)
+                                     .arg(d.toRuler(b.height()), 0, 'f', dp)
                                      .arg(Geom::unitSuffix(u)));
     } else {
         m_selection->setText(tr("%n selected", nullptr, sel.size()));
@@ -2886,8 +2894,11 @@ void MainWindow::wirePointerGeometry()
         return qobject_cast<QDoubleSpinBox *>(
                 m_contextToolbar->control(QString::fromUtf8(label), QLatin1String("")));
     };
+    // The fields are in ruler units, so a drawing scale is divided back out on
+    // the way in — type 50 m into W at 1:50 and the object becomes one page
+    // metre wide, not fifty.
     const auto length = [this](QDoubleSpinBox *b, qreal fallback) {
-        return b ? Geom::fromUnit(b->value(), m_editor->doc().units) : fallback;
+        return b ? m_editor->doc().fromRuler(b->value()) : fallback;
     };
     // Each field is a continuous control: spinning X fires a change per step,
     // and without the EditRun each of those steps was its own undo entry.
@@ -2953,7 +2964,7 @@ void MainWindow::syncPointerGeometry()
             b->setValue(value);
         b->setEnabled(p.valid);
     };
-    const auto len = [u](qreal px) { return Geom::toUnit(px, u); };
+    const auto len = [this](qreal px) { return m_editor->doc().toRuler(px); };
     show("X", len(p.pos.x()), true);
     show("Y", len(p.pos.y()), true);
     show("W", len(p.w), true);
@@ -3537,6 +3548,11 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // preferences" — the document-level row, the one showing when nothing is
     // selected.
     onClick(button("Options"), [this] { openPreferences(); });
+    // §7.1 #2 and §7.25 #14 — g. 20 reaches the drawing scale from the context
+    // toolbar with the Pointer tool selected, and the Dimension row carries
+    // the same button because a dimension line is what reads the scale back.
+    // One lookup serves both: the row that has the label gets the wiring.
+    onClick(button("Drawing Scale"), [this] { openDrawingScale(); });
     onPick("Order", "front", [ed] { ed->reorderSelection(Editor::Order::Front); });
     onPick("Order", "forward", [ed] { ed->reorderSelection(Editor::Order::Forward); });
     onPick("Order", "backward", [ed] { ed->reorderSelection(Editor::Order::Backward); });
@@ -4622,6 +4638,30 @@ bool MainWindow::openCreateContour()
                  : tr("Create Contour — nothing to contour: an inside contour that wide "
                       "consumes the shape"));
     return made > 0;
+}
+
+bool MainWindow::openDrawingScale()
+{
+    const Document &d = m_editor->doc();
+    DrawingScaleDialog dlg(d.drawingScale, d.units, this);
+    if (!studioRunner(&dlg))
+        return false;
+    const Doc::DrawingScale s = dlg.scale();
+    if (s == d.drawingScale)
+        return false;
+    m_editor->setDrawingScale(s);
+    // Nothing on the page moved, so a repaint of the canvas would say nothing.
+    // What changed is every measurement, and those live in the rulers, the
+    // status bar and the geometry fields.
+    syncRulers();
+    updateStatus();
+    syncPointerGeometry();
+    setHint(s.enabled ? tr("Drawing Scale — %1:%2; the rulers now measure what you are "
+                           "drawing, not the page")
+                                .arg(s.doc, 0, 'f', 2)
+                                .arg(s.real, 0, 'f', 2)
+                      : tr("Drawing Scale — 1:1; the rulers measure the page itself"));
+    return true;
 }
 
 bool MainWindow::openRoughen()

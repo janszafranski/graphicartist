@@ -162,6 +162,12 @@ public:
      *  cancelled, or the selection had no outline to perturb. */
     bool openRoughen();
 
+    /** Tools ▸ Drawing Scale… (g. 20), and the Drawing Scale button on §7.1's
+     *  Pointer row, which is the way in the guide describes. Returns false
+     *  when the dialog was cancelled or left the scale as it was. Needs no
+     *  selection: the scale belongs to the document, not to an object. */
+    bool openDrawingScale();
+
     /** How the window asks for picture files, and how it runs a modal dialog.
      *  Both are replaceable so the GUI test can drive Insert ▸ Picture… and
      *  every modal the window owns without one blocking the run — a dialog

@@ -1113,9 +1113,17 @@ bool Snap::operator==(const Snap &o) const
             && qFuzzyCompare(radius + 1, o.radius + 1);
 }
 
+qreal DrawingScale::factor() const
+{
+    if (!enabled || doc <= 0 || real <= 0)
+        return 1;
+    return real / doc;
+}
+
 bool DrawingScale::operator==(const DrawingScale &o) const
 {
-    return qFuzzyCompare(doc + 1, o.doc + 1) && qFuzzyCompare(real + 1, o.real + 1);
+    return enabled == o.enabled && qFuzzyCompare(doc + 1, o.doc + 1)
+            && qFuzzyCompare(real + 1, o.real + 1);
 }
 
 bool Document::operator==(const Document &o) const

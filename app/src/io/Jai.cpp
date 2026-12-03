@@ -959,7 +959,8 @@ QJsonObject documentJson(const Document &d)
     o.insert(QStringLiteral("title"), d.title);
     o.insert(QStringLiteral("units"), Geom::unitName(d.units));
     o.insert(QStringLiteral("drawingScale"),
-             QJsonObject{{QStringLiteral("doc"), d.drawingScale.doc},
+             QJsonObject{{QStringLiteral("enabled"), d.drawingScale.enabled},
+                         {QStringLiteral("doc"), d.drawingScale.doc},
                          {QStringLiteral("real"), d.drawingScale.real}});
     o.insert(QStringLiteral("activePage"), d.activePage);
     o.insert(QStringLiteral("grid"),
@@ -1196,6 +1197,13 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
     const QJsonObject ds = o.value(QStringLiteral("drawingScale")).toObject();
     d.drawingScale.doc = ds.value(QStringLiteral("doc")).toDouble(1);
     d.drawingScale.real = ds.value(QStringLiteral("real")).toDouble(1);
+    // `enabled` is newer than the ratio it governs. A file written before it
+    // existed carries only doc and real, and a file that bothered to say 1:50
+    // meant it — so its absence reads as "scaled if the ratio is not 1:1"
+    // rather than as false, which would silently unscale those drawings.
+    d.drawingScale.enabled = ds.value(QStringLiteral("enabled"))
+                                     .toBool(!qFuzzyCompare(d.drawingScale.doc + 1,
+                                                            d.drawingScale.real + 1));
     d.activePage = o.value(QStringLiteral("activePage")).toInt(0);
     const QJsonObject g = o.value(QStringLiteral("grid")).toObject();
     d.grid.spacing = g.value(QStringLiteral("spacing")).toDouble(18.898);
