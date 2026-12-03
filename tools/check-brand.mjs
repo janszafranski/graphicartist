@@ -12,7 +12,8 @@
  * taken; Jan recoloured the banner amber on 2026-12-02 and ours stayed blue,
  * which nobody could see from a diff, because a PNG in a `git status` is one
  * line either way and the Assistant is a dialog you have to open. So the bytes
- * are pinned here instead of remembered. The name check next door guards the
+ * are pinned here instead of remembered. It happened again on 2026-12-03 when
+ * he asked for yellow — and this time the digest caught it. The name check next door guards the
  * spelling; this guards the picture the spelling is drawn in.
  *
  * Updating the artwork means replacing the file *and* the digest below, in one
@@ -27,21 +28,22 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The amber banner, byte-identical to `apps/draw/banner.png` at `fc188bd` in
- *  `just-a-collection-of-apps` (recoloured from blue by `5e8de15`), and to
- *  `assets/banner-draw.png` as the live site serves it. */
+/** The gold banner, byte-identical to `apps/draw/banner.png` at `4fa2771` in
+ *  `just-a-collection-of-apps`, and to `assets/banner-draw.png` as the live
+ *  site serves it. */
 const BANNER = {
   path: 'assets/brand/banner.png',
-  md5: '2df8a2b1443f3f30db9cb64a17d7cc0b',
+  md5: '86e87afb7cabf8202d85dbaa33a8c20f',
   width: 1200,
   height: 320,
-  source: 'just-a-collection-of-apps apps/draw/banner.png @ fc188bd (amber)',
+  source: 'just-a-collection-of-apps apps/draw/banner.png @ 4fa2771 (gold)',
 };
 
 /** Superseded artwork, named so the failure says *which* old one came back
  *  rather than only that the digest is wrong. */
 const SUPERSEDED = new Map([
   ['9fa763911aef0bc530672011e6176416', 'the blue banner from before Jan recoloured it on 2026-12-02'],
+  ['2df8a2b1443f3f30db9cb64a17d7cc0b', 'the amber banner from before Jan asked for yellow on 2026-12-03'],
 ]);
 
 const file = resolve(ROOT, BANNER.path);
@@ -85,4 +87,4 @@ if (problems.length) {
   process.exit(1);
 }
 
-console.log(`check-brand: OK — ${BANNER.path} is the amber banner, ${BANNER.width} × ${BANNER.height}, md5 ${md5}`);
+console.log(`check-brand: OK — ${BANNER.path} is ${BANNER.source}, ${BANNER.width} × ${BANNER.height}, md5 ${md5}`);
