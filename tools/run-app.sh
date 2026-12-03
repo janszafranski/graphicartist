@@ -32,8 +32,11 @@ node tools/version.mjs --check >/dev/null
 node tools/check-app-name.mjs >/dev/null
 # The name is half the brand and the banner is the other half, but the banner
 # is a copy of artwork kept in another repository, so it drifts without anyone
-# editing a line here. Jan's amber recolour left ours blue for an afternoon;
-# the bytes are pinned now rather than remembered.
+# editing a line here. The pinned digest catches an edit to our file; it cannot
+# catch upstream moving, which is what actually happened on the 2nd and twice on
+# the 3rd — so this also compares our copy against the installed suite's, and
+# says "upstream not checked" on stderr when there is nothing to compare with.
+# A release build can ask the website instead: --upstream.
 node tools/check-brand.mjs >/dev/null
 # §K: a new Editor mutator has to be in the undo census before it compiles,
 # and every modal the window opens has to go through a replaceable seam —
