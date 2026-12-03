@@ -393,6 +393,20 @@ QLabel#panelTitle {
   border-bottom: 1px solid %{border-subtle};
 }
 
+/* §11.2's drop indicator: a 2px accent outline with a 20% accent wash over
+   the group that would take the panel, and a caret where it would land in the
+   strip. Drawn in the chrome, which is what the spec asks for — a ghost window
+   would be a picture of the panel somewhere the layout is not changing. */
+#dropZone {
+  background: %{accent-wash};
+  border: 2px solid %{accent};
+  border-radius: %{radius}px;
+}
+
+#dropCaret {
+  background: %{accent};
+}
+
 /* §11.3's 26px rail, and §11.3's chevron on the canvas/dock splitter. */
 #dockRail {
   background: %{surface-chrome};

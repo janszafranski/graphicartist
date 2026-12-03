@@ -3032,6 +3032,27 @@ event the application delivers, and §26's 5,000-object pan measures it: the
 pan went from 12.7ms a frame to 17.5ms, straight through the 16.7ms budget,
 for a filter that was watching for a click that could not happen.
 
+### 31.2.1 The drag, and why it collapses on the release
+
+§11.2's drag is a tab carried onto another group's strip, out of the dock to
+float, or — from a floating panel's title bar — back over a strip to dock
+again. The drop indicator is drawn in the chrome, as the spec asks: a wash and
+a 2px outline over the group that would take the panel, and a caret where in
+the strip it would land. A ghost window would be a picture of the panel
+somewhere the layout is *not* changing.
+
+Two of §11.2's targets are **not** in: dropping on a group's top or bottom
+edge to split it into a new group, and on the dock's left edge to make a second
+column. Both need a dock whose group count is not §10.1's three, which is a
+bigger change than the gesture that reaches it.
+
+The trap, and it is a general one: §11.3 collapses a group when you click the
+tab that is already up, and Qt's `tabBarClicked` fires on the **press**. So a
+drag that starts on the current tab folded the group under the pointer before
+it had moved anywhere, and then the drop landed on a 24px strip that was no
+longer where the body had been. A gesture that can turn into a drag has to
+decide on the release.
+
 ### 31.3 The workspace file
 
 `AppConfigLocation/workspaces.json`, overridable with

@@ -43,6 +43,13 @@ public:
     std::function<void()> onDock;
     std::function<void()> onClose;
 
+    /** §11.2: dragging the title bar is a dock drag as well as a move, so the
+     *  dock is told where the pointer is and where it was let go. */
+    std::function<void(QPoint, Qt::KeyboardModifiers)> onDragMove;
+    std::function<void(QPoint, Qt::KeyboardModifiers)> onDragEnd;
+    /** Esc during a title-bar drag puts the window back (§11.2). */
+    void cancelDrag();
+
 protected:
     bool eventFilter(QObject *watched, QEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
@@ -77,9 +84,12 @@ private:
 // collapses to §11.3's 26px rail, and a rail icon opens its panel as a
 // temporary overlay over the canvas rather than giving the dock's width back.
 //
-// What is **not** here is §11.2's drag — dragging a tab from one group into
-// another, with the drop indicator drawn in the chrome. Floating and re-docking
-// happen through the panel header's own buttons for now.
+// §11.2's drag is here too: a tab dragged onto another group's strip joins it
+// there, dragged out of the dock floats, and a floating panel's title bar
+// dragged back over a strip docks again. What is **not** in are its two
+// structural targets — dropping on a group's top or bottom edge to *split* it
+// into a new group, and on the dock's left edge to make a second column. Both
+// need a dock whose group count is not §10.1's three.
 class StudioDock : public QWidget, public PanelHost
 {
     Q_OBJECT
@@ -137,6 +147,15 @@ public:
     void movePanelToGroup(const QString &name, int group);
     /** §10.2's Reset Group — the tabs §10.1 put there, back in its order. */
     void resetGroup(int group);
+    /** §11.2's drop: the panel lands in @a group at tab position @a index,
+     *  changing group if it has to. */
+    void dropPanel(const QString &name, int group, int index);
+
+    /** The panel being dragged right now, empty when none is (§11.2). */
+    QString draggingPanel() const { return m_drag.active ? m_drag.panel : QString(); }
+    /** The drop indicator drawn in the chrome — §11.2 is explicit that it is
+     *  not a ghost window. Null when nothing is being dragged over a group. */
+    QWidget *dropZone() const { return m_dropZone; }
     /** The group's tabs as they are now: docked panels, in tab order. */
     QStringList groupTabs(int group) const;
     /** The tab showing in that group, or empty when it has none. */
@@ -211,6 +230,25 @@ private:
     void returnHost(const QString &name);
     void buildRail();
     void openOverlay(const QString &name);
+
+    // ------------------------------------------------- §11.2's drag ---
+
+    struct Drop
+    {
+        int group = -1;  // -1 means "nowhere in the dock": float it
+        int index = 0;   // where in that group's tab strip
+    };
+    /** Where a pointer at @a globalPos would drop. Ctrl always floats (§11.2). */
+    Drop dropAt(const QPoint &globalPos, Qt::KeyboardModifiers mods) const;
+    /** Draw — or hide — the drop indicator for @a where. */
+    void showDrop(const Drop &where);
+    /** The tab-strip half of §11.2, filtered off each group's QTabBar.
+     *  Returns true when the event was the drag's and not the strip's. */
+    bool handleTabDrag(class QTabBar *tabs, QEvent *e);
+    void endDrag(const QPoint &globalPos, Qt::KeyboardModifiers mods);
+    /** qApp's filter is installed only while something needs it: a rail
+     *  overlay to dismiss, or a drag to hear Esc. */
+    void updateGlobalFilter();
     /** Destroy the panel's floating window, if it has one, and hand activation
      *  back to the main window when that window was the active one. A tool
      *  window that closes without doing so leaves the application with no
@@ -226,6 +264,21 @@ private:
     QHash<QString, QWidget *> m_hosts;
     QHash<QString, FloatingPanel *> m_floats;
     QHash<QString, State> m_state;
+    QWidget *m_dropZone = nullptr;  // the wash over the group being dropped on
+    QWidget *m_dropCaret = nullptr; // the insertion caret in its tab strip
+
+    struct DragState
+    {
+        bool armed = false;  // a press on a tab, not yet far enough to be a drag
+        bool active = false;
+        bool wasCurrent = false; // the pressed tab was already the one showing
+        bool fromFloat = false;
+        QString panel;
+        QPoint press;     // global, where the press landed
+        QRect startGeom;  // a floating window's geometry when the drag began
+    };
+    DragState m_drag;
+
     QVector<int> m_defaultHeights;
     bool m_sized = false;
     bool m_collapsed = false;

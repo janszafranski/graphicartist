@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QMenu>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -113,14 +114,20 @@ bool FloatingPanel::eventFilter(QObject *watched, QEvent *e)
         break;
     case QEvent::MouseMove:
         if (m_moving) {
-            const QPoint delta = me->globalPosition().toPoint() - m_grab;
-            move(m_startGeom.topLeft() + delta);
+            const QPoint at = me->globalPosition().toPoint();
+            move(m_startGeom.topLeft() + (at - m_grab));
+            // §11.2: moving a floating panel is also a dock drag, so the dock
+            // gets to draw a drop indicator while it happens.
+            if (onDragMove)
+                onDragMove(at, me->modifiers());
             return true;
         }
         break;
     case QEvent::MouseButtonRelease:
         if (m_moving) {
             m_moving = false;
+            if (onDragEnd)
+                onDragEnd(me->globalPosition().toPoint(), me->modifiers());
             return true;
         }
         break;
@@ -191,6 +198,14 @@ void FloatingPanel::mouseMoveEvent(QMouseEvent *e)
     if (m_resizing & Qt::BottomEdge)
         r.setBottom(qMax(r.bottom() + delta.y(), r.top() + minimumHeight()));
     setGeometry(r);
+}
+
+void FloatingPanel::cancelDrag()
+{
+    if (!m_moving)
+        return;
+    m_moving = false;
+    setGeometry(m_startGeom);
 }
 
 void FloatingPanel::mouseReleaseEvent(QMouseEvent *e)
@@ -429,14 +444,9 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
             g->stack->setCurrentWidget(host);
         realise(name, host);
     });
-    // §11.3: clicking the tab that is already up collapses the group, and
-    // clicking any tab of a collapsed group opens it again.
-    connect(g->tabs, &QTabBar::tabBarClicked, g->tabs, [this, g, index](int at) {
-        if (g->collapsed)
-            setGroupCollapsed(index, false);
-        else if (at == g->tabs->currentIndex())
-            setGroupCollapsed(index, true);
-    });
+    // §11.2: a press on a tab that travels far enough is a dock drag, and the
+    // strip never sees the rest of it.
+    g->tabs->installEventFilter(this);
 
     // §10.2: right-click a tab.
     g->tabs->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -758,6 +768,19 @@ void StudioDock::floatPanel(const QString &name)
     auto *window = new FloatingPanel(name, host, this);
     window->onDock = [this, name] { dockPanel(name); };
     window->onClose = [this, name] { closePanel(name); };
+    // §11.2: dragged by its title bar, a floating panel is looking for a strip
+    // to go back into. The dock draws the indicator and does the docking.
+    window->onDragMove = [this, name](QPoint at, Qt::KeyboardModifiers mods) {
+        m_drag.active = true;
+        m_drag.fromFloat = true;
+        m_drag.panel = name;
+        updateGlobalFilter();
+        showDrop(dropAt(at, mods));
+    };
+    window->onDragEnd = [this](QPoint at, Qt::KeyboardModifiers mods) {
+        if (m_drag.active)
+            endDrag(at, mods);
+    };
     m_floats.insert(name, window);
 
     // Over the dock, offset so a second float does not land exactly on the
@@ -1012,10 +1035,7 @@ void StudioDock::openOverlay(const QString &name)
     m_overlay->setGeometry(QRect(qMax(0, corner.x() - wide), corner.y(), wide, tall));
     m_overlay->show();
     m_overlay->raise();
-    // Only while there is an overlay to dismiss. An application-wide filter
-    // left installed costs a call on *every* event the application delivers,
-    // which the 5,000-object pan benchmark measures and resents.
-    qApp->installEventFilter(this);
+    updateGlobalFilter();
 }
 
 void StudioDock::closeOverlay()
@@ -1031,7 +1051,7 @@ void StudioDock::closeOverlay()
         returnHost(name);
     else if (FloatingPanel *window = m_floats.value(name))
         window->body()->setParent(window);
-    qApp->removeEventFilter(this);
+    updateGlobalFilter();
     overlay->hide();
     overlay->deleteLater();
     const int group = groupOf(name);
@@ -1041,20 +1061,235 @@ void StudioDock::closeOverlay()
 
 bool StudioDock::eventFilter(QObject *watched, QEvent *e)
 {
-    if (e->type() != QEvent::MouseButtonPress || !m_overlay)
-        return QWidget::eventFilter(watched, e);
-    auto *widget = qobject_cast<QWidget *>(watched);
-    if (!widget)
-        return QWidget::eventFilter(watched, e);
-    // A click inside the overlay is for the overlay; one on the rail is the
-    // rail's own job (it may be opening a different panel); anything else is
-    // "away", and away closes it.
-    for (QWidget *w = widget; w; w = w->parentWidget()) {
-        if (w == m_overlay || w == m_rail)
-            return QWidget::eventFilter(watched, e);
+    if (auto *tabs = qobject_cast<QTabBar *>(watched)) {
+        if (handleTabDrag(tabs, e))
+            return true;
     }
-    closeOverlay();
+
+    // §11.2: Esc cancels a drag and returns the panel to where it started.
+    if (m_drag.active && e->type() == QEvent::KeyPress
+        && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape) {
+        if (m_drag.fromFloat) {
+            if (FloatingPanel *panel = m_floats.value(m_drag.panel))
+                panel->cancelDrag();
+        }
+        m_drag = DragState();
+        showDrop(Drop());
+        updateGlobalFilter();
+        return true;
+    }
+
+    if (e->type() == QEvent::MouseButtonPress && m_overlay) {
+        if (auto *widget = qobject_cast<QWidget *>(watched)) {
+            // A click inside the overlay is for the overlay; one on the rail is
+            // the rail's own job (it may be opening a different panel);
+            // anything else is "away", and away closes it.
+            bool inside = false;
+            for (QWidget *w = widget; w; w = w->parentWidget()) {
+                if (w == m_overlay || w == m_rail)
+                    inside = true;
+            }
+            if (!inside)
+                closeOverlay();
+        }
+    }
     return QWidget::eventFilter(watched, e);
+}
+
+void StudioDock::updateGlobalFilter()
+{
+    // An application-wide filter costs a call on every event delivered, so it
+    // is installed only while there is something to hear: a rail overlay to
+    // dismiss, or a drag that Esc can cancel. See FORMATS §31.2.
+    if (m_overlay || m_drag.active)
+        qApp->installEventFilter(this);
+    else
+        qApp->removeEventFilter(this);
+}
+
+bool StudioDock::handleTabDrag(QTabBar *tabs, QEvent *e)
+{
+    int group = -1;
+    for (int i = 0; i < m_groups.size(); ++i) {
+        if (m_groups.at(i)->tabs == tabs)
+            group = i;
+    }
+    if (group < 0)
+        return false;
+
+    switch (e->type()) {
+    case QEvent::MouseButtonPress: {
+        auto *me = static_cast<QMouseEvent *>(e);
+        if (me->button() != Qt::LeftButton)
+            return false;
+        const int on = tabs->tabAt(me->position().toPoint());
+        const QString panel = m_groups.at(group)->order.value(on);
+        if (panel.isEmpty())
+            return false;
+        // Armed, not dragging: a press on a tab is still a press on a tab, so
+        // the strip gets this event and raises the panel.
+        m_drag = DragState();
+        m_drag.armed = true;
+        m_drag.panel = panel;
+        m_drag.wasCurrent = on == tabs->currentIndex();
+        m_drag.press = me->globalPosition().toPoint();
+        return false;
+    }
+    case QEvent::MouseMove: {
+        auto *me = static_cast<QMouseEvent *>(e);
+        if (!m_drag.armed && !m_drag.active)
+            return false;
+        const QPoint at = me->globalPosition().toPoint();
+        if (!m_drag.active) {
+            if ((at - m_drag.press).manhattanLength() < QApplication::startDragDistance())
+                return false;
+            m_drag.active = true;
+            updateGlobalFilter();
+        }
+        showDrop(dropAt(at, me->modifiers()));
+        return true;
+    }
+    case QEvent::MouseButtonRelease: {
+        auto *me = static_cast<QMouseEvent *>(e);
+        if (m_drag.active) {
+            endDrag(me->globalPosition().toPoint(), me->modifiers());
+            return true;
+        }
+        // §11.3's collapse, on the *release* and not on the press: a drag that
+        // starts on the tab that is already up would otherwise fold the group
+        // under it before it had moved anywhere.
+        const DragState press = m_drag;
+        m_drag = DragState();
+        if (!press.armed || me->button() != Qt::LeftButton)
+            return false;
+        if (m_groups.at(group)->collapsed)
+            setGroupCollapsed(group, false);
+        else if (press.wasCurrent && tabs->tabAt(me->position().toPoint()) == tabs->currentIndex())
+            setGroupCollapsed(group, true);
+        return false;
+    }
+    default:
+        break;
+    }
+    return false;
+}
+
+StudioDock::Drop StudioDock::dropAt(const QPoint &globalPos, Qt::KeyboardModifiers mods) const
+{
+    Drop out;
+    // §11.2: Ctrl while dragging suppresses docking — always float.
+    if (mods & Qt::ControlModifier)
+        return out;
+    if (m_collapsed)
+        return out; // there is no strip to drop on while the dock is a rail
+
+    const QPoint local = mapFromGlobal(globalPos);
+    if (!rect().contains(local))
+        return out;
+
+    for (int i = 0; i < m_groups.size(); ++i) {
+        const Group *g = m_groups.at(i);
+        if (!g->wrap->isVisible())
+            continue;
+        const QRect box = QRect(g->wrap->mapTo(const_cast<StudioDock *>(this), QPoint(0, 0)),
+                                g->wrap->size());
+        if (!box.contains(local))
+            continue;
+        out.group = i;
+        // Over the strip itself, the caret goes between the tabs it is
+        // between; over the body, the panel joins at the end.
+        const QPoint onStrip = g->tabs->mapFrom(const_cast<StudioDock *>(this), local);
+        out.index = g->order.size();
+        if (g->tabs->rect().contains(onStrip)) {
+            for (int t = 0; t < g->tabs->count(); ++t) {
+                const QRect tab = g->tabs->tabRect(t);
+                if (onStrip.x() < tab.center().x()) {
+                    out.index = t;
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+    return out;
+}
+
+void StudioDock::showDrop(const Drop &where)
+{
+    if (where.group < 0) {
+        if (m_dropZone)
+            m_dropZone->hide();
+        if (m_dropCaret)
+            m_dropCaret->hide();
+        return;
+    }
+    // §11.2: the indicator is drawn in the chrome, not as a ghost window, so
+    // the layout change is obvious before the mouse is released.
+    if (!m_dropZone) {
+        m_dropZone = new QWidget(this);
+        m_dropZone->setObjectName(QStringLiteral("dropZone"));
+        m_dropZone->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_dropCaret = new QWidget(this);
+        m_dropCaret->setObjectName(QStringLiteral("dropCaret"));
+        m_dropCaret->setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+    const Group *g = m_groups.at(where.group);
+    const QRect box(g->wrap->mapTo(this, QPoint(0, 0)), g->wrap->size());
+    m_dropZone->setGeometry(box);
+    m_dropZone->show();
+    m_dropZone->raise();
+
+    int x = box.left();
+    if (where.index >= g->tabs->count())
+        x += g->tabs->count() > 0 ? g->tabs->tabRect(g->tabs->count() - 1).right() : 0;
+    else
+        x += g->tabs->tabRect(where.index).left();
+    m_dropCaret->setGeometry(QRect(x, box.top(), 2, tk("region-tabstrip")));
+    m_dropCaret->show();
+    m_dropCaret->raise();
+}
+
+void StudioDock::endDrag(const QPoint &globalPos, Qt::KeyboardModifiers mods)
+{
+    const Drop where = dropAt(globalPos, mods);
+    const QString panel = m_drag.panel;
+    const bool fromFloat = m_drag.fromFloat;
+    m_drag = DragState();
+    showDrop(Drop());
+    updateGlobalFilter();
+    if (panel.isEmpty())
+        return;
+
+    if (where.group < 0) {
+        // Out of the dock, or Ctrl: float it, unless it already is one — a
+        // floating panel dropped on the desktop just stays where it was put.
+        if (!fromFloat)
+            floatPanel(panel);
+        return;
+    }
+    dropPanel(panel, where.group, where.index);
+}
+
+void StudioDock::dropPanel(const QString &name, int group, int index)
+{
+    if (group < 0 || group >= m_groups.size() || groupOf(name) < 0)
+        return;
+    if (panelState(name) != State::Tabbed)
+        dockPanel(name);
+    if (groupOf(name) != group)
+        movePanelToGroup(name, group);
+
+    Group *g = m_groups.at(group);
+    const int was = g->order.indexOf(name);
+    if (was < 0)
+        return;
+    // The index is an insertion point in the strip as it looks *now*, so
+    // taking the tab out first shifts everything to its right.
+    g->order.removeAt(was);
+    const int to = qBound(0, index > was ? index - 1 : index, g->order.size());
+    g->order.insert(to, name);
+    refreshTabs(group, name);
+    Q_EMIT panelsChanged();
 }
 
 // ----------------------------------------------------------------- §11.5 ---
