@@ -30,8 +30,26 @@ class ModernStyle : public QProxyStyle
 public:
     ModernStyle();
 
-    /** Style, font and stylesheet onto the running QApplication. */
+    /** Style, font and stylesheet onto the running QApplication. Also starts
+     *  watching for a change of desktop colour scheme — see reapply(). */
     static void install();
+
+    /** The font, the stylesheet and the icon cache again, from the tokens as
+     *  they resolve *now*.
+     *
+     *  Under Preferences ▸ Theme ▸ "Follow the desktop" the colours are the
+     *  desktop's, and the desktop's can change while the application is up:
+     *  matugen regenerates Jan's scheme from his wallpaper, so a theme read
+     *  once at start-up is right until the next wallpaper. Qt tells us by
+     *  sending QEvent::ApplicationPaletteChange to every top-level window;
+     *  install() keeps one that is never shown so that there is always
+     *  something to tell, and this is what it does about it.
+     *
+     *  Coalesced to the end of the event loop pass, because one scheme change
+     *  arrives as a burst: Qt announces it several times over as it works
+     *  through the palettes it keeps, and rebuilding the whole stylesheet
+     *  once for each of them would be the same window five times. */
+    static void reapply();
 
     /** The instance install() handed to QApplication, which owns it. Null
      *  before install(). The GUI suite asks so it can check what the window

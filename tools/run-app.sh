@@ -43,6 +43,11 @@ node tools/check-dialog-seams.mjs >/dev/null
 # A widget class with no rule is drawn by the platform style, and a rule for a
 # glyph with no image draws nothing at all.
 node tools/check-qss-coverage.mjs >/dev/null
+# The default theme takes the chrome's colours from the desktop's QPalette.
+# That mapping is in docs/DESIGN-TOKENS.md §3.9 and in app/src/Tokens.cpp, and
+# a colour is the one thing a diff does not show: this fails when the two stop
+# agreeing, or when a new token is in neither §3.9 nor §3.10.
+node tools/check-theme.mjs >/dev/null
 # Help ▸ User Guide and Quick Start Guide open these, so they are rebuilt from
 # docs/guide/ with everything else rather than left to whoever edited the
 # Markdown to remember that the application reads the HTML.

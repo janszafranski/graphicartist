@@ -2,7 +2,10 @@
 //
 //   graphicartist                              open the window
 //   graphicartist --version                    print the version, e.g. 2.611-01
-//   graphicartist --theme dark                 dark theme
+//   graphicartist --theme dark                 dark theme; desktop (the
+//                                              default) follows the desktop's
+//                                              own colours, light is the baked
+//                                              light set a screenshot wants
 //   graphicartist --tool pencil                start with a tool selected
 //   graphicartist --sample                     open with a drawing in it
 //   graphicartist --mode stopframe             a document mode (§14); with
@@ -189,9 +192,11 @@ int main(int argc, char **argv)
     parser.addHelpOption();
     parser.addVersionOption();
 
-    const QCommandLineOption themeOpt({QStringLiteral("theme")},
-                                      QStringLiteral("light or dark."), QStringLiteral("name"),
-                                      QStringLiteral("light"));
+    const QCommandLineOption themeOpt(
+            {QStringLiteral("theme")},
+            QStringLiteral("desktop, light or dark. desktop takes the chrome colours from "
+                           "the desktop's own scheme and follows it when it changes."),
+            QStringLiteral("name"), QStringLiteral("desktop"));
     const QCommandLineOption toolOpt({QStringLiteral("tool")},
                                      QStringLiteral("Tool to start with, e.g. pencil."),
                                      QStringLiteral("id"));
@@ -273,10 +278,19 @@ int main(int argc, char **argv)
     Icons::setHighContrast(Prefs::current().highContrast);
     Scene::setCulling(Prefs::current().cullOffscreen);
 
+    // The preference's default is the empty string — Preferences ▸ Theme ▸
+    // "Follow the desktop" — and that is now what it says: the chrome colours
+    // come from the desktop's palette (Tokens §3.9). "light" and "dark" are
+    // the two baked sets, and someone who has picked one has asked for a fixed
+    // theme and gets it whatever the desktop does.
     const QString theme = parser.isSet(themeOpt) ? parser.value(themeOpt)
                                                  : Prefs::current().theme;
-    if (theme.compare(QStringLiteral("dark"), Qt::CaseInsensitive) == 0)
-        Tokens::setTheme(Tokens::Theme::Dark);
+    bool unknownTheme = false;
+    Tokens::setTheme(Tokens::themeFromName(theme, &unknownTheme));
+    if (unknownTheme)
+        err() << QStringLiteral("theme \"%1\" is not light, dark or desktop — following the "
+                                "desktop\n")
+                         .arg(theme);
     Icons::themeChanged();
 
     // The bundled typefaces, before anything is built: the context toolbar's

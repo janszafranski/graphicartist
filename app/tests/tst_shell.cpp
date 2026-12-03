@@ -360,6 +360,7 @@ private slots:
     void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
     void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
     void everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom();
+    void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
@@ -6843,6 +6844,54 @@ void ShellTest::everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom()
     QVERIFY(prefs.layout());
     const int pad = tk("dialog-pad");
     QCOMPARE(prefs.layout()->contentsMargins(), QMargins(pad, pad, pad, pad));
+}
+
+// JAN-176's second half. "Follow the desktop" that is read once at start-up is
+// right until the next wallpaper: matugen regenerates Jan's scheme from it, and
+// Qt announces the new one with QEvent::ApplicationPaletteChange. The Python
+// suite gets this free — Qt resolves `palette()` in a stylesheet lazily — and a
+// C++ application that hands QColors to a stylesheet has to be told.
+void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
+{
+    const QPalette desktopWas = QApplication::palette();
+    const QString bakedLight = qApp->styleSheet();
+    QVERIFY(!bakedLight.isEmpty());
+
+    // The re-apply is coalesced to a later pass of the event loop — one scheme
+    // change is announced several times over — so every check here is a QTRY_.
+    Tokens::setTheme(Tokens::Theme::Desktop);
+    ModernStyle::reapply();
+    QTRY_VERIFY2(qApp->styleSheet() != bakedLight,
+                 "the window is still painted in the baked light set");
+    QVERIFY(qApp->styleSheet().contains(desktopWas.color(QPalette::Window).name()));
+
+    // The wallpaper changes. Nothing is pushed anywhere: Qt says the palette
+    // is different, the tokens resolve from the palette, and the only thing
+    // that has to happen is that the window is asked again.
+    QPalette next = desktopWas;
+    next.setColor(QPalette::Window, QColor(QStringLiteral("#123456")));
+    next.setColor(QPalette::Highlight, QColor(QStringLiteral("#4b6723")));
+    QApplication::setPalette(next);
+
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#123456"));
+    QCOMPARE(tone("accent").name(), QStringLiteral("#4b6723"));
+    QTRY_VERIFY(qApp->styleSheet().contains(QStringLiteral("#123456")));
+    QVERIFY(qApp->styleSheet().contains(QStringLiteral("#4b6723")));
+
+    // A fixed theme is fixed: someone who picked Light does not get the
+    // desktop's colours the next time the wallpaper changes.
+    Tokens::setTheme(Tokens::Theme::Light);
+    ModernStyle::reapply();
+    QTRY_COMPARE(qApp->styleSheet(), bakedLight);
+    QPalette later = next;
+    later.setColor(QPalette::Window, QColor(QStringLiteral("#654321")));
+    QApplication::setPalette(later);
+    QTest::qWait(20);
+    QCOMPARE(qApp->styleSheet(), bakedLight);
+    QCOMPARE(tone("surface-chrome"), QColor(QStringLiteral("#f2f4f6")));
+
+    QApplication::setPalette(desktopWas);
+    QTest::qWait(20);
 }
 
 void ShellTest::aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot()

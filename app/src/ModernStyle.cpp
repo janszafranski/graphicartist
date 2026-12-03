@@ -1,14 +1,19 @@
 #include "ModernStyle.h"
 
+#include "IconLoader.h"
 #include "Tokens.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDialog>
+#include <QEvent>
 #include <QLayout>
 #include <QPainter>
 #include <QPainterPath>
 #include <QStyleFactory>
 #include <QStyleOption>
+#include <QTimer>
+#include <QWidget>
 
 namespace {
 
@@ -134,7 +139,38 @@ ModernStyle::ModernStyle()
 
 namespace {
 ModernStyle *g_installed = nullptr;
-}
+bool g_reapplyQueued = false;
+
+/** "Follow the desktop" has to keep following it — and this is a window that
+ *  is never shown, which looks like a trick and is the cheap way round a
+ *  measured mistake.
+ *
+ *  Qt delivers QEvent::ApplicationPaletteChange to the application object and
+ *  to every *top-level* widget. An event filter on the application would hear
+ *  it too, and would cost a call on every event delivered to anything: that
+ *  filter has already been written once here, for the rail overlay's
+ *  click-away, and docs/FORMATS.md §31.2 records what it cost — §26's
+ *  5,000-object pan went from 12.7ms a frame to 17.5, through the 60fps
+ *  budget, watching for something that had not happened. A top-level widget
+ *  is simply told, and costs nothing until the day it is.
+ *
+ *  Nothing is read out of the event: the tokens resolve from
+ *  QGuiApplication::palette() when they are next asked, so this only has to
+ *  say "ask again". The order Qt notifies things in therefore cannot matter,
+ *  which is the kind of dependency a theme change is bad at keeping. */
+class SchemeWatcher : public QWidget
+{
+public:
+    bool event(QEvent *e) override
+    {
+        if (e->type() == QEvent::ApplicationPaletteChange
+            && Tokens::theme() == Tokens::Theme::Desktop) {
+            ModernStyle::reapply();
+        }
+        return QWidget::event(e);
+    }
+};
+} // namespace
 
 void ModernStyle::install()
 {
@@ -142,6 +178,50 @@ void ModernStyle::install()
     QApplication::setStyle(g_installed);
     QApplication::setFont(Tokens::uiFont());
     qApp->setStyleSheet(Tokens::styleSheet());
+
+    // Once per process, however many times install() is called — the GUI
+    // suite calls it in its own init — and never shown and never deleted,
+    // because it has to outlive everything that could be repainted. An unshown
+    // window is not a window as far as the application is concerned:
+    // quitOnLastWindowClosed counts visible ones.
+    static SchemeWatcher *watcher = nullptr;
+    if (!watcher)
+        watcher = new SchemeWatcher;
+}
+
+void ModernStyle::reapply()
+{
+    if (!g_installed || g_reapplyQueued)
+        return;
+    g_reapplyQueued = true;
+    QTimer::singleShot(0, qApp, [] {
+        g_reapplyQueued = false;
+        // The icons first: the cache holds pixmaps with the old tones already
+        // substituted into them, which is why a theme change clears it.
+        Icons::themeChanged();
+        QApplication::setFont(Tokens::uiFont());
+        // Re-setting the stylesheet re-polishes every widget, which is what
+        // repaints the chrome. What it does not reach is a widget that paints
+        // itself — the canvas, the rulers, the colour strips — so they are
+        // asked directly.
+        qApp->setStyleSheet(Tokens::styleSheet());
+        for (QWidget *w : QApplication::allWidgets()) {
+            // A QIcon already on a button is a set of *rendered* pixmaps and
+            // clearing the cache does not touch it. Every glyph button carries
+            // the id it was built from (Controls::glyphButton keeps it so the
+            // suite can ask), so the toolbars can be re-rendered in the new
+            // tones here. A menu item's or a tab's icon cannot — it has no id
+            // on it — and comes back in the new tones when it is next built;
+            // docs/DESIGN-TOKENS.md §3.9 says so rather than leaving it to be
+            // discovered.
+            const QVariant iconId = w->property("iconId");
+            if (iconId.isValid()) {
+                if (auto *button = qobject_cast<QAbstractButton *>(w))
+                    button->setIcon(Icons::icon(iconId.toString()));
+            }
+            w->update();
+        }
+    });
 }
 
 const ModernStyle *ModernStyle::installed()

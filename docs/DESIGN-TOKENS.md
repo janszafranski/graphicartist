@@ -188,6 +188,105 @@ grid value reads as near-black ruled lines on white — the native shell made
 this obvious the first time it was run in the dark theme. Furniture drawn on
 the *pasteboard* rather than the page does follow the theme.
 
+### 3.9 Following the desktop
+
+There is a third theme, and it is the **default**: Preferences ▸ Theme ▸
+"Follow the desktop" (`--theme desktop`). It is not a third token file. Every
+metric, font and ratio token is the one it always was — nothing in the layout
+moves — and the *colours* of the chrome are read from the desktop's own
+`QPalette` instead of from §§3.2–3.7.
+
+The mapping below is the whole of it. `app/src/Tokens.cpp` holds the same table
+in code, naming the same role for each token, and `tools/check-theme.mjs` fails
+the build when the two stop agreeing or when a colour token appears that is in
+neither this table nor §3.10 — the colours of a C++ application do not show up
+in a diff, so they are held as a check rather than as a memory.
+
+| Token | QPalette role | How |
+| --- | --- | --- |
+| `--surface-chrome` | `Window` | as it comes |
+| `--surface-panel` | `Window` | the palette has one chrome background; the panel's own border is what separates it from the toolbar above |
+| `--surface-field` | `Base` | as it comes |
+| `--surface-raised` | `Base` | a popup is not a field, but `Base` is the one surface the desktop puts *on top of* `Window`; the flyout's 1px border does the lifting |
+| `--surface-sunken` | `Window` | one step away from the surface (×1.06) |
+| `--surface-hover` | `Window` | 12% of `Highlight` mixed in |
+| `--surface-active` | `Window` | 22% of `Highlight` mixed in |
+| `--accent-wash` | `Window` | 22% of `Highlight` mixed in |
+| `--accent` | `Highlight` | as it comes |
+| `--accent-strong` | `Highlight` | one step away from the surface (×1.12) |
+| `--accent-hover` | `Highlight` | ×1.08 |
+| `--accent-press` | `Highlight` | ×1.12 |
+| `--border-focus` | `Highlight` | as it comes |
+| `--selection` | `Highlight` | on the canvas but not *of* it: a selection box is the interface reaching on to the page |
+| `--handle-stroke` | `Highlight` | as `--selection` |
+| `--icon-accent` | `Highlight` | as it comes |
+| `--icon-accent-active` | `Highlight` | as it comes |
+| `--icon-base-active` | `Highlight` | ×1.12, as `--accent-strong` |
+| `--border` | `Mid` | as it comes |
+| `--border-strong` | `Dark` | as it comes |
+| `--border-subtle` | `Mid` | mixed halfway into `Window` |
+| `--text` | `WindowText` | one token for two jobs — see below |
+| `--text-muted` | `PlaceholderText` | as it comes |
+| `--icon-base` | `PlaceholderText` | the same ink as a secondary label, which it already was: both are `--grey-600` in §3.3 |
+| `--text-faint` | `Disabled WindowText` | the desktop's own disabled ink |
+| `--icon-disabled` | `Disabled WindowText` | both icon tones collapse to it, as in §3.7 |
+| `--text-on-accent` | `HighlightedText` | as it comes |
+
+**One step away from the surface** means darker on a light scheme and lighter
+on a dark one. The baked sets already work that way — light's `--accent-press`
+is darker than its `--accent` and dark's is lighter — so this is that rule with
+the desktop's colours in it rather than two hand-picked hexes.
+
+**`--text` is one token doing two jobs.** The set has a single text colour, used
+both for a label on the chrome and for what you type into a field; the palette
+has `WindowText` for the first and `Text` for the second. Chrome is most of the
+window, so `WindowText` wins. On a scheme where the two differ — Jan's
+MaterialYouLight has `#424753` and `#191c22` — field text is the chrome's ink
+rather than the desktop's field ink. Splitting the token is the honest fix and
+has not been done.
+
+**`--theme-name` resolves to `light` or `dark`**, whichever the desktop's
+`Window` colour is nearer, and that choice does two things: it picks the baked
+set that answers for everything §3.10 keeps, and it picks the chevron images
+(§9 rule 2) — an image cannot inherit a colour, so a drop-down's arrow is the
+nearer baked pair's rather than the desktop's.
+
+**A scheme change is followed without a restart.** matugen regenerates Jan's
+scheme whenever his wallpaper changes; Qt announces it with
+`QEvent::ApplicationPaletteChange`, and `ModernStyle` re-applies the font, the
+stylesheet and the icon cache. It hears the event on a top-level window that is
+never shown rather than through an event filter on the application: the filter
+would be called for every event delivered to anything, which is the 5ms a frame
+`docs/FORMATS.md` §31.2 measured and gave back. Two things that
+change do *not* reach: a modal dialog that is **already open** keeps the colours
+it was built with (`Studio` and the export preview set a stylesheet of their
+own), and an icon on a **menu item or a tab** keeps its tones until it is next
+built, because a `QIcon` is a set of rendered pixmaps and only a toolbar button
+carries the icon id needed to re-render it.
+
+### 3.10 What keeps its own ink
+
+The canvas is not chrome. These resolve from the baked set — the light one or
+the dark one, per `--theme-name` above — on every desktop, and each one is a
+decision rather than an omission:
+
+| Token | Why |
+| --- | --- |
+| `--page` | paper is white |
+| `--grid`, `--grid-major` | drawn on the page, not on the chrome (§3.8) |
+| `--handle-fill` | the white a handle is filled with, against the artwork |
+| `--pasteboard` | the desk the paper sits on: a letterbox, not a surface |
+| `--page-shadow` | the page's shadow on that desk |
+| `--margin-line` | drawn on the page |
+| `--guide`, `--guide-dynamic` | a guide must stay distinct from the selection, which *is* the desktop's highlight |
+| `--node-sharp`, `--node-smooth`, `--node-symmetric`, `--node-smart` | four node types that have to stay apart from **each other**; they are a set, not an accent |
+| `--fill-path` | drawn over the artwork and needs contrast with the page, not with the chrome |
+| `--danger`, `--warn`, `--ok` | a signal colour is a state. Red means stop on every desktop |
+| `--elev-1`, `--elev-2` | shadow strings for the HTML mockups; QSS has no `box-shadow` and the Qt build does not read them |
+
+The grey ramp (§3.1) is not re-resolved either: it is the source the baked sets
+are built from and nothing paints with it directly.
+
 ---
 
 ## 4. Typography

@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QFont>
+#include <QPalette>
 #include <QString>
 
 // The design tokens, loaded from the compiled-in spec/tokens.json.
@@ -12,12 +13,50 @@
 // is a programming error and is reported, not guessed.
 namespace Tokens {
 
-enum class Theme { Light, Dark };
+/** Light and Dark are the two baked sets in spec/tokens.json. Desktop is
+ *  Preferences ▸ Theme ▸ "Follow the desktop", and it is the default: the
+ *  chrome colours come from the desktop's own QPalette instead, mapped token
+ *  by token in docs/DESIGN-TOKENS.md §3.9. Only *colours* move — every px,
+ *  font and ratio token is the one it always was, so nothing in the layout
+ *  depends on which theme is in force. */
+enum class Theme { Light, Dark, Desktop };
 
 bool load(QString *error);
 
 Theme theme();
 void setTheme(Theme t);
+
+/** The spelling used by the `theme` preference and by `--theme`. The empty
+ *  string is the preference's default and means Desktop, as does "desktop";
+ *  anything unrecognised reports through @a unknown and also means Desktop,
+ *  because a preferences file nobody can parse must not stop the application
+ *  starting. */
+Theme themeFromName(const QString &name, bool *unknown = nullptr);
+
+/** True when "Follow the desktop" has landed on a dark scheme. The baked dark
+ *  set then supplies the colours §3.10 deliberately keeps — a signal colour, a
+ *  guide, the ink on a node — and the chevron images for the drop-downs. */
+bool desktopIsDark();
+
+/** The palette Desktop resolves colours from.
+ *
+ *  Unset — the normal case — means QGuiApplication::palette(), read live. That
+ *  is the half of this that matters on Jan's machine: matugen regenerates his
+ *  scheme from the wallpaper, and a colour read once at start-up is right
+ *  until the next wallpaper. Reading the palette on each lookup means the
+ *  re-apply after QEvent::ApplicationPaletteChange has nothing to push, and
+ *  the order widgets are notified in cannot matter.
+ *
+ *  The setter is for the tests, which have to be able to hand it a scheme with
+ *  known colours in it. */
+void setDesktopPalette(const QPalette &palette);
+void clearDesktopPalette();
+QPalette desktopPalette();
+
+/** The colour tokens Desktop takes from the palette, in the order
+ *  docs/DESIGN-TOKENS.md §3.9 lists them. Everything else keeps the baked
+ *  value, which §3.10 says is deliberate for each one. */
+QStringList desktopTokens();
 
 /** §K's scalable UI (FORMATS §25.7). Multiplying every numeric token scales
  *  the whole window, including the stylesheet, rather than growing the type
