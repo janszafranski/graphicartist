@@ -379,6 +379,39 @@ QLabel#panelTitle {
   border-bottom: 1px solid %{border-subtle};
 }
 
+/* §11.1's floating panel and §11.3's rail overlay are the same thing seen
+   twice: a panel outside the dock, so each needs the border the dock was
+   giving it. The 1px layout margin is the frame; this paints it. */
+#floatingPanel,
+#panelOverlay {
+  background: %{surface-panel};
+  border: 1px solid %{border};
+}
+
+#floatTitle {
+  background: %{surface-chrome};
+  border-bottom: 1px solid %{border-subtle};
+}
+
+/* §11.3's 26px rail, and §11.3's chevron on the canvas/dock splitter. */
+#dockRail {
+  background: %{surface-chrome};
+  border-left: 1px solid %{border-subtle};
+}
+
+QToolButton#railButton,
+QToolButton#dockChevron {
+  background: transparent;
+  border: none;
+  border-radius: %{radius}px;
+  padding: 0;
+}
+
+QToolButton#railButton:hover,
+QToolButton#dockChevron:hover {
+  background: %{surface-hover};
+}
+
 QLabel#placeholder {
   background: %{surface-sunken};
   border: 1px dashed %{border};

@@ -2,6 +2,7 @@
 
 #include "Prefs.h"
 #include "Tokens.h"
+#include "Workspace.h"
 #include "doc/Doc.h"
 #include "io/Picture.h"
 #include "io/Print.h"
@@ -9,6 +10,7 @@
 
 #include <QHash>
 #include <QDialog>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QMap>
 #include <QString>
@@ -30,6 +32,7 @@ class QLabel;
 class QHBoxLayout;
 class QLineEdit;
 class QSlider;
+class QSplitter;
 class QTimer;
 class QToolButton;
 
@@ -186,6 +189,31 @@ public:
                           const QString &filter)> saveChooser;
     std::function<QString(const QString &title, const QString &filter)> openChooser;
 
+    /** How the window asks for a single line of text — the name for View ▸
+     *  Workspace ▸ Save Current…. `QInputDialog::getText` is a static with no
+     *  seam of its own, so it lives in one lambda here for the same reason the
+     *  file choosers do. */
+    std::function<QString(const QString &title, const QString &label,
+                          const QString &initial)> textChooser;
+
+    // -------------------------------------------- saved layouts (§11.5) ---
+
+    /** Everything the chrome looks like right now, as a workspace. */
+    QJsonObject currentLayout() const;
+    /** Apply a layout, ignoring anything it does not mention. */
+    void applyLayout(const QJsonObject &layout);
+    /** Switch to a named workspace — one of the four built-ins or one of the
+     *  user's own. False for a name that is neither. */
+    bool applyWorkspace(const QString &name);
+    QString workspaceName() const { return m_workspaceName; }
+    /** Save the chrome as it is now. An empty @a name asks for one through
+     *  textChooser; a built-in's name becomes a copy (§11.5). Returns the name
+     *  it was saved under, empty if the request was cancelled. */
+    QString saveWorkspace(const QString &name);
+    /** View ▸ Workspace ▸ Manage… — rename, delete, apply. Through
+     *  studioRunner like every other modal. */
+    bool openManageWorkspaces();
+
     // ------------------------------------------ preferences, autosave (§K) ---
 
     /** Tools ▸ Options…, the standard toolbar's Options button and §8's
@@ -293,6 +321,9 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *e) override;
+    /** The canvas/dock splitter can only be divided once there is a width to
+     *  divide, which is the first time the window is shown. */
+    void showEvent(QShowEvent *e) override;
 
 private:
     void buildMenus();
@@ -390,12 +421,27 @@ private:
     void noteRecent(const QString &path);
     /** Fill File ▸ Open Recent ▸ from the list on disk. */
     void rebuildRecentMenu();
+    /** View ▸ Studio ▸, View ▸ Toolbars ▸, View ▸ Workspace ▸ and the dock's
+     *  own F4 — §11's half of the View menu. */
+    void wireDockMenus();
+    void rebuildWorkspaceMenu();
+    /** Put View ▸ Studio ▸'s ticks in step with which panels are in the dock.
+     *  A panel can be closed from its own header, not just from here. */
+    void syncStudioMenu();
 
     Editor *m_editor = nullptr;
     CanvasView *m_canvas = nullptr;
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
     StudioDock *m_studio = nullptr;
+    QSplitter *m_dockSplitter = nullptr;  // §11.4's canvas/dock splitter
+    QToolButton *m_dockChevron = nullptr; // §11.3's collapse chevron, on its handle
+    bool m_dockSized = false;
+    QMenu *m_workspaceMenu = nullptr;
+    Workspace::File m_workspaces;
+    QString m_workspaceName;
+    /** View ▸ Toolbars ▸, by the label the menu item carries. */
+    QHash<QString, QWidget *> m_toolbarRegions;
     BottomDock *m_bottom = nullptr;
     Panels *m_panels = nullptr;
     ContextBar *m_contextToolbar = nullptr;

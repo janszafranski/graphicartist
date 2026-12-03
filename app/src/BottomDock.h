@@ -4,6 +4,7 @@
 #include "doc/Doc.h"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QWidget>
 
 class QStackedWidget;
@@ -42,6 +43,12 @@ public:
     /** Announce the panel bodies already built, for a host that installed
      *  onPanelBuilt after construction — the same catch-up StudioDock needs. */
     void announceBuiltPanels();
+
+    /** The part of a workspace (§11.5) this dock owns: its height, whether it
+     *  is open, and which of the mode's tabs is up. Which tabs it *has* is the
+     *  document's mode and not the workspace's business. */
+    QJsonObject saveLayout() const;
+    void restoreLayout(const QJsonObject &layout);
 
 private:
     void rebuild();

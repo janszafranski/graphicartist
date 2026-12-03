@@ -2980,3 +2980,97 @@ of the brush and the same on every stroke drawn with it — it is not pressure.
 panel it would read from is still §G's work. Said in the tooltip rather than
 wired to the taper: a profile that silently meant "taper" would be a control
 that looked like it did something else.
+
+---
+
+## 31. Workspaces, and the panel that is not in the dock
+
+UI-SPEC §11's docking rules need two things written down: the file a saved
+layout lives in, and what happens to a panel's *widget* when the panel leaves
+the dock. The second is the one that bites.
+
+### 31.1 A floating panel is moved, not rebuilt
+
+A panel body is built once, lazily, and `Panels::wire` gives it its behaviour
+at that moment — the Colour wheel is connected to the selection, the Layers
+tree to the document. So floating a panel must **move that widget** into the
+floating window and move it back again, never build a second one:
+
+| What the panel is doing | Where its body widget lives |
+| --- | --- |
+| a tab in a group | that group's `QStackedWidget` page |
+| floating (§11.1) | the `FloatingPanel` window |
+| open as a rail overlay (§11.3) | the overlay widget over the canvas |
+| closed (§11.1) | parked back in its group's page, no tab |
+
+A closed panel keeps its body for the same reason: it is reopened from View ▸
+Studio, and a panel that came back inert would be worse than one that never
+came back. Nothing in the dock destroys a panel body.
+
+Two consequences worth stating, because both were bugs first:
+
+- **A panel that comes back goes back where §10.1 put it**, not on the end of
+  the tab strip. The group keeps the spec's membership list and the current tab
+  order separately, and a re-dock inserts at the spec position among the tabs
+  that happen to be there.
+- **Closing a floating window has to hand activation back.** Hiding the active
+  window leaves the application with no active window at all, and a keyboard
+  shortcut with no active window to belong to never fires — so F4 silently
+  stopped folding the dock after a floating panel had been docked again.
+
+### 31.2 The rail opens a panel *over* the canvas
+
+§11.3's collapsed dock is a 26px rail, and a rail icon opens its panel as a
+temporary overlay rather than giving the dock's 272px back. That is the whole
+point of the state: at 1024px the dock costs a quarter of the window, and a
+rail that had to expand to be used would be a slower way of not collapsing.
+
+The overlay closes on a click anywhere outside itself, which needs an
+application-wide event filter — installed when the overlay opens and removed
+when it closes, never left in place. A permanent one costs a call on every
+event the application delivers, and §26's 5,000-object pan measures it: the
+pan went from 12.7ms a frame to 17.5ms, straight through the 16.7ms budget,
+for a filter that was watching for a click that could not happen.
+
+### 31.3 The workspace file
+
+`AppConfigLocation/workspaces.json`, overridable with
+`GRAPHICARTIST_CONFIG_DIR` like the preferences and the recent list. Kept apart
+from `preferences.json` for the reason §25.2 gives: a layout changes as a side
+effect of working, and a corrupt write must not take the preferences with it.
+
+```json
+{
+  "schema": 1,
+  "currentName": "Default",
+  "current": { "dock": {...}, "bottom": {...}, "toolbars": {...} },
+  "saved":   { "Colour and pages": { ... } }
+}
+```
+
+`current` is §11.5's "the layout in effect at exit is restored at launch" —
+which is **not** Restore Last Session (g. 16). That one is about documents;
+this one is about the window, and a workspace never travels inside a `.jai`,
+because opening somebody else's drawing must not rearrange your window.
+
+The `dock` object is `StudioDock::saveLayout()`: per group, its membership, its
+tab order, the active tab, whether it is collapsed and how tall it is; then the
+floating panels with their geometry, the closed panels, and the dock's own
+width and collapsed state. The `bottom` object is the bottom dock's height,
+collapsed state and active tab — *not* which tabs it has, because that is the
+document's mode (§21.1) and not the workspace's business.
+
+**Restoring is partial on purpose.** `restoreLayout` applies the keys it is
+given and leaves the rest alone, so a layout written by an older build is an
+instruction rather than a reset — a panel it has never heard of keeps its
+place instead of vanishing. Which is why a built-in layout that means "put
+everything back" has to say so explicitly, with an empty `closed` list: an
+*absent* key means "change nothing".
+
+### 31.4 The four built-ins are read-only
+
+Default, Drawing, Animation and Presentation are code, not file entries, so
+they cannot be edited away. Saving over one makes a copy — `Animation` becomes
+`Animation 2` — rather than refusing, because the layout is already on screen
+and the person asked to keep it. Manage… can delete the user's own and never a
+built-in, for the simple reason that a built-in is not in the file to delete.

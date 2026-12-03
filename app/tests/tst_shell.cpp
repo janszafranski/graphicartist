@@ -37,6 +37,7 @@
 #include "Prefs.h"
 #include "PrefsDialog.h"
 #include "StudioDock.h"
+#include "Workspace.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
@@ -60,6 +61,10 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QSpinBox>
+#include <QContextMenuEvent>
+#include <QSplitter>
+#include <QSplitterHandle>
+#include <QTabBar>
 #include <QColor>
 #include <QDebug>
 #include <QDir>
@@ -358,6 +363,16 @@ private slots:
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
+
+    // The Studio dock's §11 docking rules.
+    void aPanelFloatsIntoItsOwnWindowAndComesBackWired();
+    void aClosedPanelIsStillInTheViewMenuToBringBack();
+    void aGroupCollapsesToItsTabStripAndAClickOpensIt();
+    void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
+    void theSplitterResizesTheDockOnlyWithinItsClamp();
+    void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
+    void aWorkspaceRemembersTheWholeLayoutAndABuiltInResetsIt();
+    void theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten();
 
     void theTitleBarNamesTheApplication();
     void minimumWindowIsUsable();
@@ -2940,8 +2955,13 @@ void ShellTest::theFrameTextToolDragsAFrameAndPoursTextIntoIt()
     QVERIFY2(id, "dragging with the frame text tool must create a frame");
     const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
     QCOMPARE(int(n->text.flow), int(Doc::TextBody::Frame));
-    QVERIFY(qAbs(n->w - box.width()) < 2);
-    QVERIFY(qAbs(n->h - box.height()) < 2);
+    // tol(), not two document units: the drag is delivered in whole screen
+    // pixels, so what it draws is only ever right to within a pixel of the
+    // pointer — and how many document units a pixel is worth depends on the
+    // canvas's own width, which §11.4 made a splitter pane rather than a
+    // constant.
+    QVERIFY(qAbs(n->w - box.width()) < tol());
+    QVERIFY(qAbs(n->h - box.height()) < tol());
     // The frame is the object's box, whatever is in it — that is what makes an
     // empty frame selectable.
     QCOMPARE(Doc::worldBounds(m_w->editor()->doc(), id).size().toSize(),
@@ -4098,16 +4118,19 @@ void ShellTest::createContourRunsFromTheMenuTheRowAndThePanel()
         qApp->processEvents();
         QVERIFY2(seen, what);
         QCOMPARE(m_w->editor()->doc().pages[0].layers[0].children.size(), was + 3);
-        // Exact 15px, so the outermost step reaches 15px each side of a 200px
-        // box. Driven through the dialog, so this also pins the dialog's own
-        // arithmetic, not just the Editor's.
+        // Exact 15px, so the outermost step reaches 15px each side of the
+        // box — which is the box the *drag* left behind, not the nominal 200
+        // the case asked for. Driven through the dialog, so this also pins the
+        // dialog's own arithmetic, not just the Editor's.
+        const qreal expected = worldBounds(m_w->editor()->doc(), id).width() + 30;
         QRectF widest;
         for (int sid : m_w->editor()->selection())
             widest = widest.united(worldBounds(m_w->editor()->doc(), sid));
-        QVERIFY2(qAbs(widest.width() - 230) < 1.0,
-                 qPrintable(QStringLiteral("%1: widest step is %2 wide, expected 230")
+        QVERIFY2(qAbs(widest.width() - expected) < 1.0,
+                 qPrintable(QStringLiteral("%1: widest step is %2 wide, expected %3")
                                     .arg(QLatin1String(what))
-                                    .arg(widest.width())));
+                                    .arg(widest.width())
+                                    .arg(expected)));
         m_w->editor()->undoStack()->undo();
         m_w->editor()->setSelection({id});
     };
@@ -6916,6 +6939,477 @@ void ShellTest::aTickBoxIsOursAndFillsWithTheAccent()
     QVERIFY2(accentWhenOff == 0,
              qPrintable(QStringLiteral("an unticked box is filled: %1 accent pixels")
                                 .arg(accentWhenOff)));
+}
+
+// --------------------------------------------- the Studio dock, UI-SPEC §11 ---
+
+namespace {
+
+/** One of the dock's three group wrappers, in §10.1's order, and its tab
+ *  strip. Asked of the dock rather than found by object name: a QSplitter does
+ *  not keep its children in the order they were added, so `findChildren` hands
+ *  back group 3 where group 1 was wanted — which is a trap this suite fell
+ *  into for exactly as long as it took to print the labels it was comparing. */
+QWidget *dockGroupWidget(StudioDock *dock, int group)
+{
+    return dock->groupWidget(group);
+}
+
+QTabBar *dockTabs(StudioDock *dock, int group)
+{
+    return dock->groupTabBar(group);
+}
+
+/** A button in the group's §10.2 panel header, by the tooltip it carries —
+ *  the same label-not-position rule the rest of the suite uses. */
+QToolButton *panelHeaderButton(StudioDock *dock, int group, const QString &tip)
+{
+    QWidget *wrap = dockGroupWidget(dock, group);
+    if (!wrap)
+        return nullptr;
+    for (QToolButton *b :
+         wrap->findChildren<QToolButton *>(QStringLiteral("panelHeaderButton"))) {
+        if (b->toolTip() == tip)
+            return b;
+    }
+    return nullptr;
+}
+
+/** The labels on a group's tab strip, which is what a person actually sees —
+ *  not the dock's own list of what it thinks is docked. */
+QStringList tabLabels(StudioDock *dock, int group)
+{
+    QStringList out;
+    if (QTabBar *tabs = dockTabs(dock, group)) {
+        for (int i = 0; i < tabs->count(); ++i)
+            out << tabs->tabText(i);
+    }
+    return out;
+}
+
+FloatingPanel *floatingWindowNamed(const QString &panel)
+{
+    for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (auto *f = qobject_cast<FloatingPanel *>(w)) {
+            if (f->panelName() == panel)
+                return f;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// §11.1's Floating state, and the thing that makes it worth having: the panel
+// is *moved*, not rebuilt, so a floating Colour panel is still the wired one.
+void ShellTest::aPanelFloatsIntoItsOwnWindowAndComesBackWired()
+{
+    reset();
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    const int group = dock->groupOf(QStringLiteral("Colour"));
+    QCOMPARE(group, 0);
+    const QStringList before = tabLabels(dock, group);
+    QVERIFY(before.contains(QStringLiteral("Colour")));
+
+    // The §10.2 header's Float button, clicked.
+    QToolButton *floatIt = panelHeaderButton(dock, group, QStringLiteral("Float"));
+    QVERIFY2(floatIt, "the panel header has no Float button");
+    QTest::mouseClick(floatIt, Qt::LeftButton);
+    qApp->processEvents();
+
+    QCOMPARE(dock->panelState(QStringLiteral("Colour")), StudioDock::State::Floating);
+    FloatingPanel *window = floatingWindowNamed(QStringLiteral("Colour"));
+    QVERIFY2(window, "Float left no window behind");
+    QVERIFY2(window->isVisible(), "the floating panel is not on screen");
+    QCOMPARE(window->minimumSize(), QSize(180, 140)); // §11.1
+    // And the tab has left the strip, which is what "out of the dock" means.
+    QVERIFY2(!tabLabels(dock, group).contains(QStringLiteral("Colour")),
+             qPrintable(tabLabels(dock, group).join(QStringLiteral(", "))));
+    shot(m_w, QStringLiteral("80-panel-floating"), window);
+
+    // §11.1: the title bar is ours, so dragging it has to move the window.
+    const QPoint was = window->pos();
+    QWidget *bar = window->titleBar();
+    QTest::mousePress(bar, Qt::LeftButton, {}, QPoint(40, 10));
+    QTest::mouseMove(bar, QPoint(40 + 60, 10 + 30));
+    QTest::mouseRelease(bar, Qt::LeftButton, {}, QPoint(40 + 60, 10 + 30));
+    qApp->processEvents();
+    QCOMPARE(window->pos(), was + QPoint(60, 30));
+
+    // The panel is still the live one: its Hex field still paints the
+    // selection, which only works if the wiring came with it.
+    const int id = drawARectangle();
+    // Aimed at the fill, because the panel points at whichever of the pair is
+    // in front (§10.3) and an earlier case leaves the line swatch there.
+    auto *fillSwatch = qobject_cast<QAbstractButton *>(
+            dock->control(QStringLiteral("Colour"),
+                          QStringLiteral("Line / Fill swatch pair"), QStringLiteral("Fill")));
+    QVERIFY2(fillSwatch, "the floating Colour panel has no Fill swatch");
+    QTest::mouseClick(fillSwatch, Qt::LeftButton);
+    auto *hex = qobject_cast<QLineEdit *>(
+            dock->control(QStringLiteral("Colour"), QStringLiteral("Hex")));
+    QVERIFY2(hex, "the floating Colour panel has no Hex field");
+    hex->setFocus();
+    hex->setCursorPosition(1);
+    QTest::keyClicks(hex, QStringLiteral("2244cc"));
+    qApp->processEvents();
+    QCOMPARE(hex->text(), QStringLiteral("#2244cc"));
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->fill.colour.rgb(), QColor(0x22, 0x44, 0xcc).rgb());
+
+    // Dock, from the floating window's own title bar.
+    QToolButton *backIn = nullptr;
+    for (QToolButton *b : bar->findChildren<QToolButton *>()) {
+        if (b->toolTip() == QStringLiteral("Dock"))
+            backIn = b;
+    }
+    QVERIFY2(backIn, "the floating panel has no Dock button");
+    QTest::mouseClick(backIn, Qt::LeftButton);
+    qApp->processEvents();
+
+    QCOMPARE(dock->panelState(QStringLiteral("Colour")), StudioDock::State::Tabbed);
+    QVERIFY2(!dock->floatingWindow(QStringLiteral("Colour")),
+             "the dock still thinks the panel is floating");
+    // The window goes with it, on the deferred delete it was given.
+    QTRY_VERIFY2(!floatingWindowNamed(QStringLiteral("Colour")),
+                 "the window outlived the dock");
+    QVERIFY2(m_w->isActiveWindow(),
+             "docking a floating panel left the application with no active window, "
+             "which is a keyboard with no shortcuts");
+    // Back where §10.1 put it, not appended to the end of the strip.
+    QCOMPARE(tabLabels(dock, group), before);
+}
+
+// §11.1's Closed state. A panel you cannot get back is a panel you have lost,
+// so the tick in View ▸ Studio is the way back and has to follow the dock.
+void ShellTest::aClosedPanelIsStillInTheViewMenuToBringBack()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QAction *item = m_w->menuAction(QStringLiteral("View ▸ Studio ▸ Swatch"));
+    QVERIFY2(item, "View ▸ Studio ▸ has no item for the Swatch panel");
+    QVERIFY(item->isCheckable());
+    QVERIFY(item->isChecked());
+
+    // Closed from the panel's own header — the tick must notice.
+    dock->showPanel(QStringLiteral("Swatch"));
+    qApp->processEvents();
+    QToolButton *close = panelHeaderButton(dock, 0, QStringLiteral("Close"));
+    QVERIFY(close);
+    QTest::mouseClick(close, Qt::LeftButton);
+    qApp->processEvents();
+
+    QCOMPARE(dock->panelState(QStringLiteral("Swatch")), StudioDock::State::Closed);
+    QVERIFY(!tabLabels(dock, 0).contains(QStringLiteral("Swatch")));
+    QVERIFY2(!item->isChecked(), "the View ▸ Studio tick still says the panel is there");
+
+    // And back, from the menu.
+    item->trigger();
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(QStringLiteral("Swatch")), StudioDock::State::Tabbed);
+    QVERIFY(tabLabels(dock, 0).contains(QStringLiteral("Swatch")));
+    QVERIFY(item->isChecked());
+    // Raised, not merely re-added: bringing a panel back is asking to see it.
+    QCOMPARE(dock->currentPanel(0), QStringLiteral("Swatch"));
+}
+
+// §11.3: clicking the tab that is already up collapses the group to its 24px
+// strip, and clicking any tab of a collapsed group opens it again.
+void ShellTest::aGroupCollapsesToItsTabStripAndAClickOpensIt()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QTabBar *tabs = dockTabs(dock, 0);
+    QVERIFY(tabs);
+    QVERIFY(!dock->isGroupCollapsed(0));
+    QWidget *wrap = dockGroupWidget(dock, 0);
+    const int wasTall = wrap->height();
+
+    const QRect active = tabs->tabRect(tabs->currentIndex());
+    QTest::mouseClick(tabs, Qt::LeftButton, {}, active.center());
+    qApp->processEvents();
+    QVERIFY2(dock->isGroupCollapsed(0), "clicking the active tab did not collapse the group");
+    QTRY_COMPARE(wrap->height(), tk("region-tabstrip"));
+    QVERIFY2(tabs->isVisible(), "a collapsed group must keep its tab strip (§11.3)");
+    shot(m_w, QStringLiteral("81-group-collapsed"));
+
+    QTest::mouseClick(tabs, Qt::LeftButton, {}, active.center());
+    qApp->processEvents();
+    QVERIFY(!dock->isGroupCollapsed(0));
+    QTRY_VERIFY(wrap->height() > tk("region-tabstrip"));
+    QVERIFY(wasTall > 0);
+}
+
+// §11.3's rail: the whole dock down to 26px, and a rail icon opening its panel
+// over the canvas rather than giving the dock's width back.
+void ShellTest::theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QVERIFY(!dock->isCollapsed());
+    const int wasWide = dock->width();
+    const int canvasWas = m_w->canvas()->width();
+
+    // The chevron on the splitter handle is one of §11.3's two ways in.
+    QToolButton *chevron = m_w->findChild<QToolButton *>(QStringLiteral("dockChevron"));
+    QVERIFY2(chevron, "the canvas/dock splitter has no collapse chevron");
+    QTest::mouseClick(chevron, Qt::LeftButton);
+    qApp->processEvents();
+
+    QVERIFY(dock->isCollapsed());
+    QTRY_COMPARE(dock->width(), tk("region-dock-collapsed"));
+    QVERIFY2(m_w->canvas()->width() > canvasWas,
+             "collapsing the dock did not give the canvas the room");
+    QToolButton *rail = dock->railButton(QStringLiteral("Colour"));
+    QVERIFY2(rail, "the rail has no icon for the Colour panel");
+    shot(m_w, QStringLiteral("82-dock-rail"));
+
+    // A rail icon opens the panel as a temporary overlay.
+    QTest::mouseClick(rail, Qt::LeftButton);
+    qApp->processEvents();
+    QWidget *overlay = dock->overlay();
+    QVERIFY2(overlay, "the rail icon opened nothing");
+    QVERIFY(overlay->isVisible());
+    QCOMPARE(overlay->width(), tk("region-dock"));
+    // Over the canvas, not beside it — the dock is still 26px wide.
+    QCOMPARE(dock->width(), tk("region-dock-collapsed"));
+    QVERIFY2(overlay->findChild<QLineEdit *>() || overlay->findChild<QAbstractButton *>(),
+             "the overlay is empty — the panel body did not come with it");
+    shot(m_w, QStringLiteral("83-rail-overlay"));
+
+    // And clicking away closes it again.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, QPoint(40, 40));
+    qApp->processEvents();
+    QVERIFY2(!dock->overlay(), "the overlay survived a click on the canvas");
+
+    // F4 is the other way in, and it is also the way out.
+    QTest::keyClick(m_w, Qt::Key_F4);
+    qApp->processEvents();
+    QVERIFY(!dock->isCollapsed());
+    QTRY_COMPARE(dock->width(), wasWide);
+    // The panel the overlay borrowed is back in its group.
+    QVERIFY(tabLabels(dock, 0).contains(QStringLiteral("Colour")));
+}
+
+// §11.4: 4px splitter, and a dock clamped to 220–480 however far the drag goes.
+void ShellTest::theSplitterResizesTheDockOnlyWithinItsClamp()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    auto *splitter = m_w->findChild<QSplitter *>(QStringLiteral("canvasDockSplitter"));
+    QVERIFY2(splitter, "the canvas and the dock do not share a splitter");
+    QCOMPARE(dock->minimumWidth(), tk("region-dock-min"));
+    QCOMPARE(dock->maximumWidth(), tk("region-dock-max"));
+
+    // Wider by 80px: the handle is dragged, not the sizes set.
+    QSplitterHandle *handle = splitter->handle(1);
+    QVERIFY(handle);
+    const int was = dock->width();
+    const QPoint grab(handle->width() / 2, handle->height() / 2);
+    QTest::mousePress(handle, Qt::LeftButton, {}, grab);
+    QTest::mouseMove(handle, grab - QPoint(80, 0));
+    QTest::mouseRelease(handle, Qt::LeftButton, {}, grab - QPoint(80, 0));
+    qApp->processEvents();
+    QTRY_COMPARE(dock->width(), was + 80);
+
+    // And past the clamp, which is the half that matters: §11.4's 480 is a
+    // limit on the dock and not on how far somebody drags.
+    QTest::mousePress(handle, Qt::LeftButton, {}, grab);
+    QTest::mouseMove(handle, grab - QPoint(600, 0));
+    QTest::mouseRelease(handle, Qt::LeftButton, {}, grab - QPoint(600, 0));
+    qApp->processEvents();
+    QTRY_COMPARE(dock->width(), tk("region-dock-max"));
+
+    QTest::mousePress(handle, Qt::LeftButton, {}, grab);
+    QTest::mouseMove(handle, grab + QPoint(600, 0));
+    QTest::mouseRelease(handle, Qt::LeftButton, {}, grab + QPoint(600, 0));
+    qApp->processEvents();
+    QTRY_COMPARE(dock->width(), tk("region-dock-min"));
+}
+
+// §10.2's right-click menu on a tab: Float, Close, Move to Group ▸, Reset
+// Group. Move is the composition change §11.2's drag would otherwise be the
+// only way to make, and Reset is what puts §10.1's table back.
+void ShellTest::aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QTabBar *tabs = dockTabs(dock, 0);
+    QVERIFY(tabs);
+    const int at = tabs->tabText(0) == QStringLiteral("Colour") ? 1 : 0;
+    const QString panel = tabs->tabText(at);
+    QVERIFY(!panel.isEmpty());
+
+    // The platform plugin is what turns a right-click into a context-menu
+    // event, and there is no platform here — so the suite sends the event the
+    // plugin would have sent rather than a click that produces nothing.
+    const QPoint on = tabs->tabRect(at).center();
+    QContextMenuEvent rightClick(QContextMenuEvent::Mouse, on, tabs->mapToGlobal(on));
+    QApplication::sendEvent(tabs, &rightClick);
+    QMenu *menu = nullptr;
+    QTRY_VERIFY((menu = tabs->findChild<QMenu *>()) != nullptr);
+    QStringList offered;
+    for (QAction *a : menu->actions())
+        offered << a->text();
+    QCOMPARE(offered, QStringList({QStringLiteral("Float"), QStringLiteral("Close"),
+                                   QStringLiteral("Move to Group"),
+                                   QStringLiteral("Reset Group")}));
+
+    // Move it to group 3, the Document group.
+    QMenu *to = menu->actions().at(2)->menu();
+    QVERIFY(to);
+    QCOMPARE(to->actions().size(), dock->groupCount());
+    QVERIFY2(!to->actions().at(0)->isEnabled(), "a panel cannot move to the group it is in");
+    to->actions().at(2)->trigger();
+    menu->close();
+    qApp->processEvents();
+
+    QCOMPARE(dock->groupOf(panel), 2);
+    QVERIFY(tabLabels(dock, 2).contains(panel));
+    QVERIFY(!tabLabels(dock, 0).contains(panel));
+    // Its home is still group 1, which is what Reset Group goes by.
+    QCOMPARE(dock->homeGroup(panel), 0);
+
+    dock->resetGroup(0);
+    qApp->processEvents();
+    QCOMPARE(dock->groupOf(panel), 0);
+    QCOMPARE(tabLabels(dock, 0), UiSpec::dockGroups().at(0).tabs);
+    QVERIFY(!tabLabels(dock, 2).contains(panel));
+}
+
+// §11.5: a workspace is dock width, group composition, the active tab, what is
+// collapsed, where the floating panels are, the bottom dock and the toolbars.
+// All of it, or the one thing it forgot is the one thing you arranged.
+void ShellTest::aWorkspaceRemembersTheWholeLayoutAndABuiltInResetsIt()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+
+    // Arrange something a default layout would never produce.
+    dock->floatPanel(QStringLiteral("Transparency"));
+    dock->closePanel(QStringLiteral("Stencils"));
+    dock->showPanel(QStringLiteral("Pages"));
+    dock->setGroupCollapsed(1, true);
+    if (QAction *a = m_w->menuAction(QStringLiteral("View ▸ Toolbars ▸ Drawing")))
+        a->setChecked(false);
+    qApp->processEvents();
+    const QString arranged = QStringLiteral("Colour and pages");
+
+    // Save it. The name comes through the one seam that asks for text.
+    const auto oldText = m_w->textChooser;
+    m_w->textChooser = [arranged](const QString &, const QString &, const QString &) {
+        return arranged;
+    };
+    m_w->menuAction(QStringLiteral("View ▸ Workspace ▸ Save Current…"))->trigger();
+    m_w->textChooser = oldText;
+    qApp->processEvents();
+    QCOMPARE(m_w->workspaceName(), arranged);
+    QVERIFY2(m_w->menuAction(QStringLiteral("View ▸ Workspace ▸ Colour and pages")),
+             "the saved workspace is not in View ▸ Workspace ▸");
+
+    // Default puts everything back, because a built-in is a reset.
+    QVERIFY(m_w->applyWorkspace(QStringLiteral("Default")));
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(QStringLiteral("Transparency")), StudioDock::State::Tabbed);
+    QCOMPARE(dock->panelState(QStringLiteral("Stencils")), StudioDock::State::Tabbed);
+    QVERIFY(!dock->isGroupCollapsed(1));
+    QCOMPARE(dock->currentPanel(0), QStringLiteral("Colour"));
+    QVERIFY2(m_w->menuAction(QStringLiteral("View ▸ Toolbars ▸ Drawing"))->isChecked(),
+             "the Drawing toolbar did not come back with the workspace");
+
+    // And the arranged one comes back, all of it.
+    QVERIFY(m_w->applyWorkspace(arranged));
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(QStringLiteral("Transparency")), StudioDock::State::Floating);
+    QCOMPARE(dock->panelState(QStringLiteral("Stencils")), StudioDock::State::Closed);
+    QCOMPARE(dock->currentPanel(2), QStringLiteral("Pages"));
+    QVERIFY(dock->isGroupCollapsed(1));
+    QVERIFY(!m_w->menuAction(QStringLiteral("View ▸ Toolbars ▸ Drawing"))->isChecked());
+    // The tick in View ▸ Studio followed the closed panel, both ways.
+    QVERIFY(!m_w->menuAction(QStringLiteral("View ▸ Studio ▸ Stencils"))->isChecked());
+    shot(m_w, QStringLiteral("84-workspace-restored"));
+
+    // Presentation is the one built-in that collapses the dock, which is the
+    // part of a workspace that is not inside the dock.
+    QVERIFY(m_w->applyWorkspace(QStringLiteral("Presentation")));
+    qApp->processEvents();
+    QVERIFY(dock->isCollapsed());
+
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    qApp->processEvents();
+    QVERIFY(!dock->isCollapsed());
+}
+
+// The file the layouts live in, and §11.5's read-only built-ins.
+void ShellTest::theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten()
+{
+    // load(save(f)) == f, for the same reason Prefs has that test: a field that
+    // gains a key and forgets its serialisation would silently reset a layout.
+    Workspace::File f;
+    f.currentName = QStringLiteral("Drawing");
+    f.current = Workspace::builtIn(QStringLiteral("Drawing"));
+    f.saved.insert(QStringLiteral("Mine"), m_w->currentLayout());
+    const QString path = m_sandbox.filePath(QStringLiteral("workspaces-roundtrip.json"));
+    QVERIFY(Workspace::save(f, path));
+    QVERIFY2(Workspace::load(path) == f, "a workspace file did not survive its own writer");
+
+    // Every built-in resolves, and none of them is empty — an empty layout is
+    // an instruction to change nothing, which is not what a reset means.
+    QCOMPARE(Workspace::builtIns().size(), 4);
+    for (const QString &name : Workspace::builtIns()) {
+        const QJsonObject layout = Workspace::builtIn(name);
+        QVERIFY2(!layout.isEmpty(), qPrintable(name));
+        QVERIFY2(layout.contains(QStringLiteral("dock")), qPrintable(name));
+    }
+
+    // §11.5: saving over a built-in makes a copy rather than editing it.
+    QCOMPARE(Workspace::nameForSaving(QStringLiteral("Drawing"), f), QStringLiteral("Drawing 2"));
+    QCOMPARE(Workspace::nameForSaving(QStringLiteral("Mine"), f), QStringLiteral("Mine"));
+
+    const auto oldText = m_w->textChooser;
+    m_w->textChooser = [](const QString &, const QString &, const QString &) {
+        return QStringLiteral("Animation"); // a built-in's name, on purpose
+    };
+    const QString under = m_w->saveWorkspace(QString());
+    m_w->textChooser = oldText;
+    QCOMPARE(under, QStringLiteral("Animation 2"));
+    // The copy is in the file and the built-in's name is not, so View ▸
+    // Workspace ▸ Animation still means §11.5's read-only layout.
+    const Workspace::File onDisk = Workspace::load(Workspace::path());
+    QVERIFY2(onDisk.saved.contains(QStringLiteral("Animation 2")),
+             "the copy was not written to the workspace file");
+    QVERIFY2(!onDisk.saved.contains(QStringLiteral("Animation")),
+             "the built-in Animation layout was written over");
+
+    // Manage… lists them and deletes the user's own, never a built-in.
+    const auto oldRunner = m_w->studioRunner;
+    int rows = 0;
+    m_w->studioRunner = [&rows](QDialog *dlg) {
+        auto *list = dlg->findChild<QListWidget *>(QStringLiteral("workspaceList"));
+        if (!list)
+            return false;
+        rows = list->count();
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->data(Qt::UserRole).toString() == QStringLiteral("Animation 2"))
+                list->setCurrentRow(i);
+        }
+        for (QPushButton *b : dlg->findChildren<QPushButton *>()) {
+            if (b->text() == QStringLiteral("Delete"))
+                QTest::mouseClick(b, Qt::LeftButton);
+        }
+        return false;
+    };
+    QVERIFY(!m_w->openManageWorkspaces()); // closed, not accepted
+    m_w->studioRunner = oldRunner;
+    QVERIFY2(rows >= 5, "Manage… did not list the built-ins and the saved one");
+    QVERIFY2(!m_w->menuAction(QStringLiteral("View ▸ Workspace ▸ Animation 2")),
+             "Delete left the workspace in the menu");
+    QVERIFY2(m_w->menuAction(QStringLiteral("View ▸ Workspace ▸ Animation")),
+             "Delete took a built-in with it");
+
+    m_w->applyWorkspace(QStringLiteral("Default"));
 }
 
 // UI-SPEC §2.1's title bar: the document, then the application. The name is one

@@ -71,6 +71,8 @@
 #include <QPolygonF>
 #include <QSet>
 #include <QSlider>
+#include <QSplitter>
+#include <QSplitterHandle>
 #include <QSpinBox>
 #include <QPushButton>
 #include <QShortcut>
@@ -168,10 +170,13 @@ MainWindow::MainWindow(QWidget *parent)
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
 
-    v->addWidget(buildStandardToolbar());
+    QWidget *standard = buildStandardToolbar();
+    m_toolbarRegions.insert(QStringLiteral("Standard"), standard);
+    v->addWidget(standard);
     v->addWidget(Controls::separator(Qt::Horizontal, central));
 
     m_contextToolbar = new ContextBar(central);
+    m_toolbarRegions.insert(QStringLiteral("Context"), m_contextToolbar);
     v->addWidget(m_contextToolbar);
     v->addWidget(Controls::separator(Qt::Horizontal, central));
 
@@ -179,13 +184,58 @@ MainWindow::MainWindow(QWidget *parent)
     auto *mh = new QHBoxLayout(middle);
     mh->setContentsMargins(0, 0, 0, 0);
     mh->setSpacing(0);
-    mh->addWidget(buildToolColumn());
+    QWidget *tools = buildToolColumn();
+    m_toolbarRegions.insert(QStringLiteral("Drawing"), tools);
+    mh->addWidget(tools);
     mh->addWidget(Controls::separator(Qt::Vertical, middle));
-    mh->addWidget(buildCanvasArea(), 1);
-    mh->addWidget(Controls::separator(Qt::Vertical, middle));
-    m_studio = new StudioDock(middle);
-    mh->addWidget(m_studio);
+    // §11.4: the canvas and the dock share a 4px splitter, so the dock's 272px
+    // is a default and not a fixed region. The dock clamps itself to 220–480.
+    m_dockSplitter = new QSplitter(Qt::Horizontal, middle);
+    m_dockSplitter->setObjectName(QStringLiteral("canvasDockSplitter"));
+    m_dockSplitter->setChildrenCollapsible(false);
+    m_dockSplitter->setHandleWidth(tk("hairline") + 3);
+    m_dockSplitter->addWidget(buildCanvasArea());
+    m_studio = new StudioDock(m_dockSplitter);
+    m_dockSplitter->addWidget(m_studio);
+    m_dockSplitter->setStretchFactor(0, 1);
+    m_dockSplitter->setStretchFactor(1, 0);
+    mh->addWidget(m_dockSplitter, 1);
     v->addWidget(middle, 1);
+
+    // §11.3's chevron. It lives *on* the splitter handle, which is the one
+    // place the spec puts it and the only place where a 4px target makes
+    // sense — the handle's own hit area is wider than its paint.
+    if (QSplitterHandle *handle = m_dockSplitter->handle(1)) {
+        auto *hl = new QVBoxLayout(handle);
+        hl->setContentsMargins(0, 0, 0, 0);
+        auto *chevron = new QToolButton(handle);
+        chevron->setObjectName(QStringLiteral("dockChevron"));
+        chevron->setCursor(Qt::PointingHandCursor);
+        chevron->setFixedSize(m_dockSplitter->handleWidth(), 20);
+        chevron->setToolTip(tr("Collapse the Studio (F4)"));
+        chevron->setIcon(Icons::icon(QStringLiteral("act-chev-right")));
+        chevron->setIconSize(QSize(tk("icon-sm"), tk("icon-sm")));
+        connect(chevron, &QToolButton::clicked, this,
+                [this] { m_studio->setCollapsed(!m_studio->isCollapsed()); });
+        hl->addStretch();
+        hl->addWidget(chevron);
+        hl->addStretch();
+        m_dockChevron = chevron;
+    }
+    connect(m_studio, &StudioDock::collapsedChanged, this, [this](bool collapsed) {
+        if (m_dockChevron) {
+            m_dockChevron->setIcon(Icons::icon(collapsed ? QStringLiteral("act-chev-left")
+                                                         : QStringLiteral("act-chev-right")));
+            m_dockChevron->setToolTip(collapsed ? tr("Open the Studio (F4)")
+                                                : tr("Collapse the Studio (F4)"));
+        }
+        // A QSplitter will not shrink a child below its minimum, so the dock's
+        // own clamp does the work; this is what divides what is left.
+        const int keep = collapsed ? tk("region-dock-collapsed") : m_studio->openWidth();
+        const int canvas = qMax(0, m_dockSplitter->width() - keep
+                                        - m_dockSplitter->handleWidth());
+        m_dockSplitter->setSizes({canvas, keep});
+    });
 
     // §2.2's bottom dock: full width under everything, collapsing to its 12px
     // grip. Which panels it carries is the document's mode (§10.1).
@@ -238,6 +288,18 @@ MainWindow::MainWindow(QWidget *parent)
     openChooser = [this](const QString &title, const QString &filter) {
         return QFileDialog::getOpenFileName(this, title, QString(), filter);
     };
+    textChooser = [this](const QString &title, const QString &label, const QString &initial) {
+        bool ok = false;
+        const QString text =
+                QInputDialog::getText(this, title, label, QLineEdit::Normal, initial, &ok);
+        return ok ? text.trimmed() : QString();
+    };
+
+    // Before the menus: View ▸ Workspace ▸ lists the user's saved layouts as
+    // well as the four built-ins, and the submenu is filled as it is built.
+    m_workspaces = Workspace::load(Workspace::path());
+    m_workspaceName = m_workspaces.currentName.isEmpty() ? QStringLiteral("Default")
+                                                         : m_workspaces.currentName;
 
     // After the widgets exist: the View menu toggles them and the Studio
     // submenu is "one item per panel" (§10.1), which needs the dock built.
@@ -245,6 +307,13 @@ MainWindow::MainWindow(QWidget *parent)
     wireMenus();
     wireStandardToolbar(); // after wireMenus: the buttons trigger the actions
     selectTool(QStringLiteral("pointer"));
+
+    // §11.5: the layout in effect at exit comes back at launch. That is a
+    // different promise from Restore Last Session (g. 16), which is about
+    // documents — a workspace is per user and never travels in a `.jai`.
+    if (!m_workspaces.current.isEmpty())
+        applyLayout(m_workspaces.current);
+    syncStudioMenu();
 
     connect(m_editor, &Editor::changed, this, [this] {
         // First: an opened file can be in a different mode, and the bottom
@@ -347,6 +416,12 @@ void MainWindow::buildMenus()
         // Styles.cpp rather than a list in the spec — a menu that had to be
         // kept in step with the library by hand would be wrong within a week.
         {QStringLiteral("graphic-style"), graphicStyleMenu()},
+        // View ▸ Toolbars ▸ is empty in the spec because the toolbars are
+        // §§4, 6 and 7's regions and listing them twice would be a second
+        // place to keep in step. These are those three regions.
+        {QStringLiteral("toolbars"),
+         items({QStringLiteral("Standard"), QStringLiteral("Context"),
+                QStringLiteral("Drawing")})},
     };
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
@@ -372,6 +447,15 @@ void MainWindow::buildMenus()
                     if (item.id == QLatin1String("open-recent")) {
                         m_recentMenu = sub;
                         rebuildRecentMenu();
+                        continue;
+                    }
+
+                    // §11.5's workspaces are the built-ins *plus* whatever the
+                    // user has saved, which changes while the window is open —
+                    // the same reason Open Recent is a handle and not a list.
+                    if (item.id == QLatin1String("workspace")) {
+                        m_workspaceMenu = sub;
+                        rebuildWorkspaceMenu();
                         continue;
                     }
 
@@ -1116,6 +1200,279 @@ void MainWindow::wireMenus()
             setHint(tr("Detached — the appearance is unchanged, the style link is gone"));
         });
     }
+
+    wireDockMenus();
+}
+
+// ------------------------------------------------- the dock's View items ---
+
+void MainWindow::wireDockMenus()
+{
+    // View ▸ Studio ▸ (one item per panel). A tick is "this panel is in the
+    // dock" — floating counts, because a floating panel has not been closed —
+    // and unticking is §11.1's Closed.
+    for (const QString &panel : m_studio->panelNames()) {
+        QAction *a = m_actions.value(QStringLiteral("View ▸ Studio ▸ %1").arg(panel));
+        if (!a)
+            continue;
+        a->disconnect();
+        a->setCheckable(true);
+        a->setChecked(true);
+        connect(a, &QAction::triggered, this, [this, panel](bool on) {
+            if (on) {
+                m_studio->dockPanel(panel);
+                m_studio->showPanel(panel);
+                setHint(tr("%1 — in the Studio").arg(panel));
+            } else {
+                m_studio->closePanel(panel);
+                setHint(tr("%1 — closed; View ▸ Studio brings it back").arg(panel));
+            }
+        });
+    }
+    connect(m_studio, &StudioDock::panelsChanged, this, [this] { syncStudioMenu(); });
+
+    // View ▸ Toolbars ▸ — §§4, 6 and 7's three regions, which §11.5 counts as
+    // part of a workspace.
+    for (auto it = m_toolbarRegions.cbegin(); it != m_toolbarRegions.cend(); ++it) {
+        QAction *a = m_actions.value(QStringLiteral("View ▸ Toolbars ▸ %1").arg(it.key()));
+        if (!a)
+            continue;
+        a->disconnect();
+        a->setCheckable(true);
+        a->setChecked(true);
+        QWidget *region = it.value();
+        const QString label = it.key();
+        connect(a, &QAction::toggled, this, [this, region, label](bool on) {
+            region->setVisible(on);
+            setHint(QStringLiteral("%1 toolbar — %2")
+                            .arg(label, on ? QStringLiteral("shown")
+                                           : QStringLiteral("hidden")));
+        });
+    }
+
+    if (QAction *a = m_actions.value(QStringLiteral("View ▸ Bottom Dock"))) {
+        a->disconnect();
+        a->setCheckable(true);
+        a->setChecked(!m_bottom->isCollapsed());
+        connect(a, &QAction::toggled, this, [this](bool on) {
+            m_bottom->setCollapsed(!on);
+            // Drawing mode has no timeline-shaped panel to show (§10.1), so
+            // the dock may decline to open; the tick has to say what happened.
+            if (QAction *self = m_actions.value(QStringLiteral("View ▸ Bottom Dock"))) {
+                QSignalBlocker quiet(self);
+                self->setChecked(!m_bottom->isCollapsed());
+            }
+            setHint(m_bottom->isCollapsed()
+                            ? tr("Bottom dock — collapsed")
+                            : tr("Bottom dock — open"));
+        });
+    }
+
+    if (QAction *a = m_actions.value(QStringLiteral("View ▸ Full Screen"))) {
+        a->disconnect();
+        a->setCheckable(true);
+        a->setShortcut(QKeySequence(Qt::Key_F11));
+        connect(a, &QAction::toggled, this, [this](bool on) {
+            if (on)
+                showFullScreen();
+            else
+                showNormal();
+        });
+    }
+
+    // §11.3's F4. The chevron on the splitter handle is the other way in.
+    auto *collapseDock = new QShortcut(QKeySequence(Qt::Key_F4), this);
+    // A floating panel is a window of its own (§11.1), and it is still this
+    // application's chrome — F4 has to fold the dock while one has the focus.
+    collapseDock->setContext(Qt::ApplicationShortcut);
+    connect(collapseDock, &QShortcut::activated, this, [this] {
+        m_studio->setCollapsed(!m_studio->isCollapsed());
+        setHint(m_studio->isCollapsed() ? tr("Studio — collapsed to its rail")
+                                        : tr("Studio — open"));
+    });
+}
+
+void MainWindow::syncStudioMenu()
+{
+    for (const QString &panel : m_studio->panelNames()) {
+        QAction *a = m_actions.value(QStringLiteral("View ▸ Studio ▸ %1").arg(panel));
+        if (!a)
+            continue;
+        QSignalBlocker quiet(a);
+        a->setChecked(m_studio->panelState(panel) != StudioDock::State::Closed);
+    }
+}
+
+// ------------------------------------------------ saved layouts (§11.5) ---
+
+void MainWindow::rebuildWorkspaceMenu()
+{
+    if (!m_workspaceMenu)
+        return;
+    // The actions are registered by path, so the ones this is replacing have
+    // to go from the lookup as well or a stale pointer survives the rebuild.
+    for (const QString &path : m_actions.keys()) {
+        if (path.startsWith(QStringLiteral("View ▸ Workspace ▸ ")))
+            m_actions.remove(path);
+    }
+    m_workspaceMenu->clear();
+
+    for (const QString &name : Workspace::names(m_workspaces)) {
+        QAction *a = m_workspaceMenu->addAction(name);
+        a->setCheckable(true);
+        a->setChecked(name == m_workspaceName);
+        if (Workspace::builtIns().contains(name))
+            a->setStatusTip(tr("A built-in layout — saving over it makes a copy"));
+        connect(a, &QAction::triggered, this, [this, name] { applyWorkspace(name); });
+        m_actions.insert(QStringLiteral("View ▸ Workspace ▸ %1").arg(name), a);
+    }
+    m_workspaceMenu->addSeparator();
+
+    QAction *save = m_workspaceMenu->addAction(tr("Save Current…"));
+    connect(save, &QAction::triggered, this, [this] { saveWorkspace(QString()); });
+    m_actions.insert(QStringLiteral("View ▸ Workspace ▸ Save Current…"), save);
+
+    QAction *manage = m_workspaceMenu->addAction(tr("Manage…"));
+    connect(manage, &QAction::triggered, this, [this] { openManageWorkspaces(); });
+    m_actions.insert(QStringLiteral("View ▸ Workspace ▸ Manage…"), manage);
+}
+
+QJsonObject MainWindow::currentLayout() const
+{
+    QJsonObject out;
+    out.insert(QStringLiteral("dock"), m_studio->saveLayout());
+    out.insert(QStringLiteral("bottom"), m_bottom->saveLayout());
+    QJsonObject toolbars;
+    for (auto it = m_toolbarRegions.cbegin(); it != m_toolbarRegions.cend(); ++it)
+        toolbars.insert(it.key(), it.value()->isVisible());
+    if (QAction *a = m_actions.value(QStringLiteral("View ▸ Hint Bar")))
+        toolbars.insert(QStringLiteral("Hint Bar"), a->isChecked());
+    out.insert(QStringLiteral("toolbars"), toolbars);
+    return out;
+}
+
+void MainWindow::applyLayout(const QJsonObject &layout)
+{
+    if (layout.isEmpty())
+        return;
+    const QJsonObject toolbars = layout.value(QStringLiteral("toolbars")).toObject();
+    for (auto it = toolbars.constBegin(); it != toolbars.constEnd(); ++it) {
+        // Through the menu action, not the widget: the tick and the region are
+        // one switch, and setting the widget behind the tick's back is how they
+        // come to disagree.
+        if (QAction *a = m_actions.value(QStringLiteral("View ▸ Toolbars ▸ %1").arg(it.key())))
+            a->setChecked(it.value().toBool(true));
+        else if (it.key() == QLatin1String("Hint Bar")) {
+            if (QAction *a = m_actions.value(QStringLiteral("View ▸ Hint Bar")))
+                a->setChecked(it.value().toBool(true));
+        }
+    }
+    m_bottom->restoreLayout(layout.value(QStringLiteral("bottom")).toObject());
+    if (QAction *a = m_actions.value(QStringLiteral("View ▸ Bottom Dock"))) {
+        QSignalBlocker quiet(a);
+        a->setChecked(!m_bottom->isCollapsed());
+    }
+    m_studio->restoreLayout(layout.value(QStringLiteral("dock")).toObject());
+    syncStudioMenu();
+}
+
+bool MainWindow::applyWorkspace(const QString &name)
+{
+    const QJsonObject layout = Workspace::layoutFor(name, m_workspaces);
+    if (layout.isEmpty()) {
+        setHint(tr("%1 — no such workspace").arg(name));
+        return false;
+    }
+    m_workspaceName = name;
+    applyLayout(layout);
+    rebuildWorkspaceMenu();
+    setHint(tr("Workspace — %1").arg(name));
+    return true;
+}
+
+QString MainWindow::saveWorkspace(const QString &name)
+{
+    QString wanted = name;
+    if (wanted.isEmpty()) {
+        wanted = textChooser(tr("Save Workspace"), tr("Workspace name:"),
+                             Workspace::nameForSaving(m_workspaceName, m_workspaces));
+        if (wanted.isEmpty())
+            return {};
+    }
+    // §11.5: a built-in is read-only, so saving over one is a copy rather than
+    // a refusal — the layout is already on screen and the person asked for it.
+    const QString under = Workspace::nameForSaving(wanted, m_workspaces);
+    const QJsonObject layout = currentLayout();
+    m_workspaces.saved.insert(under, layout);
+    m_workspaceName = under;
+    m_workspaces.currentName = under;
+    m_workspaces.current = layout;
+    Workspace::save(m_workspaces, Workspace::path());
+    rebuildWorkspaceMenu();
+    setHint(under == wanted ? tr("Workspace \"%1\" saved").arg(under)
+                            : tr("\"%1\" is built in, so this is \"%2\"").arg(wanted, under));
+    return under;
+}
+
+bool MainWindow::openManageWorkspaces()
+{
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("manageWorkspaces"));
+    dialog.setWindowTitle(tr("Manage Workspaces"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    auto *list = new QListWidget(&dialog);
+    list->setObjectName(QStringLiteral("workspaceList"));
+    const auto fill = [this, list] {
+        list->clear();
+        for (const QString &name : Workspace::names(m_workspaces)) {
+            const bool builtIn = Workspace::builtIns().contains(name);
+            auto *row = new QListWidgetItem(
+                    builtIn ? tr("%1 — built in").arg(name) : name, list);
+            row->setData(Qt::UserRole, name);
+        }
+    };
+    fill();
+    v->addWidget(list);
+
+    auto *row = new QHBoxLayout;
+    auto *apply = new QPushButton(tr("Apply"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    row->addWidget(apply);
+    row->addWidget(remove);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    const auto selected = [list] {
+        QListWidgetItem *item = list->currentItem();
+        return item ? item->data(Qt::UserRole).toString() : QString();
+    };
+    connect(apply, &QPushButton::clicked, &dialog, [this, selected] {
+        const QString name = selected();
+        if (!name.isEmpty())
+            applyWorkspace(name);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [this, selected, fill] {
+        const QString name = selected();
+        // A built-in cannot be deleted — it is not in the file to delete.
+        if (name.isEmpty() || Workspace::builtIns().contains(name)) {
+            setHint(tr("%1 is built in and cannot be deleted").arg(name));
+            return;
+        }
+        m_workspaces.saved.remove(name);
+        if (m_workspaceName == name)
+            m_workspaceName = QStringLiteral("Default");
+        Workspace::save(m_workspaces, Workspace::path());
+        rebuildWorkspaceMenu();
+        fill();
+        setHint(tr("Workspace \"%1\" deleted").arg(name));
+    });
+
+    return studioRunner(&dialog);
 }
 
 // ------------------------------------------------------- standard toolbar ---
@@ -2890,6 +3247,19 @@ bool MainWindow::showStartScreen()
     return false;
 }
 
+void MainWindow::showEvent(QShowEvent *e)
+{
+    QMainWindow::showEvent(e);
+    if (m_dockSized || !m_dockSplitter || m_dockSplitter->width() <= 0)
+        return;
+    m_dockSized = true;
+    // §2.1's 272px, as a division of a real width rather than a fixed region.
+    const int keep = m_studio->isCollapsed() ? tk("region-dock-collapsed")
+                                             : m_studio->openWidth();
+    m_dockSplitter->setSizes(
+            {qMax(0, m_dockSplitter->width() - keep - m_dockSplitter->handleWidth()), keep});
+}
+
 void MainWindow::closeEvent(QCloseEvent *e)
 {
     if (!confirmDiscard()) {
@@ -2901,6 +3271,11 @@ void MainWindow::closeEvent(QCloseEvent *e)
     // runs on the way out of a crash as readily as on the way out of a close.
     if (m_recovery)
         m_recovery->finish();
+    // §11.5: the layout in effect at exit is what opens next time, whichever
+    // workspace it started from.
+    m_workspaces.current = currentLayout();
+    m_workspaces.currentName = m_workspaceName;
+    Workspace::save(m_workspaces, Workspace::path());
     e->accept();
 }
 

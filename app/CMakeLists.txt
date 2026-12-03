@@ -172,6 +172,7 @@ set(APP_SOURCES
     src/io/Picture.h src/io/Picture.cpp
     src/CanvasView.h src/CanvasView.cpp
     src/PanelHost.h
+    src/Workspace.h src/Workspace.cpp
     src/StudioDock.h src/StudioDock.cpp
     src/BottomDock.h src/BottomDock.cpp
     src/Panels.h src/Panels.cpp

@@ -246,6 +246,30 @@ void BottomDock::setCollapsed(bool on)
     }
 }
 
+QJsonObject BottomDock::saveLayout() const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("collapsed"), m_collapsed);
+    o.insert(QStringLiteral("height"), m_openHeight);
+    o.insert(QStringLiteral("active"), currentPanel());
+    return o;
+}
+
+void BottomDock::restoreLayout(const QJsonObject &layout)
+{
+    if (layout.isEmpty())
+        return;
+    const int tall = layout.value(QStringLiteral("height")).toInt();
+    if (tall >= tk("region-botdock-min"))
+        m_openHeight = tall;
+    // Collapsed first: showPanel() opens the dock, so the order the other way
+    // round would apply the tab and then undo it.
+    setCollapsed(layout.value(QStringLiteral("collapsed")).toBool(m_collapsed));
+    const QString active = layout.value(QStringLiteral("active")).toString();
+    if (!m_collapsed && !active.isEmpty())
+        showPanel(active);
+}
+
 bool BottomDock::showPanel(const QString &name)
 {
     const int at = m_names.indexOf(name);
