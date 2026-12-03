@@ -190,7 +190,7 @@ still inert and say so in the hint bar.
 **`Buy Me a Coffee ☕` is last, after `About`, behind its own separator**, which
 is where it sits in every other app in the collection — Jan asked for it here
 on JAN-128 and `just a... PAGEdesigner`'s `docs/CARRY-OVER.md` §1 holds the
-whole Help menu to that order. It opens `https://buymeacoffee.com/janszafranski`
+whole Help menu to that order. It opens `https://buymeacoffee.com/IryQXWM5Id`
 — the same page `pagecreator.py` opens, and the one place in this tree that
 holds it is `Help::kCoffeeUrl`.
 

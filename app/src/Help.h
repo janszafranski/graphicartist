@@ -53,7 +53,7 @@ QString title(Guide guide);
  *  The same page `just a... PAGEdesigner` and `just a... WEBcreator` open, so
  *  it is a fact about the collection rather than about this application, and
  *  it lives in one place here. */
-constexpr const char *kCoffeeUrl = "https://buymeacoffee.com/janszafranski";
+constexpr const char *kCoffeeUrl = "https://buymeacoffee.com/IryQXWM5Id";
 
 /** Hand @a url to the desktop. True when something took it.
  *

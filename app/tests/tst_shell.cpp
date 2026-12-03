@@ -1615,6 +1615,11 @@ void ShellTest::theHelpMenuAsksForACoffeeLast()
 
     QAction *a = m_w->menuAction(QStringLiteral("Help ▸ Buy Me a Coffee ☕"));
     QVERIFY(a);
+    // The address written out, not read back from the constant. Everything
+    // below compares against kCoffeeUrl, so it all agreed with itself while
+    // the menu pointed at a page that was not Jan's — JAN-185.
+    QCOMPARE(QString::fromLatin1(Help::kCoffeeUrl),
+             QStringLiteral("https://buymeacoffee.com/IryQXWM5Id"));
     // Hovering it says where the click goes, which is the whole point of an
     // item whose label names no destination.
     QVERIFY2(a->statusTip().contains(QString::fromLatin1(Help::kCoffeeUrl)),
