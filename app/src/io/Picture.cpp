@@ -248,6 +248,20 @@ QImage render(const Document &d, const QVector<int> &selection, const Options &o
     QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
     if (img.isNull())
         return img;
+    // The resolution it was actually rendered at, stamped on it. Without this
+    // the file carries Qt's `QImage` default of 96 dpi whatever was asked for,
+    // so a 300-dpi export of an A4 page says it is twenty-five inches wide —
+    // and the resolution in a raster file is exactly how every layout and
+    // print application decides how big to place it. The pixels were always
+    // right; the file's statement about itself was not, which is §23.4's rule
+    // about claiming one thing and containing another, from the metadata side.
+    //
+    // Worked out from the pixels written rather than from `o.dpi`, so that the
+    // dialog's Width and Height fields — which override the dpi, and can be
+    // set independently of each other — come out labelled with the two
+    // resolutions they actually implied.
+    img.setDotsPerMeterX(qRound(w / area.width() * 96.0 / 0.0254));
+    img.setDotsPerMeterY(qRound(h / area.height() * 96.0 / 0.0254));
     const bool alpha = o.transparent && hasAlpha(o.format);
     img.fill(alpha ? Qt::transparent : QColor(Qt::white));
 
