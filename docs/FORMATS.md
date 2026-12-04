@@ -1913,6 +1913,23 @@ g. 164 step 2 offers both, and they are the same setting seen twice: 96dpi is
 192. The dialog moves one when you move the other rather than letting the two
 disagree, and an explicit pixel size wins over the resolution when both are set.
 
+There is a third view, and it is the only one that leaves the application:
+**what the file says it is.** A raster export is stamped with the resolution it
+was actually rendered at, worked out from the pixels written rather than from
+the dpi field — so the Width and Height fields, where the user names no
+resolution at all, come out labelled with the one they implied, each axis its
+own.
+
+This was wrong until JAN-207 found it from the other side. Nothing set it, so
+every export carried Qt's `QImage` default of 96 dpi whatever had been asked
+for, and a 300-dpi A4 page — the obvious thing to ask for when sending artwork
+to print — claimed to be twenty-five inches wide. A raster file's resolution is
+how every layout and print application decides how big to place it, so the
+pixels were right and the file's statement about itself was not: §23.4's rule
+about a file that claims one thing and contains another, arrived at from the
+metadata side. The suite writes an A4 page at 96, 150 and 300 and reads each
+back to check it is still A4.
+
 ### 23.4 Transparency, and the suffix that disagrees
 
 The transparency tick applies to the formats that have an alpha channel — PNG,

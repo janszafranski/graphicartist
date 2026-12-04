@@ -8000,6 +8000,45 @@ void EngineTest::theDpiAndThePixelSizeAreTwoViewsOfOneNumber()
     o.dpi = 96;
     o.pixelSize = QSize(1000, 750);
     QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(1000, 750));
+
+    // And the third view, which is the only one that leaves the application:
+    // what the *file* says it is. A raster file's resolution is how every
+    // layout and print application decides how big to place it, so an export
+    // that carried Qt's 96 dpi default whatever was asked for was placed at
+    // three times its size at 300 — the pixels right and the file's statement
+    // about itself wrong, which is §23.4's rule from the metadata side.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document a4 = printablePages(1, QSizeF(793.701, 1122.52)); // A4 in document pixels
+    o.pixelSize = QSize();
+    o.format = PictureExport::Format::Png;
+    for (const int dpi : {96, 150, 300}) {
+        o.dpi = dpi;
+        const QString path =
+                dir.filePath(QStringLiteral("a4-%1.png").arg(QString::number(dpi)));
+        const PictureExport::Result r = PictureExport::write(path, a4, {}, o);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        const QImage back(path);
+        QVERIFY(!back.isNull());
+        QCOMPARE(qRound(back.dotsPerMeterX() * 0.0254), dpi);
+        QCOMPARE(qRound(back.dotsPerMeterY() * 0.0254), dpi);
+        // Which is only another way of saying the file is A4 at every one of
+        // them: the pixel count and the resolution agree about one real size.
+        QCOMPARE(qRound(back.width() / (back.dotsPerMeterX() * 0.0254) * 25.4), 210);
+        QCOMPARE(qRound(back.height() / (back.dotsPerMeterY() * 0.0254) * 25.4), 297);
+    }
+
+    // The Width and Height fields again, where the user names no resolution at
+    // all. The file still has to say the one those fields implied — and each
+    // axis its own, because the dialog lets them be set independently.
+    o.dpi = 96;
+    o.pixelSize = QSize(2480, 1754);
+    const QString sized = dir.filePath(QStringLiteral("a4-sized.png"));
+    QVERIFY(PictureExport::write(sized, a4, {}, o).ok);
+    const QImage sizedBack(sized);
+    QCOMPARE(sizedBack.size(), QSize(2480, 1754));
+    QCOMPARE(qRound(sizedBack.dotsPerMeterX() * 0.0254), 300);
+    QCOMPARE(qRound(sizedBack.dotsPerMeterY() * 0.0254), 150);
 }
 
 void EngineTest::transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot()
