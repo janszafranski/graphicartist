@@ -8,6 +8,16 @@ to that guide.
 `P0`–`P8` tags are the delivery phase that owns the line. Tick a box only when
 the behaviour works in the app, not when the code exists.
 
+Those tags are **this document's** numbering and are not the board's card
+numbers past P6: chapter I is tagged `P7` here and is the board's **P8** card,
+and the `P8` lines — chapter J's "full" half, chapter K, chapter A's keyboard
+line — are its **P9**. `node tools/phase-status.mjs` holds the mapping, rolls
+each card's tick count up out of this file and prints the header block the card
+should carry; `--check` runs in every build and fails when a tick lands here
+without the card moving. That is JAN-255: the cards sat at "one phase of ten
+done" for as long as it took someone to count the boxes by hand, which was
+twice, in front of Jan.
+
 ---
 
 ## A. Application frame and chrome `P1`

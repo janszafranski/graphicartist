@@ -240,6 +240,11 @@ node tools/check-dialog-seams.mjs >/dev/null
 # A widget class with no rule is drawn by the platform style, and a rule for a
 # glyph with no image draws nothing at all.
 node tools/check-qss-coverage.mjs >/dev/null
+# A tick in docs/FEATURE-PARITY.md is half the job: the board's phase card has
+# to move too, or the board goes on saying the project is a tenth done while
+# the doc counts two thirds — which is exactly what JAN-255 found, twice, in
+# front of Jan. This fails when the two disagree and prints the card to edit.
+node tools/phase-status.mjs --check >/dev/null
 # The default theme takes the chrome's colours from the desktop's QPalette.
 # That mapping is in docs/DESIGN-TOKENS.md §3.9 and in app/src/Tokens.cpp, and
 # a colour is the one thing a diff does not show: this fails when the two stop
