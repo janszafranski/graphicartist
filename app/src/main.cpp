@@ -13,14 +13,21 @@
 //   graphicartist --frame 3                    show frame 3 of an animation
 //   graphicartist --panel Colour               raise a Studio panel
 //   graphicartist --size 1440x900              window size
-//   graphicartist --screenshot out.png         render, save, exit (works headless
-//                                              under QT_QPA_PLATFORM=offscreen)
+//   graphicartist --screenshot out.png         render the window, save, exit
+//                                              (works headless under
+//                                              QT_QPA_PLATFORM=offscreen)
+//   graphicartist --export out.png file.jai    render the *document*: no window,
+//                                              no chrome. --dpi, --page and
+//                                              --transparent go with it, and the
+//                                              output's suffix picks the format
 //   graphicartist --measure                    print context-toolbar widths as JSON
 //   graphicartist --report                     spec and icon coverage
 //   graphicartist --paths                      where settings and recovery live
 //
 // --screenshot and --measure exist so the chrome can be checked in a build
-// without a human looking at it.
+// without a human looking at it. --export is for someone else: it is how an
+// application that is not this one renders a `.jai` without carrying a second
+// copy of this renderer (src/io/ExportCommand.h).
 
 #include "Controls.h"
 #include "IconLoader.h"
@@ -37,6 +44,7 @@
 #include "doc/Doc.h"
 #include "render/Scene.h"
 #include "doc/Editor.h"
+#include "io/ExportCommand.h"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -206,6 +214,25 @@ int main(int argc, char **argv)
     const QCommandLineOption shotOpt({QStringLiteral("screenshot")},
                                      QStringLiteral("Render the window to a PNG and exit."),
                                      QStringLiteral("path"));
+    const QCommandLineOption exportOpt({QStringLiteral("export")},
+                                       QStringLiteral("Render a document to this file and exit; "
+                                                      "the suffix picks the format (png, jpg, "
+                                                      "tif, gif, bmp, svg, eps, pdf). No window "
+                                                      "is opened."),
+                                       QStringLiteral("path"));
+    const QCommandLineOption dpiOpt({QStringLiteral("dpi")},
+                                    QStringLiteral("Resolution for --export to a pixel format. "
+                                                   "96 is 1:1 with document pixels."),
+                                    QStringLiteral("n"));
+    const QCommandLineOption pageOpt({QStringLiteral("page")},
+                                     QStringLiteral("Which page --export writes (1-based). The "
+                                                    "default is the page the document was saved "
+                                                    "on."),
+                                     QStringLiteral("n"));
+    const QCommandLineOption transparentOpt(
+            {QStringLiteral("transparent")},
+            QStringLiteral("Leave the page colour out of an --export, where the format has an "
+                           "alpha channel."));
     const QCommandLineOption measureOpt({QStringLiteral("measure")},
                                         QStringLiteral("Print context-toolbar widths as JSON."));
     const QCommandLineOption reportOpt({QStringLiteral("report")},
@@ -231,6 +258,10 @@ int main(int argc, char **argv)
     parser.addOption(toolOpt);
     parser.addOption(sizeOpt);
     parser.addOption(shotOpt);
+    parser.addOption(exportOpt);
+    parser.addOption(dpiOpt);
+    parser.addOption(pageOpt);
+    parser.addOption(transparentOpt);
     parser.addOption(measureOpt);
     parser.addOption(reportOpt);
     parser.addOption(listOpt);
@@ -239,6 +270,9 @@ int main(int argc, char **argv)
     parser.addOption(frameOpt);
     parser.addOption(panelOpt);
     parser.addOption(pathsOpt);
+    parser.addPositionalArgument(QStringLiteral("file"),
+                                 QStringLiteral("The document --export reads: a .jai or an SVG."),
+                                 QStringLiteral("[file]"));
     parser.process(app);
 
     // Before the spec loads, because this has to answer on a build that is
@@ -298,6 +332,60 @@ int main(int argc, char **argv)
     // QFontDatabase::families() while they are being constructed, so a face
     // registered after the window exists is simply not in the list.
     Fonts::loadBundled();
+
+    // --export, here: after the typefaces, because a text object's outline is
+    // laid out with the real font metrics and a face that is not registered yet
+    // is a face the export substitutes; and before the style and the window,
+    // because it needs neither. It renders the *document* and returns —
+    // nothing below this line runs.
+    if (parser.isSet(exportOpt)) {
+        ExportCommand::Request req;
+        req.output = parser.value(exportOpt);
+        req.transparent = parser.isSet(transparentOpt);
+
+        const QStringList files = parser.positionalArguments();
+        if (files.size() > 1) {
+            err() << QStringLiteral("--export writes one document; %1 were named\n")
+                             .arg(files.size())
+                  << Qt::flush;
+            return 2;
+        }
+        req.input = files.value(0);
+
+        bool numeric = true;
+        if (parser.isSet(dpiOpt))
+            req.dpi = parser.value(dpiOpt).toDouble(&numeric);
+        if (!numeric) {
+            err() << QStringLiteral("--dpi \"%1\" is not a number\n").arg(parser.value(dpiOpt))
+                  << Qt::flush;
+            return 2;
+        }
+        if (parser.isSet(pageOpt))
+            req.page = parser.value(pageOpt).toInt(&numeric);
+        if (!numeric) {
+            err() << QStringLiteral("--page \"%1\" is not a number\n").arg(parser.value(pageOpt))
+                  << Qt::flush;
+            return 2;
+        }
+
+        const ExportCommand::Outcome done = ExportCommand::run(req);
+        // Warnings first and always: a format that could not carry an effect
+        // still wrote a file, and the caller wants both facts.
+        for (const QString &warning : done.warnings)
+            err() << QStringLiteral("%1\n").arg(warning);
+        if (!done.ok()) {
+            err() << QStringLiteral("%1\n").arg(done.error) << Qt::flush;
+            return done.exitCode;
+        }
+        err() << Qt::flush;
+        out() << QStringLiteral("wrote %1 (%2x%3%4)\n")
+                         .arg(QFileInfo(req.output).fileName())
+                         .arg(done.pixelSize.width())
+                         .arg(done.pixelSize.height())
+                         .arg(done.vector ? QStringLiteral(" document pixels") : QString())
+              << Qt::flush;
+        return 0;
+    }
 
     // Style, font and stylesheet in one call, so the application and the GUI
     // suite cannot end up looking at two differently-painted windows.

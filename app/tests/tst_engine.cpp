@@ -28,6 +28,7 @@
 #include "io/Jai.h"
 #include "io/Recovery.h"
 #include "io/Eps.h"
+#include "io/ExportCommand.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Svg.h"
@@ -508,6 +509,8 @@ private slots:
     void theDpiAndThePixelSizeAreTwoViewsOfOneNumber();
     void transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot();
     void anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry();
+    void theCommandLineExportRendersTheDocumentItWasGiven();
+    void theCommandLineExportRefusesWhatItCannotDoAndNamesTheFile();
 
     // ------------------------------------------ the non-negotiables (§K) ---
     void everyOperationIsEitherUndoableOrSaysWhyNot();
@@ -8083,6 +8086,205 @@ void EngineTest::anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry()
     // And an area writes that area's bounding box, not the page's.
     const QByteArray part = Eps::write(d, QRectF(0, 0, 96, 48), nullptr);
     QVERIFY2(part.contains("%%BoundingBox: 0 0 72 36"), part.left(120).constData());
+}
+
+// ------------------------------------- `--export`, the command line (§23.8) ---
+//
+// The whole claim of §23.8 is that a process which is not this application can
+// get a `.jai` rendered without carrying a copy of this renderer — so the case
+// is written the way that caller writes it: a file on disk goes in, a file on
+// disk comes out, and the file that comes out is read back by something that is
+// not us (Qt's own image reader, and for the SVG the importer, which shares no
+// code with the writer).
+void EngineTest::theCommandLineExportRendersTheDocumentItWasGiven()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // Three pages, each with a rectangle in the middle quarter in its own ink.
+    // Page 2's is magenta, which is how `--page 2` is told from the default.
+    Document d = printablePages(3, QSizeF(200, 100));
+    d.activePage = 0;
+    const QString input = dir.filePath(QStringLiteral("design.jai"));
+    QString error;
+    QVERIFY2(Jai::save(input, d, {}, &error), qPrintable(error));
+
+    // 300dpi on a 200 × 100 document-pixel page: 300/96 of each side.
+    ExportCommand::Request png;
+    png.input = input;
+    png.output = dir.filePath(QStringLiteral("out.png"));
+    png.dpi = 300;
+    ExportCommand::Outcome r = ExportCommand::run(png);
+    QVERIFY2(r.ok(), qPrintable(r.error));
+    QVERIFY(!r.vector);
+    QCOMPARE(r.pixelSize, QSize(625, 313));
+
+    QImageReader reader(png.output);
+    QVERIFY2(reader.canRead(), qPrintable(QStringLiteral("%1 is not readable").arg(png.output)));
+    QCOMPARE(QString::fromLatin1(reader.format()), QStringLiteral("png"));
+    const QImage back = reader.read();
+    QCOMPARE(back.size(), QSize(625, 313));
+    // The document, not the window: the middle is page 1's ink and the corner
+    // is the page, with no chrome anywhere in it.
+    QCOMPARE(QColor(back.pixel(312, 156)), QColor(0, 160, 220));
+    QCOMPARE(QColor(back.pixel(2, 2)), QColor(Qt::white));
+
+    // --page picks the page. Page 2's rectangle is magenta.
+    ExportCommand::Request second = png;
+    second.output = dir.filePath(QStringLiteral("page2.png"));
+    second.dpi = 96;
+    second.page = 2;
+    r = ExportCommand::run(second);
+    QVERIFY2(r.ok(), qPrintable(r.error));
+    const QImage two(second.output);
+    QCOMPARE(two.size(), QSize(200, 100));
+    QCOMPARE(QColor(two.pixel(100, 50)), QColor(220, 0, 160));
+
+    // --transparent, where the format has an alpha channel: the page colour is
+    // left out and the artwork is not.
+    ExportCommand::Request clear = png;
+    clear.output = dir.filePath(QStringLiteral("clear.png"));
+    clear.dpi = 96;
+    clear.transparent = true;
+    QVERIFY2(ExportCommand::run(clear).ok(), "a transparent PNG export failed");
+    const QImage alpha(clear.output);
+    QCOMPARE(qAlpha(alpha.pixel(2, 2)), 0);
+    QCOMPARE(qAlpha(alpha.pixel(100, 50)), 255);
+
+    // SVG: the suffix alone chooses it, and what comes back is a document with
+    // the rectangle still in it rather than a picture of one.
+    ExportCommand::Request svg;
+    svg.input = input;
+    svg.output = dir.filePath(QStringLiteral("out.svg"));
+    r = ExportCommand::run(svg);
+    QVERIFY2(r.ok(), qPrintable(r.error));
+    QVERIFY2(r.vector, "an SVG export did not report itself as a vector");
+    QCOMPARE(r.pixelSize, QSize(200, 100));
+    Document reread;
+    QStringList warnings;
+    QVERIFY2(Svg::load(svg.output, &reread, &error, &warnings), qPrintable(error));
+    QCOMPARE(reread.pages.at(0).layers.at(0).children.size(), 1);
+
+    // A dpi asked for on a format that has no pixels is said rather than
+    // silently dropped: the file is right, and the caller's idea of it is not.
+    ExportCommand::Request svgDpi = svg;
+    svgDpi.output = dir.filePath(QStringLiteral("dpi.svg"));
+    svgDpi.dpi = 300;
+    r = ExportCommand::run(svgDpi);
+    QVERIFY2(r.ok(), qPrintable(r.error));
+    QVERIFY2(r.warnings.join(QStringLiteral(" | ")).contains(QStringLiteral("--dpi")),
+             qPrintable(r.warnings.join(QStringLiteral(" | "))));
+
+    // The vector route PAGEdesigner's PDF writer can carry through, from the
+    // same entry point and the same suffix rule.
+    ExportCommand::Request pdf = svg;
+    pdf.output = dir.filePath(QStringLiteral("out.pdf"));
+    QVERIFY2(ExportCommand::run(pdf).ok(), "a PDF export failed");
+    QFile f(pdf.output);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QVERIFY(f.readAll().startsWith("%PDF-"));
+
+    // An SVG goes in as well as out, so the helper renders what File ▸ Open
+    // opens rather than only the native format.
+    ExportCommand::Request fromSvg;
+    fromSvg.input = svg.output;
+    fromSvg.output = dir.filePath(QStringLiteral("round.png"));
+    QVERIFY2(ExportCommand::run(fromSvg).ok(), "exporting from an SVG failed");
+    QVERIFY(QFileInfo(fromSvg.output).size() > 0);
+}
+
+// Every way the caller can get this wrong, because the caller is a program: it
+// cannot look at the file, so the exit code has to say which kind of wrong it
+// was and the message has to name the file it is about.
+void EngineTest::theCommandLineExportRefusesWhatItCannotDoAndNamesTheFile()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const Document d = printablePages(2, QSizeF(200, 100));
+    const QString input = dir.filePath(QStringLiteral("design.jai"));
+    QString error;
+    QVERIFY2(Jai::save(input, d, {}, &error), qPrintable(error));
+
+    const QString out = dir.filePath(QStringLiteral("out.png"));
+
+    // No document named at all.
+    ExportCommand::Request none;
+    none.output = out;
+    QCOMPARE(ExportCommand::run(none).exitCode, 2);
+
+    // A file that is not there. The message has to carry the path: a caller
+    // reporting "No such file or directory" has named nothing.
+    ExportCommand::Request missing;
+    missing.input = dir.filePath(QStringLiteral("nope.jai"));
+    missing.output = out;
+    ExportCommand::Outcome r = ExportCommand::run(missing);
+    QCOMPARE(r.exitCode, 2);
+    QVERIFY2(r.error.contains(QStringLiteral("nope.jai")), qPrintable(r.error));
+    QVERIFY2(!QFileInfo::exists(out), "a failed export left a file behind");
+
+    // A file that is there and is not a drawing.
+    const QString junk = dir.filePath(QStringLiteral("notes.jai"));
+    QFile j(junk);
+    QVERIFY(j.open(QIODevice::WriteOnly));
+    j.write("this is not a zip");
+    j.close();
+    ExportCommand::Request garbage;
+    garbage.input = junk;
+    garbage.output = out;
+    r = ExportCommand::run(garbage);
+    QCOMPARE(r.exitCode, 2);
+    QVERIFY2(r.error.contains(QStringLiteral("notes.jai")), qPrintable(r.error));
+
+    // A suffix that is not a format. §23.4 refuses to write a file that claims
+    // one format and contains another; this is the same rule arrived at from
+    // the command line, where the suffix is the only way a format is named —
+    // `--export design.jai` must not quietly produce a PNG called `.jai`.
+    ExportCommand::Request wrong;
+    wrong.input = input;
+    wrong.output = dir.filePath(QStringLiteral("copy.jai"));
+    r = ExportCommand::run(wrong);
+    QCOMPARE(r.exitCode, 2);
+    QVERIFY2(r.error.contains(QStringLiteral("jai")), qPrintable(r.error));
+    QVERIFY2(r.error.contains(QStringLiteral("png")), qPrintable(r.error));
+    QVERIFY(!QFileInfo::exists(wrong.output));
+
+    // And no suffix at all, which is the same mistake without a name to blame.
+    ExportCommand::Request bare = wrong;
+    bare.output = dir.filePath(QStringLiteral("copy"));
+    r = ExportCommand::run(bare);
+    QCOMPARE(r.exitCode, 2);
+    QVERIFY2(r.error.contains(QStringLiteral("no suffix")), qPrintable(r.error));
+
+    // A resolution outside the range the dialog's own spin box offers. Refused
+    // rather than clamped, and rather than attempting a 60,000-pixel image and
+    // failing to allocate it — which came back as "that export area is empty".
+    ExportCommand::Request huge;
+    huge.input = input;
+    huge.output = out;
+    huge.dpi = PictureExport::kMaxDpi + 1;
+    QCOMPARE(ExportCommand::run(huge).exitCode, 2);
+    huge.dpi = 1;
+    QCOMPARE(ExportCommand::run(huge).exitCode, 2);
+
+    // A page the document does not have, and the count said out loud so the
+    // caller can report what it should have asked for.
+    ExportCommand::Request page;
+    page.input = input;
+    page.output = out;
+    page.page = 3;
+    r = ExportCommand::run(page);
+    QCOMPARE(r.exitCode, 2);
+    QVERIFY2(r.error.contains(QStringLiteral("2 page")), qPrintable(r.error));
+
+    // A place the file cannot go. A different code from the five above, because
+    // the caller can act on the difference: the request was fine and the write
+    // was not.
+    ExportCommand::Request nowhere;
+    nowhere.input = input;
+    nowhere.output = dir.filePath(QStringLiteral("no/such/directory/out.png"));
+    r = ExportCommand::run(nowhere);
+    QCOMPARE(r.exitCode, 3);
+    QVERIFY2(r.error.contains(QStringLiteral("out.png")), qPrintable(r.error));
 }
 
 // ------------------------------------------- the non-negotiables (§K.1) ---

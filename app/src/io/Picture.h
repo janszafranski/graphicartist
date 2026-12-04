@@ -21,6 +21,12 @@ enum class Area { Page, AllPages, SelectedObjects, SelectedArea };
 
 enum class Format { Png, Jpeg, Tiff, Gif, Bmp, Svg, Eps, Pdf };
 
+/** The resolutions this writer will be asked for: the dialog's spin box and
+ *  `--export --dpi` share them, so there is one answer to "how big is too big"
+ *  rather than a dialog that refuses what the command line accepts. */
+constexpr qreal kMinDpi = 9;
+constexpr qreal kMaxDpi = 2400;
+
 struct Options
 {
     Area area = Area::Page;
@@ -35,6 +41,12 @@ struct Options
     bool transparent = false;
     int quality = 85; // JPEG
 };
+
+/** Every format, in the order the dialog's drop-down lists them. One list,
+ *  because there were three — the drop-down's, the suffix lookup's and the
+ *  command line's — and the ninth format would have been added to two of
+ *  them. */
+const QVector<Format> &formats();
 
 QString suffix(Format f);
 QString formatName(Format f);

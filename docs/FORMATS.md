@@ -1967,7 +1967,53 @@ back. Debounced by 250ms so a dpi field is still usable, but never estimated
 from a formula: the whole reason to show the number is that the formats differ
 in ways a formula does not know.
 
-### 23.8 What §23 does not do
+### 23.8 The command line, and why it is not `--screenshot`
+
+`app/src/io/ExportCommand.{h,cpp}`.
+
+```
+graphicartist --export out.png --dpi 300 design.jai
+graphicartist --export out.svg design.jai
+```
+
+`--screenshot` renders the **window** — chrome, docks and all, at whatever size
+the window happens to be. `--export` renders the **document**, through §23's
+writer, and opens no window at all: it returns before `MainWindow` is
+constructed, after the bundled typefaces are registered (a text object's
+outline is laid out with real font metrics, so a face registered later is a
+face the export substitutes). Headless under `QT_QPA_PLATFORM=offscreen`, as
+`--screenshot` already is.
+
+It exists for a caller that is not this application. `just a...
+PAGEdesigner`'s last open parity line is placing a `.jai` as a linked picture,
+and the alternative to this was a second copy of this renderer living in that
+codebase — both projects' `docs/STACK.md` say one parser, one renderer, called
+as a helper process, which is how PAGEdesigner already reads `.ppp` through
+`tools/ppp-read.py`.
+
+The decisions that follow from the caller being a *program* rather than a
+person looking at a dialog:
+
+- **The output's suffix is the only way a format is named**, so an absent or
+  unknown one is refused rather than defaulted. `--export design.jai` writing
+  a PNG called `.jai` is §23.4's "a file that claims one format and contains
+  another" arrived at from the other direction.
+- **Two failure codes, not one.** `2` is the request or the input — no file, a
+  file that is not a drawing, a suffix that is not a format, a dpi or a page
+  outside the range the dialog's own spin box offers. `3` is the output. A
+  caller can act on the difference: "the file you gave me is not a drawing" is
+  its user's problem and "I could not write that" is not.
+- **Every message on stderr names the file it is about.** `Jai::load` says "No
+  such file or directory", which names nothing; a caller reporting on a file it
+  chose rather than one it is looking at needs the path, so the path goes in
+  front.
+- **`--dpi` on a vector format is a warning, not silence.** The file is right
+  and the caller's idea of it is not, which is worth a line.
+- **Always the page**, never §23.2's Selected Objects: that is a request about
+  what is selected *now*, in a window, and there is no window here. `--page N`
+  chooses which page; the default is the one the document was saved on.
+
+### 23.9 What §23 does not do
 
 - **The Export Overlay on the canvas** (g. 165–166): the export region is set
   numerically and exported as Selected Area, but there is no draggable,

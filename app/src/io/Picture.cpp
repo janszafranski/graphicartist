@@ -119,6 +119,13 @@ bool writePdf(const QString &path, const Document &d, const QVector<QPair<Page, 
 
 } // namespace
 
+const QVector<Format> &formats()
+{
+    static const QVector<Format> all = {Format::Png, Format::Jpeg, Format::Tiff, Format::Gif,
+                                        Format::Bmp, Format::Svg,  Format::Eps,  Format::Pdf};
+    return all;
+}
+
 QString suffix(Format f)
 {
     switch (f) {
@@ -168,9 +175,7 @@ QString formatName(Format f)
 Format formatForSuffix(const QString &s, bool *known)
 {
     const QString lower = s.toLower();
-    static const QVector<Format> all = {Format::Png,  Format::Jpeg, Format::Tiff, Format::Gif,
-                                        Format::Bmp,  Format::Svg,  Format::Eps,  Format::Pdf};
-    for (Format f : all) {
+    for (Format f : formats()) {
         if (lower == suffix(f)) {
             if (known)
                 *known = true;

@@ -171,6 +171,7 @@ set(APP_SOURCES
     src/io/Print.h src/io/Print.cpp
     src/io/Eps.h src/io/Eps.cpp
     src/io/Picture.h src/io/Picture.cpp
+    src/io/ExportCommand.h src/io/ExportCommand.cpp
     src/CanvasView.h src/CanvasView.cpp
     src/PanelHost.h
     src/Workspace.h src/Workspace.cpp

@@ -27,8 +27,9 @@ using PictureExport::Format;
 
 namespace {
 
-const QVector<Format> kFormats = {Format::Png,  Format::Jpeg, Format::Tiff, Format::Gif,
-                                  Format::Bmp,  Format::Svg,  Format::Eps,  Format::Pdf};
+// The drop-down's order is the writer's own list, so a format added there is in
+// this dialog without anyone editing it (§23.1).
+const QVector<Format> &kFormats = PictureExport::formats();
 
 QString readable(qint64 bytes)
 {
@@ -117,7 +118,7 @@ ExportPictureDialog::ExportPictureDialog(const Doc::Document *d, const QVector<i
     area->addRow(tr("Size"), size);
 
     m_dpi = new QDoubleSpinBox;
-    m_dpi->setRange(9, 2400);
+    m_dpi->setRange(PictureExport::kMinDpi, PictureExport::kMaxDpi);
     m_dpi->setDecimals(0);
     m_dpi->setSuffix(QStringLiteral(" dpi"));
     m_dpi->setProperty("specLabel", QStringLiteral("dpi"));

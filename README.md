@@ -247,10 +247,23 @@ Useful flags:
 ./app/build/graphicartist --report                 # spec and icon coverage
 ./app/build/graphicartist --measure                # context-toolbar widths, as JSON
 QT_QPA_PLATFORM=offscreen ./app/build/graphicartist --screenshot shot.png
+QT_QPA_PLATFORM=offscreen ./app/build/graphicartist \
+    --export out.png --dpi 300 design.jai     # render the document, not the window
 ```
 
 `--screenshot` works with no display, which is how the chrome is checked
 without a human looking at it.
+
+`--export` also works with no display, and it is a different thing:
+`--screenshot` photographs the **window**, `--export` renders the **document**
+through the same writer File ▸ Export ▸ Picture… uses and opens no window at
+all. The output's suffix picks the format — `png`, `jpg`, `tif`, `gif`, `bmp`,
+`svg`, `eps` or `pdf` — and an absent or unknown one is refused rather than
+guessed at. `--page N` picks a page, `--transparent` leaves the page colour
+out where the format has an alpha channel. Failures go to stderr naming the
+file, and the exit code says which end went wrong: `2` the input or the
+request, `3` the output. It exists so another application can render a `.jai`
+without carrying a copy of this renderer — see `docs/FORMATS.md` §23.8.
 
 ## The GUI smoke test
 
