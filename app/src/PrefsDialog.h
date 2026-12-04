@@ -12,7 +12,7 @@ class QStackedWidget;
 // The Preferences dialog — Tools ▸ Options…, the standard toolbar's Options
 // button (UI-SPEC §4 #19) and the selection overlay's Options (§8 #9).
 //
-// Six pages, a list down the side. Like every other dialog here it does not
+// Seven pages, a list down the side. Like every other dialog here it does not
 // write anything: it answers with a Prefs::Settings and the caller decides
 // what to do with it, so Cancel genuinely leaves nothing behind — including no
 // half-applied UI scale.

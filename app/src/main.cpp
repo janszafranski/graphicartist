@@ -312,8 +312,8 @@ int main(int argc, char **argv)
     Icons::setHighContrast(Prefs::current().highContrast);
     Scene::setCulling(Prefs::current().cullOffscreen);
 
-    // The preference's default is the empty string — Preferences ▸ Theme ▸
-    // "Follow the desktop" — and that is now what it says: the chrome colours
+    // The preference's default is the empty string — View ▸ Appearance ▸
+    // "Follow desktop" — and that is now what it says: the chrome colours
     // come from the desktop's palette (Tokens §3.9). "light" and "dark" are
     // the two baked sets, and someone who has picked one has asked for a fixed
     // theme and gets it whatever the desktop does.

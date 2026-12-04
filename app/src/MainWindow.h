@@ -243,6 +243,17 @@ public:
      *  put the window in step with them. */
     void applyPreferences(const Prefs::Settings &s);
 
+    /** View ▸ Appearance ▸ — the colour scheme, by the name the `theme`
+     *  preference uses: empty for "Follow desktop", `light` or `dark`
+     *  (UI-SPEC §3, tokens §3.9).
+     *
+     *  Repaints the window it is called on rather than waiting for the next
+     *  start, which is the whole difference between this and where the control
+     *  used to live: a scheme you cannot see change is a scheme you cannot
+     *  tell you have changed. Writes the preference too, so it survives a
+     *  restart. */
+    void setTheme(const QString &name);
+
     /** Write a recovery snapshot now, if the document has anything to
      *  recover. Called by the autosave timer; separate so a test does not
      *  have to wait a minute for one. @returns the snapshot's path, or empty
@@ -424,6 +435,11 @@ private:
     /** Put the checkable View items back in step with the document, which is
      *  where the grid and the snapping flags actually live. */
     void syncViewToggles();
+    /** Tick the View ▸ Appearance ▸ mode the window is *painted* in, which is
+     *  Tokens::theme() and not the preference: `--theme dark` paints a dark
+     *  window with the preference still saying "Follow desktop", and the menu
+     *  has to say what is on the screen. */
+    void syncAppearance();
     /** Put the window in step with Prefs::current() without writing the file.
      *  Separate from applyPreferences() because a window opening is not
      *  someone changing a preference. */

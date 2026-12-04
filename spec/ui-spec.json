@@ -690,6 +690,32 @@
           "label": "Full Screen",
           "id": "full-screen",
           "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "submenu",
+          "label": "Appearance",
+          "id": "appearance",
+          "items": [
+            {
+              "kind": "item",
+              "label": "Follow desktop",
+              "id": "follow-desktop"
+            },
+            {
+              "kind": "item",
+              "label": "Light",
+              "id": "light"
+            },
+            {
+              "kind": "item",
+              "label": "Dark",
+              "id": "dark"
+            }
+          ],
+          "ref": null
         }
       ]
     },
@@ -7845,7 +7871,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 173,
+    "menuItems": 177,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,

@@ -11,6 +11,7 @@
 #include "FxDialog.h"
 #include "Help.h"
 #include "IconLoader.h"
+#include "ModernStyle.h"
 #include "Panels.h"
 #include "Prefs.h"
 #include "PrefsDialog.h"
@@ -93,6 +94,32 @@ namespace {
 int tk(const char *name)
 {
     return Tokens::px(QLatin1String(name));
+}
+
+/** View ▸ Appearance ▸ — §3's three colour schemes, in the order the spec
+ *  lists them.
+ *
+ *  The labels are the Python collection's own, letter for letter
+ *  (`THEME_LABELS` in `apps/draw/draw.py`): this used to say "Follow the
+ *  desktop" here and "Follow desktop" in the other seven applications, which
+ *  is two names for one setting in a suite someone moves between. `pref` is
+ *  the spelling the `theme` preference and `--theme` already use — the empty
+ *  string is "follow", because that is the preference's default. */
+struct ThemeMode
+{
+    const char *label;
+    const char *pref;
+    Tokens::Theme theme;
+};
+constexpr ThemeMode kThemeModes[] = {
+    {"Follow desktop", "", Tokens::Theme::Desktop},
+    {"Light", "light", Tokens::Theme::Light},
+    {"Dark", "dark", Tokens::Theme::Dark},
+};
+
+QString themePath(const ThemeMode &m)
+{
+    return QStringLiteral("View ▸ Appearance ▸ %1").arg(QLatin1String(m.label));
 }
 
 /** A tool-slot icon with the small corner wedge that marks a flyout (§5.1). */
@@ -1163,6 +1190,25 @@ void MainWindow::wireMenus()
         connect(a, &QAction::triggered, this, [this, m] { setDocumentMode(m); });
     }
     syncMode();
+
+    // §3's View ▸ Appearance ▸: an exclusive run of three over the colour
+    // scheme, read back from Tokens rather than remembered here for the same
+    // reason File ▸ Mode ▸ is read back from the document — the window can be
+    // painted in a scheme nobody picked from this menu (`--theme dark`), and
+    // a tick that disagreed with the window would be worse than no tick.
+    auto *themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    for (const ThemeMode &m : kThemeModes) {
+        QAction *a = m_actions.value(themePath(m));
+        if (!a)
+            continue;
+        a->disconnect();
+        a->setCheckable(true);
+        themeGroup->addAction(a);
+        const QString pref = QString::fromLatin1(m.pref);
+        connect(a, &QAction::triggered, this, [this, pref] { setTheme(pref); });
+    }
+    syncAppearance();
 
     // The discrete zoom steps.
     for (const QString &label : {QStringLiteral("25%"), QStringLiteral("50%"),
@@ -2468,6 +2514,17 @@ void MainWindow::syncViewToggles()
     }
 }
 
+void MainWindow::syncAppearance()
+{
+    for (const ThemeMode &m : kThemeModes) {
+        QAction *a = m_actions.value(themePath(m));
+        if (!a)
+            continue;
+        QSignalBlocker block(a);
+        a->setChecked(m.theme == Tokens::theme());
+    }
+}
+
 bool MainWindow::openCutout()
 {
     QImage src;
@@ -3014,6 +3071,12 @@ bool MainWindow::openPreferences()
     const Prefs::Settings was = Prefs::current();
     const Prefs::Settings now = dlg.settings();
     applyPreferences(now);
+    // The dialog's Appearance page and View ▸ Appearance ▸ are one setting
+    // with two faces, so the page repaints the window exactly as the menu
+    // does. applyPreferences has already written the file, so setTheme finds
+    // the preference it was going to set and only repaints.
+    if (was.theme != now.theme)
+        setTheme(now.theme);
 
     // The two that a window already built cannot take: every widget was sized
     // when it was created, and every button is holding a QIcon that was
@@ -3032,6 +3095,42 @@ void MainWindow::applyPreferences(const Prefs::Settings &s)
     Prefs::setCurrent(s);
     Prefs::save(s, Prefs::path());
     syncToPreferences();
+}
+
+void MainWindow::setTheme(const QString &name)
+{
+    if (Prefs::current().theme != name) {
+        Prefs::Settings s = Prefs::current();
+        s.theme = name;
+        applyPreferences(s);
+    }
+
+    // Unlike the interface size and the icon contrast, this one *can* be taken
+    // by a window that is already built: no metric moves — tokens §3.9 — so
+    // re-substituting the stylesheet and re-polishing every widget is the
+    // whole of it, and ModernStyle::reapply is already that call, written for
+    // the desktop changing its own scheme underneath us.
+    Tokens::setTheme(Tokens::themeFromName(name));
+    ModernStyle::reapply();
+    syncAppearance();
+
+    // The menu's own label, so the hint and the tick cannot say different
+    // things. Untranslated for the same reason every other menu label here is:
+    // they come from the spec.
+    QString label = name;
+    for (const ThemeMode &m : kThemeModes) {
+        if (QLatin1String(m.pref) == name)
+            label = QString::fromLatin1(m.label);
+    }
+    // "Follow desktop" on its own does not say what it followed, which is
+    // exactly the complaint when the window stays grey. The Python suite puts
+    // this in the item's tooltip; the hint bar is where this application
+    // answers that kind of question.
+    if (Tokens::theme() == Tokens::Theme::Desktop)
+        setHint(tr("Appearance — %1, which is %2 just now")
+                        .arg(label, Tokens::desktopIsDark() ? tr("dark") : tr("light")));
+    else
+        setHint(tr("Appearance — %1").arg(label));
 }
 
 void MainWindow::syncToPreferences()

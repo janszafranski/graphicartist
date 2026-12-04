@@ -143,7 +143,14 @@ qreal loadPerCore()
 /** With GRAPHICARTIST_SHOT_DIR set, the test photographs the states it drives
  *  the window through, so a person can look at what the assertions checked.
  *  Unset, it does nothing and the test is pure. */
-void shot(QWidget *w, const QString &name, QWidget *popup = nullptr);
+void shot(QWidget *w, const QString &name, const QList<QWidget *> &popups);
+
+/** One popup, which is every case but the submenu one: a menu and the submenu
+ *  it opened are two top-level windows and that frame wants both. */
+inline void shot(QWidget *w, const QString &name, QWidget *popup = nullptr)
+{
+    shot(w, name, popup ? QList<QWidget *>{popup} : QList<QWidget *>{});
+}
 
 /** Photograph a dialog the suite is *driving* rather than showing. Laid out
  *  off-screen and grabbed without the event loop running, so the stray-modal
@@ -160,7 +167,7 @@ void shotDialog(QWidget *dlg, const QString &name)
     dlg->setAttribute(Qt::WA_DontShowOnScreen, false);
 }
 
-void shot(QWidget *w, const QString &name, QWidget *popup)
+void shot(QWidget *w, const QString &name, const QList<QWidget *> &popups)
 {
     static const QString dir = qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR");
     if (dir.isEmpty())
@@ -169,8 +176,11 @@ void shot(QWidget *w, const QString &name, QWidget *popup)
 
     QPixmap frame = w->grab();
     // A popup is its own top-level window, so grabbing the main window alone
-    // would not show it. Paint it where it sits relative to the window.
-    if (popup && popup->isVisible()) {
+    // would not show it. Paint each one where it sits relative to the window,
+    // in the order given, so a submenu lands on top of the menu that opened it.
+    for (QWidget *popup : popups) {
+        if (!popup || !popup->isVisible())
+            continue;
         QPainter p(&frame);
         p.drawPixmap(w->mapFromGlobal(popup->mapToGlobal(QPoint())), popup->grab());
     }
@@ -382,6 +392,7 @@ private slots:
     void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
     void everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
+    void theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
@@ -715,8 +726,10 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // its members inside it; §3's Help row replaced one `Help…` with `User
     // Guide` and `Quick Start Guide`, which is the 114th. JAN-160 added Tools ▸
     // Roughen…, the 115th and the only one that is not X8's. Jan added Help ▸
-    // Buy Me a Coffee ☕ on JAN-128, the 116th and the second.
-    QCOMPARE(items, 116);
+    // Buy Me a Coffee ☕ on JAN-128, the 116th and the second. JAN-253 added
+    // View ▸ Appearance ▸, the 117th and the third — the three modes inside it
+    // are not counted here, for the same reason File ▸ Mode ▸'s four are not.
+    QCOMPARE(items, 117);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -6444,9 +6457,10 @@ void ShellTest::theOptionsDialogIsReachableEveryWayTheSpecOffersIt()
     QVERIFY(m_w->openPreferences());
     QVERIFY(saw);
     QCOMPARE(pages,
-             QStringList({QStringLiteral("Units"), QStringLiteral("Snapping"),
-                          QStringLiteral("Autosave"), QStringLiteral("Tablet"),
-                          QStringLiteral("Performance"), QStringLiteral("Accessibility")}));
+             QStringList({QStringLiteral("Units"), QStringLiteral("Appearance"),
+                          QStringLiteral("Snapping"), QStringLiteral("Autosave"),
+                          QStringLiteral("Tablet"), QStringLiteral("Performance"),
+                          QStringLiteral("Accessibility")}));
     QCOMPARE(lastPage, QStringLiteral("Accessibility"));
 
     // Accepted, so it was taken *and written* — the file is the preference,
@@ -7178,6 +7192,172 @@ void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
     QCOMPARE(tone("surface-chrome"), QColor(QStringLiteral("#f2f4f6")));
 
     QApplication::setPalette(desktopWas);
+    QTest::qWait(20);
+}
+
+namespace {
+
+/** Jan's own desktop as a QPalette: catppuccin mocha, as caelestia publishes
+ *  it in ~/.local/state/caelestia/scheme.json, mapped on to the roles through
+ *  `THEME_ROLES` — the same table the seven Python applications fill their
+ *  palette from, so "Follow desktop" here means what it means there.
+ *
+ *  Named rather than inlined because this is the scheme the frame this case
+ *  writes has to be *in*: the Fusion default would exercise the mechanism just
+ *  as well and is nobody's desktop, and a screenshot of nobody's desktop
+ *  cannot answer "is it following mine". */
+QPalette catppuccinMocha()
+{
+    QPalette p;
+    p.setColor(QPalette::Window, QColor(QStringLiteral("#0d0d0d")));         // surfaceContainer
+    p.setColor(QPalette::Base, QColor(QStringLiteral("#141414")));           // surfaceContainerHigh
+    p.setColor(QPalette::AlternateBase, QColor(QStringLiteral("#141414")));
+    p.setColor(QPalette::WindowText, QColor(QStringLiteral("#e5e1e7")));     // onSurface
+    p.setColor(QPalette::Text, QColor(QStringLiteral("#e5e1e7")));
+    p.setColor(QPalette::Button, QColor(QStringLiteral("#141414")));
+    p.setColor(QPalette::ButtonText, QColor(QStringLiteral("#e5e1e7")));
+    p.setColor(QPalette::Highlight, QColor(QStringLiteral("#c2c1ff")));      // primary
+    p.setColor(QPalette::HighlightedText, QColor(QStringLiteral("#2a2a60"))); // onPrimary
+    p.setColor(QPalette::PlaceholderText, QColor(QStringLiteral("#c8c5d1"))); // onSurfaceVariant
+    p.setColor(QPalette::Mid, QColor(QStringLiteral("#47464f")));            // outlineVariant
+    p.setColor(QPalette::Dark, QColor(QStringLiteral("#918f9a")));           // outline
+    p.setColor(QPalette::Disabled, QPalette::WindowText,
+               QColor(QStringLiteral("#918f9a")));
+    return p;
+}
+
+} // namespace
+
+// JAN-253. Jan opened this application for the first time and asked "where is
+// the toggle to switch it to dark/light/system?". What this build had was
+// `Tools ▸ Options… ▸ Units ▸ Theme` — a colour scheme filed on the page about
+// millimetres, which is not somewhere anyone looks. So three claims, in the
+// running window: the item is in the View menu where the other seven
+// applications in the collection keep it, it carries their three labels rather
+// than a second spelling of the same setting, and each mode repaints the window
+// that is **already open** instead of the next one to start.
+void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    const QPalette desktopWas = QApplication::palette();
+    const Tokens::Theme themeWas = Tokens::theme();
+    QApplication::setPalette(catppuccinMocha());
+
+    // Last in the View menu and behind its own separator: §3's row is X8's
+    // with one thing appended, not a row reordered around a new item.
+    QMenu *view = nullptr;
+    for (QAction *a : m_w->menuBar()->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("View"))
+            view = a->menu();
+    }
+    QVERIFY2(view, "there is no View menu");
+    const QList<QAction *> row = view->actions();
+    QAction *appearance = row.last();
+    QCOMPARE(appearance->text().remove(QLatin1Char('&')), QStringLiteral("Appearance"));
+    QVERIFY2(appearance->menu(), "View ▸ Appearance is not a submenu");
+    QVERIFY2(row.at(row.size() - 2)->isSeparator(),
+             "View ▸ Appearance is not behind a separator of its own");
+
+    // The collection's labels, letter for letter. "Follow desktop", not
+    // "Follow the desktop": one setting under two names across a suite someone
+    // moves between was the other half of the card.
+    const QList<QAction *> modes = appearance->menu()->actions();
+    QStringList labels;
+    for (QAction *a : modes) {
+        labels << a->text().remove(QLatin1Char('&'));
+        QVERIFY2(a->isCheckable(), qPrintable(QStringLiteral("%1 is not checkable")
+                                                      .arg(a->text())));
+        QVERIFY2(a->actionGroup(),
+                 qPrintable(QStringLiteral("%1 is not in an exclusive group").arg(a->text())));
+    }
+    QCOMPARE(labels,
+             QStringList({QStringLiteral("Follow desktop"), QStringLiteral("Light"),
+                          QStringLiteral("Dark")}));
+
+    const auto ticked = [&modes] {
+        QStringList on;
+        for (QAction *a : modes)
+            if (a->isChecked())
+                on << a->text().remove(QLatin1Char('&'));
+        return on;
+    };
+    // Exactly one tick, before anything is clicked: the menu says what the
+    // window is painted in rather than waiting to be told.
+    QCOMPARE(ticked().size(), 1);
+
+    // The menu bar's own background is `--surface-chrome` (app.qss), and it has
+    // empty space at its right-hand end. Read off the pixels and not off the
+    // stylesheet: a stylesheet that was *set* is not yet a window that was
+    // re-polished, and that difference is the whole of "repaints live".
+    const auto chromeInk = [this] {
+        const QImage bar = m_w->menuBar()->grab().toImage();
+        const int inset = qRound(10 * bar.devicePixelRatio());
+        return bar.pixelColor(bar.width() - inset, bar.height() / 2);
+    };
+
+    struct Mode
+    {
+        const char *label;
+        const char *pref;
+        const char *chrome; // what --surface-chrome resolves to afterwards
+    };
+    // Follow desktop last, so the frame below is the window on Jan's scheme —
+    // and so the case ends on the default rather than on a fixed theme.
+    const Mode order[] = {
+        {"Light", "light", "#f2f4f6"},
+        {"Dark", "dark", "#272d33"},
+        {"Follow desktop", "", "#0d0d0d"}, // mocha's surfaceContainer
+    };
+
+    for (const Mode &m : order) {
+        QAction *item = nullptr;
+        for (QAction *a : modes) {
+            if (a->text().remove(QLatin1Char('&')) == QLatin1String(m.label))
+                item = a;
+        }
+        QVERIFY2(item, qPrintable(QStringLiteral("no %1 item").arg(QLatin1String(m.label))));
+        item->trigger();
+
+        // The tokens move at once; the window is repainted a pass of the event
+        // loop later, because one scheme change arrives as a burst and
+        // ModernStyle::reapply coalesces them.
+        QCOMPARE(tone("surface-chrome").name(), QString::fromLatin1(m.chrome));
+        QCOMPARE(ticked(), QStringList({QString::fromLatin1(m.label)}));
+        QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
+                     qPrintable(QStringLiteral("%1: the menu bar is still %2, not %3")
+                                        .arg(QLatin1String(m.label), chromeInk().name(),
+                                             tone("surface-chrome").name())));
+
+        // And it is remembered, so the choice survives the restart this menu
+        // exists to save Jan from needing.
+        QCOMPARE(Prefs::current().theme, QString::fromLatin1(m.pref));
+        QCOMPARE(Prefs::load(Prefs::path()).theme, QString::fromLatin1(m.pref));
+        QVERIFY2(m_w->hintText().contains(QLatin1String(m.label)),
+                 qPrintable(m_w->hintText()));
+    }
+
+    // The frame the card asks for: the menu open, on Jan's own mocha scheme,
+    // with Follow desktop ticked.
+    view->popup(m_w->mapToGlobal(QPoint(70, 40)));
+    QVERIFY2(QTest::qWaitFor([view] { return view->isVisible(); }, 2000),
+             "the View menu did not open");
+    QMenu *sub = appearance->menu();
+    const QRect item = view->actionGeometry(appearance);
+    sub->popup(view->mapToGlobal(QPoint(item.right() - 4, item.top())));
+    QVERIFY2(QTest::qWaitFor([sub] { return sub->isVisible(); }, 2000),
+             "View ▸ Appearance did not open");
+    shot(m_w, QStringLiteral("91-view-appearance-mocha"), QList<QWidget *>({view, sub}));
+    sub->close();
+    view->close();
+
+    // Back to exactly what this case found, file included — the pixel cases
+    // after it read their expectations out of whichever theme is in force, and
+    // a theme picked here would be a theme they were not set up in.
+    QApplication::setPalette(desktopWas);
+    m_w->applyPreferences(before);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
     QTest::qWait(20);
 }
 

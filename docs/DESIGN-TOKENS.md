@@ -190,8 +190,8 @@ the *pasteboard* rather than the page does follow the theme.
 
 ### 3.9 Following the desktop
 
-There is a third theme, and it is the **default**: Preferences ▸ Theme ▸
-"Follow the desktop" (`--theme desktop`). It is not a third token file. Every
+There is a third theme, and it is the **default**: View ▸ Appearance ▸
+"Follow desktop" (`--theme desktop`). It is not a third token file. Every
 metric, font and ratio token is the one it always was — nothing in the layout
 moves — and the *colours* of the chrome are read from the desktop's own
 `QPalette` instead of from §§3.2–3.7.
@@ -263,6 +263,27 @@ it was built with (`Studio` and the export preview set a stylesheet of their
 own), and an icon on a **menu item or a tab** keeps its tones until it is next
 built, because a `QIcon` is a set of rendered pixmaps and only a toolbar button
 carries the icon id needed to re-render it.
+
+**Where the choice is kept, and the one place this build is still the odd one
+out.** The control is `View ▸ Appearance ▸ (Follow desktop, Light, Dark)`
+(UI-SPEC §3), with the same three modes on the Preferences dialog's
+**Appearance** page; both write the `theme` preference in our own
+`preferences.json` (`FORMATS.md` §25), and `--theme` overrides it for the run.
+The seven Python applications in the collection keep *their* copy somewhere
+else — `~/.local/share/justapps/theme.json`, `{"mode": "auto"|"light"|"dark"}`,
+one file for the whole suite — and this build neither reads nor writes it. So
+Jan can set the scheme in `just a... DRAWmaster` and this window will not have
+heard about it, which is not what "set it once" means to the person setting it.
+
+Sharing that file is the obvious fix and is **not free**, which is why it is a
+decision recorded here and raised on JAN-253 rather than taken quietly: this
+build would be *writing* a file seven other applications watch; the `theme`
+preference would have to migrate out of `preferences.json` or become a shadow
+of the shared file, and `load(write(s)) == s` is a test; and following a change
+made by another application needs a `QFileSystemWatcher` on that path, because
+the only live signal this build has today is `ApplicationPaletteChange`, which
+says nothing about a *fixed* Light or Dark chosen elsewhere. None of that is
+hard; all of it is more than relabelling a menu.
 
 ### 3.10 What keeps its own ink
 

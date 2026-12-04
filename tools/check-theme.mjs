@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* just a... GRAPHICartist — "Follow the desktop" says what it does.
+/* just a... GRAPHICartist — "Follow desktop" says what it does.
  *
  * The default theme takes the chrome's colours from the desktop's own
  * QPalette (docs/DESIGN-TOKENS.md §3.9). That mapping lives in two places

@@ -37,7 +37,7 @@ public:
     /** The font, the stylesheet and the icon cache again, from the tokens as
      *  they resolve *now*.
      *
-     *  Under Preferences ▸ Theme ▸ "Follow the desktop" the colours are the
+     *  Under View ▸ Appearance ▸ "Follow desktop" the colours are the
      *  desktop's, and the desktop's can change while the application is up:
      *  matugen regenerates Jan's scheme from his wallpaper, so a theme read
      *  once at start-up is right until the next wallpaper. Qt tells us by

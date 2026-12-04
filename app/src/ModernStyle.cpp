@@ -141,7 +141,7 @@ namespace {
 ModernStyle *g_installed = nullptr;
 bool g_reapplyQueued = false;
 
-/** "Follow the desktop" has to keep following it — and this is a window that
+/** "Follow desktop" has to keep following it — and this is a window that
  *  is never shown, which looks like a trick and is the cheap way round a
  *  measured mistake.
  *

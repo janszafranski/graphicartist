@@ -366,8 +366,16 @@ or a **sprite sheet** with its timings as JSON.
 
 ## 14. Preferences, autosave and recovery
 
-**Tools ▸ Options…** — six pages: units and theme, snapping, autosave, tablet,
-performance and accessibility.
+**Tools ▸ Options…** — seven pages: units, appearance, snapping, autosave,
+tablet, performance and accessibility.
+
+**The colour scheme is on the menu bar, not buried in that dialog.**
+**View ▸ Appearance ▸** offers **Follow desktop**, **Light** and **Dark**;
+following the desktop is the default and means the window takes its colours
+from your desktop's own scheme and keeps following it when that changes. The
+window you are looking at repaints as you pick, and the choice is remembered.
+It is the same three modes, in the same place, as every other "just a…"
+application.
 
 A preference is **the default a new document starts from**, never a reach into
 the document you have open. Three settings a running window cannot take — the

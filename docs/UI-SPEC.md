@@ -171,7 +171,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | --- | --- |
 | **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · Mode ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · — · Preview in Browser · — · Exit |
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
-| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen |
+| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
 | **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
 | **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
@@ -203,14 +203,35 @@ The window reaches it through `MainWindow::urlOpener`, a replaceable seam for
 the same reason the file choosers are: a test that drove this item for real
 would launch a browser on the build machine.
 
-**`Tools ▸ Roughen…` is the one item that is not DrawPlus's either**, which is
-why it is the only entry in the table above with no guide reference. It comes
+**`Tools ▸ Roughen…` is not DrawPlus's either**, which is why it is the only
+entry in its row with no guide reference. It comes
 from the Python DRAWmaster this application replaces (JAN-160): the selected
 object's outline is flattened, each point pushed off it by a seeded random
 amount, and the result rebuilt as a curve — `Curve::roughen`,
 `Editor::roughenSelection`, `app/src/RoughenDialog.*`. Deterministic for a
 given seed, and the dialog shows the seed for that reason. Everything else in
 the row is X8's, under X8's own names.
+
+**`View ▸ Appearance ▸` is the third thing in this table that is not
+DrawPlus's**, after Help's row and `Tools ▸ Roughen…`, and the reason it exists
+is a question rather than a feature. Jan opened the
+application, asked "where is the toggle to switch it to dark/light/system?"
+(JAN-252), and the only answer this build had was `Tools ▸ Options… ▸ Units ▸
+Theme` — a colour scheme filed under *Units*, which nobody finds who has not
+read the source (JAN-253). The seven Python applications in the collection all
+put it at `View ▸ Appearance`, so that is where it is here too: the same three
+modes, under the same three labels, in the same place. It is **last in the row,
+behind its own separator**, for the same reason `Buy Me a Coffee ☕` is last in
+Help — X8's View menu ends at `Full Screen` and ours is X8's row with one thing
+appended, not a row reordered around a new item.
+
+The three modes are `Follow desktop`, `Light` and `Dark`, checkable and
+exclusive, ticked to show the scheme the window is *actually* being painted in
+— which `--theme` can set without the preference agreeing. Picking one repaints
+the open window (`ModernStyle::reapply`, tokens §3.9) and writes the
+preference, so the choice survives a restart. `Tools ▸ Options…` keeps the same
+control on its own **Appearance** page (FORMATS §25.3); it is no longer on
+`Units`.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
 which is also what the application opens with unless the preference is off.

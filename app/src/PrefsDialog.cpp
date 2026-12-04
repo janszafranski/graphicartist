@@ -83,13 +83,6 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
                              "arrives measured the way you measured it."),
                           this));
 
-        auto *theme = new QComboBox;
-        theme->addItem(tr("Follow the desktop"), QString());
-        theme->addItem(tr("Light"), QStringLiteral("light"));
-        theme->addItem(tr("Dark"), QStringLiteral("dark"));
-        keep(QStringLiteral("theme"), theme);
-        form->addRow(tr("Theme"), theme);
-
         auto *recent = new QSpinBox;
         recent->setRange(0, 50);
         keep(QStringLiteral("recent-limit"), recent);
@@ -103,6 +96,35 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
                      note(tr("The Assistant's own \"Don't show this at startup\" box sets the "
                              "same preference. File ▸ Start Screen… opens it either "
                              "way."),
+                          this));
+    }
+
+    // ---------------------------------------------------------- appearance ---
+    // Its own page, and the reason is JAN-253: the colour scheme used to be on
+    // the Units page, between "New documents use" and "Recent files kept", so
+    // the only way to a light or dark window was Tools ▸ Options… ▸ **Units** ▸
+    // Theme. Jan opened the application and asked where the toggle was; a
+    // theme filed under Units is not a thing anyone finds. The menu item it
+    // should have been all along is View ▸ Appearance ▸ (UI-SPEC §3), and this
+    // page points at it rather than competing with it.
+    {
+        auto *form = new QFormLayout(addPage(tr("Appearance")));
+
+        auto *theme = new QComboBox;
+        // The Python collection's own three labels, letter for letter — one
+        // setting with two names across a suite is the other half of JAN-253.
+        theme->addItem(tr("Follow desktop"), QString());
+        theme->addItem(tr("Light"), QStringLiteral("light"));
+        theme->addItem(tr("Dark"), QStringLiteral("dark"));
+        keep(QStringLiteral("theme"), theme);
+        form->addRow(tr("Colour scheme"), theme);
+        form->addRow(QString(),
+                     note(tr("View ▸ Appearance ▸ is the same three modes without the "
+                             "dialog, and it is where the rest of the \"just a…\" "
+                             "applications keep them. Following the desktop is the default: "
+                             "the chrome takes its colours from your desktop's own scheme "
+                             "and follows it when the wallpaper changes it. Light and Dark "
+                             "are fixed, whatever the desktop does."),
                           this));
     }
 

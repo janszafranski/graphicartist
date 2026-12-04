@@ -2172,7 +2172,8 @@ its serialisation fails the build instead of resetting itself on the next start.
 
 | Page | Settings | Applies |
 | --- | --- | --- |
-| Units | new-document unit, theme, recent-file count | next document |
+| Units | new-document unit, recent-file count, Startup Assistant | next document |
+| Appearance | colour scheme: Follow desktop / Light / Dark | immediately |
 | Snapping | the five `Doc::Snap` flags and the radius | next document |
 | Autosave | on/off, 1–60 minutes | immediately |
 | Tablet | pressure mode, range ×1–8, response curve 0.2–5 | next stroke |
@@ -2196,6 +2197,15 @@ appearing to work:
   ignores* otherwise, so dropping the number there would have meant a
   preference that worked on a fresh document and did nothing at all on the one
   you were drawing in.
+
+The **Appearance** page is the one that is also somewhere else, and that is the
+point of it: the colour scheme's real home is `View ▸ Appearance ▸` in the menu
+bar (UI-SPEC §3), because a theme control reachable only through a dialog —
+and, until JAN-253, only through the dialog's *Units* page — is a theme control
+nobody finds. Both write the same `theme` key and both repaint the open window
+(`MainWindow::setTheme`); nothing about the layout depends on the scheme, which
+is why this one can be taken live where the interface size cannot
+(`DESIGN-TOKENS.md` §3.9).
 
 ### 25.4 The undo limit is a memory budget
 

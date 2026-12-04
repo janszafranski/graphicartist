@@ -203,7 +203,7 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       cost (§26.1) — and none of this touches the cost of an **edit**, which
       still snapshots the whole document (§26.5)
 - [x] Preferences dialog: units, snapping, autosave, tablet, performance `P8`
-      — six pages, reachable from Tools ▸ Options…, the standard toolbar's
+      — seven pages, reachable from Tools ▸ Options…, the standard toolbar's
       Options (§4 #19) and the Pointer row's (§7.1 #9), all three driven by the
       suite. A preference is the default a *new* document starts from, never a
       reach into the document you have open (FORMATS §25.1); the three settings

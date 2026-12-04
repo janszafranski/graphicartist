@@ -24,7 +24,7 @@ QString g_qssTemplate;
 bool g_havePalette = false;
 QPalette g_palette;
 
-// ------------------------------------------------- "Follow the desktop" (§3.9) ---
+// ----------------------------------------------------- "Follow desktop" (§3.9) ---
 
 /** Away from the surface: darker on a light scheme, lighter on a dark one, so
  *  that "a step down" means the same thing in both. The baked sets already

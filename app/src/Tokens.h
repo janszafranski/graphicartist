@@ -14,7 +14,7 @@
 namespace Tokens {
 
 /** Light and Dark are the two baked sets in spec/tokens.json. Desktop is
- *  Preferences ▸ Theme ▸ "Follow the desktop", and it is the default: the
+ *  View ▸ Appearance ▸ "Follow desktop", and it is the default: the
  *  chrome colours come from the desktop's own QPalette instead, mapped token
  *  by token in docs/DESIGN-TOKENS.md §3.9. Only *colours* move — every px,
  *  font and ratio token is the one it always was, so nothing in the layout
@@ -33,7 +33,7 @@ void setTheme(Theme t);
  *  starting. */
 Theme themeFromName(const QString &name, bool *unknown = nullptr);
 
-/** True when "Follow the desktop" has landed on a dark scheme. The baked dark
+/** True when "Follow desktop" has landed on a dark scheme. The baked dark
  *  set then supplies the colours §3.10 deliberately keeps — a signal colour, a
  *  guide, the ink on a node — and the chevron images for the drop-downs. */
 bool desktopIsDark();
