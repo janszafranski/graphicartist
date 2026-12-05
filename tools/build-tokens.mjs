@@ -23,12 +23,45 @@ const problems = [];
 
 // ------------------------------------------------------------------ parse ---
 
-// Strip comments, then take every top-level `selector { decls }` rule. @media
-// blocks are High-DPI and reduced-motion overrides; the app handles both itself.
+// Strip comments, then take every `selector { decls }` rule. The two @media
+// blocks are the High-DPI and reduced-motion overrides, and they are kept
+// *apart* from the base scope rather than folded into it: the app decides when
+// each applies, which it cannot do if the override has already overwritten the
+// value it is an override of.
+//
+// They used to be folded in, silently. The regex below only refuses an `@` in
+// a *selector*, and `@media (…) { :root { --hairline: 2px; } }` puts its inner
+// `:root` where that test cannot see the wrapper — so `--hairline` shipped as 2
+// at every scale, which is two-pixel borders on a 100% display, and `--dur-1`
+// and `--dur-2` shipped as `0ms` for everybody. That is the whole of what
+// DESIGN-TOKENS §2 means by "never scale a border", inverted.
 const css = readFileSync(SRC, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 
+/** Each @media block's own declarations, with the block removed from the text
+ *  the base/theme pass then reads. Keyed by the override name the app knows it
+ *  by, which is matched on the condition rather than on block order. */
+const overrideFor = (condition) =>
+  /min-resolution/.test(condition)
+    ? 'hidpi'
+    : /prefers-reduced-motion/.test(condition)
+      ? 'reducedMotion'
+      : null;
+
+const overrides = {};
+const flat = css.replace(/@media([^{]*)\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g, (_, cond, body) => {
+  const key = overrideFor(cond);
+  if (!key) {
+    problems.push(`@media(${cond.trim()}) is not an override this build knows about`);
+    return '';
+  }
+  overrides[key] ??= {};
+  for (const d of body.matchAll(/--([\w-]+)\s*:\s*([^;]+);/g))
+    overrides[key][d[1]] = d[2].trim().replace(/\s+/g, ' ');
+  return '';
+});
+
 const blocks = { base: {}, light: {}, dark: {} };
-for (const m of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+for (const m of flat.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
   const selector = m[1].trim();
   const target = /data-theme="dark"/.test(selector)
     ? 'dark'
@@ -37,6 +70,16 @@ for (const m of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
       : 'base';
   for (const d of m[2].matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)) {
     blocks[target][d[1]] = d[2].trim().replace(/\s+/g, ' ');
+  }
+}
+
+// An override of a token that does not exist is a typo, and one that is
+// identical to the base value is dead weight pretending to be a rule.
+for (const [key, decls] of Object.entries(overrides)) {
+  for (const [name, raw] of Object.entries(decls)) {
+    if (!(name in blocks.base)) problems.push(`${key} overrides --${name}, which is not defined`);
+    else if (blocks.base[name] === raw)
+      problems.push(`${key}'s --${name} is the same as the base value (${raw})`);
   }
 }
 
@@ -109,6 +152,18 @@ const spec = {
   scale: '100%',
   shared,
   themes: themed,
+  // DESIGN-TOKENS §2's two conditional scopes, as data rather than as a value
+  // already applied. `hidpi` is applied by Tokens::px() at and above 150%;
+  // `reducedMotion` has no consumer in the app yet and is here so that the
+  // next one reads it instead of re-deriving it.
+  overrides: Object.fromEntries(
+    Object.entries(overrides).map(([key, decls]) => [
+      key,
+      Object.fromEntries(
+        Object.entries(decls).map(([name, raw]) => [name, asNumber(resolveValue(raw, 'light'))]),
+      ),
+    ]),
+  ),
 };
 
 // ----------------------------------------------------------------- report ---

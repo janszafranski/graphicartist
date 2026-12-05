@@ -40,6 +40,7 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "IconLoader.h"
 #include "Migrate.h"
 #include "Prefs.h"
 #include "SuiteTheme.h"
@@ -529,6 +530,7 @@ private slots:
     void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
+    void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -9659,15 +9661,20 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
     QVERIFY(toolColumn > 0 && body > 0);
 
     Tokens::setScale(1.5);
-    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), qRound(toolColumn * 1.5));
+    // A region metric is rounded to the nearest *even* integer (§2), so this
+    // is 52 and not the 51 a continuous round would give.
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), Tokens::scalePx(toolColumn));
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")) % 2, 0);
     // The type scales with the boxes, which is the whole difference between a
     // scalable interface and bigger text in the same chrome.
     QCOMPARE(Tokens::px(QStringLiteral("type-body-size")), qRound(body * 1.5));
     QCOMPARE(Tokens::uiFont().pixelSize(), qRound(body * 1.5));
     // The stylesheet too: a scale that stopped at the C++ metrics would grow
-    // the regions and leave every padding inside them where it was.
+    // the regions and leave every padding inside them where it was — and it
+    // has to round the same way px() does, or a widget's own border lands a
+    // pixel inside the region drawn around it.
     QCOMPARE(Tokens::value(QStringLiteral("region-toolcol")),
-             QString::number(qRound(toolColumn * 1.5)));
+             QString::number(Tokens::scalePx(toolColumn)));
 
     // A colour is not a length and must come back untouched.
     const QColor chrome = Tokens::colour(QStringLiteral("surface-chrome"));
@@ -9684,6 +9691,91 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), toolColumn);
+}
+
+// docs/DESIGN-TOKENS.md §2's table, as the assertions it is. Every row of it
+// at every scale it names, because the two defects this found were both
+// invisible in a diff and both shipped:
+//
+//  · `--hairline` came out of tools/build-tokens.mjs as **2 at every scale**.
+//    The `@media (min-resolution: 1.5dppx)` block's inner `:root` was being
+//    read as a base rule, so the override overwrote the value it is an
+//    override of, and every border in the window was two pixels on a 100%
+//    display. `--dur-1` and `--dur-2` went the same way and shipped as `0ms`.
+//  · and nothing in `app.qss` read the token anyway — twenty-three literal
+//    `1px solid` declarations, which hold a border at one pixel while the
+//    region around it grows by half again. tools/check-qss-coverage.mjs now
+//    refuses a literal, so this case is about the values and that one is
+//    about the spellings.
+void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+
+    // §2.2's table. Not a sample of it: a region metric that is odd puts every
+    // hairline inside it on a half pixel, and there is no reason for one of
+    // these to be exempt that would not also exempt the next one.
+    static const char *kRegions[] = {
+        "region-titlebar",      "region-menubar",   "region-toolbar",
+        "region-context",       "region-toolcol",   "region-ruler",
+        "region-dock",          "region-dock-min",  "region-dock-max",
+        "region-dock-collapsed","region-botdock",   "region-botdock-min",
+        "region-botdock-grip",  "region-objectbar", "region-statusbar",
+        "region-hintbar",       "region-tabstrip",  "region-panelhdr",
+        "region-doctab",
+    };
+
+    for (const qreal factor : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        Tokens::setScale(factor);
+        QCOMPARE(Tokens::scale(), factor);
+
+        for (const char *name : kRegions) {
+            const int v = Tokens::px(QLatin1String(name));
+            QVERIFY2(v > 0,
+                     qPrintable(QStringLiteral("--%1 is not a length at %2%")
+                                        .arg(QLatin1String(name))
+                                        .arg(factor * 100)));
+            QVERIFY2(v % 2 == 0,
+                     qPrintable(QStringLiteral("--%1 is %2 at %3% — odd, so every "
+                                               "hairline inside it is on a half pixel")
+                                        .arg(QLatin1String(name))
+                                        .arg(v)
+                                        .arg(factor * 100)));
+        }
+
+        // "Never scale a border": 1px below 150%, 2px at and above it, and in
+        // neither case the scale factor times anything.
+        const int hairline = Tokens::px(QStringLiteral("hairline"));
+        QCOMPARE(hairline, factor >= 1.5 ? 2 : 1);
+        QCOMPARE(Tokens::value(QStringLiteral("hairline")), QString::number(hairline));
+        // The stylesheet is where that value has to land, and it is the half
+        // that was wrong for every border in the window.
+        const QString qss = Tokens::styleSheet();
+        QVERIFY2(!qss.contains(QStringLiteral("%{hairline}")),
+                 "the token was left unsubstituted in the stylesheet");
+        QVERIFY2(qss.contains(QStringLiteral("border: %1px solid").arg(hairline)),
+                 qPrintable(QStringLiteral("no border came out at %1px at %2%")
+                                    .arg(hairline)
+                                    .arg(factor * 100)));
+
+        // §15: the minimum window scales too, and 1024 × 700 at 100% is
+        // 1280 × 875 at 125% — odd on purpose, which is why the minimum is
+        // *not* in the even-rounding set above.
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-w")), qRound(1024 * factor));
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-h")), qRound(700 * factor));
+
+        // §2's icon raster column: 16 / 20 / 24 / 28 / 32. Icons are SVG and
+        // re-rendered at the target size, so this is the size asked for and
+        // not a bitmap stretched to it.
+        const int icon = Tokens::px(QStringLiteral("icon"));
+        QCOMPARE(icon, qRound(16 * factor));
+        const QPixmap glyph = Icons::pixmap(QStringLiteral("std-new"), icon);
+        QVERIFY2(!glyph.isNull(), "std-new did not render");
+        QCOMPARE(glyph.deviceIndependentSize().toSize(), QSize(icon, icon));
+    }
+
+    Tokens::setScale(1.0);
+    QCOMPARE(Tokens::px(QStringLiteral("hairline")), 1);
 }
 
 namespace {

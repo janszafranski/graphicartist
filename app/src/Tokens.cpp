@@ -17,6 +17,7 @@ namespace {
 QJsonObject g_shared;
 QJsonObject g_light;
 QJsonObject g_dark;
+QJsonObject g_hidpi; // DESIGN-TOKENS §2's `min-resolution: 1.5dppx` scope
 Tokens::Theme g_theme = Tokens::Theme::Light;
 qreal g_scale = 1.0;
 QSet<QString> g_unknown;
@@ -195,6 +196,12 @@ QJsonValue lookup(const QString &name)
     if (desktopColour(name, &fromDesktop))
         return fromDesktop.name();
 
+    // §2's conditional scope comes first, and is the whole of "never scale a
+    // border": at and above 150% a hairline is 2 device pixels, below it 1,
+    // and in neither case is it the scale factor times anything.
+    if (g_scale >= 1.5 && g_hidpi.contains(name))
+        return g_hidpi.value(name);
+
     const QJsonObject &t = themeObject();
     if (t.contains(name))
         return t.value(name);
@@ -238,10 +245,15 @@ bool load(QString *error)
     const QJsonObject themes = root.value(QStringLiteral("themes")).toObject();
     g_light = themes.value(QStringLiteral("light")).toObject();
     g_dark = themes.value(QStringLiteral("dark")).toObject();
+    g_hidpi = root.value(QStringLiteral("overrides"))
+                      .toObject()
+                      .value(QStringLiteral("hidpi"))
+                      .toObject();
 
-    if (g_shared.isEmpty() || g_light.isEmpty() || g_dark.isEmpty()) {
+    if (g_shared.isEmpty() || g_light.isEmpty() || g_dark.isEmpty() || g_hidpi.isEmpty()) {
         if (error)
-            *error = QStringLiteral("spec/tokens.json is missing shared/light/dark tokens");
+            *error = QStringLiteral(
+                    "spec/tokens.json is missing shared/light/dark tokens or the hidpi scope");
         return false;
     }
 
@@ -320,13 +332,43 @@ qreal scale()
     return g_scale;
 }
 
+int scalePx(qreal authored)
+{
+    // §2: "Multiply the token by the scale factor, then round to the nearest
+    // even integer." Identity at 100%, because the authored value *is* the
+    // 100% value and an even-rounding pass over it would turn the 1px tokens
+    // into 0 or 2 at the one scale where nothing is supposed to move. And a
+    // positive token never rounds away to nothing — a region of 0 is a region
+    // that is not there, which is a harder bug to see than a rounding error.
+    if (qFuzzyCompare(g_scale, qreal(1)))
+        return qRound(authored);
+    const qreal want = authored * g_scale;
+    const int even = qRound(want / 2) * 2;
+    if (even == 0 && want > 0)
+        return 1;
+    return even;
+}
+
 int px(const QString &name)
 {
     const QJsonValue v = lookup(name);
-    if (v.isDouble())
-        return qRound(v.toDouble() * g_scale);
-    // Tokens like "flex" or "220–480" are prose and have no single value.
-    return 0;
+    if (!v.isDouble())
+        return 0; // "flex", "220–480" and the like are prose, not a length
+    // §2.2's region metrics are the ones the spec rounds to an even integer:
+    // they are the lengths the whole layout is measured off, and an odd one
+    // puts every hairline inside it on a half pixel. Everything else scales
+    // continuously — a 7px handle is 7px because it centres on a pixel, not
+    // because 7 is an approximation of something, and the minimum window is
+    // quoted *beside* §2.2's table rather than in it: UI-SPEC §15 says 1024 ×
+    // 700 becomes 1280 × 875 at 125%, and 875 is odd on purpose.
+    if (name.startsWith(QLatin1String("region-")))
+        return scalePx(v.toDouble());
+    // A border is never scaled at all (§2). lookup() has already chosen
+    // between 1 and 2 for the scale in force; multiplying that by the scale
+    // again is the blurry chrome the rule exists to prevent.
+    if (name == QLatin1String("hairline"))
+        return qRound(v.toDouble());
+    return qRound(v.toDouble() * g_scale);
 }
 
 QColor colour(const QString &name)
@@ -345,10 +387,11 @@ QColor colour(const QString &name)
 QString value(const QString &name)
 {
     const QJsonValue v = lookup(name);
-    // Scaled, like px(): the stylesheet substitutes these straight into QSS
-    // lengths, so a scale that stopped at the C++ metrics would grow the
-    // regions and leave every padding and border inside them where it was.
-    return v.isDouble() ? QString::number(qRound(v.toDouble() * g_scale)) : v.toString();
+    // Through px(), not a second copy of its arithmetic: the stylesheet
+    // substitutes these straight into QSS lengths, so a region metric that
+    // rounded one way in C++ and another way in the QSS would put a widget's
+    // own border a pixel inside the region drawn around it.
+    return v.isDouble() ? QString::number(px(name)) : v.toString();
 }
 
 QFont uiFont(int pixelSize)
