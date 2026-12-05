@@ -1716,6 +1716,33 @@ void MainWindow::wireStandardToolbar()
         b->setEnabled(action->isEnabled());
         connect(action, &QAction::changed, b, [b, action] { b->setEnabled(action->isEnabled()); });
     }
+
+    // §4 item 18 is the one control on this bar that is **not** a second way
+    // to reach a menu item: there is no Overlays menu to point at, because an
+    // overlay is a thing on the page and not a command. So it is wired here,
+    // and it is the only entry below.
+    if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
+        if (auto *b = host->findChild<QAbstractButton *>()) {
+            b->setCheckable(true);
+            // The button toggles the Export Overlay, which g. 165 is about and
+            // which the spec calls the one people use; the arrow chooses.
+            connect(b, &QAbstractButton::toggled, this, [this](bool on) {
+                m_editor->setOverlayVisible(Editor::OverlayKind::Export, on);
+                syncOverlayControls();
+                setHint(on ? tr("Export Overlay — drag it to aim the region, handles resize it")
+                           : tr("Export Overlay hidden — the region it was aimed at is kept"));
+            });
+        }
+        // The arrow's menu is built by Controls::makeContext from the spec's
+        // Values cell, which a standard-toolbar row has not got — so it comes
+        // up with one item named after the control. Replaced with the two the
+        // spec's notes column names.
+        for (auto *arrow : host->findChildren<QToolButton *>()) {
+            if (arrow->objectName() == QLatin1String("splitArrow"))
+                arrow->setMenu(overlaysMenu());
+        }
+        syncOverlayControls();
+    }
 }
 
 // ----------------------------------------------------------- tool  column ---
@@ -2125,6 +2152,94 @@ void MainWindow::syncRulers()
     m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0, scale);
     m_hRuler->setOrigin(m_rulerOrigin.x());
     m_vRuler->setOrigin(m_rulerOrigin.y());
+}
+
+// --------------------------------------------------- overlays (§4 #18) ---
+
+QString MainWindow::overlayChoice() const
+{
+    const Document &d = m_editor->doc();
+    if (d.exportOverlay.visible)
+        return tr("Export Overlay");
+    if (d.printOverlay.visible)
+        return tr("Print Overlay");
+    return tr("None");
+}
+
+void MainWindow::setOverlayChoice(const QString &name)
+{
+    // Exactly one at a time from this control, which is what a three-way drop
+    // means. Both can still be on — the arrow menu's items are independent
+    // toggles — and overlayChoice() then answers with the Export one, which
+    // is the one the button is about.
+    const bool wantExport = name == tr("Export Overlay");
+    const bool wantPrint = name == tr("Print Overlay");
+    m_editor->setOverlayVisible(Editor::OverlayKind::Export, wantExport);
+    m_editor->setOverlayVisible(Editor::OverlayKind::Print, wantPrint);
+    syncOverlayControls();
+    setHint(wantExport || wantPrint
+                    ? tr("%1 — drag it to aim the region, handles resize it").arg(name)
+                    : tr("Overlays — off"));
+}
+
+QMenu *MainWindow::overlaysMenu()
+{
+    if (m_overlaysMenu)
+        return m_overlaysMenu;
+    m_overlaysMenu = new QMenu(this);
+    m_overlaysMenu->setObjectName(QStringLiteral("overlaysMenu"));
+    struct Item
+    {
+        const char *label;
+        Editor::OverlayKind kind;
+    };
+    for (const Item &it : {Item{"Export Overlay", Editor::OverlayKind::Export},
+                           Item{"Print Overlay", Editor::OverlayKind::Print}}) {
+        QAction *a = m_overlaysMenu->addAction(tr(it.label));
+        a->setCheckable(true);
+        const Editor::OverlayKind kind = it.kind;
+        connect(a, &QAction::triggered, this, [this, kind](bool on) {
+            m_editor->setOverlayVisible(kind, on);
+            syncOverlayControls();
+            setHint(on ? tr("%1 — drag it to aim the region, handles resize it")
+                                 .arg(kind == Editor::OverlayKind::Export ? tr("Export Overlay")
+                                                                          : tr("Print Overlay"))
+                       : tr("Overlay hidden — the region it was aimed at is kept"));
+        });
+    }
+    return m_overlaysMenu;
+}
+
+void MainWindow::syncOverlayControls()
+{
+    const Document &d = m_editor->doc();
+    if (m_overlaysMenu) {
+        const QList<QAction *> items = m_overlaysMenu->actions();
+        if (items.size() == 2) {
+            QSignalBlocker b0(items.at(0)), b1(items.at(1));
+            items.at(0)->setChecked(d.exportOverlay.visible);
+            items.at(1)->setChecked(d.printOverlay.visible);
+        }
+    }
+    // The toolbar button is a tgl over the Export Overlay, which the spec
+    // calls "the one people use"; the arrow is how the other one is reached.
+    if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
+        if (auto *b = host->findChild<QAbstractButton *>()) {
+            QSignalBlocker blocked(b);
+            b->setCheckable(true);
+            b->setChecked(d.exportOverlay.visible);
+        }
+    }
+    if (m_contextToolbar) {
+        if (auto *drop =
+                    qobject_cast<QComboBox *>(m_contextToolbar->control(QStringLiteral("Overlays")))) {
+            const QString want = overlayChoice();
+            if (drop->currentText() != want) {
+                QSignalBlocker blocked(drop);
+                drop->setCurrentText(want);
+            }
+        }
+    }
 }
 
 // ------------------------------------------------ rulers, guides (§12.1) ---
@@ -2798,7 +2913,11 @@ bool MainWindow::exportPicture()
     }
     PictureExport::Options o = m_exportOptions;
     // The region the Export Overlay last defined is the Selected Area; with no
-    // overlay it is the page, which is also what the dialog opens on.
+    // overlay it is the page, which is also what the dialog opens on. The
+    // overlay wins over whatever the dialog was last left showing, because it
+    // is the one of the two you can see.
+    if (!d.exportOverlay.rect.isNull())
+        o.region = d.exportOverlay.rect;
     if (!o.region.isValid() || o.region.isEmpty())
         o.region = d.page()->rect();
 
@@ -4353,6 +4472,14 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // preferences" — the document-level row, the one showing when nothing is
     // selected.
     onClick(button("Options"), [this] { openPreferences(); });
+    // §7.1 #8's Overlays drop. Three-way, and it is the *same* state the
+    // standard toolbar's split control shows — one setting with two faces,
+    // not two settings to keep in step.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Overlays")))) {
+        drop->setCurrentText(overlayChoice());
+        connect(drop, &QComboBox::currentTextChanged, this,
+                [this](const QString &name) { setOverlayChoice(name); });
+    }
     // §7.1 #2 and §7.25 #14 — g. 20 reaches the drawing scale from the context
     // toolbar with the Pointer tool selected, and the Dimension row carries
     // the same button because a dimension line is what reads the scale back.

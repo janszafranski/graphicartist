@@ -293,6 +293,7 @@ private slots:
     void aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument();
     void aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo();
     void theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge();
+    void theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
     // Drawing — the application doing its actual job, driven by the mouse.
@@ -2253,6 +2254,157 @@ void ShellTest::theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnE
     QCOMPARE(pixel(page.center()), Tokens::colour(QStringLiteral("page")));
     pasteboard->setChecked(true);
     qApp->processEvents();
+
+    reset();
+}
+
+
+// §4 item 18, through the window: the standard toolbar's split control, the
+// rectangle it puts on the page, and the two things that read it.
+//
+// The control was on the bar and inert — no entry in MainWindow's toMenu table,
+// because unlike every other button there it is not a second way to reach a
+// menu item. So this case starts from the button, not from the Editor.
+void ShellTest::theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    CanvasView *canvas = m_w->canvas();
+    const Doc::Document &d = m_w->editor()->doc();
+    QVERIFY(!d.exportOverlay.visible && !d.printOverlay.visible);
+
+    QWidget *host = m_w->standardControl(QStringLiteral("Overlays"));
+    QVERIFY2(host, "Overlays is item 18 of the standard toolbar and is not on it");
+    auto *button = host->findChild<QAbstractButton *>();
+    QVERIFY(button);
+
+    // ------------------------------------------------ the button turns it on ---
+    button->click();
+    qApp->processEvents();
+    QVERIFY2(d.exportOverlay.visible, "the Overlays button did not turn the Export Overlay on");
+    QVERIFY2(!d.printOverlay.visible, "the button turned on the overlay the arrow is for");
+    // Never placed, so it starts as the page — an overlay that first appeared
+    // as a dot in the corner would be a control nobody could find.
+    QCOMPARE(canvas->overlayRect(Editor::OverlayKind::Export), d.page()->rect());
+    QVERIFY2(m_w->editor()->undoStack()->count() == 0,
+             "showing an overlay made an undo entry");
+
+    // ------------------------------------------------- dragged by its middle ---
+    const QRectF before = canvas->overlayRect(Editor::OverlayKind::Export);
+    const QPoint from = canvas->viewport().docToScreen(before.center()).toPoint();
+    const QPoint to = from + QPoint(40, 25);
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(from), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(to), Qt::NoButton, Qt::LeftButton,
+             Qt::AltModifier);
+    // Mid-drag the document still holds the old rectangle: one gesture, one
+    // entry, told once on release.
+    QCOMPARE(d.exportOverlay.rect, QRectF());
+    QVERIFY(canvas->overlayDragActive());
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(to), Qt::LeftButton,
+             Qt::NoButton, Qt::AltModifier);
+
+    QCOMPARE(m_w->editor()->undoStack()->count(), 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Export Overlay"));
+    const QRectF moved = d.exportOverlay.rect;
+    QVERIFY2(!moved.isNull(), "the drag left no rectangle behind");
+    QVERIFY2(qAbs(moved.width() - before.width()) < 1.0
+                     && qAbs(moved.height() - before.height()) < 1.0,
+             "dragging the middle resized the overlay");
+    const QPointF delta = canvas->viewport().screenToDoc(QPointF(to))
+            - canvas->viewport().screenToDoc(QPointF(from));
+    QVERIFY2(QLineF(moved.center(), before.center() + delta).length() < 1.5,
+             "the overlay did not follow the drag");
+
+    // ------------------------------------------------ resized by a handle ---
+    const QPointF corner = canvas->viewport().docToScreen(moved.bottomRight());
+    const QPoint grab(int(corner.x()), int(corner.y()));
+    const QPoint pull = grab - QPoint(60, 40);
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(grab), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(pull), Qt::NoButton, Qt::LeftButton,
+             Qt::AltModifier);
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(pull), Qt::LeftButton,
+             Qt::NoButton, Qt::AltModifier);
+    const QRectF resized = d.exportOverlay.rect;
+    QVERIFY2(resized.width() < moved.width() - 30 && resized.height() < moved.height() - 20,
+             qPrintable(QStringLiteral("the handle did not resize: %1x%2 -> %3x%4")
+                                .arg(moved.width())
+                                .arg(moved.height())
+                                .arg(resized.width())
+                                .arg(resized.height())));
+    // The opposite corner stayed put, which is what a resize means.
+    QVERIFY2(QLineF(resized.topLeft(), moved.topLeft()).length() < 1.5,
+             "resizing from the bottom-right moved the top-left");
+    QCOMPARE(m_w->editor()->undoStack()->count(), 2);
+    // The only picture of an overlay there can be: it is off by default and
+    // nothing on a command line turns it on, so a photograph of the launched
+    // application cannot show one. This frame is the canvas drawing it after
+    // the two drags above.
+    shot(m_w, QStringLiteral("10-export-overlay"));
+
+    // ------------------------------- off and on again keeps the region ---
+    button->click();
+    qApp->processEvents();
+    QVERIFY(!d.exportOverlay.visible);
+    button->click();
+    qApp->processEvents();
+    QVERIFY2(d.exportOverlay.visible, "the button would not turn the overlay back on");
+    QCOMPARE(d.exportOverlay.rect, resized);
+    QVERIFY2(canvas->overlayRect(Editor::OverlayKind::Export) != d.page()->rect(),
+             "turning the overlay off and on again handed back the page");
+
+    // ------------------------------------------- the export reads it ---
+    // The reason the overlay exists at all. The dialog is intercepted and
+    // asked what region it was opened with.
+    const auto old = m_w->studioRunner;
+    QRectF offered;
+    m_w->studioRunner = [&offered](QDialog *dlg) {
+        auto *ex = qobject_cast<ExportPictureDialog *>(dlg);
+        if (!ex)
+            return false;
+        offered = ex->options().region;
+        return false; // Close, not Export: this case is about the region
+    };
+    m_w->exportPicture();
+    m_w->studioRunner = old;
+    QVERIFY2(offered == resized,
+             qPrintable(QStringLiteral("Export opened on %1,%2 %3x%4, wanted the overlay's "
+                                       "%5,%6 %7x%8")
+                                .arg(offered.x()).arg(offered.y())
+                                .arg(offered.width()).arg(offered.height())
+                                .arg(resized.x()).arg(resized.y())
+                                .arg(resized.width()).arg(resized.height())));
+
+    // ------------------------------------- the arrow chooses the other one ---
+    QMenu *menu = m_w->overlaysMenu();
+    QVERIFY(menu);
+    QStringList labels;
+    for (QAction *a : menu->actions())
+        labels << a->text().remove(QLatin1Char('&'));
+    QCOMPARE(labels, QStringList({QStringLiteral("Export Overlay"),
+                                  QStringLiteral("Print Overlay")}));
+    QVERIFY2(menu->actions().first()->isChecked(),
+             "the arrow menu does not show the overlay that is on");
+    menu->actions().at(1)->trigger();
+    qApp->processEvents();
+    QVERIFY(d.printOverlay.visible);
+    QVERIFY2(d.exportOverlay.visible, "choosing the Print Overlay turned the other one off");
+
+    // §7.1 #8's drop is the same state, not a second copy of it.
+    m_w->selectTool(QStringLiteral("pointer"));
+    qApp->processEvents();
+    if (auto *drop = qobject_cast<QComboBox *>(
+                m_w->contextToolbar()->control(QStringLiteral("Overlays")))) {
+        QCOMPARE(drop->currentText(), QStringLiteral("Export Overlay"));
+        drop->setCurrentText(QStringLiteral("None"));
+        qApp->processEvents();
+        QVERIFY2(!d.exportOverlay.visible && !d.printOverlay.visible,
+                 "the Pointer row's None left an overlay on");
+        QVERIFY2(!button->isChecked(), "the toolbar button and the row's drop disagree");
+    } else {
+        QFAIL("§7.1 #8's Overlays drop is in the spec but not on the row");
+    }
 
     reset();
 }

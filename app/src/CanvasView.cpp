@@ -715,6 +715,9 @@ void CanvasView::paintEvent(QPaintEvent *)
     }
 
     paintSlideCameras(&p); // 9 — chrome
+    // §4 item 18, chrome for the same reason the slide cameras are: an export
+    // region must never end up inside the picture it is aiming.
+    paintOverlays(&p);      // 9 — chrome
     paintTextFurniture(&p); // 9 — chrome, so it never reaches an export
     paintObjectBar(&p);     // 9 — chrome
     paintToolOverlay(&p); // 9
@@ -1040,6 +1043,128 @@ void CanvasView::setGuidePreview(bool active, bool vertical, qreal at, int exist
     m_guidePreviewAt = at;
     m_guideDragged = active ? existing : 0;
     update();
+}
+
+// --------------------------------------------------- overlays (§4 #18) ---
+
+QRectF CanvasView::overlayRect(Editor::OverlayKind kind) const
+{
+    const Document &d = m_editor->doc();
+    const Overlay &ov = kind == Editor::OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+    if (!ov.rect.isNull())
+        return ov.rect;
+    // Never placed: the page is the first answer, because an overlay that
+    // appeared as a dot in the corner is a control nobody can find.
+    const Page *page = d.page();
+    return page ? QRectF(0, 0, page->width, page->height) : QRectF();
+}
+
+QPointF CanvasView::overlayHandlePos(const QRectF &r, Handles::Kind k)
+{
+    switch (k) {
+    case Handles::Kind::NW: return r.topLeft();
+    case Handles::Kind::N:  return QPointF(r.center().x(), r.top());
+    case Handles::Kind::NE: return r.topRight();
+    case Handles::Kind::E:  return QPointF(r.right(), r.center().y());
+    case Handles::Kind::SE: return r.bottomRight();
+    case Handles::Kind::S:  return QPointF(r.center().x(), r.bottom());
+    case Handles::Kind::SW: return r.bottomLeft();
+    case Handles::Kind::W:  return QPointF(r.left(), r.center().y());
+    default: return QPointF();
+    }
+}
+
+QRectF CanvasView::resizedBy(const QRectF &rect, Handles::Kind handle, QPointF to)
+{
+    QRectF r = rect;
+    switch (handle) {
+    case Handles::Kind::NW: r.setTopLeft(to); break;
+    case Handles::Kind::N:  r.setTop(to.y()); break;
+    case Handles::Kind::NE: r.setTopRight(to); break;
+    case Handles::Kind::E:  r.setRight(to.x()); break;
+    case Handles::Kind::SE: r.setBottomRight(to); break;
+    case Handles::Kind::S:  r.setBottom(to.y()); break;
+    case Handles::Kind::SW: r.setBottomLeft(to); break;
+    case Handles::Kind::W:  r.setLeft(to.x()); break;
+    default: break;
+    }
+    // Dragging an edge past its opposite flips the rectangle rather than
+    // collapsing it, which is what every other box on this canvas does.
+    return r.normalized();
+}
+
+bool CanvasView::overlayHit(QPointF screenPt, Editor::OverlayKind *kind,
+                            Handles::Kind *handle) const
+{
+    const Document &d = m_editor->doc();
+    // Export first: the arrow calls it "the one people use", so when both are
+    // on and overlapping it is the one a press picks up.
+    const Editor::OverlayKind order[] = {Editor::OverlayKind::Export, Editor::OverlayKind::Print};
+    for (Editor::OverlayKind k : order) {
+        const Overlay &ov = k == Editor::OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+        if (!ov.visible)
+            continue;
+        const QRectF box(screenAt(overlayRect(k).topLeft()), screenAt(overlayRect(k).bottomRight()));
+        static const Handles::Kind kinds[] = {Handles::Kind::NW, Handles::Kind::N,
+                                              Handles::Kind::NE, Handles::Kind::E,
+                                              Handles::Kind::SE, Handles::Kind::S,
+                                              Handles::Kind::SW, Handles::Kind::W};
+        for (Handles::Kind h : kinds) {
+            const QPointF c = overlayHandlePos(box, h);
+            // §12.4's 7px squares, grabbed the way everything else on the
+            // canvas is.
+            if (qAbs(c.x() - screenPt.x()) <= Handles::kHandle / 2.0 + 1
+                && qAbs(c.y() - screenPt.y()) <= Handles::kHandle / 2.0 + 1) {
+                *kind = k;
+                *handle = h;
+                return true;
+            }
+        }
+        if (box.contains(screenPt)) {
+            *kind = k;
+            *handle = Handles::Kind::None; // the middle: a move
+            return true;
+        }
+    }
+    return false;
+}
+
+void CanvasView::paintOverlays(QPainter *p)
+{
+    const Document &d = m_editor->doc();
+    const QColor accent = Tokens::colour(QStringLiteral("accent"));
+    QColor wash = accent;
+    wash.setAlphaF(0.10f);
+
+    const Editor::OverlayKind order[] = {Editor::OverlayKind::Print, Editor::OverlayKind::Export};
+    for (Editor::OverlayKind k : order) {
+        const Overlay &ov = k == Editor::OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+        if (!ov.visible)
+            continue;
+        const QRectF docRect = m_overlayDrag && m_overlayKind == k ? m_overlayLive : overlayRect(k);
+        if (docRect.isNull())
+            continue;
+        const QRectF box(screenAt(docRect.topLeft()), screenAt(docRect.bottomRight()));
+
+        p->save();
+        p->setBrush(wash);
+        p->setPen(QPen(accent, 1, Qt::DashLine));
+        p->drawRect(box);
+
+        // The eight handles, drawn from the same function the press hits.
+        p->setBrush(Tokens::colour(QStringLiteral("handle-fill")));
+        p->setPen(QPen(accent, 1));
+        static const Handles::Kind kinds[] = {Handles::Kind::NW, Handles::Kind::N,
+                                              Handles::Kind::NE, Handles::Kind::E,
+                                              Handles::Kind::SE, Handles::Kind::S,
+                                              Handles::Kind::SW, Handles::Kind::W};
+        const qreal h = Handles::kHandle;
+        for (Handles::Kind kind : kinds) {
+            const QPointF c = overlayHandlePos(box, kind);
+            p->drawRect(QRectF(c.x() - h / 2, c.y() - h / 2, h, h));
+        }
+        p->restore();
+    }
 }
 
 qreal CanvasView::snapGuide(bool vertical, QPointF docPt, bool suspended) const
@@ -1426,6 +1551,27 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         }
     }
 
+    // §4 item 18's overlay, ahead of the guide and of selection: it is chrome
+    // drawn over the page, so a press that landed on it is a press on it and
+    // not on the artwork underneath. Only with the Pointer, like the guide.
+    if (e->button() == Qt::LeftButton && m_mode == Mode::Select && !m_spaceDown) {
+        Editor::OverlayKind kind = Editor::OverlayKind::Export;
+        Handles::Kind handle = Handles::Kind::None;
+        if (overlayHit(pos, &kind, &handle)) {
+            m_overlayDrag = true;
+            m_overlayKind = kind;
+            m_overlayHandle = handle;
+            m_overlayLive = overlayRect(kind);
+            m_overlayGrab = doc;
+            m_drag = handle == Handles::Kind::None ? Drag::OverlayMove : Drag::OverlayScale;
+            hint(kind == Editor::OverlayKind::Export
+                         ? QStringLiteral("Export Overlay — drag to aim it, handles resize")
+                         : QStringLiteral("Print Overlay — drag to aim it, handles resize"));
+            update();
+            return;
+        }
+    }
+
     // §12.1: a guide is grabbed with the Pointer, ahead of selection, because
     // a press within four pixels of a guide line is a press on the guide and
     // not on whatever happens to be behind it. Only the Pointer: every other
@@ -1798,6 +1944,28 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         update();
         return;
     }
+    case Drag::OverlayMove: {
+        // Snapped by its own corners, like any other box on the page, and the
+        // document hears about it once, on release.
+        const QPointF delta = doc - m_overlayGrab;
+        QRectF moved = overlayRect(m_overlayKind).translated(delta);
+        if (!noSnap) {
+            Snapping::Result info;
+            moved.translate(Snapping::snapBox(m_editor->doc(), m_vp, moved, {}, &info));
+            m_snap = info;
+        } else {
+            m_snap = Snapping::Result{};
+        }
+        m_overlayLive = moved;
+        update();
+        return;
+    }
+    case Drag::OverlayScale: {
+        const QPointF to = noSnap ? doc : Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
+        m_overlayLive = resizedBy(overlayRect(m_overlayKind), m_overlayHandle, to);
+        update();
+        return;
+    }
     case Drag::GuideMove: {
         // The guide follows the pointer and the document does not hear about
         // it until the release (setGuidePreview).
@@ -2095,6 +2263,22 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
     case Drag::Panning:
         setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::ArrowCursor);
         break;
+
+    case Drag::OverlayMove:
+    case Drag::OverlayScale: {
+        // One call into the Editor for the whole gesture, so it is one undo
+        // entry named for the overlay it moved.
+        const QRectF was = overlayRect(m_overlayKind);
+        m_overlayDrag = false;
+        // A drag that collapsed the box to nothing is a drag that lost the
+        // region: refuse it rather than storing a rectangle with no area.
+        if (m_overlayLive.width() >= 1 && m_overlayLive.height() >= 1
+            && m_overlayLive != was) {
+            m_editor->setOverlay(m_overlayKind, m_overlayLive);
+        }
+        m_overlayHandle = Handles::Kind::None;
+        break;
+    }
 
     case Drag::GuideMove: {
         // §12.1: let go on the canvas and the guide moves; let go off it —

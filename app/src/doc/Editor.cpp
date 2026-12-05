@@ -3692,6 +3692,27 @@ void Editor::removeGuide(int id)
     });
 }
 
+void Editor::setOverlay(OverlayKind kind, const QRectF &rect)
+{
+    apply(kind == OverlayKind::Export ? QStringLiteral("Export Overlay")
+                                      : QStringLiteral("Print Overlay"),
+          QString(), [&](Document &d, QVector<int> &) {
+              Overlay &ov = kind == OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+              ov.rect = rect.normalized();
+          });
+}
+
+void Editor::setOverlayVisible(OverlayKind kind, bool on)
+{
+    Overlay &ov = kind == OverlayKind::Export ? m_state.doc.exportOverlay
+                                              : m_state.doc.printOverlay;
+    if (ov.visible == on)
+        return;
+    ov.visible = on;
+    touch();
+    Q_EMIT changed();
+}
+
 void Editor::setGridVisible(bool on)
 {
     if (m_state.doc.grid.visible == on)

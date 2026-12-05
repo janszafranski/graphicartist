@@ -3546,3 +3546,65 @@ are all there is until somebody saves one. Evidence is
 — all four built-ins, because the shell suite only ever picks the first — and
 `ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument`
 for the two paths through the window.
+
+---
+
+## 34. The overlays, and why they are not layers
+
+§4 item 18 and g. 165: "the region, shown as a bounding box, is actually a
+layer overlay which can be resized, repositioned over the export area and
+shown/hidden". Ours is a rectangle on the document and deliberately **not** a
+layer. A layer would turn up in the Layers panel, in the layer menus and in
+the drawing itself, and an overlay is none of those — it is a thing you aim,
+not a thing you draw on.
+
+There are two, one per item on the control's arrow menu, and nothing
+distinguishes them except who reads them:
+
+| Overlay | Read by | As |
+| --- | --- | --- |
+| Export Overlay | `File ▸ Export ▸ Picture…` | `PictureExport::Area::SelectedArea`'s region |
+| Print Overlay | `Print…` and `Publish PDF…` | `Print::Range::Overlay` |
+
+### 34.1 `visible` and `rect` are two fields on purpose
+
+```json
+"exportOverlay": { "visible": true, "rect": [120, 80, 400, 300] }
+```
+
+The rectangle outlives the switch. Turning an overlay off and on again has to
+bring back the region you set, not the page — otherwise every trip through the
+menu throws away the aiming, which is the only work the feature asks of
+anybody. So `rect` is written whether or not `visible` is set, and a null rect
+means "never placed", for which the page is the first answer. An overlay that
+first appeared as a dot in the corner would be a control nobody could find.
+
+The two fields also sit in different rows of §24.1's table. Moving the
+rectangle is an **edit** — one undo entry, told once on release, by the same
+preview mechanism as a guide (§24.2) — while showing or hiding it is an
+**aid**: no undo entry, because Ctrl+Z after turning an overlay on should undo
+your last edit and not the turn, but dirty, because it is in the file.
+
+### 34.2 What `Range::Overlay` does to a sheet
+
+`Print::Placement` gained a `source` rectangle: the part of the page that goes
+into the placement's slot, null for the whole page. Every other range leaves it
+null, so nothing else changed shape.
+
+It is on the placement rather than read out of the document inside the painter
+because `sheets()` is the one answer to "what is printed where" — the preview,
+the PDF writer and the paper all ask it, and a painter that consulted the
+document directly would be a second place for that answer to come from. The
+auto-rotate question, the fit and the scale are then all asked about the
+*source* rather than the page, because the source is what will be on the sheet.
+
+`Range::Overlay` prints **one** page, the active one, for the same reason
+`Range::CurrentSelection` prints only the pages the selection is on: the same
+rectangle on page four is not the thing anybody aimed at. With no overlay
+placed it prints the whole page and says so in the job's warnings rather than
+printing nothing.
+
+`Overlay` is appended to the `Range` enum and to the dialog's drop-down in the
+same order, because `PrintOptionsForm` indexes one straight into the other —
+`setHasSelection` disables `Current Selection` by its enum value. A value
+inserted in the middle would renumber every range in every saved job.

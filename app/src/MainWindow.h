@@ -329,6 +329,25 @@ public:
      *  failed. */
     bool restoreLastSession();
 
+    // ------------------------------------------- overlays (§4 item 18) ---
+
+    /** Which overlay is on, as §7.1 #8's drop names it: `None`,
+     *  `Export Overlay` or `Print Overlay`. One state behind two controls —
+     *  the standard toolbar's split and the Pointer row's drop — because two
+     *  controls over one setting that each kept their own answer is two
+     *  answers for somebody to find disagreeing. */
+    QString overlayChoice() const;
+    void setOverlayChoice(const QString &name);
+    /** Put both faces of that one setting back in step with the document —
+     *  after a toggle, and after anything that replaces the document. */
+    void syncOverlayControls();
+
+    /** The standard toolbar's arrow menu, built here rather than from the
+     *  spec's `Values` cell: a standard-toolbar row has no such cell, so the
+     *  two items live in the notes column as prose. Checkable, and in step
+     *  with the document. */
+    QMenu *overlaysMenu();
+
     // ----------------------------------------- rulers and guides (§12.1) ---
 
     /** §12.1's Guides Manager…, from either ruler's context menu: the page's
@@ -624,6 +643,7 @@ private:
     Ruler *m_vRuler = nullptr;
     RulerCorner *m_rulerCorner = nullptr;
     QMenu *m_rulerMenu = nullptr;
+    QMenu *m_overlaysMenu = nullptr;
     /** §12.1's ruler origin, in document pixels. **View** state: it changes
      *  what a number says and moves nothing, so it is neither in the undo
      *  snapshot — sliding the origin is not an edit to undo — nor in the

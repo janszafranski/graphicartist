@@ -90,11 +90,16 @@ QSizeF pageSize(const Document &d, int index)
 /** One page centred in @a slot, scaled per @a o and turned if that fits
  *  better. `fitOnly` is set for the slots of an imposition, where the page has
  *  to fit the slot it was given and the Scale field does not apply. */
-Placement place(const Document &d, int page, const QRectF &slot, const Options &o, bool fitOnly)
+Placement place(const Document &d, int page, const QRectF &slot, const Options &o, bool fitOnly,
+                const QRectF &source = QRectF())
 {
     Placement pl;
     pl.page = page;
-    const QSizeF ps = pageSize(d, page);
+    pl.source = source;
+    // What is being placed is the source region when there is one, so every
+    // line below — the auto-rotate question, the fit, the scale — is asked
+    // about the thing that will actually be on the sheet.
+    const QSizeF ps = source.isNull() ? pageSize(d, page) : source.size();
     if (ps.isEmpty() || slot.isEmpty())
         return pl;
 
@@ -392,6 +397,17 @@ QVector<int> pagesForRange(const Document &d, const Options &o, const QVector<in
     case Range::Pages:
         chosen = parsePageList(o.pages, d.pages.size(), warnings);
         break;
+    case Range::Overlay: {
+        // One page: an overlay is aimed at a place on the drawing, and the
+        // same rectangle on page four is not the thing anybody aimed at.
+        const int at = d.pages.isEmpty() ? -1 : qBound(0, d.activePage, d.pages.size() - 1);
+        if (at >= 0)
+            chosen << at;
+        if (d.printOverlay.rect.isNull() && warnings)
+            *warnings << QStringLiteral("the Print Overlay has not been placed, so the whole "
+                                        "page is printed");
+        break;
+    }
     case Range::CurrentSelection: {
         // The pages the selected objects are actually on — which for one
         // selection is one page, and for a multi-page selection is all of them.
@@ -442,8 +458,9 @@ QVector<Sheet> sheets(const Document &d, const Options &o, const QVector<int> &p
 
     switch (o.imposition) {
     case Imposition::None: {
+        const QRectF crop = o.range == Range::Overlay ? d.printOverlay.rect : QRectF();
         for (int page : pages) {
-            const Placement pl = place(d, page, area, o, false);
+            const Placement pl = place(d, page, area, o, false, crop);
             if (!o.tile || pl.rect.isEmpty()
                 || (pl.rect.width() <= area.width() + 0.5
                     && pl.rect.height() <= area.height() + 0.5)) {
@@ -602,12 +619,18 @@ void paintSheet(QPainter *p, const Document &d, const Sheet &s, const Options &o
             continue;
         const Page &src = d.pages.at(pl.page);
         const Page page = onlySelected.isEmpty() ? src : onlyThese(src, onlySelected);
-        const qreal sx = pl.rect.width() / qMax(1e-6, src.width);
-        const qreal sy = pl.rect.height() / qMax(1e-6, src.height);
+        // What goes on the sheet is the placement's source region, or the
+        // whole page when it has none — §4 item 18's Print Overlay is the only
+        // thing that sets one.
+        const QRectF from = pl.source.isNull() ? QRectF(0, 0, src.width, src.height) : pl.source;
+        const qreal sx = pl.rect.width() / qMax(1e-6, from.width());
+        const qreal sy = pl.rect.height() / qMax(1e-6, from.height());
 
-        // page space -> sheet space -> the turn about the slot -> the device.
+        // page space -> the source's own corner -> sheet space -> the turn
+        // about the slot -> the device.
         const QTransform intoSheet =
-                Geom::mul(Geom::translate(pl.rect.x(), pl.rect.y()), Geom::scale(sx, sy));
+                Geom::mul(Geom::translate(pl.rect.x(), pl.rect.y()),
+                          Geom::mul(Geom::scale(sx, sy), Geom::translate(-from.x(), -from.y())));
         const QTransform turned = qFuzzyIsNull(pl.rotation)
                 ? intoSheet
                 : Geom::mul(Geom::about(Geom::rotate(pl.rotation), pl.rect.center()), intoSheet);
@@ -617,7 +640,7 @@ void paintSheet(QPainter *p, const Document &d, const Sheet &s, const Options &o
         // Clip to the page's own box: artwork hanging off the page is not
         // printed, and on an imposition it must not spill into the next panel.
         p->setWorldTransform(dev, true);
-        p->setClipRect(QRectF(0, 0, src.width, src.height), Qt::IntersectClip);
+        p->setClipRect(from, Qt::IntersectClip);
         p->setWorldTransform(QTransform(), false);
 
         if (o.flattenTransparency && usesTransparency(d, page)) {
@@ -625,18 +648,22 @@ void paintSheet(QPainter *p, const Document &d, const Sheet &s, const Options &o
             // as one image at rasterDpi. Flattening is visible, not silent:
             // publishPdf() reports every page this happened to.
             const qreal k = o.rasterDpi / 96.0;
-            const int w = qMax(1, qRound(src.width * k));
-            const int h = qMax(1, qRound(src.height * k));
+            const int w = qMax(1, qRound(from.width() * k));
+            const int h = qMax(1, qRound(from.height() * k));
             QImage img(w, h, QImage::Format_RGB32);
             img.fill(Qt::white);
             QPainter ip(&img);
             ip.setRenderHint(QPainter::Antialiasing, true);
             ip.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            Scene::paintPage(&ip, d, page, Geom::scale(k, k));
+            // The region, not the page: the image is the size of `from`, so
+            // the page is drawn into it shifted by the region's own corner.
+            Scene::paintPage(&ip, d, page,
+                             Geom::mul(Geom::scale(k, k),
+                                       Geom::translate(-from.x(), -from.y())));
             ip.end();
             p->setWorldTransform(dev, true);
             p->setRenderHint(QPainter::SmoothPixmapTransform, true);
-            p->drawImage(QRectF(0, 0, src.width, src.height), img);
+            p->drawImage(from, img);
         } else {
             Scene::paintPage(p, d, page, dev);
         }

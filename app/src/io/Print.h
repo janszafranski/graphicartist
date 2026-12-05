@@ -23,8 +23,14 @@ class QPrinter;
 // question and cannot disagree about the answer (FORMATS §22.1).
 namespace Print {
 
-/** g. 160 step 5: what the range drop-down offers. */
-enum class Range { EntireDrawing, CurrentPage, Pages, CurrentSelection };
+/** g. 160 step 5: what the range drop-down offers.
+ *
+ *  `Overlay` is §4 item 18's Print Overlay — the current page cropped to the
+ *  rectangle that overlay is aimed at, which is what makes the overlay a
+ *  control and not a drawing. Appended rather than inserted: PrintUi indexes
+ *  this enum straight into its combo, so a value in the middle would silently
+ *  renumber every range in every saved job. */
+enum class Range { EntireDrawing, CurrentPage, Pages, CurrentSelection, Overlay };
 
 /** g. 160's Include drop-down, which narrows whatever the range chose. */
 enum class Include { All, Odd, Even };
@@ -100,6 +106,12 @@ struct Placement
     int page = -1; // index into Document::pages
     QRectF rect;   // on the sheet, document pixels from the sheet's top-left
     qreal rotation = 0;
+    /** The part of the page that goes into `rect`, in page coordinates. Null
+     *  means the whole page, which is every range but Range::Overlay. It is on
+     *  the placement rather than read from the document in the painter so that
+     *  `sheets()` stays the one answer to "what is printed where" — the
+     *  preview, the PDF and the paper all read this. */
+    QRectF source;
 };
 
 struct Sheet

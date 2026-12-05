@@ -777,6 +777,18 @@ public:
      *  hand back rows it invented without minting ids of its own. */
     void setGuides(const QVector<Doc::Guide> &guides);
 
+    /** §4 item 18's two overlays (g. 165). Which one a call is about. */
+    enum class OverlayKind { Export, Print };
+
+    /** Where an overlay sits. **Artwork-grade**: it is a rectangle somebody
+     *  aimed and it is in the file, so moving it is an edit and one undo
+     *  entry, told once on release like a guide (FORMATS §24.2). */
+    void setOverlay(OverlayKind kind, const QRectF &rect);
+    /** Whether it is on the page. An aid and not an edit, so no undo entry —
+     *  the same row of FORMATS §24.1's table as the grid and the guides
+     *  switch, and dirty for the same reason: it is written to the file. */
+    void setOverlayVisible(OverlayKind kind, bool on);
+
     /** Drawing aids and measurement: saved in the file, so each one marks the
      *  document dirty (touch()), but none of them is an edit to the artwork and
      *  none makes an undo entry. */

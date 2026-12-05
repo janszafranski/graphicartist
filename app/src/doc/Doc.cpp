@@ -1130,7 +1130,9 @@ bool Document::operator==(const Document &o) const
 {
     return schema == o.schema && title == o.title && units == o.units
             && drawingScale == o.drawingScale && activePage == o.activePage && grid == o.grid
-            && snap == o.snap && guidesVisible == o.guidesVisible && nextId == o.nextId
+            && snap == o.snap && guidesVisible == o.guidesVisible
+            && exportOverlay == o.exportOverlay && printOverlay == o.printOverlay
+            && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
             && brushes == o.brushes && mode == o.mode && anim == o.anim

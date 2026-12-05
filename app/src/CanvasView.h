@@ -144,6 +144,16 @@ public:
     /** The guide under @a screenPt — within §12.4's grab distance — or 0. */
     int guideAt(QPointF screenPt) const;
 
+    // --------------------------------------------- §4 item 18's overlays ---
+
+    /** Where an overlay actually sits, which is its own rect once it has one
+     *  and the page until then: an overlay that first appeared as a dot in
+     *  the corner would be a control nobody could find. */
+    QRectF overlayRect(Editor::OverlayKind kind) const;
+    /** The overlay being dragged, drawn in place of the document's own while
+     *  the gesture is live — same reason as setGuidePreview. */
+    bool overlayDragActive() const { return m_overlayDrag; }
+
     /** Where a guide dragged to @a docPt should actually land, on its own axis
      *  only — a vertical guide has no y to catch on. One definition, because
      *  the window asks it for a guide coming off a ruler and the canvas asks
@@ -446,7 +456,12 @@ private:
         WarpOrbit,
         /** §12.1: an existing guide, carried on the canvas. Drawn as a preview
          *  until it is let go — see setGuidePreview. */
-        GuideMove
+        GuideMove,
+        /** §4 item 18: an overlay dragged by its middle, or resized by one of
+         *  its eight handles. One undo entry per gesture, for the same reason
+         *  and by the same means as GuideMove. */
+        OverlayMove,
+        OverlayScale
     };
 
 
@@ -465,6 +480,21 @@ private:
     void paintSlideCameras(QPainter *p);
     /** §9's on-canvas object bar under the selection. */
     void paintObjectBar(QPainter *p);
+    /** §4 item 18's overlays, each in `--accent` with a dashed edge and a 10%
+     *  wash — deliberately not what a selection looks like, because an export
+     *  region is a thing you *aim* and a box that looked selected would invite
+     *  the delete key. */
+    void paintOverlays(QPainter *p);
+    /** The overlay under @a screenPt and which of its handles, if any. Returns
+     *  false when the press is on neither. */
+    bool overlayHit(QPointF screenPt, Editor::OverlayKind *kind, Handles::Kind *handle) const;
+    /** One overlay's eight handle centres in screen space, by §7's kinds. One
+     *  definition, read by the paint and by the press, so a handle can never
+     *  be drawn where it cannot be grabbed. */
+    static QPointF overlayHandlePos(const QRectF &screenRect, Handles::Kind k);
+    /** @a rect with @a handle dragged to @a to, keeping the opposite corner
+     *  still. */
+    static QRectF resizedBy(const QRectF &rect, Handles::Kind handle, QPointF to);
 
     /** §H: the single selected object whose warp has handles, or 0. */
     int warpTarget() const;
@@ -530,6 +560,13 @@ private:
     bool m_guidePreviewVertical = true;
     qreal m_guidePreviewAt = 0;
     int m_guideDragged = 0;
+    /** §4 item 18's drag, held here until the release for the same reason the
+     *  guide's is: one gesture, one undo entry, with the right text on it. */
+    bool m_overlayDrag = false;
+    Editor::OverlayKind m_overlayKind = Editor::OverlayKind::Export;
+    Handles::Kind m_overlayHandle = Handles::Kind::None;
+    QRectF m_overlayLive;   // document pixels, as the drag currently has it
+    QPointF m_overlayGrab;  // the document point the press landed on
     bool m_fitPending = true;
 
     QString m_toolId;

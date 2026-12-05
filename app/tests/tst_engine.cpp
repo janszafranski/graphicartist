@@ -536,6 +536,7 @@ private slots:
     void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
     void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
     void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
+    void anOverlayIsAimedAndKeptAndCropsWhatIsPrinted();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -9265,6 +9266,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              g.at = 111;
              e.setGuides({g});
          }},
+        // §4 item 18. The rectangle is artwork — somebody aimed it and it is
+        // in the file — and whether it is *shown* is an aid, like the grid.
+        {"setOverlay", Undoable,
+         [](Editor &e) { e.setOverlay(Editor::OverlayKind::Export, QRectF(10, 20, 120, 80)); }},
+        {"setOverlayVisible", DirtyOnly,
+         [](Editor &e) { e.setOverlayVisible(Editor::OverlayKind::Print, true); }},
         {"setGridVisible", DirtyOnly, [](Editor &e) { e.setGridVisible(true); }},
         {"setGuidesVisible", DirtyOnly, [](Editor &e) { e.setGuidesVisible(false); }},
         {"setSnap", DirtyOnly,
@@ -10070,6 +10077,126 @@ void EngineTest::aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnc
     // marks the document dirty. §K's census is where that is proved for every
     // mutator; this is the one line of it these four need.
     QVERIFY(e.isDirty());
+}
+
+
+// §4 item 18's overlays, from the engine's side: the two fields, the round
+// trip, and the one thing that makes the Print Overlay a control rather than
+// a drawing — that something reads it.
+//
+// The property worth most here is that `rect` outlives `visible`. Turning an
+// overlay off and on again has to bring back the region you aimed at, and
+// nothing on screen tells you it has not: the box reappears either way, on the
+// page instead of where you put it, and you only find out when the export is
+// wrong.
+void EngineTest::anOverlayIsAimedAndKeptAndCropsWhatIsPrinted()
+{
+    Editor e;
+    e.reset(Document::blank());
+    QVERIFY(!e.doc().exportOverlay.visible);
+    QVERIFY(e.doc().exportOverlay.rect.isNull());
+
+    // ------------------------------------- showing is an aid, aiming is an edit ---
+    e.setOverlayVisible(Editor::OverlayKind::Export, true);
+    QVERIFY(e.doc().exportOverlay.visible);
+    QVERIFY2(e.undoStack()->count() == 0,
+             "showing an overlay made an undo entry; Ctrl+Z should undo the last edit");
+    QVERIFY2(e.isDirty(), "showing an overlay is written to the file and must mark it dirty");
+
+    const QRectF aimed(120, 80, 400, 300);
+    e.setOverlay(Editor::OverlayKind::Export, aimed);
+    QCOMPARE(e.doc().exportOverlay.rect, aimed);
+    QCOMPARE(e.undoStack()->count(), 1);
+    QCOMPARE(e.undoStack()->undoText(), QStringLiteral("Export Overlay"));
+
+    // ...and the aiming survives being turned off and on again, which is the
+    // whole reason visible and rect are two fields.
+    e.setOverlayVisible(Editor::OverlayKind::Export, false);
+    e.setOverlayVisible(Editor::OverlayKind::Export, true);
+    QCOMPARE(e.doc().exportOverlay.rect, aimed);
+
+    // The two overlays are independent: the print one is untouched by all of
+    // the above, which is what makes them two items rather than one.
+    QVERIFY(!e.doc().printOverlay.visible);
+    QVERIFY(e.doc().printOverlay.rect.isNull());
+
+    // A drag that normalises: handles are dragged past their opposite edge all
+    // the time, and a stored rectangle with a negative width is a rectangle
+    // every reader of it has to defend against.
+    e.setOverlay(Editor::OverlayKind::Print, QRectF(QPointF(300, 400), QPointF(100, 200)));
+    QCOMPARE(e.doc().printOverlay.rect, QRectF(100, 200, 200, 200));
+
+    // ------------------------------------------------------- the round trip ---
+    QString error;
+    QVector<int> sel;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(e.doc(), {}), &back, &sel, &error), qPrintable(error));
+    QCOMPARE(back.exportOverlay.visible, true);
+    QCOMPARE(back.exportOverlay.rect, aimed);
+    QCOMPARE(back.printOverlay.visible, false);
+    // Written even though it is hidden — that is the point.
+    QCOMPARE(back.printOverlay.rect, QRectF(100, 200, 200, 200));
+
+    // A document that has never had an overlay reads back with null rects
+    // rather than a zero-sized rectangle at the origin, which would be a
+    // region somebody could neither see nor use.
+    Document plainBack;
+    QVERIFY2(Jai::read(Jai::write(Document::blank(), {}), &plainBack, &sel, &error),
+             qPrintable(error));
+    QVERIFY(plainBack.exportOverlay.rect.isNull());
+    QVERIFY(!plainBack.exportOverlay.visible);
+
+    // --------------------------------- and Print::Range::Overlay reads it ---
+    // The half that makes the Print Overlay a control. Without this the arrow
+    // menu would offer an item that put a rectangle on the page and changed
+    // nothing anywhere else, which is the bug the whole box is about.
+    Document doc = Document::blank();
+    doc.printOverlay.visible = true;
+    doc.printOverlay.rect = QRectF(100, 200, 200, 200);
+
+    Print::Options o;
+    o.range = Print::Range::Overlay;
+    o.scaling = Print::Scaling::ScaleToFit;
+    QStringList warnings;
+    const QVector<int> pages = Print::pagesForRange(doc, o, {}, &warnings);
+    QCOMPARE(pages.size(), 1); // one page: the same rectangle on page four is
+    QCOMPARE(pages.first(), 0); // not the thing anybody aimed at
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+
+    const QVector<Print::Sheet> sheets = Print::sheets(doc, o, pages);
+    QCOMPARE(sheets.size(), 1);
+    QCOMPARE(sheets.first().places.size(), 1);
+    const Print::Placement &pl = sheets.first().places.first();
+    QCOMPARE(pl.source, doc.printOverlay.rect);
+    // Square region, scaled to fit: the placement is square too. Against the
+    // page's own 1:√2 it would not be, which is what says the fit was computed
+    // from the source and not from the page.
+    QVERIFY2(qAbs(pl.rect.width() - pl.rect.height()) < 0.5,
+             qPrintable(QStringLiteral("a square region came out %1 x %2 on the sheet")
+                                .arg(pl.rect.width())
+                                .arg(pl.rect.height())));
+
+    // Every other range leaves the source null, so nothing else changed shape.
+    Print::Options whole;
+    whole.range = Print::Range::CurrentPage;
+    const QVector<Print::Sheet> all =
+            Print::sheets(doc, whole, Print::pagesForRange(doc, whole));
+    QVERIFY(!all.isEmpty() && !all.first().places.isEmpty());
+    QVERIFY2(all.first().places.first().source.isNull(),
+             "a range that is not Overlay set a source rectangle");
+
+    // An overlay nobody has placed prints the whole page and says so, rather
+    // than printing nothing at all.
+    Document unplaced = Document::blank();
+    unplaced.printOverlay.visible = true;
+    QStringList why;
+    const QVector<int> some = Print::pagesForRange(unplaced, o, {}, &why);
+    QCOMPARE(some.size(), 1);
+    QVERIFY2(!why.isEmpty(), "an unplaced Print Overlay printed silently");
+    const QVector<Print::Sheet> fallback = Print::sheets(unplaced, o, some);
+    QVERIFY(!fallback.isEmpty() && !fallback.first().places.isEmpty());
+    QVERIFY2(fallback.first().places.first().source.isNull(),
+             "an unplaced overlay cropped the sheet to nothing");
 }
 
 namespace {

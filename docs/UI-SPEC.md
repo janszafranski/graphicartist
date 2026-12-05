@@ -336,6 +336,30 @@ Items 12–17 duplicate commands available on the Arrange panel and the Arrange
 menu. That duplication is intentional: these are the operations people reach for
 dozens of times an hour.
 
+**Overlays** (item 18) is the one control here that puts something *on the
+page*. g. 165: "the region, shown as a bounding box, is actually a layer
+overlay which can be resized, repositioned over the export area and
+shown/hidden". Ours is a rectangle on the document — not a layer, because a
+layer would appear in the Layers panel and in the drawing, and an overlay is
+neither — and there are two of them, one per menu item:
+
+| Item | What the box means | Who reads it |
+| --- | --- | --- |
+| Export Overlay | the region `Export ▸ Picture…` offers as **Selected area** | `PictureExport::Options::region` |
+| Print Overlay | the region `Print…` and `Publish PDF…` offer as **Overlay area** | `PrintJob::Range::Overlay` |
+
+The button toggles the Export Overlay, which is the one people use; the arrow
+chooses. Either overlay, once on, is dragged by its middle and resized by any
+of its eight handles — §12.4's 7px squares, so it is grabbed the way everything
+else on the canvas is — snapped like any other box, and each drag is one undo
+entry. Turning one off does not forget where it was: the rectangle stays on the
+document, so the next `Overlays ▸ Export Overlay` brings back the region you
+set rather than the page.
+
+It is drawn in `--accent` with a dashed edge and a 10% wash, which is
+deliberately not what a selection looks like: an export region is a thing you
+*aim*, and a box that looked selected would invite the delete key.
+
 ---
 
 ## 5. Drawing toolbar
@@ -1650,13 +1674,17 @@ live preview of the laid-out sheet on the right.
 
 | Dialog | Controls, in order |
 | --- | --- |
-| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
+| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection / Overlay Area) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
 | **Publish PDF** (g. 161) | Profile `drop` (Screen-ready / Professional / PDF/X-1a / PDF/X-1 / PDF/X-3) · Compatibility, read-only, set by the profile · the profile's own note, which says what it does **and what it does not promise** · then Range, Include, Scale and More Options exactly as Print has them · footer: More Options, Cancel, OK |
 
 Range ▸ Current Selection is offered only once something is selected (g. 160).
-The page-list field takes g. 160's "1,3,5" or "2-5" or any combination. The
-preview shows what the profile will actually do, marks and flattening included,
-rather than what the form says on its own.
+Range ▸ **Overlay Area** is §4 item 18's Print Overlay: the current page
+cropped to the rectangle that overlay is aimed at, and one page rather than
+all of them, because the same rectangle on page four is not the thing anybody
+aimed at. With no overlay placed it prints the whole page and says so in the
+job's warnings. The page-list field takes g. 160's "1,3,5" or "2-5" or any
+combination. The preview shows what the profile will actually do, marks and
+flattening included, rather than what the form says on its own.
 
 ---
 
