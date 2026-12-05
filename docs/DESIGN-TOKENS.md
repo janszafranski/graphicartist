@@ -381,7 +381,25 @@ A 2px base with a 4px working rhythm — 4px is too coarse for 22px controls.
 | `--thumb-lg` | 64 | page / frame / slide thumbnail |
 | `--slider-track` | 3 | |
 | `--slider-thumb` | 11 | |
-| `--scrollbar` | 10 | overlay scrollbars, 6px thumb |
+| `--scrollbar` | 10 | overlay scrollbars: the room reserved, at rest and hovered alike |
+| `--scrollbar-inset` | 3 | the strip either side of the thumb at rest, so the thumb is 4px |
+
+A scroll bar is a line until it is pointed at. `--scrollbar` is the room it
+takes and never changes — a bar that grew under the pointer would reflow the
+view it is scrolling — and `--scrollbar-inset` is how much of that room is left
+empty either side of the thumb at rest, which leaves a 4px line. Hovering the
+bar drops the inset and the thumb fills the 10px. Jan, 5 December, across all
+three code bases: *"The scroll bars throughout the new apps seems too wide. Make
+them narrower (possibly practically just lines that grow when hovered over)."*
+
+The inset is **the bar's own padding**, not a margin on the thumb, and that is
+forced rather than chosen. Qt will not carry a widget-level `:hover` into a
+sub-control — `QScrollBar:hover::handle` is not a selector it honours, measured
+on Qt 6.12 — and `QScrollBar::handle:hover` only fires with the pointer inside
+the thumb's own rect, which at 4px wide is a target nobody hits on purpose.
+Padding on the `QScrollBar` rule shrinks the groove the thumb is laid out in,
+and `QScrollBar:…:hover` on the same rule fires anywhere over the bar's full
+width, which is the behaviour the sentence above describes.
 
 Dialogs are the one place that is deliberately not dense. The chrome is packed
 because §§4–9 put thirty controls in a 32px row; a dialog has six controls and

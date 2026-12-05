@@ -461,23 +461,42 @@ QLabel#placeholder {
   font-size: %{type-small-size}px;
 }
 
+/* A line until it is pointed at (tokens §5.2). The bar's extent is
+ * %{scrollbar} whatever state it is in — a bar that grew under the pointer
+ * would reflow the view it scrolls — and the padding is what makes the thumb a
+ * 4px line at rest: it shrinks the groove the thumb is laid out in, and the
+ * bar's own hover, which fires anywhere over its full width, drops it again.
+ * The padding is here rather than as a margin on the handle because Qt will not
+ * carry a widget-level :hover into a sub-control, and the handle's own :hover
+ * needs the pointer inside a 4px rect.
+ *
+ * %{radius-sm} is 3, and Qt drops a radius above half the box rather than
+ * clamping it, so the 4px thumb comes out square-ended and the hovered 10px one
+ * rounded. That is left as it is: at 4px across, a cap is a pixel. */
 QScrollBar:vertical {
   background: transparent;
   width: %{scrollbar}px;
   margin: 0;
+  padding: 0 %{scrollbar-inset}px;
 }
 
 QScrollBar:horizontal {
   background: transparent;
   height: %{scrollbar}px;
   margin: 0;
+  padding: %{scrollbar-inset}px 0;
+}
+
+QScrollBar:vertical:hover,
+QScrollBar:horizontal:hover {
+  padding: 0;
 }
 
 QScrollBar::handle:vertical,
 QScrollBar::handle:horizontal {
   background: %{border-strong};
   border-radius: %{radius-sm}px;
-  margin: 2px;
+  margin: 0;
 }
 
 QScrollBar::handle:vertical {
