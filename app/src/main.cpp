@@ -271,7 +271,8 @@ int main(int argc, char **argv)
     parser.addOption(panelOpt);
     parser.addOption(pathsOpt);
     parser.addPositionalArgument(QStringLiteral("file"),
-                                 QStringLiteral("The document --export reads: a .jai or an SVG."),
+                                 QStringLiteral("A document to open, or the one --export reads: "
+                                                "a .jai or an SVG."),
                                  QStringLiteral("[file]"));
     parser.process(app);
 
@@ -447,22 +448,51 @@ int main(int argc, char **argv)
         window.bottomDock()->setCollapsed(false);
     if (parser.isSet(frameOpt))
         window.editor()->setActivePage(parser.value(frameOpt).toInt() - 1);
+
+    // A document named on the command line — which is also what the desktop
+    // entry's %f hands over, and the reason the entry may now carry one
+    // (JAN-263). Until this existed the argument was registered and then only
+    // read by --export, so a GUI launch parsed the path and dropped it: a
+    // double-click opened an empty page, which is why install.sh wrote no %f
+    // and no MimeType.
+    //
+    // Here, for the same reason --sample is here: openFile fits the page to
+    // the canvas and the canvas has no size until the window is laid out.
+    // Before recovery and the Startup Assistant, because both of those decide
+    // what they do based on whether the window already has a document in it.
+    const QStringList toOpen = parser.positionalArguments();
+    if (toOpen.size() > 1) {
+        err() << QStringLiteral("one document opens in one window; %1 were named\n")
+                         .arg(toOpen.size())
+              << Qt::flush;
+        return 2;
+    }
+    // Not fatal when it fails: openFile has already said why in a dialog, and
+    // an empty window someone can use beats an application that exits on a
+    // double-click.
+    const bool openedFile = !toOpen.isEmpty() && window.openFile(toOpen.first());
+
     // §K: work left behind by a session that stopped without closing. After
     // the window is up and before anything is drawn in it, and silent on an
     // ordinary start because there is nothing to offer. Not under
     // --screenshot or --measure: those are not someone sitting down to work,
-    // and a modal over the shot is not a shot of the application.
+    // and a modal over the shot is not a shot of the application. Not when a
+    // document was just opened either: offering to replace the file someone
+    // double-clicked with an autosave of something else is the same harm the
+    // Startup Assistant is kept back for, and the snapshot is left alone, so
+    // the next plain launch still offers it.
     const bool unattended =
             parser.isSet(shotOpt) || parser.isSet(measureOpt) || parser.isSet(reportOpt);
-    const int recovered = unattended ? 0 : window.offerRecovery();
+    const int recovered = (unattended || openedFile) ? 0 : window.offerRecovery();
 
     // §3's Startup Assistant, last of the three things that can be in front of
     // a new window. Not under the unattended switches, for the reason above;
     // not when --sample put a drawing in the window, since there is nothing
     // left to start; and **not when something was just recovered**, because
     // offering to start a new drawing over work the application has only this
-    // second handed back is the one place a launcher could do real harm.
-    if (!unattended && recovered == 0 && !parser.isSet(sampleOpt))
+    // second handed back is the one place a launcher could do real harm. Not
+    // over an opened document, for that same reason.
+    if (!unattended && recovered == 0 && !openedFile && !parser.isSet(sampleOpt))
         window.offerStartScreen();
 
     if (parser.isSet(panelOpt) && !window.studio()->showPanel(parser.value(panelOpt))) {
