@@ -22,7 +22,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 source_dir="tools/githooks"
-hooks_dir="$(git rev-parse --path-format=absolute --git-common-dir)/hooks"
+common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+hooks_dir="$common_dir/hooks"
+helper_target="$common_dir/paperclip-claim-paths.sh"
 marker='# installed by tools/install-githooks.sh from'
 
 force=0
@@ -57,6 +59,13 @@ if [ "$mode" = status ]; then
     done
     exit 0
 fi
+
+# The hook's advice names tools/claim-paths.sh, which does not exist in a
+# checkout whose branch predates it — and the shared tree that needs the guard
+# most is usually on some other branch. Keep a copy beside the registry so the
+# advice resolves from anywhere in the repository.
+mkdir -p -- "$(dirname "$helper_target")"
+install -m 755 -- tools/claim-paths.sh "$helper_target"
 
 mkdir -p -- "$hooks_dir"
 for source in "$source_dir"/*; do

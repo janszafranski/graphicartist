@@ -36,8 +36,17 @@ for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; 
     [ -e "$git_dir/$state" ] && exit 0
 done
 
-claims_dir="$(git rev-parse --path-format=absolute --git-common-dir)/paperclip-claims"
+common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+claims_dir="$common_dir/paperclip-claims"
 [ -d "$claims_dir" ] || exit 0
+
+# What to tell the reader to run. `tools/claim-paths.sh` is the answer in a
+# checkout whose branch has it; the installed copy beside the registry is the
+# answer in one whose branch does not, and that is the shared tree more often
+# than not. Advice that names a file the reader does not have is worse than no
+# advice, because it reads as the guard being broken.
+claim_cmd="tools/claim-paths.sh"
+[ -x "$(git rev-parse --show-toplevel)/$claim_cmd" ] || claim_cmd="$common_dir/paperclip-claim-paths.sh"
 
 stale_after="${GRAPHICARTIST_CLAIM_TTL_HOURS:-8}"
 
@@ -103,11 +112,13 @@ neither of you would see it.
 
     git restore --staged <path>        leave their file out of this commit
     git add -p <path>                  or take only your own hunks
-    tools/claim-paths.sh --list        who holds what, and since when
-
-If that run has finished and its claim is stale, see
-GRAPHICARTIST_CLAIM_TTL_HOURS. If you are certain, override with
-GRAPHICARTIST_SKIP_CLAIM_CHECK=1 — and say in the commit message why.
+EOF
+    printf '    %s --list\n\n' "$claim_cmd" >&2
+    cat >&2 <<'EOF'
+That last one says who holds what, and since when. If that run has finished and
+its claim is only lying about, see GRAPHICARTIST_CLAIM_TTL_HOURS. If you are
+certain, override with GRAPHICARTIST_SKIP_CLAIM_CHECK=1 — and say why in the
+commit message.
 EOF
     exit 1
 fi
@@ -138,9 +149,13 @@ This run said which files it was writing, and these are not among them. Usually
 that means `git add` took more than was meant — `git add -A` and `git commit -a`
 in a shared checkout sweep up whatever anyone else has left in the tree.
 
-    git restore --staged <path>             drop it from the commit
-    tools/claim-paths.sh --add <path>       or claim it, if it really is yours
-    tools/claim-paths.sh --list             what this run claimed
+    git restore --staged <path>        drop it from the commit
+EOF
+    printf '    %s --add <path>\n' "$claim_cmd" >&2
+    printf '    %s --list\n\n' "$claim_cmd" >&2
+    cat >&2 <<'EOF'
+The second claims the path, if it really is yours. The third says what this run
+claimed.
 EOF
     exit 1
 fi

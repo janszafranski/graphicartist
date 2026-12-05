@@ -45,8 +45,11 @@
 # is working on, and the two of them are the same mistake.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-
+# No `cd` to the script's own directory, unlike the rest of tools/. This script
+# is also installed into the shared .git directory by tools/install-githooks.sh,
+# so that a checkout on a branch predating it can still be told what holds a
+# path; from there `dirname $0/..` is the main worktree rather than the caller's.
+# Everything here comes from git and from $PWD instead.
 top="$(git rev-parse --show-toplevel)"
 claims_dir="$(git rev-parse --path-format=absolute --git-common-dir)/paperclip-claims"
 
