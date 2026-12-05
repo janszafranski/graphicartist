@@ -44,7 +44,9 @@
 #include "render/Viewport.h"
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QCloseEvent>
+#include <QMouseEvent>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
@@ -208,22 +210,35 @@ MainWindow::MainWindow(QWidget *parent)
     v->addWidget(m_contextToolbar);
     v->addWidget(Controls::separator(Qt::Horizontal, central));
 
-    auto *middle = new QWidget(central);
-    auto *mh = new QHBoxLayout(middle);
+    m_middle = new QWidget(central);
+    QWidget *middle = m_middle;
+    m_middleRow = new QHBoxLayout(middle);
+    QHBoxLayout *mh = m_middleRow;
     mh->setContentsMargins(0, 0, 0, 0);
     mh->setSpacing(0);
-    QWidget *tools = buildToolColumn();
-    m_toolbarRegions.insert(QStringLiteral("Drawing"), tools);
-    mh->addWidget(tools);
-    mh->addWidget(Controls::separator(Qt::Vertical, middle));
+    m_toolColumn = buildToolColumn();
+    m_toolbarRegions.insert(QStringLiteral("Drawing"), m_toolColumn);
+    mh->addWidget(m_toolColumn);
+    m_toolColumnEdge = Controls::separator(Qt::Vertical, middle);
+    mh->addWidget(m_toolColumnEdge);
     // §11.4: the canvas and the dock share a 4px splitter, so the dock's 272px
     // is a default and not a fixed region. The dock clamps itself to 220–480.
     m_dockSplitter = new QSplitter(Qt::Horizontal, middle);
     m_dockSplitter->setObjectName(QStringLiteral("canvasDockSplitter"));
     m_dockSplitter->setChildrenCollapsible(false);
     m_dockSplitter->setHandleWidth(tk("hairline") + 3);
-    m_dockSplitter->addWidget(buildCanvasArea());
+    m_canvasArea = buildCanvasArea();
+    m_dockSplitter->addWidget(m_canvasArea);
     m_studio = new StudioDock(m_dockSplitter);
+    // §11.1's floats are frameless children of the drawing area, not windows
+    // of their own — see FloatingPanel, and JAN-269. The dock is the canvas
+    // area's *sibling* in the splitter, so a float can never cover the tab
+    // strip it is being dragged back onto.
+    m_studio->setFloatHost(m_canvasArea);
+    // The floating tool column is clamped to the same area, and re-clamped
+    // when it changes size — dragging the splitter, or the first layout pass
+    // after a workspace restored a float at launch.
+    m_canvasArea->installEventFilter(this);
     m_dockSplitter->addWidget(m_studio);
     m_dockSplitter->setStretchFactor(0, 1);
     m_dockSplitter->setStretchFactor(1, 0);
@@ -1315,7 +1330,13 @@ void MainWindow::wireDockMenus()
         QWidget *region = it.value();
         const QString label = it.key();
         connect(a, &QAction::toggled, this, [this, region, label](bool on) {
-            region->setVisible(on);
+            // A floated Drawing toolbar is inside its float, and hiding the
+            // column within it would leave an empty palette on the canvas.
+            // The float is the region while there is one (JAN-269).
+            QWidget *target = label == QLatin1String("Drawing") && m_toolColumnFloat
+                    ? static_cast<QWidget *>(m_toolColumnFloat)
+                    : region;
+            target->setVisible(on);
             setHint(QStringLiteral("%1 toolbar — %2")
                             .arg(label, on ? QStringLiteral("shown")
                                            : QStringLiteral("hidden")));
@@ -1420,6 +1441,19 @@ QJsonObject MainWindow::currentLayout() const
     if (QAction *a = m_actions.value(QStringLiteral("View ▸ Hint Bar")))
         toolbars.insert(QStringLiteral("Hint Bar"), a->isChecked());
     out.insert(QStringLiteral("toolbars"), toolbars);
+
+    // §11.5 for the Drawing toolbar: whether it is floating, and where. In the
+    // drawing area's coordinates, like the dock's floats (JAN-269).
+    QJsonObject tools;
+    tools.insert(QStringLiteral("floating"), m_toolColumnFloat != nullptr);
+    if (m_toolColumnFloat) {
+        const QRect r = m_toolColumnFloat->floatGeometry();
+        tools.insert(QStringLiteral("x"), r.x());
+        tools.insert(QStringLiteral("y"), r.y());
+        tools.insert(QStringLiteral("w"), r.width());
+        tools.insert(QStringLiteral("h"), r.height());
+    }
+    out.insert(QStringLiteral("toolColumn"), tools);
     return out;
 }
 
@@ -1427,6 +1461,25 @@ void MainWindow::applyLayout(const QJsonObject &layout)
 {
     if (layout.isEmpty())
         return;
+
+    // The Drawing toolbar's own region first, because the tick below switches
+    // the *float* when there is one — so the float has to exist by then. A
+    // layout that says nothing about it means docked, which is §2.2's default
+    // and what makes a read-only built-in a reset (JAN-269).
+    const QJsonObject tools = layout.value(QStringLiteral("toolColumn")).toObject();
+    if (tools.value(QStringLiteral("floating")).toBool(false)) {
+        if (!m_toolColumnFloat)
+            floatToolColumn(m_canvasArea->mapToGlobal(QPoint(0, 0)));
+        const QSize least = toolColumnFloatSize();
+        m_toolColumnFloat->setFloatGeometry(
+                QRect(tools.value(QStringLiteral("x")).toInt(),
+                      tools.value(QStringLiteral("y")).toInt(),
+                      qMax(least.width(), tools.value(QStringLiteral("w")).toInt()),
+                      qMax(140, tools.value(QStringLiteral("h")).toInt())));
+    } else {
+        dockToolColumn();
+    }
+
     const QJsonObject toolbars = layout.value(QStringLiteral("toolbars")).toObject();
     for (auto it = toolbars.constBegin(); it != toolbars.constEnd(); ++it) {
         // Through the menu action, not the widget: the tick and the region are
@@ -1626,6 +1679,19 @@ QWidget *MainWindow::buildToolColumn()
     l->setContentsMargins(0, tk("sp-2"), 0, tk("sp-2"));
     l->setSpacing(0);
 
+    // The handle a docked toolbar is picked up by. §11.1's floats have a title
+    // bar to drag; a toolbar at the edge of the window has nothing, and Jan
+    // asked for the left side to come off as well as the right (JAN-269). It
+    // goes away while the toolbar is floating, because then the float's own
+    // title bar is the handle.
+    m_toolColumnGrip = new QWidget(col);
+    m_toolColumnGrip->setObjectName(QStringLiteral("toolColumnGrip"));
+    m_toolColumnGrip->setFixedHeight(tk("sp-4"));
+    m_toolColumnGrip->setCursor(Qt::SizeAllCursor);
+    m_toolColumnGrip->setToolTip(tr("Drag to float the Drawing toolbar"));
+    m_toolColumnGrip->installEventFilter(this);
+    l->addWidget(m_toolColumnGrip);
+
     const int side = tk("btn");
 
     for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
@@ -1716,6 +1782,200 @@ QWidget *MainWindow::buildToolColumn()
 
     l->addStretch();
     return col;
+}
+
+// ------------------------------------------------- the floating toolbar ---
+
+QSize MainWindow::toolColumnFloatSize() const
+{
+    // Wide enough for the title bar's own Dock and Close buttons: a float that
+    // cannot draw its own chrome cannot be docked again from it. The column is
+    // 34px, so the chrome is what decides, and the result is a narrow palette
+    // with the tools centred in it.
+    const int chrome = tk("sp-3") + 3 * tk("sp-1") + 2 * tk("btn-sm") + 2;
+    const int wide = qMax(tk("region-toolcol") + 2, chrome);
+    const int tall = tk("region-panelhdr") + m_toolColumn->sizeHint().height() + 2;
+    return QSize(wide, qBound(140, tall, qMax(140, m_canvasArea->height() - 2 * tk("sp-5"))));
+}
+
+bool MainWindow::overToolColumnSlot(const QPoint &globalPos) const
+{
+    // Docked, the slot is the column itself. Floating, the column is gone from
+    // the row and the drawing area has taken its place, so the slot is the
+    // drawing area's own left edge — which is exactly where it will go back.
+    const QWidget *anchor = m_toolColumnFloat ? m_canvasArea : m_toolColumn;
+    if (!anchor)
+        return false;
+    const QPoint at = anchor->mapFromGlobal(globalPos);
+    return at.y() >= 0 && at.y() < anchor->height() && at.x() >= -tk("sp-5")
+            && at.x() < tk("region-toolcol") + tk("sp-6");
+}
+
+QRect MainWindow::toolColumnDropAt(const QPoint &globalPos) const
+{
+    if (overToolColumnSlot(globalPos)) {
+        // The strip it would occupy, full height, at the left edge of the row.
+        return QRect(0, 0, tk("region-toolcol"), m_middle->height());
+    }
+    const QSize want = toolColumnFloatSize();
+    QRect box(QPoint(), want);
+    box.moveTo(m_middle->mapFromGlobal(globalPos)
+               - QPoint(want.width() / 2, tk("region-panelhdr") / 2));
+    return box;
+}
+
+void MainWindow::showToolColumnDrop(const QRect &where)
+{
+    if (where.isNull()) {
+        if (m_toolColumnDrop)
+            m_toolColumnDrop->hide();
+        return;
+    }
+    if (!m_toolColumnDrop) {
+        // §11.2's wash and outline, the same one the dock draws, and for the
+        // same reason: an indicator in the chrome says what the layout will
+        // do, where a ghost picture of the toolbar says only where the mouse
+        // is. Parented to the middle row, which is the one widget that covers
+        // both the slot and the canvas.
+        m_toolColumnDrop = new QWidget(m_middle);
+        m_toolColumnDrop->setObjectName(QStringLiteral("dropZone"));
+        m_toolColumnDrop->setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+    m_toolColumnDrop->setGeometry(where);
+    m_toolColumnDrop->show();
+    m_toolColumnDrop->raise();
+}
+
+void MainWindow::floatToolColumn(const QPoint &globalPos)
+{
+    if (m_toolColumnFloat || !m_toolColumn)
+        return;
+
+    m_middleRow->removeWidget(m_toolColumn);
+    if (m_toolColumnEdge)
+        m_toolColumnEdge->hide();
+    if (m_toolColumnGrip)
+        m_toolColumnGrip->hide(); // the float's title bar is the handle now
+    // Inside the float the column takes the whole width, so §5's buttons
+    // centre in the palette instead of hugging a 34px edge. Docked it is a
+    // fixed region again (§2.2), which is what dockToolColumn puts back.
+    m_toolColumn->setMinimumWidth(tk("region-toolcol"));
+    m_toolColumn->setMaximumWidth(QWIDGETSIZE_MAX);
+
+    m_toolColumnFloat = new FloatingPanel(tr("Drawing"), m_toolColumn, m_canvasArea);
+    // The palette is as wide as its own Dock and Close buttons and no wider,
+    // so there is no room for a name — and two letters of one is worse than
+    // none. The bar says what it is where there is room to say it.
+    m_toolColumnFloat->setTitleText(QString());
+    m_toolColumnFloat->titleBar()->setToolTip(
+            tr("Drawing toolbar — drag to move it, or back to the left edge to dock it"));
+    m_toolColumnFloat->onDock = [this] { dockToolColumn(); };
+    // Close is the View ▸ Toolbars ▸ tick, not a second way to hide the same
+    // region: two switches for one thing is how they come to disagree.
+    m_toolColumnFloat->onClose = [this] {
+        if (QAction *a = m_actions.value(QStringLiteral("View ▸ Toolbars ▸ Drawing")))
+            a->setChecked(false);
+    };
+    m_toolColumnFloat->onDragMove = [this](QPoint at, Qt::KeyboardModifiers) {
+        showToolColumnDrop(overToolColumnSlot(at) ? toolColumnDropAt(at) : QRect());
+    };
+    m_toolColumnFloat->onDragEnd = [this](QPoint at, Qt::KeyboardModifiers) {
+        showToolColumnDrop(QRect());
+        if (overToolColumnSlot(at))
+            dockToolColumn();
+    };
+
+    // The row has to be re-laid-out before the drawing area is asked where it
+    // is: it has just grown by the column's width, and a position measured
+    // against the old geometry drops the float 38px from where the pointer is.
+    m_middleRow->activate();
+    const QSize want = toolColumnFloatSize();
+    m_toolColumnFloat->setMinimumSize(want.width(), 140);
+    m_toolColumnFloat->setFloatGeometry(
+            QRect(m_canvasArea->mapFromGlobal(globalPos)
+                          - QPoint(want.width() / 2, tk("region-panelhdr") / 2),
+                  want));
+    m_toolColumnFloat->show();
+    m_toolColumnFloat->raise();
+    setHint(tr("Drawing toolbar — floating. Drag its title bar back to the left edge to dock it"));
+}
+
+void MainWindow::dockToolColumn()
+{
+    if (!m_toolColumnFloat)
+        return;
+    FloatingPanel *gone = m_toolColumnFloat;
+    m_toolColumnFloat = nullptr;
+    showToolColumnDrop(QRect());
+
+    // Back into the row, which reparents it out of the float — so this has to
+    // happen before the float is destroyed, or the toolbar goes with it.
+    m_toolColumn->setFixedWidth(tk("region-toolcol"));
+    m_middleRow->insertWidget(0, m_toolColumn);
+    m_toolColumn->show();
+    if (m_toolColumnEdge) {
+        m_middleRow->insertWidget(1, m_toolColumnEdge);
+        m_toolColumnEdge->show();
+    }
+    if (m_toolColumnGrip)
+        m_toolColumnGrip->show();
+
+    gone->hide();
+    gone->deleteLater();
+    setHint(tr("Drawing toolbar — docked at the left edge"));
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *e)
+{
+    // The drawing area resizing is what moves a float that was inside it
+    // outside — §11.4's splitter, the dock folding to its rail, or the first
+    // real layout pass at launch. The dock re-clamps its own; this one is ours.
+    if (watched == m_canvasArea && e->type() == QEvent::Resize && m_toolColumnFloat)
+        m_toolColumnFloat->reclamp();
+
+    if (watched == m_toolColumnGrip && !m_toolColumnFloat) {
+        auto *me = static_cast<QMouseEvent *>(e);
+        switch (e->type()) {
+        case QEvent::MouseButtonPress:
+            if (me->button() == Qt::LeftButton) {
+                m_gripState = Grip::Armed;
+                m_gripPress = me->globalPosition().toPoint();
+                return true;
+            }
+            break;
+        case QEvent::MouseMove: {
+            if (m_gripState == Grip::None)
+                break;
+            const QPoint at = me->globalPosition().toPoint();
+            if (m_gripState == Grip::Armed) {
+                // Armed, not dragging: a click on the grip must not tear the
+                // toolbar off, so it waits for the same travel §11.2 does.
+                if ((at - m_gripPress).manhattanLength() < QApplication::startDragDistance())
+                    return true;
+                m_gripState = Grip::Dragging;
+            }
+            showToolColumnDrop(toolColumnDropAt(at));
+            return true;
+        }
+        case QEvent::MouseButtonRelease: {
+            const bool dragged = m_gripState == Grip::Dragging;
+            m_gripState = Grip::None;
+            showToolColumnDrop(QRect());
+            // On the release, not on the threshold: the column is reparented
+            // here, and reparenting a widget the mouse is grabbed on ends the
+            // grab — the toolbar would pop out and then stop following the
+            // pointer. §11.2's tab drag floats on the release for the same
+            // reason, so this is also the gesture people already have.
+            const QPoint at = me->globalPosition().toPoint();
+            if (dragged && !overToolColumnSlot(at))
+                floatToolColumn(at);
+            return true;
+        }
+        default:
+            break;
+        }
+    }
+    return QMainWindow::eventFilter(watched, e);
 }
 
 // ------------------------------------------------------------ canvas area ---
