@@ -193,7 +193,8 @@ Or by hand:
 ```
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-flock app/build.lock cmake --build app/build -j4
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/graphicartist-build.lock" \
+    cmake --build app/build -j4
 ./app/build/graphicartist
 ```
 
@@ -208,9 +209,13 @@ anywhere once built. Re-run the two spec builds and rebuild whenever
 
 ### One build at a time, and a bounded one
 
-`tools/run-app.sh` holds an exclusive `flock` on `app/build.lock` across the
-generators and the compile, and releases it before the window, the test suite
-or the screenshot run starts. Two builds in one `app/build` do not fail
+`tools/run-app.sh` holds an exclusive `flock` on `graphicartist-build.lock`
+across the generators and the compile, and releases it before the window, the
+test suite or the screenshot run starts. The lock sits in the shared `.git`
+directory, so it is one lock per repository and every worktree queues on the
+same one — a checkout of its own stops a run sharing anyone else's `app/build`,
+but it does not stop four compilers starting at once, and that is the half of
+the problem this lock still owns. Two builds in one `app/build` do not fail
 honestly: on 2026-12-03 they left `graphicartist_autogen/include/` empty behind
 an AUTOMOC stamp that said it was current, and the next build stopped at
 `fatal error: moc_DocWidgets.cpp: No such file or directory` — which reads like

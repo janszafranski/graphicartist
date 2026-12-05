@@ -48,9 +48,24 @@ esac
 # second run rewriting them mid-compile is the same class of fault. It is
 # released before the application, the test suite or the screenshot run starts —
 # those are long, and they do not write to app/build.
+#
+# One lock per repository, not one per checkout, which is why it lives in the
+# shared .git directory and not in the tree. Give every run its own worktree
+# (JAN-340) and each one gets its own app/build, so two ninjas can no longer
+# write one build directory — but nothing then stops four of them compiling at
+# once, and that is the other half of what this lock is for. Four compilers fit
+# this machine; the comment below says what happened at eight, and an OOM-kill
+# here takes the whole cgroup with it, including somebody else's .git/index.
+# A per-tree lock would have gone quiet at exactly the moment it was needed.
+# `--git-common-dir` is the one path every worktree of a repository agrees on.
 # ---------------------------------------------------------------------------
-lock_file=app/build.lock
-lock_info=app/build.lock.info
+lock_root=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || lock_root=""
+if [[ -n $lock_root && -d $lock_root ]]; then
+    lock_file="$lock_root/graphicartist-build.lock"
+else
+    lock_file=app/build.lock          # not a checkout at all: one tree, one lock
+fi
+lock_info="$lock_file.info"
 lock_wait=${GRAPHICARTIST_BUILD_LOCK_WAIT-1800}
 lock_held=0
 
@@ -175,7 +190,7 @@ memory_advice() {
 
 # oomd aims at a cgroup, not at a process, so when it fires the signal arrives
 # here as well as at ninja. Without a trap bash dies without running the EXIT
-# trap, which leaves app/build.lock.info naming a process that no longer
+# trap, which leaves the lock's .info file naming a process that no longer
 # exists — and leaves the run with no record of what killed it.
 on_signal() { # on_signal <name> <number>
     trap - "$1"
