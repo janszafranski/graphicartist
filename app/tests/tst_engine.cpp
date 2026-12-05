@@ -24,6 +24,7 @@
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
 #include "io/AnimExport.h"
+#include "io/DrawPlus.h"
 #include "io/Gif.h"
 #include "io/Jai.h"
 #include "io/Recovery.h"
@@ -362,6 +363,10 @@ private slots:
     void svgArrowheadsRoundTripThroughMarkers();
     void svgUserSpaceGradientsAreReadAsASolidAndSaidSo();
     void svgGradientsInheritStopsThroughHref();
+    void svgReadsALayersNameAndItsLockTheWayAnEditorWritesThem();
+    void aDrawPlusFileIsTheThreeExtensionsItsTypeClaims();
+    void aConvertedDrawingArrivesOnePagePerPageWithIdsOfItsOwn();
+    void aDrawPlusFailureNamesTheFormatAndWhatReadsIt();
     void renderingTheSameSceneTwiceAtDifferentScales();
 
     // objects, layers and pages
@@ -2824,6 +2829,252 @@ void EngineTest::svgGradientsInheritStopsThroughHref()
     QCOMPARE(fill.stops.last().colour.rgb(), QColor(Qt::green).rgb());
     // Its own axis wins over the one it inherited from.
     QVERIFY(nearly(fill.to, QPointF(0, 1), 1e-5));
+}
+
+// Two things every editor that is not this one writes about a layer, and one
+// thing every file that is not ours says about its unit. All three are read
+// now because the DrawPlus route (§32) goes through an SVG written by another
+// program, and all three were silently lost on the way in.
+void EngineTest::svgReadsALayersNameAndItsLockTheWayAnEditorWritesThem()
+{
+    const QByteArray svg = R"SVG(<svg xmlns="http://www.w3.org/2000/svg"
+         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+         xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+         width="100pt" height="50pt" viewBox="0 0 100 50">
+      <g inkscape:groupmode="layer" inkscape:label="Background (master)"
+         sodipodi:insensitive="true">
+        <rect x="0" y="0" width="10" height="10"/>
+      </g>
+      <g inkscape:groupmode="layer" inkscape:label="Outlines">
+        <rect x="20" y="0" width="10" height="10"/>
+      </g>
+    </svg>)SVG";
+
+    Document back;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &back, &error, &warnings), qPrintable(error));
+    QCOMPARE(back.pages.size(), 1);
+    const Page &page = back.pages.first();
+    QCOMPARE(page.layers.size(), 2);
+    QCOMPARE(page.layers.at(0).name, QStringLiteral("Background (master)"));
+    QVERIFY(page.layers.at(0).locked);
+    QCOMPARE(page.layers.at(1).name, QStringLiteral("Outlines"));
+    QVERIFY(!page.layers.at(1).locked);
+
+    // 100pt wide against a 100-unit viewBox: one user unit is one point, so
+    // the page is 133.33 document pixels and so is everything on it. The
+    // 10-unit square is 13.33 px across, in place, and not 10.
+    QCOMPARE(page.width, 100.0 * 96.0 / 72.0);
+    QCOMPARE(page.height, 50.0 * 96.0 / 72.0);
+    const Node &second = page.layers.at(1).children.first();
+    const QRectF box = second.t.mapRect(second.localBounds());
+    QVERIFY(nearly(box.topLeft(), QPointF(20 * 4 / 3.0, 0), 1e-6));
+    QVERIFY(qAbs(box.width() - 10 * 4 / 3.0) < 1e-6);
+
+    // And our own files are unaffected: millimetres against a pixel viewBox is
+    // a ratio of 1 but for rounding, which must not become a scale.
+    Document mine = Document::blank();
+    Node r = rect(100, 100, 200, 100);
+    r.id = mine.takeId();
+    mine.pages[0].layers[0].children << r;
+    Document mineBack;
+    QVERIFY2(Svg::read(Svg::write(mine), &mineBack, &error, &warnings), qPrintable(error));
+    QCOMPARE(mineBack.pages.first().layers.first().children.first().t, r.t);
+}
+
+// `drawcreator` is not run by this file. It is a stand-in script, because what
+// is being tested is our half of the contract with it — the command line, the
+// page files it leaves behind, and what happens to each of its failures.
+// The arguments are the ones DrawPlus::load passes, in that order:
+// $1 the drawing, $2 "--export", $3 the directory, $4 "--embed-images".
+static QString writeStubConverter(const QString &dir)
+{
+    static const char *kPage1 = R"SVG(<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="595.275pt" height="841.889pt" viewBox="0 0 595.275 841.889">
+  <title>Fixture Drawing -- page 1</title>
+  <g inkscape:groupmode="layer" inkscape:label="Layer 1">
+    <ellipse cx="100" cy="60" rx="100" ry="60" fill="#00007f"/>
+    <rect x="0" y="200" width="60" height="80" fill="#f0f0f0"/>
+  </g>
+</svg>
+)SVG";
+    static const char *kPage2 = R"SVG(<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="595.275pt" height="841.889pt" viewBox="0 0 595.275 841.889">
+  <title>Fixture Drawing -- page 2</title>
+  <g inkscape:groupmode="layer" inkscape:label="Outlines">
+    <path d="M 0 0 L 400 0" fill="none" stroke="#00007f" stroke-width="0.5"/>
+  </g>
+</svg>
+)SVG";
+
+    const QString path = QDir(dir).absoluteFilePath(QStringLiteral("drawcreator"));
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return QString();
+    f.write("#!/usr/bin/env bash\nset -euo pipefail\n");
+    // Each failure the real one has, keyed off the name it is handed.
+    f.write("case \"$1\" in\n"
+            "  *refuse*) echo \"drawcreator: that is not a DrawPlus drawing in either tier\""
+            " >&2; exit 2 ;;\n"
+            "  *blank*) echo \"0 page(s)\"; exit 0 ;;\n"
+            "esac\n");
+    f.write("cat > \"$3/page-001.svg\" <<'PAGE1'\n");
+    f.write(kPage1);
+    f.write("PAGE1\n");
+    f.write("cat > \"$3/page-002.svg\" <<'PAGE2'\n");
+    f.write(kPage2);
+    f.write("PAGE2\n");
+    f.write("echo \"2 page(s), 2 layer(s), 3 object(s); 1 object(s) this reader cannot place\"\n"
+            "echo \"  note: QuickShape of type S2DQuickStar drawn as its bounding box.\"\n"
+            "echo \"Written to $3\"\n");
+    f.close();
+    f.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return path;
+}
+
+void EngineTest::aDrawPlusFileIsTheThreeExtensionsItsTypeClaims()
+{
+    // The three globs serif-linux's `drawcreator.xml` declares for
+    // application/x-serif-drawplus, and case-insensitively, because Jan's own
+    // two drawings from 2001 are named `.Dpp`.
+    QVERIFY(DrawPlus::isDrawPlus(QStringLiteral("/tmp/logo.dpp")));
+    QVERIFY(DrawPlus::isDrawPlus(QStringLiteral("/tmp/Drawing.Dpp")));
+    QVERIFY(DrawPlus::isDrawPlus(QStringLiteral("child labour poster.DPP")));
+    QVERIFY(DrawPlus::isDrawPlus(QStringLiteral("gallery.dpa")));
+    QVERIFY(DrawPlus::isDrawPlus(QStringLiteral("template.dpx")));
+
+    // And nothing else: a `.jai` and an SVG have their own routes through
+    // openFile, and diverting either into a converter would be a regression
+    // dressed as a feature.
+    QVERIFY(!DrawPlus::isDrawPlus(QStringLiteral("drawing.jai")));
+    QVERIFY(!DrawPlus::isDrawPlus(QStringLiteral("drawing.svg")));
+    QVERIFY(!DrawPlus::isDrawPlus(QStringLiteral("publication.ppp")));
+    QVERIFY(!DrawPlus::isDrawPlus(QStringLiteral("dpp")));
+    QVERIFY(!DrawPlus::isDrawPlus(QString()));
+}
+
+void EngineTest::aConvertedDrawingArrivesOnePagePerPageWithIdsOfItsOwn()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString stub = writeStubConverter(dir.path());
+    QVERIFY(!stub.isEmpty());
+    qputenv("GRAPHICARTIST_DRAWCREATOR", stub.toLocal8Bit());
+    QCOMPARE(DrawPlus::converter(), stub);
+
+    const QString drawing = QDir(dir.path()).absoluteFilePath(QStringLiteral("fixture.dpp"));
+    QFile f(drawing);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("not read by us"); // the converter is what reads it, not this build
+    f.close();
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(DrawPlus::load(drawing, &d, &error, &warnings), qPrintable(error));
+
+    // One document page per drawing page, in order, with the drawing's own
+    // layer names on them.
+    QCOMPARE(d.pages.size(), 2);
+    QCOMPARE(d.pages.at(0).name, QStringLiteral("Page 1"));
+    QCOMPARE(d.pages.at(1).name, QStringLiteral("Page 2"));
+    QCOMPARE(d.pages.at(0).layers.size(), 1);
+    QCOMPARE(d.pages.at(0).layers.first().name, QStringLiteral("Layer 1"));
+    QCOMPARE(d.pages.at(1).layers.first().name, QStringLiteral("Outlines"));
+    QCOMPARE(d.pages.at(0).layers.first().children.size(), 2);
+    QCOMPARE(d.pages.at(1).layers.first().children.size(), 1);
+
+    // A4 at a point per user unit, not three-quarters of it.
+    QVERIFY(qAbs(d.pages.at(0).width - 595.275 * 96.0 / 72.0) < 1e-6);
+
+    // Ids are unique across the whole document and nextId is above all of
+    // them. Each page came out of its own Svg::read with its own counter, so
+    // without renumbering page 2's objects are page 1's.
+    QSet<int> seen;
+    const QVector<int> ids = allIds(d);
+    for (int id : ids) {
+        QVERIFY2(id > 0, "an object with no id");
+        QVERIFY2(!seen.contains(id), qPrintable(QStringLiteral("id %1 twice").arg(id)));
+        seen.insert(id);
+    }
+    QCOMPARE(ids.size(), 3);
+    for (const Page &p : d.pages) {
+        QVERIFY(p.id > 0);
+        QVERIFY(!seen.contains(p.id));
+        seen.insert(p.id);
+        for (const Layer &l : p.layers) {
+            QVERIFY(l.id > 0);
+            QVERIFY(!seen.contains(l.id));
+            seen.insert(l.id);
+        }
+    }
+    for (int id : seen)
+        QVERIFY2(id < d.nextId, "nextId is not above every id in the document");
+
+    // The converter's own summary is relayed rather than swallowed: a page
+    // that arrives an object short has to say so, and "Written to <tmpdir>" is
+    // not something to tell anybody.
+    QVERIFY2(warnings.filter(QStringLiteral("cannot place")).size() == 1,
+             qPrintable(warnings.join(QStringLiteral(" | "))));
+    QVERIFY(warnings.filter(QStringLiteral("S2DQuickStar")).size() == 1);
+    QVERIFY(warnings.filter(QStringLiteral("Written to")).isEmpty());
+
+    qunsetenv("GRAPHICARTIST_DRAWCREATOR");
+}
+
+void EngineTest::aDrawPlusFailureNamesTheFormatAndWhatReadsIt()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString stub = writeStubConverter(dir.path());
+    QVERIFY(!stub.isEmpty());
+
+    const auto write = [&](const QString &name) {
+        const QString path = QDir(dir.path()).absoluteFilePath(name);
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly))
+            f.write("x");
+        return path;
+    };
+
+    Document d;
+    QString error;
+
+    // No converter at all. This is the message JAN-272 exists for: the one
+    // that used to be here was Jai::load's complaint about a file that is not
+    // a ZIP, over an empty window, naming neither the format nor what opens
+    // it. Pointed at a path that is not executable, converter() answers "no
+    // converter" rather than searching on and finding the real install this
+    // machine has — the same answer as a machine with no DRAWcreator on it.
+    qputenv("GRAPHICARTIST_DRAWCREATOR", write(QStringLiteral("not-a-program")).toLocal8Bit());
+    QVERIFY(DrawPlus::converter().isEmpty());
+    QVERIFY(!DrawPlus::load(write(QStringLiteral("logo.dpp")), &d, &error, nullptr));
+    QVERIFY2(error.contains(QStringLiteral("DrawPlus")), qPrintable(error));
+    QVERIFY2(error.contains(QStringLiteral("drawcreator")), qPrintable(error));
+
+    // A file the converter refuses. Its own words, because it refuses by
+    // naming what it looked for and nothing here can say it better.
+    qputenv("GRAPHICARTIST_DRAWCREATOR", stub.toLocal8Bit());
+    QVERIFY(!DrawPlus::load(write(QStringLiteral("refuse.dpp")), &d, &error, nullptr));
+    QVERIFY2(error.contains(QStringLiteral("not a DrawPlus drawing in either tier")),
+             qPrintable(error));
+
+    // A converter that succeeds and writes nothing. Reported, rather than an
+    // empty window that looks like an empty drawing.
+    QVERIFY(!DrawPlus::load(write(QStringLiteral("blank.dpp")), &d, &error, nullptr));
+    QVERIFY2(error.contains(QStringLiteral("wrote no pages")), qPrintable(error));
+
+    // And a path with nothing at it, which is not the converter's problem.
+    QVERIFY(!DrawPlus::load(QDir(dir.path()).absoluteFilePath(QStringLiteral("gone.dpp")), &d,
+                            &error, nullptr));
+    QVERIFY2(error.contains(QStringLiteral("no file")), qPrintable(error));
+
+    qunsetenv("GRAPHICARTIST_DRAWCREATOR");
 }
 
 void EngineTest::renderingTheSameSceneTwiceAtDifferentScales()

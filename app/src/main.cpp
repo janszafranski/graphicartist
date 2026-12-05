@@ -272,7 +272,8 @@ int main(int argc, char **argv)
     parser.addOption(pathsOpt);
     parser.addPositionalArgument(QStringLiteral("file"),
                                  QStringLiteral("A document to open, or the one --export reads: "
-                                                "a .jai or an SVG."),
+                                                "a .jai, an SVG, or a Serif DrawPlus drawing "
+                                                "(.dpp, converted with drawcreator)."),
                                  QStringLiteral("[file]"));
     parser.process(app);
 
