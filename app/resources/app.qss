@@ -723,7 +723,7 @@ QAbstractItemView {
 
 QAbstractItemView::item {
   border-radius: %{radius-sm}px;
-  padding: %{sp-1}px %{sp-2}px;
+  padding: %{sp-row-pad}px %{sp-2}px;
 }
 
 QAbstractItemView::item:hover {
