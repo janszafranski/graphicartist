@@ -270,6 +270,64 @@ file, and the exit code says which end went wrong: `2` the input or the
 request, `3` the output. It exists so another application can render a `.jai`
 without carrying a copy of this renderer — see `docs/FORMATS.md` §23.8.
 
+## More than one worker in one checkout
+
+Say which files you are writing, before you write them:
+
+```
+tools/install-githooks.sh                               once per clone
+tools/claim-paths.sh app/src/CanvasView.cpp app/tests/tst_shell.cpp
+tools/claim-paths.sh --add docs/UI-SPEC.md
+tools/claim-paths.sh --list                             who holds what
+tools/claim-paths.sh --release                          when you are done
+```
+
+The build lock stops two builds sharing one `app/build`. It does nothing about
+two people editing and staging one file, and that is the worse of the two.
+
+On 2026-12-05 one worker was part way through adding two test slots to
+`app/tests/tst_shell.cpp` when another ran `git add app/tests/tst_shell.cpp`
+for an unrelated change. `git add` takes the whole file, so the unfinished slots
+would have gone into a commit about something else, under the wrong task, and
+**neither side would have been told**. It was caught because a diffstat
+disagreed with itself between two readings of the same file — 108 changed
+lines, then 217. Seven minutes later the same thing happened with nine files.
+A build collision fails loudly and gets fixed; a mis-staged hunk is silent,
+permanent, and wrong in two histories at once.
+
+No lock fixes this. A build is an interval — take, build, release — but an edit
+is held across a whole session, and what goes wrong is not two writers at one
+instant, it is one writer staging another's unfinished work. Saying so out loud
+does fix it. A claim is a note in the shared `.git` directory naming the paths
+a worker owns, which makes two things possible: a second claim on the same path
+is refused *at claim time*, before either side has done any damage, and
+`pre-commit` can refuse a commit that stages a path somebody else still holds.
+
+Claiming is voluntary; honouring a claim is not. Claim nothing and you are left
+alone, but you still cannot commit over somebody else's claim — so this is
+worth something from the first worker who uses it and does not need everyone to
+adopt it at once. Claim something and `pre-commit` also holds you to your own
+list, which is what catches `git add -A` and `git commit -a` sweeping up
+whatever else is lying in the tree. A directory claim covers what is under it.
+
+```
+GRAPHICARTIST_CLAIM_TTL_HOURS=8      how long before a claim is assumed abandoned
+GRAPHICARTIST_SKIP_CLAIM_CHECK=1     commit anyway, and say why in the message
+```
+
+The hooks are copied into `.git/hooks` rather than reached with
+`core.hooksPath`, because a relative `hooksPath` resolves against the top of
+the *working tree*: it would mean a different file in every worktree and no
+file at all in one whose branch predates the hook. `--git-common-dir` is one
+directory per repository and does not move when a branch does. The cost is that
+editing a hook in the tree does not change the installed copy, so
+`tools/install-githooks.sh --status` says whether what is installed is current.
+Merges, rebases, cherry-picks and reverts are skipped: they stage what the
+operation replays, which is nobody's `git add`.
+
+None of this is as good as a checkout per worker. It is what is available
+without one — see JAN-340.
+
 ## The GUI smoke test
 
 `app/tests/tst_shell.cpp` builds the real window and drives it through real

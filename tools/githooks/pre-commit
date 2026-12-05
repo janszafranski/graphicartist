@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# just a... GRAPHICartist — refuse a commit that stages another run's work.
+#
+# Installed by tools/install-githooks.sh. The claims this reads are written by
+# tools/claim-paths.sh, which is where the long explanation lives.
+#
+# Two checks, in this order:
+#
+#   1. A staged path claimed by a different run that is still live — refused.
+#      This is the fault of 2026-12-05: one run staging a file another run is
+#      part way through editing, which puts half-written work into an unrelated
+#      commit under the wrong task and tells nobody.
+#
+#   2. A staged path outside this run's own claim, when this run has claimed
+#      anything at all — refused. Not somebody else's boundary but your own:
+#      if you said which files you were writing and are committing a different
+#      one, one of the two is wrong, and the cheap case is that `git add` took
+#      more than you meant.
+#
+# A run that has claimed nothing passes check 2 by construction. That is
+# deliberate: the guard must not ambush work already in flight, and it still
+# protects every run that *has* claimed. Adoption costs one command.
+#
+#   GRAPHICARTIST_SKIP_CLAIM_CHECK=1 git commit ...   deliberate override
+set -euo pipefail
+
+[ "${GRAPHICARTIST_SKIP_CLAIM_CHECK:-0}" = 1 ] && exit 0
+
+# A merge, rebase, cherry-pick or revert stages whatever the operation replays,
+# which is nobody's `git add` and not what this guard is about. Checking those
+# would refuse a merge for touching a file somebody happens to be editing, and
+# a rebase of n commits n times over. The per-worktree .git directory, not the
+# common one: these are states of this checkout.
+git_dir="$(git rev-parse --path-format=absolute --git-dir)"
+for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+    [ -e "$git_dir/$state" ] && exit 0
+done
+
+claims_dir="$(git rev-parse --path-format=absolute --git-common-dir)/paperclip-claims"
+[ -d "$claims_dir" ] || exit 0
+
+stale_after="${GRAPHICARTIST_CLAIM_TTL_HOURS:-8}"
+
+run_id="${PAPERCLIP_RUN_ID:-local-$(id -un)}"
+run_id="${run_id//[^A-Za-z0-9._-]/_}"
+own_claim="$claims_dir/$run_id.claim"
+
+mapfile -d '' -t staged < <(git diff --cached --name-only -z)
+[ "${#staged[@]}" -gt 0 ] || exit 0
+
+claim_paths_of() {
+    grep -v '^#' -- "$1" 2>/dev/null | grep -v '^[[:space:]]*$' || true
+}
+
+# A claim on a directory covers what is under it. The explicit `*) return 1` is
+# load-bearing: a `case` that matches nothing succeeds, and without it this
+# answers yes to every pair and refuses every commit.
+covers() {
+    local claimed="$1" staged="$2"
+    [ "$claimed" = "$staged" ] && return 0
+    case "$staged" in
+        "$claimed"/*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+describe_claim() {
+    local file="$1" agent issue started
+    agent="$(sed -n 's/^# agent=//p' -- "$file" | head -1)"
+    issue="$(sed -n 's/^# issue=//p' -- "$file" | head -1)"
+    started="$(sed -n 's/^# started=//p' -- "$file" | head -1)"
+    printf 'run %s' "$(basename "$file" .claim)"
+    [ -n "$agent" ] && printf ', agent %s' "$agent"
+    [ -n "$issue" ] && printf ', issue %s' "$issue"
+    [ -n "$started" ] && printf ', since %s' "$started"
+    printf '\n'
+}
+
+# --- 1. staged under somebody else's live claim ----------------------------
+
+taken=0
+while IFS= read -r file; do
+    while IFS= read -r claimed; do
+        for path in "${staged[@]}"; do
+            if covers "$claimed" "$path"; then
+                if [ "$taken" -eq 0 ]; then
+                    printf 'pre-commit: refusing — this commit stages work another run owns.\n\n' >&2
+                fi
+                printf '    %-44s %s\n' "$path" "$(describe_claim "$file")" >&2
+                taken=$((taken + 1))
+            fi
+        done
+    done < <(claim_paths_of "$file")
+done < <(find "$claims_dir" -maxdepth 1 -name '*.claim' ! -name "$run_id.claim" \
+            -mmin "-$((stale_after * 60))" -print 2>/dev/null | sort)
+
+if [ "$taken" -gt 0 ]; then
+    cat >&2 <<'EOF'
+
+Staging a whole file takes whatever is in it, including the part somebody else
+has not finished. Committing it would attribute their work to this task and
+neither of you would see it.
+
+    git restore --staged <path>        leave their file out of this commit
+    git add -p <path>                  or take only your own hunks
+    tools/claim-paths.sh --list        who holds what, and since when
+
+If that run has finished and its claim is stale, see
+GRAPHICARTIST_CLAIM_TTL_HOURS. If you are certain, override with
+GRAPHICARTIST_SKIP_CLAIM_CHECK=1 — and say in the commit message why.
+EOF
+    exit 1
+fi
+
+# --- 2. staged outside this run's own claim --------------------------------
+
+[ -f "$own_claim" ] || exit 0
+
+mapfile -t mine < <(claim_paths_of "$own_claim")
+[ "${#mine[@]}" -gt 0 ] || exit 0
+
+stray=0
+for path in "${staged[@]}"; do
+    for claimed in "${mine[@]}"; do
+        covers "$claimed" "$path" && continue 2
+    done
+    if [ "$stray" -eq 0 ]; then
+        printf 'pre-commit: refusing — this commit stages paths this run did not claim.\n\n' >&2
+    fi
+    printf '    %s\n' "$path" >&2
+    stray=$((stray + 1))
+done
+
+if [ "$stray" -gt 0 ]; then
+    cat >&2 <<'EOF'
+
+This run said which files it was writing, and these are not among them. Usually
+that means `git add` took more than was meant — `git add -A` and `git commit -a`
+in a shared checkout sweep up whatever anyone else has left in the tree.
+
+    git restore --staged <path>             drop it from the commit
+    tools/claim-paths.sh --add <path>       or claim it, if it really is yours
+    tools/claim-paths.sh --list             what this run claimed
+EOF
+    exit 1
+fi
+
+exit 0
