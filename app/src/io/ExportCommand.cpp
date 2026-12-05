@@ -1,6 +1,7 @@
 #include "io/ExportCommand.h"
 
 #include "doc/Doc.h"
+#include "io/DrawPlus.h"
 #include "io/Jai.h"
 #include "io/Picture.h"
 #include "io/Svg.h"
@@ -45,8 +46,14 @@ bool readDocument(const QString &path, Doc::Document *out, QString *error, QStri
     // request about what is selected *now*, in a window, and there is no window
     // here. `--export` is always the page.
     QVector<int> selection;
+    // Three readers, the same three and in the same order as openFile, because
+    // the sentence above is a promise: a `.dpp` that opens in the window and
+    // cannot be rendered by the command line would make this interface a
+    // different application from the one it reports for (§32).
     const bool ok = isSvg ? Svg::load(path, out, &why, warnings)
-                          : Jai::load(path, out, &selection, &why, warnings);
+            : DrawPlus::isDrawPlus(path)
+            ? DrawPlus::load(path, out, &why, warnings)
+            : Jai::load(path, out, &selection, &why, warnings);
     if (!ok)
         *error = QStringLiteral("%1: %2").arg(path, why);
     return ok;

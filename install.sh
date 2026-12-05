@@ -308,23 +308,62 @@ install -Dm644 "$SRC/assets/brand/icon.svg" "$ICONS/scalable/apps/$ID.svg"
 log "Installing the menu entry"
 install -d "$APPS"
 
-# What opens an SVG on this machine right now, asked BEFORE the entry below
-# claims image/svg+xml. With no preference recorded for a type the desktop
-# picks the first handler in cache order, so the act of claiming SVG is enough
-# to take it: on the machine this was written for, `graphicartist.desktop`
-# sorted ahead of everything in /usr/share and a double-click on an SVG
-# stopped opening in Firefox without anyone choosing that. Restored verbatim
-# further down — the installer records what was already there rather than
-# deciding what should open a picture (JAN-263).
-svg_default() {
+# What opens a type on this machine right now, asked BEFORE the entry below
+# claims it. With no preference recorded for a type the desktop picks the first
+# handler in cache order, so the act of claiming one is enough to take it: on
+# the machine this was written for, `graphicartist.desktop` sorted ahead of
+# everything in /usr/share and a double-click on an SVG stopped opening in
+# Firefox without anyone choosing that. Restored verbatim further down — the
+# installer records what was already there rather than deciding what should
+# open someone else's file (JAN-263).
+#
+# Only an answer that *claims* the type counts. `xdg-mime query default` walks
+# `<sub-class-of>` when nothing is recorded, and an X3 `.dpp` is declared a
+# subclass of application/zip (serif-linux's `drawcreator.xml`), so on this
+# machine the question "what opens a DrawPlus drawing" answers
+# `firefox.desktop` — an entry whose own MimeType line has never heard of the
+# type. Writing that back would not restore a preference, it would invent one,
+# and it would take `.dpp` from `drawcreator.desktop`, the only entry that
+# does claim it and the one a file manager picks today. So the answer is
+# checked against the entry's own MimeType before it is treated as a default.
+type_default() {
     command -v xdg-mime >/dev/null || return 0
-    HOME="$XDGS_HOME" \
-    XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
-    XDG_DATA_HOME="$XDGS_DATA_HOME" \
-        xdg-mime query default image/svg+xml 2>/dev/null || true
+    local was
+    was="$(HOME="$XDGS_HOME" \
+           XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
+           XDG_DATA_HOME="$XDGS_DATA_HOME" \
+               xdg-mime query default "$1" 2>/dev/null || true)"
+    [ -n "$was" ] || return 0
+    # Every directory the entry could be in, in lookup order: the session's
+    # own first, then XDG_DATA_DIRS, defaulted the way the basedir spec
+    # defaults it. Hardcoding /usr/share would miss a flatpak export.
+    local dir claims
+    local -a dirs
+    IFS=: read -r -a dirs \
+        <<<"$XDGS_DATA_HOME:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for dir in "${dirs[@]}"; do
+        [ -f "$dir/applications/$was" ] || continue
+        # The entry's own list, bracketed with `;` so that a match is a whole
+        # type and not image/svg+xml finding itself inside
+        # image/svg+xml-compressed.
+        claims="$(sed -n 's/^MimeType=//p' "$dir/applications/$was" \
+                  | tr -d ' \r' | tr '\n' ';')"
+        claims="$(printf ';%s;' "$claims" | tr -s ';')"
+        case "$claims" in
+            *";$1;"*) printf '%s\n' "$was" ;;
+        esac
+        return 0
+    done
+    # An entry nothing on this machine has a file for. Not a preference worth
+    # restoring either — `xdg-mime default` on it would be a dangling one.
+    return 0
 }
 SVG_WAS=""
-[ -n "$REFERENCE" ] || SVG_WAS="$(svg_default)"
+DPP_WAS=""
+if [ -z "$REFERENCE" ]; then
+    SVG_WAS="$(type_default image/svg+xml)"
+    DPP_WAS="$(type_default application/x-serif-drawplus)"
+fi
 # Written here rather than copied from a template, because the label and the
 # Exec path are both resolved above and a template holding either would be a
 # second place for them to disagree.
@@ -337,16 +376,24 @@ SVG_WAS=""
 # and dropped it — which is why this comment used to say that both lines go in
 # when the application takes a file to open, and not before.
 #
-# Two types, and only two, because they are the two openFile can actually
-# read: the native .jai and an SVG. NOT application/x-serif-drawplus — there
-# is no DrawPlus reader in this build, so claiming .dpp would put a named
-# handler in front of a file it cannot open, and take the type away from
-# `just a DRAWcreator`, which can.
+# Three types, because they are the three openFile can reach: the native .jai,
+# an SVG, and — since JAN-272 — application/x-serif-drawplus. The `.dpp` is
+# there on a condition rather than on a promise: just a... GRAPHICartist does
+# not read DrawPlus itself, it converts the drawing with DRAWcreator's
+# `drawcreator` and imports the SVG (docs/FORMATS.md §32), so the claim is only
+# worth anything on a machine that has that command. It is still claimed when
+# the command is absent, because the failure is then a named dialog saying what
+# the file is and what reads it, which is the thing JAN-272 was about; the
+# check below warns at install time rather than leaving that to be discovered.
 #
-# image/svg+xml is claimed but deliberately NOT made the default below.
-# Claiming it is what puts GRAPHICartist in "Open With" for an SVG; taking the
-# default would send every SVG on the machine into a drawing editor instead of
-# the image viewer, which is not what opening a picture means.
+# image/svg+xml and application/x-serif-drawplus are claimed but deliberately
+# NOT made the default below. Claiming a type is what puts
+# just a... GRAPHICartist into "Open With" for it; taking the SVG default would
+# send every SVG on the machine into a drawing editor instead of the image
+# viewer, and taking the `.dpp` default would put the converter's lossy answer
+# in front of the application that holds the reader — `just a DRAWcreator`
+# opens the drawing in Inkscape with its layers and its text, and is the better
+# place to be sent by a double-click.
 #
 # StartupWMClass has to match what the window reports, which is the desktop
 # file name main.cpp sets. Without it the taskbar shows a second, iconless
@@ -363,7 +410,7 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=$ID
 Categories=Graphics;2DGraphics;VectorGraphics;
-MimeType=application/x-graphicartist-drawing;image/svg+xml;
+MimeType=application/x-graphicartist-drawing;image/svg+xml;application/x-serif-drawplus;
 ENTRY
 chmod 644 "$DESKTOP"
 
@@ -392,7 +439,8 @@ if [ -z "$REFERENCE" ]; then
     command -v gtk-update-icon-cache >/dev/null && \
         gtk-update-icon-cache -q -t -f "$ICONS" 2>/dev/null || true
     # The native type only, for the reason given beside MimeType above: an SVG
-    # keeps whatever opens SVGs today and gains GRAPHICartist under "Open With".
+    # keeps whatever opens SVGs today and gains just a... GRAPHICartist
+    # under "Open With".
     #
     # Under the SESSION's XDG roots, the same way app_paths() asks the binary.
     # xdg-mime reads XDG_CONFIG_HOME out of the environment it is handed, so
@@ -408,17 +456,34 @@ if [ -z "$REFERENCE" ]; then
             xdg-mime default "$ID.desktop" application/x-graphicartist-drawing \
             2>/dev/null || true
 
-        # And put the SVG default back where it was, explicitly, so that it is
-        # a recorded preference from here on and not cache order. Skipped when
-        # the answer before the install was already this entry: that is a
-        # reinstall, and the preference is whatever it was left as.
-        if [ -n "$SVG_WAS" ] && [ "$SVG_WAS" != "$ID.desktop" ]; then
+        # And put each borrowed type's default back where it was, explicitly,
+        # so that it is a recorded preference from here on and not cache
+        # order. Nothing is written when the answer before the install was
+        # already this entry — that is a reinstall, and the preference is
+        # whatever it was left as — or when there was no answer at all, which
+        # for the `.dpp` means DRAWcreator is not installed: there is nothing
+        # to restore, and `xdg-mime default ""` is not a command.
+        restore_default() {
+            local was="$1" type="$2" label="$3"
+            if [ -z "$was" ] || [ "$was" = "$ID.desktop" ]; then
+                return 0
+            fi
             HOME="$XDGS_HOME" \
             XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
             XDG_DATA_HOME="$XDGS_DATA_HOME" \
-                xdg-mime default "$SVG_WAS" image/svg+xml 2>/dev/null || true
-            log "SVGs still open in ${SVG_WAS%.desktop}; GRAPHICartist is under \"Open With\""
-        fi
+                xdg-mime default "$was" "$type" 2>/dev/null || true
+            log "$label still open in ${was%.desktop}; just a... GRAPHICartist is under \"Open With\""
+        }
+        restore_default "$SVG_WAS" image/svg+xml "SVGs"
+        restore_default "$DPP_WAS" application/x-serif-drawplus "DrawPlus drawings"
+    fi
+
+    # The `.dpp` claim above is only worth anything with the converter present,
+    # so say so at install time rather than leaving it to a double-click.
+    if [ -z "$(command -v drawcreator || true)" ] && [ ! -x "$XDGS_HOME/.local/bin/drawcreator" ]; then
+        warn "No \`drawcreator\` on this machine, so a .dpp will open to a dialog saying so."
+        warn "  just a... GRAPHICartist converts DrawPlus drawings with it (docs/FORMATS.md §32);"
+        warn "  install serif-linux, or export the drawing to SVG from DrawPlus itself."
     fi
 
     # The two entries are only a problem when they read the same, so say so

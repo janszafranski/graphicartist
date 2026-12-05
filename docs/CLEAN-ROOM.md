@@ -49,10 +49,12 @@ umbrella task instead of improvising.
 
 ## Open questions for Jan
 
-1. **Importing existing `.dpp` files.** If Jan has old DrawPlus work he wants to
-   open, the safe route is for him to export it to SVG/PDF from a working
-   DrawPlus install and import that. Direct `.dpp` parsing is out of scope
-   unless he asks for it explicitly.
+1. **Importing existing `.dpp` files.** *Answered, and the answer held.* The
+   safe route was always "export it to SVG from something that reads it, and
+   import that", and `just a DRAWcreator` turned out to be that something.
+   `just a... GRAPHICartist` opens a `.dpp` by running `drawcreator --export`
+   and reading the SVGs back (FORMATS §32), so nothing in **this** repository
+   parses a Serif format. Direct `.dpp` parsing stays out of scope.
 2. **Distribution.** Personal/internal use is assumed. Public release under this
    name and with this look would want a second opinion first.
 

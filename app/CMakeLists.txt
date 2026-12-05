@@ -168,6 +168,7 @@ set(APP_SOURCES
     src/io/Gif.h src/io/Gif.cpp
     src/io/AnimExport.h src/io/AnimExport.cpp
     src/io/Svg.h src/io/Svg.cpp
+    src/io/DrawPlus.h src/io/DrawPlus.cpp
     src/io/Print.h src/io/Print.cpp
     src/io/Eps.h src/io/Eps.cpp
     src/io/Picture.h src/io/Picture.cpp

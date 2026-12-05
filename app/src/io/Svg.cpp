@@ -1217,6 +1217,30 @@ QString urlRef(const QString &value)
     return inner.startsWith(QLatin1Char('#')) ? inner.mid(1) : QString();
 }
 
+/** A root `width`/`height` in document pixels, or 0 when it says nothing
+ *  usable. A bare number is already in user units; `50%` is a share of a
+ *  viewport we do not have, so it is "nothing usable" rather than a guess. */
+qreal rootLengthPx(const QString &text)
+{
+    const QString value = text.trimmed();
+    if (value.isEmpty() || value.endsWith(QLatin1Char('%')))
+        return 0;
+    int end = 0;
+    while (end < value.size()
+           && (value.at(end).isDigit() || value.at(end) == QLatin1Char('.')
+               || value.at(end) == QLatin1Char('+') || value.at(end) == QLatin1Char('-')
+               || value.at(end) == QLatin1Char('e') || value.at(end) == QLatin1Char('E')))
+        ++end;
+    bool ok = false;
+    const qreal number = value.left(end).toDouble(&ok);
+    if (!ok || number <= 0)
+        return 0;
+    const QString suffix = value.mid(end).trimmed();
+    // Geom::unitFromName answers Px for anything it does not know, which is
+    // the right answer for both "no suffix" and SVG's own "px".
+    return number * Geom::perUnit(Geom::unitFromName(suffix));
+}
+
 } // namespace
 
 QTransform parseTransformList(const QString &spec)
@@ -1492,6 +1516,13 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
     Document d = Document::blank();
     Page &page = d.pages[0];
     page.layers[0].children.clear();
+
+    // Document pixels per user unit, from the root element — see the `<svg>`
+    // branch below. 1 until a file says otherwise, and applied to the finished
+    // layers at the end rather than during the walk, because a group's
+    // children are relative to the group and a scale folded in twice is a
+    // scale squared.
+    qreal perUserUnit = 1.0;
 
     // Children are collected into their own buffer per nesting level and
     // attached when the group closes. Holding pointers into a growing QVector
@@ -1788,10 +1819,42 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
             const QString vb = at.value(QStringLiteral("viewBox")).toString();
             Scanner sc(vb);
             qreal v[4];
-            if (sc.number(&v[0]) && sc.number(&v[1]) && sc.number(&v[2]) && sc.number(&v[3])
-                && v[2] > 0 && v[3] > 0) {
+            const bool haveBox = sc.number(&v[0]) && sc.number(&v[1]) && sc.number(&v[2])
+                    && sc.number(&v[3]) && v[2] > 0 && v[3] > 0;
+            if (haveBox) {
                 page.width = v[2];
                 page.height = v[3];
+            }
+
+            // `width`/`height` state what the page is physically; the viewBox
+            // states how many user units span it. The ratio is what one user
+            // unit is worth, and ignoring it imported every file whose unit is
+            // not our own at the wrong size: a Serif application's unit is the
+            // point, so a drawing arriving through DRAWcreator (§32) came in
+            // at 72/96 — three-quarter size, with no warning.
+            //
+            // Our own writer emits millimetres against a pixel viewBox, where
+            // the ratio is 1 but for rounding, hence the 0.1% band: a real
+            // unit mismatch is 4/3 or 25.4/96 and nowhere near it.
+            const qreal pw = rootLengthPx(at.value(QStringLiteral("width")).toString());
+            const qreal ph = rootLengthPx(at.value(QStringLiteral("height")).toString());
+            if (pw > 0 && ph > 0) {
+                if (!haveBox) {
+                    page.width = pw;
+                    page.height = ph;
+                } else {
+                    const qreal kx = pw / v[2];
+                    const qreal ky = ph / v[3];
+                    // Uniform only. A file whose two ratios disagree is
+                    // stretching its own viewBox, and the honest reading of
+                    // that is the viewBox, not an aspect change nobody asked
+                    // for.
+                    if (qAbs(kx - ky) < 1e-3 * kx && qAbs(kx - 1.0) > 1e-3) {
+                        perUserUnit = kx;
+                        page.width = pw;
+                        page.height = ph;
+                    }
+                }
             }
             continue;
         }
@@ -1800,7 +1863,13 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
             continue;
         }
         if (tag == QLatin1String("defs") || tag == QLatin1String("style")
-            || tag == QLatin1String("metadata")) {
+            || tag == QLatin1String("metadata")
+            // `sodipodi:namedview` is the editor's own view state — the page
+            // colour, the grid, which layer was current. Not artwork, so
+            // skipping it is right; skipping it *here* is what stops every
+            // SVG written by an editor arriving with "skipped unsupported
+            // element <namedview>" attached to it.
+            || tag == QLatin1String("namedview")) {
             r.skipCurrentElement();
             continue;
         }
@@ -1899,13 +1968,30 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
             if (depth == 0 && !inLayer && t.isIdentity()) {
                 currentLayer = Layer();
                 currentLayer.id = d.takeId();
-                currentLayer.name = at.value(QStringLiteral("data-name"))
-                                            .toString()
-                                            .isEmpty()
+                // `data-name` is what our own writer emits. `inkscape:label`
+                // and `sodipodi:insensitive` are what every other editor
+                // writes for a layer's name and its lock, and reading them is
+                // what stops an imported drawing's layers all coming back
+                // called "Layer N" — which is what a DrawPlus drawing
+                // arriving through DRAWcreator looked like (§32).
+                QString layerName = at.value(QStringLiteral("data-name")).toString();
+                if (layerName.isEmpty()) {
+                    layerName =
+                            at.value(QStringLiteral("http://www.inkscape.org/namespaces/inkscape"),
+                                     QStringLiteral("label"))
+                                    .toString();
+                }
+                currentLayer.name = layerName.isEmpty()
                         ? QStringLiteral("Layer %1").arg(layers.size() + 1)
-                        : at.value(QStringLiteral("data-name")).toString();
+                        : layerName;
                 currentLayer.visible =
                         at.value(QStringLiteral("display")).toString() != QLatin1String("none");
+                currentLayer.locked =
+                        at.value(QStringLiteral("http://sodipodi.sourceforge.net/DTD/"
+                                                "sodipodi-0.dtd"),
+                                 QStringLiteral("insensitive"))
+                                .toString()
+                        == QLatin1String("true");
                 levels.push_back(QVector<Node>());
                 stack.push_back(style);
                 inLayer = true;
@@ -2087,6 +2173,17 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
             page.layers[0].children = levels.first() + page.layers[0].children;
     }
     page.activeLayer = 0;
+
+    // The root's unit, once, over the top of everything. A node's own matrix
+    // is relative to its parent, so scaling the outermost one scales the whole
+    // subtree underneath it and nothing is touched twice.
+    if (!qFuzzyCompare(perUserUnit, 1.0)) {
+        const QTransform k = Geom::scale(perUserUnit, perUserUnit);
+        for (Layer &l : page.layers) {
+            for (Node &n : l.children)
+                n.t = Geom::mul(k, n.t);
+        }
+    }
 
     reseedNextId(&d);
     *out = d;
