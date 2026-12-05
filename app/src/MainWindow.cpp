@@ -16,6 +16,7 @@
 #include "Prefs.h"
 #include "PrefsDialog.h"
 #include "Recent.h"
+#include "Session.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "StudioDock.h"
@@ -597,8 +598,23 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
-        {"File ▸ Close", QKeySequence::Close, [this] { newDocument(); }},
+        {"File ▸ Close", QKeySequence::Close,
+         [this] {
+             // Close takes the document out of the session and Exit leaves it
+             // alone. That asymmetry is the whole definition of a session —
+             // the guide's own "remember to close the program at the end of
+             // your session (as opposed to closing individual drawings)".
+             //
+             // Read before and checked after, because newDocument() goes
+             // through confirmDiscard() and a refused close must not forget
+             // the document it did not close.
+             const QString was = m_editor->path();
+             newDocument();
+             if (!was.isEmpty() && m_editor->path().isEmpty())
+                 forgetSession(was);
+         }},
         {"File ▸ Start Screen…", {}, [this] { showStartScreen(); }},
+        {"File ▸ Restore Last Session", {}, [this] { restoreLastSession(); }},
         {"File ▸ Import ▸ Picture…", {},
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
@@ -1311,6 +1327,10 @@ void MainWindow::wireMenus()
     }
 
     wireDockMenus();
+    // Needs the action table, so it cannot go where rebuildRecentMenu() goes:
+    // File ▸ Restore Last Session is a plain item built from the spec, not a
+    // menu handle the builder hands back.
+    updateSessionAction();
 }
 
 // ------------------------------------------------- the dock's View items ---
@@ -2472,6 +2492,7 @@ bool MainWindow::openFile(const QString &path)
     m_canvas->fitPage();
     updateTitle();
     noteRecent(path);
+    noteSession(path);
     setHint(warnings.isEmpty() ? tr("Opened %1").arg(QFileInfo(path).fileName())
                                : tr("Opened %1 — %2")
                                          .arg(QFileInfo(path).fileName(),
@@ -2495,6 +2516,7 @@ bool MainWindow::saveTo(const QString &path)
         m_recovery->clear(0);
     updateTitle();
     noteRecent(path);
+    noteSession(path);
     setHint(tr("Saved %1").arg(QFileInfo(path).fileName()));
     return true;
 }
@@ -3654,8 +3676,73 @@ void MainWindow::rebuildRecentMenu()
     });
 }
 
+// ------------------------------------------- Restore Last Session, g. 16 ---
+
+QStringList MainWindow::sessionFiles() const
+{
+    return Session::load(Session::path()).documents;
+}
+
+void MainWindow::noteSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Session::note(path, Session::path());
+    updateSessionAction();
+}
+
+void MainWindow::forgetSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Session::forget(path, Session::path());
+    updateSessionAction();
+}
+
+void MainWindow::updateSessionAction()
+{
+    QAction *a = menuAction(QStringLiteral("File ▸ Restore Last Session"));
+    if (!a)
+        return;
+    const bool any = !sessionFiles().isEmpty();
+    a->setEnabled(any);
+    // The disabled item still has to say *why*, because a greyed item with no
+    // explanation is indistinguishable from one that is broken. §12.6's hint
+    // bar is where the window answers that everywhere else.
+    a->setStatusTip(any ? tr("Reopen the drawing you were last working on")
+                        : tr("Restore Last Session — there is no saved session yet"));
+}
+
+bool MainWindow::restoreLastSession()
+{
+    const QStringList documents = sessionFiles();
+    if (documents.isEmpty()) {
+        setHint(tr("There is no saved session to restore"));
+        return false;
+    }
+    if (!confirmDiscard())
+        return false;
+    // "This option opens the file you most recently saved" — the head of the
+    // list, which is what Session::note() keeps it sorted by. One document,
+    // not all of them: this window holds one drawing at a time, and the rest
+    // of the list is what File ▸ Open Recent ▸ is for.
+    const QString path = documents.first();
+    if (!openFile(path))
+        return false;
+    setHint(tr("Restored %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
 bool MainWindow::offerStartScreen()
 {
+    // Restoring is tried first and wins, because g. 16 is "instead of
+    // launching the Startup Assistant". An empty session falls through to the
+    // Assistant rather than leaving a blank window with nothing offered: the
+    // preference says what to do when there *is* something to restore, and
+    // answering it with silence when there is not would make a first run with
+    // the box ticked look like a failed launch.
+    if (Prefs::current().restoreLastSession && restoreLastSession())
+        return true;
     // The preference is tested here and not inside showStartScreen(), because
     // File ▸ Start Screen… is somebody asking for the Assistant and the one
     // person who most needs it to open is the one who turned it off and wants

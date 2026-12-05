@@ -61,7 +61,8 @@ bool boolOr(const QJsonObject &o, const QString &key, bool fallback)
 bool Settings::operator==(const Settings &o) const
 {
     return units == o.units && theme == o.theme && recentLimit == o.recentLimit
-            && showStartScreen == o.showStartScreen && autosave == o.autosave
+            && showStartScreen == o.showStartScreen
+            && restoreLastSession == o.restoreLastSession && autosave == o.autosave
             && autosaveMinutes == o.autosaveMinutes && snap == o.snap
             && pressure == o.pressure && qFuzzyCompare(pressureGamma, o.pressureGamma)
             && qFuzzyCompare(pressureRange, o.pressureRange) && undoLimit == o.undoLimit
@@ -88,6 +89,7 @@ QByteArray write(const Settings &s)
     o.insert(QStringLiteral("theme"), s.theme);
     o.insert(QStringLiteral("recentLimit"), s.recentLimit);
     o.insert(QStringLiteral("showStartScreen"), s.showStartScreen);
+    o.insert(QStringLiteral("restoreLastSession"), s.restoreLastSession);
 
     o.insert(QStringLiteral("autosave"), s.autosave);
     o.insert(QStringLiteral("autosaveMinutes"), s.autosaveMinutes);
@@ -131,6 +133,8 @@ Settings read(const QByteArray &json, QStringList *fixed)
     s.theme = o.value(QStringLiteral("theme")).toString(s.theme);
     s.recentLimit = clamped(o, QStringLiteral("recentLimit"), s.recentLimit, 0, 50, fixed);
     s.showStartScreen = boolOr(o, QStringLiteral("showStartScreen"), s.showStartScreen);
+    s.restoreLastSession =
+            boolOr(o, QStringLiteral("restoreLastSession"), s.restoreLastSession);
 
     s.autosave = boolOr(o, QStringLiteral("autosave"), s.autosave);
     s.autosaveMinutes =

@@ -23,6 +23,7 @@
 #include "Help.h"
 #include "PrintUi.h"
 #include "Recent.h"
+#include "Session.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "io/Jai.h"
@@ -285,6 +286,7 @@ private slots:
     void theHelpMenuOpensBothGuidesInAWindowOfTheirOwn();
     void theHelpMenuAsksForACoffeeLast();
     void aSavedDocumentGoesToTheTopOfTheRecentList();
+    void theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
     // Drawing — the application doing its actual job, driven by the mouse.
@@ -1848,6 +1850,112 @@ void ShellTest::aSavedDocumentGoesToTheTopOfTheRecentList()
     QVERIFY2(!recent->actions().first()->isEnabled(),
              "an empty Open Recent must be a disabled line, not a clickable one");
 
+    m_w->editor()->markSaved();
+}
+
+// File ▸ Restore Last Session (g. 16, FORMATS §33). The session is the one
+// list in the application that is defined by what it *drops*, so the cases
+// that matter are the asymmetries rather than the happy path:
+//
+//  · Close takes a document out of it and Exit does not. That is the guide's
+//    own distinction — "remember to close the program at the end of your
+//    session (as opposed to closing individual drawings)" — and it is the
+//    whole difference between this list and the recent list, which never
+//    drops anything.
+//  · asking for the session ignores the preference, because asking for it is
+//    asking for it; the preference only decides what *launching* does.
+//  · an empty session leaves the menu item disabled and saying why, rather
+//    than clickable and silent.
+void ShellTest::theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt()
+{
+    reset();
+    QVERIFY2(Session::path().startsWith(m_sandbox.path()),
+             qPrintable(QStringLiteral("the session is at %1, outside the sandbox")
+                                .arg(Session::path())));
+    QVERIFY(QFile::exists(Session::path()) ? QFile::remove(Session::path()) : true);
+
+    QAction *item = m_w->menuAction(QStringLiteral("File ▸ Restore Last Session"));
+    QVERIFY2(item, "File has no Restore Last Session item");
+
+    // Empty: disabled, and the status tip says why rather than leaving a grey
+    // line with no explanation.
+    m_w->updateSessionAction();
+    QVERIFY2(!item->isEnabled(), "an empty session must leave the item disabled");
+    QVERIFY2(item->statusTip().contains(QStringLiteral("no saved session")),
+             qPrintable(item->statusTip()));
+    QVERIFY(m_w->sessionFiles().isEmpty());
+
+    // Saving is one of the two moments a path becomes the thing you were last
+    // working on, so it is what fills the session.
+    const QString first = m_sandbox.filePath(QStringLiteral("session-one.jai"));
+    const QString second = m_sandbox.filePath(QStringLiteral("session-two.jai"));
+    drawARectangle(QRectF(70, 70, 110, 80));
+    QVERIFY(m_w->saveTo(first));
+    QVERIFY(m_w->saveTo(second));
+    QCOMPARE(m_w->sessionFiles(), QStringList({second, first}));
+    QVERIFY2(item->isEnabled(), "a session exists, so the item must be live");
+
+    // Restoring opens the head of the list — "the file you most recently
+    // saved" — and not all of it: this window holds one drawing at a time.
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    QVERIFY(m_w->editor()->path().isEmpty());
+    QVERIFY(m_w->restoreLastSession());
+    QCOMPARE(m_w->editor()->path(), second);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("session-two.jai")),
+             qPrintable(m_w->hintText()));
+
+    // File ▸ Close takes it out. Triggering the real menu item, because the
+    // forget is wired to the item and not to newDocument() — New must not
+    // empty the session.
+    m_w->editor()->markSaved();
+    QAction *close = m_w->menuAction(QStringLiteral("File ▸ Close"));
+    QVERIFY(close);
+    close->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->sessionFiles(), QStringList({first}));
+
+    // And New does **not**, which is the half a forget in newDocument() would
+    // have broken silently.
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    QCOMPARE(m_w->sessionFiles(), QStringList({first}));
+
+    // On launch: with the preference on, offerStartScreen restores instead of
+    // showing the Assistant. The runner would have to be called for the
+    // Assistant to appear, so counting its calls is how we know which path
+    // ran rather than inferring it from the result.
+    const auto old = m_w->studioRunner;
+    int assistantShown = 0;
+    m_w->studioRunner = [&assistantShown](QDialog *) {
+        ++assistantShown;
+        return false;
+    };
+
+    Prefs::Settings s = Prefs::current();
+    s.restoreLastSession = true;
+    s.showStartScreen = true;
+    m_w->applyPreferences(s);
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    QVERIFY(m_w->offerStartScreen());
+    QCOMPARE(assistantShown, 0);
+    QCOMPARE(m_w->editor()->path(), first);
+
+    // With nothing left to restore the same preference falls through to the
+    // Assistant, rather than leaving a blank window and offering nothing —
+    // which would read as a failed launch.
+    m_w->editor()->markSaved();
+    QVERIFY(QFile::remove(first));
+    m_w->newDocument();
+    QVERIFY(m_w->sessionFiles().isEmpty());
+    m_w->offerStartScreen();
+    QCOMPARE(assistantShown, 1);
+
+    m_w->studioRunner = old;
+    Prefs::Settings back = Prefs::current();
+    back.restoreLastSession = false;
+    m_w->applyPreferences(back);
     m_w->editor()->markSaved();
 }
 

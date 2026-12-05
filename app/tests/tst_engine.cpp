@@ -43,6 +43,7 @@
 #include "IconLoader.h"
 #include "Migrate.h"
 #include "Prefs.h"
+#include "Session.h"
 #include "SuiteTheme.h"
 #include "Tokens.h"
 #include "Version.h"
@@ -531,6 +532,7 @@ private slots:
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
     void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
+    void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -9776,6 +9778,71 @@ void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("hairline")), 1);
+}
+
+// Session.h's store, which is the half of Restore Last Session that has no UI
+// in it. The one rule worth a case of its own is where the pruning happens: a
+// path that no longer exists is dropped on the way *out* and never on the way
+// in, so a drawing on a share that is not mounted today is still in the file
+// tomorrow. Pruning on write would lose it for good the first time the
+// application ran without the share, and that is not recoverable.
+void EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("session.json"));
+
+    // A first run: no file, no error, nothing to restore.
+    QVERIFY(Session::load(file).documents.isEmpty());
+
+    const QString one = dir.filePath(QStringLiteral("one.jai"));
+    const QString two = dir.filePath(QStringLiteral("two.jai"));
+    for (const QString &p : {one, two}) {
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("{}");
+    }
+
+    // Most recently touched first, and noting the same path twice does not
+    // list it twice — the head of the list is "the file you most recently
+    // saved", which only means anything if it is unique.
+    QVERIFY(Session::note(one, file));
+    QVERIFY(Session::note(two, file));
+    QVERIFY(Session::note(one, file));
+    QCOMPARE(Session::load(file).documents, QStringList({one, two}));
+
+    // Gone from the disk: dropped from what load() reports...
+    QVERIFY(QFile::remove(two));
+    QCOMPARE(Session::load(file).documents, QStringList({one}));
+    // ...but still in the file, which is the whole point. Noting something
+    // else must not quietly rewrite the list without it.
+    QVERIFY(Session::note(one, file));
+    QFile raw(file);
+    QVERIFY(raw.open(QIODevice::ReadOnly));
+    QVERIFY2(QString::fromUtf8(raw.readAll()).contains(QStringLiteral("two.jai")),
+             "an absent document was pruned on write, which loses it for good");
+
+    // forget() is File ▸ Close, and it does remove it.
+    QVERIFY(Session::forget(one, file));
+    QVERIFY(Session::load(file).documents.isEmpty());
+    // Forgetting something that is not there is not a failure — Close on an
+    // untitled document has nothing to take out.
+    QVERIFY(Session::forget(one, file));
+
+    // save() round-trips, and == is by content so the case can say so.
+    Session::File f;
+    f.documents = QStringList({one, two});
+    QVERIFY(Session::save(f, file));
+    QVERIFY(Session::load(file) != f); // two.jai is gone from the disk
+    QCOMPARE(Session::load(file).documents, QStringList({one}));
+
+    // The override the other two settings files take, so a test and a
+    // side-by-side build never touch the real one.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Session::path(), QDir(dir.path()).filePath(QStringLiteral("session.json")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
 }
 
 namespace {

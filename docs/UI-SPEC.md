@@ -241,9 +241,40 @@ application the change came from when it came from another one, because a window
 that appears to have changed its own colours is a window nobody trusts.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
-which is also what the application opens with unless the preference is off.
+which is also what the application opens with unless the preference says
+otherwise. Two columns under the product banner: start a new drawing at one of
+eleven page presets, or open an existing one, from a chooser or from the recent
+list. The two `Learn` buttons under the recent list each close the Assistant
+and leave a guide open behind it — this dialog is application-modal, and a help
+window opened from under one cannot be scrolled or closed until the dialog it
+came from is gone.
+
 `File ▸ Open Recent ▸` is built from `recents.json` (`app/src/Recent.*`) and
 carries a disabled `(none)` until there is something in it.
+
+**`File ▸ Restore Last Session` (g. 16)** reopens the document you were last
+working on, from `session.json` (`app/src/Session.*`, FORMATS §33). It is the
+one item in the File row whose state depends on a *list* rather than on the
+document in the window: it is disabled, with the reason in its status tip, when
+there is no session, because a greyed item that does not say why is
+indistinguishable from one that is broken. It opens the head of the list and
+not all of it — this window holds one drawing at a time, and the rest of the
+list is what `File ▸ Open Recent ▸` is for.
+
+It does not consult the preference. Asking for the session is asking for it,
+whatever the default says.
+
+`Tools ▸ Options…` carries the other way the guide asks for — **`Restore the
+last session at startup`**, beside `Show the Startup Assistant at startup`.
+Two tick boxes rather than one `On start up` drop-down, because the pair has no
+dead combination and the enum loses the useful one: *both* on means restore my
+session, and show me the Assistant when there is nothing to restore. FORMATS
+§33.2 is the argument in full.
+
+What is **not** in yet: the Assistant has no template column and there is no
+`File ▸ Save As Template…` behind the menu entry, so the startup-screen box in
+FEATURE-PARITY chapter A stays open. `Restore Last Session` is deliberately
+only in the File menu for now, not also on the Assistant.
 
 ---
 

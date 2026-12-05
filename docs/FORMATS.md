@@ -3366,3 +3366,99 @@ would take the type from `drawcreator.desktop`, the only entry that does claim
 it. So `type_default` checks the answer against that entry's own `MimeType=`
 before treating it as a default: SVG still records Firefox, which genuinely
 claims it, and the `.dpp` records nothing.
+
+
+---
+
+## 33. The session, and the file that is not the recent list
+
+`AppConfigLocation` holds four files, and the whole reason this section exists
+is that two of them are easy to confuse with each other. They answer different
+questions, and what tells them apart is not what they keep but what **removes**
+something from them:
+
+| File | Question it answers | Removed by |
+| --- | --- | --- |
+| `recents.json` | what have I opened? | the list falling off the end, and nothing else |
+| `session.json` | what was open when I stopped? | File ▸ Close |
+| `workspaces.json` | what did the window look like? | View ▸ Workspace ▸ Manage… |
+| `preferences.json` | what did I decide? | nothing; every key has a default |
+
+All four take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
+side-by-side build never write the real ones.
+
+### 33.1 Restore Last Session is about documents, and is written as you work
+
+g. 16: "Instead of launching the Startup Assistant, DrawPlus can restore your
+last session. This option opens the file you most recently saved." Three
+properties, each of which is a line in `Session.h`:
+
+- **Most recently touched first.** `Session::note` is called when a document is
+  opened and when one is saved — the two moments at which a path becomes the
+  thing you were last working on, and the same two that feed `Recent::note` —
+  so "the file you most recently saved" is `documents.first()`. Noting a path
+  twice does not list it twice, or the head of the list would stop meaning
+  anything.
+- **Written as you work, not at exit.** A session written only on the way out is
+  a session lost to the one thing nobody controls. Crash recovery (§25.6) is a
+  different mechanism for a different thing: a snapshot left behind means a
+  crash and offers back work that was *never saved*, where this holds paths to
+  files that were, and restoring one is an ordinary open.
+- **File ▸ Close removes a document; exiting does not.** That is the guide's own
+  note — "remember to close the DrawPlus program at the end of your session (as
+  opposed to closing individual drawings)" — and it is the one rule that tells
+  this file apart from `recents.json`, which never forgets anything because you
+  closed it.
+
+That last one is wired to the **menu item** and not to `MainWindow::newDocument`,
+which is what `File ▸ Close` happens to call. `File ▸ New` goes through the same
+function and must *not* empty the session, so a forget placed in the shared
+function would have been wrong in a way nothing on screen would show. The item
+reads the path before closing and forgets it only if the close actually
+happened, because `confirmDiscard()` can refuse.
+
+A path that no longer exists is dropped when the file is **read** and never when
+it is written. A document on a share that is not mounted today is not gone, and
+pruning it on write would lose it for good the first time the application ran
+without the share — the same rule, for the same reason, as `Recent::load`.
+`EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut` asserts the
+file still names the absent document after an unrelated write, which is the
+half a prune-on-write would quietly break.
+
+### 33.2 Two settings, not one three-way, because the pair has no dead state
+
+The guide offers restoring two ways — "on an ad hoc basis when you open
+DrawPlus, or choose to always restore the last session by default" — so there
+are two separate things to say, and `Prefs` says them with two booleans:
+
+| | `showStartScreen` | `restoreLastSession` |
+| --- | --- | --- |
+| default | `true` | `false` |
+| question | do I want the Assistant? | do I want my work back? |
+
+`restoreLastSession` **wins**, because g. 16's wording is "*instead of*
+launching the Startup Assistant". The obvious alternative is one `onStartup`
+enum of `Assistant` / `LastSession` / `Blank`, and it was written that way
+first. It is worse, for one reason: with two flags the combination *both on* is
+not a dead state, it is the most useful behaviour in the feature —
+
+> restore my last session, and if there isn't one, show me the Assistant.
+
+An enum cannot express that at all; it forces someone who wants it to pick
+which half to lose. So `offerStartScreen` tries the session first and falls
+through to the Assistant when there is nothing to restore, rather than leaving
+a blank window with nothing offered — which on a first run with the box ticked
+would read as a failed launch. The shell case counts calls to the dialog runner
+rather than inspecting the result, because which path ran is the thing being
+asserted.
+
+Nothing migrates. `showStartScreen` keeps the meaning and the default it has
+always had, which is the point of adding a key beside it instead of replacing
+it: the one preference a person deliberately turned *off* is not one to
+reinterpret, and a `preferences.json` written before this reads back as the
+same window it described.
+
+`File ▸ Restore Last Session` does **not** consult either flag — asking for the
+session is asking for it — and it is disabled, with the reason in its status
+tip, when there is no session. A greyed item that does not say why is
+indistinguishable from one that is broken.

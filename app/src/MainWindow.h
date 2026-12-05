@@ -302,14 +302,45 @@ public:
      *  @returns false when it was dismissed without a choice. */
     bool showStartScreen();
 
-    /** The startup path: the Assistant if Prefs::showStartScreen is on, and
-     *  nothing at all if it is off. Named like offerRecovery() because it is
+    /** The startup path: the last session if Prefs::restoreLastSession is on
+     *  and there is one, otherwise the Assistant if Prefs::showStartScreen is
+     *  on, otherwise nothing at all. Named like offerRecovery() because it is
      *  the same kind of thing — something main() offers once, which usually
      *  declines to appear.
      *
-     *  @returns what showStartScreen() returned, or false when the preference
-     *  is off, so main() can call it unconditionally. */
+     *  Restoring is tried **first and wins**, because g. 16's wording is
+     *  "instead of launching the Startup Assistant". A session that turns out
+     *  to be empty falls through to the Assistant rather than leaving a blank
+     *  window: the preference is a preference about what to do when there is
+     *  something to restore.
+     *
+     *  @returns what showStartScreen() returned, true when a document was
+     *  restored, or false when neither applies, so main() can call it
+     *  unconditionally. */
     bool offerStartScreen();
+
+    /** File ▸ Restore Last Session (g. 16) — reopen the document recorded in
+     *  `session.json`, whatever Prefs::restoreLastSession says, because this
+     *  one is somebody asking for it.
+     *
+     *  @returns false when there is no session to restore, or the open
+     *  failed. */
+    bool restoreLastSession();
+
+    /** The last session's documents, most recently touched first — already
+     *  filtered to files that still exist. For the smoke test, which has to be
+     *  able to check that opening a document put it in the session. */
+    QStringList sessionFiles() const;
+
+    /** Enable File ▸ Restore Last Session only when there is one, and put the
+     *  reason in its status tip either way, so the menu answers the question
+     *  before it is clicked.
+     *
+     *  Called from the two places that change the session and once at
+     *  construction. Public because the session lives in a file: anything that
+     *  edits it without going through this window — a second window, or the
+     *  test — leaves the item saying what used to be true. */
+    void updateSessionAction();
 
     /** The recent-document list this window is showing, newest first. For the
      *  smoke test, which has to be able to check that opening a document put
@@ -507,6 +538,16 @@ private:
     void noteRecent(const QString &path);
     /** Fill File ▸ Open Recent ▸ from the list on disk. */
     void rebuildRecentMenu();
+
+    /** Put @a path at the top of the session, and grey File ▸ Restore Last
+     *  Session in or out. Called from the same two places as noteRecent() —
+     *  the recent list and the session disagree about what to *keep*, not
+     *  about when a path becomes the current one. */
+    void noteSession(const QString &path);
+    /** Take @a path out of the session — File ▸ Close only. Exiting
+     *  deliberately leaves the list alone, because the list *is* what exiting
+     *  is supposed to leave behind (Session.h). */
+    void forgetSession(const QString &path);
     /** View ▸ Studio ▸, View ▸ Toolbars ▸, View ▸ Workspace ▸ and the dock's
      *  own F4 — §11's half of the View menu. */
     void wireDockMenus();
