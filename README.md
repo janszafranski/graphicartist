@@ -72,6 +72,12 @@ The suite's Python `DRAWmaster` took the other option for the same problem —
 `QSettings(ORG, 'DRAWmaster')` kept its old key, with a comment saying why —
 because there a *key* is invisible, while here it is a path the user can see.
 
+One setting is deliberately **not** under that directory: the colour scheme's
+mode is `~/.local/share/justapps/theme.json`, the one file the whole collection
+shares, so a scheme set in any "just a…" window moves all of them (JAN-256).
+`graphicartist --paths` prints where it resolved that file as well as the config
+and data roots; `docs/DESIGN-TOKENS.md` §3.9 has the rest.
+
 ## Versioning
 
 **`2.611-01`** — decade, year and month, then the release count within that

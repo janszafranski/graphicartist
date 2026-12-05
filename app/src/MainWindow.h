@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Prefs.h"
+#include "SuiteTheme.h"
 #include "Tokens.h"
 #include "Workspace.h"
 #include "doc/Doc.h"
@@ -254,9 +255,17 @@ public:
      *  Repaints the window it is called on rather than waiting for the next
      *  start, which is the whole difference between this and where the control
      *  used to live: a scheme you cannot see change is a scheme you cannot
-     *  tell you have changed. Writes the preference too, so it survives a
-     *  restart. */
+     *  tell you have changed.
+     *
+     *  Remembers it in the two places it belongs: the suite's shared
+     *  `theme.json`, which is the mode's home and reaches the other seven
+     *  applications (JAN-256, SuiteTheme.h), and our own `theme` preference,
+     *  which is the fallback a machine with no suite installed reads. */
     void setTheme(const QString &name);
+
+    /** The shared file's follower, so a test can drive it without waiting out
+     *  a QFileSystemWatcher. Never null. */
+    SuiteTheme::Follower *suiteTheme() const { return m_suiteTheme; }
 
     /** Write a recovery snapshot now, if the document has anything to
      *  recover. Called by the autosave timer; separate so a test does not
@@ -574,4 +583,17 @@ private:
     // autosave rather than refusing to open.
     std::unique_ptr<Recovery::Session> m_recovery;
     QTimer *m_autosave = nullptr;
+
+    /** The suite's colour-scheme mode, watched so that a Light or Dark picked
+     *  in another "just a..." window reaches this one without a restart. */
+    SuiteTheme::Follower *m_suiteTheme = nullptr;
+
+    /** Repaint in @a name and remember it in the preference, without writing
+     *  the shared file. What setTheme() and the follower have in common: the
+     *  difference between them is only who the change came from, which is the
+     *  file and the hint. */
+    void applyTheme(const QString &name);
+    /** The menu's own label for a `theme` preference spelling, so a hint and a
+     *  tick cannot say different things. */
+    static QString themeLabel(const QString &name);
 };

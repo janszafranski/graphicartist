@@ -38,6 +38,7 @@
 #include "Fonts.h"
 #include "Prefs.h"
 #include "StudioDock.h"
+#include "SuiteTheme.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
@@ -292,7 +293,11 @@ int main(int argc, char **argv)
         out() << QStringLiteral("config\t%1\n").arg(QFileInfo(Prefs::path()).absolutePath())
               << QStringLiteral("data\t%1\n")
                          .arg(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-              << Qt::flush;
+              // The one setting that is not in either of those, because it is
+              // not ours alone: the suite's colour-scheme mode (JAN-256).
+              // "Which file is my theme actually in" is exactly the question
+              // this switch exists to answer.
+              << QStringLiteral("suite-theme\t%1\n").arg(SuiteTheme::path()) << Qt::flush;
         return 0;
     }
 
@@ -319,8 +324,36 @@ int main(int argc, char **argv)
     // come from the desktop's palette (Tokens §3.9). "light" and "dark" are
     // the two baked sets, and someone who has picked one has asked for a fixed
     // theme and gets it whatever the desktop does.
-    const QString theme = parser.isSet(themeOpt) ? parser.value(themeOpt)
-                                                 : Prefs::current().theme;
+    //
+    // Where the *mode* is kept is the suite's business and not ours: one file
+    // for all eight applications (JAN-256, SuiteTheme.h). Our own `theme`
+    // preference is the fallback for a machine with no suite installed, so the
+    // shared file wins where there is one — and the preference is put in step
+    // with it in memory, because the Options dialog's Appearance page reads
+    // the preference and would otherwise show a scheme the window is not in.
+    // Not written back here: a window opening is not someone changing a
+    // setting, and the file is read again on the next start anyway.
+    if (const QString shared = SuiteTheme::read(); !shared.isNull()) {
+        Prefs::Settings s = Prefs::current();
+        s.theme = shared;
+        Prefs::setCurrent(s);
+    }
+
+    // Two per-launch overrides, and either of them pins the mode for the run:
+    // an override that the next write from another application could overturn
+    // is not an override. JUSTA_THEME is the collection's own — honoured here
+    // so that a launcher setting it gets eight windows in one scheme rather
+    // than seven and this one. `--theme` is ours and wins over it, because it
+    // is what the screenshot runs use.
+    QString theme = Prefs::current().theme;
+    if (const QString env = SuiteTheme::envOverride(); !env.isNull()) {
+        theme = env;
+        SuiteTheme::pinForThisRun();
+    }
+    if (parser.isSet(themeOpt)) {
+        theme = parser.value(themeOpt);
+        SuiteTheme::pinForThisRun();
+    }
     bool unknownTheme = false;
     Tokens::setTheme(Tokens::themeFromName(theme, &unknownTheme));
     if (unknownTheme)

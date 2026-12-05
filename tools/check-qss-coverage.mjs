@@ -68,6 +68,7 @@ const EXEMPT = {
 const NOT_A_WIDGET = new Set([
   'QObject',
   'QTimer',
+  'QFileSystemWatcher',
   'QShortcut',
   'QButtonGroup',
   'QActionGroup',

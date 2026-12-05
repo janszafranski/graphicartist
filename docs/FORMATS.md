@@ -2173,6 +2173,18 @@ the user sets again tomorrow, which is why nothing is corrected quietly.
 `load(write(s)) == s` is a test, so a preference that gains a field and forgets
 its serialisation fails the build instead of resetting itself on the next start.
 
+**One field in here is not only ours.** The colour scheme's mode lives in
+`~/.local/share/justapps/theme.json` — one file for all eight applications in
+the collection — because Jan sets the scheme once and expects every "just a…"
+window to follow (JAN-256). The `theme` key stays in `preferences.json` as that
+file's shadow: where the shared file exists it wins, and where it does not — a
+machine with no suite installed — the preference is the whole answer. So the
+round-trip test is unaffected and nothing had to migrate. `--theme`, and the
+suite's own `JUSTA_THEME`, override both for one run and pin the mode for it: an
+override that the next write from another application could overturn is not an
+override. `graphicartist --paths` prints the shared file's location alongside
+the config and data roots, for the same reason it prints those.
+
 ### 25.3 What each page does, and what it cannot do
 
 | Page | Settings | Applies |
@@ -2207,10 +2219,15 @@ The **Appearance** page is the one that is also somewhere else, and that is the
 point of it: the colour scheme's real home is `View ▸ Appearance ▸` in the menu
 bar (UI-SPEC §3), because a theme control reachable only through a dialog —
 and, until JAN-253, only through the dialog's *Units* page — is a theme control
-nobody finds. Both write the same `theme` key and both repaint the open window
-(`MainWindow::setTheme`); nothing about the layout depends on the scheme, which
-is why this one can be taken live where the interface size cannot
-(`DESIGN-TOKENS.md` §3.9).
+nobody finds. Both repaint the open window (`MainWindow::setTheme`); nothing
+about the layout depends on the scheme, which is why this one can be taken live
+where the interface size cannot (`DESIGN-TOKENS.md` §3.9).
+
+It is also the one page whose setting leaves this application. Both faces write
+the suite's shared `theme.json` as well as the `theme` preference, so a scheme
+picked here moves the other seven; and `SuiteTheme::Follower` watches that file,
+so a scheme picked in `just a... DRAWmaster` repaints this window without a
+restart. "Immediately" in the table above therefore means in either direction.
 
 ### 25.4 The undo limit is a memory budget
 

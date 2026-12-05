@@ -37,6 +37,7 @@
 #include "Panels.h"
 #include "Prefs.h"
 #include "PrefsDialog.h"
+#include "SuiteTheme.h"
 #include "StudioDock.h"
 #include "Workspace.h"
 #include "Tokens.h"
@@ -60,6 +61,7 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QComboBox>
 #include <QLineEdit>
@@ -406,6 +408,7 @@ private slots:
     void everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
     void theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow();
+    void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
@@ -470,6 +473,13 @@ void ShellTest::initTestCase()
     QVERIFY(m_sandbox.isValid());
     qputenv("GRAPHICARTIST_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
     qputenv("GRAPHICARTIST_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
+    // The colour scheme is kept in a file this application *shares* with the
+    // seven Python ones (JAN-256), so without this the suite would set the
+    // scheme of every "just a..." window on the machine it is running on —
+    // including, because the window follows the file, part way through a case
+    // that was checking something else.
+    qputenv("GRAPHICARTIST_SUITE_THEME_FILE",
+            m_sandbox.filePath(QStringLiteral("justapps/theme.json")).toUtf8());
     Prefs::setCurrent(Prefs::Settings());
 
     QString error;
@@ -7372,6 +7382,159 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     // after it read their expectations out of whichever theme is in force, and
     // a theme picked here would be a theme they were not set up in.
     QApplication::setPalette(desktopWas);
+    m_w->applyPreferences(before);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+}
+
+// JAN-256, and the half of JAN-253 that was left as a decision. Jan sets the
+// colour scheme once and expects every "just a..." window to follow; the seven
+// Python applications keep one copy of the mode for the whole suite in
+// `~/.local/share/justapps/theme.json`, and until this card the Qt build was
+// the one window that neither read nor wrote it.
+//
+// Two directions, and the second is the one nothing had ever tested: a scheme
+// picked *here* has to reach them, and a scheme picked *there* has to reach an
+// open window of ours without a restart.
+void ShellTest::theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    const Tokens::Theme themeWas = Tokens::theme();
+    const QString sharedWas = SuiteTheme::read();
+
+    QMenu *appearance = nullptr;
+    for (QAction *a : m_w->menuBar()->actions()) {
+        if (a->text().remove(QLatin1Char('&')) != QStringLiteral("View"))
+            continue;
+        for (QAction *v : a->menu()->actions()) {
+            if (v->text().remove(QLatin1Char('&')) == QStringLiteral("Appearance"))
+                appearance = v->menu();
+        }
+    }
+    QVERIFY2(appearance, "there is no View ▸ Appearance");
+    const auto item = [appearance](const QString &label) {
+        for (QAction *a : appearance->actions()) {
+            if (a->text().remove(QLatin1Char('&')) == label)
+                return a;
+        }
+        return static_cast<QAction *>(nullptr);
+    };
+    const auto ticked = [appearance] {
+        for (QAction *a : appearance->actions())
+            if (a->isChecked())
+                return a->text().remove(QLatin1Char('&'));
+        return QString();
+    };
+    // The menu bar's own background is `--surface-chrome`, read off the pixels
+    // at the empty right-hand end of the row — a stylesheet that was *set* is
+    // not yet a window that was re-polished, and that difference is the whole
+    // of "it repainted".
+    const auto chromeInk = [this] {
+        const QImage bar = m_w->menuBar()->grab().toImage();
+        const int inset = qRound(10 * bar.devicePixelRatio());
+        return bar.pixelColor(bar.width() - inset, bar.height() / 2);
+    };
+
+    // --- outwards: the menu moves the whole suite ---------------------------
+    //
+    // The bytes, not the round trip. Our own reader would accept a spelling
+    // theirs does not, and the failure would be silent: `theme_mode()` falls
+    // back to `auto`, so the suite would go back to following the desktop the
+    // next time one of the seven opened.
+    const auto sharedMode = [] {
+        QFile f(SuiteTheme::path());
+        if (!f.open(QIODevice::ReadOnly))
+            return QStringLiteral("<absent>");
+        return QJsonDocument::fromJson(f.readAll())
+                .object()
+                .value(QStringLiteral("mode"))
+                .toString();
+    };
+
+    QAction *light = item(QStringLiteral("Light"));
+    QVERIFY(light);
+    light->trigger();
+    QCOMPARE(sharedMode(), QStringLiteral("light"));
+
+    // "Follow desktop" is `auto` over there and the empty string here, which
+    // is the one mapping that can go wrong without anything failing.
+    QAction *follow = item(QStringLiteral("Follow desktop"));
+    QVERIFY(follow);
+    follow->trigger();
+    QCOMPARE(sharedMode(), QStringLiteral("auto"));
+    // And our own `theme` preference is kept in step as the fallback a machine
+    // with no suite installed reads (FORMATS §25.2).
+    QCOMPARE(Prefs::load(Prefs::path()).theme, QString());
+
+    // --- inwards: DRAWmaster moves this window ------------------------------
+    //
+    // Written the way they write it — `json.dump({'mode': mode})`, no schema
+    // key, no indent — so this is their file and not a fixture of ours.
+    const auto writeAsTheSuiteWould = [](const QByteArray &mode) {
+        QFile f(SuiteTheme::path());
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("{\"mode\": \"" + mode + "\"}");
+    };
+
+    // From the baked light set and not from "Follow desktop", so that the
+    // pixel check below cannot pass because the desktop this ran on happened
+    // to be dark already.
+    item(QStringLiteral("Light"))->trigger();
+    QTRY_VERIFY(near(chromeInk(), tone("surface-chrome")));
+    const QColor wasPaintedIn = chromeInk();
+
+    writeAsTheSuiteWould("dark");
+    // check() rather than waiting on the QFileSystemWatcher: a watcher is not
+    // synchronous, and a case that waited on one would be a case that
+    // sometimes waits forever on a filesystem that does not report.
+    m_w->suiteTheme()->check();
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Dark);
+    QCOMPARE(ticked(), QStringLiteral("Dark"));
+    QCOMPARE(Prefs::current().theme, QStringLiteral("dark"));
+    // The window, and not only the tokens — a tick saying "Dark" over a window
+    // still painted light is the failure this is here to catch. A pass of the
+    // event loop later, because ModernStyle::reapply coalesces.
+    QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
+                 qPrintable(QStringLiteral("the menu bar is %1, not %2: it did not repaint "
+                                           "for a scheme set in another application")
+                                    .arg(chromeInk().name(), tone("surface-chrome").name())));
+    QVERIFY2(!near(chromeInk(), wasPaintedIn),
+             "the window was already in this scheme, so the check above proved nothing");
+    // It says where it came from. "Appearance — Dark" on its own, with Jan's
+    // hand nowhere near this window, is a window that looks like it changed
+    // itself.
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("another")), qPrintable(m_w->hintText()));
+
+    // A write of the mode that is already in force is not a change, and must
+    // not be announced as one.
+    const QString saidSoOnce = m_w->hintText();
+    writeAsTheSuiteWould("dark");
+    m_w->suiteTheme()->check();
+    QCOMPARE(m_w->hintText(), saidSoOnce);
+
+    // Nothing the suite understands is "no opinion", not a scheme: a
+    // half-written file must not drag an open window to light.
+    QFile bad(SuiteTheme::path());
+    QVERIFY(bad.open(QIODevice::WriteOnly));
+    bad.write(QByteArrayLiteral("{not json"));
+    bad.close();
+    m_w->suiteTheme()->check();
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Dark);
+
+    // And the window picking a scheme does not then report its own write as
+    // somebody else's — the echo this would otherwise have.
+    item(QStringLiteral("Light"))->trigger();
+    m_w->suiteTheme()->check();
+    QCOMPARE(m_w->hintText(), QStringLiteral("Appearance — Light"));
+
+    // Back to what this case found, for the pixel cases after it.
+    if (sharedWas.isNull())
+        QFile::remove(SuiteTheme::path());
+    else
+        SuiteTheme::write(sharedWas);
+    m_w->suiteTheme()->check();
     m_w->applyPreferences(before);
     Tokens::setTheme(themeWas);
     ModernStyle::reapply();

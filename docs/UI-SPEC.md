@@ -228,10 +228,17 @@ appended, not a row reordered around a new item.
 The three modes are `Follow desktop`, `Light` and `Dark`, checkable and
 exclusive, ticked to show the scheme the window is *actually* being painted in
 — which `--theme` can set without the preference agreeing. Picking one repaints
-the open window (`ModernStyle::reapply`, tokens §3.9) and writes the
-preference, so the choice survives a restart. `Tools ▸ Options…` keeps the same
-control on its own **Appearance** page (FORMATS §25.3); it is no longer on
-`Units`.
+the open window (`ModernStyle::reapply`, tokens §3.9) and remembers it, so the
+choice survives a restart. `Tools ▸ Options…` keeps the same control on its own
+**Appearance** page (FORMATS §25.3); it is no longer on `Units`.
+
+And it is the same setting as the other seven applications', not a copy of it:
+the mode is kept in `~/.local/share/justapps/theme.json`, one file for the whole
+collection, so picking a scheme here moves every "just a…" window and a scheme
+picked in one of theirs repaints this one without a restart (JAN-256, tokens
+§3.9). The menu's tick and the hint bar say which — the hint names the
+application the change came from when it came from another one, because a window
+that appears to have changed its own colours is a window nobody trusts.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
 which is also what the application opens with unless the preference is off.

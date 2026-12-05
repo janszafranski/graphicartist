@@ -86,8 +86,15 @@ VERSION="$(cat "$SRC/VERSION")"
 # under the roots the SESSION resolves rather than this shell's. Offscreen
 # because QApplication aborts outright with no display, and an installer is
 # very often run from a terminal that has none.
+#
+# HOME too, and for the same reason as the rest: the suite's shared colour
+# scheme (JAN-256) is `~/.local/share/justapps/theme.json` expanded through
+# $HOME, which an agent run points into a /tmp sandbox. Without this the
+# `suite-theme` line would report a path that is both wrong and temporary,
+# which is the JAN-78 symptom in miniature.
 app_paths() {
     QT_QPA_PLATFORM=offscreen \
+    HOME="$XDGS_HOME" \
     XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
     XDG_DATA_HOME="$XDGS_DATA_HOME" \
         "$BIN/$ID" --paths 2>/dev/null
@@ -120,6 +127,19 @@ if [ "$WHERE" = 1 ]; then
         printf '  %-14s %s\n' 'settings' "$(app_paths | sed -n 's/^config\t//p')"
         printf '  %-14s   %s\n' '' 'from: the installed binary, asked directly'
         printf '  %-14s %s\n' 'recovery' "$(app_paths | sed -n 's/^data\t//p')"
+        # Not under either root, and not ours alone: one file for the whole
+        # collection, so a scheme set in any "just a..." window moves them all
+        # (JAN-256). Worth a line here precisely because it is the one setting
+        # that is not where the other two are — and worth saying so when the
+        # installed binary predates it, rather than printing an empty field.
+        scheme="$(app_paths | sed -n 's/^suite-theme\t//p')"
+        if [ -n "$scheme" ]; then
+            printf '  %-14s %s\n' 'scheme' "$scheme"
+            printf '  %-14s   %s\n' '' 'shared with the seven Python applications'
+        else
+            printf '  %-14s %s\n' 'scheme' \
+                "kept per-application — the installed build predates the shared one"
+        fi
     else
         printf '  %-14s %s\n' 'settings' "under $XDGS_CONFIG_HOME (not installed yet)"
     fi
