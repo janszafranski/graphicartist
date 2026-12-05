@@ -372,6 +372,10 @@ platform UI face so the chrome matches the host OS.
 
 Rules:
 
+- **The line-height half of that first column is a mockup number.** Qt Style
+  Sheets parse `line-height` and then ignore it, so it is honoured in
+  `mockups/` and nowhere in the app. Air between lines of chrome comes from
+  `--sp-panel-row` and `--sp-row-pad` instead — see §5.1.
 - `font-variant-numeric: tabular-nums` on **every** numeric field and readout,
   so values stop jittering during a drag.
 - Letter-spacing: `0` everywhere except `--type-micro`, which gets `0.02em`.
