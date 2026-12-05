@@ -46,6 +46,20 @@ QToolButton *headerButton(const QString &iconId, const QString &tip, QWidget *pa
  *  a frameless edge can be and still be catchable. */
 constexpr int kResizeMargin = 4;
 
+/** The hairline JAN-270 draws round each dock group, so one section can be
+ *  told from the next. Qt reserves no layout space for a stylesheet border on
+ *  a plain QWidget — §11.1's floating panel is spelled the same way, a 1px
+ *  layout margin with the paint in the stylesheet — so the group's own
+ *  minimum, maximum and chrome heights have to carry it. */
+constexpr int kGroupEdge = 1;
+
+/** The floor for an open group: its strip, its §10.2 header, enough body to
+ *  be worth showing, and its edge. */
+int openGroupFloor()
+{
+    return tk("region-tabstrip") + tk("region-panelhdr") + 40 + 2 * kGroupEdge;
+}
+
 } // namespace
 
 // ============================================================ FloatingPanel ===
@@ -228,6 +242,7 @@ struct StudioDock::Group
     QWidget *header = nullptr;
     QLabel *title = nullptr;
     QTabBar *tabs = nullptr;
+    QToolButton *chevron = nullptr; // on the strip, so a collapse cannot hide it
     QStackedWidget *stack = nullptr;
     QStringList spec;  // the panels §10.1 puts in this group
     QStringList names; // the panels in it now — Move to Group ▸ changes this
@@ -266,7 +281,7 @@ StudioDock::StudioDock(QWidget *parent)
         bool fixed = false;
         const int px = groups.at(i).defaultHeight.toInt(&fixed);
         m_defaultHeights.push_back(fixed && px > 0 ? px : 0);
-        g->setMinimumHeight(tk("region-tabstrip") + tk("region-panelhdr") + 40);
+        g->setMinimumHeight(openGroupFloor());
         m_splitter->addWidget(g);
         // Group 3 has no stated height and takes what is left (§10.1).
         m_splitter->setStretchFactor(i, m_defaultHeights.last() > 0 ? 0 : 1);
@@ -316,7 +331,7 @@ void StudioDock::giveGroup(int target, int want)
         if (donor < 0)
             break;
         const int floorHeight = m_groups.at(donor)->collapsed
-                ? tk("region-tabstrip")
+                ? collapsedGroupHeight()
                 : m_splitter->widget(donor)->minimumHeight();
         const int spare = sizes.at(donor) - floorHeight;
         if (spare <= 0)
@@ -326,6 +341,49 @@ void StudioDock::giveGroup(int target, int want)
         sizes[target] += take;
         extra -= take;
     }
+    m_splitter->setSizes(sizes);
+}
+
+void StudioDock::handBackHeight(int shrunk)
+{
+    if (!m_splitter || shrunk < 0 || shrunk >= m_groups.size())
+        return;
+    QList<int> sizes = m_splitter->sizes();
+    if (sizes.size() != m_groups.size())
+        return;
+    const int freed = sizes.at(shrunk) - collapsedGroupHeight();
+    if (freed <= 0)
+        return;
+
+    // A QSplitter keeps the sizes it was last given. Capping the widget makes
+    // it 24px tall without moving the handle under it, so the section stands
+    // at the top of a slot it no longer fills and the rest is bare dock —
+    // which is what shrinking a section looked like until the chevron was
+    // findable enough for anyone to do it twice (JAN-270).
+    sizes[shrunk] = collapsedGroupHeight();
+    int room = 0;
+    int last = -1;
+    for (int i = 0; i < sizes.size(); ++i) {
+        if (i == shrunk || m_groups.at(i)->collapsed)
+            continue;
+        room += sizes.at(i);
+        last = i;
+    }
+    if (last < 0 || room <= 0)
+        return; // every other section is shrunk too: there is nowhere to put it
+
+    // Shared out in proportion, so a section that was twice as tall stays
+    // twice as tall. The remainder goes to the last one rather than being
+    // rounded away.
+    int handed = 0;
+    for (int i = 0; i < sizes.size(); ++i) {
+        if (i == last || i == shrunk || m_groups.at(i)->collapsed)
+            continue;
+        const int share = static_cast<int>(qint64(freed) * sizes.at(i) / room);
+        sizes[i] += share;
+        handed += share;
+    }
+    sizes[last] += freed - handed;
     m_splitter->setSizes(sizes);
 }
 
@@ -344,7 +402,7 @@ void StudioDock::growGroupFor(const QString &panel)
                 content = inner->sizeHint().height();
         }
     }
-    const int chrome = tk("region-tabstrip") + tk("region-panelhdr") + 4;
+    const int chrome = tk("region-tabstrip") + tk("region-panelhdr") + 4 + 2 * kGroupEdge;
     giveGroup(target, qMin(chrome + content, qRound(height() * 0.55)));
 }
 
@@ -362,16 +420,43 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
     wrap->setObjectName(QStringLiteral("dockGroup"));
     g->wrap = wrap;
     auto *l = new QVBoxLayout(wrap);
-    l->setContentsMargins(0, 0, 0, 0);
+    // The margin is JAN-270's edge; the stylesheet paints it. Without it the
+    // strip and the stack cover the hairline they are supposed to sit inside.
+    l->setContentsMargins(kGroupEdge, kGroupEdge, kGroupEdge, kGroupEdge);
     l->setSpacing(0);
 
-    g->tabs = new QTabBar(wrap);
+    // The tab strip row: the strip itself, and at its right end the group's
+    // shrink/expand chevron. The chevron is here and not in the §10.2 header
+    // because collapsing a group hides the header — a toggle that deletes
+    // itself on its own first click leaves no way back that anyone can see
+    // (JAN-270). The strip is the one piece of a collapsed group still on
+    // screen, which is why it is also what a collapsed group is clicked on.
+    auto *strip = new QWidget(wrap);
+    strip->setObjectName(QStringLiteral("dockStrip"));
+    strip->setFixedHeight(tk("region-tabstrip"));
+    auto *sl = new QHBoxLayout(strip);
+    sl->setContentsMargins(0, 0, tk("sp-1"), 0);
+    // A gap that only shows when the strip has overflowed: the tab bar grows
+    // its own ‹ › scroll arrows then, and three chevrons in a row with nothing
+    // between them is one control too few to read.
+    sl->setSpacing(tk("sp-3"));
+
+    g->tabs = new QTabBar(strip);
     g->tabs->setObjectName(QStringLiteral("panelTabs"));
     g->tabs->setExpanding(false);
     g->tabs->setDrawBase(false);
     g->tabs->setFixedHeight(tk("region-tabstrip"));
     g->tabs->setIconSize(QSize(tk("icon-sm"), tk("icon-sm")));
-    l->addWidget(g->tabs);
+    sl->addWidget(g->tabs);
+    sl->addStretch();
+
+    g->chevron = headerButton(QStringLiteral("act-collapse"), tr("Shrink this section"), strip);
+    g->chevron->setObjectName(QStringLiteral("groupChevron"));
+    g->chevron->setCursor(Qt::PointingHandCursor);
+    connect(g->chevron, &QToolButton::clicked, this,
+            [this, g, index] { setGroupCollapsed(index, !g->collapsed); });
+    sl->addWidget(g->chevron);
+    l->addWidget(strip);
 
     // §10.2: the panel header names the visible panel and carries its actions.
     auto *header = new QWidget(wrap);
@@ -403,12 +488,6 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
         menu->addAction(tr("Close %1").arg(panel), this, [this, panel] { closePanel(panel); });
     });
     hl->addWidget(menuButton);
-
-    QToolButton *collapse =
-            headerButton(QStringLiteral("act-collapse"), tr("Collapse"), header);
-    connect(collapse, &QToolButton::clicked, this,
-            [this, index] { setGroupCollapsed(index, true); });
-    hl->addWidget(collapse);
 
     QToolButton *floatIt = headerButton(QStringLiteral("act-float"), tr("Float"), header);
     connect(floatIt, &QToolButton::clicked, this,
@@ -731,6 +810,11 @@ QTabBar *StudioDock::groupTabBar(int group) const
     return group >= 0 && group < m_groups.size() ? m_groups.at(group)->tabs : nullptr;
 }
 
+QToolButton *StudioDock::groupCollapseButton(int group) const
+{
+    return group >= 0 && group < m_groups.size() ? m_groups.at(group)->chevron : nullptr;
+}
+
 QStringList StudioDock::groupTabs(int group) const
 {
     return group >= 0 && group < m_groups.size() ? m_groups.at(group)->order : QStringList();
@@ -895,6 +979,14 @@ bool StudioDock::isGroupCollapsed(int group) const
     return group >= 0 && group < m_groups.size() && m_groups.at(group)->collapsed;
 }
 
+/** A group shrunk to its tab strip: the strip, plus the edge above and below
+ *  it. The strip is what stays on screen, which is why it is also what a
+ *  collapsed group is clicked on — and, since JAN-270, where its chevron is. */
+int StudioDock::collapsedGroupHeight()
+{
+    return tk("region-tabstrip") + 2 * kGroupEdge;
+}
+
 void StudioDock::setGroupCollapsed(int group, bool on)
 {
     if (group < 0 || group >= m_groups.size())
@@ -904,6 +996,14 @@ void StudioDock::setGroupCollapsed(int group, bool on)
         return;
     g->collapsed = on;
 
+    // The chevron reads the state it would take you to, and says so: ^ to
+    // shrink while the section is open, v to expand while it is shrunk.
+    if (g->chevron) {
+        g->chevron->setIcon(Icons::icon(on ? QStringLiteral("act-expand")
+                                           : QStringLiteral("act-collapse")));
+        g->chevron->setToolTip(on ? tr("Expand this section") : tr("Shrink this section"));
+    }
+
     if (on) {
         const QList<int> sizes = m_splitter->sizes();
         g->openHeight = sizes.value(group);
@@ -912,14 +1012,15 @@ void StudioDock::setGroupCollapsed(int group, bool on)
         // The strip stays — it is what a collapsed group is clicked on to come
         // back — so the cage is a maximum rather than a hidden widget. The
         // *minimum* has to come down with it: a group whose floor is the tab
-        // strip plus a panel's worth of body cannot be 24px tall, and Qt
-        // resolves that disagreement in the minimum's favour.
-        g->wrap->setMinimumHeight(tk("region-tabstrip"));
-        g->wrap->setMaximumHeight(tk("region-tabstrip"));
+        // strip plus a panel's worth of body cannot be a tab strip tall, and
+        // Qt resolves that disagreement in the minimum's favour.
+        g->wrap->setMinimumHeight(collapsedGroupHeight());
+        g->wrap->setMaximumHeight(collapsedGroupHeight());
+        handBackHeight(group);
     } else {
         g->header->show();
         g->stack->show();
-        g->wrap->setMinimumHeight(tk("region-tabstrip") + tk("region-panelhdr") + 40);
+        g->wrap->setMinimumHeight(openGroupFloor());
         g->wrap->setMaximumHeight(QWIDGETSIZE_MAX);
         giveGroup(group, g->openHeight > 0 ? g->openHeight : qRound(height() * 0.4));
     }
@@ -1239,12 +1340,15 @@ void StudioDock::showDrop(const Drop &where)
     m_dropZone->show();
     m_dropZone->raise();
 
-    int x = box.left();
+    // Off the strip's own corner rather than the group's: the strip sits inside
+    // the group's edge and one pixel in from its left.
+    const QPoint strip = g->tabs->mapTo(this, QPoint(0, 0));
+    int x = strip.x();
     if (where.index >= g->tabs->count())
         x += g->tabs->count() > 0 ? g->tabs->tabRect(g->tabs->count() - 1).right() : 0;
     else
         x += g->tabs->tabRect(where.index).left();
-    m_dropCaret->setGeometry(QRect(x, box.top(), 2, tk("region-tabstrip")));
+    m_dropCaret->setGeometry(QRect(x, strip.y(), 2, tk("region-tabstrip")));
     m_dropCaret->show();
     m_dropCaret->raise();
 }
@@ -1422,7 +1526,7 @@ void StudioDock::restoreLayout(const QJsonObject &layout)
         const int h = one.value(QStringLiteral("height")).toInt();
         if (g->collapsed) {
             g->openHeight = h;
-            sizes << tk("region-tabstrip");
+            sizes << collapsedGroupHeight();
         } else {
             sizes << qMax(0, h);
         }

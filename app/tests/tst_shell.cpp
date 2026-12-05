@@ -401,6 +401,8 @@ private slots:
     void aPanelFloatsIntoItsOwnWindowAndComesBackWired();
     void aClosedPanelIsStillInTheViewMenuToBringBack();
     void aGroupCollapsesToItsTabStripAndAClickOpensIt();
+    void theSectionChevronShrinksAndExpandsFromTheSamePlace();
+    void eachDockSectionHasADrawnEdgeInBothSchemes();
     void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
     void theSplitterResizesTheDockOnlyWithinItsClamp();
     void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
@@ -7647,15 +7649,162 @@ void ShellTest::aGroupCollapsesToItsTabStripAndAClickOpensIt()
     QTest::mouseClick(tabs, Qt::LeftButton, {}, active.center());
     qApp->processEvents();
     QVERIFY2(dock->isGroupCollapsed(0), "clicking the active tab did not collapse the group");
-    QTRY_COMPARE(wrap->height(), tk("region-tabstrip"));
+    QTRY_COMPARE(wrap->height(), StudioDock::collapsedGroupHeight());
     QVERIFY2(tabs->isVisible(), "a collapsed group must keep its tab strip (§11.3)");
     shot(m_w, QStringLiteral("81-group-collapsed"));
 
     QTest::mouseClick(tabs, Qt::LeftButton, {}, active.center());
     qApp->processEvents();
     QVERIFY(!dock->isGroupCollapsed(0));
-    QTRY_VERIFY(wrap->height() > tk("region-tabstrip"));
+    QTRY_VERIFY(wrap->height() > StudioDock::collapsedGroupHeight());
     QVERIFY(wasTall > 0);
+}
+
+// JAN-270, and the whole of Jan's complaint: the chevron that shrinks a section
+// used to live in the panel header, and collapsing a group hides that header —
+// so the one control that could have brought the section back deleted itself on
+// its own first click. It is on the tab strip now, which is the piece of a
+// collapsed group that stays on screen, and it reads `^` or `v` depending on
+// which way it goes.
+void ShellTest::theSectionChevronShrinksAndExpandsFromTheSamePlace()
+{
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QWidget *wrap = dockGroupWidget(dock, 1);
+    QVERIFY(wrap);
+    QToolButton *chevron = dock->groupCollapseButton(1);
+    QVERIFY2(chevron, "a dock section with no chevron has no visible way to shrink");
+    QVERIFY(!dock->isGroupCollapsed(1));
+    QVERIFY2(!panelHeaderButton(dock, 1, QStringLiteral("Collapse")),
+             "the one-way Collapse button is still in the panel header (JAN-270)");
+
+    // Where it sits on its own section: the right-hand end of the tab strip,
+    // in both states. The section itself moves up the column when a shrunk
+    // neighbour hands its height back, so the window is the wrong frame of
+    // reference; the strip is the one the eye uses.
+    const QRect was(chevron->mapTo(wrap, QPoint(0, 0)), chevron->size());
+    const QString openTip = chevron->toolTip();
+    const QImage openIcon = chevron->icon().pixmap(tk("icon-sm"), tk("icon-sm")).toImage();
+    QVERIFY(!openTip.isEmpty());
+
+    QTest::mouseClick(chevron, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(dock->isGroupCollapsed(1), "the chevron did not shrink the section");
+    QTRY_COMPARE(wrap->height(), StudioDock::collapsedGroupHeight());
+
+    // The complaint, as an assertion. The control is still on screen, in the
+    // place it was clicked, and it now points the other way.
+    QVERIFY2(chevron->isVisible(),
+             "the chevron went with the header it used to live in — there is no way back");
+    QCOMPARE(QRect(chevron->mapTo(wrap, QPoint(0, 0)), chevron->size()), was);
+    QVERIFY2(chevron->toolTip() != openTip,
+             qPrintable(QStringLiteral("a shrunk section still offers \"%1\"").arg(openTip)));
+    QVERIFY2(chevron->icon().pixmap(tk("icon-sm"), tk("icon-sm")).toImage() != openIcon,
+             "the chevron still points the way it did before it was used");
+    // The height it gave up goes to the sections that are still open, rather
+    // than staying as a slot the shrunk section no longer fills: a QSplitter
+    // keeps the sizes it was last handed, so capping the widget on its own
+    // leaves a strip of bare dock where the section used to be.
+    QWidget *below = dockGroupWidget(dock, 2);
+    QTRY_COMPARE(below->mapTo(dock, QPoint(0, 0)).y(),
+                 wrap->mapTo(dock, QPoint(0, wrap->height())).y()
+                         + m_w->findChild<QSplitter *>(QStringLiteral("dockSplitter"))
+                                   ->handleWidth());
+
+    // A shrunk section is still a section: it keeps its edge (JAN-270 part 2).
+    const QImage shrunk = wrap->grab().toImage();
+    QVERIFY2(!near(shrunk.pixelColor(shrunk.width() / 2, shrunk.height() - 1),
+                   shrunk.pixelColor(shrunk.width() / 2, shrunk.height() / 2), 6),
+             "a shrunk section has no bottom edge");
+    shot(m_w, QStringLiteral("81b-section-shrunk-chevron-still-there"));
+
+    // And back, from the same button, without the menu bar and without knowing
+    // that the tab strip happens to be clickable.
+    QTest::mouseClick(chevron, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(!dock->isGroupCollapsed(1), "the same button did not expand the section again");
+    QTRY_VERIFY(wrap->height() > StudioDock::collapsedGroupHeight());
+    QCOMPARE(chevron->toolTip(), openTip);
+    QCOMPARE(chevron->icon().pixmap(tk("icon-sm"), tk("icon-sm")).toImage(), openIcon);
+}
+
+// JAN-270 part 2: `#dockGroup` had a background and no border, and the splitter
+// between two groups painted nothing at rest, so three sections stacked in a
+// 272px column had no drawn boundary anywhere. Measured off the pixels in both
+// schemes — a hairline that resolves to its own background at the light end is
+// JAN-217 over again.
+void ShellTest::eachDockSectionHasADrawnEdgeInBothSchemes()
+{
+    const Tokens::Theme themeWas = Tokens::theme();
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+
+    struct Scheme
+    {
+        const char *label;
+        Tokens::Theme theme;
+    };
+    for (const Scheme &s : {Scheme{"light", Tokens::Theme::Light},
+                            Scheme{"dark", Tokens::Theme::Dark}}) {
+        Tokens::setTheme(s.theme);
+        ModernStyle::reapply();
+        QTest::qWait(30);
+
+        for (int group = 0; group < dock->groupCount(); ++group) {
+            QWidget *wrap = dockGroupWidget(dock, group);
+            QVERIFY(wrap && wrap->isVisible());
+            const QImage img = wrap->grab().toImage();
+            const int midX = img.width() / 2;
+            const int midY = img.height() / 2;
+            // Each of the four sides against what it encloses. `inside` is the
+            // panel body, which is the surface the edge has to be told from.
+            const QColor inside = img.pixelColor(midX, midY);
+            const struct
+            {
+                const char *side;
+                QColor ink;
+            } sides[] = {
+                {"top", img.pixelColor(midX, 0)},
+                {"bottom", img.pixelColor(midX, img.height() - 1)},
+                {"left", img.pixelColor(0, midY)},
+                {"right", img.pixelColor(img.width() - 1, midY)},
+            };
+            for (const auto &side : sides) {
+                QVERIFY2(!near(side.ink, inside, 8),
+                         qPrintable(QStringLiteral("%1: group %2's %3 edge is %4, the same as "
+                                                   "the %5 it encloses — no edge is drawn")
+                                            .arg(QLatin1String(s.label))
+                                            .arg(group)
+                                            .arg(QLatin1String(side.side), side.ink.name(),
+                                                 inside.name())));
+                QVERIFY2(near(side.ink, tone("border-subtle"), 24),
+                         qPrintable(QStringLiteral("%1: group %2's %3 edge is %4, not the "
+                                                   "border-subtle hairline %5")
+                                            .arg(QLatin1String(s.label))
+                                            .arg(group)
+                                            .arg(QLatin1String(side.side), side.ink.name(),
+                                                 tone("border-subtle").name())));
+            }
+        }
+        // And the gap between two sections, at rest. `QSplitter::handle` was
+        // transparent until hovered, which on a chrome-coloured dock is the
+        // same as nothing: the 5px gutter read as part of whichever section
+        // the eye had hold of.
+        const QImage column = dock->grab().toImage();
+        QWidget *first = dockGroupWidget(dock, 0);
+        const int gutter = first->mapTo(dock, QPoint(0, first->height())).y() + 2;
+        const QColor trough = column.pixelColor(column.width() / 2, gutter);
+        QVERIFY2(!near(trough, tone("surface-chrome"), 5),
+                 qPrintable(QStringLiteral("%1: the splitter between two sections is %2, the "
+                                           "dock's own background — it paints nothing at rest")
+                                    .arg(QLatin1String(s.label), trough.name())));
+
+        shot(m_w, QStringLiteral("81c-section-edges-%1").arg(QLatin1String(s.label)));
+    }
+
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
 }
 
 // §11.3's rail: the whole dock down to 26px, and a rail icon opening its panel

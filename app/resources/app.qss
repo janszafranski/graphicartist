@@ -346,6 +346,16 @@ QFrame#slidePopup {
 
 /* ----------------------------------------------------------- studio dock --- */
 
+/* JAN-270: each dock section carries a drawn edge, so where one ends and the
+   next begins is painted rather than left to the reader. Jan asked for it from
+   his own screenshot, twice, and that supersedes JAN-204's R3/R8 "never a
+   border" for this one widget — see JAN-270's `dock-section-edges` revision.
+   A hairline in `border-subtle`: not a bevel, not a frame, not a shadow. The
+   1px layout margin inside #dockGroup is the frame; this paints it. */
+#dockGroup {
+  border: 1px solid %{border-subtle};
+}
+
 QTabBar#panelTabs {
   background: %{surface-chrome};
 }
@@ -733,6 +743,20 @@ QSplitter::handle {
 }
 
 QSplitter::handle:hover {
+  background: %{accent-wash};
+}
+
+/* The two splitters inside the Studio dock get a rest state as well as a hover
+   one (JAN-270): an invisible gap between two bordered sections reads as part
+   of one of them. A trough, so the section edges stay the lines. The hover is
+   repeated because an id selector outranks `QSplitter::handle:hover`. */
+#dockSplitter::handle,
+#canvasDockSplitter::handle {
+  background: %{surface-sunken};
+}
+
+#dockSplitter::handle:hover,
+#canvasDockSplitter::handle:hover {
   background: %{accent-wash};
 }
 

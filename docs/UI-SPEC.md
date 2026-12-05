@@ -1054,8 +1054,13 @@ the status bar.
 
 ### 10.1 Structure
 
-Three stacked **panel groups**. Each group is a 24px tab strip plus a body.
-Groups are separated by a 4px draggable splitter.
+Three stacked **panel groups**. Each group is a 24px tab strip plus a body,
+drawn inside a 1px `--border-subtle` edge; the splitter between two of them is
+a `--surface-sunken` trough at rest and an accent wash under the pointer. The
+edge is what says where one section ends and the next begins — Jan asked for it
+twice, from his own screenshot, and it is a deliberate exception to the flat
+look's "no panel outline" (JAN-270). Groups are separated by a 4px draggable
+splitter.
 
 | Group | Default height | Tabs |
 | --- | --- | --- |
@@ -1091,8 +1096,11 @@ hidden there by default (g. 118).
 
 ### 10.3 Panels
 
-Each panel is a 22px header (title + `act-menu` panel menu + `act-collapse`)
-then a body. Panel menus always include Reset Panel and Float.
+Each panel is a 22px header (title + `act-menu` panel menu + `act-float` +
+`act-close`) then a body. Panel menus always include Reset Panel and Float.
+The group's shrink/expand chevron is not in this header — it is on the tab
+strip above it, which is the part of a collapsed group that stays on screen
+(§11.3).
 
 #### Colour — group 1, 196px
 
@@ -1357,8 +1365,14 @@ change is obvious before the mouse is released.
 
 ### 11.3 Collapse
 
-- Click the active tab again, or `act-collapse` in the panel header, to collapse
-  the group to its 24px tab strip.
+- Each group's tab strip ends in a chevron: `act-collapse` (`^`) while the group
+  is open, `act-expand` (`v`) while it is shrunk, in the same place in both
+  states. It shrinks the group to its 24px tab strip and opens it again. The
+  strip is where it lives because collapsing hides the panel header, and a
+  toggle inside the thing it hides is a one-way button (JAN-270).
+- Clicking the active tab again is the same collapse, kept as a shortcut.
+- The height a shrunk group gives up is shared among the groups still open, in
+  proportion to their heights, and taken back from them when it reopens.
 - Collapsing the whole dock (the 4px splitter's chevron, or `F4`) leaves a 26px
   **rail** of vertical tab icons on the right edge. Clicking a rail icon opens
   that panel as a temporary overlay panel over the canvas; clicking away closes

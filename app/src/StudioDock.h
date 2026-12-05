@@ -163,6 +163,9 @@ public:
 
     void setGroupCollapsed(int group, bool on);
     bool isGroupCollapsed(int group) const;
+    /** The height a group shrunk to its tab strip settles at: the strip, plus
+     *  JAN-270's hairline above and below it. */
+    static int collapsedGroupHeight();
 
     /** Read-only handles on a group's own widgets, in §10.1's order. The GUI
      *  test drives the real tab strip and the real header buttons through
@@ -170,6 +173,11 @@ public:
      *  children in the order they were added to it. */
     QWidget *groupWidget(int group) const;
     QTabBar *groupTabBar(int group) const;
+    /** The group's shrink/expand chevron. It is on the tab strip and not in the
+     *  panel header, because the header is what a collapse hides — a button
+     *  that disappears at the moment it would read "expand" is not a toggle
+     *  (JAN-270). */
+    QToolButton *groupCollapseButton(int group) const;
 
     /** The whole dock, down to §11.3's 26px rail and back. */
     void setCollapsed(bool on);
@@ -220,6 +228,10 @@ private:
     /** Grow group @a target to @a want pixels, taking what it needs from the
      *  roomiest other group and never below a group's own minimum. */
     void giveGroup(int target, int want);
+    /** The reverse, for a group that has just been shrunk to its strip: share
+     *  the height it is no longer using among the sections that still are,
+     *  rather than leaving it as a hole in the dock. */
+    void handBackHeight(int shrunk);
     QWidget *panelBody(const QString &name, QWidget *parent);
     /** Fill in a stack page the first time it is needed. */
     void realise(const QString &name, QWidget *host);
