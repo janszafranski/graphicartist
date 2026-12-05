@@ -309,6 +309,7 @@ private slots:
     void wheelZoomHoldsThePointUnderTheCursor();
     void aTurnOfTheWheelOverTheCanvasZooms();
     void aHighResolutionWheelZoomsByHowFarItTurned();
+    void ctrlWheelZoomsLikeEveryOtherApplication();
     void theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows();
 
     // Curves and nodes — the part of a vector editor that is not rectangles.
@@ -2595,7 +2596,7 @@ void ShellTest::aTurnOfTheWheelOverTheCanvasZooms()
     QVERIFY2(qAbs(canvas->zoom() - zoomBefore) < 1e-9,
              "a notch down did not undo a notch up");
 
-    // Shift and Ctrl pan instead, which is the other half of the contract and
+    // Shift pans sideways instead, which is the other half of the contract and
     // the half that would make a zoom look like it had stopped working.
     const QPointF originBefore = canvas->viewport().origin;
     QWheelEvent shifted(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(), QPoint(0, 120),
@@ -2605,6 +2606,63 @@ void ShellTest::aTurnOfTheWheelOverTheCanvasZooms()
     QCOMPARE(canvas->zoom(), zoomBefore);
     QVERIFY(!qFuzzyCompare(canvas->viewport().origin.x(), originBefore.x()));
     QCOMPARE(canvas->viewport().origin.y(), originBefore.y());
+}
+
+void ShellTest::ctrlWheelZoomsLikeEveryOtherApplication()
+{
+    // JAN-360. Ctrl-wheel panned vertically here, and nowhere else: it is zoom
+    // in browsers, in Inkscape, Illustrator and GIMP, and in PAGEdesigner,
+    // which is the app this one shares a suite with. The two cases above only
+    // ever send NoModifier or Shift, so neither of them can tell the
+    // difference — this is the case that can.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    // The centre, because setZoom() zooms about the centre: anchoring there is
+    // what lets the restores below put the view back exactly where it started
+    // between one measurement and the next.
+    const QPointF anchor(canvas->width() * 0.5, canvas->height() * 0.5);
+
+    const auto turn = [canvas, anchor](int notches, Qt::KeyboardModifiers mods) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(),
+                      QPoint(0, 120 * notches), Qt::NoButton, mods, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    const qreal start = canvas->zoom();
+    const QPointF docBefore = canvas->viewport().screenToDoc(anchor);
+
+    // A pan leaves the zoom exactly where it was, so this is the assertion that
+    // says Ctrl-wheel is not a pan any more.
+    turn(1, Qt::ControlModifier);
+    const qreal ctrlNotch = canvas->zoom();
+    QVERIFY2(ctrlNotch > start, "Ctrl-wheel up did not zoom in");
+    QVERIFY2(QLineF(docBefore, canvas->viewport().screenToDoc(anchor)).length() < 1e-6,
+             "Ctrl-wheel moved the document point under the cursor");
+
+    // And it is the zoom the plain wheel gives, not a second step size of its
+    // own — Ctrl is deliberately a no-op modifier here, not a precision one.
+    canvas->setZoom(start);
+    turn(1, Qt::NoModifier);
+    QVERIFY2(qAbs(canvas->zoom() - ctrlNotch) < 1e-9,
+             qPrintable(QStringLiteral("a plain wheel gives %1 where Ctrl-wheel gives %2")
+                                .arg(canvas->zoom())
+                                .arg(ctrlNotch)));
+
+    canvas->setZoom(start);
+    turn(1, Qt::ControlModifier);
+    turn(-1, Qt::ControlModifier);
+    QVERIFY2(qAbs(canvas->zoom() - start) < 1e-9, "Ctrl-wheel down did not undo Ctrl-wheel up");
+
+    // Shift still wins when both are held: panning sideways is the binding with
+    // nowhere else to live, and Ctrl now has what the plain wheel has.
+    reset();
+    const qreal zoomBefore = canvas->zoom();
+    const QPointF originBefore = canvas->viewport().origin;
+    turn(1, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(canvas->zoom(), zoomBefore);
+    QVERIFY2(!qFuzzyCompare(canvas->viewport().origin.x(), originBefore.x()),
+             "Ctrl+Shift-wheel did not pan sideways");
 }
 
 void ShellTest::aHighResolutionWheelZoomsByHowFarItTurned()
