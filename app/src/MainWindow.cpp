@@ -20,6 +20,7 @@
 #include "StartScreen.h"
 #include "StudioDock.h"
 #include "Studios.h"
+#include "SuiteTheme.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
@@ -193,6 +194,25 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     m_editor = new Editor(this);
+
+    // Before any of the chrome, because setTheme writes through it and the
+    // menu is built below. The colour scheme is the one setting this
+    // application shares with the other seven (JAN-256): Jan sets it once and
+    // every "just a..." window follows, including the one he set it from.
+    // main() has already read the shared file; this is the other direction —
+    // a Light or Dark picked in DRAWmaster while this window is open, which
+    // `ApplicationPaletteChange` cannot announce because the *desktop* has not
+    // changed.
+    //
+    // applyTheme and not setTheme: the file is where this came from, so
+    // writing it back would be an echo, and the hint says where it came from
+    // rather than pretending Jan used this menu.
+    m_suiteTheme = new SuiteTheme::Follower(this);
+    connect(m_suiteTheme, &SuiteTheme::Follower::modeChanged, this, [this](const QString &pref) {
+        applyTheme(pref);
+        setHint(tr("Appearance — %1, set in another \"just a...\" window")
+                        .arg(themeLabel(pref)));
+    });
 
     setMinimumSize(tk("win-min-w"), tk("win-min-h"));
 
@@ -3392,7 +3412,18 @@ void MainWindow::applyPreferences(const Prefs::Settings &s)
     syncToPreferences();
 }
 
-void MainWindow::setTheme(const QString &name)
+QString MainWindow::themeLabel(const QString &name)
+{
+    // Untranslated for the same reason every other menu label here is: they
+    // come from the spec.
+    for (const ThemeMode &m : kThemeModes) {
+        if (QLatin1String(m.pref) == name)
+            return QString::fromLatin1(m.label);
+    }
+    return name;
+}
+
+void MainWindow::applyTheme(const QString &name)
 {
     if (Prefs::current().theme != name) {
         Prefs::Settings s = Prefs::current();
@@ -3408,19 +3439,22 @@ void MainWindow::setTheme(const QString &name)
     Tokens::setTheme(Tokens::themeFromName(name));
     ModernStyle::reapply();
     syncAppearance();
+}
 
-    // The menu's own label, so the hint and the tick cannot say different
-    // things. Untranslated for the same reason every other menu label here is:
-    // they come from the spec.
-    QString label = name;
-    for (const ThemeMode &m : kThemeModes) {
-        if (QLatin1String(m.pref) == name)
-            label = QString::fromLatin1(m.label);
-    }
+void MainWindow::setTheme(const QString &name)
+{
+    applyTheme(name);
+    // The mode's home is the suite's file, so this is what moves the other
+    // seven applications (JAN-256). Through the follower rather than
+    // SuiteTheme::write directly, so that the change coming back through the
+    // watcher is recognised as ours and not reported as somebody else's.
+    m_suiteTheme->setMode(name);
+
     // "Follow desktop" on its own does not say what it followed, which is
     // exactly the complaint when the window stays grey. The Python suite puts
     // this in the item's tooltip; the hint bar is where this application
     // answers that kind of question.
+    const QString label = themeLabel(name);
     if (Tokens::theme() == Tokens::Theme::Desktop)
         setHint(tr("Appearance — %1, which is %2 just now")
                         .arg(label, Tokens::desktopIsDark() ? tr("dark") : tr("light")));

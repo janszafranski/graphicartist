@@ -42,13 +42,16 @@
 
 #include "Migrate.h"
 #include "Prefs.h"
+#include "SuiteTheme.h"
 #include "Tokens.h"
 #include "Version.h"
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QImage>
@@ -521,6 +524,7 @@ private slots:
     void everyOperationIsEitherUndoableOrSaysWhyNot();
     void everyPreferenceSurvivesTheRoundTrip();
     void aPreferencesFileThatIsWrongIsClampedAndSaysSo();
+    void theColourSchemeModeIsReadAndWrittenInTheSuitesOwnSpelling();
     void pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet();
     void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
     void aCleanCloseLeavesNothingToRecover();
@@ -9437,6 +9441,92 @@ void EngineTest::aPreferencesFileThatIsWrongIsClampedAndSaysSo()
     QStringList broken;
     QCOMPARE(Prefs::read(QByteArrayLiteral("{not json"), &broken), Prefs::Settings());
     QCOMPARE(broken.size(), 1);
+}
+
+// The colour scheme's mode lives in a file this application shares with the
+// seven Python ones (JAN-256). Writing the wrong spelling into it would not
+// fail here — it would quietly set the scheme of the whole suite to "auto",
+// because `auto` is what their reader falls back to. So the bytes are checked
+// and not just the round trip.
+void EngineTest::theColourSchemeModeIsReadAndWrittenInTheSuitesOwnSpelling()
+{
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("justapps/theme.json"));
+    qputenv("GRAPHICARTIST_SUITE_THEME_FILE", file.toUtf8());
+    QCOMPARE(SuiteTheme::path(), file);
+
+    // Nothing there yet. Null is "the suite has no opinion", which is a
+    // different answer from "" — "follow the desktop" — and the callers rely
+    // on the difference: a machine with no suite installed must fall back to
+    // our own `theme` preference rather than be forced to auto.
+    QVERIFY(SuiteTheme::read().isNull());
+
+    const auto raw = [&file] {
+        QFile f(file);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<absent>");
+    };
+
+    struct Case
+    {
+        const char *pref; // ours: the `theme` preference and --theme
+        const char *mode; // theirs
+    };
+    // `auto` ⇄ the empty string is the whole of the mapping, and it is the
+    // half that can go wrong silently.
+    for (const Case &c : {Case{"", "auto"}, Case{"light", "light"}, Case{"dark", "dark"}}) {
+        QVERIFY(SuiteTheme::write(QString::fromLatin1(c.pref)));
+        QCOMPARE(QJsonDocument::fromJson(raw())
+                         .object()
+                         .value(QStringLiteral("mode"))
+                         .toString(),
+                 QString::fromLatin1(c.mode));
+        const QString back = SuiteTheme::read();
+        QVERIFY2(!back.isNull(), c.mode);
+        QCOMPARE(back, QString::fromLatin1(c.pref));
+    }
+
+    // Writing the mode that is already there does not touch the file: this is
+    // a file seven other applications read, and a window repainting itself in
+    // the scheme it is already in has no business rewriting it.
+    QVERIFY(SuiteTheme::write(QStringLiteral("dark")));
+    const QDateTime stamp = QFileInfo(file).lastModified();
+    QTest::qWait(20);
+    QVERIFY(SuiteTheme::write(QStringLiteral("dark")));
+    QCOMPARE(QFileInfo(file).lastModified(), stamp);
+
+    // A mode none of the three — a hand-edited file, or a future version of
+    // the suite — is "no opinion" and not a scheme. Falling back to our own
+    // preference is right; inventing light is not.
+    QFile f(file);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QByteArrayLiteral("{\"mode\": \"midnight\"}"));
+    f.close();
+    QVERIFY(SuiteTheme::read().isNull());
+
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QByteArrayLiteral("{not json"));
+    f.close();
+    QVERIFY(SuiteTheme::read().isNull());
+
+    // An unrecognised *preference* still writes a file their reader
+    // understands, for the same reason Tokens::themeFromName treats one as
+    // "follow the desktop": a file nobody can read is worse than one that
+    // says the default.
+    QVERIFY(SuiteTheme::write(QStringLiteral("midnight")));
+    QCOMPARE(SuiteTheme::read(), QString::fromLatin1(""));
+
+    // JUSTA_THEME is the collection's own one-launch override, in their
+    // spelling, mapped back into ours.
+    qputenv("JUSTA_THEME", "Light");  // trimmed and lower-cased, as they do
+    QCOMPARE(SuiteTheme::envOverride(), QStringLiteral("light"));
+    qputenv("JUSTA_THEME", "auto");
+    QCOMPARE(SuiteTheme::envOverride(), QString::fromLatin1(""));
+    qputenv("JUSTA_THEME", "lights-out");
+    QVERIFY(SuiteTheme::envOverride().isNull());
+    qunsetenv("JUSTA_THEME");
+    QVERIFY(SuiteTheme::envOverride().isNull());
+
+    qunsetenv("GRAPHICARTIST_SUITE_THEME_FILE");
 }
 
 void EngineTest::pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet()
