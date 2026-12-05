@@ -73,6 +73,7 @@ BIN="$XDGS_BIN_DIR"
 DATA="$XDGS_DATA_HOME/$ID"
 APPS="$XDGS_DATA_HOME/applications"
 ICONS="$XDGS_DATA_HOME/icons/hicolor"
+MIME="$XDGS_DATA_HOME/mime"
 DESKTOP="$APPS/$ID.desktop"
 # The Python build's entry, which --replace-draw hides and --restore-draw
 # shows. Hidden, not deleted: it is another repository's file.
@@ -110,6 +111,7 @@ if [ "$WHERE" = 1 ]; then
     printf '  %-14s %s\n' 'menu'    "$DESKTOP"
     printf '  %-14s %s\n' 'label'   "$LABEL"
     printf '  %-14s %s\n' 'icons'   "$ICONS/<size>/apps/$ID.png"
+    printf '  %-14s %s\n' 'file type' "$MIME/packages/$ID.xml"
     echo
     # This script writes no config at all; the application does, and it
     # resolves the directory itself through QStandardPaths. Printing what it
@@ -146,6 +148,9 @@ if [ "$UNINSTALL" = 1 ]; then
         rm -f "$ICONS/${size}x${size}/apps/$ID.png"
     done
     rm -f "$ICONS/scalable/apps/$ID.svg"
+    rm -f "$MIME/packages/$ID.xml"
+    command -v update-mime-database >/dev/null && \
+        update-mime-database "$MIME" 2>/dev/null || true
     command -v update-desktop-database >/dev/null && \
         update-desktop-database "$APPS" 2>/dev/null || true
     command -v gtk-update-icon-cache >/dev/null && \
@@ -206,6 +211,7 @@ if [ "$CHECK" = 1 ]; then
     compare_tree "$WORK/share/$ID"           "$DATA"
     compare_tree "$WORK/share/applications"  "$APPS"
     compare_tree "$WORK/share/icons/hicolor" "$ICONS"
+    compare_tree "$WORK/share/mime/packages" "$MIME/packages"
     compare_tree "$WORK/bin"                 "$BIN"
 
     # --- the destination question --------------------------------------------
@@ -301,15 +307,46 @@ install -Dm644 "$SRC/assets/brand/icon.svg" "$ICONS/scalable/apps/$ID.svg"
 
 log "Installing the menu entry"
 install -d "$APPS"
+
+# What opens an SVG on this machine right now, asked BEFORE the entry below
+# claims image/svg+xml. With no preference recorded for a type the desktop
+# picks the first handler in cache order, so the act of claiming SVG is enough
+# to take it: on the machine this was written for, `graphicartist.desktop`
+# sorted ahead of everything in /usr/share and a double-click on an SVG
+# stopped opening in Firefox without anyone choosing that. Restored verbatim
+# further down — the installer records what was already there rather than
+# deciding what should open a picture (JAN-263).
+svg_default() {
+    command -v xdg-mime >/dev/null || return 0
+    HOME="$XDGS_HOME" \
+    XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
+    XDG_DATA_HOME="$XDGS_DATA_HOME" \
+        xdg-mime query default image/svg+xml 2>/dev/null || true
+}
+SVG_WAS=""
+[ -n "$REFERENCE" ] || SVG_WAS="$(svg_default)"
 # Written here rather than copied from a template, because the label and the
 # Exec path are both resolved above and a template holding either would be a
 # second place for them to disagree.
 #
-# No %f and no MimeType, deliberately. app/src/main.cpp registers no
-# positional argument, so a path on the command line is parsed and dropped —
-# an entry claiming image/svg+xml would put this build in "Open With" for
-# every SVG Jan has and then open empty on all of them. Both lines go in when
-# the application takes a file to open, and not before.
+# %f and MimeType are here now, and the condition the entry was waiting on is
+# the one that has been met: app/src/main.cpp reads positionalArguments() in
+# GUI mode and hands the path to MainWindow::openFile, so a double-click
+# arrives in a window with the drawing in it. Until JAN-263 the argument was
+# registered and then read only by --export, and a GUI launch parsed the path
+# and dropped it — which is why this comment used to say that both lines go in
+# when the application takes a file to open, and not before.
+#
+# Two types, and only two, because they are the two openFile can actually
+# read: the native .jai and an SVG. NOT application/x-serif-drawplus — there
+# is no DrawPlus reader in this build, so claiming .dpp would put a named
+# handler in front of a file it cannot open, and take the type away from
+# `just a DRAWcreator`, which can.
+#
+# image/svg+xml is claimed but deliberately NOT made the default below.
+# Claiming it is what puts GRAPHICartist in "Open With" for an SVG; taking the
+# default would send every SVG on the machine into a drawing editor instead of
+# the image viewer, which is not what opening a picture means.
 #
 # StartupWMClass has to match what the window reports, which is the desktop
 # file name main.cpp sets. Without it the taskbar shows a second, iconless
@@ -320,14 +357,18 @@ Type=Application
 Name=$LABEL
 GenericName=Vector Graphics Editor
 Comment=Draw with vectors — shapes, curves, nodes and gradients — and save an SVG
-Exec=$BIN/$ID
+Exec=$BIN/$ID %f
 Icon=$ID
 Terminal=false
 StartupNotify=true
 StartupWMClass=$ID
 Categories=Graphics;2DGraphics;VectorGraphics;
+MimeType=application/x-graphicartist-drawing;image/svg+xml;
 ENTRY
 chmod 644 "$DESKTOP"
+
+log "Registering the .jai file type"
+install -Dm644 "$SRC/data/graphicartist-mime.xml" "$MIME/packages/$ID.xml"
 
 if [ "$REPLACE" = 1 ] && [ -z "$REFERENCE" ]; then
     if [ -f "$DRAW_DESKTOP" ]; then
@@ -344,10 +385,41 @@ if [ "$REPLACE" = 1 ] && [ -z "$REFERENCE" ]; then
 fi
 
 if [ -z "$REFERENCE" ]; then
+    command -v update-mime-database >/dev/null && \
+        update-mime-database "$MIME" 2>/dev/null || true
     command -v update-desktop-database >/dev/null && \
         update-desktop-database "$APPS" 2>/dev/null || true
     command -v gtk-update-icon-cache >/dev/null && \
         gtk-update-icon-cache -q -t -f "$ICONS" 2>/dev/null || true
+    # The native type only, for the reason given beside MimeType above: an SVG
+    # keeps whatever opens SVGs today and gains GRAPHICartist under "Open With".
+    #
+    # Under the SESSION's XDG roots, the same way app_paths() asks the binary.
+    # xdg-mime reads XDG_CONFIG_HOME out of the environment it is handed, so
+    # run from a shell whose roots are not the session's it writes the
+    # preference into a mimeapps.list the desktop never reads — JAN-78's fault
+    # in a different file, and silent, because the install still reports
+    # success. Jan's session sets XDG_CONFIG_HOME to ~/.config-ii, which is
+    # exactly the case that goes wrong.
+    if command -v xdg-mime >/dev/null; then
+        HOME="$XDGS_HOME" \
+        XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
+        XDG_DATA_HOME="$XDGS_DATA_HOME" \
+            xdg-mime default "$ID.desktop" application/x-graphicartist-drawing \
+            2>/dev/null || true
+
+        # And put the SVG default back where it was, explicitly, so that it is
+        # a recorded preference from here on and not cache order. Skipped when
+        # the answer before the install was already this entry: that is a
+        # reinstall, and the preference is whatever it was left as.
+        if [ -n "$SVG_WAS" ] && [ "$SVG_WAS" != "$ID.desktop" ]; then
+            HOME="$XDGS_HOME" \
+            XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
+            XDG_DATA_HOME="$XDGS_DATA_HOME" \
+                xdg-mime default "$SVG_WAS" image/svg+xml 2>/dev/null || true
+            log "SVGs still open in ${SVG_WAS%.desktop}; GRAPHICartist is under \"Open With\""
+        fi
+    fi
 
     # The two entries are only a problem when they read the same, so say so
     # only when they do — and say what to run, not just that it is wrong.
