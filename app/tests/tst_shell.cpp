@@ -59,6 +59,8 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QSpinBox>
@@ -188,6 +190,17 @@ void shot(QWidget *w, const QString &name, const QList<QWidget *> &popups)
     const QString path = QDir(dir).filePath(name + QStringLiteral(".png"));
     if (!frame.save(path))
         qWarning("could not write %s", qPrintable(path));
+
+    // GRAPHICARTIST_SHOT_HOLD_MS leaves the frame standing afterwards, so a
+    // *compositor* screenshot can catch it. Qt's own grab() proves the widget
+    // tree and its geometry; what it cannot prove is that the desktop is
+    // showing one window and not three, and that was the whole of JAN-269 —
+    // a float was a toplevel the compositor placed where it liked, and under
+    // `offscreen` there is no compositor to place it anywhere. Unset, or zero,
+    // holds nothing: the suite stays fast and the build machine unaffected.
+    static const int hold = qEnvironmentVariableIntValue("GRAPHICARTIST_SHOT_HOLD_MS");
+    if (hold > 0)
+        QTest::qWait(hold);
 }
 
 /** The same idea for a file the case wrote rather than a state it drove: with
@@ -408,6 +421,8 @@ private slots:
     void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
     void aTabDraggedToAnotherStripJoinsItThere();
     void aTabDraggedOutOfTheDockFloatsAndEscapeCancelsTheDrag();
+    void theDrawingToolbarFloatsOffItsEdgeAndGoesBackToIt();
+    void threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft();
     void aWorkspaceRemembersTheWholeLayoutAndABuiltInResetsIt();
     void theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten();
 
@@ -7505,15 +7520,48 @@ QStringList tabLabels(StudioDock *dock, int group)
     return out;
 }
 
-FloatingPanel *floatingWindowNamed(const QString &panel)
+/** A float by its panel name, found the way the application's own layout finds
+ *  it: somewhere inside @a root. This used to walk QApplication's *top-level*
+ *  widgets, and that was the shape of the defect — a float was a `Qt::Tool`
+ *  window, and a Wayland client cannot place one of those (JAN-269). The
+ *  search is now the assertion as much as the lookup: a float that turns up
+ *  here is a float inside the window. */
+FloatingPanel *floatingPanelNamed(QWidget *root, const QString &panel)
+{
+    for (FloatingPanel *f : root->findChildren<FloatingPanel *>()) {
+        if (f->panelName() == panel)
+            return f;
+    }
+    return nullptr;
+}
+
+/** No float anywhere is a *window*. This is the assertion `offscreen` can
+ *  usefully make about JAN-269: under `offscreen` there is no compositor to
+ *  refuse a position, so `move()` always appears to work and the drag
+ *  assertions below cannot fail on their own. What a toplevel float would
+ *  break is this — it would be its own window, and not a child of @a root. */
+void verifyFloatsAreInTheWindow(QWidget *root, const char *when)
 {
     for (QWidget *w : QApplication::topLevelWidgets()) {
         if (auto *f = qobject_cast<FloatingPanel *>(w)) {
-            if (f->panelName() == panel)
-                return f;
+            QFAIL(qPrintable(QStringLiteral(
+                    "%1: the floating panel \"%2\" is a top-level window. A Wayland client "
+                    "cannot position its own toplevels — Qt applies the size, drops the "
+                    "position and reports success, so the title bar moves nothing and a "
+                    "compositor with no float rule tiles it beside the drawing window. "
+                    "§11.1's float is a child of the drawing area.")
+                                    .arg(QLatin1String(when), f->panelName())));
         }
     }
-    return nullptr;
+    for (FloatingPanel *f : root->findChildren<FloatingPanel *>()) {
+        QVERIFY2(f->window() == root,
+                 qPrintable(QStringLiteral("%1: \"%2\" floats in some window other than the "
+                                           "application's")
+                                    .arg(QLatin1String(when), f->panelName())));
+        QVERIFY2(!f->isWindow(),
+                 qPrintable(QStringLiteral("%1: \"%2\" has window flags of its own")
+                                    .arg(QLatin1String(when), f->panelName())));
+    }
 }
 
 } // namespace
@@ -7537,23 +7585,58 @@ void ShellTest::aPanelFloatsIntoItsOwnWindowAndComesBackWired()
     qApp->processEvents();
 
     QCOMPARE(dock->panelState(QStringLiteral("Colour")), StudioDock::State::Floating);
-    FloatingPanel *window = floatingWindowNamed(QStringLiteral("Colour"));
-    QVERIFY2(window, "Float left no window behind");
+    FloatingPanel *window = floatingPanelNamed(m_w, QStringLiteral("Colour"));
+    QVERIFY2(window, "Float left no panel behind");
     QVERIFY2(window->isVisible(), "the floating panel is not on screen");
     QCOMPARE(window->minimumSize(), QSize(180, 140)); // §11.1
+
+    // JAN-269: it floats *inside* the window, over the drawing area, because
+    // outside it nothing can place it. See verifyFloatsAreInTheWindow.
+    verifyFloatsAreInTheWindow(m_w, "a panel floated from the §10.2 header");
+    QCOMPARE(window->parentWidget(), m_w->canvasArea());
+    QVERIFY2(m_w->canvasArea()->rect().contains(window->geometry().topLeft()),
+             qPrintable(QStringLiteral("the float opened at %1,%2, outside the %3x%4 drawing "
+                                       "area")
+                                .arg(window->x())
+                                .arg(window->y())
+                                .arg(m_w->canvasArea()->width())
+                                .arg(m_w->canvasArea()->height())));
+
     // And the tab has left the strip, which is what "out of the dock" means.
     QVERIFY2(!tabLabels(dock, group).contains(QStringLiteral("Colour")),
              qPrintable(tabLabels(dock, group).join(QStringLiteral(", "))));
-    shot(m_w, QStringLiteral("80-panel-floating"), window);
+    shot(m_w, QStringLiteral("80-panel-floating"));
 
-    // §11.1: the title bar is ours, so dragging it has to move the window.
+    // §11.1: the title bar is ours, so dragging it has to move the panel —
+    // from a spot with room around it, so the clamp below is a separate claim
+    // and not a reason this one passed.
+    const QSize box = window->size();
+    window->setFloatGeometry(QRect(QPoint(80, 80), box));
+    qApp->processEvents();
     const QPoint was = window->pos();
+    QCOMPARE(was, QPoint(80, 80));
     QWidget *bar = window->titleBar();
     QTest::mousePress(bar, Qt::LeftButton, {}, QPoint(40, 10));
-    QTest::mouseMove(bar, QPoint(40 + 60, 10 + 30));
-    QTest::mouseRelease(bar, Qt::LeftButton, {}, QPoint(40 + 60, 10 + 30));
+    QTest::mouseMove(bar, QPoint(40 - 60, 10 + 30));
+    QTest::mouseRelease(bar, Qt::LeftButton, {}, QPoint(40 - 60, 10 + 30));
     qApp->processEvents();
-    QCOMPARE(window->pos(), was + QPoint(60, 30));
+    QCOMPARE(window->pos(), was + QPoint(-60, 30));
+
+    // Clamped, both ways. Up and to the left it stops at the corner rather
+    // than going somewhere it can never be picked up from again; far down and
+    // to the right it keeps its whole width and a title bar's worth of height
+    // on the drawing area.
+    QWidget *area = m_w->canvasArea();
+    window->setFloatGeometry(QRect(QPoint(-400, -400), box));
+    QCOMPARE(window->pos(), QPoint(0, 0));
+    window->setFloatGeometry(QRect(QPoint(100000, 100000), box));
+    QCOMPARE(window->x(), qMax(0, area->width() - box.width()));
+    QCOMPARE(window->y(), qMax(0, area->height() - bar->height()));
+    // And the place it was *asked* for is what §11.5 remembers, not the clamp,
+    // so a window that is briefly too small does not rewrite the layout.
+    QCOMPARE(window->floatGeometry().topLeft(), QPoint(100000, 100000));
+    window->setFloatGeometry(QRect(was + QPoint(-60, 30), box));
+    qApp->processEvents();
 
     // The panel is still the live one: its Hex field still paints the
     // selection, which only works if the wiring came with it.
@@ -7590,9 +7673,9 @@ void ShellTest::aPanelFloatsIntoItsOwnWindowAndComesBackWired()
     QCOMPARE(dock->panelState(QStringLiteral("Colour")), StudioDock::State::Tabbed);
     QVERIFY2(!dock->floatingWindow(QStringLiteral("Colour")),
              "the dock still thinks the panel is floating");
-    // The window goes with it, on the deferred delete it was given.
-    QTRY_VERIFY2(!floatingWindowNamed(QStringLiteral("Colour")),
-                 "the window outlived the dock");
+    // The float goes with it, on the deferred delete it was given.
+    QTRY_VERIFY2(!floatingPanelNamed(m_w, QStringLiteral("Colour")),
+                 "the float outlived the dock");
     QVERIFY2(m_w->isActiveWindow(),
              "docking a floating panel left the application with no active window, "
              "which is a keyboard with no shortcuts");
@@ -8062,6 +8145,246 @@ void ShellTest::aTabDraggedOutOfTheDockFloatsAndEscapeCancelsTheDrag()
     dock->resetGroup(1);
     qApp->processEvents();
     QCOMPARE(tabLabels(dock, 1), before);
+}
+
+// JAN-269 part 2. Jan said "right/**left** tabs", and the left side was not a
+// tab section at all: §5's Drawing toolbar had show/hide and nothing else,
+// where DrawPlus X8's floats and re-docks. It gets §11.1's float — the same
+// widget, moved out of the row and over the canvas, never a window.
+void ShellTest::theDrawingToolbarFloatsOffItsEdgeAndGoesBackToIt()
+{
+    reset();
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    qApp->processEvents();
+
+    QWidget *col = m_w->toolColumn();
+    QVERIFY(col);
+    QVERIFY2(!m_w->toolColumnFloat(), "the Drawing toolbar started floating");
+    QCOMPARE(col->width(), tk("region-toolcol")); // §2.2, docked
+    QWidget *grip = m_w->toolColumnGrip();
+    QVERIFY2(grip, "the docked toolbar has no grip to pick it up by");
+    QVERIFY2(grip->isVisible(), "the grip is not on screen");
+
+    // A *click* on the grip must not tear it off: §11.2's travel first.
+    QTest::mousePress(grip, Qt::LeftButton, {}, QPoint(4, 4));
+    QTest::mouseRelease(grip, Qt::LeftButton, {}, QPoint(4, 4));
+    qApp->processEvents();
+    QVERIFY2(!m_w->toolColumnFloat(), "a click on the grip floated the toolbar");
+
+    // Dragged out onto the drawing area, and let go there. On the release and
+    // not at the threshold, because reparenting the widget the mouse is
+    // grabbed on ends the grab — §11.2's tab drag floats on the release too.
+    const QPoint onCanvas = m_w->canvas()->mapToGlobal(QPoint(420, 260));
+    QTest::mousePress(grip, Qt::LeftButton, {}, QPoint(4, 4));
+    QTest::mouseMove(grip, grip->mapFromGlobal(onCanvas));
+    qApp->processEvents();
+    QTest::mouseRelease(grip, Qt::LeftButton, {}, grip->mapFromGlobal(onCanvas));
+    qApp->processEvents();
+
+    FloatingPanel *bar = m_w->toolColumnFloat();
+    QVERIFY2(bar, "dragging the grip onto the canvas did not float the toolbar");
+    QCOMPARE(bar->body(), col);
+    QCOMPARE(bar->parentWidget(), m_w->canvasArea());
+    QVERIFY2(!bar->isWindow(), "the floating Drawing toolbar is a window of its own");
+    QVERIFY2(bar->isVisible(), "the floating Drawing toolbar is not on screen");
+    QVERIFY2(!grip->isVisible(),
+             "the grip is still showing inside the float, which already has a title bar");
+    QVERIFY2(m_w->canvasArea()->rect().contains(bar->geometry().topLeft()),
+             "the floating toolbar opened outside the drawing area");
+    verifyFloatsAreInTheWindow(m_w, "the Drawing toolbar floated");
+    shot(m_w, QStringLiteral("80b-toolbar-floating"));
+
+    // The tools came with it, wired: the same widget was moved, not rebuilt.
+    QToolButton *zoom = m_w->toolButton(QStringLiteral("zoom"));
+    QVERIFY2(zoom, "the floating toolbar has no Zoom button");
+    QVERIFY2(bar->isAncestorOf(zoom), "the tool buttons did not come with the float");
+    QTest::mouseClick(zoom, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->currentTool(), QStringLiteral("zoom"));
+    m_w->selectTool(QStringLiteral("pointer"));
+
+    // Moved about, clamped like any other float.
+    bar->setFloatGeometry(QRect(QPoint(-50, -50), bar->size()));
+    QCOMPARE(bar->pos(), QPoint(0, 0));
+    bar->setFloatGeometry(QRect(QPoint(300, 180), bar->size()));
+    QCOMPARE(bar->pos(), QPoint(300, 180));
+
+    // §11.2 the other way: the title bar dragged back over the slot it came
+    // from re-docks it, with the indicator drawn in the chrome on the way.
+    QWidget *title = bar->titleBar();
+    const QPoint ontoEdge = m_w->canvasArea()->mapToGlobal(QPoint(6, 200));
+    QTest::mousePress(title, Qt::LeftButton, {}, QPoint(10, 10));
+    QTest::mouseMove(title, title->mapFromGlobal(ontoEdge));
+    qApp->processEvents();
+    QWidget *indicator = m_w->findChild<QWidget *>(QStringLiteral("dropZone"));
+    QVERIFY2(indicator && indicator->isVisible(),
+             "dragging the toolbar back to its edge drew no indicator");
+    QTest::mouseRelease(title, Qt::LeftButton, {}, title->mapFromGlobal(ontoEdge));
+    qApp->processEvents();
+
+    QVERIFY2(!m_w->toolColumnFloat(), "the toolbar did not go back to its edge");
+    QCOMPARE(col->width(), tk("region-toolcol"));
+    QVERIFY2(grip->isVisible(), "the grip did not come back with the docked toolbar");
+    QVERIFY2(col->isVisible(), "the docked toolbar is not on screen");
+    QTRY_VERIFY2(!m_w->findChild<FloatingPanel *>(),
+                 "the float outlived the toolbar going back in");
+    QVERIFY2(m_w->toolButton(QStringLiteral("zoom"))->isVisible(),
+             "a tool button went missing on the way back into the row");
+
+    // §11.5: a read-only built-in is a reset, and a layout that says nothing
+    // about the toolbar means docked — which is §2.2's default.
+    QTest::mousePress(grip, Qt::LeftButton, {}, QPoint(4, 4));
+    QTest::mouseMove(grip, grip->mapFromGlobal(onCanvas));
+    QTest::mouseRelease(grip, Qt::LeftButton, {}, grip->mapFromGlobal(onCanvas));
+    qApp->processEvents();
+    QVERIFY(m_w->toolColumnFloat());
+    QVERIFY(m_w->applyWorkspace(QStringLiteral("Default")));
+    qApp->processEvents();
+    QVERIFY2(!m_w->toolColumnFloat(), "Default did not put the Drawing toolbar back");
+}
+
+// The promise §11.5 has been making since the `floating` array was written and
+// the one thing that array had never carried an entry: a panel torn off, moved
+// and left there is in the same place after a restart. Through the real launch
+// path — the layout written at exit, read back by a second window's
+// constructor — because that is where it has to work.
+void ShellTest::threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft()
+{
+    reset();
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    qApp->processEvents();
+    StudioDock *dock = m_w->studio();
+    QWidget *area = m_w->canvasArea();
+
+    // The tab showing in each of §10.1's three groups, so this is three
+    // groups' behaviour and not one group's measured three times.
+    QStringList panels;
+    for (int g = 0; g < dock->groupCount(); ++g)
+        panels << dock->currentPanel(g);
+    QCOMPARE(panels.size(), 3);
+    const QList<QPoint> places{QPoint(40, 36), QPoint(330, 210), QPoint(120, 400)};
+    for (int i = 0; i < panels.size(); ++i) {
+        QVERIFY2(!panels.at(i).isEmpty(), "a group has no tab up to tear off");
+        QCOMPARE(dock->groupOf(panels.at(i)), i);
+        dock->floatPanel(panels.at(i));
+        qApp->processEvents();
+        FloatingPanel *f = dock->floatingWindow(panels.at(i));
+        QVERIFY2(f, qPrintable(panels.at(i)));
+        f->setFloatGeometry(QRect(places.at(i), QSize(240, 200)));
+    }
+    // And the left-hand toolbar, the fourth thing Jan could not move.
+    QWidget *grip = m_w->toolColumnGrip();
+    const QPoint onCanvas = m_w->canvas()->mapToGlobal(QPoint(620, 300));
+    QTest::mousePress(grip, Qt::LeftButton, {}, QPoint(4, 4));
+    QTest::mouseMove(grip, grip->mapFromGlobal(onCanvas));
+    QTest::mouseRelease(grip, Qt::LeftButton, {}, grip->mapFromGlobal(onCanvas));
+    qApp->processEvents();
+    FloatingPanel *bar = m_w->toolColumnFloat();
+    QVERIFY(bar);
+    const QPoint barAt(700, 60);
+    bar->setFloatGeometry(QRect(barAt, bar->size()));
+    qApp->processEvents();
+
+    verifyFloatsAreInTheWindow(m_w, "three panels and the toolbar floating");
+    for (int i = 0; i < panels.size(); ++i)
+        QCOMPARE(dock->floatingWindow(panels.at(i))->pos(), places.at(i));
+    QCOMPARE(bar->pos(), barAt);
+    shot(m_w, QStringLiteral("80c-three-floats-moved"));
+
+    // §11.5's `floating` array, which is the thing that had never had an entry
+    // in it — because nobody had ever managed to float a panel and move it.
+    const QJsonObject saved = dock->saveLayout();
+    const QJsonArray floating = saved.value(QStringLiteral("floating")).toArray();
+    QCOMPARE(floating.size(), panels.size());
+    QHash<QString, QPoint> wrote;
+    for (const QJsonValue &v : floating) {
+        const QJsonObject one = v.toObject();
+        wrote.insert(one.value(QStringLiteral("panel")).toString(),
+                     QPoint(one.value(QStringLiteral("x")).toInt(),
+                            one.value(QStringLiteral("y")).toInt()));
+        QCOMPARE(one.value(QStringLiteral("w")).toInt(), 240);
+    }
+    for (int i = 0; i < panels.size(); ++i)
+        QCOMPARE(wrote.value(panels.at(i)), places.at(i));
+
+    // The restart. closeEvent() writes currentLayout() as the file's `current`
+    // and MainWindow's constructor applies it, so this is the launch path and
+    // not a second implementation of it.
+    const Workspace::File before = Workspace::load(Workspace::path());
+    Workspace::File handover = before;
+    handover.current = m_w->currentLayout();
+    handover.currentName = m_w->workspaceName();
+    QVERIFY(Workspace::save(handover, Workspace::path()));
+
+    auto *reopened = new MainWindow;
+    reopened->resize(1440, 900);
+    reopened->show();
+    QVERIFY(QTest::qWaitForWindowExposed(reopened));
+    qApp->processEvents();
+
+    StudioDock *again = reopened->studio();
+    QWidget *room = reopened->canvasArea();
+    verifyFloatsAreInTheWindow(reopened, "a restart restoring four floats");
+
+    // "Where it was left" is two claims, and they come apart on a tiling
+    // desktop. The remembered geometry has to round-trip *exactly* — that is
+    // §11.5's promise and the one a restart has to keep. Where the float then
+    // lands is the clamp's business, and the clamp is allowed the last word
+    // when the window it came back into is smaller than the one it left:
+    // Hyprland tiles a second toplevel beside the first, so `reopened` is
+    // about half the width it asked for. Under `offscreen` nothing refuses
+    // the resize, the room is there, and the strict position is checked too.
+    const auto landedWhereAsked = [&room](FloatingPanel *f, const QPoint &asked,
+                                          const QString &what) {
+        QVERIFY2(room->rect().contains(f->geometry().topLeft()),
+                 qPrintable(QStringLiteral("%1 came back outside the drawing area, at %2,%3")
+                                    .arg(what)
+                                    .arg(f->x())
+                                    .arg(f->y())));
+        if (room->width() < asked.x() + f->width() || room->height() < asked.y() + f->height())
+            return; // clamped, and the remembered value above is what matters
+        QVERIFY2(f->pos() == asked,
+                 qPrintable(QStringLiteral("%1 came back at %2,%3, not %4,%5, in a %6x%7 "
+                                           "drawing area with room for it")
+                                    .arg(what)
+                                    .arg(f->x())
+                                    .arg(f->y())
+                                    .arg(asked.x())
+                                    .arg(asked.y())
+                                    .arg(room->width())
+                                    .arg(room->height())));
+    };
+
+    for (int i = 0; i < panels.size(); ++i) {
+        const QString &name = panels.at(i);
+        QCOMPARE(again->panelState(name), StudioDock::State::Floating);
+        FloatingPanel *f = again->floatingWindow(name);
+        QVERIFY2(f, qPrintable(name));
+        QCOMPARE(f->parentWidget(), room);
+        // The clamp is also why this works at all: at construction the canvas
+        // has no size, so every float was squeezed into the corner, and the
+        // first real layout pass put each one back where it was asked for.
+        QCOMPARE(f->floatGeometry(), QRect(places.at(i), QSize(240, 200)));
+        landedWhereAsked(f, places.at(i), name);
+    }
+    FloatingPanel *barAgain = reopened->toolColumnFloat();
+    QVERIFY2(barAgain, "the restart docked the Drawing toolbar it had been left floating");
+    QCOMPARE(barAgain->floatGeometry().topLeft(), barAt);
+    landedWhereAsked(barAgain, barAt, QStringLiteral("the Drawing toolbar"));
+    QCOMPARE(barAgain->body(), reopened->toolColumn());
+    shot(reopened, QStringLiteral("80d-three-floats-after-restart"));
+
+    QVERIFY(Workspace::save(before, Workspace::path()));
+    reopened->close();
+    delete reopened;
+    qApp->processEvents();
+
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    qApp->processEvents();
+    m_w->activateWindow();
+    for (const QString &name : panels)
+        QCOMPARE(dock->panelState(name), StudioDock::State::Tabbed);
+    QVERIFY(!m_w->toolColumnFloat());
 }
 
 // §11.5: a workspace is dock width, group composition, the active tab, what is

@@ -21,6 +21,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -65,14 +66,17 @@ int openGroupFloor()
 // ============================================================ FloatingPanel ===
 
 FloatingPanel::FloatingPanel(const QString &name, QWidget *body, QWidget *parent)
-    : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+    : QWidget(parent) // a child of the canvas area, not a toplevel — see the header
     , m_name(name)
     , m_body(body)
 {
     setObjectName(QStringLiteral("floatingPanel"));
-    setWindowTitle(name);
     setMinimumSize(180, 140); // §11.1
     setMouseTracking(true);
+    // A frameless *window* got its background from being a window. A child
+    // widget has to ask for the stylesheet's, and a float with no background
+    // of its own is a panel you can read the drawing through.
+    setAttribute(Qt::WA_StyledBackground, true);
 
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(1, 1, 1, 1); // the elev-2 hairline is drawn by the QSS
@@ -84,8 +88,13 @@ FloatingPanel::FloatingPanel(const QString &name, QWidget *body, QWidget *parent
     auto *h = new QHBoxLayout(m_titleBar);
     h->setContentsMargins(tk("sp-3"), 0, tk("sp-1"), 0);
     h->setSpacing(tk("sp-1"));
-    auto *title = new QLabel(name, m_titleBar);
+    m_title = new QLabel(name, m_titleBar);
+    QLabel *title = m_title;
     title->setObjectName(QStringLiteral("panelTitle"));
+    // A label's own minimum is its text, which would stop a narrow float —
+    // the floating tool column is 54px wide — from closing at all. The Dock
+    // and Close buttons are the part of the bar that must always fit.
+    title->setMinimumWidth(0);
     h->addWidget(title);
     h->addStretch();
 
@@ -120,6 +129,7 @@ bool FloatingPanel::eventFilter(QObject *watched, QEvent *e)
     switch (e->type()) {
     case QEvent::MouseButtonPress:
         if (me->button() == Qt::LeftButton) {
+            raise(); // the one you touch comes to the front of the others
             m_moving = true;
             m_grab = me->globalPosition().toPoint();
             m_startGeom = geometry();
@@ -129,9 +139,14 @@ bool FloatingPanel::eventFilter(QObject *watched, QEvent *e)
     case QEvent::MouseMove:
         if (m_moving) {
             const QPoint at = me->globalPosition().toPoint();
-            move(m_startGeom.topLeft() + (at - m_grab));
+            // Parent coordinates, so this is Qt's arithmetic and not a request
+            // to a compositor that will refuse it.
+            setFloatGeometry(QRect(m_startGeom.topLeft() + (at - m_grab),
+                                   m_startGeom.size()));
             // §11.2: moving a floating panel is also a dock drag, so the dock
-            // gets to draw a drop indicator while it happens.
+            // gets to draw a drop indicator while it happens. The pointer goes
+            // on past the host's edge after the panel has stopped at it, which
+            // is how a float clamped to the canvas still reaches a tab strip.
             if (onDragMove)
                 onDragMove(at, me->modifiers());
             return true;
@@ -149,6 +164,41 @@ bool FloatingPanel::eventFilter(QObject *watched, QEvent *e)
         break;
     }
     return QWidget::eventFilter(watched, e);
+}
+
+void FloatingPanel::setTitleText(const QString &text)
+{
+    m_title->setText(text);
+}
+
+QRect FloatingPanel::clampedToHost(const QRect &want) const
+{
+    QWidget *host = parentWidget();
+    if (!host)
+        return want;
+    QRect r = want;
+    // Moved, never resized: the size is the person's and the position is the
+    // only thing in dispute. Top and left are hard stops, so a float can never
+    // be pushed off the top of the canvas; the other two leave the title bar
+    // on screen, which is the part that has to be grabbable to undo this. A
+    // float wider or taller than the host sits flush and overflows, which is
+    // visible and recoverable — unlike one parked outside.
+    r.moveLeft(qBound(0, r.x(), qMax(0, host->width() - r.width())));
+    r.moveTop(qBound(0, r.y(), qMax(0, host->height() - m_titleBar->minimumHeight())));
+    return r;
+}
+
+void FloatingPanel::setFloatGeometry(const QRect &want)
+{
+    m_wanted = want;
+    setGeometry(clampedToHost(want));
+}
+
+void FloatingPanel::reclamp()
+{
+    if (m_wanted.isNull())
+        m_wanted = geometry();
+    setGeometry(clampedToHost(m_wanted));
 }
 
 Qt::Edges FloatingPanel::edgeAt(const QPoint &p) const
@@ -185,6 +235,7 @@ void FloatingPanel::applyCursor(Qt::Edges edges)
 
 void FloatingPanel::mousePressEvent(QMouseEvent *e)
 {
+    raise();
     m_resizing = e->button() == Qt::LeftButton ? edgeAt(e->position().toPoint()) : Qt::Edges();
     if (!m_resizing) {
         QWidget::mousePressEvent(e);
@@ -211,6 +262,20 @@ void FloatingPanel::mouseMoveEvent(QMouseEvent *e)
         r.setTop(qMin(r.top() + delta.y(), r.bottom() - minimumHeight()));
     if (m_resizing & Qt::BottomEdge)
         r.setBottom(qMax(r.bottom() + delta.y(), r.top() + minimumHeight()));
+    // The edge being dragged stops at the host's own, so a float cannot be
+    // stretched to a side you can no longer reach. Clamping the dragged edge
+    // and not the whole rect is what keeps the opposite edge still.
+    if (QWidget *host = parentWidget()) {
+        if (m_resizing & Qt::LeftEdge)
+            r.setLeft(qMin(qMax(0, r.left()), m_startGeom.right() - minimumWidth()));
+        if (m_resizing & Qt::TopEdge)
+            r.setTop(qMin(qMax(0, r.top()), m_startGeom.bottom() - minimumHeight()));
+        if (m_resizing & Qt::RightEdge)
+            r.setRight(qMax(qMin(host->width() - 1, r.right()), r.left() + minimumWidth()));
+        if (m_resizing & Qt::BottomEdge)
+            r.setBottom(qMax(qMin(host->height() - 1, r.bottom()), r.top() + minimumHeight()));
+    }
+    m_wanted = r;
     setGeometry(r);
 }
 
@@ -219,7 +284,7 @@ void FloatingPanel::cancelDrag()
     if (!m_moving)
         return;
     m_moving = false;
-    setGeometry(m_startGeom);
+    setFloatGeometry(m_startGeom);
 }
 
 void FloatingPanel::mouseReleaseEvent(QMouseEvent *e)
@@ -833,6 +898,33 @@ FloatingPanel *StudioDock::floatingWindow(const QString &name) const
     return m_floats.value(name);
 }
 
+void StudioDock::setFloatHost(QWidget *host)
+{
+    if (m_floatHost == host)
+        return;
+    if (m_floatHost)
+        m_floatHost->removeEventFilter(this);
+    m_floatHost = host;
+    if (!m_floatHost)
+        return;
+    m_floatHost->installEventFilter(this);
+    // Normally there is nothing to move: the window sets the host before any
+    // panel has been torn off. If it ever does this later, the floats go with.
+    for (FloatingPanel *w : std::as_const(m_floats)) {
+        w->setParent(m_floatHost);
+        w->show();
+        w->raise();
+        w->reclamp();
+    }
+}
+
+QWidget *StudioDock::floatHost() const
+{
+    // With no host set — a dock built on its own, as a test does — the window
+    // it is in is still a better parent than the desktop.
+    return m_floatHost ? m_floatHost : window();
+}
+
 void StudioDock::floatPanel(const QString &name)
 {
     const int group = groupOf(name);
@@ -849,7 +941,8 @@ void StudioDock::floatPanel(const QString &name)
     g->order.removeAll(name);
     m_state.insert(name, State::Floating);
 
-    auto *window = new FloatingPanel(name, host, this);
+    QWidget *layer = floatHost();
+    auto *window = new FloatingPanel(name, host, layer);
     window->onDock = [this, name] { dockPanel(name); };
     window->onClose = [this, name] { closePanel(name); };
     // §11.2: dragged by its title bar, a floating panel is looking for a strip
@@ -867,10 +960,6 @@ void StudioDock::floatPanel(const QString &name)
     };
     m_floats.insert(name, window);
 
-    // Over the dock, offset so a second float does not land exactly on the
-    // first. There is no spec position for a panel that has just been torn
-    // off; next to where it was is the least surprising place for it.
-    const QPoint at = mapToGlobal(QPoint(-tk("region-dock") - 16, 24 * (m_floats.size() - 1)));
     // Tall enough for what is in it: a panel torn off at a fixed height opens
     // with its own contents cut in half, which is the first thing you see.
     int content = 0;
@@ -879,8 +968,17 @@ void StudioDock::floatPanel(const QString &name)
             content = inner->sizeHint().height();
     }
     const int tall = qBound(140, tk("region-panelhdr") + content + 2, 600);
-    window->setGeometry(QRect(at, QSize(tk("region-dock"), tall)));
+    // Just inside the host's far edge — alongside the strip it came out of —
+    // and cascaded so a second float does not land exactly on the first. There
+    // is no spec position for a panel that has only just been torn off; next
+    // to where it was is the least surprising place for it. The clamp catches
+    // the cascade when it walks too far.
+    const int wide = tk("region-dock");
+    const int step = 24 * ((m_floats.size() - 1) % 6);
+    window->setFloatGeometry(QRect(layer->width() - wide - tk("sp-5") - step,
+                                   tk("sp-5") + step, wide, tall));
     window->show();
+    window->raise();
 
     refreshTabs(group);
     if (m_collapsed)
@@ -943,14 +1041,20 @@ void StudioDock::removeFloat(const QString &name)
     FloatingPanel *panel = m_floats.take(name);
     if (!panel)
         return;
-    const bool wasActive = panel->isActiveWindow();
+    // A float is a child widget and cannot hold activation away from the
+    // window, but it can hold the *focus* — and deleting the focus widget
+    // leaves the application with nothing focused. A shortcut with nothing to
+    // belong to never fires, which is how F4 stopped folding the dock after a
+    // floating panel had been docked again.
+    QWidget *focus = QApplication::focusWidget();
+    const bool held = focus && (focus == panel || panel->isAncestorOf(focus));
     panel->hide();
     panel->deleteLater();
-    // Hiding the active window leaves the application with none, and a
-    // shortcut with nothing active to belong to never fires — so F4 stopped
-    // folding the dock after a floating panel had been docked again.
-    if (wasActive && window())
-        window()->activateWindow();
+    if (QWidget *top = window()) {
+        top->activateWindow();
+        if (held)
+            top->setFocus(Qt::OtherFocusReason);
+    }
 }
 
 void StudioDock::returnHost(const QString &name)
@@ -1165,6 +1269,17 @@ bool StudioDock::eventFilter(QObject *watched, QEvent *e)
     if (auto *tabs = qobject_cast<QTabBar *>(watched)) {
         if (handleTabDrag(tabs, e))
             return true;
+    }
+
+    // A float is clamped to the host, so the host changing size is what makes
+    // one that was inside it no longer be — dragging §11.4's splitter, folding
+    // the dock to its rail, or the window being laid out for the first time
+    // after a workspace put the floats back. Each float re-applies the
+    // geometry it was *given* rather than the one it was squeezed into, so a
+    // window that is briefly narrow does not permanently shuffle them left.
+    if (watched == m_floatHost && e->type() == QEvent::Resize) {
+        for (FloatingPanel *w : std::as_const(m_floats))
+            w->reclamp();
     }
 
     // §11.2: Esc cancels a drag and returns the panel to where it started.
@@ -1425,10 +1540,13 @@ QJsonObject StudioDock::saveLayout() const
     }
     out.insert(QStringLiteral("groups"), groups);
 
+    // Host coordinates — the canvas area's, not the screen's. A float lives
+    // inside the window, so where it is has nothing to do with where the
+    // window is, and a layout written on one monitor restores on another.
     QJsonArray floating;
     for (auto it = m_floats.cbegin(); it != m_floats.cend(); ++it) {
         QJsonObject one;
-        const QRect r = it.value()->geometry();
+        const QRect r = it.value()->floatGeometry();
         one.insert(QStringLiteral("panel"), it.key());
         one.insert(QStringLiteral("x"), r.x());
         one.insert(QStringLiteral("y"), r.y());
@@ -1490,7 +1608,7 @@ void StudioDock::restoreLayout(const QJsonObject &layout)
             if (wantFloating.contains(name)) {
                 floatPanel(name);
                 if (FloatingPanel *w = m_floats.value(name))
-                    w->setGeometry(where.value(name));
+                    w->setFloatGeometry(where.value(name));
             } else if (wantClosed.contains(name)) {
                 closePanel(name);
             } else {

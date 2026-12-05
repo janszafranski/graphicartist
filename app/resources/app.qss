@@ -48,6 +48,23 @@ QFrame#sep {
   border: none;
 }
 
+/* The grip the Drawing toolbar is dragged off its edge by (JAN-269). A toolbar
+   at the edge of the window has no title bar to pick it up with, so it carries
+   the handle a Qt toolbar carries: one hairline bar, inset, with the cursor
+   doing the rest. Not a bevel and not a dotted texture — a stylesheet cannot
+   draw dots, and a fake one would be the only embossed thing in the chrome. */
+#toolColumnGrip {
+  background: transparent;
+  border-top: 2px solid %{border};
+  border-bottom: 2px solid %{border};
+  margin: 1px %{sp-3}px;
+}
+
+#toolColumnGrip:hover {
+  border-top-color: %{accent};
+  border-bottom-color: %{accent};
+}
+
 /* The context toolbar's overflow popup — §6.2: a two-column grid under a
  * heading per zone, not a vertical menu. */
 #contextOverflowPopup {

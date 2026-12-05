@@ -3,12 +3,15 @@
 #
 #   tools/run-app.sh                 build if needed, then open the window
 #   tools/run-app.sh --theme dark    arguments are passed to the binary
-#   tools/run-app.sh --check         build and run the GUI smoke test, no window
+#   tools/run-app.sh --check         build and run the GUI smoke test
 #   tools/run-app.sh --shots DIR     drive the app headless and photograph it
 #
 # On a machine with no display the app cannot open a window at all — Qt aborts.
 # --check and --shots render offscreen instead, which is how the build machine
-# and the agent run it.
+# and the agent run it. --check then repeats the three *placement* cases on the
+# real session when there is one, because offscreen has no compositor to refuse
+# a window position and so cannot answer the question those cases ask (JAN-269).
+# Those three open a window for a moment; nothing else here does.
 #
 # Two environment variables, both for the build:
 #
@@ -294,9 +297,53 @@ fi
 
 release_build_lock
 
+# The three cases that are about *where a widget is on a desktop*, which is the
+# one question `offscreen` cannot be asked: with no compositor, `move()` and
+# `setGeometry()` always appear to work. JAN-269 is what that cost — a
+# detach/re-dock box in docs/FEATURE-PARITY.md ticked on a case that could not
+# fail, while on Jan's Hyprland the torn-off panel landed wherever the
+# compositor put it and its title bar moved nothing at all.
+compositor_cases=(
+    aPanelFloatsIntoItsOwnWindowAndComesBackWired
+    theDrawingToolbarFloatsOffItsEdgeAndGoesBackToIt
+    threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft
+)
+
 case "$mode" in
     check)
+        # Both stages run, and the exit code is the worse of the two. The
+        # placement stage must not be skipped because some unrelated case is
+        # red — a skipped stage is how a parity box gets ticked on no evidence,
+        # which is the whole of JAN-269.
+        set +e
         QT_QPA_PLATFORM=offscreen ctest --test-dir app/build --output-on-failure
+        offscreen_status=$?
+        set -e
+        # Then the same cases again on the real session, which can refuse a
+        # placement. They open windows for a moment;
+        # `env -u WAYLAND_DISPLAY -u DISPLAY` in front of this script skips the
+        # second run and says so.
+        placement_status=0
+        if [[ -n "${WAYLAND_DISPLAY-}" ]]; then
+            echo "re-running ${#compositor_cases[@]} placement cases under QT_QPA_PLATFORM=wayland" >&2
+            QT_QPA_PLATFORM=wayland ./app/build/tst_shell "${compositor_cases[@]}" || placement_status=$?
+        elif [[ -n "${DISPLAY-}" ]]; then
+            echo "re-running ${#compositor_cases[@]} placement cases under QT_QPA_PLATFORM=xcb" >&2
+            QT_QPA_PLATFORM=xcb ./app/build/tst_shell "${compositor_cases[@]}" || placement_status=$?
+        else
+            echo "note: no display here, so the ${#compositor_cases[@]} placement cases ran" >&2
+            echo "      offscreen only — FEATURE-PARITY's detach/float box is not" >&2
+            echo "      evidenced by this run. Run --check on a session to tick it." >&2
+        fi
+        if (( offscreen_status != 0 || placement_status != 0 )); then
+            if (( offscreen_status != 0 )); then
+                echo "the offscreen suite failed" >&2
+            fi
+            if (( placement_status != 0 )); then
+                echo "the placement cases failed on this session" >&2
+            fi
+            exit 1
+        fi
         ;;
     shots)
         mkdir -p "$shots"
