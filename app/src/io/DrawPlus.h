@@ -18,9 +18,9 @@
 //
 // So this is a converter driver, not a reader: run `drawcreator --export`, read
 // the SVGs it writes with Svg::read, and staple them into one document, one
-// page per page. What GRAPHICartist knows about DrawPlus is therefore three
-// extensions and one command line, and the format knowledge stays in the one
-// repository that is allowed to have it.
+// page per page. What just a... GRAPHICartist knows about DrawPlus is therefore
+// three extensions and one command line, and the format knowledge stays in the
+// one repository that is allowed to have it.
 //
 // The `.dpp` is never written to — not by DRAWcreator, which says so itself,
 // and not by us: MainWindow::openFile deliberately loads a converted drawing

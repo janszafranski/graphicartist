@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  The native .jai, so that a drawing GRAPHICartist saved has a name on the
-  desktop and a double-click reaches the application that wrote it (JAN-263).
+  The native .jai, so that a drawing just a... GRAPHICartist saved has a name
+  on the desktop and a double-click reaches the application that wrote it
+  (JAN-263).
 
   Named `application/x-graphicartist-drawing` rather than anything under
   `vnd.serif.*`: .jai is this application's own format, not a Serif one, and
@@ -15,7 +16,12 @@
   A subclass of ZIP, because app/src/io/Jai.h says the container is one. No
   magic rule: the only signature a .jai shares with certainty is ZIP's own
   "PK\003\004", and claiming that would pull every archive on the machine
-  into GRAPHICartist. The extension is what identifies it.
+  into just a... GRAPHICartist. The extension is what identifies it.
+
+  The <comment> below is the label a file manager shows, and it carries the
+  bare name to match the siblings already installed beside it —
+  `MOVIEeditor project`, `WEBcreator site`, `PAGEcreator document`. That is a
+  named exception in tools/check-app-name.mjs rather than a missed rename.
 -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-graphicartist-drawing">
