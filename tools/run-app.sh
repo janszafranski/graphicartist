@@ -13,10 +13,11 @@
 # a window position and so cannot answer the question those cases ask (JAN-269).
 # Those three open a window for a moment; nothing else here does.
 #
-# Two environment variables, both for the build:
+# Three environment variables, all for the build:
 #
-#   CMAKE_BUILD_PARALLEL_LEVEL=2     how many compilers at once (default 4)
+#   CMAKE_BUILD_PARALLEL_LEVEL=1     how many compilers at once (default 2)
 #   GRAPHICARTIST_BUILD_LOCK_WAIT=0  do not queue behind another build; exit 75
+#   PAPERCLIP_BUILD_LOCK=<path>      the machine-wide build lock to queue on
 #
 set -euo pipefail
 
@@ -49,22 +50,23 @@ esac
 # released before the application, the test suite or the screenshot run starts —
 # those are long, and they do not write to app/build.
 #
-# One lock per repository, not one per checkout, which is why it lives in the
-# shared .git directory and not in the tree. Give every run its own worktree
-# (JAN-340) and each one gets its own app/build, so two ninjas can no longer
-# write one build directory — but nothing then stops four of them compiling at
-# once, and that is the other half of what this lock is for. Four compilers fit
-# this machine; the comment below says what happened at eight, and an OOM-kill
-# here takes the whole cgroup with it, including somebody else's .git/index.
-# A per-tree lock would have gone quiet at exactly the moment it was needed.
-# `--git-common-dir` is the one path every worktree of a repository agrees on.
+# One lock for the machine, not one per checkout and not one per repository.
+# Give every run its own worktree (JAN-340) and each one gets its own app/build,
+# so two ninjas can no longer write one build directory — but nothing then stops
+# four of them compiling at once, and that is the other half of what this lock is
+# for. A per-tree `app/build.lock` goes quiet at exactly that moment: four
+# worktrees are four inodes, and on JAN-381 all four acquired "the" lock
+# immediately and compiled together.
+#
+# `$(git rev-parse --git-common-dir)/graphicartist-build.lock` did serialize this
+# repository's worktrees, but the limit it is rationing is this machine's memory,
+# not this build tree: a GRAPHICartist compile and a PAGEdesigner compile cost the
+# same RAM and have to queue behind each other. So the lock is /var/tmp, outside
+# every worktree and every repository, and it is the same path the capacity
+# skill's guarded-build.sh takes (JAN-384) — a build started either way queues
+# behind a build started the other way.
 # ---------------------------------------------------------------------------
-lock_root=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || lock_root=""
-if [[ -n $lock_root && -d $lock_root ]]; then
-    lock_file="$lock_root/graphicartist-build.lock"
-else
-    lock_file=app/build.lock          # not a checkout at all: one tree, one lock
-fi
+lock_file=${PAPERCLIP_BUILD_LOCK:-/var/tmp/paperclip-build.lock}
 lock_info="$lock_file.info"
 lock_wait=${GRAPHICARTIST_BUILD_LOCK_WAIT-1800}
 lock_held=0
@@ -130,14 +132,16 @@ trap lock_cleanup EXIT
 # `cmake --build` with no -j runs one compiler per core — eight cc1plus on Qt
 # translation units at -O2 -g here, which peaked at 2.2G and got the whole
 # build SIGTERMed by systemd-oomd on a 15G machine with its zram swap already
-# 60% full. Four fits. Anyone who knows better can say so through
-# CMAKE_BUILD_PARALLEL_LEVEL, which is also what cmake itself reads.
+# 60% full.
+#
+# Two, not four, and `nproc` does not come into it. This box is memory-bound,
+# not CPU-bound: one cc1plus translation unit was measured at 998 MB, and the
+# machine budget is ~7.4 GB shared by every agent run, the server and Postgres
+# (JAN-376). Cores you cannot feed are not throughput. Anyone who knows better
+# can still say so through CMAKE_BUILD_PARALLEL_LEVEL, which is also what cmake
+# itself reads.
 # ---------------------------------------------------------------------------
-jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-}
-if [[ -z $jobs ]]; then
-    cpus=$(nproc 2>/dev/null) || cpus=4
-    jobs=$(( cpus < 4 ? cpus : 4 ))
-fi
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-2}
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 
 mem_read() {
@@ -181,7 +185,7 @@ memory_advice() {
     echo "Memory now: $(mem_summary). This build ran with -j$jobs." >&2
     echo "To take oomd out of the loop, use fewer compilers or a cgroup it will" >&2
     echo "not choose:" >&2
-    echo "    CMAKE_BUILD_PARALLEL_LEVEL=2 tools/run-app.sh ..." >&2
+    echo "    CMAKE_BUILD_PARALLEL_LEVEL=1 tools/run-app.sh ..." >&2
     echo "    systemd-run --user --scope -p MemoryHigh=6G -p ManagedOOMPreference=avoid \\" >&2
     echo "        tools/run-app.sh ..." >&2
     echo "(systemd-run needs XDG_RUNTIME_DIR and the session bus — see" >&2
