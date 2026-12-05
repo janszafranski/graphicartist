@@ -294,6 +294,11 @@ down the tree.
   silently straightening them.
 - Anything unsupported is **skipped and named** in a warnings list, not
   guessed at.
+- A root `width`/`height` against a `viewBox` in a different unit is a
+  **scale** on everything in the file, applied once at the end — and
+  `inkscape:label`, `sodipodi:insensitive` and `sodipodi:namedview` are read
+  the way the editors that write them mean them. All of it arrived with §32,
+  and all of it applies to every import.
 
 Colours: `#rgb`, `#rrggbb`, `rgb()`/`rgba()` with number or percentage
 channels, the common named colours, and `none`. A `url(#…)` paint is `none`
@@ -3168,3 +3173,179 @@ they cannot be edited away. Saving over one makes a copy — `Animation` becomes
 `Animation 2` — rather than refusing, because the layout is already on screen
 and the person asked to keep it. Manage… can delete the user's own and never a
 built-in, for the simple reason that a built-in is not in the file to delete.
+
+---
+
+## 32. DrawPlus — `.dpp`, read through a converter
+
+`just a DRAWcreator` has been the only thing on this machine that opens a
+Serif DrawPlus drawing, which is why `graphicartist.desktop` spent JAN-263
+claiming two types and not three: there is no DrawPlus reader in this
+repository, and claiming a type you cannot open puts a named handler in front
+of a file it can only fail on. JAN-272 closes that, but not by writing a
+reader.
+
+### 32.1 Why this is a converter and not a reader
+
+CLEAN-ROOM's open question 1 already named the route: export the drawing to
+SVG from something that reads it, and import that. `drawcreator` — a few
+hundred lines of Python in the serif-linux repository, `serif/drawplus.py` and
+`serif/drawplusole2.py` — is that something, and it reads **both** tiers of
+`.dpp`, which matters because they share nothing but the extension:
+
+| Tier | Container | What reads it |
+| --- | --- | --- |
+| DrawPlus X3 and later | ZIP of SerifXML | `serif/drawplus.py` |
+| DrawPlus 4/5 (Jan's, November 2001) | MS-CFB compound file | `serif/drawplusole2.py` |
+
+So `io/DrawPlus.cpp` is a converter driver. What `just a... GRAPHICartist`
+knows about
+DrawPlus is three extensions and one command line, and the format knowledge
+stays in the one repository that is allowed to have it (JAN-100, JAN-105).
+
+### 32.2 Three extensions, by name and not by content
+
+`isDrawPlus` is `.dpp`, `.dpa`, `.dpx`, case-insensitively — the three globs
+serif-linux's `drawcreator.xml` declares for `application/x-serif-drawplus`,
+and case-insensitively because Jan's own two drawings are named `.Dpp`.
+
+By extension, which is the same answer the MIME database gives and for the
+same reason: the one signature an X3 `.dpp` carries for certain is ZIP's own
+`PK\003\004`, and a `.jai` is a ZIP too. Sniffing would be *worse* than the
+glob here, not better — `xdg-mime query filetype` on a pre-X3 `.Dpp` answers
+`application/vnd.ms-office`, because the OLE2 magic is real and beats the
+glob. A file whose content says "compound file" is still a DrawPlus drawing.
+
+`.dpa` and `.dpx` are in the type's globs and are not in DRAWcreator's
+readable set, so one of those reaches the converter and is refused by name.
+That is the right way round: the question `isDrawPlus` answers is "is this a
+DrawPlus file", and a template this build cannot convert is still one.
+
+### 32.3 The command line
+
+```
+drawcreator FILE --export DIR --embed-images
+```
+
+with `NO_COLOR=1`, because the summary it prints is parsed and serif-linux's
+theme module puts escapes in it for a terminal that can take them. Not
+`--quiet`: that summary is the only honest account of what the conversion
+lost, and §32.5 relays it.
+
+One SVG per page, `page-001.svg` upwards, sorted by name because the number is
+zero-padded for exactly that reason — a multi-page drawing does not map onto
+one SVG, and stacking the pages into one document would be a lossy answer
+dressed as a complete one.
+
+The converter is looked for in three places in order: `$GRAPHICARTIST_DRAWCREATOR`,
+`PATH`, then `~/.local/bin/drawcreator`. The last because a process the desktop
+started does not necessarily have the session's PATH — a `.desktop` `Exec` runs
+under whatever environment the launcher hands over — and looking in the one
+place DRAWcreator's own installer writes to is what makes a double-click behave
+the same as a terminal run. The first is the whole answer when it is set: named
+and not executable means "there is no converter", rather than falling through
+to one nobody asked for, which is what the tests point at a stub with.
+
+Ten seconds to start, sixty to convert. A pre-X3 drawing is an MFC object graph
+walked in Python and the poster takes about a second; a minute is "something is
+wrong", not "this is a big drawing".
+
+### 32.4 What the SVG reader had to learn
+
+The drawing arrives as an SVG written by another program, and three things
+every editor that is not this one writes were being dropped on the way in.
+All three are §5 changes, not DrawPlus ones, and they fix every import:
+
+- **The root's unit.** `width`/`height` state what the page is physically and
+  the `viewBox` states how many user units span it; the ratio is what one user
+  unit is worth. A Serif application's unit is the point, so a converted
+  drawing came in at 72/96 — three-quarter size, with no warning. The scale is
+  applied to the outermost nodes once at the end, never during the walk: a
+  group's children are relative to the group, and a scale folded in twice is a
+  scale squared. Only when the two ratios agree to 0.1%, since a file whose
+  `width`/`height` stretch its own `viewBox` is better read as the `viewBox`
+  than as an aspect change nobody asked for. Our own writer emits millimetres
+  against a pixel viewBox, where the ratio is 1 but for rounding — hence the
+  band, and a real unit mismatch is 4/3 or 25.4/96 and nowhere near it.
+- **`inkscape:label` and `sodipodi:insensitive`**, a layer's name and its lock.
+  Without them an imported drawing's layers all came back called "Layer N".
+- **`sodipodi:namedview` is skipped**, beside `defs`, `style` and `metadata`.
+  It is the editor's own view state — page colour, grid, current layer — not
+  artwork, and not skipping it attached "skipped unsupported element
+  &lt;namedview&gt;" to every SVG any editor had ever touched.
+
+### 32.5 Stapling the pages, and never writing the `.dpp`
+
+Each `page-NNN.svg` goes through `Svg::load` on its own and contributes its
+first page. Two things have to be fixed up as they are joined:
+
+- **Ids are per document.** Each page came out of its own read with its own
+  counter, so without renumbering page 2's "node 3" is page 1's — and
+  selection, hit-testing and undo are all by id.
+- **Assets are content-addressed**, so two pages that place the same
+  photograph contribute one asset and there is nothing to rename.
+
+The converter's own summary is relayed into the hint bar rather than swallowed:
+the object counts, the count it could not place, and each `note:` line after
+them. A page that arrives three objects short has to say so. `Written to DIR`
+is dropped — that is the converter telling a terminal where the files went, and
+the directory is a temporary one nobody can look in.
+
+**The `.dpp` is never written to.** `MainWindow::importDrawPlus` calls
+`Editor::reset` with **no path**, so the first Save asks where to put it.
+Giving the editor the `.dpp` path would make Ctrl+S write a `.jai` over Jan's
+archive copy of a drawing from 2001, which is the one outcome this must not
+have. It is an import, like §5's SVG, and sits beside it for that reason.
+
+`--export` on the command line reads a `.dpp` too, through the same three-way
+branch in the same order (§23.8). That interface reports for the window, and a
+file that opens in one and not the other would make them two applications.
+
+### 32.6 What it comes to on the real drawings
+
+The three files this was built against, converted and rendered through
+`--export`:
+
+| Drawing | Page | Objects | Not placed |
+| --- | --- | --- | --- |
+| `corpus/synthetic/sample-drawplus.dpp` (X3 tier) | 2 × A4 | 9 in 4 layers | — |
+| `child labour poster.Dpp` (DrawPlus 4/5) | A3 | 13 in 2 layers | 3 |
+| `Drawing.Dpp` (DrawPlus 4/5) | A4 | 1 in 2 layers | 1 |
+
+A3 for the poster is the converter's reading and not a guess: DrawPlus counts
+in twips, `CPage` says 11905 × 16837, and no other unit divides. It renders at
+1123 × 1587 px, which is A3 at 96dpi, and the rulers in the window agree.
+
+The objects that are not placed are artistic text, whose outlines are not in
+the spread at all — DRAWcreator recovers the poster's words as text but has no
+geometry to export, so `just a... GRAPHICartist` shows the figure and says in
+the hint bar
+that three objects are missing from it. That is the honest answer and it is
+the reason §32.5 relays the summary rather than dropping it.
+
+### 32.7 The type is claimed and the default is not taken
+
+`install.sh` puts `application/x-serif-drawplus` on the `MimeType=` line, which
+is what gets `just a... GRAPHICartist` into "Open With" for a `.dpp`. It
+deliberately does
+**not** take the default: the converter's answer is lossy, and `just a
+DRAWcreator` holds the reader and opens the drawing in Inkscape with its layers
+and its text. That is the better place for a double-click to go.
+
+The claim is made even on a machine with no `drawcreator`, because the failure
+is then a dialog naming the format and what reads it — which is the whole of
+JAN-272 — rather than JAN-263's "Could not open" over an empty window. The
+installer warns at install time rather than leaving that to be discovered.
+
+Not taking a default is not the same as leaving one alone, which is the trap
+JAN-263's record-and-restore was written for: with nothing recorded the desktop
+picks by cache order, so claiming a type is enough to take it. The `.dpp` needed
+one more guard than the SVG did. `xdg-mime query default` walks `<sub-class-of>`
+when nothing is recorded, and an X3 `.dpp` is declared a subclass of
+`application/zip`, so on this machine "what opens a DrawPlus drawing" answers
+`firefox.desktop` — an entry whose own `MimeType=` has never heard of the type.
+Writing that back would not restore a preference, it would invent one, and it
+would take the type from `drawcreator.desktop`, the only entry that does claim
+it. So `type_default` checks the answer against that entry's own `MimeType=`
+before treating it as a default: SVG still records Firefox, which genuinely
+claims it, and the `.dpp` records nothing.

@@ -72,6 +72,9 @@ public:
     bool exportPng(const QString &path, qreal dpi);
     bool exportSvg(const QString &path);
     bool importSvg(const QString &path);
+    /** A Serif DrawPlus drawing, converted and imported — docs/FORMATS.md §32.
+     *  openFile() routes a `.dpp` here; the file itself is never written to. */
+    bool importDrawPlus(const QString &path);
 
     // ------------------------------------------- print, publish (§J, §22) ---
 

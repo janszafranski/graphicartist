@@ -35,6 +35,7 @@
 #include "ExportUi.h"
 #include "PrintUi.h"
 #include "io/AnimExport.h"
+#include "io/DrawPlus.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Jai.h"
@@ -60,6 +61,7 @@
 #include <QInputDialog>
 #include <QFileInfo>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -2439,6 +2441,8 @@ bool MainWindow::openFile(const QString &path)
     QStringList warnings;
     if (path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive))
         return importSvg(path);
+    if (DrawPlus::isDrawPlus(path))
+        return importDrawPlus(path);
     if (!Jai::load(path, &d, &selection, &error, &warnings)) {
         QMessageBox::critical(this, tr("Could not open"), error);
         return false;
@@ -2696,6 +2700,37 @@ bool MainWindow::importSvg(const QString &path)
     QStringList warnings;
     if (!Svg::load(path, &d, &error, &warnings)) {
         QMessageBox::critical(this, tr("Could not import"), error);
+        return false;
+    }
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+    setHint(warnings.isEmpty()
+                    ? tr("Imported %1").arg(QFileInfo(path).fileName())
+                    : tr("Imported %1 — %2")
+                              .arg(QFileInfo(path).fileName(), warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+// An import and not an open, which is why this is here beside importSvg and
+// not in openFile's body: the drawing in the window came out of a converter
+// (docs/FORMATS.md §32), and reset() is called with **no path** so that Save
+// asks where to put it. Giving the editor the `.dpp` path would make Ctrl+S
+// write a `.jai` over Jan's archive copy of a drawing from 2001, which is the
+// one outcome this must not have.
+bool MainWindow::importDrawPlus(const QString &path)
+{
+    Document d;
+    QString error;
+    QStringList warnings;
+    // Converting runs another program and reads a document; on a pre-X3
+    // drawing that is about a second, and a second of a frozen window with no
+    // cursor to explain it reads as a crash.
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = DrawPlus::load(path, &d, &error, &warnings);
+    QGuiApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr("Could not open"), error);
         return false;
     }
     m_editor->reset(d);
