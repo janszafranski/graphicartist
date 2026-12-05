@@ -126,6 +126,7 @@ set(APP_SOURCES
     src/SuiteTheme.h src/SuiteTheme.cpp
     src/Recent.h src/Recent.cpp
     src/Session.h src/Session.cpp
+    src/Templates.h src/Templates.cpp
     src/Fonts.h src/Fonts.cpp
     src/Help.h src/Help.cpp
     src/IconLoader.h src/IconLoader.cpp

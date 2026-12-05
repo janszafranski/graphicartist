@@ -443,7 +443,7 @@ here to keep in step with a PNG.
 
 | Token | px | Notes |
 | --- | --- | --- |
-| `--start-w` | 560 | Startup Assistant width |
+| `--start-w` | 840 | Startup Assistant width — three columns at 258px, which is the width a column had when there were two of them in 560 |
 | `--start-h` | 420 | Startup Assistant body height, below the banner |
 | `--help-w` | 920 | help window width |
 | `--help-h` | 840 | help window height |

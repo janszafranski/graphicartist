@@ -242,12 +242,18 @@ that appears to have changed its own colours is a window nobody trusts.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
 which is also what the application opens with unless the preference says
-otherwise. Two columns under the product banner: start a new drawing at one of
-eleven page presets, or open an existing one, from a chooser or from the recent
-list. The two `Learn` buttons under the recent list each close the Assistant
-and leave a guide open behind it — this dialog is application-modal, and a help
-window opened from under one cannot be scrolled or closed until the dialog it
-came from is gone.
+otherwise. Three columns under the product banner: start a new drawing at one of
+eleven page presets, start one from a template, or open an existing one, from a
+chooser or from the recent list. The two `Learn` buttons under the recent list
+each close the Assistant and leave a guide open behind it — this dialog is
+application-modal, and a help window opened from under one cannot be scrolled or
+closed until the dialog it came from is gone.
+
+The Assistant is `--start-w` wide, which went from 560 to **840** when the
+template column arrived: taking a third column out of a fixed width shrinks the
+two that already worked, to 165px each, which is narrower than the shortest
+preset's own label. 840 keeps a column the 258px it was and still opens inside
+§15's 1024 × 700 minimum window with the banner above it.
 
 `File ▸ Open Recent ▸` is built from `recents.json` (`app/src/Recent.*`) and
 carries a disabled `(none)` until there is something in it.
@@ -271,10 +277,24 @@ dead combination and the enum loses the useful one: *both* on means restore my
 session, and show me the Assistant when there is nothing to restore. FORMATS
 §33.2 is the argument in full.
 
-What is **not** in yet: the Assistant has no template column and there is no
-`File ▸ Save As Template…` behind the menu entry, so the startup-screen box in
-FEATURE-PARITY chapter A stays open. `Restore Last Session` is deliberately
-only in the File menu for now, not also on the Assistant.
+**Templates** are the Assistant's middle column and `File ▸ Save As Template…`
+(`app/src/Templates.*`, FORMATS §33.3) — g. 12's "instant drawing from a
+pre-designed sample". Four built-ins, then whatever is in the `templates`
+directory, each row reading `name — what it is for`; `Use Template`, or a
+double-click, starts the drawing. The column offers no page-size list of its
+own, because a template *is* a page size among other things and offering to
+resize one here would be offering to undo the thing that was chosen.
+
+A drawing started from a template is **new and untitled** — the window never
+adopts the template's path, so the first `Ctrl+S` asks where to put the drawing
+rather than writing it over the sample. `Save As Template…` is the other
+direction and is a copy out: it asks for a name through the same prompt
+`View ▸ Workspace ▸ Save Current…` uses, and leaves the document in the window
+renamed by nothing and still unsaved. FORMATS §33.3 is why both of those
+sentences are the feature rather than details of it.
+
+`Restore Last Session` is deliberately only in the File menu, not also on the
+Assistant.
 
 ---
 

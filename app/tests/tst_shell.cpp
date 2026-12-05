@@ -26,6 +26,7 @@
 #include "Session.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
+#include "Templates.h"
 #include "io/Jai.h"
 #include "render/Scene.h"
 #include "io/Recovery.h"
@@ -76,6 +77,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetrics>
@@ -287,6 +289,7 @@ private slots:
     void theHelpMenuAsksForACoffeeLast();
     void aSavedDocumentGoesToTheTopOfTheRecentList();
     void theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt();
+    void aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
     // Drawing — the application doing its actual job, driven by the mouse.
@@ -1680,6 +1683,126 @@ void ShellTest::theStartupAssistantStartsADrawingAndRemembersBeingTurnedOff()
 
     m_w->studioRunner = old;
     m_w->applyPreferences(before);
+}
+
+// §3's templates — g. 12's "instant drawing from a pre-designed sample", and
+// the other half of the startup-screen box.
+//
+// The property the whole feature rests on is **what the window does not
+// adopt**: a drawing started from a template has no path, so the first Ctrl+S
+// asks where to put it instead of writing it over the sample. That is the one
+// mistake a template system can make that costs somebody the template, and it
+// is invisible on screen — the window looks identical either way — so it is
+// asserted here rather than photographed.
+void ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument()
+{
+    reset();
+    const QString dir = Templates::directory();
+    const QStringList recentBefore = m_w->recentFiles();
+
+    // Four built-ins, in code rather than shipped as .jai assets, so a schema
+    // move cannot take the samples with it.
+    QCOMPARE(Templates::builtIns().size(), 4);
+    QCOMPARE(m_w->templates().size(), 4);
+
+    // ------------------------------------------- a built-in, from the Assistant ---
+    const auto old = m_w->studioRunner;
+    int rows = -1;
+    QString firstRow;
+    m_w->studioRunner = [&rows, &firstRow](QDialog *dlg) {
+        auto *list = dlg->findChild<QListWidget *>(QStringLiteral("start-templates"));
+        if (!list || list->count() == 0)
+            return false;
+        rows = int(list->count());
+        firstRow = list->item(0)->text();
+        list->setCurrentRow(0); // Business card — 85 × 55 mm, nothing like A4
+        // Shares 87 with the Assistant's own shot deliberately: the number is
+        // for ordering, and these two are the same dialog.
+        shotDialog(dlg, QStringLiteral("87-startup-assistant-templates"));
+        QPushButton *use = dialogButton(dlg, QStringLiteral("Use Template"));
+        if (!use)
+            return false;
+        use->click();
+        return true;
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Start Screen…"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+
+    QCOMPARE(rows, 4);
+    QVERIFY2(firstRow.startsWith(QStringLiteral("Business card")),
+             qPrintable(QStringLiteral("the first template row reads \"%1\"").arg(firstRow)));
+
+    const Doc::Page *page = m_w->editor()->doc().page();
+    QVERIFY(page);
+    const qreal wantW = Geom::fromUnit(85, Geom::Unit::Mm);
+    const qreal wantH = Geom::fromUnit(55, Geom::Unit::Mm);
+    QVERIFY2(qAbs(page->width - wantW) < 0.5 && qAbs(page->height - wantH) < 0.5,
+             qPrintable(QStringLiteral("the business card is %1 × %2, wanted %3 × %4")
+                                .arg(page->width)
+                                .arg(page->height)
+                                .arg(wantW)
+                                .arg(wantH)));
+    // The sample's own content: the two text objects and the four guides round
+    // the safe area. The guides are the half that is easy to lose, because a
+    // margin is drawn and does not snap — a sample that shows you where the
+    // safe area is and then leaves you to eyeball it is half a sample.
+    QCOMPARE(page->layers.first().children.size(), 2);
+    QCOMPARE(page->guides.size(), 4);
+    // ...and it is a *new* document. No path, nothing in the undo stack, and
+    // not in the recent list or the session: nobody opened a drawing.
+    QVERIFY2(m_w->editor()->path().isEmpty(),
+             "a drawing made from a template must not carry the template's path");
+    QVERIFY2(!m_w->editor()->undoStack()->canUndo(),
+             "a template arrived as an undoable edit");
+    QCOMPARE(m_w->recentFiles(), recentBefore);
+
+    // ------------------------------------------------- File ▸ Save As Template… ---
+    reset();
+    const int id = drawARectangle(QRectF(40, 40, 120, 80));
+    QVERIFY(id > 0);
+    QVERIFY2(m_w->editor()->isDirty(), "drawing a rectangle left the document clean");
+
+    const auto oldText = m_w->textChooser;
+    QString asked;
+    // A name with a slash and a colon in it: both are legal in a template name
+    // and neither is legal in a file name, so this is the case that proves the
+    // name is sanitised on the way to disk rather than rejected at the prompt.
+    m_w->textChooser = [&asked](const QString &, const QString &, const QString &initial) {
+        asked = initial;
+        return QStringLiteral("Jan's sheet: 2026/12");
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Save As Template…"))->trigger();
+    qApp->processEvents();
+    m_w->textChooser = oldText;
+
+    QVERIFY2(!asked.isEmpty(), "the prompt suggested no name at all");
+    const QString written =
+            QDir(dir).filePath(Templates::fileNameFor(QStringLiteral("Jan's sheet: 2026/12")));
+    QVERIFY2(QFileInfo::exists(written), qPrintable(QStringLiteral("no %1").arg(written)));
+    QCOMPARE(QFileInfo(written).fileName(), QStringLiteral("Jan's sheet 2026 12.jai"));
+
+    // The document in the window is untouched by having been copied out. Not
+    // renamed, not given the template's path, and **still dirty** — a drawing
+    // that came to look saved because a template was written from it is a
+    // drawing somebody closes without saving.
+    QVERIFY2(m_w->editor()->path().isEmpty(), "Save As Template adopted the template's path");
+    QVERIFY2(m_w->editor()->isDirty(), "Save As Template marked the drawing saved");
+
+    // --------------------------------- and the saved one is offered back, and works ---
+    const QVector<Templates::Entry> now = m_w->templates();
+    QCOMPARE(now.size(), 5);
+    QVERIFY2(!now.at(4).isBuiltIn(), "the user's own template was listed as a built-in");
+
+    reset(); // clean, so using a template asks nothing
+    QVERIFY(m_w->newFromTemplate(now.at(4)));
+    const Doc::Page *back = m_w->editor()->doc().page();
+    QVERIFY(back);
+    QCOMPARE(back->layers.first().children.size(), 1);
+    QVERIFY2(m_w->editor()->path().isEmpty(),
+             "using one of your own templates adopted its path");
+
+    reset();
 }
 
 // §3's Help row. The two guides were the one item on JAN-146 that could have

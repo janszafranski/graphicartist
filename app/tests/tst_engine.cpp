@@ -45,6 +45,7 @@
 #include "Prefs.h"
 #include "Session.h"
 #include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "Version.h"
 
@@ -533,6 +534,7 @@ private slots:
     void everyNumericTokenScalesAndNothingElseDoes();
     void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
     void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
+    void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -9841,6 +9843,125 @@ void EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut()
     const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
     qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
     QCOMPARE(Session::path(), QDir(dir.path()).filePath(QStringLiteral("session.json")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// §3's templates, as a store. The window case (ShellTest) drives one built-in
+// and one of the user's own through the Assistant; this one builds **all four**
+// built-ins, because a sample that comes out as an empty page is a sample
+// nobody notices until they pick it, and the shell suite only ever picks the
+// first.
+void EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // A directory that does not exist is a first run, not an error: the
+    // built-ins are all there is until somebody saves one.
+    const QString missing = dir.filePath(QStringLiteral("not-yet"));
+    QCOMPARE(Templates::all(missing).size(), Templates::builtIns().size());
+
+    // The page each one is **specified** in, in the unit it is spoken in — the
+    // whole reason a template is worth more than a page preset is that it
+    // arrives already measured in the right thing. A card in millimetres whose
+    // readouts are in pixels is a card measured in the wrong unit, and the
+    // document default is Mm, so only the square can catch that.
+    struct Wanted
+    {
+        const char *name;
+        qreal w;
+        qreal h;
+        Geom::Unit unit;
+        int guides; //!< where the thing you align to is, which is not always the margin
+    };
+    const Wanted wanted[] = {
+        {"Business card", 85, 55, Geom::Unit::Mm, 4},
+        {"A4 poster", 210, 297, Geom::Unit::Mm, 5},
+        {"Social square", 1080, 1080, Geom::Unit::Px, 6},
+        // The storyboard guides its **gutters** and not its margins: its frames
+        // already sit on the margin box, and the lines you need are the two
+        // between the columns and the one between the rows.
+        {"Storyboard — six frames", 297, 210, Geom::Unit::Mm, 3},
+    };
+    QCOMPARE(Templates::builtIns().size(), 4);
+    QCOMPARE(int(sizeof(wanted) / sizeof(wanted[0])), Templates::builtIns().size());
+    for (int i = 0; i < Templates::builtIns().size(); ++i) {
+        const Templates::Entry &e = Templates::builtIns().at(i);
+        const Wanted &w = wanted[i];
+        QCOMPARE(e.name, QString::fromUtf8(w.name));
+        QVERIFY2(e.isBuiltIn(), qPrintable(e.name));
+        QVERIFY2(!e.note.isEmpty(), qPrintable(e.name));
+
+        Doc::Document d;
+        QString error;
+        QVERIFY2(Templates::document(e, &d, &error), qPrintable(error));
+        QVERIFY2(!d.pages.isEmpty(), qPrintable(e.name));
+        const Doc::Page &p = d.pages.first();
+        QCOMPARE(int(d.units), int(w.unit));
+        const qreal wantW = Geom::fromUnit(w.w, w.unit);
+        const qreal wantH = Geom::fromUnit(w.h, w.unit);
+        QVERIFY2(qAbs(p.width - wantW) < 0.5 && qAbs(p.height - wantH) < 0.5,
+                 qPrintable(QStringLiteral("%1 is %2 × %3, wanted %4 × %5")
+                                    .arg(e.name)
+                                    .arg(p.width)
+                                    .arg(p.height)
+                                    .arg(wantW)
+                                    .arg(wantH)));
+        // Margins inside the page, and guides on them: a margin is drawn and
+        // does not snap, where a guide snaps. Every built-in goes through the
+        // same pageOf() helper, so margins wider than the page break all four.
+        QVERIFY2(p.margins.left > 0 && p.margins.left * 2 < p.width, qPrintable(e.name));
+        QCOMPARE(p.guides.size(), w.guides);
+        // The title is what the Assistant showed, so the window's title bar
+        // says what the drawing was started from rather than `untitled-1`.
+        QCOMPARE(d.title, e.name);
+    }
+
+    // A name nobody would guess is a built-in, so the lookup in document()
+    // fails loudly rather than handing back a blank page.
+    Doc::Document nope;
+    QString error;
+    Templates::Entry bogus;
+    bogus.name = QStringLiteral("Not A Template");
+    QVERIFY(!Templates::document(bogus, &nope, &error));
+    QVERIFY(!error.isEmpty());
+
+    // One of your own: saved, listed after the built-ins, and read back with
+    // its content. The name carries characters a file name cannot, which is
+    // sanitised on the way to disk and kept in the list.
+    Doc::Document mine = Doc::Document::blank();
+    mine.title = QStringLiteral("untitled-1");
+    Doc::Node n = Shapes::make(QStringLiteral("square"), QRectF(10, 10, 60, 40));
+    n.id = mine.takeId();
+    mine.pages[0].layers[0].children.push_back(n);
+
+    const QString path =
+            Templates::save(QStringLiteral("Half/term: sheet"), mine, dir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    QCOMPARE(QFileInfo(path).fileName(), QStringLiteral("Half term sheet.jai"));
+
+    const QVector<Templates::Entry> all = Templates::all(dir.path());
+    QCOMPARE(all.size(), Templates::builtIns().size() + 1);
+    const Templates::Entry &own = all.last();
+    QVERIFY(!own.isBuiltIn());
+    QCOMPARE(own.name, QStringLiteral("Half term sheet"));
+
+    Doc::Document back;
+    QVERIFY2(Templates::document(own, &back, &error), qPrintable(error));
+    QCOMPARE(back.pages.first().layers.first().children.size(), 1);
+    // Named for the row that was picked, not for whatever the document that
+    // produced it happened to be called.
+    QCOMPARE(back.title, own.name);
+
+    // An empty name still produces a file rather than a dot-file: `.jai` with
+    // nothing in front of it is not a template anybody can find again.
+    QCOMPARE(Templates::fileNameFor(QStringLiteral("   ")), QStringLiteral("template.jai"));
+
+    // The same override the other settings files take.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Templates::directory(), QDir(dir.path()).filePath(QStringLiteral("templates")));
     had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
                   : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
 }

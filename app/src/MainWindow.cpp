@@ -22,6 +22,7 @@
 #include "StudioDock.h"
 #include "Studios.h"
 #include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
@@ -598,6 +599,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
+        {"File ▸ Save As Template…", {}, [this] { saveAsTemplate(); }},
         {"File ▸ Close", QKeySequence::Close,
          [this] {
              // Close takes the document out of the session and Exit leaves it
@@ -3750,11 +3752,65 @@ bool MainWindow::offerStartScreen()
     return Prefs::current().showStartScreen && showStartScreen();
 }
 
+QVector<Templates::Entry> MainWindow::templates() const
+{
+    return Templates::all(Templates::directory());
+}
+
+bool MainWindow::newFromTemplate(const Templates::Entry &e)
+{
+    if (!confirmDiscard())
+        return false;
+    Document d;
+    QString error;
+    if (!Templates::document(e, &d, &error)) {
+        QMessageBox::critical(this, tr("Could not use template"), error);
+        return false;
+    }
+    // reset() with **no path**, which is the whole of what makes a template a
+    // template here: the window never adopts the file it came from, so Ctrl+S
+    // out of habit cannot write the drawing over the sample it was made from.
+    // Nor is it noted as a recent or a session document — nobody opened a
+    // drawing, they started one.
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    setHint(tr("New drawing from \"%1\"").arg(e.name));
+    updateTitle();
+    return true;
+}
+
+QString MainWindow::saveAsTemplate(const QString &name)
+{
+    QString wanted = name;
+    if (wanted.isEmpty()) {
+        // The document's own title, which is what the Assistant will show the
+        // row as. Suggested and not imposed: `untitled-1` is a fine file name
+        // and a useless thing to find in a template list.
+        wanted = textChooser(tr("Save As Template"), tr("Template name:"),
+                             m_editor->doc().title);
+        if (wanted.isEmpty())
+            return {};
+    }
+    QString error;
+    const QString path =
+            Templates::save(wanted, m_editor->doc(), Templates::directory(), &error);
+    if (path.isEmpty()) {
+        QMessageBox::critical(this, tr("Could not save template"), error);
+        return {};
+    }
+    // The document in the window is untouched — not renamed, not marked saved,
+    // not given the template's path. Saving a template is a copy out, and a
+    // drawing that came to look saved because a template was written from it
+    // is a drawing somebody will close without saving.
+    setHint(tr("Template \"%1\" saved").arg(QFileInfo(path).completeBaseName()));
+    return path;
+}
+
 bool MainWindow::showStartScreen()
 {
     const QString filter = QStringLiteral("%1 (*.jai)").arg(QString::fromUtf8(App::kName));
     StartScreen dlg(
-            recentFiles(),
+            recentFiles(), templates(),
             [this, filter] { return openChooser ? openChooser(tr("Open"), filter) : QString(); },
             Prefs::current().showStartScreen, this);
 
@@ -3778,6 +3834,8 @@ bool MainWindow::showStartScreen()
     case StartScreen::Choice::What::NewPage:
         newDocument(choice.page);
         return true;
+    case StartScreen::Choice::What::NewTemplate:
+        return newFromTemplate(choice.templ);
     case StartScreen::Choice::What::OpenFile:
         return openFile(choice.path);
     case StartScreen::Choice::What::ReadGuide:

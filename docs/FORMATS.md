@@ -379,6 +379,25 @@ still while the zoom changes.** That is what makes scroll-wheel zoom feel
 right, and the TypeScript build had a test pinning exactly that. Whatever
 replaces it should have one too.
 
+A **resize** has the second trap, and it follows from "the document point at
+the canvas top-left": left alone, a resize spends every pixel it gives or
+takes on the right and the bottom, so the drawing drifts into a corner. Two
+rules, both in `CanvasView::resizeEvent`:
+
+- A fit the *application* chose — Fit Page, Fit Width, the fit a new or
+  newly-opened document gets — is **re-derived** on every resize, and stays
+  the standing fit until the person zooms or pans.
+- A view the *person* chose keeps its zoom and keeps the document point in
+  the **middle** of the canvas, not the corner.
+
+This is not a nicety. The canvas is not the size it will be shown at when the
+window is first laid out: the Studio docks claim their width after the first
+layout, and a tiling compositor maps the window at the size Qt asked for and
+then resizes it again to fill its tile. A fit computed before either of those
+is a fit for a window that never existed — JAN-337, where a new drawing opened
+small and 105px off centre at 1024 × 700, and much worse on a 3440 × 1440
+monitor under Hyprland.
+
 ---
 
 ## 9. Order of a frame
@@ -3370,7 +3389,7 @@ claims it, and the `.dpp` records nothing.
 
 ---
 
-## 33. The session, and the file that is not the recent list
+## 33. The session, the templates, and the file that is not the recent list
 
 `AppConfigLocation` holds four files, and the whole reason this section exists
 is that two of them are easy to confuse with each other. They answer different
@@ -3385,7 +3404,8 @@ something from them:
 | `preferences.json` | what did I decide? | nothing; every key has a default |
 
 All four take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
-side-by-side build never write the real ones.
+side-by-side build never write the real ones. So does the fifth thing in here,
+which is not a file at all: the `templates` directory of §33.3.
 
 ### 33.1 Restore Last Session is about documents, and is written as you work
 
@@ -3462,3 +3482,54 @@ same window it described.
 session is asking for it — and it is disabled, with the reason in its status
 tip, when there is no session. A greyed item that does not say why is
 indistinguishable from one that is broken.
+
+### 33.3 A template is a document, and the directory is the only thing that says so
+
+`AppDataLocation/templates` — a directory beside the four files above, taking
+the same `GRAPHICARTIST_CONFIG_DIR` override, holding ordinary `.jai` documents
+(`app/src/Templates.*`). There is no template format, no `.dpx` as X8 has, and
+no flag inside the file. A template is a document that happens to live there.
+
+That makes **one rule** carry the whole feature:
+
+> Using a template produces a new, *untitled* document. The window never adopts
+> the template's path.
+
+X8 gets that guarantee from a separate extension. We get it from
+`MainWindow::newFromTemplate` calling `Editor::reset(d)` with no path, so the
+first `Ctrl+S` on a drawing made from a template asks where to put it. Get this
+wrong and `Ctrl+S` out of habit writes the drawing over the sample it came from
+— which is the one mistake in a template system that costs somebody the
+template, and it is invisible: the window looks identical either way. It is
+also not noted as a recent or a session document, because nobody opened a
+drawing; they started one.
+
+`File ▸ Save As Template…` is the other direction, and it is a **copy out**:
+the document in the window is not renamed, not marked saved and not given the
+template's path. A drawing that came to look saved because a template was
+written from it is a drawing somebody closes without saving.
+
+The name is the label and the file name both, so everything a file name cannot
+hold becomes a space — `Half/term: sheet` is written as `Half term sheet.jai`
+and still reads as what it was called. An apostrophe is **kept**: `Jan's sheet`
+is legal on every platform this ships on and is what people type. The name is
+never rejected at the prompt; a label with the file system's rules leaking into
+it is a label nobody can predict.
+
+The four built-ins are built in **code**, the way `Workspace::builtIns()` is,
+and not shipped as `.jai` assets: a sample that has to round-trip through the
+reader to be shown is a sample that breaks when the schema moves. Each is a
+page in the unit it is specified in — 85 × 55 mm, A4, 1080 × 1080 px, A4
+landscape — with **guides where the thing you align to is**, because a margin
+is drawn and does not snap where a guide snaps, and a sample that tells you
+where the safe area is and then leaves you to eyeball it is half a sample. For
+three of them that is the margin box; for the storyboard it is the two gutters
+between the columns and the one between the rows, since its frames already sit
+on the margins.
+
+A directory that does not exist is a first run and not an error; the built-ins
+are all there is until somebody saves one. Evidence is
+`EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips` for the store
+— all four built-ins, because the shell suite only ever picks the first — and
+`ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument`
+for the two paths through the window.

@@ -86,7 +86,14 @@
    * Assistant's *body*; the banner above it is as tall as the artwork's own
    * aspect ratio makes it at --start-w, so there is no second number here to
    * fall out of step with a PNG. */
-  --start-w: 560px;
+  /* 840 and not the 560 this was while the Assistant had two columns. The
+   * third one (templates) had to come from somewhere, and taking it out of a
+   * fixed width shrinks the two that already worked: 560 less the padding is
+   * 248px a column at two and 165px at three, which is narrower than the
+   * shortest preset's own label. 840 keeps a column 258px wide — what one was
+   * — and still opens inside §15's 1024 × 700 minimum window with the banner
+   * above it. */
+  --start-w: 840px;
   --start-h: 420px;
   --help-w: 920px;
   --help-h: 840px;

@@ -2,6 +2,7 @@
 
 #include "Prefs.h"
 #include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "Workspace.h"
 #include "doc/Doc.h"
@@ -326,6 +327,31 @@ public:
      *  @returns false when there is no session to restore, or the open
      *  failed. */
     bool restoreLastSession();
+
+    // ------------------------------------------------- templates (§3, g. 12) ---
+
+    /** The Assistant's middle column — the built-ins plus whatever is in
+     *  Templates::directory(). */
+    QVector<Templates::Entry> templates() const;
+
+    /** Start a new drawing from @a e: what `Use Template` does.
+     *
+     *  The result is a **new, untitled** document — the template's path is
+     *  never adopted, so the first Ctrl+S asks where to put the drawing rather
+     *  than writing it over the template it came from. It is also not a recent
+     *  document and not a session document: a template is not a drawing
+     *  anybody opened.
+     *
+     *  @returns false when the request was refused (unsaved changes) or the
+     *  template could not be read. */
+    bool newFromTemplate(const Templates::Entry &e);
+
+    /** File ▸ Save As Template… — keep the document in the window as a
+     *  template of its own. An empty @a name asks for one through textChooser,
+     *  suggesting the document's title, exactly as saveWorkspace() does.
+     *
+     *  @returns the path written, empty when it was cancelled or failed. */
+    QString saveAsTemplate(const QString &name = QString());
 
     /** The last session's documents, most recently touched first — already
      *  filtered to files that still exist. For the smoke test, which has to be
