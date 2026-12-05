@@ -148,7 +148,7 @@ const CARDS = [
  *  Raise these in the same commit as the tick that moved them, with the card
  *  edited to match. `--check` prints the new block when they disagree. */
 const ON_THE_BOARD = {
-  P1: [10, 12],
+  P1: [11, 12],
   P2: [4, 8],
   P3: [4, 8],
   P4: [13, 14],

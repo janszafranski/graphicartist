@@ -2110,6 +2110,19 @@ A run outranks a merge key a mutator minted for its own internal use.
 with each other; under a run, the run's name wins, which is what a spun W field
 needs.
 
+There is a second way to get one entry out of one gesture, and §12.1's guides
+use it: **draw the drag yourself and tell the Editor once, at the end.** A
+merge key collapses a run of edits into one entry, but the entry keeps the text
+of the *first* of them — so a guide dragged live and then dropped off the page
+would land one entry labelled `Move Guide` that had in fact deleted something,
+and a drag that was abandoned would land an entry whose undo does nothing at
+all. `CanvasView::setGuidePreview` holds the guide being dragged on screen
+while the document still holds it where it was, and `moveGuide` or
+`removeGuide` is called exactly once, on release. Which to prefer is decided by
+whether the thing being dragged is already drawn for you: a slider's value has
+to go through the model to be seen, so it merges, while a guide is one line the
+canvas can draw itself.
+
 ### 24.3 The census
 
 `EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot` runs every mutating

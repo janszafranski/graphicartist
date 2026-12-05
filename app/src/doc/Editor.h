@@ -760,8 +760,22 @@ public:
     /** The whole stack, outermost first — the status bar's breadcrumb. */
     const QVector<int> &groupContextStack() const { return m_groupContext; }
 
-    void addGuide(bool vertical, qreal at);
+    /** §12.1's guide, pulled off a ruler. @returns the new guide's id — 0 when
+     *  there is no page — because the caller usually wants to go on talking
+     *  about the guide it has just made. */
+    int addGuide(bool vertical, qreal at);
+    /** Slide one guide to @a at. One call per gesture, not one per mouse move:
+     *  the canvas draws the guide being dragged as a preview and comes here
+     *  once, on release, so a drag is one undo entry whatever it ends up
+     *  doing. */
+    void moveGuide(int id, qreal at);
     void removeGuide(int id);
+    /** The page's whole guide list at once, which is what §12.1's Guides
+     *  Manager applies — one undo entry for a dialog's worth of edits, where
+     *  add/move/remove per row would make Undo after it a dozen presses. A
+     *  guide with no id is a new one and is given one here, so the dialog can
+     *  hand back rows it invented without minting ids of its own. */
+    void setGuides(const QVector<Doc::Guide> &guides);
 
     /** Drawing aids and measurement: saved in the file, so each one marks the
      *  document dirty (touch()), but none of them is an edit to the artwork and

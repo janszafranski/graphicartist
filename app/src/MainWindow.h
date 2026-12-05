@@ -27,6 +27,7 @@ class Editor;
 class FloatingPanel;
 class Panels;
 class Ruler;
+class RulerCorner;
 class StudioDock;
 class QAction;
 class QComboBox;
@@ -328,6 +329,36 @@ public:
      *  failed. */
     bool restoreLastSession();
 
+    // ----------------------------------------- rulers and guides (§12.1) ---
+
+    /** §12.1's Guides Manager…, from either ruler's context menu: the page's
+     *  guides in ruler units, with Add, the position editable in place and
+     *  Delete. Applies the whole list through Editor::setGuides on OK, so a
+     *  dialog's worth of edits is one undo entry and Cancel leaves nothing
+     *  behind. Runs through studioRunner like every other modal. */
+    bool openGuidesManager();
+
+    /** The ruler context menu, already built and populated. Not shown — the
+     *  caller pops it up, and the test reads it. */
+    QMenu *rulerMenu();
+
+    /** §12.1's origin, in document pixels: where the rulers' zero sits. View
+     *  state — see m_rulerOrigin for why it is neither undoable nor saved. */
+    QPointF rulerOrigin() const { return m_rulerOrigin; }
+    void setRulerOrigin(QPointF docPt);
+    void resetRulerOrigin() { setRulerOrigin(QPointF()); }
+
+    /** One step of §12.1's drag from a ruler, reported in global coordinates
+     *  by the Ruler and mapped onto the canvas here. @a vertical is which
+     *  ruler it came off — the left one makes a vertical guide.
+     *
+     *  Nothing reaches the document until @a finished, and then only if the
+     *  pointer is over the canvas: a drag that goes back onto the ruler and is
+     *  let go there leaves no guide and no undo entry, because it is somebody
+     *  changing their mind rather than an edit. */
+    void pullGuide(bool vertical, QPoint globalPos, Qt::KeyboardModifiers mods,
+                   bool finished);
+
     // ------------------------------------------------- templates (§3, g. 12) ---
 
     /** The Assistant's middle column — the built-ins plus whatever is in
@@ -392,6 +423,11 @@ public:
     BottomDock *bottomDock() const { return m_bottom; }
     Panels *panels() const { return m_panels; }
     CanvasView *canvas() const { return m_canvas; }
+    /** §12.1's furniture. Named rather than found with findChild, because a
+     *  Ruler is a plain QWidget subclass with no metaobject to cast to. */
+    Ruler *horizontalRuler() const { return m_hRuler; }
+    Ruler *verticalRuler() const { return m_vRuler; }
+    RulerCorner *rulerCorner() const { return m_rulerCorner; }
     /** The drawing area §11.1's floats live over and are clamped to: the grid
      *  holding the rulers and the canvas. Not the canvas itself — a float at
      *  0,0 belongs at the corner of the region, not under the ruler. */
@@ -586,6 +622,23 @@ private:
     CanvasView *m_canvas = nullptr;
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
+    RulerCorner *m_rulerCorner = nullptr;
+    QMenu *m_rulerMenu = nullptr;
+    /** §12.1's ruler origin, in document pixels. **View** state: it changes
+     *  what a number says and moves nothing, so it is neither in the undo
+     *  snapshot — sliding the origin is not an edit to undo — nor in the
+     *  `.jai`, which would mean a drawing arrived measured from somewhere the
+     *  person who opened it did not choose. Same reasoning as the text caret
+     *  (FORMATS §18.3). */
+    QPointF m_rulerOrigin;
+    /** Where the ruler context menu was opened, in global coordinates — what
+     *  `Set Origin Here` means by "here". Recorded when the menu pops rather
+     *  than read off the pointer when the item is chosen, because by then the
+     *  pointer is over the menu. */
+    QPoint m_rulerMenuAt;
+    /** The guide being pulled off a ruler, or 0. It is not in the document
+     *  until the drag is let go — CanvasView::setGuidePreview says why. */
+    bool m_pullingGuide = false;
     StudioDock *m_studio = nullptr;
     QWidget *m_canvasArea = nullptr;      // rulers + canvas; §11.1's floats live in here
     QWidget *m_middle = nullptr;          // tool column | canvas area | dock

@@ -535,6 +535,7 @@ private slots:
     void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
     void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
     void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
+    void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -9254,7 +9255,16 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
 
         // ------------------------------------- guides, grid, measurement ---
         {"addGuide", Undoable, [](Editor &e) { e.addGuide(false, 333); }},
+        {"moveGuide", Undoable, [&](Editor &e) { e.moveGuide(b.guideId, 222); }},
         {"removeGuide", Undoable, [&](Editor &e) { e.removeGuide(b.guideId); }},
+        // One entry for a dialog's worth of rows — §12.1's Guides Manager.
+        {"setGuides", Undoable,
+         [](Editor &e) {
+             Guide g;
+             g.vertical = true;
+             g.at = 111;
+             e.setGuides({g});
+         }},
         {"setGridVisible", DirtyOnly, [](Editor &e) { e.setGridVisible(true); }},
         {"setGuidesVisible", DirtyOnly, [](Editor &e) { e.setGuidesVisible(false); }},
         {"setSnap", DirtyOnly,
@@ -9964,6 +9974,102 @@ void EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips()
     QCOMPARE(Templates::directory(), QDir(dir.path()).filePath(QStringLiteral("templates")));
     had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
                   : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// §12.1's guides, from the engine's side: the four operations and what each one
+// costs in undo entries.
+//
+// The count is the point of this case rather than a detail of it. A guide
+// gesture that landed one entry per mouse move — which a live edit would — is a
+// guide you cannot undo in one press, and a Guides Manager that applied row by
+// row is a dialog whose Cancel is the only way back. Both are invisible until
+// somebody presses Ctrl+Z, which is the worst time to find out.
+void EngineTest::aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce()
+{
+    Editor e;
+    e.reset(Document::blank());
+    const Page *page = e.doc().page();
+    QVERIFY(page);
+    QVERIFY(page->guides.isEmpty());
+    QVERIFY(!e.undoStack()->canUndo());
+
+    // ------------------------------------------------------------- add ---
+    // The id comes back, because every caller wants to go on talking about the
+    // guide it has just made — the canvas to drag it, the window to name it in
+    // a hint.
+    const int first = e.addGuide(false, 300);
+    QVERIFY2(first > 0, "addGuide did not answer with the new guide's id");
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    QVERIFY(!e.doc().page()->guides.first().vertical);
+    QCOMPARE(e.doc().page()->guides.first().at, 300.0);
+    QCOMPARE(e.undoStack()->count(), 1);
+
+    // ------------------------------------------------------------ move ---
+    e.moveGuide(first, 420);
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+    QCOMPARE(e.undoStack()->count(), 2);
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.first().at, 300.0);
+    e.undoStack()->redo();
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+
+    // Moving a guide that is not there is a no-op and not a new entry: the
+    // canvas can be asked to finish a drag whose guide an undo removed.
+    const int entries = e.undoStack()->count();
+    e.moveGuide(first + 9999, 10);
+    QCOMPARE(e.undoStack()->count(), entries);
+
+    // ---------------------------------------------------------- manager ---
+    // A list with the existing guide kept by id, one new row with no id, and
+    // the vertical/horizontal mix the dialog can produce. One entry for all of
+    // it, and the new row is given an id here rather than by the dialog.
+    Guide keep;
+    keep.id = first;
+    keep.vertical = false;
+    keep.at = 500;
+    Guide fresh;
+    fresh.vertical = true;
+    fresh.at = 120;
+    e.setGuides({keep, fresh});
+    QCOMPARE(e.undoStack()->count(), entries + 1);
+
+    const QVector<Guide> &now = e.doc().page()->guides;
+    QCOMPARE(now.size(), 2);
+    QCOMPARE(now.at(0).id, first); // the same guide, moved, not a replacement
+    QCOMPARE(now.at(0).at, 500.0);
+    QVERIFY2(now.at(1).id > 0, "a guide the manager invented was left with no id");
+    QVERIFY2(now.at(1).id != first, "the new guide was given an id already in use");
+    QVERIFY(now.at(1).vertical);
+    QCOMPARE(now.at(1).at, 120.0);
+
+    // One press back, to exactly the one guide that was there before.
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+    e.undoStack()->redo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // ---------------------------------------------------------- remove ---
+    const int second = e.doc().page()->guides.at(1).id;
+    e.removeGuide(second);
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // An empty list is a legal answer from the manager — somebody deleted every
+    // row — and must not be mistaken for "the dialog said nothing".
+    e.setGuides({});
+    QVERIFY(e.doc().page()->guides.isEmpty());
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // None of it is a view setting: guides are in the file, so each operation
+    // marks the document dirty. §K's census is where that is proved for every
+    // mutator; this is the one line of it these four need.
+    QVERIFY(e.isDirty());
 }
 
 namespace {

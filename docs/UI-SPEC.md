@@ -1480,12 +1480,56 @@ numeral, minor every 5, fine every 1 above 200% zoom.
 - Ruler units and page units diverge when a drawing scale is set (g. 20); the
   ruler always shows ruler units.
 
+**A guide is created by dragging from a ruler**, and that is the only gesture
+in the window that starts on one widget and finishes on another: the press
+lands on the `Ruler`, the position that matters is over the `CanvasView`, and
+the guide goes into the *document*, where FORMATS §24.1 makes it an undoable
+edit like any other. The top ruler makes a **horizontal** guide, which is the
+part worth saying out loud: you drag *down* off it, so the number that matters
+is a y, and it is not along that ruler's length at all. The ruler therefore
+reports the pointer in **global** coordinates and the window maps it onto the
+canvas — a ruler that converted for itself would have to know what it is next
+to, and the position is in neither widget's own space anyway.
+
+A guide being dragged is drawn as a **preview** and is not in the document
+until it is let go. That is what makes one gesture one undo entry whose text
+says what the gesture actually did: a live edit followed by a delete would be
+two entries, or one labelled `Move Guide` that deleted something. It is also
+why a drag that goes back onto the ruler and is released there leaves no guide
+and nothing to undo — that is somebody changing their mind, not an edit.
+
+Once it exists, a guide is grabbed on the canvas within four pixels of its
+line — narrow on purpose, since a guide that could be picked up from anywhere
+would make selecting what is behind it impossible — dragged to move it, and
+dragged off the page, past either ruler, to delete it. One undo entry either
+way. `Guides Manager…` is the numeric way in: the page's guides in ruler units,
+with Add, the position editable in place, and Delete, applied through
+`Editor::setGuides` as a single entry, because a dialog that applied row by row
+is a dialog whose Cancel is the only way back.
+
+**`Set Origin Here` / `Reset Origin` and the corner box move the rulers, not
+the drawing.** The origin is *view* state and is owned by the window, not by
+the document — for the same reason the text caret is (FORMATS §18.3): it changes what a
+number says and moves nothing, so putting it in the undo snapshot would make
+sliding the origin undoable, and putting it in the `.jai` would mean a drawing
+arrived measured from somewhere the person who opened it did not choose. What
+follows the origin is the ruler numerals and the cursor readout that tracks
+them, which are one thing; an object's own X/Y stay page-relative, because
+that is what a stored coordinate is.
+
 ### 12.2 Page and pasteboard
 
 The page is `--page` with a 2px `--page-shadow` offset, margins drawn in
 `--margin-line`. The pasteboard extends 50% of the page size in every direction
 and objects may be parked on it. Multi-page documents show one page at a time;
 folded documents show the spread (g. 22).
+
+**The pasteboard has an edge**, which is what makes it a pasteboard rather than
+a background colour: `--pasteboard` is painted over that 50% band and
+`--surface-sunken` beyond it, so the canvas shows where you can park something
+and where there is nothing. `View ▸ Pasteboard` turns the band off and leaves
+the page on the sunken tone — the same item X8 has, under the same name, and
+the thing it toggles is the pasteboard and not the objects on it.
 
 ### 12.3 Grid, guides, snapping
 
@@ -1498,6 +1542,13 @@ folded documents show the spread (g. 22).
 Snapping targets are grid, guides, object edges/centres, page edges and margins,
 each independently toggled. Snap radius is 6px in **screen** space, so it does
 not change with zoom. Holding `Alt` suspends snapping during a drag.
+
+`Alt` is read at the moment the snap is asked for — per move event — and not at
+the moment the drag began, so it suspends and resumes *within* one drag. That
+is the only reading that is any use: you reach for it because the thing you are
+dragging has caught on something, and that is after you started dragging. It
+takes the dashed lines with it, because a dynamic guide drawn while nothing is
+snapping is a line claiming a catch that did not happen.
 
 ### 12.4 On-canvas furniture
 

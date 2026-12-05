@@ -10,6 +10,8 @@
 #include <QStringList>
 #include <QWidget>
 
+class QContextMenuEvent;
+class QMouseEvent;
 class QTabletEvent;
 class QTimer;
 
@@ -33,8 +35,28 @@ public:
                      qreal scale = 1);
     void setCursor(int pos);
 
+    /** §12.1's ruler origin, in document pixels: where this ruler's zero sits.
+     *  The numerals are measured from here and the page band is not, because
+     *  the page does not move when the origin does. View state, owned by the
+     *  window — see MainWindow::setRulerOrigin for why it is not the
+     *  document's. */
+    void setOrigin(qreal docAtZero);
+    qreal origin() const { return m_origin; }
+
+    // The two gestures §12.1 puts on a ruler. Both are reported in **global**
+    // coordinates and the window maps them onto the canvas: a guide drag
+    // starts on this widget and finishes on another one, so the position that
+    // matters is not in either widget's own space, and a ruler that converted
+    // for itself would have to know what it is next to.
+    std::function<void(QPoint globalPos, Qt::KeyboardModifiers mods, bool finished)> onGuideDrag;
+    std::function<void(QPoint globalPos)> onContextMenu;
+
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void contextMenuEvent(QContextMenuEvent *e) override;
 
 private:
     Qt::Orientation m_orientation;
@@ -43,7 +65,36 @@ private:
     qreal m_pageExtent = 0;
     Geom::Unit m_unit = Geom::Unit::Mm;
     qreal m_scale = 1;
+    qreal m_origin = 0;
     int m_cursor = -1;
+    bool m_pulling = false;
+};
+
+/** §12.1's corner box, where the two rulers meet: drag it to move the origin,
+ *  double-click it to put the origin back.
+ *
+ *  Its own widget rather than an event filter on the plain QWidget it used to
+ *  be, so the two gestures are declared where the thing they do is named — and
+ *  so the test can drive them without reaching through MainWindow's filter. */
+class RulerCorner : public QWidget
+{
+public:
+    explicit RulerCorner(QWidget *parent = nullptr);
+
+    /** Each move reports the step since the last one, in widget pixels, so the
+     *  window can convert it at the zoom it is showing. */
+    std::function<void(QPoint step)> onDrag;
+    std::function<void()> onReset;
+
+protected:
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void mouseDoubleClickEvent(QMouseEvent *e) override;
+
+private:
+    QPoint m_last;
+    bool m_dragging = false;
 };
 
 class CanvasView : public QWidget
@@ -68,6 +119,44 @@ public:
      *  dashed lines off is not the same request as turning snapping off. */
     void setShowDynamicGuides(bool on);
     bool showDynamicGuides() const { return m_dynamicGuides; }
+
+    /** §12.2's `View ▸ Pasteboard`: whether the band around the page is drawn
+     *  as a pasteboard at all. Off leaves the page standing on
+     *  `--surface-sunken` with no board around it. It does not hide what is
+     *  parked out there — the item toggles the pasteboard, not the objects on
+     *  it. */
+    void setShowPasteboard(bool on);
+    bool showPasteboard() const { return m_pasteboard; }
+
+    /** §12.1's guide gesture while it is still a gesture.
+     *
+     *  A guide being pulled off a ruler, or dragged on the canvas, is drawn
+     *  from here and is **not** in the document yet: the Editor is told once,
+     *  on release. That is what makes one gesture one undo entry whose text
+     *  says what the gesture actually did — a live edit followed by a delete
+     *  would be two entries, or one labelled "Move Guide" that deleted
+     *  something.
+     *
+     *  @a existing is the guide the preview stands in for, which is hidden
+     *  while it is being dragged, or 0 for one that does not exist yet. */
+    void setGuidePreview(bool active, bool vertical, qreal at, int existing = 0);
+
+    /** The guide under @a screenPt — within §12.4's grab distance — or 0. */
+    int guideAt(QPointF screenPt) const;
+
+    /** Where a guide dragged to @a docPt should actually land, on its own axis
+     *  only — a vertical guide has no y to catch on. One definition, because
+     *  the window asks it for a guide coming off a ruler and the canvas asks
+     *  it for one already on the page, and two copies of a snap rule drift.
+     *  @a suspended is §12.3's Alt. */
+    qreal snapGuide(bool vertical, QPointF docPt, bool suspended) const;
+
+    /** §12.3: whether this drag is currently holding `Alt`, which suspends
+     *  snapping. Read at the moment the snap is asked for and not at the
+     *  moment the drag began, so it suspends and resumes *within* one drag —
+     *  the only reading that is any use, because you reach for Alt after the
+     *  thing you are dragging has already caught on something. */
+    static bool snapSuspended(Qt::KeyboardModifiers mods) { return mods & Qt::AltModifier; }
 
     /** The active tool, as a spec tool id. Unknown ids leave the canvas inert
      *  rather than guessing at a behaviour. */
@@ -354,8 +443,12 @@ private:
         WarpPoint,
         /** §H: Instant 3D's centre grip — sideways swings the object, up and
          *  down tips it. */
-        WarpOrbit
+        WarpOrbit,
+        /** §12.1: an existing guide, carried on the canvas. Drawn as a preview
+         *  until it is let go — see setGuidePreview. */
+        GuideMove
     };
+
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
     QPointF screenAt(QPointF doc) const { return m_vp.docToScreen(doc); }
@@ -430,6 +523,13 @@ private:
     bool m_margins = true;
     bool m_guides = true;
     bool m_dynamicGuides = true;
+    bool m_pasteboard = true;
+    /** §12.1's guide preview: where the gesture currently is, which guide it
+     *  stands in for, and whether there is one at all. */
+    bool m_guidePreview = false;
+    bool m_guidePreviewVertical = true;
+    qreal m_guidePreviewAt = 0;
+    int m_guideDragged = 0;
     bool m_fitPending = true;
 
     QString m_toolId;

@@ -72,6 +72,7 @@
 #include <QSplitter>
 #include <QSplitterHandle>
 #include <QTabBar>
+#include <QTableWidget>
 #include <QColor>
 #include <QDebug>
 #include <QDir>
@@ -290,6 +291,8 @@ private slots:
     void aSavedDocumentGoesToTheTopOfTheRecentList();
     void theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt();
     void aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument();
+    void aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo();
+    void theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
     // Drawing — the application doing its actual job, driven by the mouse.
@@ -1801,6 +1804,455 @@ void ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheD
     QCOMPARE(back->layers.first().children.size(), 1);
     QVERIFY2(m_w->editor()->path().isEmpty(),
              "using one of your own templates adopted its path");
+
+    reset();
+}
+
+namespace {
+
+/** One step of a drag on a widget, with a global position that may be well
+ *  outside it — which is the whole point for §12.1's guide gesture: the press
+ *  lands on the ruler and the position that matters is over the canvas.
+ *
+ *  Real QMouseEvents rather than QTest::mouse*, because QTest::mouseMove takes
+ *  no modifiers and §12.3's Alt has to be carried by the move itself. */
+void dragStep(QWidget *target, QEvent::Type type, QPoint globalPos, Qt::MouseButton button,
+              Qt::MouseButtons buttons, Qt::KeyboardModifiers mods = Qt::NoModifier)
+{
+    QMouseEvent e(type, QPointF(target->mapFromGlobal(globalPos)), QPointF(globalPos), button,
+                  buttons, mods);
+    QCoreApplication::sendEvent(target, &e);
+    qApp->processEvents();
+}
+
+/** Snapping off, so a case about *where a guide goes* is not really a case
+ *  about where the grid is. The master flag, which is §12.5's Snap button. */
+void stopSnapping(Editor *editor)
+{
+    Doc::Snap s = editor->doc().snap;
+    s.enabled = false;
+    editor->setSnap(s);
+}
+
+} // namespace
+
+// §12.1's guide gesture, which is the one thing in this window that starts on
+// one widget and finishes on another: the press lands on a Ruler, the position
+// that matters is over the CanvasView, and the guide goes into the document.
+//
+// Until this went in, `Editor::addGuide` had exactly one caller in the whole
+// tree — the undo census — so guides were a feature of the file format and of
+// nothing a person could reach. That is why this case drives real mouse events
+// at the ruler rather than calling addGuide: the question is whether the
+// gesture exists, not whether the engine can hold a guide.
+void ShellTest::aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    QVERIFY(m_w->editor()->doc().page()->guides.isEmpty());
+
+    CanvasView *canvas = m_w->canvas();
+    Ruler *top = m_w->horizontalRuler();
+    Ruler *left = m_w->verticalRuler();
+    QVERIFY(top && left);
+
+    const auto guides = [this] { return m_w->editor()->doc().page()->guides; };
+
+    // ---------------------------------- pulled down from the top ruler ---
+    // The top ruler makes a *horizontal* guide: you drag down off it, and the
+    // number that matters is the y it lands on, which is not along that
+    // ruler's length at all. Getting that pair the wrong way round is the
+    // obvious mistake here, so it is the first thing asserted.
+    const QPoint onto(canvas->width() / 2, 70);
+    dragStep(top, QEvent::MouseButtonPress, top->mapToGlobal(QPoint(top->width() / 2, 4)),
+             Qt::LeftButton, Qt::LeftButton);
+    dragStep(top, QEvent::MouseMove, canvas->mapToGlobal(onto), Qt::NoButton, Qt::LeftButton);
+    // Mid-drag it is a preview and nothing is in the document yet, so a
+    // gesture somebody abandons leaves no undo entry to press through.
+    QVERIFY2(guides().isEmpty(), "the guide was in the document before it was let go");
+    dragStep(top, QEvent::MouseButtonRelease, canvas->mapToGlobal(onto), Qt::LeftButton,
+             Qt::NoButton);
+
+    QCOMPARE(guides().size(), 1);
+    QVERIFY2(!guides().first().vertical,
+             "a drag off the top ruler made a vertical guide — the axes are crossed");
+    const qreal wantY = canvas->viewport().screenToDoc(QPointF(onto)).y();
+    QVERIFY2(qAbs(guides().first().at - wantY) < 0.5,
+             qPrintable(QStringLiteral("the guide is at %1, wanted %2")
+                                .arg(guides().first().at)
+                                .arg(wantY)));
+    QCOMPARE(m_w->editor()->undoStack()->count(), 1);
+
+    // --------------------------------- and out from the left-hand ruler ---
+    const QPoint across(90, canvas->height() / 2);
+    dragStep(left, QEvent::MouseButtonPress, left->mapToGlobal(QPoint(4, left->height() / 2)),
+             Qt::LeftButton, Qt::LeftButton);
+    dragStep(left, QEvent::MouseMove, canvas->mapToGlobal(across), Qt::NoButton, Qt::LeftButton);
+    dragStep(left, QEvent::MouseButtonRelease, canvas->mapToGlobal(across), Qt::LeftButton,
+             Qt::NoButton);
+    QCOMPARE(guides().size(), 2);
+    QVERIFY2(guides().at(1).vertical, "a drag off the left ruler made a horizontal guide");
+
+    // ------------------------ taken out and put back leaves no guide ---
+    // A gesture that ends back on the ruler is somebody changing their mind,
+    // not an edit: no guide, and nothing on the undo stack to step through.
+    const int before = m_w->editor()->undoStack()->count();
+    const QPoint back(top->width() / 2, 4);
+    dragStep(top, QEvent::MouseButtonPress, top->mapToGlobal(back), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(top, QEvent::MouseMove, canvas->mapToGlobal(onto), Qt::NoButton, Qt::LeftButton);
+    dragStep(top, QEvent::MouseButtonRelease, top->mapToGlobal(back), Qt::LeftButton,
+             Qt::NoButton);
+    QCOMPARE(guides().size(), 2);
+    QCOMPARE(m_w->editor()->undoStack()->count(), before);
+
+    // ------------------------------- the guide is grabbed on the canvas ---
+    const Doc::Guide vertical = guides().at(1);
+    const QPointF onIt = canvas->viewport().docToScreen(QPointF(vertical.at, 0));
+    QCOMPARE(canvas->guideAt(QPointF(onIt.x(), canvas->height() / 2)), vertical.id);
+    // Four pixels away is still a grab and forty is not — a guide that could
+    // be picked up from anywhere would make selecting anything behind it
+    // impossible.
+    QCOMPARE(canvas->guideAt(QPointF(onIt.x() + 40, canvas->height() / 2)), 0);
+
+    const QPoint grab(int(onIt.x()), canvas->height() / 2);
+    const QPoint moveTo(grab.x() + 60, grab.y());
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(grab), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(moveTo), Qt::NoButton,
+             Qt::LeftButton);
+    // Still a preview: the document holds the guide where it was until the
+    // release, which is what makes one drag one undo entry.
+    QCOMPARE(guides().at(1).at, vertical.at);
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(moveTo), Qt::LeftButton,
+             Qt::NoButton);
+
+    QCOMPARE(guides().size(), 2);
+    QCOMPARE(guides().at(1).id, vertical.id); // moved, not replaced
+    const qreal wantX = canvas->viewport().screenToDoc(QPointF(moveTo)).x();
+    QVERIFY2(qAbs(guides().at(1).at - wantX) < 0.5, "the guide did not follow the drag");
+    QCOMPARE(m_w->editor()->undoStack()->count(), before + 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Move Guide"));
+    // Nothing was selected by a press that was a grab on a guide, which is the
+    // other half of why guideAt() has to be narrow.
+    QVERIFY2(m_w->editor()->selection().isEmpty(),
+             "grabbing a guide also selected whatever was behind it");
+
+    // ---------------------------- dragged off the page, past the ruler ---
+    // The release lands above the canvas's own top edge, which is where the
+    // ruler is — Qt keeps delivering to the canvas because the press grabbed
+    // the mouse, so the position simply goes negative.
+    const QPoint off(moveTo.x(), -12);
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(moveTo), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(off), Qt::NoButton, Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(off), Qt::LeftButton,
+             Qt::NoButton);
+    QCOMPARE(guides().size(), 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Delete Guide"));
+    // One press back, and the guide returns where it was rather than where the
+    // drag left it.
+    m_w->editor()->undoStack()->undo();
+    QCOMPARE(guides().size(), 2);
+    QVERIFY(qAbs(guides().at(1).at - wantX) < 0.5);
+    m_w->editor()->undoStack()->redo();
+
+    // ------------------------------------------------ §12.3's Alt ---
+    // The same drag, twice, to the same place: once plain, which catches on a
+    // grid line, and once with Alt held on the *move*, which does not. The
+    // same target both times is the point — a test that dropped the two in
+    // different places would prove nothing about Alt.
+    //
+    // Alt is read per move event rather than at the press, which is also why
+    // only a test that holds it on the move can tell the two readings apart.
+    m_w->editor()->setGuides({});
+    const int alone = m_w->editor()->addGuide(false, 200);
+    Doc::Grid grid;
+    grid.spacing = 100; // 100 document px apart: at 1:1 the 7px snap radius
+    grid.divisions = 1; // reaches a line from 3px away and nothing from 50
+    grid.visible = true;
+    m_w->editor()->setGrid(grid);
+    Doc::Snap snap;
+    snap.enabled = true;
+    snap.toGrid = true;
+    snap.toGuides = false; // or the guide would catch on the one it used to be
+    snap.toObjects = false;
+    snap.toPage = false;
+    m_w->editor()->setSnap(snap);
+
+    // Exactly 1:1 with the document, origin at the page's corner, so a screen
+    // pixel is a document pixel and the rounding in and out of QPoint cannot
+    // move the guide by enough to matter. Fitting a rect the canvas's own size
+    // with no padding is the one call that guarantees that.
+    canvas->showDocRect(QRectF(0, 0, canvas->width(), canvas->height()));
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), 1.0);
+    QVERIFY2(canvas->height() > 220,
+             "the canvas is too short at 1:1 for the guide at y=200 to be on it");
+
+    const auto dragGuideTo = [&](int docY, Qt::KeyboardModifiers mods) {
+        const QPoint from(canvas->width() / 2,
+                          int(canvas->viewport().docToScreen(QPointF(0, guides().first().at)).y()));
+        const QPoint to(canvas->width() / 2, docY);
+        dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(from), Qt::LeftButton,
+                 Qt::LeftButton);
+        dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(to), Qt::NoButton, Qt::LeftButton,
+                 mods);
+        dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(to), Qt::LeftButton,
+                 Qt::NoButton, mods);
+        return guides().first().at;
+    };
+
+    const qreal caught = dragGuideTo(197, Qt::NoModifier);
+    QCOMPARE(guides().size(), 1);
+    QCOMPARE(guides().first().id, alone); // still the same guide, moved
+    QVERIFY2(qAbs(caught - 200) < 0.5,
+             qPrintable(QStringLiteral("snapping did not catch: dropped 3px from the grid line "
+                                       "at 200 and the guide is at %1")
+                                .arg(caught)));
+
+    const qreal freed = dragGuideTo(197, Qt::AltModifier);
+    QVERIFY2(qAbs(freed - 197) < 0.5,
+             qPrintable(QStringLiteral("Alt did not suspend snapping: the same drop that snapped "
+                                       "to 200 left the guide at %1, wanted 197")
+                                .arg(freed)));
+
+    reset();
+}
+
+// The rest of §12.1 and §12.2: the ruler's own context menu, the Guides
+// Manager behind it, the ruler origin, and the pasteboard's edge.
+//
+// The pasteboard is measured in pixels off the real painted canvas, because
+// what was wrong with it was only ever visible: `--pasteboard` was flooded over
+// the whole viewport, so there was no edge, and an area you can park an object
+// on looked exactly like the empty space beyond it.
+void ShellTest::theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    CanvasView *canvas = m_w->canvas();
+    Ruler *top = m_w->horizontalRuler();
+
+    // ------------------------------------------------ the context menu ---
+    QContextMenuEvent ctx(QContextMenuEvent::Mouse, QPoint(top->width() / 2, 4),
+                          top->mapToGlobal(QPoint(top->width() / 2, 4)));
+    QCoreApplication::sendEvent(top, &ctx);
+    qApp->processEvents();
+
+    QMenu *menu = m_w->rulerMenu();
+    QVERIFY(menu);
+    QStringList labels;
+    for (QAction *a : menu->actions()) {
+        if (!a->isSeparator())
+            labels << a->text().remove(QLatin1Char('&'));
+    }
+    // §12.1's list, in §12.1's order.
+    QCOMPARE(labels,
+             QStringList({QStringLiteral("Units"), QStringLiteral("Guides Manager…"),
+                          QStringLiteral("Set Origin Here"), QStringLiteral("Reset Origin"),
+                          QStringLiteral("Hide Rulers")}));
+
+    // g. 18's unit list is the five items Tools ▸ Measurement Units owns, and
+    // the *same* QActions — not copies, which would be five more ticks to keep
+    // in step with the document.
+    QMenu *units = menu->actions().first()->menu();
+    QVERIFY(units);
+    QCOMPARE(units->actions().size(), 5);
+    QCOMPARE(units->actions().first(),
+             m_w->menuAction(QStringLiteral("Tools ▸ Measurement Units ▸ Millimetres")));
+    shot(m_w, QStringLiteral("08-ruler-context-menu"), menu);
+    menu->hide();
+
+    // --------------------------------------------- Guides Manager… ---
+    // Driven through the dialog's own table and buttons, not through
+    // setGuides: the question is whether the dialog produces the list, and a
+    // case that called setGuides itself would pass against a dialog whose OK
+    // button was wired to nothing.
+    m_w->editor()->addGuide(false, 250);
+    const int had = m_w->editor()->undoStack()->count();
+
+    const auto old = m_w->studioRunner;
+    int rows = -1;
+    m_w->studioRunner = [&rows](QDialog *dlg) {
+        auto *table = dlg->findChild<QTableWidget *>(QStringLiteral("guideTable"));
+        if (!table)
+            return false;
+        rows = table->rowCount();
+        // Retype the existing guide's position, in ruler units — the column is
+        // editable in place and that is the numeric way in the menu promises.
+        table->item(0, 1)->setText(QStringLiteral("20"));
+        if (QPushButton *addV = dialogButton(dlg, QStringLiteral("Add Vertical")))
+            addV->click();
+        else
+            return false;
+        shotDialog(dlg, QStringLiteral("09-guides-manager"));
+        return true;
+    };
+    QVERIFY(m_w->openGuidesManager());
+    m_w->studioRunner = old;
+
+    QCOMPARE(rows, 1); // it opened on the guide that was there
+    const QVector<Doc::Guide> after = m_w->editor()->doc().page()->guides;
+    QCOMPARE(after.size(), 2);
+    // 20mm, read back through the document's own conversion rather than a
+    // number worked out twice.
+    QVERIFY2(qAbs(after.at(0).at - m_w->editor()->doc().fromRuler(20)) < 0.5,
+             qPrintable(QStringLiteral("the retyped guide is at %1").arg(after.at(0).at)));
+    QVERIFY(after.at(1).vertical);
+    // A dialog's worth of edits — one retype and one new row — is one entry.
+    QCOMPARE(m_w->editor()->undoStack()->count(), had + 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Guides"));
+
+    // Cancel leaves nothing behind, which is the half of a dialog nobody
+    // notices until it has already written something.
+    const QVector<Doc::Guide> kept = m_w->editor()->doc().page()->guides;
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *table = dlg->findChild<QTableWidget *>(QStringLiteral("guideTable"));
+        if (table && table->rowCount() > 0)
+            table->removeRow(0);
+        return false; // Cancel
+    };
+    QVERIFY(!m_w->openGuidesManager());
+    m_w->studioRunner = old;
+    QCOMPARE(m_w->editor()->doc().page()->guides, kept);
+
+    // -------------------------------------------------- the origin ---
+    // The rulers' zero moves and the drawing does not: view state, so no undo
+    // entry and no dirty flag of its own.
+    QCOMPARE(m_w->rulerOrigin(), QPointF());
+    const int entries = m_w->editor()->undoStack()->count();
+    const QPoint here(140, 90);
+    QContextMenuEvent again(QContextMenuEvent::Mouse, QPoint(here.x(), 4),
+                            canvas->mapToGlobal(here));
+    QCoreApplication::sendEvent(top, &again);
+    qApp->processEvents();
+    for (QAction *a : menu->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Set Origin Here"))
+            a->trigger();
+    }
+    qApp->processEvents();
+
+    const QPointF wanted = canvas->viewport().screenToDoc(QPointF(here));
+    QVERIFY2(QLineF(m_w->rulerOrigin(), wanted).length() < 1.0,
+             qPrintable(QStringLiteral("the origin is %1,%2 and the click was at %3,%4")
+                                .arg(m_w->rulerOrigin().x())
+                                .arg(m_w->rulerOrigin().y())
+                                .arg(wanted.x())
+                                .arg(wanted.y())));
+    QCOMPARE(top->origin(), m_w->rulerOrigin().x());
+    QCOMPARE(m_w->verticalRuler()->origin(), m_w->rulerOrigin().y());
+    QCOMPARE(m_w->editor()->undoStack()->count(), entries);
+
+    for (QAction *a : menu->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Reset Origin"))
+            a->trigger();
+    }
+    qApp->processEvents();
+    QCOMPARE(m_w->rulerOrigin(), QPointF());
+    menu->hide();
+
+    // The corner box: dragged, the origin follows; double-clicked, it goes
+    // back. Real events on the real widget, so this is the gesture and not the
+    // function behind it.
+    RulerCorner *corner = m_w->rulerCorner();
+    QVERIFY(corner);
+    canvas->setZoom(1.0);
+    dragStep(corner, QEvent::MouseButtonPress, corner->mapToGlobal(QPoint(4, 4)), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(corner, QEvent::MouseMove, corner->mapToGlobal(QPoint(44, 34)), Qt::NoButton,
+             Qt::LeftButton);
+    dragStep(corner, QEvent::MouseButtonRelease, corner->mapToGlobal(QPoint(44, 34)),
+             Qt::LeftButton, Qt::NoButton);
+    QVERIFY2(qAbs(m_w->rulerOrigin().x() - 40) < 1.0 && qAbs(m_w->rulerOrigin().y() - 30) < 1.0,
+             qPrintable(QStringLiteral("dragging the corner 40,30 at 100%% moved the origin to "
+                                       "%1,%2")
+                                .arg(m_w->rulerOrigin().x())
+                                .arg(m_w->rulerOrigin().y())));
+    QMouseEvent twice(QEvent::MouseButtonDblClick, QPointF(4, 4),
+                      QPointF(corner->mapToGlobal(QPoint(4, 4))), Qt::LeftButton, Qt::NoButton,
+                      Qt::NoModifier);
+    QCoreApplication::sendEvent(corner, &twice);
+    qApp->processEvents();
+    QCOMPARE(m_w->rulerOrigin(), QPointF());
+
+    // ------------------------------------------------ Hide Rulers ---
+    // The same action as View ▸ Rulers, not a second one that could disagree
+    // with it — this is the one control in the window that hides the control
+    // it lives on.
+    QAction *viewRulers = m_w->menuAction(QStringLiteral("View ▸ Rulers"));
+    QVERIFY(viewRulers && viewRulers->isChecked());
+    for (QAction *a : menu->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Hide Rulers"))
+            a->trigger();
+    }
+    qApp->processEvents();
+    QVERIFY2(!viewRulers->isChecked(), "Hide Rulers left View ▸ Rulers ticked");
+    QVERIFY(!top->isVisible());
+    viewRulers->setChecked(true);
+    // Shut the popup before leaving: a menu left up is a top-level window that
+    // takes the active window away from the test's own, and the case three
+    // along that depends on a shortcut firing would fail for that reason
+    // instead of its own.
+    menu->hide();
+    qApp->processEvents();
+
+    // ---------------------------------- §12.2: the pasteboard has an edge ---
+    // Measured off the painted canvas, because what was wrong here was only
+    // ever visible: `--pasteboard` was flooded over the whole viewport, so
+    // there was no edge, and the area you can park an object on looked exactly
+    // like the empty space past it.
+    //
+    // The guides go first: a guide is a line across the whole canvas and would
+    // land on a sampled pixel. That is also the manager's empty answer, which
+    // has to mean "every row was deleted" and not "the dialog said nothing".
+    m_w->editor()->setGuides({});
+    QVERIFY(m_w->editor()->doc().page()->guides.isEmpty());
+
+    // Zoomed well out about the middle. At Fit Page the page nearly fills the
+    // canvas and the band — half a page in every direction — is entirely off
+    // it, so there would be no edge on screen to photograph.
+    canvas->fitPage();
+    qApp->processEvents();
+    canvas->zoomBy(0.2 / canvas->zoom(), QRectF(canvas->rect()).center());
+    qApp->processEvents();
+
+    const QRect page = canvas->pageRect();
+    const QRect band = page.adjusted(-page.width() / 2, -page.height() / 2, page.width() / 2,
+                                     page.height() / 2);
+    QVERIFY2(canvas->rect().contains(band.topLeft() - QPoint(6, 6)),
+             qPrintable(QStringLiteral("the band %1x%2 fills the %3x%4 canvas at this zoom, so "
+                                       "its edge is not on screen to measure")
+                                .arg(band.width())
+                                .arg(band.height())
+                                .arg(canvas->width())
+                                .arg(canvas->height())));
+
+    const QColor board = Tokens::colour(QStringLiteral("pasteboard"));
+    const QColor beyond = Tokens::colour(QStringLiteral("surface-sunken"));
+    QVERIFY2(board != beyond, "the two tones are the same, so this case cannot see an edge");
+
+    const auto pixel = [canvas](QPoint at) {
+        return canvas->grab(QRect(at, QSize(1, 1))).toImage().pixelColor(0, 0);
+    };
+    // Six pixels left of the page is board — and left, not right, because the
+    // page's own shadow is cast down and to the right.
+    QCOMPARE(pixel(QPoint(page.left() - 6, page.center().y())), board);
+    // Six pixels outside the band's corner is not.
+    QCOMPARE(pixel(band.topLeft() - QPoint(6, 6)), beyond);
+
+    QAction *pasteboard = m_w->menuAction(QStringLiteral("View ▸ Pasteboard"));
+    QVERIFY2(pasteboard, "View ▸ Pasteboard is in the spec but not in the window");
+    QVERIFY(pasteboard->isCheckable() && pasteboard->isChecked());
+    pasteboard->setChecked(false);
+    qApp->processEvents();
+    QVERIFY(!canvas->showPasteboard());
+    QCOMPARE(pixel(QPoint(page.left() - 6, page.center().y())), beyond);
+    // The page itself is still there — the item takes the board away, not the
+    // drawing standing on it.
+    QCOMPARE(pixel(page.center()), Tokens::colour(QStringLiteral("page")));
+    pasteboard->setChecked(true);
+    qApp->processEvents();
 
     reset();
 }

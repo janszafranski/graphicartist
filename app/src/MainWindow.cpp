@@ -65,6 +65,8 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QGuiApplication>
+#include <QHeaderView>
+#include <QTableWidget>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -1146,6 +1148,10 @@ void MainWindow::wireMenus()
          [this] { return m_canvas->showGrid(); }},
         {"View ▸ Margins", true, [this](bool on) { m_canvas->setShowMargins(on); }},
         {"View ▸ Guides", true, [this](bool on) { m_canvas->setShowGuides(on); }},
+        // §12.2. The item was in the spec with nothing behind it, which is the
+        // one kind of menu bug the census cannot see: it counts the items, not
+        // what they do.
+        {"View ▸ Pasteboard", true, [this](bool on) { m_canvas->setShowPasteboard(on); }},
         {"View ▸ Rulers", true,
          [this](bool on) {
              m_hRuler->setVisible(on);
@@ -2031,15 +2037,39 @@ QWidget *MainWindow::buildCanvasArea()
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(0);
 
-    auto *corner = new QWidget(area);
-    corner->setObjectName(QStringLiteral("rulerCorner"));
-    corner->setFixedSize(tk("region-ruler"), tk("region-ruler"));
+    m_rulerCorner = new RulerCorner(area);
+    m_rulerCorner->setFixedSize(tk("region-ruler"), tk("region-ruler"));
 
     m_hRuler = new Ruler(Qt::Horizontal, area);
     m_vRuler = new Ruler(Qt::Vertical, area);
     m_canvas = new CanvasView(m_editor, area);
 
-    grid->addWidget(corner, 0, 0);
+    // §12.1's three gestures on the ruler furniture. The rulers report in
+    // global coordinates and know nothing about the canvas; the conversion is
+    // here, which is the same seam onPointerMoved already uses in the other
+    // direction.
+    m_hRuler->onGuideDrag = [this](QPoint at, Qt::KeyboardModifiers m, bool done) {
+        pullGuide(false, at, m, done);
+    };
+    m_vRuler->onGuideDrag = [this](QPoint at, Qt::KeyboardModifiers m, bool done) {
+        pullGuide(true, at, m, done);
+    };
+    const auto rulerContext = [this](QPoint at) {
+        m_rulerMenuAt = at;
+        rulerMenu()->popup(at);
+    };
+    m_hRuler->onContextMenu = rulerContext;
+    m_vRuler->onContextMenu = rulerContext;
+    m_rulerCorner->onDrag = [this](QPoint step) {
+        // The origin follows the pointer: drag the box out onto the page and
+        // the zero mark goes where you took it.
+        const qreal zoom = m_canvas->zoom();
+        if (zoom > 0)
+            setRulerOrigin(m_rulerOrigin + QPointF(step) / zoom);
+    };
+    m_rulerCorner->onReset = [this] { resetRulerOrigin(); };
+
+    grid->addWidget(m_rulerCorner, 0, 0);
     grid->addWidget(m_hRuler, 0, 1);
     grid->addWidget(m_vRuler, 1, 0);
     grid->addWidget(m_canvas, 1, 1);
@@ -2063,9 +2093,13 @@ QWidget *MainWindow::buildCanvasArea()
         const Geom::Unit u = d.units;
         const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
         const int dp = Geom::unitPrecision(u);
+        // Measured from the ruler origin, because the readout and the ruler
+        // numerals are one thing: a cursor saying 40mm beside a ruler whose
+        // 40 is somewhere else is worse than either on its own. An object's
+        // own X/Y stay page-relative — that is what a stored coordinate is.
         m_pointer->setText(QStringLiteral("%1, %2 %3")
-                                   .arg(d.toRuler(doc.x()), 0, 'f', dp)
-                                   .arg(d.toRuler(doc.y()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.x() - m_rulerOrigin.x()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.y() - m_rulerOrigin.y()), 0, 'f', dp)
                                    .arg(Geom::unitSuffix(u)));
     };
     connect(m_canvas, &CanvasView::zoomChanged, this, [this](qreal z) {
@@ -2089,6 +2123,204 @@ void MainWindow::syncRulers()
     const qreal scale = d.drawingScale.factor();
     m_hRuler->setViewport(vp.zoom, vp.origin.x(), u, page ? page->width : 0, scale);
     m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0, scale);
+    m_hRuler->setOrigin(m_rulerOrigin.x());
+    m_vRuler->setOrigin(m_rulerOrigin.y());
+}
+
+// ------------------------------------------------ rulers, guides (§12.1) ---
+
+void MainWindow::setRulerOrigin(QPointF docPt)
+{
+    if (m_rulerOrigin == docPt)
+        return;
+    m_rulerOrigin = docPt;
+    // Nothing on the page moved. What changed is what the numbers say, and
+    // those live in the rulers and the cursor readout.
+    syncRulers();
+    const Document &d = m_editor->doc();
+    setHint(docPt.isNull()
+                    ? tr("Reset Origin — the rulers measure from the page's top-left again")
+                    : tr("Set Origin Here — the rulers now measure from %1, %2 %3")
+                              .arg(d.toRuler(docPt.x()), 0, 'f', Geom::unitPrecision(d.units))
+                              .arg(d.toRuler(docPt.y()), 0, 'f', Geom::unitPrecision(d.units))
+                              .arg(Geom::unitSuffix(d.units)));
+}
+
+void MainWindow::pullGuide(bool vertical, QPoint globalPos, Qt::KeyboardModifiers mods,
+                           bool finished)
+{
+    const QPoint pos = m_canvas->mapFromGlobal(globalPos);
+    const bool onCanvas = m_canvas->rect().contains(pos);
+    const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
+    // The same snap rule a guide already on the page gets, Alt included:
+    // a guide that lands on the grid when dragged and not when created
+    // would be two behaviours for one thing.
+    const qreal at = m_canvas->snapGuide(vertical, doc, CanvasView::snapSuspended(mods));
+
+    if (!finished) {
+        m_pullingGuide = onCanvas;
+        m_canvas->setGuidePreview(onCanvas, vertical, at);
+        return;
+    }
+
+    const bool had = m_pullingGuide;
+    m_pullingGuide = false;
+    m_canvas->setGuidePreview(false, vertical, at);
+    if (!onCanvas) {
+        // Taken out and put back. Nothing was ever added, so there is nothing
+        // to undo — which is the point of drawing the drag as a preview.
+        if (had)
+            setHint(tr("Drag into the drawing to place a guide"));
+        return;
+    }
+    m_editor->addGuide(vertical, at);
+    const Document &d = m_editor->doc();
+    setHint(tr("Guide at %1 %2 — drag it to move it, or off the page to delete it")
+                    .arg(d.toRuler(at - (vertical ? m_rulerOrigin.x() : m_rulerOrigin.y())), 0,
+                         'f', Geom::unitPrecision(d.units))
+                    .arg(Geom::unitSuffix(d.units)));
+}
+
+QMenu *MainWindow::rulerMenu()
+{
+    if (m_rulerMenu)
+        return m_rulerMenu;
+
+    m_rulerMenu = new QMenu(this);
+    m_rulerMenu->setObjectName(QStringLiteral("rulerMenu"));
+
+    // g. 18's unit list is the five items Tools ▸ Measurement Units already
+    // owns, and these are the *same* QActions rather than copies of them: two
+    // menus for one setting would be two to keep in step, and reusing them
+    // means the ticks here are already right.
+    QMenu *units = m_rulerMenu->addMenu(tr("Units"));
+    units->setObjectName(QStringLiteral("rulerUnits"));
+    for (const char *path : {"Tools ▸ Measurement Units ▸ Millimetres",
+                             "Tools ▸ Measurement Units ▸ Centimetres",
+                             "Tools ▸ Measurement Units ▸ Inches",
+                             "Tools ▸ Measurement Units ▸ Points",
+                             "Tools ▸ Measurement Units ▸ Pixels"}) {
+        if (QAction *a = m_actions.value(QString::fromUtf8(path)))
+            units->addAction(a);
+    }
+
+    m_rulerMenu->addSeparator();
+    connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
+            [this] { openGuidesManager(); });
+
+    m_rulerMenu->addSeparator();
+    // "Here" is where the menu was opened, which was recorded then rather than
+    // asked of the pointer now: by the time the item is chosen the pointer is
+    // over the menu, which is somewhere else entirely.
+    connect(m_rulerMenu->addAction(tr("Set Origin Here")), &QAction::triggered, this, [this] {
+        const QPoint at = m_canvas->mapFromGlobal(m_rulerMenuAt);
+        setRulerOrigin(m_canvas->viewport().screenToDoc(QPointF(at)));
+    });
+    connect(m_rulerMenu->addAction(tr("Reset Origin")), &QAction::triggered, this,
+            [this] { resetRulerOrigin(); });
+
+    m_rulerMenu->addSeparator();
+    // The same item as View ▸ Rulers, not a second one that could disagree:
+    // this is the one place in the window where a control hides the control
+    // it lives on, so it had better be the real toggle.
+    if (QAction *rulers = m_actions.value(QStringLiteral("View ▸ Rulers"))) {
+        connect(m_rulerMenu->addAction(tr("Hide Rulers")), &QAction::triggered, rulers,
+                [rulers] { rulers->setChecked(false); });
+    }
+    return m_rulerMenu;
+}
+
+bool MainWindow::openGuidesManager()
+{
+    const Page *page = m_editor->doc().page();
+    if (!page) {
+        setHint(tr("Guides Manager — there is no page to put a guide on"));
+        return false;
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("guidesManager"));
+    dialog.setWindowTitle(tr("Guides Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    const Document &d = m_editor->doc();
+    const int dp = Geom::unitPrecision(d.units);
+    auto *table = new QTableWidget(0, 2, &dialog);
+    table->setObjectName(QStringLiteral("guideTable"));
+    table->setHorizontalHeaderLabels(
+            {tr("Direction"), tr("Position (%1)").arg(Geom::unitSuffix(d.units))});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    v->addWidget(table);
+
+    // The rows carry the guide's id in the first cell, so a row that was
+    // already a guide stays the same guide through an edit and does not come
+    // back as a new one — which would renumber every guide in the page every
+    // time this dialog was opened.
+    const auto addRow = [table, dp, &d](bool vertical, qreal at, int id) {
+        const int row = table->rowCount();
+        table->insertRow(row);
+        auto *kind = new QTableWidgetItem(vertical ? tr("Vertical") : tr("Horizontal"));
+        kind->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        kind->setData(Qt::UserRole, id);
+        kind->setData(Qt::UserRole + 1, vertical);
+        table->setItem(row, 0, kind);
+        table->setItem(row, 1,
+                       new QTableWidgetItem(QString::number(d.toRuler(at), 'f', dp)));
+    };
+    for (const Guide &g : page->guides)
+        addRow(g.vertical, g.at, g.id);
+
+    auto *row = new QHBoxLayout;
+    auto *addH = new QPushButton(tr("Add Horizontal"), &dialog);
+    auto *addV = new QPushButton(tr("Add Vertical"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    row->addWidget(addH);
+    row->addWidget(addV);
+    row->addWidget(remove);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // A new guide lands in the middle of the page rather than at zero: a guide
+    // on the page edge is one you cannot see against the edge it is on.
+    const qreal midX = page->width / 2;
+    const qreal midY = page->height / 2;
+    connect(addH, &QPushButton::clicked, &dialog, [addRow, midY] { addRow(false, midY, 0); });
+    connect(addV, &QPushButton::clicked, &dialog, [addRow, midX] { addRow(true, midX, 0); });
+    connect(remove, &QPushButton::clicked, &dialog, [table] {
+        const int row = table->currentRow();
+        if (row >= 0)
+            table->removeRow(row);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    QVector<Guide> wanted;
+    for (int i = 0; i < table->rowCount(); ++i) {
+        const QTableWidgetItem *kind = table->item(i, 0);
+        const QTableWidgetItem *at = table->item(i, 1);
+        if (!kind || !at)
+            continue;
+        bool ok = false;
+        const qreal value = at->text().toDouble(&ok);
+        if (!ok)
+            continue; // a row somebody typed nonsense into is left out, not guessed at
+        Guide g;
+        g.id = kind->data(Qt::UserRole).toInt();
+        g.vertical = kind->data(Qt::UserRole + 1).toBool();
+        g.at = m_editor->doc().fromRuler(value);
+        wanted.push_back(g);
+    }
+    m_editor->setGuides(wanted);
+    setHint(tr("Guides Manager — %1 guide(s) on this page").arg(wanted.size()));
+    return true;
 }
 
 // ----------------------------------------------------- status and hint bar ---
