@@ -525,6 +525,7 @@ private slots:
     void everyPreferenceSurvivesTheRoundTrip();
     void aPreferencesFileThatIsWrongIsClampedAndSaysSo();
     void theColourSchemeModeIsReadAndWrittenInTheSuitesOwnSpelling();
+    void theDesktopsColoursComeFromTheFileTheCollectionReadsThemFrom();
     void pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet();
     void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
     void aCleanCloseLeavesNothingToRecover();
@@ -9527,6 +9528,156 @@ void EngineTest::theColourSchemeModeIsReadAndWrittenInTheSuitesOwnSpelling()
     QVERIFY(SuiteTheme::envOverride().isNull());
 
     qunsetenv("GRAPHICARTIST_SUITE_THEME_FILE");
+}
+
+// JAN-311, the other half of JAN-256. Sharing the *mode* left "Follow desktop"
+// meaning two different things: the seven Python applications build their
+// palette from `~/.local/state/caelestia/scheme.json` and this build took
+// `QGuiApplication::palette()`, which on Jan's session comes from
+// `~/.config-ii/kdeglobals`. Both are matugen's output from the same wallpaper,
+// both dark, neither wrong — `#0d0d0d` against `#1d2027`, so DRAWmaster and a
+// just a... GRAPHICartist window side by side were two different darks.
+//
+// So the colours are read from their file, by their table. The numbers below
+// are Jan's own scheme as caelestia publishes it, and the one that matters is
+// the first: `surfaceContainer` is Window and `background` is not.
+void EngineTest::theDesktopsColoursComeFromTheFileTheCollectionReadsThemFrom()
+{
+    QTemporaryDir dir;
+    const QByteArray stateWas = qgetenv("XDG_STATE_HOME");
+
+    // The path, resolved the three ways `theme_scheme_path()` resolves it. The
+    // environment variable is theirs and not a test hook of ours: it is how a
+    // light scheme is tried on without touching Jan's desktop settings.
+    qunsetenv("JUSTA_SCHEME_FILE");
+    qputenv("XDG_STATE_HOME", dir.path().toUtf8());
+    QCOMPARE(SuiteTheme::schemePath(),
+             QDir(dir.path()).filePath(QStringLiteral("caelestia/scheme.json")));
+    qunsetenv("XDG_STATE_HOME");
+    QCOMPARE(SuiteTheme::schemePath(),
+             QDir(QDir::homePath()).filePath(QStringLiteral(".local/state/caelestia/scheme.json")));
+
+    const QString file = dir.filePath(QStringLiteral("scheme.json"));
+    qputenv("JUSTA_SCHEME_FILE", file.toUtf8());
+    QCOMPARE(SuiteTheme::schemePath(), file);
+
+    const auto write = [&file](const QByteArray &json) {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(json);
+    };
+    const auto palette = [](bool *found) { return SuiteTheme::schemePalette(found); };
+
+    // No file is the ordinary case on every machine that is not Jan's, and not
+    // a fault: the caller leaves Qt's own palette alone, which is where this
+    // build read the desktop from before this card.
+    bool found = true;
+    palette(&found);
+    QVERIFY(!found);
+
+    // Jan's scheme, in caelestia's own form: the key spelled `colours`, the
+    // values with no leading `#`.
+    write(QByteArrayLiteral(R"({"name": "catppuccin", "flavour": "mocha", "mode": "dark",
+        "colours": {
+            "background": "000000", "onBackground": "e5e1e7",
+            "surface": "000000", "surfaceBright": "1a1a1a",
+            "surfaceContainerLow": "0a0a0a", "surfaceContainer": "0d0d0d",
+            "surfaceContainerHigh": "141414", "surfaceContainerHighest": "1c1c1c",
+            "onSurface": "e5e1e7", "onSurfaceVariant": "c8c5d1",
+            "outline": "918f9a", "outlineVariant": "47464f", "shadow": "000000",
+            "primary": "c2c1ff", "onPrimary": "2a2a60",
+            "secondary": "c6c4e0", "tertiary": "f5b2e0", "error": "ffb4ab"
+        }})"));
+    found = false;
+    const QPalette mocha = palette(&found);
+    QVERIFY(found);
+
+    // The mapping, role by role — `THEME_ROLES` in `apps/draw/draw.py` and
+    // `kScheme[]` in SuiteTheme.cpp, which have to be the same table or
+    // "Follow desktop" means two things again.
+    const auto hexOf = [&mocha](QPalette::ColorRole role) {
+        return mocha.color(QPalette::Active, role).name();
+    };
+    // Window is `surfaceContainer` and **not** `background`, which is
+    // #000000 on this scheme. Measured on JAN-208: mapping `background` onto
+    // Window left no headroom under it, the canvas desk's step below it
+    // clamped, and the stage and the dock beside it became one unbroken black
+    // field where the screenshot Jan pointed at has a clear edge.
+    QCOMPARE(hexOf(QPalette::Window), QStringLiteral("#0d0d0d"));
+    QCOMPARE(hexOf(QPalette::WindowText), QStringLiteral("#e5e1e7"));  // onSurface
+    // Base is the rung `surfaceContainer` vacated: a field sitting on a panel
+    // is one container step above it, not below.
+    QCOMPARE(hexOf(QPalette::Base), QStringLiteral("#141414"));        // surfaceContainerHigh
+    QCOMPARE(hexOf(QPalette::AlternateBase), QStringLiteral("#141414"));
+    QCOMPARE(hexOf(QPalette::Text), QStringLiteral("#e5e1e7"));
+    QCOMPARE(hexOf(QPalette::Button), QStringLiteral("#141414"));
+    QCOMPARE(hexOf(QPalette::ButtonText), QStringLiteral("#e5e1e7"));
+    QCOMPARE(hexOf(QPalette::Light), QStringLiteral("#1a1a1a"));       // surfaceBright
+    QCOMPARE(hexOf(QPalette::Midlight), QStringLiteral("#1c1c1c"));
+    // Mid is the quieter `outlineVariant` and Dark the stronger `outline`:
+    // §3.9's `--border` and `--border-strong` are a pair, and one colour in
+    // both roles makes every hover in the window invisible.
+    QCOMPARE(hexOf(QPalette::Mid), QStringLiteral("#47464f"));
+    QCOMPARE(hexOf(QPalette::Dark), QStringLiteral("#918f9a"));
+    QCOMPARE(hexOf(QPalette::Highlight), QStringLiteral("#c2c1ff"));   // primary
+    QCOMPARE(hexOf(QPalette::HighlightedText), QStringLiteral("#2a2a60"));
+    QCOMPARE(hexOf(QPalette::PlaceholderText), QStringLiteral("#c8c5d1"));
+    QCOMPARE(hexOf(QPalette::ToolTipBase), QStringLiteral("#1c1c1c"));
+    QCOMPARE(hexOf(QPalette::Link), QStringLiteral("#c2c1ff"));
+    QCOMPARE(hexOf(QPalette::LinkVisited), QStringLiteral("#f5b2e0"));
+    QCOMPARE(hexOf(QPalette::BrightText), QStringLiteral("#ffb4ab"));
+    // The disabled group, which is where §3.9's `--text-faint` and
+    // `--icon-disabled` come from: quiet rather than invisible on a near-black
+    // window.
+    QCOMPARE(mocha.color(QPalette::Disabled, QPalette::WindowText).name(),
+             QStringLiteral("#918f9a"));
+    QCOMPARE(mocha.color(QPalette::Disabled, QPalette::Base).name(), QStringLiteral("#0a0a0a"));
+
+    // And this is the number the card was opened over: the same scheme read
+    // the way the suite reads it gives the same Window colour it gives there,
+    // which is not the one kdeglobals was giving here.
+    QCOMPARE(hexOf(QPalette::Window), QStringLiteral("#0d0d0d"));
+    QVERIFY(hexOf(QPalette::Window) != QStringLiteral("#1d2027"));
+
+    // Both spellings of the key, and a value that already has its `#`: their
+    // reader takes all of these, so this one does.
+    write(QByteArrayLiteral(R"({"colors": {"surfaceContainer": "#112233"}})"));
+    QCOMPARE(SuiteTheme::schemePalette().color(QPalette::Window).name(),
+             QStringLiteral("#112233"));
+
+    // A scheme with nothing but `background` reaches the end of the chain and
+    // is used: no desk rung, which is a property of that scheme rather than of
+    // the table. caelestia's 110 roles and matugen's 50 both carry
+    // `surfaceContainer`, so this is the hand-written case.
+    write(QByteArrayLiteral(R"({"colours": {"background": "203040"}})"));
+    found = false;
+    QCOMPARE(palette(&found).color(QPalette::Window).name(), QStringLiteral("#203040"));
+    QVERIFY(found);
+
+    // No window colour at all is no palette: half a palette built out of a
+    // scheme would be worse than the platform's whole one.
+    write(QByteArrayLiteral(R"({"colours": {"primary": "c2c1ff"}})"));
+    found = true;
+    palette(&found);
+    QVERIFY(!found);
+
+    // Neither is a file that is not a scheme, or not JSON — a half-written one
+    // arrives through the watcher like any other change.
+    write(QByteArrayLiteral(R"({"colours": {}})"));
+    found = true;
+    palette(&found);
+    QVERIFY(!found);
+
+    write(QByteArrayLiteral("{not json"));
+    found = true;
+    palette(&found);
+    QVERIFY(!found);
+
+    qunsetenv("JUSTA_SCHEME_FILE");
+    if (stateWas.isEmpty())
+        qunsetenv("XDG_STATE_HOME");
+    else
+        qputenv("XDG_STATE_HOME", stateWas);
 }
 
 void EngineTest::pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet()

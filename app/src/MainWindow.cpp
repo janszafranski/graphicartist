@@ -214,6 +214,14 @@ MainWindow::MainWindow(QWidget *parent)
                         .arg(themeLabel(pref)));
     });
 
+    // The mode's file watched above; the *desktop's* scheme file watched here
+    // (JAN-311). Nothing is connected to it: it puts the new colours on the
+    // application, and Qt's own ApplicationPaletteChange is what repaints the
+    // chrome — the path a wallpaper change has always taken. No hint either,
+    // for the same reason: Jan changing his wallpaper is not another window
+    // changing this one's settings.
+    m_suiteScheme = new SuiteTheme::SchemeFollower(this);
+
     setMinimumSize(tk("win-min-w"), tk("win-min-h"));
 
     auto *central = new QWidget(this);

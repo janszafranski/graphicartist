@@ -2,7 +2,8 @@
 # shoot-on-session.sh — run the window on Jan's live Hyprland and photograph
 # it, without putting anything on a screen he is looking at.
 #
-#   tools/shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases]
+#   tools/shoot-on-session.sh <out.png> [--config DIR] [--bin PATH]
+#                                       [--class NAME] [--env K=V] [--cases]
 #
 #   --config DIR   GRAPHICARTIST_CONFIG_DIR for the launched application, so a
 #                  fixture layout can be restored without touching the real
@@ -11,6 +12,11 @@
 #                  ~/.local/bin/graphicartist — the point of this script is
 #                  usually to prove what Jan is actually running, not what the
 #                  build tree holds.
+#   --class NAME   the Wayland app id to wait for. Default: graphicartist.
+#                  `--bin ~/.local/bin/draw --class draw` photographs
+#                  DRAWmaster instead, which is how a claim about the two
+#                  windows *side by side* gets measured (JAN-311).
+#   --env K=V      one more variable for the launched application; repeatable.
 #   --cases        also run tst_shell's three placement cases here first.
 #
 # Why this exists
@@ -52,6 +58,8 @@ set -euo pipefail
 OUT=""
 CFG=""
 SUITE=""
+CLASS="graphicartist"
+ENVS=()
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # $HOME in an agent run is a sandbox, not /home/jan. JAN-78 is the five
 # installers that got this wrong; its answer is this helper, so use it.
@@ -63,12 +71,14 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --config) CFG="$2"; shift 2 ;;
         --bin)    BIN="$2"; shift 2 ;;
+        --class)  CLASS="$2"; shift 2 ;;
+        --env)    ENVS+=("$2"); shift 2 ;;
         --cases)  SUITE="$here/app/build/tst_shell"; shift ;;
-        -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) OUT="$1"; shift ;;
     esac
 done
-[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases]" >&2; exit 2; }
+[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--class NAME] [--env K=V] [--cases]" >&2; exit 2; }
 [ -x "$BIN" ] || { echo "no such binary: $BIN" >&2; exit 2; }
 command -v grim >/dev/null || { echo "grim is not installed; no way to capture the output" >&2; exit 2; }
 
@@ -141,15 +151,46 @@ if [ -n "$SUITE" ]; then
 fi
 
 echo "=== $BIN${CFG:+, GRAPHICARTIST_CONFIG_DIR=$CFG}"
-env ${CFG:+GRAPHICARTIST_CONFIG_DIR="$CFG"} QT_QPA_PLATFORM=wayland "$BIN" >/dev/null 2>&1 &
+# The session's HOME and XDG roots, and not the run's. An agent run's $HOME is
+# a /tmp sandbox, so without these the window being photographed reads a
+# different desktop from the one it is standing on — which is the whole of
+# JAN-78 and, for a colour-scheme claim, the difference between a measurement
+# and a picture of nothing (JAN-311: "Follow desktop" reads
+# $XDG_STATE_HOME/caelestia/scheme.json).
+#
+# XDG_STATE_HOME is named here and not left to fall out of $HOME. `env` adds to
+# the environment rather than replacing it, so a run that happens to set
+# XDG_STATE_HOME would keep it — and the sandbox has no caelestia in it, so the
+# window would come up on the fallback palette while the script reported a
+# scheme measurement. It is unset in the run this was written in, which is
+# exactly why it has to be pinned rather than trusted.
+env HOME="$XDGS_HOME" \
+    XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
+    XDG_DATA_HOME="$XDGS_DATA_HOME" \
+    XDG_STATE_HOME="$XDGS_STATE_HOME" \
+    ${CFG:+GRAPHICARTIST_CONFIG_DIR="$CFG"} \
+    ${ENVS[@]+"${ENVS[@]}"} \
+    QT_QPA_PLATFORM=wayland "$BIN" >/dev/null 2>&1 &
 APP_PID=$!
-for _ in $(seq 1 60); do
+count_clients() {
+    j clients | CLASS="$CLASS" python3 -c \
+        'import json,os,sys;print(sum(1 for c in json.load(sys.stdin) if c["class"]==os.environ["CLASS"]))'
+}
+# `[ … ] && break` was the whole of this loop, and on a busy machine — where
+# the window takes longer than 30s to appear — the loop ended on a failed test,
+# which under `set -e` ends the *script*, after the headless output is created
+# and before anything is photographed. It exits 1 having printed nothing about
+# why, which reads like the capture silently producing no file. So: a flag, and
+# a line saying it gave up.
+appeared=0
+for _ in $(seq 1 120); do
     sleep 0.5
-    [ "$(j clients | python3 -c 'import json,sys;print(sum(1 for c in json.load(sys.stdin) if c["class"]=="graphicartist"))')" -ge 1 ] && break
+    if [ "$(count_clients)" -ge 1 ]; then appeared=1; break; fi
 done
+[ "$appeared" = 1 ] || echo "warning: no window of class $CLASS in 60s — photographing anyway" >&2
 sleep 4
 # The count is the assertion JAN-269 is about: floats live INSIDE the window,
 # so four of them still means one toplevel, not five.
-echo "toplevels of class graphicartist: $(j clients | python3 -c 'import json,sys;print(sum(1 for c in json.load(sys.stdin) if c["class"]=="graphicartist"))')"
+echo "toplevels of class $CLASS: $(count_clients)"
 grim -o "$HL" "$OUT"
 echo "wrote $OUT"

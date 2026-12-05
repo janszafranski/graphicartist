@@ -297,7 +297,12 @@ int main(int argc, char **argv)
               // not ours alone: the suite's colour-scheme mode (JAN-256).
               // "Which file is my theme actually in" is exactly the question
               // this switch exists to answer.
-              << QStringLiteral("suite-theme\t%1\n").arg(SuiteTheme::path()) << Qt::flush;
+              << QStringLiteral("suite-theme\t%1\n").arg(SuiteTheme::path())
+              // And where "Follow desktop" reads the desktop *from* (JAN-311),
+              // which is the other file in that answer and the one that is not
+              // ours to write.
+              << QStringLiteral("desktop-scheme\t%1\n").arg(SuiteTheme::schemePath())
+              << Qt::flush;
         return 0;
     }
 
@@ -360,6 +365,15 @@ int main(int argc, char **argv)
         err() << QStringLiteral("theme \"%1\" is not light, dark or desktop — following the "
                                 "desktop\n")
                          .arg(theme);
+
+    // And *which* desktop "Follow desktop" follows: the scheme file the other
+    // seven applications read, rather than whatever filled Qt's palette on
+    // this session (JAN-311, SuiteTheme.h). Here, because every token lookup
+    // below resolves through the application palette and the window is sized
+    // and painted from them — a palette set after the first frame is a window
+    // that starts in one scheme and changes its mind. A no-op on a machine
+    // with no such file, which is every machine that is not Jan's.
+    SuiteTheme::applyScheme();
     Icons::themeChanged();
 
     // The bundled typefaces, before anything is built: the context toolbar's

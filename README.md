@@ -75,8 +75,12 @@ because there a *key* is invisible, while here it is a path the user can see.
 One setting is deliberately **not** under that directory: the colour scheme's
 mode is `~/.local/share/justapps/theme.json`, the one file the whole collection
 shares, so a scheme set in any "just a…" window moves all of them (JAN-256).
-`graphicartist --paths` prints where it resolved that file as well as the config
-and data roots; `docs/DESIGN-TOKENS.md` §3.9 has the rest.
+What "Follow desktop" then *means* is shared through a second file —
+`~/.local/state/caelestia/scheme.json`, the scheme the desktop writes and the
+seven Python applications build their palette from, so all eight follow the
+same desktop and not two different readings of it (JAN-311).
+`graphicartist --paths` prints where it resolved both of those as well as the
+config and data roots; `docs/DESIGN-TOKENS.md` §3.9 has the rest.
 
 ## Versioning
 

@@ -196,6 +196,10 @@ metric, font and ratio token is the one it always was — nothing in the layout
 moves — and the *colours* of the chrome are read from the desktop's own
 `QPalette` instead of from §§3.2–3.7.
 
+That `QPalette` is built from the file the desktop writes its scheme into, not
+from whatever filled Qt's palette on the session — which is the other half of
+the sharing and is "Where the roles come from" below.
+
 The mapping below is the whole of it. `app/src/Tokens.cpp` holds the same table
 in code, naming the same role for each token, and `tools/check-theme.mjs` fails
 the build when the two stop agreeing or when a colour token appears that is in
@@ -252,12 +256,15 @@ set that answers for everything §3.10 keeps, and it picks the chevron images
 nearer baked pair's rather than the desktop's.
 
 **A scheme change is followed without a restart.** matugen regenerates Jan's
-scheme whenever his wallpaper changes; Qt announces it with
-`QEvent::ApplicationPaletteChange`, and `ModernStyle` re-applies the font, the
-stylesheet and the icon cache. It hears the event on a top-level window that is
-never shown rather than through an event filter on the application: the filter
-would be called for every event delivered to anything, which is the 5ms a frame
-`docs/FORMATS.md` §31.2 measured and gave back. Two things that
+scheme whenever his wallpaper changes. It arrives by one of two routes and
+leaves by one: either the scheme file changes and `SuiteTheme::SchemeFollower`
+puts the new colours on the application, or the platform tells Qt and Qt
+announces it — and both end as `QEvent::ApplicationPaletteChange`, on which
+`ModernStyle` re-applies the font, the stylesheet and the icon cache. It hears
+the event on a top-level window that is never shown rather than through an
+event filter on the application: the filter would be called for every event
+delivered to anything, which is the 5ms a frame `docs/FORMATS.md` §31.2
+measured and gave back. Two things that
 change do *not* reach: a modal dialog that is **already open** keeps the colours
 it was built with (`Studio` and the export preview set a stylesheet of their
 own), and an icon on a **menu item or a tab** keeps its tones until it is next
@@ -304,25 +311,70 @@ Four things about that are worth knowing before changing any of them.
   nothing about a *fixed* Light or Dark chosen in another application, because
   the desktop has not changed.
 
-**What sharing the mode does not fix.** Two things, both measured rather than
-assumed:
+**What sharing the mode does not fix.** One thing, measured rather than
+assumed: **the write reaches them at their next launch, not live.** JAN-256's
+card said the seven applications watch this file; they do not. Each one's
+`QFileSystemWatcher` is on the desktop *scheme* file —
+`_ThemeFollower._rewatch` watches `theme_scheme_path()` and its directory, and
+the only other watcher in the suite is `collectionofapps`' on Documents and
+Pictures. So this build follows them within a frame, and they follow this build
+when they next open. Making that symmetrical is a change in their tree, not
+ours (JAN-310).
 
-- **The write reaches them at their next launch, not live.** JAN-256's card
-  said the seven applications watch this file; they do not. Each one's
-  `QFileSystemWatcher` is on the desktop *scheme* file —
-  `_ThemeFollower._rewatch` watches `theme_scheme_path()` and its directory,
-  and the only other watcher in the suite is `collectionofapps`' on
-  Documents and Pictures. So this build follows them within a frame, and they
-  follow this build when they next open. Making that symmetrical is a change in
-  their tree, not ours.
-- **"Follow desktop" still means two different things.** Sharing the *mode* is
-  not sharing the *palette*: the suite builds a QPalette from
-  `~/.local/state/caelestia/scheme.json` and this build takes
-  `QGuiApplication::palette()`, which in Jan's session comes from
-  `~/.config-ii/kdeglobals`. Measured on 2026-12-04, `Window` is `#0d0d0d`
-  there and `#1d2027` here — both matugen's output from the same wallpaper,
-  both dark, neither wrong, and not the same colours. That is the larger piece
-  of work JAN-256 called option B, and it is still open.
+**Where the roles come from: the desktop's scheme file.** The table above says
+which role answers for each token. This says where the roles themselves come
+from, and until JAN-311 it was the one part of "Follow desktop" that was still
+two settings: the suite builds its palette from
+`~/.local/state/caelestia/scheme.json` and this build took
+`QGuiApplication::palette()`, which in Jan's session comes from
+`~/.config-ii/kdeglobals`. Measured on 2026-12-04, `Window` was `#0d0d0d`
+there and `#1d2027` here — both matugen's output from the same wallpaper, both
+dark, neither wrong, and not the same dark. With the shared mode saying `auto`,
+DRAWmaster and a just a... GRAPHICartist window side by side were visibly in
+two schemes.
+
+So the scheme file is read here as well, by the same table, and the palette
+built from it is put on the application (`SuiteTheme::schemePath`,
+`schemePalette`, `applyScheme`). Four things about that:
+
+- **It is their file and their table.** The path is `$JUSTA_SCHEME_FILE`, else
+  `$XDG_STATE_HOME/caelestia/scheme.json`, else
+  `~/.local/state/caelestia/scheme.json` — `theme_scheme_path()` in
+  `apps/draw/draw.py`, line for line, environment variable included, because
+  the override is how a light scheme is tried on without touching Jan's
+  desktop settings. `kScheme[]` in `app/src/SuiteTheme.cpp` is their
+  `THEME_ROLES`: the two copies being the same table is the entire point, so it
+  is quoted rather than re-derived.
+- **`surfaceContainer` is `Window`, and `background` is not.** Measured on
+  JAN-208 in their tree: Material You's `background` is the backdrop *behind*
+  everything and is `#000000` on Jan's scheme, so mapping it onto `Window` left
+  no headroom under it: the step below the surface clamped and handed the base
+  back, and the canvas stage and the dock beside it became one unbroken black
+  field exactly where the screenshot has a clear edge. A step away from the
+  surface is how half this table's derivations are defined, so that is a
+  collapse this build would have had as well. The chain never falls through
+  to `background` while any container role exists. `Base` is
+  `surfaceContainerHigh`, the rung `surfaceContainer` vacated, for the reason
+  recorded there: it is the only candidate that steps *toward* the text colour
+  in both polarities.
+- **No scheme file is Qt's palette, as before.** That is every machine that is
+  not Jan's, and it is not a fault: a GNOME or a KDE session fills Qt's palette
+  properly and the portal announces a change of it, which arrives as
+  `QEvent::ApplicationPaletteChange` and is handled below. Nothing is
+  half-built either — a scheme with no window colour in it is no palette at
+  all, because half a palette would be worse than the platform's whole one.
+- **A new wallpaper arrives through the file as well.**
+  `SuiteTheme::SchemeFollower` watches the scheme file the way
+  `SuiteTheme::Follower` watches the mode file — path plus directory,
+  re-watched on every wake, 120ms settle — because matugen replaces it by
+  write-to-temp-and-rename, which is exactly what that pattern is for. It sets
+  the palette and nothing else: Qt raises the palette-change event itself, and
+  that is the path that already repainted the chrome.
+
+There is deliberately no counterpart to the suite's `theme_mirror`. A fixed
+Light or Dark is answered here by the baked sets above, so this build never has
+to invent a light palette out of a dark one; the scheme file only ever says
+what the desktop is wearing.
 
 ### 3.10 What keeps its own ink
 

@@ -267,6 +267,9 @@ public:
      *  a QFileSystemWatcher. Never null. */
     SuiteTheme::Follower *suiteTheme() const { return m_suiteTheme; }
 
+    /** The desktop scheme file's follower, for the same reason. Never null. */
+    SuiteTheme::SchemeFollower *suiteScheme() const { return m_suiteScheme; }
+
     /** Write a recovery snapshot now, if the document has anything to
      *  recover. Called by the autosave timer; separate so a test does not
      *  have to wait a minute for one. @returns the snapshot's path, or empty
@@ -587,6 +590,10 @@ private:
     /** The suite's colour-scheme mode, watched so that a Light or Dark picked
      *  in another "just a..." window reaches this one without a restart. */
     SuiteTheme::Follower *m_suiteTheme = nullptr;
+
+    /** The desktop's own scheme, watched so that a new wallpaper reaches this
+     *  window in the colours the other seven read it in. */
+    SuiteTheme::SchemeFollower *m_suiteScheme = nullptr;
 
     /** Repaint in @a name and remember it in the preference, without writing
      *  the shared file. What setTheme() and the follower have in common: the

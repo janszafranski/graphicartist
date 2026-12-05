@@ -2182,8 +2182,12 @@ machine with no suite installed — the preference is the whole answer. So the
 round-trip test is unaffected and nothing had to migrate. `--theme`, and the
 suite's own `JUSTA_THEME`, override both for one run and pin the mode for it: an
 override that the next write from another application could overturn is not an
-override. `graphicartist --paths` prints the shared file's location alongside
-the config and data roots, for the same reason it prints those.
+override. And "Follow desktop" is read from a file that is not ours at all —
+the desktop's own `~/.local/state/caelestia/scheme.json`, by the same table the
+suite reads it with (`DESIGN-TOKENS.md` §3.9, JAN-311) — so the mode and the
+colours behind it are both the collection's rather than this build's.
+`graphicartist --paths` prints both files' locations alongside the config and
+data roots, for the same reason it prints those.
 
 ### 25.3 What each page does, and what it cannot do
 
