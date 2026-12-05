@@ -22,6 +22,7 @@ class BottomDock;
 class CanvasView;
 class ContextBar;
 class Editor;
+class FloatingPanel;
 class Panels;
 class Ruler;
 class StudioDock;
@@ -322,6 +323,19 @@ public:
     BottomDock *bottomDock() const { return m_bottom; }
     Panels *panels() const { return m_panels; }
     CanvasView *canvas() const { return m_canvas; }
+    /** The drawing area §11.1's floats live over and are clamped to: the grid
+     *  holding the rulers and the canvas. Not the canvas itself — a float at
+     *  0,0 belongs at the corner of the region, not under the ruler. */
+    QWidget *canvasArea() const { return m_canvasArea; }
+    /** §5's Drawing toolbar, in its docked column. The same widget either way;
+     *  only its parent changes. */
+    QWidget *toolColumn() const { return m_toolColumn; }
+    /** The grip at the top of the docked column — drag it off to float the
+     *  toolbar. Hidden while it is floating, which is when the float's own
+     *  title bar is the handle instead. */
+    QWidget *toolColumnGrip() const { return m_toolColumnGrip; }
+    /** The floating Drawing toolbar, or null when it is docked. */
+    FloatingPanel *toolColumnFloat() const { return m_toolColumnFloat; }
     QAction *menuAction(const QString &path) const { return m_actions.value(path); }
     /** A standard-toolbar control by its spec label, for the smoke test. */
     QWidget *standardControl(const QString &label) const { return m_standardControls.value(label); }
@@ -349,6 +363,9 @@ protected:
     /** The canvas/dock splitter can only be divided once there is a width to
      *  divide, which is the first time the window is shown. */
     void showEvent(QShowEvent *e) override;
+    /** The tool column's grip, and the canvas area's size. See floatToolColumn
+     *  and FloatingPanel::reclamp. */
+    bool eventFilter(QObject *watched, QEvent *e) override;
 
 private:
     void buildMenus();
@@ -360,6 +377,33 @@ private:
     void wireContextToolbar(const QString &rowTool);
     QWidget *buildToolColumn();
     QWidget *buildCanvasArea();
+
+    // ------------------------------------------- the floating toolbar ---
+    //
+    // DrawPlus X8's Drawing toolbar floats and re-docks, and Jan asked for the
+    // left side as well as the right (JAN-269). §11.1's float is the model: the
+    // same widget, moved out of the layout and back, over the canvas and never
+    // into a window of its own. Only the handle differs — a docked toolbar has
+    // no title bar, so it carries a grip.
+
+    /** Take the column out of the middle row and float it, with the title bar
+     *  landing under @a globalPos. */
+    void floatToolColumn(const QPoint &globalPos);
+    /** Put it back at the left edge. A no-op when it is already there, which
+     *  is what makes a built-in workspace a reset. */
+    void dockToolColumn();
+    /** Whether a pointer at @a globalPos is over the slot the column docks
+     *  into — the left edge of the drawing area, plus a little grace. */
+    bool overToolColumnSlot(const QPoint &globalPos) const;
+    /** The size the float opens at: wide enough for its own Dock and Close
+     *  buttons, tall enough for the tools. */
+    QSize toolColumnFloatSize() const;
+    /** §11.2's indicator for the column, in m_middle's coordinates: the slot
+     *  it would go back into, or the box it would float as. A null rect hides
+     *  it. Drawn in the chrome, like the dock's. */
+    void showToolColumnDrop(const QRect &where);
+    /** Where showToolColumnDrop should draw for a pointer at @a globalPos. */
+    QRect toolColumnDropAt(const QPoint &globalPos) const;
     QWidget *buildStatusBar();
     QWidget *buildHintBar();
     /** §12.5's zoom slider is logarithmic over Viewport's zoom range. */
@@ -464,6 +508,20 @@ private:
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
     StudioDock *m_studio = nullptr;
+    QWidget *m_canvasArea = nullptr;      // rulers + canvas; §11.1's floats live in here
+    QWidget *m_middle = nullptr;          // tool column | canvas area | dock
+    QHBoxLayout *m_middleRow = nullptr;   // its layout, which the column leaves and rejoins
+    QWidget *m_toolColumn = nullptr;      // §5's Drawing toolbar
+    QWidget *m_toolColumnEdge = nullptr;  // the separator to its right
+    QWidget *m_toolColumnGrip = nullptr;  // the handle a docked toolbar is dragged off by
+    FloatingPanel *m_toolColumnFloat = nullptr;
+    QWidget *m_toolColumnDrop = nullptr;  // §11.2's indicator, for the column
+    /** A press on the grip, before it has moved far enough to be a drag — the
+     *  same two-step §11.2's tab drag uses, so a click on the grip does not
+     *  tear the toolbar off. */
+    enum class Grip { None, Armed, Dragging };
+    Grip m_gripState = Grip::None;
+    QPoint m_gripPress; // global, where the press landed
     QSplitter *m_dockSplitter = nullptr;  // §11.4's canvas/dock splitter
     QToolButton *m_dockChevron = nullptr; // §11.3's collapse chevron, on its handle
     bool m_dockSized = false;

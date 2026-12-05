@@ -18,12 +18,23 @@ class QStackedWidget;
 class QTabBar;
 class QToolButton;
 
-/** A panel in a window of its own — §11.1's **Floating** state.
+/** A panel torn off its tab strip — §11.1's **Floating** state.
  *
  *  Frameless on purpose: the 22px title bar with its Dock and Close buttons is
  *  the spec's, not the window manager's, so moving it and resizing it from any
  *  edge are ours to implement rather than the desktop's to provide. The
  *  minimum is §11.1's 180×140.
+ *
+ *  **It is a child widget, not a window** — §11.1's float is placed over the
+ *  drawing area, and that is also the only place it *can* be placed. A Wayland
+ *  client cannot position its own toplevels: Qt accepts `move()` and
+ *  `setGeometry()` on one, applies the size, silently drops the position, and
+ *  reports success. So every frame of the title-bar drag below worked and
+ *  nothing on screen moved. Worse, a new toplevel with no compositor float
+ *  rule is *tiled* — tearing a panel off shoved the drawing window aside and
+ *  parked the panel beside it. Inside the window `move()` is Qt's own
+ *  arithmetic and owes the compositor nothing. StudioDock::setFloatHost is
+ *  where the parent comes from. See JAN-269.
  *
  *  The panel body is not rebuilt to float. The same widget is moved out of the
  *  dock's stack and back again, which is what keeps a floating Colour panel
@@ -38,6 +49,26 @@ public:
     QWidget *body() const { return m_body; }
     /** The title bar, which is also the drag handle. */
     QWidget *titleBar() const { return m_titleBar; }
+    /** What the title bar reads, which is the panel's name unless something
+     *  says otherwise. The floating tool column is 54px wide — only its Dock
+     *  and Close buttons fit — so it clears the text and says what it is in
+     *  the bar's tooltip instead of showing two letters of it. */
+    void setTitleText(const QString &text);
+
+    /** Put it at @a want, in the host's coordinates, clamped so the title bar
+     *  stays catchable: never off the top or the left, and never further right
+     *  or further down than leaves it something to be grabbed by. A float you
+     *  cannot pick up again is a panel you have lost. */
+    void setFloatGeometry(const QRect &want);
+    /** The geometry it was *asked* for, which is what §11.5 remembers. A float
+     *  squeezed by a window that is briefly too small must not have the
+     *  squeeze saved as the place somebody put it. */
+    QRect floatGeometry() const { return m_wanted.isNull() ? geometry() : m_wanted; }
+    /** Apply floatGeometry() against the host's size as it is now. The host
+     *  resizing is what turns a float that was inside it into one that is not
+     *  — and at launch the canvas has no size at all until the window has been
+     *  laid out, which is the restore path's whole problem. */
+    void reclamp();
 
     /** Re-dock, and close — set by the dock that owns the panel. */
     std::function<void()> onDock;
@@ -62,14 +93,19 @@ private:
      *  Empty anywhere else, which is where a press starts nothing. */
     Qt::Edges edgeAt(const QPoint &p) const;
     void applyCursor(Qt::Edges edges);
+    /** @a want, moved — never resized — until it is somewhere the title bar
+     *  can be reached. */
+    QRect clampedToHost(const QRect &want) const;
 
     QString m_name;
     QWidget *m_body = nullptr;
     QWidget *m_titleBar = nullptr;
+    QLabel *m_title = nullptr;
     Qt::Edges m_resizing;
     bool m_moving = false;
     QPoint m_grab;      // where the press was, in global coordinates
     QRect m_startGeom;  // the geometry it was at when the press landed
+    QRect m_wanted;     // where it was put, before the host had its say
 };
 
 // The Studio dock: §10 of the UI spec, with §11's docking rules.
@@ -79,8 +115,8 @@ private:
 // twenty panels do not cost twenty panels' worth of widgets at startup.
 //
 // §11.1's four states are all real here: a panel is one of the tabs of its
-// group, in a window of its own, in a group that has been collapsed to its tab
-// strip, or closed and reachable again from View ▸ Studio. The whole dock
+// group, floating over the canvas, in a group that has been collapsed to its
+// tab strip, or closed and reachable again from View ▸ Studio. The whole dock
 // collapses to §11.3's 26px rail, and a rail icon opens its panel as a
 // temporary overlay over the canvas rather than giving the dock's width back.
 //
@@ -126,8 +162,17 @@ public:
 
     // ----------------------------------------------------------- §11.1 ---
 
+    /** The widget a torn-off panel is placed over and clamped to — the
+     *  window's canvas area, set by MainWindow. Floats are frameless children
+     *  of it and not windows of their own; FloatingPanel says why. The dock
+     *  itself stays a sibling of this widget in §11.4's splitter, which is
+     *  what keeps a float from ever painting over the tab strip it is being
+     *  dragged back onto. Defaults to `window()` when nothing sets one. */
+    void setFloatHost(QWidget *host);
+    QWidget *floatHost() const;
+
     State panelState(const QString &name) const;
-    /** Take the panel out of the dock and into a window of its own. */
+    /** Take the panel out of its tab strip and float it over the canvas. */
     void floatPanel(const QString &name);
     /** Put it back in the group it came from, and raise it there. */
     void dockPanel(const QString &name);
@@ -261,15 +306,17 @@ private:
     /** qApp's filter is installed only while something needs it: a rail
      *  overlay to dismiss, or a drag to hear Esc. */
     void updateGlobalFilter();
-    /** Destroy the panel's floating window, if it has one, and hand activation
-     *  back to the main window when that window was the active one. A tool
-     *  window that closes without doing so leaves the application with no
-     *  active window at all, and then no keyboard shortcut fires. */
+    /** Destroy the panel's float, if it has one, and hand the keyboard back to
+     *  the window if the float was holding it. Deleting the focus widget
+     *  leaves the application with nothing focused, and then no shortcut
+     *  fires — which is how F4 stopped folding the dock after a floating panel
+     *  had been docked again. */
     void removeFloat(const QString &name);
 
     QVector<Group *> m_groups;
     QSplitter *m_splitter = nullptr;
     QWidget *m_rail = nullptr;
+    QWidget *m_floatHost = nullptr;
     QWidget *m_overlay = nullptr;
     QString m_overlayPanel;
     QHash<QString, QToolButton *> m_railButtons;
