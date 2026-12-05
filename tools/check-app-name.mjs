@@ -101,6 +101,22 @@ const isVendorKey = (file, line, match, index) => {
   return within > 0 && line.startsWith(VENDOR_KEY, index - within);
 };
 
+/* A MIME type's `<comment>` is the sentence a file manager prints under a
+ * file's icon, and the `just a...` collection has already settled how that
+ * sentence names an application. The three sibling packages installed on this
+ * machine say `MOVIEeditor project`, `WEBcreator site` and `PAGEcreator
+ * document` — the product word and the noun, with no prefix. The whole point
+ * of the line is to sit in a list beside those three, so it keeps the bare
+ * name (JAN-272). data/graphicartist-mime.xml already cites the same siblings
+ * for the *type* name; this is that precedent applied to the label.
+ *
+ * The element and its one file, not the file: the prose comments around it in
+ * the same document are ordinary writing about the application and still have
+ * to spell the name in full. */
+const MIME_COMMENT_IN = 'data/graphicartist-mime.xml';
+const isMimeComment = (file, line) =>
+  file === MIME_COMMENT_IN && /^\s*<comment>[^<]*<\/comment>\s*$/.test(line);
+
 const BANNED = [
   [new RegExp(OLD), 'the old app name'],
   [new RegExp(DROPPED), 'the name the rename was once going to use'],
@@ -148,7 +164,7 @@ for (const file of files) {
       if (m[0] === NAME) {
         named++;
         const before = line.slice(0, m.index);
-        if (!/just a(?:\.\.\.|…)/.test(before))
+        if (!/just a(?:\.\.\.|…)/.test(before) && !isMimeComment(file, line))
           problems.push(`${at}: "${NAME}" with no "just a..." before it — ${line.trim()}`);
         // In the application itself the name is a constant, not a literal.
         // Comments may say it; a string may not. An odd number of quotes

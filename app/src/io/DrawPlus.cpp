@@ -1,6 +1,7 @@
 #include "DrawPlus.h"
 
 #include "Svg.h"
+#include "Version.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -106,13 +107,14 @@ bool load(const QString &path, Document *out, QString *error, QStringList *warni
         // not open" and the ZIP reader's complaint, which told nobody that the
         // file was a DrawPlus drawing or what opens one.
         return fail(QStringLiteral(
-                            "%1 is a Serif DrawPlus drawing. GRAPHICartist does not read "
+                            "%1 is a Serif DrawPlus drawing. %2 does not read "
                             "DrawPlus files itself — it converts them with "
-                            "“%2”, from the just a… DRAWcreator install, and "
+                            "“%3”, from the just a… DRAWcreator install, and "
                             "that command is not on this machine.\n\n"
                             "Install serif-linux, or open the drawing in DRAWcreator and "
                             "export it as an SVG.")
-                            .arg(name, QString::fromLatin1(kCommand)));
+                            .arg(name, QString::fromUtf8(App::kName),
+                                 QString::fromLatin1(kCommand)));
     }
 
     QTemporaryDir dir;
