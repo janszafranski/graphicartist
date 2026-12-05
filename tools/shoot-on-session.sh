@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# shoot-on-session.sh — run the window on Jan's live Hyprland and photograph
+# it, without putting anything on a screen he is looking at.
+#
+#   tools/shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases]
+#
+#   --config DIR   GRAPHICARTIST_CONFIG_DIR for the launched application, so a
+#                  fixture layout can be restored without touching the real
+#                  workspaces.json. Strongly recommended.
+#   --bin PATH     which binary to photograph. Default: the INSTALLED one at
+#                  ~/.local/bin/graphicartist — the point of this script is
+#                  usually to prove what Jan is actually running, not what the
+#                  build tree holds.
+#   --cases        also run tst_shell's three placement cases here first.
+#
+# Why this exists
+# ---------------
+# `QT_QPA_PLATFORM=offscreen` cannot refuse a window position, so it cannot
+# answer "where did this end up on a desktop". JAN-269 is what that cost: a
+# detach/re-dock box ticked on a case that could not fail, while on Jan's
+# Hyprland the torn-off panel landed wherever the compositor put it. The only
+# honest venue for a placement claim is a real compositor, and the only one
+# available on this machine is his live session — a nested Hyprland cannot
+# start (aquamarine: "Could not take control of session: Device or resource
+# busy"), and weston/cage/sway are not installed.
+#
+# Three things about his session that are not guessable
+# -----------------------------------------------------
+# 1. An agent run inherits NONE of the session environment: no WAYLAND_DISPLAY,
+#    no XDG_RUNTIME_DIR, no HYPRLAND_INSTANCE_SIGNATURE. And
+#    /run/user/1000/hypr holds a dozen stale instance directories from earlier
+#    boots, so the signature has to be found by asking each socket.
+#
+# 2. His config is `~/.config-ii/hypr/hyprland.lua` — the LUA parser, not the
+#    legacy one. Both of these fail, and the first fails *quietly* if nobody
+#    reads the exit code:
+#
+#        hyprctl keyword monitor ...       -> "keyword can't work with
+#                                              non-legacy parsers. Use eval."
+#        hyprctl dispatch focusmonitor X   -> "')' expected near 'X'"
+#
+#    The working form is Lua:  hyprctl dispatch "hl.dsp.focus{monitor='X'}"
+#    `hl.dsp` holds focus/exec_cmd/group/window/workspace/... ; there is no
+#    `focusmonitor`. This is why an earlier JAN-269 run believed it had moved
+#    focus to a virtual output and instead opened test windows on the
+#    workspace Jan was using for twelve seconds.
+#
+# 3. So: focus is READ BACK before anything launches, and the script exits 3
+#    rather than open a window on his monitor.
+set -euo pipefail
+
+OUT=""
+CFG=""
+SUITE=""
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# $HOME in an agent run is a sandbox, not /home/jan. JAN-78 is the five
+# installers that got this wrong; its answer is this helper, so use it.
+# shellcheck source=tools/xdg-session-paths.sh
+. "$here/tools/xdg-session-paths.sh"
+xdg_session_paths_resolve
+BIN="$XDGS_BIN_DIR/graphicartist"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --config) CFG="$2"; shift 2 ;;
+        --bin)    BIN="$2"; shift 2 ;;
+        --cases)  SUITE="$here/app/build/tst_shell"; shift ;;
+        -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) OUT="$1"; shift ;;
+    esac
+done
+[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases]" >&2; exit 2; }
+[ -x "$BIN" ] || { echo "no such binary: $BIN" >&2; exit 2; }
+command -v grim >/dev/null || { echo "grim is not installed; no way to capture the output" >&2; exit 2; }
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
+unset DISPLAY
+
+if [ -z "${HYPRLAND_INSTANCE_SIGNATURE-}" ]; then
+    for s in "$XDG_RUNTIME_DIR"/hypr/*/; do
+        sig=$(basename "$s")
+        if HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl -j monitors >/dev/null 2>&1; then
+            export HYPRLAND_INSTANCE_SIGNATURE=$sig
+            break
+        fi
+    done
+fi
+[ -n "${HYPRLAND_INSTANCE_SIGNATURE-}" ] || { echo "no live Hyprland socket answered" >&2; exit 4; }
+echo "hyprland instance: $HYPRLAND_INSTANCE_SIGNATURE"
+
+j() { hyprctl -j "$@"; }
+pick() { python3 -c "import json,sys;print(json.load(sys.stdin)$1)"; }
+lua() { hyprctl dispatch "$1"; }
+
+# The whole of "did I leave his desktop as I found it", in one line.
+snapshot() {
+    printf 'monitors=%s workspaces=%s clients=%s focus=%s/%s' \
+        "$(j monitors   | pick '.__len__()')" \
+        "$(j workspaces | pick '.__len__()')" \
+        "$(j clients    | pick '.__len__()')" \
+        "$(j activeworkspace | pick '["monitor"]')" \
+        "$(j activeworkspace | pick '["id"]')"
+}
+
+home_mon=$(j activeworkspace | pick '["monitor"]')
+home_ws=$(j activeworkspace  | pick '["id"]')
+echo "before: $(snapshot)"
+
+hyprctl output create headless >/dev/null
+sleep 1
+HL=$(j monitors | python3 -c 'import json,sys;print([m["name"] for m in json.load(sys.stdin) if m["name"].startswith("HEADLESS")][-1])')
+echo "virtual output: $HL"
+
+cleanup() {
+    [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null || true
+    sleep 1
+    hyprctl output remove "$HL" >/dev/null 2>&1 || true
+    sleep 1
+    lua "hl.dsp.focus{monitor='$home_mon'}" >/dev/null 2>&1 || true
+    lua "hl.dsp.focus{workspace=$home_ws}"  >/dev/null 2>&1 || true
+    echo "after:  $(snapshot)"
+}
+trap cleanup EXIT
+
+lua "hl.dsp.focus{monitor='$HL'}" >/dev/null
+sleep 1
+mon=$(j activeworkspace | pick '["monitor"]')
+echo "readback: focus is $mon"
+if [ "$mon" != "$HL" ]; then
+    echo "REFUSING TO LAUNCH: focus is on $mon, not the virtual output $HL." >&2
+    echo "Nothing was opened on Jan's screen." >&2
+    exit 3
+fi
+
+if [ -n "$SUITE" ]; then
+    echo "=== placement cases under QT_QPA_PLATFORM=wayland, on $HL"
+    QT_QPA_PLATFORM=wayland "$SUITE" \
+        aPanelFloatsIntoItsOwnWindowAndComesBackWired \
+        theDrawingToolbarFloatsOffItsEdgeAndGoesBackToIt \
+        threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft
+fi
+
+echo "=== $BIN${CFG:+, GRAPHICARTIST_CONFIG_DIR=$CFG}"
+env ${CFG:+GRAPHICARTIST_CONFIG_DIR="$CFG"} QT_QPA_PLATFORM=wayland "$BIN" >/dev/null 2>&1 &
+APP_PID=$!
+for _ in $(seq 1 60); do
+    sleep 0.5
+    [ "$(j clients | python3 -c 'import json,sys;print(sum(1 for c in json.load(sys.stdin) if c["class"]=="graphicartist"))')" -ge 1 ] && break
+done
+sleep 4
+# The count is the assertion JAN-269 is about: floats live INSIDE the window,
+# so four of them still means one toplevel, not five.
+echo "toplevels of class graphicartist: $(j clients | python3 -c 'import json,sys;print(sum(1 for c in json.load(sys.stdin) if c["class"]=="graphicartist"))')"
+grim -o "$HL" "$OUT"
+echo "wrote $OUT"
