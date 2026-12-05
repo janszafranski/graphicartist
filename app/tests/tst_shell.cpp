@@ -308,6 +308,7 @@ private slots:
     void exportProducesAPictureOfThePage();
     void wheelZoomHoldsThePointUnderTheCursor();
     void aTurnOfTheWheelOverTheCanvasZooms();
+    void aHighResolutionWheelZoomsByHowFarItTurned();
     void theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows();
 
     // Curves and nodes — the part of a vector editor that is not rectangles.
@@ -2604,6 +2605,59 @@ void ShellTest::aTurnOfTheWheelOverTheCanvasZooms()
     QCOMPARE(canvas->zoom(), zoomBefore);
     QVERIFY(!qFuzzyCompare(canvas->viewport().origin.x(), originBefore.x()));
     QCOMPARE(canvas->viewport().origin.y(), originBefore.y());
+}
+
+void ShellTest::aHighResolutionWheelZoomsByHowFarItTurned()
+{
+    // The case above sends one clean notch, which is the one thing Jan's mouse
+    // never sends. His is a high-resolution wheel: several sub-notch events
+    // per detent, and on a smooth-scrolling path an angle of nothing at all
+    // with the distance in pixelDelta instead. Both were mishandled, and this
+    // is the case that can tell.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    const QPointF anchor(canvas->width() * 0.5, canvas->height() * 0.5);
+
+    const auto wheel = [canvas, anchor](QPoint angle, QPoint pixels) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), pixels, angle, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    // One notch, as a reference.
+    const qreal start = canvas->zoom();
+    wheel(QPoint(0, 120), QPoint());
+    const qreal oneNotch = canvas->zoom();
+    QVERIFY2(oneNotch > start, "a whole notch did not zoom in");
+
+    // The same detent, delivered the way his mouse delivers it. Eight sub-notch
+    // events must come to the same place — not to 1.15^8, which is 2.8x for one
+    // click of the wheel, and not to nothing.
+    canvas->setZoom(start);
+    for (int i = 0; i < 8; ++i)
+        wheel(QPoint(0, 15), QPoint());
+    QVERIFY2(qAbs(canvas->zoom() - oneNotch) < 1e-9,
+             qPrintable(QStringLiteral("eight sub-notch events gave %1 where one notch gives %2")
+                                .arg(canvas->zoom())
+                                .arg(oneNotch)));
+
+    // And no single one of them may be discarded, which is what "the wheel
+    // does nothing at all" was.
+    canvas->setZoom(start);
+    wheel(QPoint(0, 15), QPoint());
+    QVERIFY2(canvas->zoom() > start, "a sub-notch wheel event was dropped");
+
+    // A device that reports distance and no angle at all.
+    canvas->setZoom(start);
+    wheel(QPoint(), QPoint(0, 50));
+    QVERIFY2(canvas->zoom() > start, "a pixelDelta-only wheel event was dropped");
+
+    // Down undoes up exactly, at sub-notch resolution too.
+    canvas->setZoom(start);
+    wheel(QPoint(0, 15), QPoint());
+    wheel(QPoint(0, -15), QPoint());
+    QVERIFY2(qAbs(canvas->zoom() - start) < 1e-9, "a sub-notch notch down did not undo it");
 }
 
 void ShellTest::theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows()

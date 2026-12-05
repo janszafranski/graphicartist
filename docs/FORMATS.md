@@ -398,6 +398,23 @@ is a fit for a window that never existed — JAN-337, where a new drawing opened
 small and 105px off centre at 1024 × 700, and much worse on a 3440 × 1440
 monitor under Hyprland.
 
+The **wheel** has the third trap, and it is a hardware one. A notch is 120 in
+QWheelEvent's units, but a high-resolution wheel — which is most mice sold now
+— does not send one event of 120 per detent; it sends several sub-notch ones.
+A smooth-scrolling device may send no angle at all and put the distance in
+`pixelDelta` instead. So `wheelEvent` reads the angle where there is one and
+the pixels where there is not, and scales the zoom by `1.15^(dy/120)` — by how
+far the wheel actually turned, rather than one fixed step per event.
+
+Both halves of that matter, and both were wrong in opposite directions.
+Discarding an event with no angle is the one shape of fault that reads as
+*nothing at all happens* rather than as a wrong amount, which is what Jan
+reported. And a fixed step per event compounds: eight sub-notch events for one
+detent came to 1.15⁸, which is 2.8× for a single click of the wheel. There is
+deliberately **no accumulated residual** — scaling continuously spends every
+event as it arrives, where a residual would hold the first seven back and then
+spend them in a jump.
+
 ---
 
 ## 9. Order of a frame

@@ -2201,8 +2201,35 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
 void CanvasView::wheelEvent(QWheelEvent *e)
 {
     const QPointF pos = e->position();
-    const int dy = e->angleDelta().y();
-    if (dy == 0)
+
+    // A notch of a wheel is 120, in QWheelEvent's units, and a high-resolution
+    // wheel — Jan's Compx, and most mice sold now — does not send one event of
+    // 120 per detent. It sends several sub-notch ones, and a device that
+    // reports smooth scrolling instead may send an angle of nothing at all and
+    // put the whole of it in pixelDelta.
+    //
+    // Both were mishandled, in opposite directions. `if (dy == 0) return;`
+    // discarded a pixel-only event in silence, which is the one shape of fault
+    // that reads as *nothing at all happens* rather than as a wrong amount;
+    // and one fixed 1.15 step per event meant eight sub-notch events for one
+    // detent compounded to 1.15^8 — 2.8x for a single click of the wheel.
+    //
+    // So: take the angle where there is one and read the pixels where there is
+    // not, and scale by how far the wheel actually turned. Eight events of 15
+    // then come to exactly the 1.15 that one event of 120 does, nothing is
+    // dropped, and nothing is counted twice. That is also why there is no
+    // accumulated residual here: scaling continuously spends every event as it
+    // arrives, where a residual would hold the first seven back and then spend
+    // them in a jump.
+    const qreal kDetent = 120;
+    // A smooth-scrolling device reports distance, not rotation. 50px is one
+    // detent's worth of it — the figure Qt's own scroll-per-line default works
+    // out to on a 16px line, so a touchpad and a wheel cover the same ground.
+    const qreal kPixelsPerDetent = 50;
+    qreal dy = e->angleDelta().y();
+    if (qFuzzyIsNull(dy))
+        dy = e->pixelDelta().y() * (kDetent / kPixelsPerDetent);
+    if (qFuzzyIsNull(dy))
         return;
 
     if (e->modifiers() & Qt::ShiftModifier) {
@@ -2223,7 +2250,7 @@ void CanvasView::wheelEvent(QWheelEvent *e)
         update();
         return;
     }
-    zoomBy(dy > 0 ? 1.15 : 1 / 1.15, pos);
+    zoomBy(qPow(1.15, dy / kDetent), pos);
 }
 
 bool CanvasView::event(QEvent *e)
