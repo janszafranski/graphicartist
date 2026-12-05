@@ -312,9 +312,10 @@ page's layers are painted under the page's own.
 
 - **Zoom** — the wheel, the Zoom tool (`Z`), the zoom box in the Standard
   toolbar, **View ▸ Zoom ▸** from 25% to 4000%, `Ctrl+Shift+P` to fit the page
-  and `Ctrl+1` for actual size. `Shift`-wheel pans sideways; `Ctrl`-wheel pans
-  up and down; holding `Space` turns any tool into the Pan tool for as long as
-  you hold it.
+  and `Ctrl+1` for actual size. `Ctrl`-wheel zooms as well, the way it does
+  everywhere else. `Shift`-wheel pans sideways; to pan up and down, drag with
+  the middle button, or hold `Space` — which turns any tool into the Pan tool
+  for as long as you hold it.
 - **Rulers, guides and the grid** — all under **View ▸**. Drag a guide off a
   ruler. The grid has a spacing and a number of divisions.
 - **Snapping** — to the grid, to guides, to objects and to page edges and

@@ -2206,13 +2206,18 @@ void CanvasView::wheelEvent(QWheelEvent *e)
         update();
         return;
     }
-    if (e->modifiers() & Qt::ControlModifier) {
-        m_vp.origin += QPointF(0, -dy / m_vp.zoom);
-        if (onResized)
-            onResized();
-        update();
-        return;
-    }
+    // Ctrl-wheel used to pan vertically, which is the one binding on this
+    // canvas that no other application has. Ctrl-wheel is zoom in browsers, in
+    // Inkscape, Illustrator and GIMP, and — the one that settles it — in
+    // PAGEdesigner, which is the other half of this suite. So Ctrl falls
+    // through to the zoom below, and arrives at the same place a plain wheel
+    // does: a modifier that does nothing surprising is worth more than one
+    // that does something unique.
+    //
+    // Vertical panning does not lose its binding by this. Middle-drag and
+    // space-drag already pan in every direction and in every tool, and that is
+    // where panning belongs on a canvas with no scroll bars — a wheel moves
+    // one axis at a time, a drag moves both.
     zoomBy(dy > 0 ? 1.15 : 1 / 1.15, pos);
 }
 
