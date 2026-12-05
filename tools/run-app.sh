@@ -19,6 +19,9 @@
 #   GRAPHICARTIST_BUILD_LOCK_WAIT=0  do not queue behind another build; exit 75
 #   PAPERCLIP_BUILD_LOCK=<path>      the machine-wide build lock to queue on
 #
+# And one set for us, by a caller that already holds that lock:
+# PAPERCLIP_BUILD_LOCK_HELD=1, which stops us queueing behind ourselves.
+#
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -91,7 +94,17 @@ lock_holder() {
     printf '%s — %dm%02ds ago' "$info" $((age / 60)) $((age % 60))
 }
 
+# A caller that already holds this lock must not queue behind itself. The lock
+# is machine-wide now, so `guarded-build.sh --cmd tools/run-app.sh --check` is
+# the obvious thing for an agent to type, and it would hang: the child's own
+# `exec 9>` opens a second description of the same file, the parent still holds
+# the first, and flock blocks for the full 1800s before exiting 75. The holder
+# says so in the environment instead.
 take_build_lock() {
+    if [[ ${PAPERCLIP_BUILD_LOCK_HELD-} == 1 ]]; then
+        echo "build lock $lock_file is already held by our caller; not taking it again." >&2
+        return 0
+    fi
     exec 9>"$lock_file"
     if ! flock -n 9; then
         echo "build lock $lock_file is held by $(lock_holder)" >&2
