@@ -123,7 +123,10 @@ set(APP_SOURCES
     src/ModernStyle.h src/ModernStyle.cpp
     src/Migrate.h src/Migrate.cpp
     src/Prefs.h src/Prefs.cpp
+    src/SuiteTheme.h src/SuiteTheme.cpp
     src/Recent.h src/Recent.cpp
+    src/Session.h src/Session.cpp
+    src/Templates.h src/Templates.cpp
     src/Fonts.h src/Fonts.cpp
     src/Help.h src/Help.cpp
     src/IconLoader.h src/IconLoader.cpp

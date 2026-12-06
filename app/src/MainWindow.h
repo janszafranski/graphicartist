@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Prefs.h"
+#include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "Workspace.h"
 #include "doc/Doc.h"
@@ -25,6 +27,7 @@ class Editor;
 class FloatingPanel;
 class Panels;
 class Ruler;
+class RulerCorner;
 class StudioDock;
 class QAction;
 class QComboBox;
@@ -254,9 +257,17 @@ public:
      *  Repaints the window it is called on rather than waiting for the next
      *  start, which is the whole difference between this and where the control
      *  used to live: a scheme you cannot see change is a scheme you cannot
-     *  tell you have changed. Writes the preference too, so it survives a
-     *  restart. */
+     *  tell you have changed.
+     *
+     *  Remembers it in the two places it belongs: the suite's shared
+     *  `theme.json`, which is the mode's home and reaches the other seven
+     *  applications (JAN-256, SuiteTheme.h), and our own `theme` preference,
+     *  which is the fallback a machine with no suite installed reads. */
     void setTheme(const QString &name);
+
+    /** The shared file's follower, so a test can drive it without waiting out
+     *  a QFileSystemWatcher. Never null. */
+    SuiteTheme::Follower *suiteTheme() const { return m_suiteTheme; }
 
     /** Write a recovery snapshot now, if the document has anything to
      *  recover. Called by the autosave timer; separate so a test does not
@@ -293,14 +304,119 @@ public:
      *  @returns false when it was dismissed without a choice. */
     bool showStartScreen();
 
-    /** The startup path: the Assistant if Prefs::showStartScreen is on, and
-     *  nothing at all if it is off. Named like offerRecovery() because it is
+    /** The startup path: the last session if Prefs::restoreLastSession is on
+     *  and there is one, otherwise the Assistant if Prefs::showStartScreen is
+     *  on, otherwise nothing at all. Named like offerRecovery() because it is
      *  the same kind of thing — something main() offers once, which usually
      *  declines to appear.
      *
-     *  @returns what showStartScreen() returned, or false when the preference
-     *  is off, so main() can call it unconditionally. */
+     *  Restoring is tried **first and wins**, because g. 16's wording is
+     *  "instead of launching the Startup Assistant". A session that turns out
+     *  to be empty falls through to the Assistant rather than leaving a blank
+     *  window: the preference is a preference about what to do when there is
+     *  something to restore.
+     *
+     *  @returns what showStartScreen() returned, true when a document was
+     *  restored, or false when neither applies, so main() can call it
+     *  unconditionally. */
     bool offerStartScreen();
+
+    /** File ▸ Restore Last Session (g. 16) — reopen the document recorded in
+     *  `session.json`, whatever Prefs::restoreLastSession says, because this
+     *  one is somebody asking for it.
+     *
+     *  @returns false when there is no session to restore, or the open
+     *  failed. */
+    bool restoreLastSession();
+
+    // ------------------------------------------- overlays (§4 item 18) ---
+
+    /** Which overlay is on, as §7.1 #8's drop names it: `None`,
+     *  `Export Overlay` or `Print Overlay`. One state behind two controls —
+     *  the standard toolbar's split and the Pointer row's drop — because two
+     *  controls over one setting that each kept their own answer is two
+     *  answers for somebody to find disagreeing. */
+    QString overlayChoice() const;
+    void setOverlayChoice(const QString &name);
+    /** Put both faces of that one setting back in step with the document —
+     *  after a toggle, and after anything that replaces the document. */
+    void syncOverlayControls();
+
+    /** The standard toolbar's arrow menu, built here rather than from the
+     *  spec's `Values` cell: a standard-toolbar row has no such cell, so the
+     *  two items live in the notes column as prose. Checkable, and in step
+     *  with the document. */
+    QMenu *overlaysMenu();
+
+    // ----------------------------------------- rulers and guides (§12.1) ---
+
+    /** §12.1's Guides Manager…, from either ruler's context menu: the page's
+     *  guides in ruler units, with Add, the position editable in place and
+     *  Delete. Applies the whole list through Editor::setGuides on OK, so a
+     *  dialog's worth of edits is one undo entry and Cancel leaves nothing
+     *  behind. Runs through studioRunner like every other modal. */
+    bool openGuidesManager();
+
+    /** The ruler context menu, already built and populated. Not shown — the
+     *  caller pops it up, and the test reads it. */
+    QMenu *rulerMenu();
+
+    /** §12.1's origin, in document pixels: where the rulers' zero sits. View
+     *  state — see m_rulerOrigin for why it is neither undoable nor saved. */
+    QPointF rulerOrigin() const { return m_rulerOrigin; }
+    void setRulerOrigin(QPointF docPt);
+    void resetRulerOrigin() { setRulerOrigin(QPointF()); }
+
+    /** One step of §12.1's drag from a ruler, reported in global coordinates
+     *  by the Ruler and mapped onto the canvas here. @a vertical is which
+     *  ruler it came off — the left one makes a vertical guide.
+     *
+     *  Nothing reaches the document until @a finished, and then only if the
+     *  pointer is over the canvas: a drag that goes back onto the ruler and is
+     *  let go there leaves no guide and no undo entry, because it is somebody
+     *  changing their mind rather than an edit. */
+    void pullGuide(bool vertical, QPoint globalPos, Qt::KeyboardModifiers mods,
+                   bool finished);
+
+    // ------------------------------------------------- templates (§3, g. 12) ---
+
+    /** The Assistant's middle column — the built-ins plus whatever is in
+     *  Templates::directory(). */
+    QVector<Templates::Entry> templates() const;
+
+    /** Start a new drawing from @a e: what `Use Template` does.
+     *
+     *  The result is a **new, untitled** document — the template's path is
+     *  never adopted, so the first Ctrl+S asks where to put the drawing rather
+     *  than writing it over the template it came from. It is also not a recent
+     *  document and not a session document: a template is not a drawing
+     *  anybody opened.
+     *
+     *  @returns false when the request was refused (unsaved changes) or the
+     *  template could not be read. */
+    bool newFromTemplate(const Templates::Entry &e);
+
+    /** File ▸ Save As Template… — keep the document in the window as a
+     *  template of its own. An empty @a name asks for one through textChooser,
+     *  suggesting the document's title, exactly as saveWorkspace() does.
+     *
+     *  @returns the path written, empty when it was cancelled or failed. */
+    QString saveAsTemplate(const QString &name = QString());
+
+    /** The last session's documents, most recently touched first — already
+     *  filtered to files that still exist. For the smoke test, which has to be
+     *  able to check that opening a document put it in the session. */
+    QStringList sessionFiles() const;
+
+    /** Enable File ▸ Restore Last Session only when there is one, and put the
+     *  reason in its status tip either way, so the menu answers the question
+     *  before it is clicked.
+     *
+     *  Called from the two places that change the session and once at
+     *  construction. Public because the session lives in a file: anything that
+     *  edits it without going through this window — a second window, or the
+     *  test — leaves the item saying what used to be true. */
+    void updateSessionAction();
 
     /** The recent-document list this window is showing, newest first. For the
      *  smoke test, which has to be able to check that opening a document put
@@ -326,6 +442,11 @@ public:
     BottomDock *bottomDock() const { return m_bottom; }
     Panels *panels() const { return m_panels; }
     CanvasView *canvas() const { return m_canvas; }
+    /** §12.1's furniture. Named rather than found with findChild, because a
+     *  Ruler is a plain QWidget subclass with no metaobject to cast to. */
+    Ruler *horizontalRuler() const { return m_hRuler; }
+    Ruler *verticalRuler() const { return m_vRuler; }
+    RulerCorner *rulerCorner() const { return m_rulerCorner; }
     /** The drawing area §11.1's floats live over and are clamped to: the grid
      *  holding the rulers and the canvas. Not the canvas itself — a float at
      *  0,0 belongs at the corner of the region, not under the ruler. */
@@ -498,6 +619,16 @@ private:
     void noteRecent(const QString &path);
     /** Fill File ▸ Open Recent ▸ from the list on disk. */
     void rebuildRecentMenu();
+
+    /** Put @a path at the top of the session, and grey File ▸ Restore Last
+     *  Session in or out. Called from the same two places as noteRecent() —
+     *  the recent list and the session disagree about what to *keep*, not
+     *  about when a path becomes the current one. */
+    void noteSession(const QString &path);
+    /** Take @a path out of the session — File ▸ Close only. Exiting
+     *  deliberately leaves the list alone, because the list *is* what exiting
+     *  is supposed to leave behind (Session.h). */
+    void forgetSession(const QString &path);
     /** View ▸ Studio ▸, View ▸ Toolbars ▸, View ▸ Workspace ▸ and the dock's
      *  own F4 — §11's half of the View menu. */
     void wireDockMenus();
@@ -510,6 +641,24 @@ private:
     CanvasView *m_canvas = nullptr;
     Ruler *m_hRuler = nullptr;
     Ruler *m_vRuler = nullptr;
+    RulerCorner *m_rulerCorner = nullptr;
+    QMenu *m_rulerMenu = nullptr;
+    QMenu *m_overlaysMenu = nullptr;
+    /** §12.1's ruler origin, in document pixels. **View** state: it changes
+     *  what a number says and moves nothing, so it is neither in the undo
+     *  snapshot — sliding the origin is not an edit to undo — nor in the
+     *  `.jai`, which would mean a drawing arrived measured from somewhere the
+     *  person who opened it did not choose. Same reasoning as the text caret
+     *  (FORMATS §18.3). */
+    QPointF m_rulerOrigin;
+    /** Where the ruler context menu was opened, in global coordinates — what
+     *  `Set Origin Here` means by "here". Recorded when the menu pops rather
+     *  than read off the pointer when the item is chosen, because by then the
+     *  pointer is over the menu. */
+    QPoint m_rulerMenuAt;
+    /** The guide being pulled off a ruler, or 0. It is not in the document
+     *  until the drag is let go — CanvasView::setGuidePreview says why. */
+    bool m_pullingGuide = false;
     StudioDock *m_studio = nullptr;
     QWidget *m_canvasArea = nullptr;      // rulers + canvas; §11.1's floats live in here
     QWidget *m_middle = nullptr;          // tool column | canvas area | dock
@@ -574,4 +723,17 @@ private:
     // autosave rather than refusing to open.
     std::unique_ptr<Recovery::Session> m_recovery;
     QTimer *m_autosave = nullptr;
+
+    /** The suite's colour-scheme mode, watched so that a Light or Dark picked
+     *  in another "just a..." window reaches this one without a restart. */
+    SuiteTheme::Follower *m_suiteTheme = nullptr;
+
+    /** Repaint in @a name and remember it in the preference, without writing
+     *  the shared file. What setTheme() and the follower have in common: the
+     *  difference between them is only who the change came from, which is the
+     *  file and the hint. */
+    void applyTheme(const QString &name);
+    /** The menu's own label for a `theme` preference spelling, so a hint and a
+     *  tick cannot say different things. */
+    static QString themeLabel(const QString &name);
 };

@@ -56,6 +56,25 @@ struct Settings
      *  "not again", so an accept-only write would ignore the clearest case. */
     bool showStartScreen = true;
 
+    /** Reopen the last session's document when the application opens, instead
+     *  of the Startup Assistant (g. 16, UI-SPEC §3, FORMATS §33).
+     *
+     *  The guide offers this two ways — "on an ad hoc basis when you open
+     *  DrawPlus, or choose to always restore the last session by default" —
+     *  and this is the second. The first is File ▸ Restore Last Session, which
+     *  does not consult this preference: asking for the session is asking for
+     *  it, whatever the default is.
+     *
+     *  **It wins over showStartScreen**, because the guide's own wording is
+     *  "*instead of* launching the Startup Assistant". Two settings rather
+     *  than one three-way enum, because they answer different questions — one
+     *  is "do I want the Assistant", the other "do I want my work back" — and
+     *  because a person who turns restoring off should get the Assistant they
+     *  had before rather than whatever a third state decided for them. Off by
+     *  default: a first run has no session, and opening a document nobody
+     *  asked for is a worse first impression than a blank page. */
+    bool restoreLastSession = false;
+
     // ----------------------------------------------------------- autosave ---
 
     bool autosave = true;

@@ -813,6 +813,31 @@ struct Margins
     bool operator==(const Margins &o) const;
 };
 
+/** §4 item 18's overlay — g. 165's "bounding box ... which can be resized,
+ *  repositioned over the export area and shown/hidden".
+ *
+ *  A rectangle on the document, and deliberately **not** a layer as the guide
+ *  calls it: a layer would appear in the Layers panel and in the drawing, and
+ *  an overlay is neither. There are two, one per menu item, and what tells
+ *  them apart is only who reads them — `Export ▸ Picture…`'s Selected area and
+ *  `Print…`'s Overlay area.
+ *
+ *  `rect` outlives `visible` on purpose. Turning an overlay off must not
+ *  forget where it was, or every trip through the menu would hand back the
+ *  page instead of the region somebody aimed. A null rect means it has never
+ *  been placed, and the page is the sensible first answer. */
+struct Overlay
+{
+    bool visible = false;
+    QRectF rect; // document pixels; null until it has been placed
+
+    bool operator==(const Overlay &o) const
+    {
+        return visible == o.visible && rect == o.rect;
+    }
+    bool operator!=(const Overlay &o) const { return !(*this == o); }
+};
+
 struct Page
 {
     int id = 0;
@@ -939,6 +964,11 @@ struct Document
     Grid grid;
     Snap snap;
     bool guidesVisible = true;
+    /** §4 item 18's two overlays. On the document rather than on a page,
+     *  because the things that read them are document-wide: the export
+     *  region is one rectangle for the drawing, not one per page. */
+    Overlay exportOverlay;
+    Overlay printOverlay;
     int nextId = 1;
     QVector<Page> pages;
 

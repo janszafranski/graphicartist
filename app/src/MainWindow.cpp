@@ -16,10 +16,13 @@
 #include "Prefs.h"
 #include "PrefsDialog.h"
 #include "Recent.h"
+#include "Session.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "StudioDock.h"
 #include "Studios.h"
+#include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
@@ -62,6 +65,8 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QGuiApplication>
+#include <QHeaderView>
+#include <QTableWidget>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -193,6 +198,25 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     m_editor = new Editor(this);
+
+    // Before any of the chrome, because setTheme writes through it and the
+    // menu is built below. The colour scheme is the one setting this
+    // application shares with the other seven (JAN-256): Jan sets it once and
+    // every "just a..." window follows, including the one he set it from.
+    // main() has already read the shared file; this is the other direction —
+    // a Light or Dark picked in DRAWmaster while this window is open, which
+    // `ApplicationPaletteChange` cannot announce because the *desktop* has not
+    // changed.
+    //
+    // applyTheme and not setTheme: the file is where this came from, so
+    // writing it back would be an echo, and the hint says where it came from
+    // rather than pretending Jan used this menu.
+    m_suiteTheme = new SuiteTheme::Follower(this);
+    connect(m_suiteTheme, &SuiteTheme::Follower::modeChanged, this, [this](const QString &pref) {
+        applyTheme(pref);
+        setHint(tr("Appearance — %1, set in another \"just a...\" window")
+                        .arg(themeLabel(pref)));
+    });
 
     setMinimumSize(tk("win-min-w"), tk("win-min-h"));
 
@@ -577,8 +601,24 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
-        {"File ▸ Close", QKeySequence::Close, [this] { newDocument(); }},
+        {"File ▸ Save As Template…", {}, [this] { saveAsTemplate(); }},
+        {"File ▸ Close", QKeySequence::Close,
+         [this] {
+             // Close takes the document out of the session and Exit leaves it
+             // alone. That asymmetry is the whole definition of a session —
+             // the guide's own "remember to close the program at the end of
+             // your session (as opposed to closing individual drawings)".
+             //
+             // Read before and checked after, because newDocument() goes
+             // through confirmDiscard() and a refused close must not forget
+             // the document it did not close.
+             const QString was = m_editor->path();
+             newDocument();
+             if (!was.isEmpty() && m_editor->path().isEmpty())
+                 forgetSession(was);
+         }},
         {"File ▸ Start Screen…", {}, [this] { showStartScreen(); }},
+        {"File ▸ Restore Last Session", {}, [this] { restoreLastSession(); }},
         {"File ▸ Import ▸ Picture…", {},
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
@@ -1108,6 +1148,10 @@ void MainWindow::wireMenus()
          [this] { return m_canvas->showGrid(); }},
         {"View ▸ Margins", true, [this](bool on) { m_canvas->setShowMargins(on); }},
         {"View ▸ Guides", true, [this](bool on) { m_canvas->setShowGuides(on); }},
+        // §12.2. The item was in the spec with nothing behind it, which is the
+        // one kind of menu bug the census cannot see: it counts the items, not
+        // what they do.
+        {"View ▸ Pasteboard", true, [this](bool on) { m_canvas->setShowPasteboard(on); }},
         {"View ▸ Rulers", true,
          [this](bool on) {
              m_hRuler->setVisible(on);
@@ -1291,6 +1335,10 @@ void MainWindow::wireMenus()
     }
 
     wireDockMenus();
+    // Needs the action table, so it cannot go where rebuildRecentMenu() goes:
+    // File ▸ Restore Last Session is a plain item built from the spec, not a
+    // menu handle the builder hands back.
+    updateSessionAction();
 }
 
 // ------------------------------------------------- the dock's View items ---
@@ -1668,6 +1716,33 @@ void MainWindow::wireStandardToolbar()
         b->setEnabled(action->isEnabled());
         connect(action, &QAction::changed, b, [b, action] { b->setEnabled(action->isEnabled()); });
     }
+
+    // §4 item 18 is the one control on this bar that is **not** a second way
+    // to reach a menu item: there is no Overlays menu to point at, because an
+    // overlay is a thing on the page and not a command. So it is wired here,
+    // and it is the only entry below.
+    if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
+        if (auto *b = host->findChild<QAbstractButton *>()) {
+            b->setCheckable(true);
+            // The button toggles the Export Overlay, which g. 165 is about and
+            // which the spec calls the one people use; the arrow chooses.
+            connect(b, &QAbstractButton::toggled, this, [this](bool on) {
+                m_editor->setOverlayVisible(Editor::OverlayKind::Export, on);
+                syncOverlayControls();
+                setHint(on ? tr("Export Overlay — drag it to aim the region, handles resize it")
+                           : tr("Export Overlay hidden — the region it was aimed at is kept"));
+            });
+        }
+        // The arrow's menu is built by Controls::makeContext from the spec's
+        // Values cell, which a standard-toolbar row has not got — so it comes
+        // up with one item named after the control. Replaced with the two the
+        // spec's notes column names.
+        for (auto *arrow : host->findChildren<QToolButton *>()) {
+            if (arrow->objectName() == QLatin1String("splitArrow"))
+                arrow->setMenu(overlaysMenu());
+        }
+        syncOverlayControls();
+    }
 }
 
 // ----------------------------------------------------------- tool  column ---
@@ -1989,15 +2064,39 @@ QWidget *MainWindow::buildCanvasArea()
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(0);
 
-    auto *corner = new QWidget(area);
-    corner->setObjectName(QStringLiteral("rulerCorner"));
-    corner->setFixedSize(tk("region-ruler"), tk("region-ruler"));
+    m_rulerCorner = new RulerCorner(area);
+    m_rulerCorner->setFixedSize(tk("region-ruler"), tk("region-ruler"));
 
     m_hRuler = new Ruler(Qt::Horizontal, area);
     m_vRuler = new Ruler(Qt::Vertical, area);
     m_canvas = new CanvasView(m_editor, area);
 
-    grid->addWidget(corner, 0, 0);
+    // §12.1's three gestures on the ruler furniture. The rulers report in
+    // global coordinates and know nothing about the canvas; the conversion is
+    // here, which is the same seam onPointerMoved already uses in the other
+    // direction.
+    m_hRuler->onGuideDrag = [this](QPoint at, Qt::KeyboardModifiers m, bool done) {
+        pullGuide(false, at, m, done);
+    };
+    m_vRuler->onGuideDrag = [this](QPoint at, Qt::KeyboardModifiers m, bool done) {
+        pullGuide(true, at, m, done);
+    };
+    const auto rulerContext = [this](QPoint at) {
+        m_rulerMenuAt = at;
+        rulerMenu()->popup(at);
+    };
+    m_hRuler->onContextMenu = rulerContext;
+    m_vRuler->onContextMenu = rulerContext;
+    m_rulerCorner->onDrag = [this](QPoint step) {
+        // The origin follows the pointer: drag the box out onto the page and
+        // the zero mark goes where you took it.
+        const qreal zoom = m_canvas->zoom();
+        if (zoom > 0)
+            setRulerOrigin(m_rulerOrigin + QPointF(step) / zoom);
+    };
+    m_rulerCorner->onReset = [this] { resetRulerOrigin(); };
+
+    grid->addWidget(m_rulerCorner, 0, 0);
     grid->addWidget(m_hRuler, 0, 1);
     grid->addWidget(m_vRuler, 1, 0);
     grid->addWidget(m_canvas, 1, 1);
@@ -2021,9 +2120,13 @@ QWidget *MainWindow::buildCanvasArea()
         const Geom::Unit u = d.units;
         const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
         const int dp = Geom::unitPrecision(u);
+        // Measured from the ruler origin, because the readout and the ruler
+        // numerals are one thing: a cursor saying 40mm beside a ruler whose
+        // 40 is somewhere else is worse than either on its own. An object's
+        // own X/Y stay page-relative — that is what a stored coordinate is.
         m_pointer->setText(QStringLiteral("%1, %2 %3")
-                                   .arg(d.toRuler(doc.x()), 0, 'f', dp)
-                                   .arg(d.toRuler(doc.y()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.x() - m_rulerOrigin.x()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.y() - m_rulerOrigin.y()), 0, 'f', dp)
                                    .arg(Geom::unitSuffix(u)));
     };
     connect(m_canvas, &CanvasView::zoomChanged, this, [this](qreal z) {
@@ -2047,6 +2150,292 @@ void MainWindow::syncRulers()
     const qreal scale = d.drawingScale.factor();
     m_hRuler->setViewport(vp.zoom, vp.origin.x(), u, page ? page->width : 0, scale);
     m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0, scale);
+    m_hRuler->setOrigin(m_rulerOrigin.x());
+    m_vRuler->setOrigin(m_rulerOrigin.y());
+}
+
+// --------------------------------------------------- overlays (§4 #18) ---
+
+QString MainWindow::overlayChoice() const
+{
+    const Document &d = m_editor->doc();
+    if (d.exportOverlay.visible)
+        return tr("Export Overlay");
+    if (d.printOverlay.visible)
+        return tr("Print Overlay");
+    return tr("None");
+}
+
+void MainWindow::setOverlayChoice(const QString &name)
+{
+    // Exactly one at a time from this control, which is what a three-way drop
+    // means. Both can still be on — the arrow menu's items are independent
+    // toggles — and overlayChoice() then answers with the Export one, which
+    // is the one the button is about.
+    const bool wantExport = name == tr("Export Overlay");
+    const bool wantPrint = name == tr("Print Overlay");
+    m_editor->setOverlayVisible(Editor::OverlayKind::Export, wantExport);
+    m_editor->setOverlayVisible(Editor::OverlayKind::Print, wantPrint);
+    syncOverlayControls();
+    setHint(wantExport || wantPrint
+                    ? tr("%1 — drag it to aim the region, handles resize it").arg(name)
+                    : tr("Overlays — off"));
+}
+
+QMenu *MainWindow::overlaysMenu()
+{
+    if (m_overlaysMenu)
+        return m_overlaysMenu;
+    m_overlaysMenu = new QMenu(this);
+    m_overlaysMenu->setObjectName(QStringLiteral("overlaysMenu"));
+    struct Item
+    {
+        const char *label;
+        Editor::OverlayKind kind;
+    };
+    for (const Item &it : {Item{"Export Overlay", Editor::OverlayKind::Export},
+                           Item{"Print Overlay", Editor::OverlayKind::Print}}) {
+        QAction *a = m_overlaysMenu->addAction(tr(it.label));
+        a->setCheckable(true);
+        const Editor::OverlayKind kind = it.kind;
+        connect(a, &QAction::triggered, this, [this, kind](bool on) {
+            m_editor->setOverlayVisible(kind, on);
+            syncOverlayControls();
+            setHint(on ? tr("%1 — drag it to aim the region, handles resize it")
+                                 .arg(kind == Editor::OverlayKind::Export ? tr("Export Overlay")
+                                                                          : tr("Print Overlay"))
+                       : tr("Overlay hidden — the region it was aimed at is kept"));
+        });
+    }
+    return m_overlaysMenu;
+}
+
+void MainWindow::syncOverlayControls()
+{
+    const Document &d = m_editor->doc();
+    if (m_overlaysMenu) {
+        const QList<QAction *> items = m_overlaysMenu->actions();
+        if (items.size() == 2) {
+            QSignalBlocker b0(items.at(0)), b1(items.at(1));
+            items.at(0)->setChecked(d.exportOverlay.visible);
+            items.at(1)->setChecked(d.printOverlay.visible);
+        }
+    }
+    // The toolbar button is a tgl over the Export Overlay, which the spec
+    // calls "the one people use"; the arrow is how the other one is reached.
+    if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
+        if (auto *b = host->findChild<QAbstractButton *>()) {
+            QSignalBlocker blocked(b);
+            b->setCheckable(true);
+            b->setChecked(d.exportOverlay.visible);
+        }
+    }
+    if (m_contextToolbar) {
+        if (auto *drop =
+                    qobject_cast<QComboBox *>(m_contextToolbar->control(QStringLiteral("Overlays")))) {
+            const QString want = overlayChoice();
+            if (drop->currentText() != want) {
+                QSignalBlocker blocked(drop);
+                drop->setCurrentText(want);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------ rulers, guides (§12.1) ---
+
+void MainWindow::setRulerOrigin(QPointF docPt)
+{
+    if (m_rulerOrigin == docPt)
+        return;
+    m_rulerOrigin = docPt;
+    // Nothing on the page moved. What changed is what the numbers say, and
+    // those live in the rulers and the cursor readout.
+    syncRulers();
+    const Document &d = m_editor->doc();
+    setHint(docPt.isNull()
+                    ? tr("Reset Origin — the rulers measure from the page's top-left again")
+                    : tr("Set Origin Here — the rulers now measure from %1, %2 %3")
+                              .arg(d.toRuler(docPt.x()), 0, 'f', Geom::unitPrecision(d.units))
+                              .arg(d.toRuler(docPt.y()), 0, 'f', Geom::unitPrecision(d.units))
+                              .arg(Geom::unitSuffix(d.units)));
+}
+
+void MainWindow::pullGuide(bool vertical, QPoint globalPos, Qt::KeyboardModifiers mods,
+                           bool finished)
+{
+    const QPoint pos = m_canvas->mapFromGlobal(globalPos);
+    const bool onCanvas = m_canvas->rect().contains(pos);
+    const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
+    // The same snap rule a guide already on the page gets, Alt included:
+    // a guide that lands on the grid when dragged and not when created
+    // would be two behaviours for one thing.
+    const qreal at = m_canvas->snapGuide(vertical, doc, CanvasView::snapSuspended(mods));
+
+    if (!finished) {
+        m_pullingGuide = onCanvas;
+        m_canvas->setGuidePreview(onCanvas, vertical, at);
+        return;
+    }
+
+    const bool had = m_pullingGuide;
+    m_pullingGuide = false;
+    m_canvas->setGuidePreview(false, vertical, at);
+    if (!onCanvas) {
+        // Taken out and put back. Nothing was ever added, so there is nothing
+        // to undo — which is the point of drawing the drag as a preview.
+        if (had)
+            setHint(tr("Drag into the drawing to place a guide"));
+        return;
+    }
+    m_editor->addGuide(vertical, at);
+    const Document &d = m_editor->doc();
+    setHint(tr("Guide at %1 %2 — drag it to move it, or off the page to delete it")
+                    .arg(d.toRuler(at - (vertical ? m_rulerOrigin.x() : m_rulerOrigin.y())), 0,
+                         'f', Geom::unitPrecision(d.units))
+                    .arg(Geom::unitSuffix(d.units)));
+}
+
+QMenu *MainWindow::rulerMenu()
+{
+    if (m_rulerMenu)
+        return m_rulerMenu;
+
+    m_rulerMenu = new QMenu(this);
+    m_rulerMenu->setObjectName(QStringLiteral("rulerMenu"));
+
+    // g. 18's unit list is the five items Tools ▸ Measurement Units already
+    // owns, and these are the *same* QActions rather than copies of them: two
+    // menus for one setting would be two to keep in step, and reusing them
+    // means the ticks here are already right.
+    QMenu *units = m_rulerMenu->addMenu(tr("Units"));
+    units->setObjectName(QStringLiteral("rulerUnits"));
+    for (const char *path : {"Tools ▸ Measurement Units ▸ Millimetres",
+                             "Tools ▸ Measurement Units ▸ Centimetres",
+                             "Tools ▸ Measurement Units ▸ Inches",
+                             "Tools ▸ Measurement Units ▸ Points",
+                             "Tools ▸ Measurement Units ▸ Pixels"}) {
+        if (QAction *a = m_actions.value(QString::fromUtf8(path)))
+            units->addAction(a);
+    }
+
+    m_rulerMenu->addSeparator();
+    connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
+            [this] { openGuidesManager(); });
+
+    m_rulerMenu->addSeparator();
+    // "Here" is where the menu was opened, which was recorded then rather than
+    // asked of the pointer now: by the time the item is chosen the pointer is
+    // over the menu, which is somewhere else entirely.
+    connect(m_rulerMenu->addAction(tr("Set Origin Here")), &QAction::triggered, this, [this] {
+        const QPoint at = m_canvas->mapFromGlobal(m_rulerMenuAt);
+        setRulerOrigin(m_canvas->viewport().screenToDoc(QPointF(at)));
+    });
+    connect(m_rulerMenu->addAction(tr("Reset Origin")), &QAction::triggered, this,
+            [this] { resetRulerOrigin(); });
+
+    m_rulerMenu->addSeparator();
+    // The same item as View ▸ Rulers, not a second one that could disagree:
+    // this is the one place in the window where a control hides the control
+    // it lives on, so it had better be the real toggle.
+    if (QAction *rulers = m_actions.value(QStringLiteral("View ▸ Rulers"))) {
+        connect(m_rulerMenu->addAction(tr("Hide Rulers")), &QAction::triggered, rulers,
+                [rulers] { rulers->setChecked(false); });
+    }
+    return m_rulerMenu;
+}
+
+bool MainWindow::openGuidesManager()
+{
+    const Page *page = m_editor->doc().page();
+    if (!page) {
+        setHint(tr("Guides Manager — there is no page to put a guide on"));
+        return false;
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("guidesManager"));
+    dialog.setWindowTitle(tr("Guides Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    const Document &d = m_editor->doc();
+    const int dp = Geom::unitPrecision(d.units);
+    auto *table = new QTableWidget(0, 2, &dialog);
+    table->setObjectName(QStringLiteral("guideTable"));
+    table->setHorizontalHeaderLabels(
+            {tr("Direction"), tr("Position (%1)").arg(Geom::unitSuffix(d.units))});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    v->addWidget(table);
+
+    // The rows carry the guide's id in the first cell, so a row that was
+    // already a guide stays the same guide through an edit and does not come
+    // back as a new one — which would renumber every guide in the page every
+    // time this dialog was opened.
+    const auto addRow = [table, dp, &d](bool vertical, qreal at, int id) {
+        const int row = table->rowCount();
+        table->insertRow(row);
+        auto *kind = new QTableWidgetItem(vertical ? tr("Vertical") : tr("Horizontal"));
+        kind->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        kind->setData(Qt::UserRole, id);
+        kind->setData(Qt::UserRole + 1, vertical);
+        table->setItem(row, 0, kind);
+        table->setItem(row, 1,
+                       new QTableWidgetItem(QString::number(d.toRuler(at), 'f', dp)));
+    };
+    for (const Guide &g : page->guides)
+        addRow(g.vertical, g.at, g.id);
+
+    auto *row = new QHBoxLayout;
+    auto *addH = new QPushButton(tr("Add Horizontal"), &dialog);
+    auto *addV = new QPushButton(tr("Add Vertical"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    row->addWidget(addH);
+    row->addWidget(addV);
+    row->addWidget(remove);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // A new guide lands in the middle of the page rather than at zero: a guide
+    // on the page edge is one you cannot see against the edge it is on.
+    const qreal midX = page->width / 2;
+    const qreal midY = page->height / 2;
+    connect(addH, &QPushButton::clicked, &dialog, [addRow, midY] { addRow(false, midY, 0); });
+    connect(addV, &QPushButton::clicked, &dialog, [addRow, midX] { addRow(true, midX, 0); });
+    connect(remove, &QPushButton::clicked, &dialog, [table] {
+        const int row = table->currentRow();
+        if (row >= 0)
+            table->removeRow(row);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    QVector<Guide> wanted;
+    for (int i = 0; i < table->rowCount(); ++i) {
+        const QTableWidgetItem *kind = table->item(i, 0);
+        const QTableWidgetItem *at = table->item(i, 1);
+        if (!kind || !at)
+            continue;
+        bool ok = false;
+        const qreal value = at->text().toDouble(&ok);
+        if (!ok)
+            continue; // a row somebody typed nonsense into is left out, not guessed at
+        Guide g;
+        g.id = kind->data(Qt::UserRole).toInt();
+        g.vertical = kind->data(Qt::UserRole + 1).toBool();
+        g.at = m_editor->doc().fromRuler(value);
+        wanted.push_back(g);
+    }
+    m_editor->setGuides(wanted);
+    setHint(tr("Guides Manager — %1 guide(s) on this page").arg(wanted.size()));
+    return true;
 }
 
 // ----------------------------------------------------- status and hint bar ---
@@ -2452,6 +2841,7 @@ bool MainWindow::openFile(const QString &path)
     m_canvas->fitPage();
     updateTitle();
     noteRecent(path);
+    noteSession(path);
     setHint(warnings.isEmpty() ? tr("Opened %1").arg(QFileInfo(path).fileName())
                                : tr("Opened %1 — %2")
                                          .arg(QFileInfo(path).fileName(),
@@ -2475,6 +2865,7 @@ bool MainWindow::saveTo(const QString &path)
         m_recovery->clear(0);
     updateTitle();
     noteRecent(path);
+    noteSession(path);
     setHint(tr("Saved %1").arg(QFileInfo(path).fileName()));
     return true;
 }
@@ -2522,7 +2913,11 @@ bool MainWindow::exportPicture()
     }
     PictureExport::Options o = m_exportOptions;
     // The region the Export Overlay last defined is the Selected Area; with no
-    // overlay it is the page, which is also what the dialog opens on.
+    // overlay it is the page, which is also what the dialog opens on. The
+    // overlay wins over whatever the dialog was last left showing, because it
+    // is the one of the two you can see.
+    if (!d.exportOverlay.rect.isNull())
+        o.region = d.exportOverlay.rect;
     if (!o.region.isValid() || o.region.isEmpty())
         o.region = d.page()->rect();
 
@@ -3392,7 +3787,18 @@ void MainWindow::applyPreferences(const Prefs::Settings &s)
     syncToPreferences();
 }
 
-void MainWindow::setTheme(const QString &name)
+QString MainWindow::themeLabel(const QString &name)
+{
+    // Untranslated for the same reason every other menu label here is: they
+    // come from the spec.
+    for (const ThemeMode &m : kThemeModes) {
+        if (QLatin1String(m.pref) == name)
+            return QString::fromLatin1(m.label);
+    }
+    return name;
+}
+
+void MainWindow::applyTheme(const QString &name)
 {
     if (Prefs::current().theme != name) {
         Prefs::Settings s = Prefs::current();
@@ -3408,19 +3814,22 @@ void MainWindow::setTheme(const QString &name)
     Tokens::setTheme(Tokens::themeFromName(name));
     ModernStyle::reapply();
     syncAppearance();
+}
 
-    // The menu's own label, so the hint and the tick cannot say different
-    // things. Untranslated for the same reason every other menu label here is:
-    // they come from the spec.
-    QString label = name;
-    for (const ThemeMode &m : kThemeModes) {
-        if (QLatin1String(m.pref) == name)
-            label = QString::fromLatin1(m.label);
-    }
+void MainWindow::setTheme(const QString &name)
+{
+    applyTheme(name);
+    // The mode's home is the suite's file, so this is what moves the other
+    // seven applications (JAN-256). Through the follower rather than
+    // SuiteTheme::write directly, so that the change coming back through the
+    // watcher is recognised as ours and not reported as somebody else's.
+    m_suiteTheme->setMode(name);
+
     // "Follow desktop" on its own does not say what it followed, which is
     // exactly the complaint when the window stays grey. The Python suite puts
     // this in the item's tooltip; the hint bar is where this application
     // answers that kind of question.
+    const QString label = themeLabel(name);
     if (Tokens::theme() == Tokens::Theme::Desktop)
         setHint(tr("Appearance — %1, which is %2 just now")
                         .arg(label, Tokens::desktopIsDark() ? tr("dark") : tr("light")));
@@ -3620,8 +4029,73 @@ void MainWindow::rebuildRecentMenu()
     });
 }
 
+// ------------------------------------------- Restore Last Session, g. 16 ---
+
+QStringList MainWindow::sessionFiles() const
+{
+    return Session::load(Session::path()).documents;
+}
+
+void MainWindow::noteSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Session::note(path, Session::path());
+    updateSessionAction();
+}
+
+void MainWindow::forgetSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Session::forget(path, Session::path());
+    updateSessionAction();
+}
+
+void MainWindow::updateSessionAction()
+{
+    QAction *a = menuAction(QStringLiteral("File ▸ Restore Last Session"));
+    if (!a)
+        return;
+    const bool any = !sessionFiles().isEmpty();
+    a->setEnabled(any);
+    // The disabled item still has to say *why*, because a greyed item with no
+    // explanation is indistinguishable from one that is broken. §12.6's hint
+    // bar is where the window answers that everywhere else.
+    a->setStatusTip(any ? tr("Reopen the drawing you were last working on")
+                        : tr("Restore Last Session — there is no saved session yet"));
+}
+
+bool MainWindow::restoreLastSession()
+{
+    const QStringList documents = sessionFiles();
+    if (documents.isEmpty()) {
+        setHint(tr("There is no saved session to restore"));
+        return false;
+    }
+    if (!confirmDiscard())
+        return false;
+    // "This option opens the file you most recently saved" — the head of the
+    // list, which is what Session::note() keeps it sorted by. One document,
+    // not all of them: this window holds one drawing at a time, and the rest
+    // of the list is what File ▸ Open Recent ▸ is for.
+    const QString path = documents.first();
+    if (!openFile(path))
+        return false;
+    setHint(tr("Restored %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
 bool MainWindow::offerStartScreen()
 {
+    // Restoring is tried first and wins, because g. 16 is "instead of
+    // launching the Startup Assistant". An empty session falls through to the
+    // Assistant rather than leaving a blank window with nothing offered: the
+    // preference says what to do when there *is* something to restore, and
+    // answering it with silence when there is not would make a first run with
+    // the box ticked look like a failed launch.
+    if (Prefs::current().restoreLastSession && restoreLastSession())
+        return true;
     // The preference is tested here and not inside showStartScreen(), because
     // File ▸ Start Screen… is somebody asking for the Assistant and the one
     // person who most needs it to open is the one who turned it off and wants
@@ -3629,11 +4103,65 @@ bool MainWindow::offerStartScreen()
     return Prefs::current().showStartScreen && showStartScreen();
 }
 
+QVector<Templates::Entry> MainWindow::templates() const
+{
+    return Templates::all(Templates::directory());
+}
+
+bool MainWindow::newFromTemplate(const Templates::Entry &e)
+{
+    if (!confirmDiscard())
+        return false;
+    Document d;
+    QString error;
+    if (!Templates::document(e, &d, &error)) {
+        QMessageBox::critical(this, tr("Could not use template"), error);
+        return false;
+    }
+    // reset() with **no path**, which is the whole of what makes a template a
+    // template here: the window never adopts the file it came from, so Ctrl+S
+    // out of habit cannot write the drawing over the sample it was made from.
+    // Nor is it noted as a recent or a session document — nobody opened a
+    // drawing, they started one.
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    setHint(tr("New drawing from \"%1\"").arg(e.name));
+    updateTitle();
+    return true;
+}
+
+QString MainWindow::saveAsTemplate(const QString &name)
+{
+    QString wanted = name;
+    if (wanted.isEmpty()) {
+        // The document's own title, which is what the Assistant will show the
+        // row as. Suggested and not imposed: `untitled-1` is a fine file name
+        // and a useless thing to find in a template list.
+        wanted = textChooser(tr("Save As Template"), tr("Template name:"),
+                             m_editor->doc().title);
+        if (wanted.isEmpty())
+            return {};
+    }
+    QString error;
+    const QString path =
+            Templates::save(wanted, m_editor->doc(), Templates::directory(), &error);
+    if (path.isEmpty()) {
+        QMessageBox::critical(this, tr("Could not save template"), error);
+        return {};
+    }
+    // The document in the window is untouched — not renamed, not marked saved,
+    // not given the template's path. Saving a template is a copy out, and a
+    // drawing that came to look saved because a template was written from it
+    // is a drawing somebody will close without saving.
+    setHint(tr("Template \"%1\" saved").arg(QFileInfo(path).completeBaseName()));
+    return path;
+}
+
 bool MainWindow::showStartScreen()
 {
     const QString filter = QStringLiteral("%1 (*.jai)").arg(QString::fromUtf8(App::kName));
     StartScreen dlg(
-            recentFiles(),
+            recentFiles(), templates(),
             [this, filter] { return openChooser ? openChooser(tr("Open"), filter) : QString(); },
             Prefs::current().showStartScreen, this);
 
@@ -3657,6 +4185,8 @@ bool MainWindow::showStartScreen()
     case StartScreen::Choice::What::NewPage:
         newDocument(choice.page);
         return true;
+    case StartScreen::Choice::What::NewTemplate:
+        return newFromTemplate(choice.templ);
     case StartScreen::Choice::What::OpenFile:
         return openFile(choice.path);
     case StartScreen::Choice::What::ReadGuide:
@@ -3942,6 +4472,14 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // preferences" — the document-level row, the one showing when nothing is
     // selected.
     onClick(button("Options"), [this] { openPreferences(); });
+    // §7.1 #8's Overlays drop. Three-way, and it is the *same* state the
+    // standard toolbar's split control shows — one setting with two faces,
+    // not two settings to keep in step.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Overlays")))) {
+        drop->setCurrentText(overlayChoice());
+        connect(drop, &QComboBox::currentTextChanged, this,
+                [this](const QString &name) { setOverlayChoice(name); });
+    }
     // §7.1 #2 and §7.25 #14 — g. 20 reaches the drawing scale from the context
     // toolbar with the Pointer tool selected, and the Dimension row carries
     // the same button because a dimension line is what reads the scale back.

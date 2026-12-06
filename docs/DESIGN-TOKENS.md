@@ -264,26 +264,65 @@ own), and an icon on a **menu item or a tab** keeps its tones until it is next
 built, because a `QIcon` is a set of rendered pixmaps and only a toolbar button
 carries the icon id needed to re-render it.
 
-**Where the choice is kept, and the one place this build is still the odd one
-out.** The control is `View ▸ Appearance ▸ (Follow desktop, Light, Dark)`
-(UI-SPEC §3), with the same three modes on the Preferences dialog's
-**Appearance** page; both write the `theme` preference in our own
-`preferences.json` (`FORMATS.md` §25), and `--theme` overrides it for the run.
-The seven Python applications in the collection keep *their* copy somewhere
-else — `~/.local/share/justapps/theme.json`, `{"mode": "auto"|"light"|"dark"}`,
-one file for the whole suite — and this build neither reads nor writes it. So
-Jan can set the scheme in `just a... DRAWmaster` and this window will not have
-heard about it, which is not what "set it once" means to the person setting it.
+**Where the choice is kept: the suite's file, not ours.** The control is
+`View ▸ Appearance ▸ (Follow desktop, Light, Dark)` (UI-SPEC §3), with the same
+three modes on the Preferences dialog's **Appearance** page. Both write
+`~/.local/share/justapps/theme.json` — `{"mode": "auto"|"light"|"dark"}`, one
+file for all eight applications in the collection — because Jan sets the scheme
+once and expects every "just a…" window to follow, and a build that kept its
+own copy was the one window that did not (JAN-252, JAN-253, decided on
+JAN-256). `app/src/SuiteTheme.*` is all of it.
 
-Sharing that file is the obvious fix and is **not free**, which is why it is a
-decision recorded here and raised on JAN-253 rather than taken quietly: this
-build would be *writing* a file seven other applications watch; the `theme`
-preference would have to migrate out of `preferences.json` or become a shadow
-of the shared file, and `load(write(s)) == s` is a test; and following a change
-made by another application needs a `QFileSystemWatcher` on that path, because
-the only live signal this build has today is `ApplicationPaletteChange`, which
-says nothing about a *fixed* Light or Dark chosen elsewhere. None of that is
-hard; all of it is more than relabelling a menu.
+Four things about that are worth knowing before changing any of them.
+
+- **`auto` is our empty string.** The suite spells "follow the desktop"
+  `auto`; the `theme` preference and `--theme` spell it as the empty string,
+  which is the preference's default. The mapping is the one part that could go
+  wrong silently — their reader falls back to `auto` for anything it does not
+  recognise, so a bad spelling from us would quietly set the whole suite back
+  to following the desktop rather than failing. The bytes are therefore
+  checked, not just the round trip.
+- **It is their file, so it is resolved their way.** They expand
+  `~/.local/share/justapps/theme.json` literally and do not consult
+  `XDG_DATA_HOME`; resolving it through `QStandardPaths` would be more correct
+  in the abstract and would stop sharing the file on a machine that moves its
+  data root, which is the whole point of the change.
+  `GRAPHICARTIST_SUITE_THEME_FILE` points it elsewhere, which is what lets the
+  test drive this without setting the scheme of every window on the machine
+  running it.
+- **`preferences.json` keeps `theme` as the shared file's shadow.** Where the
+  shared file exists it wins; where it does not — a machine with no suite
+  installed — the preference is still the whole answer, so `load(write(s)) == s`
+  is still a test (`FORMATS.md` §25.2) and no migration was needed. Every
+  change that passes through the window writes both.
+- **Following a change made elsewhere is a file watch, not a palette event.**
+  `SuiteTheme::Follower` watches the path *and* its directory and re-watches on
+  every wake, for the same reason the suite's own `_ThemeFollower` does: the
+  file is replaced by write-to-temp-and-rename, so the inode being watched is
+  gone after the first change and a path watch alone follows exactly one and
+  then goes deaf. `ApplicationPaletteChange` cannot stand in for this — it says
+  nothing about a *fixed* Light or Dark chosen in another application, because
+  the desktop has not changed.
+
+**What sharing the mode does not fix.** Two things, both measured rather than
+assumed:
+
+- **The write reaches them at their next launch, not live.** JAN-256's card
+  said the seven applications watch this file; they do not. Each one's
+  `QFileSystemWatcher` is on the desktop *scheme* file —
+  `_ThemeFollower._rewatch` watches `theme_scheme_path()` and its directory,
+  and the only other watcher in the suite is `collectionofapps`' on
+  Documents and Pictures. So this build follows them within a frame, and they
+  follow this build when they next open. Making that symmetrical is a change in
+  their tree, not ours.
+- **"Follow desktop" still means two different things.** Sharing the *mode* is
+  not sharing the *palette*: the suite builds a QPalette from
+  `~/.local/state/caelestia/scheme.json` and this build takes
+  `QGuiApplication::palette()`, which in Jan's session comes from
+  `~/.config-ii/kdeglobals`. Measured on 2026-12-04, `Window` is `#0d0d0d`
+  there and `#1d2027` here — both matugen's output from the same wallpaper,
+  both dark, neither wrong, and not the same colours. That is the larger piece
+  of work JAN-256 called option B, and it is still open.
 
 ### 3.10 What keeps its own ink
 
@@ -422,7 +461,7 @@ here to keep in step with a PNG.
 
 | Token | px | Notes |
 | --- | --- | --- |
-| `--start-w` | 560 | Startup Assistant width |
+| `--start-w` | 840 | Startup Assistant width — three columns at 258px, which is the width a column had when there were two of them in 560 |
 | `--start-h` | 420 | Startup Assistant body height, below the banner |
 | `--help-w` | 920 | help window width |
 | `--help-h` | 840 | help window height |

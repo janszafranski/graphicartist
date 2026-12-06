@@ -31,8 +31,12 @@
  * part of the build or of `install.sh --check`: an unfinished P1 is the
  * expected state, not a broken checkout, and a gate wired into the build
  * would be a build that fails until the project is finished.
+ *
+ * Exit 3 means every box is ticked in the working tree but the ticks are not
+ * committed — see `uncommittedTicks()`.
  */
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -64,19 +68,53 @@ const CHAPTER = 'A';
  *  cannot be floated or saved as a layout" — which is honest today and a lie
  *  the moment this gate opens, since the gate opening is exactly that work
  *  landing. A row under the plain name still calling itself pre-release is
- *  the collision JAN-156 avoided wearing different clothes. */
+ *  the collision JAN-156 avoided wearing different clothes.
+ *
+ *  Step 4 is **not** `--restore-draw`, which is what this list used to say.
+ *  Jan hid the Python entry himself on JAN-252, by hand and before this card
+ *  existed (JAN-254), using the same two lines `--replace-draw` appends — so
+ *  `--restore-draw` does not reverse step 1, it reverses *Jan's* decision,
+ *  and it does not put the label back at all. Plain `./install.sh` is the
+ *  reversal: it rewrites the entry with the `(Qt preview)` label and leaves
+ *  draw.desktop alone, because the hide is only `--replace-draw`'s to touch.
+ *  Verified on the installed files, 5 Dec 2026. */
 const RENAME_STEPS = [
   {
     do: './install.sh --replace-draw',
-    why: 'this build takes the plain name. draw.desktop gets NoDisplay=true\nrather than being deleted, because it belongs to another repository.',
+    why: 'this build takes the plain name. The hide half is already a no-op —\ndraw.desktop has carried NoDisplay=true since JAN-252, and the Python\ninstaller preserves that stamp across reinstalls (JAN-254).',
   },
   {
     do: "edit DRAW_QT['desc'] in just-a-collection-of-apps",
     why: 'apps/collectionofapps/collectionofapps.py — drop "Pre-release" and\nthe two absent features it names. Its *label* needs nothing.',
   },
   { do: './install.sh --check', why: 'in both repositories.' },
-  { do: './install.sh --restore-draw', why: 'reverses step 1 exactly, if it turns out to have been early.' },
+  {
+    do: './install.sh',
+    why: 'puts the "(Qt preview)" label back, if step 1 turns out to have been\nearly. NOT --restore-draw: that un-hides the Python entry Jan asked to\nhide on JAN-252, which step 1 never touched.',
+  },
 ];
+
+/** Are the ticks this check just read *committed* ticks?
+ *
+ *  Reading the file on disk is right for "how is the frame doing" and wrong
+ *  for actioning a rename: P1's ticks arrive in a dirty tree hours before
+ *  they are a commit, and `--replace-draw` would promote a build whose
+ *  evidence can still be edited away. Measured on 5 Dec 2026, in exactly that
+ *  window: HEAD said 11 of 12 and the working tree said 12 of 12.
+ *
+ *  Returns the short HEAD the ticks are missing from, or false when the doc is
+ *  clean, or null when git cannot answer — a checkout without git, or a
+ *  tarball, is not a dirty tree and must not be reported as one. */
+function uncommittedTicks() {
+  const git = (...args) => {
+    const r = spawnSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  const dirty = git('status', '--porcelain', '--', DOC);
+  if (dirty === null) return null;
+  if (!dirty) return false;
+  return git('rev-parse', '--short', 'HEAD') || 'HEAD';
+}
 
 const text = readFileSync(resolve(ROOT, DOC), 'utf8');
 const lines = text.split('\n');
@@ -180,8 +218,22 @@ if (open.length) {
   process.exit(1);
 }
 
-console.log(`\nGate OPEN — chapter ${CHAPTER} is ticked through, so JAN-164 is actionable:`);
+const pendingAt = uncommittedTicks();
+if (pendingAt) {
+  console.log(
+    `\nGate OPEN in the working tree — but ${DOC} is not committed, so the\n` +
+      `last of these ticks is not in ${pendingAt} and can still be edited away.\n` +
+      `Commit the chapter and re-run this before actioning anything: a build\n` +
+      `promoted to the plain name on uncommitted evidence is JAN-156's\n` +
+      `collision with no record of why it was allowed.\n\n` +
+      `When that commit lands, the rename is:`
+  );
+} else {
+  console.log(`\nGate OPEN — chapter ${CHAPTER} is ticked through, so JAN-164 is actionable:`);
+}
 RENAME_STEPS.forEach((step, i) => {
   console.log(`\n  ${i + 1}. ${step.do}`);
   for (const l of step.why.split('\n')) console.log(`     ${l}`);
 });
+
+if (pendingAt) process.exit(3);
