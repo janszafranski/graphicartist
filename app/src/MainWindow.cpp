@@ -1015,9 +1015,10 @@ void MainWindow::wireMenus()
          }},
 
         // §H's warp (FORMATS §29). The three kinds and the two ways out. Each
-        // reports what it did to how many objects, because a warp put on a
-        // group or a picture does nothing at all and has to say so rather than
-        // leave someone clicking it again.
+        // reports what it did to how many objects, because a command that
+        // reached none of the selection has to say so rather than leave
+        // someone clicking it again — which is Convert Warp to Curves on a
+        // group or a picture, the one pair it still skips (§29.12).
         {"Format ▸ Warp ▸ Instant 3D", {}, [this] { warpSelection(Doc::Warp::Rotate); }},
         {"Format ▸ Warp ▸ Perspective", {}, [this] { warpSelection(Doc::Warp::Perspective); }},
         {"Format ▸ Warp ▸ Envelope", {}, [this] { warpSelection(Doc::Warp::Mesh); }},
@@ -1027,7 +1028,8 @@ void MainWindow::wireMenus()
              setHint(n ? tr("Convert Warp to Curves — %1 object(s) baked; the warped outline "
                             "is now the geometry")
                                  .arg(n)
-                       : tr("Convert Warp to Curves — select a warped object first"));
+                       : tr("Convert Warp to Curves — select a warped shape or text object; a "
+                            "group and a picture have no single outline to become curves"));
          }},
         {"Format ▸ Warp ▸ Reset Warp", {}, [this] { warpSelection(Doc::Warp::None); }},
 
@@ -5668,18 +5670,18 @@ const QVector<QPair<QString, Doc::Warp::Kind>> &warpKindChoices()
 void MainWindow::warpSelection(Doc::Warp::Kind kind)
 {
     if (m_editor->selection().isEmpty()) {
-        setHint(tr("Warp — select a shape or a text object first"));
+        setHint(tr("Warp — select an object first"));
         return;
     }
     const int took = m_editor->setWarpKind(kind);
     if (!took) {
-        // Nothing took it, and the two reasons are different: a group or a
-        // picture cannot be warped at all, and a reset with no warp on had
-        // nothing to undo.
+        // Nothing took it. Every type can be warped since FORMATS §§29.10 and
+        // 29.11, so what is left is an object with no inside to map — a locked
+        // one, or a zero-width one — and a reset with no warp on it to undo.
         setHint(kind == Doc::Warp::None
                         ? tr("Reset Warp — nothing selected is warped")
-                        : tr("Warp — this build warps shapes and text; a group or a picture "
-                             "cannot take one"));
+                        : tr("Warp — nothing selected has an area to map; a locked or "
+                             "zero-sized object cannot take one"));
         return;
     }
     QString name = tr("Reset Warp");
@@ -5766,7 +5768,9 @@ void MainWindow::wireWarpRow()
             setHint(baked ? tr("Convert Warp to Curves — %1 object(s) baked; the warp is now "
                                "the outline")
                                     .arg(baked)
-                          : tr("Convert Warp to Curves — select a warped object first"));
+                          : tr("Convert Warp to Curves — select a warped shape or text "
+                               "object; a group and a picture have no single outline to "
+                               "become curves"));
         });
     }
 }

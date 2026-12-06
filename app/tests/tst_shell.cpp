@@ -8397,13 +8397,30 @@ void ShellTest::theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn()
     QVERIFY2(!bar->control(QStringLiteral("Warp")),
              "the warped-object overlay stayed up with no warp on anything");
 
-    // And a group cannot take one, which is said rather than silently ignored.
+    // And a group takes one (FORMATS §29.10), which is what this case used to
+    // assert the opposite of. The warp lands on the *group* — not copied onto
+    // its children, which is the whole of why it can be one field — and the
+    // overlay comes up for it like any other warped object.
     const int second = drawARectangle(QRectF(500, 140, 120, 120));
     ed->setSelection({id, second});
     ed->groupSelection();
+    const int groupId = ed->selection().value(0);
+    QVERIFY(groupId);
     qApp->processEvents();
     m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Perspective"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), groupId)->warp.kind, Doc::Warp::Perspective);
+    QCOMPARE(Doc::find(ed->doc(), id)->warp.kind, Doc::Warp::None);
+    QVERIFY2(m_w->contextToolbar()->control(QStringLiteral("Warp")),
+             "the warped-object overlay did not come up for a warped group");
+
+    // Convert Warp to Curves is the one command it is still outside, and the
+    // hint says which rather than doing nothing quietly (§29.12). The warp is
+    // left live, which is what every warp is until this command is used.
+    m_w->menuAction(QStringLiteral("Format ▸ Warp ▸ Convert Warp to Curves"))->trigger();
+    qApp->processEvents();
     QVERIFY2(m_w->hintText().contains(QStringLiteral("group")), qPrintable(m_w->hintText()));
+    QVERIFY(Doc::warpActive(Doc::find(ed->doc(), groupId)->warp));
 }
 
 void ShellTest::aWarpHandleIsWhereItIsDrawnAndOneDragIsOneUndoEntry()

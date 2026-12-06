@@ -1099,22 +1099,14 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         break;
     }
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
-    if (o.contains(QStringLiteral("warp"))) {
+    // §H's warp, on any node type (FORMATS §§29.9–29.11). Read with no check
+    // on the type: a group threads its warp down to its children and a
+    // picture's pixels go through the mapping with its frame, so there is no
+    // longer a type whose warp this reader has to drop. A file written by the
+    // build that *did* drop them reads back identically — the field it refused
+    // was never written.
+    if (o.contains(QStringLiteral("warp")))
         n.warp = warpFrom(o.value(QStringLiteral("warp")).toObject());
-        // A warp on a type this build cannot warp is dropped and said, not
-        // half-applied: a group's would need its box threaded down to every
-        // child and a picture's would need its *pixels* mesh-drawn, and a
-        // picture whose frame warped while its photograph stayed rectangular
-        // is worse than one that did not warp at all (FORMATS §29.6).
-        if (n.warp.kind != Doc::Warp::None && !Doc::warpSupported(n.type)) {
-            if (warnings) {
-                warnings->append(QStringLiteral("a warp on a %1 was dropped; this build warps "
-                                                "shapes and text")
-                                         .arg(Doc::nodeTypeName(n.type)));
-            }
-            n.warp = Doc::Warp();
-        }
-    }
     n.effects = effectsFrom(o.value(QStringLiteral("effects")).toArray(), warnings);
     n.style = o.value(QStringLiteral("style")).toString();
     n.tween = o.value(QStringLiteral("tween")).toBool(true);

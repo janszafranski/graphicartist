@@ -1254,17 +1254,24 @@ QVector<QPointF> CanvasView::warpHandles() const
         return {};
     const Node *n = Doc::find(m_editor->doc(), id);
     const QTransform toScreen = Geom::mul(m_vp.matrix(), worldTransform(m_editor->doc(), id));
+    // A control point is a position in the node's own local space — and if a
+    // group above it is warped, that position is itself mapped on the way out
+    // (FORMATS §29.10). Without this the handles of an object inside a warped
+    // group would sit where the object is not, which is the one thing §29.8
+    // says must not be expressible.
+    const Doc::WarpChain above = Doc::warpChainFor(m_editor->doc(), id);
+    const auto screen = [&](QPointF p) { return toScreen.map(above.map(p)); };
     QVector<QPointF> out;
     if (n->warp.kind == Doc::Warp::Rotate) {
         // Instant 3D has no control points — its corners are *computed* from
         // its angles, so a handle on one would be claiming the object is
         // somewhere the projection says it is not. What it has instead is one
         // grip at the centre: drag it to turn the object in space.
-        out.push_back(toScreen.map(n->warp.box.center()));
+        out.push_back(screen(n->warp.box.center()));
         return out;
     }
     for (const QPointF &pt : n->warp.pts)
-        out.push_back(toScreen.map(pt));
+        out.push_back(screen(pt));
     return out;
 }
 
@@ -2125,7 +2132,12 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
                         .inverted(&ok);
         if (!ok)
             return;
-        m_editor->moveWarpPoint(m_warpNode, m_warpIndex, toLocal.map(pos));
+        // Back through whatever a warped group above it put the handle through,
+        // so the point lands under the pointer rather than under where the
+        // pointer would have been without that group's warp. One function and
+        // its inverse, so the paint and the drag cannot disagree.
+        const Doc::WarpChain above = Doc::warpChainFor(m_editor->doc(), m_warpNode);
+        m_editor->moveWarpPoint(m_warpNode, m_warpIndex, above.unmap(toLocal.map(pos)));
         update();
         return;
     }

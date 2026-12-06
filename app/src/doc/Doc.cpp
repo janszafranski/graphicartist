@@ -82,12 +82,6 @@ bool canHoldShapeText(const Node &n)
     return false;
 }
 
-bool warpSupported(NodeType t)
-{
-    return t == NodeType::Rect || t == NodeType::Ellipse || t == NodeType::Line
-            || t == NodeType::Path || t == NodeType::Text;
-}
-
 // ------------------------------------------------------------------ paint ---
 
 bool Stop::operator==(const Stop &o) const
@@ -1510,6 +1504,16 @@ QRectF Node::localBounds() const
         // marquee the wrong box.
         for (const Node &s : blendSteps(*this))
             add(s);
+        // §H's warp on a group (FORMATS §29.10). The children do not know
+        // about it — their own bounds are measured in their own space, which is
+        // the whole point of conjugating the mapping — so the group is where
+        // the box they make goes through it. The *outline* of that box, not the
+        // box: a transformed rectangle is not where a warped one lands.
+        if (warpActive(warp) && !box.isNull()) {
+            QPainterPath outline;
+            outline.addRect(box);
+            return warpPath(outline, warp).boundingRect();
+        }
         return box;
     }
     // A warped object's bounds are its warped outline's, whatever its type: the
@@ -2016,12 +2020,34 @@ QTransform worldTransform(const Document &d, int id)
     return Geom::mul(parentTransform(d, id), n->t);
 }
 
+WarpChain warpChainFor(const Document &d, int id)
+{
+    const NodeRef r = locate(d, id);
+    if (!r.isValid())
+        return WarpChain();
+
+    WarpChain chain;
+    const QVector<Node> *level =
+            &(r.master ? d.masters : d.pages).at(r.page).layers.at(r.layer).children;
+    for (int i = 0; i < r.path.size() - 1; ++i) {
+        const Node &n = level->at(r.path.at(i));
+        // The child's own transform is what the level above it is conjugated
+        // through, which is why this walks pairs rather than nodes.
+        chain = chain.with(n.warp, n.children.at(r.path.at(i + 1)).t);
+        level = &n.children;
+    }
+    return chain;
+}
+
 QRectF worldBounds(const Document &d, int id)
 {
     const Node *n = find(d, id);
     if (!n)
         return QRectF();
-    return worldTransform(d, id).mapRect(n->localBounds());
+    // Through the ancestors' warps first: a child of a warped group is drawn
+    // where the mapping puts it, and a selection frame or a marquee measured
+    // from the unwarped box would sit clear of the artwork (§29.10).
+    return worldTransform(d, id).mapRect(warpChainFor(d, id).mapRect(n->localBounds()));
 }
 
 QRectF worldBounds(const Document &d, const QVector<int> &ids)

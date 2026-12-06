@@ -547,6 +547,9 @@ private slots:
     void aWarpIsAFieldAndNotABakeUntilYouBakeIt();
     void aWarpedObjectIsWarpedEverywhereItIsAsked();
     void warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid();
+    void aGroupsWarpReachesEveryChildAndNests();
+    void aWarpedPicturesPixelsGoThroughTheMappingToo();
+    void aWarpedLineIsInkedWhereTheWarpPutIt();
 
     // -------------------------------------------------------- animation ---
     void everyEasingPresetRampsFromZeroToOne();
@@ -10423,12 +10426,11 @@ void EngineTest::warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid()
     QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"warp\""),
              "an ordinary drawing wrote a warp field");
 
-    // A warp on a group or a picture is dropped on the way in and said, not
-    // half-applied: this build warps what is made of one outline, and a
-    // picture whose frame warped while its photograph stayed rectangular would
-    // be worse than one that did not warp (FORMATS §29.6).
-    QVERIFY(!Doc::warpSupported(NodeType::Group));
-    QVERIFY(!Doc::warpSupported(NodeType::Picture));
+    // A group takes one too, and it is the type the reader used to drop
+    // (FORMATS §§29.6, 29.10). The Editor accepts it, the box it measures is
+    // the children's own union, and the file carries it back unchanged with
+    // nothing said — a warning here would now be a warning about a feature
+    // that works.
     Editor grouped;
     const int a = grouped.addNode(rect(0, 0, 50, 50), QStringLiteral("A"));
     const int b = grouped.addNode(rect(80, 0, 50, 50), QStringLiteral("B"));
@@ -10436,23 +10438,279 @@ void EngineTest::warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid()
     grouped.groupSelection();
     const int groupId = grouped.selection().value(0);
     QVERIFY(groupId);
-    // Put one there by hand, the way an edited file carries one: the Editor
-    // itself refuses, which is the other half of the same rule.
     grouped.setSelection({groupId});
-    QCOMPARE(grouped.setWarpKind(Doc::Warp::Perspective), 0);
+    QCOMPARE(grouped.setWarpKind(Doc::Warp::Perspective), 1);
+    QCOMPARE(find(grouped.doc(), groupId)->warp.box, QRectF(0, 0, 130, 50));
+    grouped.moveWarpPoint(groupId, 0, QPointF(30, -10));
 
-    Document hand = grouped.doc();
-    Node *g = find(hand, groupId);
-    QVERIFY(g);
-    g->warp.kind = Doc::Warp::Perspective;
-    g->warp.box = QRectF(0, 0, 130, 50);
-    g->warp.pts = {QPointF(0, 0), QPointF(130, 0), QPointF(130, 50), QPointF(0, 50)};
     Document reread;
     warnings.clear();
-    QVERIFY(Jai::read(Jai::write(hand, {}), &reread, nullptr, &error, &warnings));
-    QCOMPARE(find(reread, groupId)->warp.kind, Doc::Warp::None);
-    QVERIFY2(warnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warp on a group")),
-             qPrintable(warnings.join(QStringLiteral(" | "))));
+    QVERIFY(Jai::read(Jai::write(grouped.doc(), {}), &reread, nullptr, &error, &warnings));
+    QCOMPARE(find(reread, groupId)->warp, find(grouped.doc(), groupId)->warp);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+
+    // And a picture, the other type that used to be refused: its *pixels* go
+    // through the mapping with its frame (§29.11), so there is nothing left
+    // for the reader to protect anyone from.
+    Editor photo;
+    Document withPic = Document::blank();
+    QImage src(8, 8, QImage::Format_ARGB32);
+    src.fill(Qt::blue);
+    Node pn;
+    pn.id = withPic.takeId();
+    pn.type = NodeType::Picture;
+    pn.w = 80;
+    pn.h = 60;
+    pn.pic.pixelSize = src.size();
+    pn.pic.asset = Raster::storeImage(&withPic, src);
+    withPic.pages[0].layers[0].children.push_back(pn);
+    photo.reset(withPic);
+    photo.setSelection({pn.id});
+    QCOMPARE(photo.setWarpKind(Doc::Warp::Rotate), 1);
+    photo.setWarpRotation(0, 40, 0);
+
+    Document picBack;
+    warnings.clear();
+    QVERIFY(Jai::read(Jai::write(photo.doc(), {}), &picBack, nullptr, &error, &warnings));
+    QCOMPARE(find(picBack, pn.id)->warp, find(photo.doc(), pn.id)->warp);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+
+    // Convert Warp to Curves is the one command those two are still outside,
+    // and for a reason about curves rather than warps: there is no single
+    // `cmds` list a group or a photograph could become (§29.12). It skips them
+    // and leaves the warp live, which is what a warp is anyway.
+    grouped.setSelection({groupId});
+    QCOMPARE(grouped.bakeWarp(), 0);
+    QVERIFY(Doc::warpActive(find(grouped.doc(), groupId)->warp));
+    photo.setSelection({pn.id});
+    QCOMPARE(photo.bakeWarp(), 0);
+    QVERIFY(Doc::warpActive(find(photo.doc(), pn.id)->warp));
+}
+
+void EngineTest::aGroupsWarpReachesEveryChildAndNests()
+{
+    // FORMATS §29.10. A group has no outline of its own, so its warp is
+    // carried down to each child conjugated by that child's transform — and
+    // the whole of this case is that every consumer of an outline sees it.
+    Editor ed;
+    const int a = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("A"));
+    const int b = ed.addNode(rect(100, 0, 100, 100), QStringLiteral("B"));
+    ed.setSelection({a, b});
+    ed.groupSelection();
+    const int g = ed.selection().value(0);
+    QVERIFY(g);
+
+    // A free perspective that pulls the top-left corner right and up. The
+    // children do not change at all: a warp is a field, not a bake, and that
+    // is as true of a group's as of a rectangle's.
+    const QByteArray childrenBefore = Jai::write(ed.doc(), {});
+    ed.setSelection({g});
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Perspective), 1);
+    QCOMPARE(find(ed.doc(), g)->warp.box, QRectF(0, 0, 200, 100));
+    QVERIFY(ed.moveWarpPoint(g, 0, QPointF(60, -40)));
+    for (int id : {a, b}) {
+        const Node *child = find(ed.doc(), id);
+        QCOMPARE(child->warp.kind, Doc::Warp::None);
+        QCOMPARE(child->w, 100.0);
+    }
+    QCOMPARE(ed.setWarpKind(Doc::Warp::None), 1);
+    QCOMPARE(Jai::write(ed.doc(), {}), childrenBefore);
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Perspective), 1);
+    QVERIFY(ed.moveWarpPoint(g, 0, QPointF(60, -40)));
+
+    // Bounds: the group reports where the mapping put its children, so a
+    // selection frame drawn from it lands on the artwork. The dragged corner
+    // is above the box the children make, and the box has to follow it.
+    const QRectF box = Doc::worldBounds(ed.doc(), g);
+    QVERIFY2(box.top() < -30, qPrintable(QStringLiteral("group bounds ignored the warp: %1")
+                                                 .arg(box.top())));
+
+    // The chain itself, which is what the renderer and the hit test ask: it is
+    // in the *child's* own space, so the child's top-left — its own (0,0) —
+    // comes out where the group's corner was dragged to.
+    const Doc::WarpChain chain = Doc::warpChainFor(ed.doc(), a);
+    QVERIFY(!chain.isEmpty());
+    QVERIFY2(nearly(chain.map(QPointF(0, 0)), QPointF(60, -40), 0.01),
+             qPrintable(QStringLiteral("%1,%2").arg(chain.map(QPointF(0, 0)).x())
+                                .arg(chain.map(QPointF(0, 0)).y())));
+    // And B, which sits 100 to the right in the group's space, is mapped by
+    // the same field without knowing anything about it: its own (0,0) is the
+    // group's (100,0), and a perspective leaves the top edge straight, so it
+    // lands a measurable way above the line it was on.
+    const Doc::WarpChain far = Doc::warpChainFor(ed.doc(), b);
+    QVERIFY2(far.map(QPointF(0, 0)).y() < -10,
+             "the second child was left behind by the group's warp");
+
+    // Hit-testing: the corner the warp emptied is no longer the group, and the
+    // place it was dragged to is. Both go through the same chain the paint
+    // does, which is the property that cannot be got by drawing alone.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(5, 5), 2, 1), 0);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(62, -36), 2, 1), g);
+    // Entering the group resolves to the child that is actually drawn there.
+    QCOMPARE(Scene::hitTestInGroup(ed.doc(), g, QPointF(62, -36), 2, 1), a);
+
+    // Nesting is one more level and not a special case: an inner group with a
+    // warp of its own composes with the outer one, and the inner child feels
+    // both. The identity check is the useful one — an inner warp that is the
+    // identity must leave the outer one's answer exactly alone, which is what
+    // proves the two are composed rather than one replacing the other.
+    const int c = ed.addNode(rect(0, 200, 100, 100), QStringLiteral("C"));
+    ed.setSelection({g, c});
+    ed.groupSelection();
+    const int outer = ed.selection().value(0);
+    QVERIFY(outer && outer != g);
+    const QPointF composedBefore = Doc::warpChainFor(ed.doc(), a).map(QPointF(0, 0));
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Mesh), 1); // the lattice: the identity
+    const Doc::WarpChain nested = Doc::warpChainFor(ed.doc(), a);
+    QCOMPARE(nested.levels.size(), 2);
+    QVERIFY2(nearly(nested.map(QPointF(0, 0)), composedBefore, 1e-6),
+             qPrintable(QStringLiteral("an identity envelope above a warped group moved the "
+                                       "artwork: %1,%2 not %3,%4")
+                                .arg(nested.map(QPointF(0, 0)).x())
+                                .arg(nested.map(QPointF(0, 0)).y())
+                                .arg(composedBefore.x())
+                                .arg(composedBefore.y())));
+
+    // Now bend the outer one, and the inner warp is still underneath it.
+    QCOMPARE(ed.applyWarpPreset(QStringLiteral("Arch")), 1);
+    QVERIFY2(!nearly(Doc::warpChainFor(ed.doc(), a).map(QPointF(50, 50)),
+                     nested.map(QPointF(50, 50)), 0.5),
+             "the outer envelope did not reach the grandchild");
+
+    // The SVG writer: a `<g>` cannot carry a projective transform either, so
+    // what comes out is the children already mapped. A `<rect>` anywhere in
+    // the file would be a rectangle written in a place the warp took it away
+    // from — which is the same claim §H's own box makes for a shape, asked of
+    // a group (§29.10).
+    QStringList svgWarnings;
+    const QByteArray svg = Svg::write(ed.doc(), &svgWarnings);
+    QVERIFY2(!svg.contains("<rect"), svg.left(600).constData());
+    QVERIFY(svg.contains("<path"));
+}
+
+void EngineTest::aWarpedPicturesPixelsGoThroughTheMappingToo()
+{
+    // FORMATS §29.11, and the reason a picture used to be refused a warp: a
+    // frame that warped while the photograph inside it stayed rectangular
+    // would be worse than one that did not warp at all.
+    Document d = Document::blank();
+    QImage src(32, 32, QImage::Format_ARGB32);
+    src.fill(Qt::black);
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 100;
+    n.h = 100;
+    n.t = Geom::translate(20, 20);
+    n.pic.pixelSize = src.size();
+    n.pic.asset = Raster::storeImage(&d, src);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    const auto black = [](const Document &doc, QPointF at) {
+        Raster::clearCache();
+        QImage img(200, 200, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        Scene::paintArtwork(&p, doc, QTransform());
+        p.end();
+        return qGray(img.pixel(int(at.x()), int(at.y()))) < 128;
+    };
+
+    // Unwarped, the frame is full of pixels and nothing is outside it.
+    QVERIFY(black(d, QPointF(70, 70)));
+    QVERIFY(!black(d, QPointF(10, 10)));
+
+    // An envelope that lifts the top edge. The pixels have to leave the frame
+    // with it: the point the arch pulled the image up to is now inked, and the
+    // corner it pulled it away from is not.
+    Node &pic = d.pages[0].layers[0].children[0];
+    pic.warp.kind = Doc::Warp::Mesh;
+    pic.warp.box = QRectF(0, 0, 100, 100);
+    pic.warp.pts = Doc::meshPreset(QStringLiteral("Arch"), pic.warp.box);
+    pic.warp.preset = QStringLiteral("Arch");
+    QVERIFY(Doc::warpActive(pic.warp));
+    QVERIFY2(black(d, QPointF(70, 10)),
+             "an arched picture left its pixels behind in the frame");
+
+    // A perspective is the other half of the same claim, and it is the one
+    // that goes through a single projective transform rather than cell by
+    // cell — so it is worth asking separately that it arrives.
+    pic.warp = Doc::Warp();
+    pic.warp.kind = Doc::Warp::Perspective;
+    pic.warp.box = QRectF(0, 0, 100, 100);
+    pic.warp.pts = {QPointF(0, -60), QPointF(100, 0), QPointF(100, 100), QPointF(0, 100)};
+    Doc::WarpChain only;
+    only = only.with(pic.warp);
+    QTransform one;
+    QVERIFY2(Doc::warpChainTransform(only, &one),
+             "a perspective chain should be one matrix, not a mesh");
+    QVERIFY(black(d, QPointF(25, 5)));
+
+    // The frame follows the pixels, because both are the same mapping: the
+    // outline is where hit-testing and the selection frame read it from.
+    QCOMPARE(Scene::hitTest(d, QPointF(25, 5), 2, 1), n.id);
+
+    // Neither exporter can say "warp" at all, so both write the *result* and
+    // say so rather than writing a photograph that stayed rectangular inside a
+    // frame that did not. SVG gets one `<image>` at the **warped** bounds —
+    // the frame is 100 tall and the warp lifts a corner 60 above it, so a
+    // height of 100 would be the unwarped frame getting out.
+    QStringList svgWarnings;
+    const QByteArray svg = Svg::write(d, &svgWarnings);
+    QVERIFY(svg.contains("<image"));
+    QVERIFY2(svg.contains("height=\"160\""), svg.left(400).constData());
+    QVERIFY2(svgWarnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warped picture")),
+             qPrintable(svgWarnings.join(QStringLiteral(" | "))));
+
+    // And the EPS, which has the same gap for the same reason — `concat` is
+    // affine. Its image goes in at the warped bounds too, so the translate
+    // that puts it there is in the file.
+    QStringList epsWarnings;
+    const QByteArray eps = Eps::write(d, QRectF(), &epsWarnings);
+    QVERIFY(eps.contains("image"));
+    QVERIFY2(epsWarnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warped picture")),
+             qPrintable(epsWarnings.join(QStringLiteral(" | "))));
+}
+
+void EngineTest::aWarpedLineIsInkedWhereTheWarpPutIt()
+{
+    // A line is the one type the renderer had a shortcut for — two points and
+    // `drawLine` — and the shortcut went round the warp: the bounds, the hit
+    // test and the exporters all read `path()` and saw the warped segment
+    // while the pen drew the unwarped one.
+    Document d = Document::blank();
+    Node line;
+    line.id = d.takeId();
+    line.type = NodeType::Line;
+    line.p1 = QPointF(0, 0);
+    line.p2 = QPointF(100, 0);
+    line.t = Geom::translate(50, 100);
+    line.stroke.width = 6;
+    line.stroke.paint = Paint::solid(Qt::black);
+    line.fill = Paint::none();
+    line.warp.kind = Doc::Warp::Perspective;
+    line.warp.box = QRectF(0, -3, 100, 6);
+    // The whole segment slid 60 down: nothing of it is left on its own row.
+    line.warp.pts = {QPointF(0, 57), QPointF(100, 57), QPointF(100, 63), QPointF(0, 63)};
+    d.pages[0].layers[0].children.push_back(line);
+
+    QImage img(200, 200, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintArtwork(&p, d, QTransform());
+    p.end();
+
+    const auto inkedRow = [&img](int y) {
+        for (int x = 0; x < img.width(); ++x) {
+            if (qGray(img.pixel(x, y)) < 128)
+                return true;
+        }
+        return false;
+    };
+    QVERIFY2(inkedRow(160), "a warped line was not drawn where the warp put it");
+    QVERIFY2(!inkedRow(100), "a warped line was still drawn on its unwarped row");
 }
 
 // -------------------------------------------------------------- animation ---

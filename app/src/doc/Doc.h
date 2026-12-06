@@ -33,16 +33,6 @@ enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group };
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
 
-/** Whether §H's warp means anything on this type: every shape and text, which
- *  is everything whose appearance *is* its outline.
- *
- *  Not a group and not a picture, and both for the same reason — their
- *  appearance is more than one path. A group would need its own box threaded
- *  down to each child, and a picture's *pixels* would need mesh-drawing;
- *  warping a picture's frame alone would leave the photograph inside it
- *  rectangular, which is worse than not warping it (FORMATS §29.6). */
-bool warpSupported(NodeType t);
-
 struct Node;
 
 /** Whether @a n can be the container shape text flows inside (p. 61): a shape
@@ -1558,6 +1548,16 @@ QTransform parentTransform(const Document &d, int id);
 
 /** The node's own transform concatenated with every ancestor's. */
 QTransform worldTransform(const Document &d, int id);
+
+/** §H's warp on every ancestor group of @a id, conjugated into @a id's own
+ *  local space (FORMATS §29.10). Empty when nothing above it is warped, which
+ *  is the usual case and costs a walk of the path.
+ *
+ *  Why this and not a flag on the node: a child of a warped group is *drawn*
+ *  somewhere its own geometry does not say, so the renderer, hit-testing, the
+ *  selection frame and both exporters each need the mapping — and the node
+ *  itself cannot know it, because it does not know its parents. */
+WarpChain warpChainFor(const Document &d, int id);
 
 /** Axis-aligned world bounds of one node, stroke excluded. */
 QRectF worldBounds(const Document &d, int id);

@@ -296,7 +296,11 @@ public:
     // Every one of these edits `Node::warp` and nothing else — the geometry
     // beside it is untouched, which is what makes Reset Warp a one-field edit
     // and what makes a 3D rotation cost four numbers rather than a new outline.
-    // Only a shape or a text object can take one (Doc::warpSupported).
+    // Every object type can take one: a group threads its warp down to its
+    // children through a Doc::WarpChain and a picture's pixels go through the
+    // mapping with its frame (FORMATS §§29.10, 29.11). Convert Warp to Curves
+    // is the one command here those two are still outside, and bakeWarp() says
+    // why.
 
     /** Put a warp of @a kind on the selection, measured against each object's
      *  own unwarped bounds. `None` takes it off — the menu's Reset Warp.
@@ -336,12 +340,25 @@ public:
      *  own geometry and the warp is gone — the one command here that changes
      *  the drawing rather than a field. A text object stops being text, which
      *  is why it is a command and not something that happens quietly.
+     *
+     *  A **group and a picture are skipped**, and this is the one place the old
+     *  §29.6 line survives — for a reason that is about curves rather than
+     *  about warps. The command's output is one `cmds` list, and a group's
+     *  appearance is many while a picture's is pixels: there is nothing for
+     *  either to become. Their warps stay live, which costs nothing, since live
+     *  is what every warp is until this command is used (FORMATS §29.12).
+     *
      *  Returns how many objects were baked. */
     int bakeWarp();
 
-    /** The first selected object a warp can go on, or null. The §8 row and the
-     *  canvas handles read its `warp` — so they show the object's own warp
-     *  rather than the last one the row was set to. */
+    /** The first selected object, or null — every type can take a warp since
+     *  FORMATS §§29.10 and 29.11. The §8 row and the canvas handles read its
+     *  `warp`, so they show the object's own warp rather than the last one the
+     *  row was set to.
+     *
+     *  Still its own function, and still named for what it is for: the row has
+     *  to read *one* object's warp, and "the first of the selection" is the
+     *  rule it reads it by. */
     const Doc::Node *selectedWarpable() const;
 
     // ---------------------------------------------------------- stencils ---

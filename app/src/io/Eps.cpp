@@ -20,6 +20,12 @@ using namespace Doc;
 
 constexpr qreal kPtPerPx = 72.0 / 96.0;
 
+/** How many pixels a document unit becomes when a warped picture has to be
+ *  pre-warped into one image (FORMATS §29.11). Two, the same as the SVG
+ *  writer's photo-brush tone: enough that the warp's own resampling is not
+ *  what you see, and not so much that one photograph doubles the file. */
+constexpr qreal kWarpResolution = 2.0;
+
 QByteArray num(qreal v)
 {
     // Six significant figures is a tenth of a micron at this scale and keeps
@@ -279,13 +285,27 @@ struct Writer
         body += colour(n.stroke.paint.effective()) + pathOps(t.map(local)) + "fill\n";
     }
 
-    void paintPicture(const Node &n, const QTransform &t)
+    /** A picture's pixels. @a mapping is §H's whole warp on it — its own and
+     *  any inherited from a group — and when there is one the pixels are
+     *  pre-warped, because `concat` is affine and PostScript has no projective
+     *  transform and no patch to put a photograph through (FORMATS §29.11).
+     *  The same answer SVG gives, for the same reason, and said the same way. */
+    void paintPicture(const Node &n, const QTransform &t, const Doc::WarpChain &mapping)
     {
-        const QImage img = Raster::processed(doc, n.pic, QSizeF(n.w, n.h)).convertToFormat(
-                QImage::Format_RGB888);
-        if (img.isNull() || n.w <= 0 || n.h <= 0)
+        const QRectF frame(0, 0, n.w, n.h);
+        QRectF at = frame;
+        QImage pixels = Raster::processed(doc, n.pic, frame.size());
+        if (!mapping.isEmpty()) {
+            pixels = Doc::warpedImage(pixels, frame, mapping, kWarpResolution, &at);
+            say(QStringLiteral("a warped picture was written as its warped pixels at %1× "
+                               "document resolution: PostScript's concat is affine, so there "
+                               "is no way to say either kind of warp to it")
+                        .arg(kWarpResolution));
+        }
+        const QImage img = pixels.convertToFormat(QImage::Format_RGB888);
+        if (img.isNull() || at.width() <= 0 || at.height() <= 0)
             return;
-        if (img.hasAlphaChannel() || !n.pic.mask.isEmpty() || n.pic.feather > 0)
+        if (pixels.hasAlphaChannel() || !n.pic.mask.isEmpty() || n.pic.feather > 0)
             say(QStringLiteral("a picture's transparency was written opaque: PostScript images "
                                "have no alpha"));
 
@@ -300,7 +320,9 @@ struct Writer
         // any rotation come out right without a second calculation.
         body += "gsave\n[" + num(t.m11()) + ' ' + num(t.m12()) + ' ' + num(t.m21()) + ' '
                 + num(t.m22()) + ' ' + num(t.dx()) + ' ' + num(t.dy()) + "] concat\n";
-        body += num(n.w) + ' ' + num(n.h) + " scale\n";
+        if (at.topLeft() != QPointF(0, 0))
+            body += pt(at.topLeft()) + " translate\n";
+        body += num(at.width()) + ' ' + num(at.height()) + " scale\n";
         body += "/DeviceRGB setcolorspace\n";
         body += "<< /ImageType 1 /Width " + QByteArray::number(img.width()) + " /Height "
                 + QByteArray::number(img.height())
@@ -312,7 +334,8 @@ struct Writer
         body += "grestore\n";
     }
 
-    void node(const Node &n, const QTransform &parent)
+    void node(const Node &n, const QTransform &parent,
+              const Doc::WarpChain &chain = Doc::WarpChain())
     {
         if (!n.visible)
             return;
@@ -327,7 +350,7 @@ struct Writer
             say(QStringLiteral("PostScript has no transparency: partly transparent objects were "
                                "written opaque"));
 
-        const QPainterPath clip = n.clipPath();
+        const QPainterPath clip = chain.map(n.clipPath());
         const bool clipped = !clip.isEmpty();
         if (clipped)
             body += "gsave\n" + pathOps(t.map(clip)) + "clip\n";
@@ -335,20 +358,21 @@ struct Writer
         if (n.type == NodeType::Group) {
             // §H: a blend's steps are written like any other object. Walking
             // `children` alone would put the two ends of a blend in the file
-            // and nothing in between.
+            // and nothing in between. The group's own warp goes down the chain
+            // with them, exactly as it does in the renderer (§29.10).
             if (n.isBlend()) {
                 for (const Node &c : Doc::blendPaintList(n))
-                    node(c, t);
+                    node(c, t, chain.with(n.warp, c.t));
             } else {
                 for (const Node &c : n.children)
-                    node(c, t);
+                    node(c, t, chain.with(n.warp, c.t));
             }
         } else if (n.type == NodeType::Picture) {
-            paintPicture(n, t);
+            paintPicture(n, t, chain.with(n.warp));
         } else {
-            const QPainterPath local = n.path();
+            const QPainterPath local = chain.map(n.path());
             const QPainterPath world = t.map(local);
-            paintFill(n, world, n.localBounds(), t);
+            paintFill(n, world, chain.mapRect(n.localBounds()), t);
             // §D's brush or §C's profile: ink where the pen would have gone,
             // never both (FORMATS §35.5).
             const QPainterPath ink = Scene::strokeInk(n, local, doc);

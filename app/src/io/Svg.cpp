@@ -922,7 +922,59 @@ QStringList writeFilter(QXmlStreamWriter *w, const QString &id, const QVector<Fx
 }
 
 void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc,
-               QStringList *warnings)
+               QStringList *warnings, const Doc::WarpChain &chain = Doc::WarpChain());
+
+/** A warped picture's pixels, pre-warped into one image (FORMATS §29.11).
+ *
+ *  SVG 1.1 has neither a projective transform nor a patch, so there is no
+ *  `transform` attribute that puts a photograph through either kind of warp.
+ *  The honest degradation is therefore the *result*: the pixels are drawn
+ *  through the mapping here and written as one image at the warped frame's
+ *  bounds. Nothing visible is lost — what is lost is the warp itself, which
+ *  the file could not have carried in any form, and that is said in
+ *  @a warnings and in docs/IO-NOTES.md rather than left for the reader to
+ *  notice.
+ *
+ *  The same answer, for the same reason, as §30.10's photo brush tone: when a
+ *  thing genuinely is pixels, write the pixels and say at what resolution. */
+void writeWarpedImage(QXmlStreamWriter *w, const Node &n, const QString &id,
+                      const Document *doc, const Doc::WarpChain &mapping,
+                      QStringList *warnings)
+{
+    const QRectF frame(0, 0, n.w, n.h);
+    QRectF at;
+    const QImage out = Doc::warpedImage(Raster::processed(doc, n.pic, frame.size()), frame,
+                                        mapping, kToneResolution, &at);
+    if (out.isNull())
+        return;
+
+    w->writeStartElement(QStringLiteral("image"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    if (!n.name.isEmpty())
+        w->writeAttribute(QStringLiteral("data-name"), n.name);
+    w->writeAttribute(QStringLiteral("x"), num(at.x()));
+    w->writeAttribute(QStringLiteral("y"), num(at.y()));
+    w->writeAttribute(QStringLiteral("width"), num(at.width()));
+    w->writeAttribute(QStringLiteral("height"), num(at.height()));
+    if (!n.t.isIdentity())
+        w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+    if (!qFuzzyCompare(n.opacity, 1.0))
+        w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+    w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+    w->writeAttribute(QStringLiteral("href"), dataUri(out));
+    w->writeEndElement();
+
+    if (warnings) {
+        *warnings << QObject::tr("a warped picture was written as its warped pixels at %1× "
+                                 "document resolution: SVG has neither a projective transform "
+                                 "nor a mesh, so the picture is what the warp produced and the "
+                                 "warp itself is not in the file")
+                             .arg(kToneResolution);
+    }
+}
+
+void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc,
+               QStringList *warnings, const Doc::WarpChain &chain)
 {
     if (!n.visible)
         return;
@@ -954,7 +1006,7 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
     // shape the way a pen is — it is a path of its own beside it, and the
     // arrowheads go in with it because SVG draws a marker only on an element
     // that has a stroke (FORMATS §30.6, §35.5).
-    if (const QPainterPath ink = Scene::strokeInk(n, doc);
+    if (const QPainterPath ink = Scene::strokeInk(n, chain.map(n.path()), doc);
         !ink.isEmpty() && n.type != NodeType::Group) {
         w->writeStartElement(QStringLiteral("g"));
         w->writeAttribute(QStringLiteral("id"), id);
@@ -969,7 +1021,8 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // renderer puts it under the ink.
         if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
             w->writeStartElement(QStringLiteral("path"));
-            w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(n.path())));
+            w->writeAttribute(QStringLiteral("d"),
+                              pathData(Curve::fromPainterPath(chain.map(n.path()))));
             if (n.type == NodeType::Path && n.evenOdd)
                 w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
             w->writeAttribute(QStringLiteral("fill"), paintRef(n.fill, defs));
@@ -1044,11 +1097,20 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
     // §H's warp, before the switch. A warped rectangle is not a rectangle and
     // a warped text run is not text: SVG 1.1 has neither a projective
     // transform nor a patch, so the one honest thing to write is the outline
-    // the warp actually produced. `path()` has already applied it, which is
-    // what makes this one branch rather than one per type.
-    if (Doc::warpActive(n.warp) && n.type != NodeType::Group) {
+    // the warp actually produced. `path()` has already applied the node's own,
+    // and `chain` is whatever a group above it added (§29.10) — which is what
+    // makes this one branch rather than one per type.
+    const bool mapped = Doc::warpActive(n.warp) || !chain.isEmpty();
+    if (mapped && n.type == NodeType::Picture) {
+        // The one type whose appearance is not its outline, so the outline is
+        // not what to write for it.
+        writeWarpedImage(w, n, id, doc, chain.with(n.warp), warnings);
+        return;
+    }
+    if (mapped && n.type != NodeType::Group) {
         w->writeStartElement(QStringLiteral("path"));
-        w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(n.path())));
+        w->writeAttribute(QStringLiteral("d"),
+                          pathData(Curve::fromPainterPath(chain.map(n.path()))));
         if (n.type == NodeType::Path && n.evenOdd)
             w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
         w->writeAttribute(QStringLiteral("id"), id);
@@ -1072,12 +1134,15 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // §H: a blend writes its two objects and the steps between them.
         // Walking `children` alone would export the two ends of a blend and
         // nothing in between — the file would not be what was on screen.
+        // §H's warp on a group, threaded down to each child exactly as the
+        // renderer threads it (§29.10): a `<g>` cannot carry a projective
+        // transform either, so what SVG gets is the children already mapped.
         if (n.isBlend()) {
             for (const Node &c : blendPaintList(n))
-                writeNode(w, c, defs, doc, warnings);
+                writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
         } else {
             for (const Node &c : n.children)
-                writeNode(w, c, defs, doc, warnings);
+                writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
         }
         w->writeEndElement();
         return;

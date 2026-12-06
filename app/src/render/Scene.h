@@ -41,8 +41,13 @@ int lastConsidered();
  *
  *  The effect layer is sized from this and the culling test measures it, so
  *  getting it wrong clips the artwork rather than just the effect — which is
- *  why it is named here rather than being a detail of the walk. */
-QRectF paintedBounds(const Doc::Node &n, const Doc::Document *d = nullptr);
+ *  why it is named here rather than being a detail of the walk.
+ *
+ *  @a chain is §H's warp on the groups above @a n, which moves the ink without
+ *  the node's own geometry knowing it has (FORMATS §29.10). Empty for a
+ *  top-level object, which is why it is the last argument and defaulted. */
+QRectF paintedBounds(const Doc::Node &n, const Doc::Document *d = nullptr,
+                     const Doc::WarpChain &chain = Doc::WarpChain());
 
 /** The ink @a n's stroke lays down, in @a n's own local space: §D's brush or
  *  §C's pressure profile, whichever the stroke carries — and never both, since

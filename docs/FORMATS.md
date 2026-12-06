@@ -275,6 +275,14 @@ transform is unchanged.
 - Ids round-trip, so export → import keeps object identity.
 - `x`/`y` fold into the element's `transform`, keeping local geometry at the
   origin — the same convention the scene graph uses.
+- §H's **warp** has no SVG form: there is neither a projective `transform` nor
+  a patch in SVG 1.1. A warped outline therefore goes out as the polyline the
+  warp produced, which is already the whole of what it is (§29.5); a warped
+  **group** goes out as a `<g>` of children already mapped (§29.10); and a
+  warped **picture** goes out as its warped pixels at 2× document resolution,
+  with the resolution named in the warnings (§29.11). Degradation in one
+  direction only — the file shows what was on screen, and what it cannot carry
+  is the re-editable warp behind it.
 
 ### Import
 
@@ -2545,7 +2553,10 @@ Level 3, and the decisions worth writing down:
   problem, and the counters are counters because they are subpaths.
 - **Pictures** go in as `/ASCII85Decode` RGB image data in the frame's own
   space, so the crop, the scale and any rotation come out right without a
-  second calculation.
+  second calculation. A **warped** picture is pre-warped into one image at 2×
+  document resolution first, because `concat` is affine and there is no way to
+  say either kind of warp to PostScript — §29.11, and the warning names the
+  resolution.
 - **PostScript has no transparency at all.** An object with opacity, a paint
   alpha, a transparency gradient, a feathered picture or an effect stack is
   written opaque, and every one of those is named in the warnings. This is the
@@ -3457,20 +3468,28 @@ Two costs, stated rather than discovered:
   weight, because the stroke is applied to the warped outline rather than
   warped itself.
 
-### 29.6 What cannot be warped, and why
+### 29.6 What can be warped, and what the two hard cases cost
 
-A warp goes on anything whose appearance *is* one outline: a rectangle, an
-ellipse, a line, a path, a text object. `Doc::warpSupported` is the one place
-that decides.
+A warp goes on **every object type**. For anything whose appearance *is* one
+outline — a rectangle, an ellipse, a line, a path, a text object — that is the
+whole story and `warpPath` is the whole mechanism.
 
-**Not a group and not a picture**, and both for the same reason — their
-appearance is more than one path. A group would need its own box threaded down
-to every child and composed with whatever warp that child already has; a
-picture's *pixels* would need mesh-drawing, cell by cell. Warping a picture's
-frame while the photograph inside it stayed rectangular would be worse than not
-warping it at all, so neither pretends: `Editor::setWarpKind` returns 0 and the
-hint says which, and a warp a hand-edited file carries on one of them is
-**dropped on the way in with a warning** rather than half-applied.
+Two types are not that, and until JAN-133 they were **refused**: a group, whose
+appearance is many outlines, and a picture, whose appearance is pixels. The
+refusal was not arbitrary and the reasoning it was based on still holds —
+warping a picture's frame while the photograph inside it stayed rectangular
+would be worse than not warping it at all, and a group whose outline moved
+while its children stayed where they were would be worse still. What changed is
+that each now has the mechanism the refusal said it would need: §29.10 threads a
+group's warp down to its children, and §29.11 mesh-draws a picture's pixels.
+
+So `Doc::warpSupported` is **gone** rather than relaxed to `true` — a predicate
+every caller answers the same way is a predicate that is not deciding anything,
+and leaving it would have left the next reader looking for the type it excludes.
+`Editor::setWarpKind` now refuses only what every other mutator refuses: a
+locked object, and one with no area to map.
+
+One command still distinguishes the two cases, and §29.12 is it.
 
 ### 29.7 Safety: a warp that cannot be solved maps nothing
 
@@ -3517,6 +3536,108 @@ then, and there is a case that checks an ordinary drawing's JSON contains no
 `"warp"` at all. An unknown kind reads as no warp rather than as an error, the
 same way an unknown easing preset reads as Linear: a file from a later build
 should open and show the artwork it has.
+
+The reader has **no type check** on it. It used to drop a warp on a group or a
+picture and say so in the warnings; since §29.10 and §29.11 there is no type
+whose warp it has to protect anyone from, and a warning there would now be a
+warning about a feature that works. Nothing about the old files changes: the
+field the old reader refused is a field the old writer never wrote.
+
+### 29.10 A group's warp is conjugated, not copied
+
+A group has no outline, so there is nothing to lay the mapping over. Its warp
+has to reach every child — and a child sits in its own coordinate space, with
+its own transform, and often with a warp of its own already on it.
+
+`Doc::WarpChain` is how. It is a list of levels, innermost first, each holding
+a warp and the transform `up` that takes the descendant's local space into the
+space that warp is measured in. Mapping one point runs
+
+```
+p ← down·W(up·p)
+```
+
+for each level in turn. The conjugation is the whole decision: **what comes out
+is still in the child's own space.** So the pen width, the gradient's bounding
+box, the clip, the hit test and the arrowheads all carry on working in the units
+they already worked in, and the only thing that moves is the outline. Had the
+warp been applied by flattening each child into the group's space instead, every
+one of those would have needed its own correction, and a child scaled to a tenth
+would have been stroked ten times too thick.
+
+Nesting is **one more level, not a special case**, which is the property worth
+testing rather than asserting: descending from a group `G` to a child `C` pushes
+`{up = C.t, w = G.warp}` on the front and re-measures every level already there
+through `C.t`. A group inside a warped group inside another therefore composes
+to the same mapping the three applied in order would have, and there is a case
+that puts an identity envelope above a warped group and checks the answer does
+not move by 10⁻⁶.
+
+Three consequences are worth naming:
+
+- **A chain of quad kinds is one matrix.** A composition of projective maps and
+  affine conjugations is projective, so `warpChainTransform` solves the whole
+  chain into a single `QTransform` — exact, and the reason a perspective-warped
+  photograph is one `drawImage` rather than 576 (§29.11). An envelope anywhere
+  in the chain has no closed form and falls back to sampling.
+- **Bounds are measured where the children are, by the group.** A child's own
+  `localBounds()` is in the child's own space and knows nothing about the chain;
+  the group is where the box they make goes through the warp, and
+  `Doc::worldBounds` puts a *child's* box through `warpChainFor` so a selection
+  frame on an object inside a warped group lands on the artwork. The group's
+  box is the image of its children's union **outline** — a transformed
+  rectangle is not where a warped one lands.
+- **The drag has an inverse.** The canvas draws a control point through the
+  chain, so it has to drag it back through one. For a quad chain that is the
+  matrix inverse. An envelope has no closed-form inverse, and `WarpChain::unmap`
+  answers with a twelve-pass fixed-point iteration instead of a pretence: on a
+  net that has not folded over itself it lands inside a hundredth of a pixel in
+  three or four passes, and on one that has, the handle stops keeping up with
+  the pointer rather than jumping somewhere arbitrary — the same choice §29.7
+  makes for an unsolvable quad.
+
+### 29.11 A picture's pixels go through the mapping, not just its frame
+
+A picture already warped its *frame* for nothing, because a picture's `path()`
+is its frame and §29.1's one call covers it. That was exactly the failure the
+old refusal named, and `Doc::warpImage` is the other half:
+
+- **A quad chain is one textured quad.** A projective map is what
+  texture-mapping is, `QPainter` takes a projective transform, and so a
+  perspective or an Instant 3D turn is one `drawImage` with no approximation
+  anywhere in it.
+- **An envelope is drawn cell by cell** — 24 × 24 of them, each a quad through
+  its four mapped corners. That is the same bargain §29.5 makes for an outline,
+  at the scale where the straight-edged cell stops being distinguishable from
+  the patch over it at 100%.
+- **The seams are closed by overlap, not by luck.** Each cell's source
+  rectangle is grown by a pixel each way so neighbours overlap instead of
+  meeting, and each cell is clipped to its own quad so the overlap cannot spill
+  past it. Without the first the grid shows as a lattice of hairlines; without
+  the second the bleed shows at the frame's edge.
+- A **missing linked picture's** red cross goes through the mapping too. It
+  would otherwise have been the one thing on the page that ignored the warp.
+
+Neither exporter can say "warp" at all — SVG 1.1 has no projective transform
+and no patch, and PostScript's `concat` is affine — so both write the **result**
+and say so: `Doc::warpedImage` pre-warps the pixels into one image at 2×
+document resolution, and the warning names the resolution. The same answer, for
+the same reason, as §30.10's photo-brush tone: when a thing genuinely is pixels,
+write the pixels and state what you wrote. A warped *outline* needs no such
+note — SVG gets the polyline it always got, which is already the warp's own
+result.
+
+### 29.12 Convert Warp to Curves still skips a group and a picture
+
+The one place the type matters, and it is about **curves** rather than about
+warps: what the command produces is one `cmds` list, and a group's appearance is
+many outlines while a picture's is pixels. There is nothing for either of them
+to become, so `Editor::bakeWarp` skips both and the hint says which. Baking a
+group by rewriting every child would be a different command with a different
+name; flattening a photograph into curves is not a thing.
+
+Nothing is lost by it. Their warps stay **live**, which is what every warp in
+this section is until this one command is used.
 
 ---
 

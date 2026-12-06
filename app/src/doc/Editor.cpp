@@ -1093,23 +1093,22 @@ int Editor::releaseBlend()
 
 const Node *Editor::selectedWarpable() const
 {
-    for (int id : m_state.selection) {
-        const Node *n = find(m_state.doc, id);
-        if (n && warpSupported(n->type))
-            return n;
-    }
-    return nullptr;
+    return m_state.selection.isEmpty() ? nullptr : find(m_state.doc, m_state.selection.first());
 }
 
 namespace {
 
-/** Every warped object in the selection, with the one rule that keeps the rest
- *  of this honest: a warp only goes where it means something. */
+/** Every object in the selection a warp can go on, which since FORMATS §29.10
+ *  and §29.11 is every object there is: a group threads its warp down to its
+ *  children and a picture's pixels go through the mapping with its frame, so
+ *  there is no type left whose appearance a warp cannot reach. The one rule
+ *  still here is the one every other mutator has — a locked object is not
+ *  edited. */
 void eachWarpable(Document &d, const QVector<int> &ids, const std::function<void(Node &)> &fn)
 {
     for (int id : ids) {
         Node *n = find(d, id);
-        if (n && !n->locked && warpSupported(n->type))
+        if (n && !n->locked)
             fn(*n);
     }
 }
@@ -1254,6 +1253,15 @@ int Editor::bakeWarp()
     apply(tr("Convert Warp to Curves"), QString(), [&](Document &d, QVector<int> &) {
         eachWarpable(d, ids, [&](Node &n) {
             if (!warpActive(n.warp))
+                return;
+            // A group and a picture are skipped, and this is the only place
+            // left where the type matters — for a reason about *curves* rather
+            // than about warps. What this command produces is one `cmds` list,
+            // and a group's appearance is many outlines while a picture's is
+            // pixels: there is nothing for either of them to become. Their
+            // warps stay live, which is what every warp is until this command
+            // is used anyway (FORMATS §29.12).
+            if (n.type == NodeType::Group || n.type == NodeType::Picture)
                 return;
             // Text is the one type whose outline needs the document: a
             // continuation frame cannot shape its own text without the frames
