@@ -22,10 +22,13 @@
  * because a line explicitly owned by `P8` was never chapter A's to hold — at
  * the time of writing that is the keyboard-shortcut line, and nothing else.
  *
- * Exit 0 means the gate is open and JAN-164 is actionable; the check prints
- * the whole checklist when it gets there, including the one step that is not
- * in this repository — see `RENAME_STEPS` below for why it is listed here
- * rather than left to be remembered.
+ * Exit 0 means the gate is open; the check prints the whole checklist when it
+ * gets there, including the one step that is not in this repository — see
+ * `RENAME_STEPS` below for why it is listed here rather than left to be
+ * remembered. It prints the *reversal* instead, under the same exit 0, once
+ * the installed menu entry says the rename has been done — see
+ * `alreadyApplied()`, because "open" and "already actioned" are not the same
+ * answer and a standing to-do list cannot tell them apart.
  *
  * Exit 1 means not yet, and names what is left. This is deliberately **not**
  * part of the build or of `install.sh --check`: an unfinished P1 is the
@@ -140,6 +143,47 @@ function git(...args) {
  *  on, or false when `main` has them, or null when there is no `main` to
  *  compare against — a tarball or a clone of one branch is not a stranded
  *  branch and must not be reported as one. */
+/** Has the rename already been done on this machine?
+ *
+ *  The fourth way this check could mislead, and the only one left once the
+ *  gate is genuinely open: it would go on printing `RENAME_STEPS` as a list of
+ *  things to do, for ever, with no way to tell a card that has not been
+ *  actioned from one that was actioned hours ago. Step 1 is idempotent and
+ *  survives that, but step 2 reads "drop Pre-release" from a file that no
+ *  longer contains the word, which is an instruction a reader cannot carry out
+ *  and so has to spend a run working out is already satisfied.
+ *
+ *  The installed `Name=` is the authority rather than this repository, because
+ *  the rename is a fact about Jan's menu and not about a checkout: a fresh
+ *  clone has no way to know, and must not claim either answer.
+ *
+ *  `install.sh --where` is asked for the path instead of it being built here.
+ *  The destinations come from the *session's* environment, never this shell's
+ *  (JAN-78, and tools/xdg-session-paths.sh for why that is load-bearing), and
+ *  a second copy of that logic would be a second copy to get wrong.
+ *
+ *  Returns the installed plain name, or false while it still says `(Qt
+ *  preview)`, or null when there is nothing installed to read — in which case
+ *  the checklist is still the right thing to print. */
+function alreadyApplied() {
+  const where = spawnSync('bash', [resolve(ROOT, 'install.sh'), '--where'], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  if (where.status !== 0) return null;
+  const menu = where.stdout.match(/^\s*menu\s+(\S.*?)\s*$/m)?.[1];
+  if (!menu) return null;
+  let entry;
+  try {
+    entry = readFileSync(menu, 'utf8');
+  } catch {
+    return null;
+  }
+  const name = entry.match(/^Name=(.*?)\s*$/m)?.[1];
+  if (!name) return null;
+  return name.includes('(Qt preview)') ? false : name;
+}
+
 function ticksOffMain() {
   const main = git('rev-parse', '--verify', '--quiet', 'refs/heads/main');
   if (!main) return null;
@@ -274,7 +318,23 @@ if (pendingAt) {
       `Land ${strandedOn} on main and re-run this.\n\n` +
       `When that merge lands, the rename is:`
   );
-} else {
+}
+
+const installedAs = pendingAt || strandedOn ? null : alreadyApplied();
+if (installedAs) {
+  console.log(
+    `\nGate OPEN, and the rename is already done — the installed menu entry\n` +
+      `reads "${installedAs}". Nothing on JAN-164 is left to action.\n\n` +
+      `  to reverse it:  ./install.sh\n` +
+      `                  rewrites the entry with the "(Qt preview)" label and\n` +
+      `                  leaves draw.desktop alone. NOT --restore-draw, which\n` +
+      `                  un-hides the Python entry Jan asked to hide on JAN-252\n` +
+      `                  and does not touch the label at all.`
+  );
+  process.exit(0);
+}
+
+if (!pendingAt && !strandedOn) {
   console.log(`\nGate OPEN — chapter ${CHAPTER} is ticked through, so JAN-164 is actionable:`);
 }
 RENAME_STEPS.forEach((step, i) => {
