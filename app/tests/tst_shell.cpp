@@ -381,6 +381,8 @@ private slots:
     void theStylesPanelAppliesAStyleAndDetachesIt();
     void theStylesPanelSlidersAdjustTheObjectsOwnStack();
     void theGraphicStyleMenuCoversTheWholeLibrary();
+    void theStyleManagerRenamesTheLabelThatIsTheWholeLink();
+    void theStyleManagerReordersDuplicatesAndTravelsAsADrawing();
     void anEffectActuallyPaintsOnTheCanvas();
     void theInertEffectControlsAreTheOnesWeSaidTheyAre();
 
@@ -5825,6 +5827,210 @@ void ShellTest::theGraphicStyleMenuCoversTheWholeLibrary()
     }
 }
 
+// §10.3's Style Manager. Two cases, split by what they are about: the first is
+// the label — the only thing a style ever links by (FORMATS §20) — and the
+// second is the list, which is where re-order, duplicate and the `.jai` the
+// library travels in live.
+
+/** The Styles panel menu's Style Manager…, found the way a user finds it. */
+static QAction *styleManagerItem(QToolButton *b)
+{
+    if (!b || !b->menu())
+        return nullptr;
+    for (QAction *a : b->menu()->actions()) {
+        if (a->text().startsWith(QStringLiteral("Style Manager")))
+            return a;
+    }
+    return nullptr;
+}
+
+void ShellTest::theStyleManagerRenamesTheLabelThatIsTheWholeLink()
+{
+    reset();
+    const int id = drawARectangle(QRectF(130, 150, 240, 160));
+    QVERIFY(id);
+
+    // A style of our own to manage, made the way the panel menu makes one.
+    m_w->editor()->addEffect(Fx::Kind::OuterGlow);
+    QVERIFY(m_w->editor()->addStyleFromSelection(QStringLiteral("Mine")));
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->style, QStringLiteral("Mine"));
+
+    auto *b = qobject_cast<QToolButton *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Panel menu")));
+    QAction *manager = styleManagerItem(b);
+    QVERIFY2(manager, "the Styles panel menu has no Style Manager…");
+    QVERIFY2(manager->isEnabled(), "Style Manager… is still inert");
+    QVERIFY2(!manager->toolTip().contains(QStringLiteral("not implemented")),
+             qPrintable(manager->toolTip()));
+
+    // Cancel first, so what the rest of the case measures is the edit being
+    // applied and not merely the dialog having been opened.
+    int rows = -1;
+    QString objects;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("styleManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("styleTable"));
+        if (!t)
+            return false;
+        rows = t->rowCount();
+        objects = t->item(0, 2) ? t->item(0, 2)->text() : QString();
+        t->item(0, 0)->setText(QStringLiteral("Cancelled"));
+        shotDialog(dlg, QStringLiteral("63-style-manager"));
+        return false;
+    };
+    manager->trigger();
+    qApp->processEvents();
+    QCOMPARE(rows, 1);
+    // The Objects column counts wearers, and there is exactly one.
+    QCOMPARE(objects, QStringLiteral("1"));
+    QCOMPARE(m_w->editor()->doc().styles.first().name, QStringLiteral("Mine"));
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->style, QStringLiteral("Mine"));
+
+    // Now rename it, and tick Re-apply over an object that has since been
+    // painted away from its style — which is the whole of what Re-apply is
+    // for, there being nothing to "update live" through.
+    m_w->editor()->setFill(Doc::Paint::solid(QColor(0xC0, 0x20, 0x20)));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->fill.colour, QColor(0xC0, 0x20, 0x20));
+    const Doc::Paint styled = m_w->editor()->doc().styles.first().fill;
+
+    const int entries = m_w->editor()->undoStack()->index();
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("styleManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("styleTable"));
+        if (!t)
+            return false;
+        t->item(0, 0)->setText(QStringLiteral("Ours"));
+        t->item(0, 1)->setText(QStringLiteral("Outlines"));
+        t->item(0, 3)->setCheckState(Qt::Checked);
+        return true;
+    };
+    manager->trigger();
+    qApp->processEvents();
+
+    const Doc::Document &doc = m_w->editor()->doc();
+    QCOMPARE(doc.styles.size(), 1);
+    QCOMPARE(doc.styles.first().name, QStringLiteral("Ours"));
+    QCOMPARE(doc.styles.first().subcategory, QStringLiteral("Outlines"));
+    // The rename reached the object, because `Node::style` is the link.
+    QCOMPARE(Doc::find(doc, id)->style, QStringLiteral("Ours"));
+    // And Re-apply put the style's own fill back over the one painted on top.
+    QCOMPARE(Doc::find(doc, id)->fill.colour, styled.colour);
+
+    // One pass through the dialog is one undo entry, however many of the
+    // three halves ran.
+    QCOMPARE(m_w->editor()->undoStack()->index(), entries + 1);
+    m_w->editor()->undoStack()->undo();
+    QCOMPARE(m_w->editor()->doc().styles.first().name, QStringLiteral("Mine"));
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->style, QStringLiteral("Mine"));
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->fill.colour, QColor(0xC0, 0x20, 0x20));
+}
+
+void ShellTest::theStyleManagerReordersDuplicatesAndTravelsAsADrawing()
+{
+    reset();
+    const int id = drawARectangle(QRectF(130, 150, 240, 160));
+    QVERIFY(id);
+    QVERIFY(m_w->editor()->addStyleFromSelection(QStringLiteral("Alpha")));
+    m_w->editor()->setFill(Doc::Paint::solid(QColor(0x20, 0x60, 0xC0)));
+    QVERIFY(m_w->editor()->addStyleFromSelection(QStringLiteral("Beta")));
+    QCOMPARE(m_w->editor()->doc().styles.size(), 2);
+
+    auto *b = qobject_cast<QToolButton *>(
+            panelControl(QStringLiteral("Styles"), QStringLiteral("Panel menu")));
+    QAction *manager = styleManagerItem(b);
+    QVERIFY(manager);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString library = dir.filePath(QStringLiteral("library.jai"));
+
+    // Move Down, Duplicate, and Export… — one pass, because the export has to
+    // carry what the table says rather than what the document still says.
+    m_w->saveChooser = [&](const QString &, const QString &, const QString &) {
+        return library;
+    };
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("styleManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("styleTable"));
+        QPushButton *down = dialogButton(dlg, QStringLiteral("Move Down"));
+        QPushButton *dup = dialogButton(dlg, QStringLiteral("Duplicate"));
+        QPushButton *out = dialogButton(dlg, QStringLiteral("Export…"));
+        if (!t || !down || !dup || !out)
+            return false;
+        t->setCurrentCell(0, 0);
+        down->click();          // Alpha below Beta
+        t->setCurrentCell(0, 0);
+        dup->click();           // a copy of Beta, right under it
+        out->click();
+        return true;
+    };
+    manager->trigger();
+    qApp->processEvents();
+
+    QVERIFY2(QFileInfo::exists(library), "Export… wrote no file");
+    QVector<Doc::Style> after = m_w->editor()->doc().styles;
+    QCOMPARE(after.size(), 3);
+    QCOMPARE(after.at(0).name, QStringLiteral("Beta"));
+    QCOMPARE(after.at(1).name, QStringLiteral("Beta copy"));
+    QCOMPARE(after.at(2).name, QStringLiteral("Alpha"));
+    // A duplicate is an addition, not a rename: the object keeps the name it
+    // was already wearing.
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->style, QStringLiteral("Beta"));
+
+    // Delete every row. The objects wearing the names keep every pixel and
+    // lose the label, which is what Detach Style already promises.
+    const Doc::Paint kept = Doc::find(m_w->editor()->doc(), id)->fill;
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("styleManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("styleTable"));
+        QPushButton *remove = dialogButton(dlg, QStringLiteral("Delete"));
+        if (!t || !remove)
+            return false;
+        while (t->rowCount() > 0)
+            remove->click();
+        return true;
+    };
+    manager->trigger();
+    qApp->processEvents();
+    QVERIFY(m_w->editor()->doc().styles.isEmpty());
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->style.isEmpty());
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->fill.colour, kept.colour);
+
+    // Import… reads the styles out of the drawing the export wrote, in the
+    // order it wrote them — a style library is a `.jai`, not a format of its
+    // own, so the round trip is the document format's round trip.
+    m_w->openChooser = [&](const QString &, const QString &) { return library; };
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("styleManager"))
+            return false;
+        QPushButton *in = dialogButton(dlg, QStringLiteral("Import…"));
+        if (!in)
+            return false;
+        in->click();
+        return true;
+    };
+    manager->trigger();
+    qApp->processEvents();
+
+    const QVector<Doc::Style> back = m_w->editor()->doc().styles;
+    QCOMPARE(back.size(), 3);
+    QCOMPARE(back.at(0).name, QStringLiteral("Beta"));
+    QCOMPARE(back.at(1).name, QStringLiteral("Beta copy"));
+    QCOMPARE(back.at(2).name, QStringLiteral("Alpha"));
+    QVERIFY(back.at(0).setsFill);
+    QCOMPARE(back.at(0).fill.colour, QColor(0x20, 0x60, 0xC0));
+    // An imported file cannot invent a ninth category (FORMATS §20.1).
+    for (const Doc::Style &s : back)
+        QCOMPARE(s.category, QStringLiteral("My Styles"));
+    // Importing does not re-label anything: nothing was wearing these names.
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->style.isEmpty());
+}
+
 void ShellTest::anEffectActuallyPaintsOnTheCanvas()
 {
     reset();
@@ -5900,8 +6106,13 @@ void ShellTest::theInertEffectControlsAreTheOnesWeSaidTheyAre()
              qPrintable(QStringLiteral("§7.31's row has unwired controls: [%1]")
                                 .arg(inert.join(QStringLiteral(", ")))));
 
-    // The Styles panel's one specified-but-inert entry is the Style Manager,
-    // and it says so rather than looking available.
+    // And the same for the Styles panel's own controls. Note what this does
+    // *not* say: the spec has the panel menu as one control labelled
+    // `Panel menu`, so Style Manager… has never been a control in its own
+    // right and this assertion was already empty before it was wired. That
+    // the Manager is no longer inert is carried by
+    // theStyleManagerRenamesTheLabelThatIsTheWholeLink, which checks the
+    // action itself.
     QStringList panelInert = m_w->panels()->inertLabels(QStringLiteral("Styles"));
     panelInert.sort();
     QVERIFY2(panelInert.isEmpty(),

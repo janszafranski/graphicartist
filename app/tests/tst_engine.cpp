@@ -5671,6 +5671,18 @@ void EngineTest::myStylesTravelWithTheDocument()
     QVERIFY(ed.doc().styles.isEmpty());
     ed.undoStack()->redo();
     QCOMPARE(ed.doc().styles.size(), 1);
+
+    // §10.3's Style Manager is the only thing that can set a subcategory —
+    // Add Style from Selection always says "Mine" — so the one field the
+    // Manager added to what a document carries gets its own round trip, and
+    // the name it was given has to come back rather than the default.
+    QVector<Style> library = ed.doc().styles;
+    library[0].subcategory = QStringLiteral("Outlines");
+    ed.applyStyleLibrary(library, {}, {});
+    QCOMPARE(ed.doc().styles.first().subcategory, QStringLiteral("Outlines"));
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr));
+    QCOMPARE(back.styles.first().subcategory, QStringLiteral("Outlines"));
+    QCOMPARE(back.styles.first().category, QStringLiteral("My Styles"));
 }
 
 void EngineTest::theTwoStylePanelSlidersEditOneEffectEach()
