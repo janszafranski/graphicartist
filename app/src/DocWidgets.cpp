@@ -4,6 +4,7 @@
 #include "Tokens.h"
 #include "doc/Brushes.h"
 #include "doc/Gallery.h"
+#include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "render/Scene.h"
@@ -15,6 +16,7 @@
 #include <QGridLayout>
 #include <QHeaderView>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QToolButton>
 
@@ -745,6 +747,133 @@ void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes)
     }
     if (!was.isEmpty())
         select(was);
+}
+
+// -------------------------------------------------------- pressure chart ---
+
+namespace {
+
+/** The chart's plot area. Padded enough that a sample sitting at 0 or at 1 has
+ *  its whole handle inside the widget — a handle half outside is one you
+ *  cannot grab. */
+QRectF plotBox(const QRect &r)
+{
+    return QRectF(r).adjusted(9, 9, -9, -9);
+}
+
+} // namespace
+
+PressureCurve::PressureCurve(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("pressureCurve"));
+    setMinimumSize(96, 72);
+    setCursor(Qt::CrossCursor);
+}
+
+void PressureCurve::setProfile(const PressureDef &p)
+{
+    m_profile = p;
+    update();
+}
+
+QPointF PressureCurve::widgetAt(int index) const
+{
+    const QRectF box = plotBox(rect());
+    const int n = int(m_profile.samples.size());
+    if (n < 1 || box.isEmpty())
+        return QPointF(-1, -1);
+    const qreal x = n == 1 ? box.center().x()
+                           : box.left() + box.width() * index / (n - 1);
+    return QPointF(x, box.bottom() - box.height() * qBound(0.0, m_profile.samples.at(index), 1.0));
+}
+
+int PressureCurve::sampleNear(QPointF pos) const
+{
+    int best = -1;
+    qreal nearest = 12; // within a finger of the handle, in px
+    for (int i = 0; i < m_profile.samples.size(); ++i) {
+        const qreal d = QLineF(pos, widgetAt(i)).length();
+        if (d < nearest) {
+            nearest = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void PressureCurve::dragSample(int index, qreal value)
+{
+    if (index < 0 || index >= m_profile.samples.size())
+        return;
+    m_profile.samples[index] = qBound(0.0, value, 1.0);
+    update();
+    Q_EMIT changed(m_profile);
+}
+
+void PressureCurve::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF box = plotBox(rect());
+
+    p.fillRect(rect(), Tokens::colour(QStringLiteral("surface-sunken")));
+    p.setPen(QPen(Tokens::colour(QStringLiteral("border")), 1));
+    p.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5));
+    p.setPen(QPen(Tokens::colour(QStringLiteral("grid")), 1, Qt::DotLine));
+    for (int i = 1; i < 4; ++i) {
+        const qreal y = box.top() + box.height() * i / 4;
+        p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y));
+    }
+
+    if (m_profile.samples.size() < 2)
+        return;
+
+    // The ink the profile makes, drawn through the library's own preview so the
+    // chart and the drop-down's rows cannot disagree about what a curve means.
+    p.setPen(Qt::NoPen);
+    p.setBrush(Tokens::colour(QStringLiteral("text-muted")));
+    p.save();
+    p.translate(box.topLeft());
+    p.drawPath(Pressure::preview(m_profile, box.width(), box.height()));
+    p.restore();
+
+    QPainterPath line(widgetAt(0));
+    for (int i = 1; i < m_profile.samples.size(); ++i)
+        line.lineTo(widgetAt(i));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(Tokens::colour(QStringLiteral("accent")), 2));
+    p.drawPath(line);
+
+    p.setPen(QPen(Tokens::colour(QStringLiteral("handle-stroke")), 1));
+    p.setBrush(Tokens::colour(QStringLiteral("handle-fill")));
+    for (int i = 0; i < m_profile.samples.size(); ++i)
+        p.drawEllipse(widgetAt(i), 4, 4);
+}
+
+void PressureCurve::mousePressEvent(QMouseEvent *e)
+{
+    m_dragging = sampleNear(e->position());
+    if (m_dragging >= 0)
+        mouseMoveEvent(e);
+}
+
+void PressureCurve::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_dragging < 0)
+        return;
+    const QRectF box = plotBox(rect());
+    if (box.height() <= 0)
+        return;
+    // Only the height moves. A sample's position *along* the stroke is its
+    // index, so dragging one sideways would mean resampling the curve — a
+    // different operation, and not one g. 59's chart offers.
+    dragSample(m_dragging, (box.bottom() - e->position().y()) / box.height());
+}
+
+void PressureCurve::mouseReleaseEvent(QMouseEvent *)
+{
+    m_dragging = -1;
 }
 
 // ------------------------------------------------------------ anchor pad ---

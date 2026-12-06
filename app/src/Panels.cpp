@@ -5,6 +5,7 @@
 #include "CanvasView.h"
 #include "ColourWidgets.h"
 #include "DocWidgets.h"
+#include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
@@ -30,6 +31,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
 
@@ -77,11 +79,11 @@ QPixmap arrowPreview(Arrow a)
 /** A row preview for the Pressure Profile drop-downs: the profile's own ink,
  *  drawn through the same `Pressure::preview` the panel will use, so a row
  *  shows the shape it names rather than its name alone. */
-QPixmap profilePreview(const QString &name)
+QPixmap profilePreview(const QString &name, const Doc::Document *d = nullptr)
 {
     QPixmap pm(56, 12);
     pm.fill(Qt::transparent);
-    const Pressure::Def *p = Pressure::resolve(name);
+    const Pressure::Def *p = Pressure::resolve(name, d);
     if (!p)
         return pm; // `None`: an empty row, because there is no ink to show
     QPainter g(&pm);
@@ -588,6 +590,110 @@ void Panels::rebuildDesignGallery()
     }
 }
 
+void Panels::fillProfileDrop(QComboBox *box) const
+{
+    if (!box)
+        return;
+    const QStringList want = Pressure::names(&m_editor->doc());
+    QStringList shown;
+    for (int i = 0; i < box->count(); ++i)
+        shown << box->itemText(i);
+    if (shown == want)
+        return;
+    const QSignalBlocker block(box);
+    const QString was = box->currentText();
+    box->clear();
+    for (const QString &one : want)
+        box->addItem(profilePreview(one, &m_editor->doc()), one);
+    box->setCurrentIndex(qMax(0, int(want.indexOf(was))));
+}
+
+void Panels::showProfile(const QString &name)
+{
+    const QString panel = QStringLiteral("Pressure");
+    if (!m_wired.contains(panel))
+        return;
+    const QStringList available = Pressure::names(&m_editor->doc());
+    m_profileName = available.contains(name) ? name : QString();
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    if (auto *box = qobject_cast<QComboBox *>(control(panel, QStringLiteral("Profile")))) {
+        fillProfileDrop(box);
+        box->setCurrentIndex(qMax(0, int(available.indexOf(m_profileName))));
+    }
+
+    const Pressure::Def *p = Pressure::resolve(m_profileName, &m_editor->doc());
+    if (auto *curve = qobject_cast<PressureCurve *>(control(panel, QStringLiteral("Chart")))) {
+        // None has no curve of its own, and a flat one at full width is the
+        // honest picture of "the stroke keeps its nominal width". It is not
+        // editable — there is no profile to edit, and a drag would have to
+        // invent a name mid-gesture — so dragging it says so in the hint
+        // rather than silently doing nothing. Min / Max width are disabled
+        // below for the same reason, which is the visible half of it.
+        Doc::PressureDef shown;
+        if (p) {
+            shown = *p;
+        } else {
+            shown.name = tr("None");
+            shown.samples = {1.0, 1.0};
+        }
+        curve->setProfile(shown);
+    }
+    for (const char *member : {"Min", "Max"}) {
+        if (auto *box = qobject_cast<QSpinBox *>(
+                    control(panel, QStringLiteral("Min / Max width"),
+                            QString::fromUtf8(member)))) {
+            const qreal v = !p ? (QLatin1String(member) == QLatin1String("Min") ? 0.0 : 1.0)
+                               : (QLatin1String(member) == QLatin1String("Min") ? p->min
+                                                                               : p->max);
+            box->setValue(qRound(v * 100));
+            box->setEnabled(p != nullptr);
+        }
+    }
+    m_syncing = wasSyncing;
+    syncPreferences();
+}
+
+void Panels::syncPreferences()
+{
+    const QString panel = QStringLiteral("Pressure");
+    if (!m_wired.contains(panel))
+        return;
+    // Both toggles report a preference rather than the document, which is why
+    // they are read here and not in sync(). Blocked, so reflecting a setting
+    // does not write it back.
+    if (auto *b = qobject_cast<QAbstractButton *>(
+                control(panel, QStringLiteral("Tablet input")))) {
+        const QSignalBlocker block(b);
+        b->setChecked(Prefs::current().pressure != Prefs::Pressure::Ignore);
+    }
+    if (auto *b = qobject_cast<QAbstractButton *>(control(panel, QStringLiteral("Tilt")))) {
+        const QSignalBlocker block(b);
+        b->setChecked(Prefs::current().tilt);
+    }
+}
+
+void Panels::commitProfile(const Doc::PressureDef &def)
+{
+    if (def.samples.size() < 2)
+        return;
+    Doc::PressureDef saved = def;
+    // A built-in's own name, so the document's copy *overrides* the preset
+    // (Pressure::resolve prefers the document's) and every stroke naming it
+    // follows the drag. m_profileName and not def.name, because the chart was
+    // handed the resolved curve and a resolved built-in's name is the preset's.
+    saved.name = m_profileName;
+    if (saved.name.isEmpty()) {
+        hint(tr("Pressure — pick a profile before reshaping one"));
+        return;
+    }
+    // One undo entry for the whole drag, the same way a slider's popup sweep
+    // is one entry (Editor::EditRun).
+    const Editor::EditRun one(m_editor, QStringLiteral("profile/") + saved.name);
+    m_editor->addProfile(saved);
+}
+
 void Panels::rebuildBrushGallery()
 {
     const QString panel = QStringLiteral("Brushes");
@@ -701,6 +807,21 @@ void Panels::wire(const QString &panel, QWidget *body)
             const Editor::EditRun one(m_editor, key);
             run(v);
         });
+    };
+
+    // A preference written from a panel goes out through the window, which
+    // saves it and re-applies whatever it changes about the running
+    // application (Panels::onApplyPreferences). Falling back to Prefs directly
+    // keeps a Panels built without a window — a test's — working rather than
+    // silently dropping the setting.
+    const auto applyPrefs = [this](const Prefs::Settings &s) {
+        if (onApplyPreferences) {
+            onApplyPreferences(s);
+        } else {
+            Prefs::setCurrent(s);
+            Prefs::save(s, Prefs::path());
+        }
+        syncPreferences();
     };
 
     const auto wirePair = [this, &panel, ed] {
@@ -1116,27 +1237,27 @@ void Panels::wire(const QString &panel, QWidget *body)
             rebuildBrushGallery();
             hint(tr("Brushes — \"%1\" is the current brush").arg(m_canvas->brushName()));
         });
-        // §C's pressure profile. The spec's values are "profiles from the
-        // Pressure panel", and the panel itself is §G's — but the *library* is
-        // a table in Pressure.cpp either way (FORMATS §35.1), so this row has
-        // something real to list now and the panel becomes a second view of it
-        // rather than its source.
+        // §C's pressure profile, which asks about the *selection*. The spec's
+        // values are "profiles from the Pressure panel", and what that means is
+        // the library that panel edits rather than the panel widget: the
+        // built-ins are a table in Pressure.cpp and My Profiles is in the
+        // document (FORMATS §35.1), so this row lists the merge of the two and
+        // sync() keeps it in step when the panel saves one.
         if (auto *pressure = combo("Pressure profile")) {
             claim(panel, QStringLiteral("Pressure profile"));
-            pressure->clear();
-            for (const QString &name : Pressure::names())
-                pressure->addItem(profilePreview(name), name);
+            fillProfileDrop(pressure);
             pressure->setIconSize(QSize(56, 12));
             pressure->setFixedWidth(150);
             pressure->setToolTip(tr("Pressure profile — the width the stroke carries along its "
-                                    "length (g. 59). The Pressure panel's chart and My Profiles "
-                                    "are not implemented yet (FEATURE-PARITY §G)"));
+                                    "length (g. 59). The Pressure panel edits these and saves "
+                                    "your own into the document"));
             connect(pressure, &QComboBox::currentIndexChanged, this, [this, ed](int at) {
                 if (m_syncing)
                     return;
                 // Row 0 is `None`, which is the empty name: no profile at all
                 // rather than a flat curve that happens to be 1 everywhere.
-                const QString name = at <= 0 ? QString() : Pressure::names().at(at);
+                const QString name = at <= 0 ? QString()
+                                             : Pressure::names(&ed->doc()).value(at);
                 ed->mutateStroke(tr("Pressure profile"), QString(),
                                  [name](Stroke &s) { s.profile = name; });
                 Stroke s = m_canvas->strokeStyle();
@@ -2158,6 +2279,133 @@ void Panels::wire(const QString &panel, QWidget *body)
         }
     }
 
+    if (panel == QLatin1String("Pressure")) {
+        if (auto *box = combo("Profile")) {
+            claim(panel, QStringLiteral("Profile"));
+            connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+                const QString name = index <= 0 ? QString() : box->itemText(index);
+                m_profileName = name;
+                // Both, and both are what picking a profile here means: the
+                // chart starts editing it, and anything selected is drawn
+                // with it. The Line panel's own drop does only the second —
+                // it is a property of the selection, not a library (§35).
+                if (!ed->selection().isEmpty()) {
+                    ed->mutateStroke(tr("Pressure profile"), QString(),
+                                     [name](Stroke &s) { s.profile = name; });
+                }
+                showProfile(name);
+                hint(name.isEmpty()
+                             ? tr("Pressure — None; the stroke keeps one even width")
+                             : tr("\"%1\" — drag the chart to reshape it").arg(name));
+            });
+        }
+        if (auto *curve = qobject_cast<PressureCurve *>(
+                    control(panel, QStringLiteral("Chart")))) {
+            claim(panel, QStringLiteral("Chart"));
+            connect(curve, &PressureCurve::changed, this, [this](const Doc::PressureDef &p) {
+                if (m_syncing)
+                    return;
+                commitProfile(p);
+            });
+        }
+        for (const char *member : {"Min", "Max"}) {
+            auto *box = qobject_cast<QSpinBox *>(
+                    control(panel, QStringLiteral("Min / Max width"),
+                            QString::fromUtf8(member)));
+            if (!box)
+                continue;
+            claim(panel, QStringLiteral("Min / Max width"));
+            const bool isMin = QLatin1String(member) == QLatin1String("Min");
+            connect(box, &QSpinBox::valueChanged, this, [this, ed, isMin](int percent) {
+                if (m_syncing)
+                    return;
+                const Pressure::Def *p = Pressure::resolve(m_profileName, &ed->doc());
+                if (!p)
+                    return;
+                Doc::PressureDef edited = *p;
+                // The two ends of the range the samples run between. Min above
+                // Max is a profile that reads backwards rather than an error,
+                // and is allowed. A zero-width range is a stroke that
+                // vanishes, and is refused below — the spin box keeps the
+                // number it was typed and the curve keeps the range it had,
+                // because clamping it would move the *other* end under a
+                // number the user is still typing their way past.
+                if (isMin)
+                    edited.min = qBound(0.0, percent / 100.0, 1.0);
+                else
+                    edited.max = qBound(0.0, percent / 100.0, 1.0);
+                if (qFuzzyCompare(edited.min + 1, edited.max + 1))
+                    return;
+                commitProfile(edited);
+            });
+        }
+        onPick("Save / Delete profile", "Save", [this, ed] {
+            const Pressure::Def *p = Pressure::resolve(m_profileName, &ed->doc());
+            if (!p) {
+                hint(tr("Save profile — pick a profile to start from first"));
+                return;
+            }
+            const QString name = textChooser
+                    ? textChooser(tr("Save Profile"), tr("Profile name"),
+                                  tr("My Profile %1").arg(ed->doc().profiles.size() + 1))
+                    : QString();
+            if (name.trimmed().isEmpty())
+                return;
+            Doc::PressureDef saved = *p;
+            saved.name = name.trimmed();
+            ed->addProfile(saved);
+            m_profileName = saved.name;
+            // Saving under a new name moves the selection onto it, because
+            // otherwise the thing you just shaped is drawn with the old curve.
+            if (!ed->selection().isEmpty()) {
+                const QString pick = saved.name;
+                ed->mutateStroke(tr("Pressure profile"), QString(),
+                                 [pick](Stroke &s) { s.profile = pick; });
+            }
+            showProfile(saved.name);
+            hint(tr("\"%1\" is in My Profiles, and travels with the document")
+                         .arg(saved.name));
+        });
+        onPick("Save / Delete profile", "Delete", [this, ed] {
+            // The document's own only. A built-in is not the document's to
+            // delete, and on one the document has overridden this is what
+            // puts the preset back — which is the honest meaning of Delete
+            // here and is said rather than left to be discovered.
+            bool mine = false;
+            for (const Doc::PressureDef &p : ed->doc().profiles)
+                mine = mine || p.name == m_profileName;
+            if (!mine) {
+                hint(tr("Delete profile — \"%1\" is built in; only a profile you saved "
+                        "can be deleted")
+                             .arg(m_profileName.isEmpty() ? tr("None") : m_profileName));
+                return;
+            }
+            const QString name = m_profileName;
+            ed->deleteProfile(name);
+            showProfile(name); // the built-in of that name, or None
+            hint(tr("\"%1\" deleted from My Profiles").arg(name));
+        });
+        onToggle("Tablet input", [this, applyPrefs](bool on) {
+            // §25's own Tablet preference, written through the window so it
+            // goes the same way the Options dialog's does. One setting and not
+            // two: a toggle here and a drop-down in Options that disagreed
+            // would be unexplainable.
+            Prefs::Settings s = Prefs::current();
+            s.pressure = on ? Prefs::Pressure::PerStroke : Prefs::Pressure::Ignore;
+            applyPrefs(s);
+            hint(on ? tr("Tablet input on — a pen's pressure scales the stroke's width")
+                    : tr("Tablet input off — every stroke takes the nominal width"));
+        });
+        onToggle("Tilt", [this, applyPrefs](bool on) {
+            Prefs::Settings s = Prefs::current();
+            s.tilt = on;
+            applyPrefs(s);
+            hint(on ? tr("Tilt on — leaning the pen over widens the stroke as well")
+                    : tr("Tilt off — only pressure scales the width"));
+        });
+        showProfile(m_profileName);
+    }
+
     if (panel == QLatin1String("Actions")) {
         if (auto *box = combo("Target")) {
             claim(panel, QStringLiteral("Target"));
@@ -2375,10 +2623,15 @@ void Panels::sync()
         }
         if (auto *pressure = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Pressure profile")))) {
+            // Refilled here and not only in wire(), because My Profiles is
+            // document state: a profile saved in the Pressure panel has to
+            // become pickable here without the panel being rebuilt.
+            fillProfileDrop(pressure);
             // A profile this build has not got reads as None rather than as a
             // row that is not there, which is the same fallback the file format
             // takes for an unknown name (FORMATS §35.4).
-            pressure->setCurrentIndex(qMax(0, int(Pressure::names().indexOf(stroke.profile))));
+            pressure->setCurrentIndex(
+                    qMax(0, int(Pressure::names(&m_editor->doc()).indexOf(stroke.profile))));
         }
         const auto check = [&](const char *label, const char *member, bool on) {
             if (auto *b = qobject_cast<QAbstractButton *>(

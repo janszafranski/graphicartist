@@ -548,13 +548,32 @@ qreal CanvasView::penPressure() const
     return m_pressureCount > 0 ? m_pressureSum / m_pressureCount : qreal(-1);
 }
 
+void CanvasView::setPenTilt(qreal tilt)
+{
+    m_tiltSum += qBound(qreal(0), tilt, qreal(1));
+    ++m_tiltCount;
+}
+
+qreal CanvasView::penTilt() const
+{
+    return m_tiltCount > 0 ? m_tiltSum / m_tiltCount : qreal(-1);
+}
+
 void CanvasView::tabletEvent(QTabletEvent *e)
 {
     // Record and hand on. Not accepted, so Qt synthesises the mouse events
     // this widget already handles — one drawing path rather than a second one
-    // for pens, which is the whole reason this function is three lines.
-    if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove)
+    // for pens, which is the whole reason this function is short.
+    if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove) {
         setPenPressure(e->pressure());
+        // Qt reports the two tilt axes in degrees from vertical, ±60. What the
+        // stroke wants is one number for how far over the pen is leaning, so
+        // the two are combined and normalised — and a device that reports
+        // neither axis therefore reports 0 rather than nothing, which is why
+        // `tilt` is a preference and not an automatic input.
+        const qreal lean = std::hypot(qreal(e->xTilt()), qreal(e->yTilt()));
+        setPenTilt(qBound(qreal(0), lean / 60.0, qreal(1)));
+    }
     e->ignore();
 }
 
@@ -2621,9 +2640,11 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             // be the lightest possible touch and would make every
             // mouse-drawn stroke a hairline.
             const qreal pressure = penPressure();
-            const qreal factor = pressure < 0
-                    ? 1.0
-                    : Prefs::widthFactor(Prefs::current(), pressure);
+            const qreal tilt = penTilt();
+            qreal factor = pressure < 0 ? 1.0
+                                        : Prefs::widthFactor(Prefs::current(), pressure);
+            if (tilt >= 0)
+                factor *= Prefs::tiltFactor(Prefs::current(), tilt);
             if (!qFuzzyCompare(factor, 1.0) && !n.stroke.hairline)
                 n.stroke.width = qMax(qreal(0.05), n.stroke.width * factor);
             m_editor->addNode(n, n.name);
@@ -2634,16 +2655,22 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                                    .arg(m_freehand.size())
                                    .arg(n.cmds.size())
                          : QStringLiteral("%1 — %2 samples fitted to %3 nodes, width ×%4 "
-                                          "at %5% pressure")
+                                          "at %5% pressure%6")
                                    .arg(what)
                                    .arg(m_freehand.size())
                                    .arg(n.cmds.size())
                                    .arg(factor, 0, 'f', 2)
-                                   .arg(qRound(pressure * 100)));
+                                   .arg(qRound(pressure * 100))
+                                   .arg(tilt > 0 && Prefs::current().tilt
+                                                ? QStringLiteral(" and %1° of tilt")
+                                                          .arg(qRound(tilt * 60))
+                                                : QString()));
         }
         m_freehand.clear();
         m_pressureSum = 0;
         m_pressureCount = 0;
+        m_tiltSum = 0;
+        m_tiltCount = 0;
         break;
     }
 

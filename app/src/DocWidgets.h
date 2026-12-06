@@ -256,6 +256,54 @@ private:
     QVector<Doc::BrushDef> m_brushes;
 };
 
+/** §10.3's Pressure panel chart: the profile's width along the stroke, with
+ *  every sample draggable (g. 59, "pressure along the stroke; drag points to
+ *  edit").
+ *
+ *  Not `EasingCurve`, although both are a curve in a unit box, and the
+ *  difference is the whole reason this exists: an easing curve is a *cubic*
+ *  with two control points off the curve, and a profile is a **list of
+ *  samples** with every one of them on it (FORMATS §35). So this drags points
+ *  that are the data rather than handles that shape it, and it draws the ink
+ *  the profile makes underneath — which is the only honest preview, because
+ *  what the user is editing is a shape of ink and not a graph.
+ *
+ *  The chart emits on every drag. That is deliberate and is what the panel
+ *  relies on: an edit to a saved profile has to reach every stroke that names
+ *  it while the mouse is still down, or the chart is a form to fill in rather
+ *  than a control. */
+class PressureCurve : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit PressureCurve(QWidget *parent = nullptr);
+
+    void setProfile(const Doc::PressureDef &p);
+    Doc::PressureDef profile() const { return m_profile; }
+
+    /** Drag sample @a index to @a value, 0–1, as a drag on the chart does.
+     *  Exposed so a test drives the real edit path rather than a setter. */
+    void dragSample(int index, qreal value);
+    int sampleCount() const { return int(m_profile.samples.size()); }
+
+Q_SIGNALS:
+    void changed(const Doc::PressureDef &p);
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+
+private:
+    QPointF widgetAt(int index) const;
+    /** The sample nearest @a pos, or -1 when nothing is near enough. */
+    int sampleNear(QPointF pos) const;
+
+    Doc::PressureDef m_profile;
+    int m_dragging = -1;
+};
+
 /** §10.3's Transform panel anchor pad: the nine points a numeric resize or
  *  rotation can hold still. */
 class AnchorPad : public QWidget

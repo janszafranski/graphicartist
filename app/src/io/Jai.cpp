@@ -692,6 +692,17 @@ QJsonObject pictureJson(const Picture &p)
         o.insert(QStringLiteral("feather"), p.feather);
     if (!p.mask.isEmpty())
         o.insert(QStringLiteral("mask"), p.mask);
+    // Six numbers a dab, flat: a clone stroke is hundreds of them, and an
+    // object per dab would be most of the file for a feature that is a list of
+    // points (FORMATS §16.5).
+    if (!p.clone.isEmpty()) {
+        QJsonArray dabs;
+        for (const CloneDab &c : p.clone) {
+            dabs.append(QJsonArray{c.from.x(), c.from.y(), c.to.x(), c.to.y(), c.radius,
+                                   c.opacity});
+        }
+        o.insert(QStringLiteral("clone"), dabs);
+    }
     if (!p.filters.isEmpty()) {
         QJsonArray fs;
         for (const Filter &f : p.filters)
@@ -717,6 +728,17 @@ Picture pictureFrom(const QJsonObject &o)
     }
     p.feather = o.value(QStringLiteral("feather")).toDouble(0);
     p.mask = o.value(QStringLiteral("mask")).toString();
+    for (const QJsonValue &v : o.value(QStringLiteral("clone")).toArray()) {
+        const QJsonArray a = v.toArray();
+        if (a.size() != 6)
+            continue; // a dab we cannot read is dropped, not guessed at
+        CloneDab c;
+        c.from = QPointF(a.at(0).toDouble(), a.at(1).toDouble());
+        c.to = QPointF(a.at(2).toDouble(), a.at(3).toDouble());
+        c.radius = qMax(0.5, a.at(4).toDouble(1));
+        c.opacity = qBound(0.0, a.at(5).toDouble(1), 1.0);
+        p.clone.push_back(c);
+    }
     for (const QJsonValue &v : o.value(QStringLiteral("filters")).toArray())
         p.filters.push_back(filterFrom(v.toObject()));
     return p;
@@ -1305,6 +1327,23 @@ QJsonObject documentJson(const Document &d)
         }
         o.insert(QStringLiteral("brushes"), brushes);
     }
+    // §G's My Profiles. Load-bearing for the same reason My Brushes is:
+    // `Stroke::profile` is a name, so a drawing that arrived without the
+    // profile it was drawn with would arrive drawn with an even pen
+    // (FORMATS §35.1).
+    if (!d.profiles.isEmpty()) {
+        QJsonArray profiles;
+        for (const PressureDef &p : d.profiles) {
+            QJsonArray samples;
+            for (qreal v : p.samples)
+                samples.append(v);
+            profiles.append(QJsonObject{{QStringLiteral("name"), p.name},
+                                        {QStringLiteral("samples"), samples},
+                                        {QStringLiteral("min"), p.min},
+                                        {QStringLiteral("max"), p.max}});
+        }
+        o.insert(QStringLiteral("profiles"), profiles);
+    }
     // The Swatch panel's My Patterns. A convenience rather than load-bearing —
     // a pattern fill carries its own tile — so a file written without this
     // still paints right; it is carried for the same reason My Brushes is.
@@ -1617,6 +1656,19 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         if (bo.contains(QStringLiteral("photo")))
             b.photo = bitmapFrom(bo.value(QStringLiteral("photo")).toObject());
         d.brushes.push_back(b);
+    }
+    for (const QJsonValue &pv : o.value(QStringLiteral("profiles")).toArray()) {
+        const QJsonObject po = pv.toObject();
+        PressureDef p;
+        p.name = po.value(QStringLiteral("name")).toString();
+        for (const QJsonValue &sv : po.value(QStringLiteral("samples")).toArray())
+            p.samples.push_back(qBound(0.0, sv.toDouble(), 1.0));
+        p.min = qBound(0.0, po.value(QStringLiteral("min")).toDouble(0.0), 1.0);
+        p.max = qBound(0.0, po.value(QStringLiteral("max")).toDouble(1.0), 1.0);
+        // Under two samples is not a curve, so it is dropped rather than
+        // read as a flat one nobody asked for (§4).
+        if (!p.name.isEmpty() && p.samples.size() >= 2)
+            d.profiles.push_back(p);
     }
     for (const QJsonValue &pv : o.value(QStringLiteral("patterns")).toArray()) {
         Doc::Pattern p = patternFrom(pv.toObject());

@@ -373,6 +373,16 @@ public:
     void addBrush(const Doc::BrushDef &def);
     void deleteBrush(const QString &name);
 
+    // §G and UI-SPEC §10.3's Pressure panel. A profile you save rides in the
+    // document for exactly the reason a brush does — `Stroke::profile` is a
+    // name (FORMATS §35.1).
+
+    /** Add @a def to My Profiles, replacing one of the same name — which is
+     *  also how the panel's chart commits an edit to a profile it already
+     *  saved, and why that edit reaches every stroke pointing at the name. */
+    void addProfile(const Doc::PressureDef &def);
+    void deleteProfile(const QString &name);
+
     // §C's Gallery and UI-SPEC §10.3's Gallery panel. A design of yours rides
     // in the document, like My Styles, My Stencils and My Brushes (FORMATS
     // §36.4).

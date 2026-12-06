@@ -356,6 +356,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onFrameProperties = [this] { openFrameProperties(); };
     m_panels->onSlideProperties = [this] { openSlideProperties(); };
     m_panels->onStyleManager = [this] { openStyleManager(); };
+    m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
     };
@@ -3551,14 +3552,25 @@ bool MainWindow::openPhotoFilters()
             others.push_back(img);
     }
 
-    FilterStudio studio(src, n->pic.filters, others, this);
+    FilterStudio studio(src, n->pic.filters, n->pic.clone, others, this);
     if (!studioRunner(&studio))
         return false;
     const QVector<Filter> stack = studio.stack();
-    m_editor->mutatePicture(tr("Photo Filters"), QString(),
-                            [&stack](Picture &p) { p.filters = stack; });
-    setHint(tr("Photo Filters — %1 filter(s); deleting one gets the original pixels back")
-                    .arg(stack.size()));
+    const QVector<Doc::CloneDab> clone = studio.cloneDabs();
+    // One undo entry for both, because they are one visit to one window.
+    m_editor->mutatePicture(tr("Photo Filters"), QString(), [&stack, &clone](Picture &p) {
+        p.filters = stack;
+        p.clone = clone;
+    });
+    setHint(clone.isEmpty()
+                    ? tr("Photo Filters — %1 filter(s); deleting one gets the original "
+                         "pixels back")
+                              .arg(stack.size())
+                    : tr("Photo Filters — %1 filter(s) and %2 clone dab(s); both are "
+                         "stored over the original pixels, so both are still editable "
+                         "after a reopen")
+                              .arg(stack.size())
+                              .arg(clone.size()));
     return true;
 }
 
@@ -4153,6 +4165,11 @@ void MainWindow::syncToPreferences()
     Scene::setCulling(s.cullOffscreen);
     if (m_canvas)
         m_canvas->update();
+    // §G's Pressure panel shows two of these, and the Options dialog can
+    // change them from the other side, so the panel is told rather than left
+    // to catch up at the next selection change.
+    if (m_panels)
+        m_panels->syncPreferences();
 }
 
 QString MainWindow::autosaveNow()
@@ -4950,18 +4967,25 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // be two to keep in step. The Line panel's copy is the *selection's*
     // profile, which is a different question and is wired there.
     if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Pressure Profile")))) {
+        // The built-ins *and* the document's My Profiles, which is the merge
+        // `Pressure::names(d)` answers — read when the row is built, exactly
+        // as the Brush row reads the document's brushes through
+        // `Brushes::forCategory` (syncBrushRow). So a curve saved in the
+        // Pressure panel is pickable here, and the row does not have to be
+        // told when one is saved.
         box->clear();
-        for (const QString &name : Pressure::names())
+        for (const QString &name : Pressure::names(&m_editor->doc()))
             box->addItem(name);
         const QString held = canvas->strokeStyle().profile;
-        box->setCurrentIndex(qMax(0, int(Pressure::names().indexOf(held))));
+        box->setCurrentIndex(qMax(0, int(Pressure::names(&m_editor->doc()).indexOf(held))));
         box->setToolTip(tr("Pressure Profile — the width the stroke carries along its length "
-                           "(g. 58). The Pressure panel's chart and My Profiles are not "
-                           "implemented yet (FEATURE-PARITY §G)"));
+                           "(g. 58). The Pressure panel edits these and saves your own into "
+                           "the document"));
         connect(box, &QComboBox::currentIndexChanged, this, [this, canvas](int at) {
             // Row 0 is `None` — the empty name, which is no profile rather
             // than a flat curve that happens to be 1 everywhere.
-            const QString name = at <= 0 ? QString() : Pressure::names().at(at);
+            const QString name =
+                    at <= 0 ? QString() : Pressure::names(&m_editor->doc()).value(at);
             Doc::Stroke s = canvas->strokeStyle();
             s.profile = name;
             canvas->setStrokeStyle(s);

@@ -229,6 +229,20 @@ public:
     /** The mean pressure of the stroke in progress, or -1 when none has been
      *  reported — which is what a mouse looks like. */
     qreal penPressure() const;
+
+    /** Pen tilt for the stroke being drawn, 0 upright and 1 laid right over —
+     *  §G's Pressure panel Tilt toggle, and the one thing in that box that had
+     *  nothing behind it.
+     *
+     *  Accumulated and applied exactly as the pressure is, and for the same
+     *  reason: one width per path means the stroke keeps the *mean* lean over
+     *  its own samples. Set from tabletEvent() for a real pen, and directly by
+     *  the test, which cannot manufacture a tablet device. Whether it does
+     *  anything is `Prefs::Settings::tilt`, which is the panel's toggle. */
+    void setPenTilt(qreal tilt);
+    /** The mean tilt of the stroke in progress, or -1 when none has been
+     *  reported — a mouse, and also a pen that reports no tilt at all. */
+    qreal penTilt() const;
     void setFillPaint(const Doc::Paint &p);
     void setStrokeStyle(const Doc::Stroke &s);
 
@@ -702,4 +716,7 @@ private:
     // §K's tablet pressure, accumulated over the stroke being drawn.
     qreal m_pressureSum = 0;
     int m_pressureCount = 0;
+    // And §G's tilt, accumulated the same way.
+    qreal m_tiltSum = 0;
+    int m_tiltCount = 0;
 };

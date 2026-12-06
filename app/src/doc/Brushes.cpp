@@ -785,7 +785,7 @@ QPainterPath outlineFor(const Node &n, const QPainterPath &spine, const Document
     const BrushDef *b = isBrushStroke(n, d) ? resolve(n.stroke.brush, d) : nullptr;
     if (!b)
         return {};
-    const Pressure::Def *p = Pressure::resolve(n.stroke.profile);
+    const Pressure::Def *p = Pressure::resolve(n.stroke.profile, d);
     const qreal width = n.stroke.hairline ? 1.0 : n.stroke.width;
     if (!p)
         return outline(spine, *b, width);

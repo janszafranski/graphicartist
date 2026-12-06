@@ -118,36 +118,51 @@ void addDisc(QPainterPath *out, QPointF at, qreal half)
 
 } // namespace
 
-bool Def::operator==(const Def &o) const
-{
-    const auto same = [](qreal a, qreal b) { return qFuzzyCompare(a + 1, b + 1); };
-    if (name != o.name || samples.size() != o.samples.size() || !same(min, o.min)
-        || !same(max, o.max))
-        return false;
-    for (int i = 0; i < samples.size(); ++i) {
-        if (!same(samples.at(i), o.samples.at(i)))
-            return false;
-    }
-    return true;
-}
-
 const QVector<Def> &builtIn()
 {
     return table();
 }
 
-QStringList names()
+QVector<Def> available(const Doc::Document &d)
+{
+    QVector<Def> out = table();
+    for (const Def &mine : d.profiles) {
+        int at = -1;
+        for (int i = 0; i < out.size(); ++i) {
+            if (out.at(i).name == mine.name) {
+                at = i;
+                break;
+            }
+        }
+        if (at >= 0)
+            out[at] = mine;
+        else
+            out.push_back(mine);
+    }
+    return out;
+}
+
+QStringList names(const Doc::Document *d)
 {
     QStringList out = {QStringLiteral("None")};
-    for (const Def &p : table())
+    for (const Def &p : d ? available(*d) : table())
         out << p.name;
     return out;
 }
 
-const Def *resolve(const QString &name)
+const Def *resolve(const QString &name, const Doc::Document *d)
 {
     if (name.isEmpty())
         return nullptr;
+    // The document's own first, so a profile saved over a preset's name is the
+    // one the drawing is drawn with — which is what `available()` shows and so
+    // is the only answer that can agree with the panel.
+    if (d) {
+        for (const Def &p : d->profiles) {
+            if (p.name == name)
+                return &p;
+        }
+    }
     for (const Def &p : table()) {
         if (p.name == name)
             return &p;
@@ -166,7 +181,7 @@ qreal widthAt(const Def &p, qreal t)
     return qBound(qreal(0), p.min + (p.max - p.min) * s, qreal(1));
 }
 
-bool isProfiled(const Node &n)
+bool isProfiled(const Node &n, const Doc::Document *d)
 {
     if (n.stroke.paint.kind == Paint::None)
         return false;
@@ -178,7 +193,7 @@ bool isProfiled(const Node &n)
     // over each other.
     if (!n.stroke.brush.isEmpty())
         return false;
-    return resolve(n.stroke.profile) != nullptr;
+    return resolve(n.stroke.profile, d) != nullptr;
 }
 
 QPainterPath outline(const QPainterPath &spine, const Def &p, qreal width, Qt::PenCapStyle cap)
@@ -309,9 +324,9 @@ QPainterPath outline(const QPainterPath &spine, const Def &p, qreal width, Qt::P
     return out;
 }
 
-QPainterPath outlineFor(const Node &n, const QPainterPath &spine)
+QPainterPath outlineFor(const Node &n, const QPainterPath &spine, const Doc::Document *d)
 {
-    const Def *p = isProfiled(n) ? resolve(n.stroke.profile) : nullptr;
+    const Def *p = isProfiled(n, d) ? resolve(n.stroke.profile, d) : nullptr;
     if (!p)
         return {};
     return outline(spine, *p, n.stroke.hairline ? 1.0 : n.stroke.width, n.stroke.cap);

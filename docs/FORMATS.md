@@ -1598,6 +1598,7 @@ works on one — none of them was changed for section G.
 | `crop` | the part of the source that shows, in **image units**: `(0,0)-(1,1)` is all of it. |
 | `feather` | §7.20 #3, in document pixels. The crop edge fades out over this distance. |
 | `mask` | the Cutout studio's result: an alpha mask over the **source**, as an asset key. |
+| `clone` | the clone brush's dabs, over the **source** and before everything else. §16.5's second half. |
 | `filters` | the Photo Filters stack, in application order. |
 
 Two of those are worth their own paragraph.
@@ -1686,12 +1687,41 @@ quality setting:
   smoothing to speak of — this is a cut line, not a drawing) and stores it as
   `Node::clip`. The edge is then editable with the Node tool.
 
+**The clone brush is dabs, not pixels.** g. 121 lists it beside red-eye and
+spot repair as a *retouch* tool, and retouching is the one thing in section G
+that would normally have to break the rule at the top of this chapter: it edits
+pixels rather than a description of an edit. It does not break it here.
+`Doc::CloneDab` is four numbers — a disc of `radius` lifted from `from` and laid
+down at `to`, in the source image's own pixels, at `opacity` — and
+`Picture::clone` is a list of them that `Raster::applyClone` replays over the
+source before the mask and the crop. The photograph is therefore untouched byte
+for byte, Clear Clone genuinely clears, and a clone painted last week is still
+editable after a save and a reopen. Three consequences worth stating:
+
+- **Every dab samples the unretouched source**, not the pixels the dabs before
+  it left behind. Sampling the running result would make the list
+  order-dependent in a way the file cannot express, and cloning over your own
+  clone is not what the tool is for.
+- **A dab has a soft edge** — hard to half the radius, then a smooth ramp out.
+  A hard-edged clone leaves a visible disc outline, which is the one thing a
+  retouch tool must not do.
+- **The stream is thinned where the dabs are made**, at a third of a radius,
+  because the dabs are stored: how often one is laid down is the size of this
+  feature in the file, and a slow drag across a photograph would otherwise
+  write thousands of them.
+
+A dab whose source disc falls outside the image is skipped pixel by pixel
+rather than clamped — clamping would smear the edge row across the dab and look
+like a bug. `Picture::digest()` includes the dabs, so two copies of one
+photograph that differ only in their retouch do not share a cache entry.
+
 ### 16.6 Caching, and what is derived
 
 Three things are **derived, not stored**, for the same reason node types and
 text overflow are (§12.1, §15.1): state that is computed cannot go stale.
 
-- the processed pixels — source, mask, crop, feather and the enabled filters;
+- the processed pixels — source, clone dabs, mask, crop, feather and the
+  enabled filters, in that order;
 - the natural size, from `pixelSize` and `dpi`;
 - a picture's hit-test outline, which is just its frame.
 
@@ -1710,7 +1740,11 @@ back as files. The reader takes assets from the zip entries themselves rather
 than from an index, which means an entry added by hand is picked up and a
 stale index cannot disagree with the archive. Picture state is a `picture`
 object on the node, and every field is omitted at its default: an uncropped,
-unmasked, unfiltered picture writes three keys.
+unmasked, unfiltered, unretouched picture writes three keys. Clone dabs are
+written as **flat arrays of six numbers**, not an object each: a clone stroke is
+hundreds of dabs, and an object per dab would be most of the file for a feature
+that is a list of points. A dab that does not read as six numbers is dropped
+rather than guessed at.
 
 **SVG out.** A picture becomes an `<image>` carrying the **processed** pixels
 as a data URI, not the source. SVG has no way to express our filter stack, and
@@ -1732,16 +1766,13 @@ moment you zoom to 200%.
 
 ### 16.9 What §G still does not do
 
-- **The clone brush and the retouch tools** in the Photo Filters studio.
-  Retouching edits pixels rather than a description of an edit, so it is the
-  one genuinely destructive thing in section G; `FilterStudio::retouched()`
-  exists and answers separately, and nothing calls it yet.
-- **Tilt Shift and Split Tone** are declared and parameterised but blur and
-  tone flat rather than along an axis.
+- **Red-eye and Spot Repair**, the other two retouch tools of g. 121. They are
+  listed in the studio's tool column and inert, and the studio's footer says
+  so when one of them is picked rather than leaving it to be discovered. The
+  clone brush is in (§16.5), and the mechanism it uses — a list of dabs stored
+  over the source — is what either of those would be built on.
 - **Per-layer and per-page picture resolution** on export — everything exports
   at the document's own scale.
-- **Tablet pressure and the Pressure panel** (§G's fifth line) belong to the
-  brush engine, not to pictures, and are not in.
 
 ---
 
@@ -4344,7 +4375,7 @@ stored as points.
 `Doc::Stroke::profile` is a **name**, exactly as `Doc::Stroke::brush` is and
 for the same reason (§30.1): editing a profile has to change every stroke
 pointing at it, and a stroke holding its own copy of the curve could not be
-told about the edit. The library is a table in `Pressure.cpp`.
+told about the edit. The built-in library is a table in `Pressure.cpp`.
 
 **The library is ours.** The guide names no profiles — it shows a drop-down and
 says you can make your own — so there is no list to match, which is the same
@@ -4356,10 +4387,24 @@ feature is reaching for, `Swell` and `Pinch` for the same symmetry without the
 ends vanishing, `Flick` for the asymmetric press-hold-release, and `Ripple`,
 which is the only one whose look depends on how long the stroke is.
 
-There is **no document half**, unlike brushes: a profile you saved yourself is
-the Pressure panel's Save button, and the panel is §G's. Anticipating it with a
-`profiles` field nothing writes would be a field in every file for a feature
-that is not there.
+**There is a document half, and §G's Pressure panel is what put it there.**
+`Document::profiles` is My Profiles, beside My Brushes (§30.1) and for the same
+load-bearing reason rather than for tidiness: `Stroke::profile` is a name, so a
+drawing that travelled without the profiles it was drawn with would arrive
+drawn with an even pen. The field is omitted when the list is empty, so a
+drawing that uses only presets writes nothing for it. `PressureDef` therefore
+lives in `Doc.h` with `BrushDef`, and `Pressure::Def` is an alias for it, so the
+library's own vocabulary did not have to change.
+
+`Pressure::resolve(name, d)` looks in the **document first**, and that ordering
+is the whole mechanism behind the panel's draggable chart. A built-in cannot be
+edited — it is a row in a static table — so dragging a preset's chart saves a
+profile of the preset's own name into the document, which overrides it: every
+stroke naming it follows the drag immediately, the Profile drop still shows one
+row of that name, and Delete profile takes the override away and puts the preset
+back. `Pressure::available(d)` is that merge, and is the list the drop-downs
+show. One undo entry per drag, through `Editor::EditRun`, rather than one per
+pixel of it.
 
 ### 35.2 The ink is one filled path
 
@@ -4432,16 +4477,18 @@ a file from a later build should open and show its artwork, not refuse.
   which is the thing §30.1 turned down for the brush engine after weighing it:
   it would cost the single filled outline that the SVG, the EPS, the PDF and
   `contains()` all depend on.
-- **The Pressure panel is not in.** Its chart, Save and Delete, My Profiles,
-  and the Tablet input and Tilt toggles are §G's box, which is where the
-  tablet's own `QTabletEvent` tilt belongs too. Until it lands, the three
-  drop-downs list this library and say in their tooltip what the panel would
-  add.
-- **The tablet's pressure and a profile compose.** §25's Tablet preference
-  scales the whole stroke's width by the mean pressure of the drag; a profile
-  shapes the width *along* it. Two different axes, so they multiply rather than
-  compete — and the panel's Tablet input toggle, when it lands, is what will
-  let you ask for one instead of the other.
+- **A profile's samples cannot be moved sideways.** The chart drags a sample's
+  height and only its height: where a sample sits *along* the stroke is its
+  index, so dragging one sideways would mean resampling the curve. That is a
+  different operation and not one g. 59's chart offers.
+- **Pressure, tilt and a profile all compose**, which is not a gap but is the
+  thing to know. §25's Tablet preference scales the whole stroke's width by the
+  mean pressure of the drag; the Tilt toggle widens it by the mean lean, up to
+  half again at full tilt; a profile shapes the width *along* it. Three
+  different things a hand does, so they multiply rather than compete, and the
+  panel's two toggles are how you ask for fewer of them. Tilt is **off by
+  default**: several styluses report a constant tilt, and an always-on input
+  would then scale every stroke by a factor nobody asked for.
 
 ---
 

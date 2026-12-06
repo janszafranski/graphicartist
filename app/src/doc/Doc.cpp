@@ -924,6 +924,19 @@ bool BrushDef::operator==(const BrushDef &o) const
             && bristles == o.bristles && seed == o.seed && photo == o.photo;
 }
 
+bool PressureDef::operator==(const PressureDef &o) const
+{
+    const auto same = [](qreal a, qreal b) { return qFuzzyCompare(a + 1, b + 1); };
+    if (name != o.name || samples.size() != o.samples.size() || !same(min, o.min)
+        || !same(max, o.max))
+        return false;
+    for (int i = 0; i < samples.size(); ++i) {
+        if (!same(samples.at(i), o.samples.at(i)))
+            return false;
+    }
+    return true;
+}
+
 QString brushNibName(BrushDef::Nib n)
 {
     switch (n) {
@@ -1227,12 +1240,18 @@ bool filterMaskFromName(const QString &name, Filter::Mask *out)
     return false;
 }
 
+bool CloneDab::operator==(const CloneDab &o) const
+{
+    return from == o.from && to == o.to && qFuzzyCompare(radius + 1, o.radius + 1)
+            && qFuzzyCompare(opacity + 1, o.opacity + 1);
+}
+
 bool Picture::operator==(const Picture &o) const
 {
     return linked == o.linked && source == o.source && asset == o.asset
             && pixelSize == o.pixelSize && qFuzzyCompare(dpi + 1, o.dpi + 1) && crop == o.crop
             && qFuzzyCompare(feather + 1, o.feather + 1) && mask == o.mask
-            && filters == o.filters;
+            && clone == o.clone && filters == o.filters;
 }
 
 QByteArray Picture::digest() const
@@ -1254,6 +1273,14 @@ QByteArray Picture::digest() const
     num(crop.y());
     num(crop.width());
     num(crop.height());
+    for (const CloneDab &c : clone) {
+        num(c.from.x());
+        num(c.from.y());
+        num(c.to.x());
+        num(c.to.y());
+        num(c.radius);
+        num(c.opacity);
+    }
     for (const Filter &f : filters) {
         if (!f.enabled)
             continue;
@@ -1725,7 +1752,8 @@ bool Document::operator==(const Document &o) const
             && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
-            && brushes == o.brushes && patterns == o.patterns && designs == o.designs
+            && brushes == o.brushes && profiles == o.profiles && patterns == o.patterns
+            && designs == o.designs
             && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }

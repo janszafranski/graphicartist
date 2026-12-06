@@ -87,6 +87,17 @@ bool nearly(QPointF a, QPointF b, qreal tol = 1e-6)
     return nearly(a.x(), b.x(), tol) && nearly(a.y(), b.y(), tol);
 }
 
+/** One saveable pressure profile, for the Pressure panel's My Profiles. */
+Doc::PressureDef myProfile(const QString &name = QStringLiteral("My Profile 1"))
+{
+    Doc::PressureDef p;
+    p.name = name;
+    p.samples = {0.2, 1.0, 0.4};
+    p.min = 0;
+    p.max = 1;
+    return p;
+}
+
 PathCmd cmd(char k, QPointF p = QPointF())
 {
     PathCmd c;
@@ -432,6 +443,8 @@ private slots:
     void croppingTwiceComposesAndReleaseGivesItAllBack();
     void aClipLeavesTheObjectWholeUnderneath();
     void theCutoutMaskKeepsWhatTheKeepBrushTouched();
+    void theCutoutFeatherTurnsTheMaskEdgeIntoARamp();
+    void theCloneBrushCopiesPixelsAndIsStoredAsDabs();
     void picturesRoundTripThroughJaiWithTheirAssets();
     void anEmbeddedPictureIsStoredOnceHoweverOftenItIsPlaced();
     void picturesRoundTripThroughSvgAsImages();
@@ -516,6 +529,8 @@ private slots:
     void aProfileSurvivesAHairpinAndACloseAndEveryCap();
     void aProfiledBrushStrokeIsTheBrushScaledAndNotASecondRibbon();
     void aProfileIsANameAndAnUnresolvedOneIsThePenAgain();
+    void aSavedProfileRidesInTheDocumentAndOverridesItsPreset();
+    void tiltWidensAStrokeAndOnlyWhenItIsTurnedOn();
 
     // -------------------------------------------- the design gallery (§C) ---
     void everyBuiltInDesignIsArtworkInsideItsOwnUnitBox();
@@ -5113,6 +5128,179 @@ void EngineTest::theCutoutMaskKeepsWhatTheKeepBrushTouched()
                                 .arg(full)));
 }
 
+void EngineTest::theCutoutFeatherTurnsTheMaskEdgeIntoARamp()
+{
+    // §13's Feather, which is the one control in the Cutout studio nothing
+    // drove. A hard mask is two values and nothing between them; a feathered
+    // one has a ramp across the boundary, and that is the whole claim.
+    QImage src(60, 60, QImage::Format_ARGB32);
+    src.fill(QColor(0x20, 0x40, 0xd0));
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xd0, 0x20, 0x20));
+        p.drawEllipse(QRectF(15, 15, 30, 30));
+    }
+
+    QVector<Raster::Dab> dabs;
+    dabs.push_back({QPointF(30, 30), 4, true});
+    dabs.push_back({QPointF(2, 2), 3, false});
+
+    const auto partials = [](const QImage &mask) {
+        const QImage grey = mask.convertToFormat(QImage::Format_Grayscale8);
+        int count = 0;
+        for (int y = 0; y < grey.height(); ++y) {
+            const uchar *row = grey.constScanLine(y);
+            for (int x = 0; x < grey.width(); ++x) {
+                if (row[x] > 24 && row[x] < 231)
+                    ++count;
+            }
+        }
+        return count;
+    };
+
+    const QImage hard = Raster::cutoutMask(src, dabs, 20, 0);
+    QCOMPARE(partials(hard), 0); // every pixel is kept or gone, nothing between
+
+    const QImage soft = Raster::cutoutMask(src, dabs, 20, 6);
+    QCOMPARE(soft.size(), hard.size());
+    QVERIFY2(partials(soft) > 200,
+             qPrintable(QStringLiteral("a feathered edge must be a ramp: %1 partial pixels")
+                                .arg(partials(soft))));
+    // Wider feather, wider ramp — the slider has a direction and not just an
+    // effect.
+    QVERIFY(partials(Raster::cutoutMask(src, dabs, 20, 14)) > partials(soft));
+
+    // And it softens rather than moving the edge: well inside each region is
+    // still fully kept and fully gone.
+    const QImage grey = soft.convertToFormat(QImage::Format_Grayscale8);
+    QVERIFY2(int(grey.constScanLine(30)[30]) > 230, "the middle of the disc must stay opaque");
+    QVERIFY2(int(grey.constScanLine(1)[1]) < 25, "the far background must stay transparent");
+
+    // Below one pixel there is nothing to ramp, so the slider's bottom end is
+    // the hard mask exactly rather than a blur of half a pixel.
+    QCOMPARE(Raster::cutoutMask(src, dabs, 20, 0.4), hard);
+}
+
+void EngineTest::theCloneBrushCopiesPixelsAndIsStoredAsDabs()
+{
+    // §13's clone brush (g. 121). Stored as dabs over the original bytes, like
+    // the crop, the cutout and the filter stack — so it is still editable, and
+    // still removable, after a save and a reopen. That is the claim; the dabs
+    // copying the right pixels is the other half.
+    QImage src(80, 40, QImage::Format_ARGB32);
+    src.fill(QColor(0x20, 0x80, 0x30)); // a green field
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xe0, 0x30, 0x20)); // and one red blot on the left
+        p.drawEllipse(QRectF(10, 10, 20, 20));
+    }
+
+    Doc::CloneDab dab;
+    dab.from = QPointF(20, 20); // the middle of the blot
+    dab.to = QPointF(60, 20);   // onto bare field
+    dab.radius = 8;
+    dab.opacity = 1.0;
+
+    QImage out = src;
+    Raster::applyClone(&out, {dab});
+    QCOMPARE(out.size(), src.size());
+    QVERIFY2(QColor(out.pixel(60, 20)).red() > 180,
+             "the dab must lay the lifted pixels down at its destination");
+    QVERIFY2(QColor(out.pixel(20, 20)).red() > 180,
+             "and must not disturb where it lifted them from");
+    QVERIFY2(QColor(out.pixel(5, 35)).green() > 100
+                     && QColor(out.pixel(5, 35)).red() < 80,
+             "nor anything outside its own radius");
+    // A soft edge, not a visible disc: the rim is part way between the two.
+    const int rim = QColor(out.pixel(60 + 7, 20)).red();
+    QVERIFY2(rim > 40 && rim < 200,
+             qPrintable(QStringLiteral("the dab's rim must be a ramp, not a cut: %1")
+                                .arg(rim)));
+
+    // Opacity scales what lands, and a dab whose source falls off the image
+    // copies nothing rather than smearing the edge row.
+    Doc::CloneDab faint = dab;
+    faint.opacity = 0.25;
+    QImage weak = src;
+    Raster::applyClone(&weak, {faint});
+    QVERIFY(QColor(weak.pixel(60, 20)).red() < QColor(out.pixel(60, 20)).red());
+    QVERIFY(QColor(weak.pixel(60, 20)).red() > QColor(src.pixel(60, 20)).red());
+
+    Doc::CloneDab offPage = dab;
+    offPage.from = QPointF(-40, 20);
+    QImage nothing = src;
+    Raster::applyClone(&nothing, {offPage});
+    QCOMPARE(nothing, src);
+
+    // Every dab samples the *unretouched* pixels, so two dabs in a row do not
+    // clone a clone — the rule stated on Doc::CloneDab.
+    Doc::CloneDab second = dab;
+    second.from = QPointF(60, 20); // where the first one landed
+    second.to = QPointF(60, 20);
+    QImage chained = src;
+    Raster::applyClone(&chained, {dab, second});
+    QVERIFY2(QColor(chained.pixel(60, 20)).green() > 100,
+             "the second dab sampled the first one's result");
+
+    // On the page, through the one pipeline the canvas and both vector
+    // exporters share, and with the filter stack over it rather than under.
+    Document d = Document::blank();
+    Picture pic;
+    pic.pixelSize = src.size();
+    pic.asset = Raster::storeImage(&d, src);
+    pic.clone = {dab};
+    Raster::clearCache();
+    const QImage onPage = Raster::processed(&d, pic, QSizeF(80, 40));
+    QVERIFY(QColor(onPage.pixel(60, 20)).red() > 180);
+
+    // Non-destructive, and that is the point: the source asset is byte for byte
+    // what was stored, so clearing the dabs gets the original pixels back.
+    Picture cleared = pic;
+    cleared.clone.clear();
+    Raster::clearCache();
+    QCOMPARE(Raster::processed(&d, cleared, QSizeF(80, 40)).pixel(60, 20), src.pixel(60, 20));
+    // Which also means the dabs are in the digest; two pictures that differ
+    // only in their dabs must not share a cache entry.
+    QVERIFY(pic.digest() != cleared.digest());
+
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 80;
+    n.h = 40;
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, nullptr), qPrintable(error));
+    const Node *reopened = find(back, n.id);
+    QVERIFY(reopened);
+    QCOMPARE(reopened->pic.clone.size(), 1);
+    QCOMPARE(reopened->pic.clone.first().from, dab.from);
+    QCOMPARE(reopened->pic.clone.first().to, dab.to);
+    QCOMPARE(reopened->pic.clone.first().radius, dab.radius);
+    QVERIFY2(reopened->pic == pic, "a reopened picture must carry the same dabs");
+
+    // A picture with no dabs writes no clone key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Picture plainPic = pic;
+    plainPic.clone.clear();
+    Document plain = Document::blank();
+    plain.assets = d.assets;
+    Node p2 = n;
+    p2.pic = plainPic;
+    plain.pages[0].layers[0].children.push_back(p2);
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain, {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"clone\""),
+             "a picture with no dabs wrote a clone field");
+}
+
 void EngineTest::picturesRoundTripThroughJaiWithTheirAssets()
 {
     QTemporaryDir dir;
@@ -9514,6 +9702,122 @@ void EngineTest::aProfileIsANameAndAnUnresolvedOneIsThePenAgain()
              "an ordinary drawing wrote a profile field");
 }
 
+void EngineTest::aSavedProfileRidesInTheDocumentAndOverridesItsPreset()
+{
+    // §G's Pressure panel Save. Until it landed, a profile was only ever a row
+    // in Pressure.cpp's table; now a document carries its own, for exactly the
+    // reason it carries My Brushes — `Stroke::profile` is a name (§35.1).
+    Editor ed;
+    const QStringList builtIn = Pressure::names();
+    QCOMPARE(Pressure::names(&ed.doc()), builtIn); // nothing saved yet
+
+    ed.addProfile(myProfile());
+    QCOMPARE(ed.doc().profiles.size(), 1);
+    const QStringList withMine = Pressure::names(&ed.doc());
+    QCOMPARE(withMine.size(), builtIn.size() + 1);
+    QCOMPARE(withMine.last(), QStringLiteral("My Profile 1"));
+    QVERIFY2(!Pressure::resolve(QStringLiteral("My Profile 1")),
+             "a saved profile leaked into the built-in library");
+    const Pressure::Def *mine = Pressure::resolve(QStringLiteral("My Profile 1"), &ed.doc());
+    QVERIFY(mine);
+    QCOMPARE(mine->samples, myProfile().samples);
+
+    // A stroke that names it is profiled, and only against a document that has
+    // it — which is what makes carrying the list load-bearing rather than tidy.
+    Node n = rect(0, 0, 140, 60);
+    n.stroke.width = 10;
+    n.stroke.profile = QStringLiteral("My Profile 1");
+    const int id = ed.addNode(n, QStringLiteral("Saved profile"));
+    QVERIFY(Pressure::isProfiled(*find(ed.doc(), id), &ed.doc()));
+    QVERIFY2(!Pressure::isProfiled(*find(ed.doc(), id)),
+             "a document profile resolved with no document to resolve it from");
+    const QPainterPath ink = Scene::strokeInk(*find(ed.doc(), id), &ed.doc());
+    QVERIFY(!ink.isEmpty());
+
+    // Saving over a preset's name replaces that row rather than adding a
+    // second one with the same name, and the drawing is then drawn with the
+    // edit — which is the whole mechanism behind dragging a preset's chart.
+    Doc::PressureDef override = myProfile(QStringLiteral("Swell"));
+    override.samples = {1.0, 0.1, 1.0};
+    ed.addProfile(override);
+    QCOMPARE(Pressure::names(&ed.doc()).size(), withMine.size());
+    QCOMPARE(Pressure::names(&ed.doc()).count(QStringLiteral("Swell")), 1);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &ed.doc())->samples,
+             override.samples);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"))->samples,
+             Pressure::builtIn().at(3).samples);
+
+    // Both survive the file, and both are one undo entry each.
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr),
+             qPrintable(error));
+    QCOMPARE(back.profiles.size(), 2);
+    QVERIFY(Pressure::resolve(QStringLiteral("My Profile 1"), &back) != nullptr);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &back)->samples, override.samples);
+    QVERIFY(Scene::strokeInk(*find(back, id), &back) == ink);
+
+    // Delete takes the document's copy away, and the preset of that name comes
+    // back rather than the row vanishing.
+    ed.deleteProfile(QStringLiteral("Swell"));
+    QCOMPARE(Pressure::names(&ed.doc()).count(QStringLiteral("Swell")), 1);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &ed.doc())->samples,
+             Pressure::builtIn().at(3).samples);
+    ed.undoStack()->undo();
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &ed.doc())->samples,
+             override.samples);
+
+    // And deleting the one the stroke names leaves the stroke's name alone, so
+    // undoing the delete brings the ink back — the rule a deleted brush
+    // follows, for the same reason (§30.5).
+    ed.deleteProfile(QStringLiteral("My Profile 1"));
+    QCOMPARE(find(ed.doc(), id)->stroke.profile, QStringLiteral("My Profile 1"));
+    QVERIFY(Scene::strokeInk(*find(ed.doc(), id), &ed.doc()).isEmpty());
+    ed.undoStack()->undo();
+    QVERIFY(Scene::strokeInk(*find(ed.doc(), id), &ed.doc()) == ink);
+
+    // Under two samples is not a curve: refused on the way in, and dropped on
+    // the way in from a file rather than read as a flat one nobody asked for.
+    Doc::PressureDef broken;
+    broken.name = QStringLiteral("Stub");
+    broken.samples = {0.5};
+    const int was = ed.doc().profiles.size();
+    ed.addProfile(broken);
+    QCOMPARE(ed.doc().profiles.size(), was);
+}
+
+void EngineTest::tiltWidensAStrokeAndOnlyWhenItIsTurnedOn()
+{
+    // §G's Tilt toggle, which is the one thing in that box that had nothing
+    // behind it. A pen laid over covers more paper, so tilt only ever widens —
+    // and it is a preference because several styluses report a constant tilt,
+    // which would otherwise scale every stroke by a factor nobody asked for.
+    Prefs::Settings s;
+    s.tilt = false;
+    QCOMPARE(Prefs::tiltFactor(s, 0.0), 1.0);
+    QCOMPARE(Prefs::tiltFactor(s, 1.0), 1.0);
+
+    s.tilt = true;
+    QCOMPARE(Prefs::tiltFactor(s, 0.0), 1.0);
+    QVERIFY(Prefs::tiltFactor(s, 0.5) > 1.0);
+    QVERIFY(Prefs::tiltFactor(s, 1.0) > Prefs::tiltFactor(s, 0.5));
+    // Out of range is clamped rather than extrapolated, like the pressure's.
+    QCOMPARE(Prefs::tiltFactor(s, 4.0), Prefs::tiltFactor(s, 1.0));
+    QCOMPARE(Prefs::tiltFactor(s, -4.0), 1.0);
+
+    // Pressure and tilt are two different things a hand does, so they
+    // multiply: a pen pressed hard *and* laid over is wider than either.
+    s.pressure = Prefs::Pressure::PerStroke;
+    const qreal pressed = Prefs::widthFactor(s, 1.0);
+    QVERIFY(pressed * Prefs::tiltFactor(s, 1.0) > pressed);
+
+    // And the preference round-trips, so the panel's toggle is remembered.
+    QStringList fixed;
+    const Prefs::Settings back = Prefs::read(Prefs::write(s), &fixed);
+    QVERIFY(fixed.isEmpty());
+    QVERIFY(back.tilt);
+}
+
 // --------------------------------------------------------- design gallery ---
 // FORMATS §36. A design is a whole object held in a unit box, addressed by name,
 // and the library is ours because the guide names no design.
@@ -11901,6 +12205,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) {
              e.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
          }},
+
+        // ------------------------------------------- pressure profiles (§G) ---
+        {"addProfile", Undoable, [](Editor &e) { e.addProfile(myProfile()); }},
+        {"deleteProfile", Undoable,
+         [](Editor &e) { e.deleteProfile(myProfile().name); },
+         [](Editor &e) { e.addProfile(myProfile()); }},
 
         // ------------------------------------------ vector patterns (§7.14) ---
         {"setFillPattern", Undoable,

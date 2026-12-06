@@ -168,8 +168,8 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       along its length, and per-piece alpha is the thing §30.1 turned down for
       the brush engine because it costs the single filled outline every
       exporter depends on. The **Pressure panel** — its chart, Save/Delete, My
-      Profiles and the Tablet input and Tilt toggles — is §G's box, and the
-      three drop-downs say so in their tooltip
+      Profiles and the Tablet input and Tilt toggles — is §G's box and landed
+      there; all three drop-downs list what it saves
 - [x] Gallery of ready-made objects, drag onto page, add your own (p. 52) —
       UI-SPEC §10.3's panel, live: the guide's six folders over fifteen
       categories, a Search that crosses the whole library, and 64px thumbnails
@@ -288,21 +288,31 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 ## G. Pictures and raster `P5`
 
 - [x] Import pictures, linked or embedded (p. 114)
-- [ ] Cutout — background removal with keep/remove brushes and edge feather (p. 115) — keep/remove brushes, the mask, undo and the vector-cropped output are in and driven; the Feather slider is built and applied but nothing drives it, so this is not a tick yet
-- [ ] Photo Filters: non-destructive filter stack incl. Vibrance, Split Tone, Tilt Shift, Clarity, vignette with position/size, gradient-mask blending, clone brush (p. 118) — the stack, its non-destructiveness and all the named filters bar one are in; **clone brush** is not, so the box stays open
+- [x] Cutout — background removal with keep/remove brushes and edge feather (p. 115) — keep/remove brushes, the mask, undo and the vector-cropped output, and now the **Feather** slider as well: a hard mask is two values with nothing between them and a feathered one is a ramp across the boundary, which is what `EngineTest::theCutoutFeatherTurnsTheMaskEdgeIntoARamp` counts and what the studio's own slider is driven to produce in `ShellTest::theCutoutStudioRemovesTheBackground`. Below one pixel the slider's bottom end is the hard mask exactly rather than a blur of half a pixel
+- [x] Photo Filters: non-destructive filter stack incl. Vibrance, Split Tone, Tilt Shift, Clarity, vignette with position/size, gradient-mask blending, clone brush (p. 118) — the whole stack, and the **clone brush** is in with it. It is the one surprise in the chapter: g. 121 lists it as a *retouch* tool and retouching normally edits pixels, but here it is a list of dabs stored over the original bytes exactly as the crop, the cutout and the filters are (FORMATS §16.5) — so the photograph is untouched byte for byte, the dabs are undoable, and a clone painted last week is still editable and still removable after a reopen. Every dab samples the unretouched source, which is stated with its reason rather than left to be discovered. **Red-eye and Spot Repair are still listed and inert**, and the studio's footer says which of the three does something. Driven by `EngineTest::theCloneBrushCopiesPixelsAndIsStoredAsDabs` and `ShellTest::theCloneBrushRetouchesAndStaysEditableAfterAReopen`
 - [x] AutoTrace: bitmap to editable vectors, with tracing presets (p. 121)
-- [ ] Pressure panel + graphics-tablet pressure and tilt; simulated pressure
-      profiles (p. 58) — the **simulated profiles are in** with §C, and so is
-      the tablet's pressure: `QTabletEvent` reports it, §25's Tablet preference
-      decides what it does, and it scales the stroke's width while a profile
-      shapes the width along it (FORMATS §35). What is left is this box's own
-      name: the **Pressure panel** — the Profile drop over a draggable chart,
-      Min / Max width, Save and Delete profile, My Profiles, and the Tablet
-      input and Tilt toggles (UI-SPEC §10.3). The panel is in the dock from the
-      spec with every control inert, and the profile *library* is already a
-      table the three tool drop-downs read (FORMATS §35.1), so what the panel
-      owes is the editing and the saving rather than the mechanism. **Tilt** has
-      nothing behind it at all
+- [x] Pressure panel + graphics-tablet pressure and tilt; simulated pressure
+      profiles (p. 58) — all three. The simulated profiles came in with §C and
+      so did the tablet's pressure; what this box owed was its own name, and
+      the **Pressure panel** is now wired end to end: the Profile drop with a
+      preview of each curve's ink, a chart whose every sample is draggable,
+      Min / Max width, Save and Delete profile, and the Tablet input and Tilt
+      toggles (UI-SPEC §10.3) — nothing in it is inert, which
+      `ShellTest::thePressurePanelReshapesAProfileAndSavesItIntoTheDocument`
+      asserts as a number rather than a vibe.
+      Two decisions are worth reading the paragraph for. **A built-in cannot be
+      edited**, because it is a row in a table in `Pressure.cpp` — so dragging a
+      preset's chart saves a profile of the same name into the document, and
+      `Pressure::resolve` prefers the document's, which is what makes the drag
+      live and makes Delete profile put the preset back (FORMATS §35.1). And
+      **My Profiles rides in the document** beside My Brushes, for the same
+      load-bearing reason: `Stroke::profile` is a name, so a drawing that
+      travelled without its profiles would arrive drawn with an even pen.
+      **Tilt**, which had nothing behind it at all, is now read off
+      `QTabletEvent`'s two tilt axes as one lean and widens the stroke on top of
+      what pressure does — off by default, because several styluses report a
+      constant tilt and would otherwise scale every stroke by a factor nobody
+      asked for
 
 ## H. Effects `P6`
 

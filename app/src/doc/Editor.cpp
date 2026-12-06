@@ -1343,6 +1343,34 @@ void Editor::addBrush(const BrushDef &def)
     });
 }
 
+void Editor::addProfile(const PressureDef &def)
+{
+    if (def.name.isEmpty() || def.samples.size() < 2)
+        return;
+    apply(tr("Save Profile"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.profiles.size(); ++i) {
+            if (d.profiles.at(i).name == def.name) {
+                d.profiles[i] = def;
+                return;
+            }
+        }
+        d.profiles.push_back(def);
+    });
+}
+
+void Editor::deleteProfile(const QString &name)
+{
+    // The strokes keep the name, exactly as they do when a brush is deleted
+    // and for the same reason: the profile comes back by name, so undoing the
+    // delete restores every stroke it shaped.
+    apply(tr("Delete Profile"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = d.profiles.size() - 1; i >= 0; --i) {
+            if (d.profiles.at(i).name == name)
+                d.profiles.removeAt(i);
+        }
+    });
+}
+
 int Editor::placeDesign(const DesignDef &def, QPointF at, qreal width)
 {
     const Node n = Gallery::nodeFor(def, at, width);

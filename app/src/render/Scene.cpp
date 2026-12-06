@@ -560,7 +560,7 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
 QPainterPath strokeInk(const Node &n, const QPainterPath &spine, const Document *d)
 {
     const QPainterPath brush = Brushes::outlineFor(n, spine, d);
-    return brush.isEmpty() ? Pressure::outlineFor(n, spine) : brush;
+    return brush.isEmpty() ? Pressure::outlineFor(n, spine, d) : brush;
 }
 
 QPainterPath strokeInk(const Node &n, const Document *d)

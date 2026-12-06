@@ -1658,8 +1658,8 @@ OK/Cancel footer.
 
 | Studio | Entry | Key controls |
 | --- | --- | --- |
-| **Cutout** | picture context toolbar (g. 115) | Output Type `drop` (alpha-edged / vector-cropped) · Keep Brush · Discard Brush · Brush Size `slide` · Grow Tolerance `slide` · Erase · Restore · Preview · Reset · Undo (g. 117) |
-| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · Images strip (g. 118) |
+| **Cutout** | picture context toolbar (g. 115) | Output Type `drop` (alpha-edged / vector-cropped) · Keep Brush · Discard Brush · Brush Size `slide` · Grow Tolerance `slide` · Feather `slide` · Erase · Restore · Preview · Reset · Undo (g. 117) |
+| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · the clone brush's own Brush Size `slide`, Opacity `slide`, Undo Dab and Clear Clone · Images strip (g. 118) |
 | **AutoTrace** | picture context toolbar (g. 123) | profile (B/W, Logo, Photo) · per-profile sliders · colour palette (Logo) · preview (Photo) · Trace · Adjust ▸ Merge/Fill/Node · Accept |
 | **Print/PDF Preview** | File menu (g. 156) | Printer toolbar (printer `drop`, Print, Publish PDF) · Margins toolbar · Imposition toolbar with Imposition Mode `drop` · page marks toggles · page navigation · Close Preview |
 
@@ -1813,12 +1813,21 @@ its own. The answer is no until someone asks for it; one more place to lose an
 edit is not a feature.
 
 **"From the Pressure panel" means from the library the panel edits**, not from
-the panel widget. The library is a table in `app/src/doc/Pressure.cpp`
-(FORMATS §35.1), which is why all three drop-downs list seven real profiles
-today while the panel itself is still inert: the panel owes the *editing* — the
-chart, Min / Max width, Save, Delete and My Profiles — and not the mechanism.
-Its two global toggles, Tablet input and Tilt, describe the hardware and belong
-to it alone.
+the panel widget. The built-in library is a table in
+`app/src/doc/Pressure.cpp` and My Profiles is `Document::profiles`
+(FORMATS §35.1), and all three drop-downs list the merge of the two — so a
+curve saved in the panel is pickable from the Pencil, the Brush and the Line
+panel. The Line panel's row refills in `Panels::sync()`, so it picks a new one
+up immediately; the Pencil's and the Brush's read the document when the
+context row is built, which is the same moment and the same mechanism by which
+the Brush row reads My Brushes (`Brushes::forCategory` in `syncBrushRow`).
+Neither has to be *told* that a profile was saved, which is the point. The
+panel's own Profile drop does *both* things picking a profile there can mean:
+the chart starts editing it, and the selection is drawn with it. Its two
+global toggles, Tablet input and
+Tilt, describe the hardware and belong to it alone — they write the
+application's own Tablet preferences rather than the document, which is where
+the Options dialog keeps them, so there is one setting and not two.
 
 The Pencil's #2 and the Brush's #6 are **one wiring and one value**, exactly as
 their Smoothness sliders are (§7.16 #7): both say what the next stroke will

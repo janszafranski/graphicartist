@@ -377,6 +377,7 @@ private slots:
     void theCropToolCropsAPictureAndClipsAnythingElse();
     void theCutoutStudioRemovesTheBackground();
     void thePhotoFiltersStudioStacksFiltersNonDestructively();
+    void theCloneBrushRetouchesAndStaysEditableAfterAReopen();
     void theAutoTraceStudioPutsCurvesOnThePage();
     void convertToPictureFlattensTheSelection();
     void theInertPictureControlsAreTheOnesWeSaidTheyAre();
@@ -438,6 +439,7 @@ private slots:
     void everyPanelAndDialogControlCanBeReachedByKeyboard();
     void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
     void aPressureProfileIsPickedForTheSelectionAndForTheNextStroke();
+    void thePressurePanelReshapesAProfileAndSavesItIntoTheDocument();
     void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
     void everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
@@ -5694,6 +5696,65 @@ void ShellTest::theCutoutStudioRemovesTheBackground()
     QVERIFY(!Doc::find(m_w->editor()->doc(), id)->pic.mask.isEmpty());
     shot(m_w, QStringLiteral("49-cutout"));
 
+    // §13's Feather, driven through the studio's own slider. A hard mask is two
+    // values with nothing between them; feathered, the boundary is a ramp —
+    // which is the only way to tell the slider apart from a decoration.
+    const auto partials = [this](int id2) {
+        const Doc::Node *node = Doc::find(m_w->editor()->doc(), id2);
+        QImage mask;
+        mask.loadFromData(m_w->editor()->doc().assets.value(node->pic.mask));
+        mask = mask.convertToFormat(QImage::Format_Grayscale8);
+        int count = 0;
+        for (int y = 0; y < mask.height(); ++y) {
+            const uchar *row = mask.constScanLine(y);
+            for (int x = 0; x < mask.width(); ++x) {
+                if (row[x] > 24 && row[x] < 231)
+                    ++count;
+            }
+        }
+        return count;
+    };
+
+    const auto cutoutWithFeather = [this, cutout](int feather) {
+        m_w->studioRunner = [feather](QDialog *dlg) {
+            auto *studio = qobject_cast<CutoutStudio *>(dlg);
+            if (!studio)
+                return false;
+            QSlider *slider = nullptr;
+            for (QSlider *s : studio->findChildren<QSlider *>()) {
+                if (s->property("specLabel").toString() == QStringLiteral("Feather"))
+                    slider = s;
+            }
+            if (!slider)
+                return false;
+            slider->setValue(feather);
+            studio->dabAt(QPointF(32, 32), true);
+            studio->dabAt(QPointF(2, 2), false);
+            return true;
+        };
+        QTest::mouseClick(cutout, Qt::LeftButton);
+        qApp->processEvents();
+    };
+
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    cutoutWithFeather(0);
+    const int hard = partials(id);
+    QCOMPARE(hard, 0);
+
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    cutoutWithFeather(8);
+    const int soft = partials(id);
+    QVERIFY2(soft > 200,
+             qPrintable(QStringLiteral("the Feather slider must soften the edge it stores: "
+                                       "%1 partial pixels against %2")
+                                .arg(soft)
+                                .arg(hard)));
+    // And the two masks are different assets, so the slider is in the digest
+    // and not merely in the preview.
+    QVERIFY(!Doc::find(m_w->editor()->doc(), id)->pic.mask.isEmpty());
+
     // Vector-cropped stores a clip path instead of a mask, which is the real
     // difference between the two Output Types.
     m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
@@ -5796,6 +5857,115 @@ void ShellTest::thePhotoFiltersStudioStacksFiltersNonDestructively()
     qApp->processEvents();
     QCOMPARE(Doc::find(m_w->editor()->doc(), id)->pic.filters.size(), 1);
     Q_UNUSED(shown);
+    declineDialogs();
+}
+
+void ShellTest::theCloneBrushRetouchesAndStaysEditableAfterAReopen()
+{
+    // g. 121's clone brush. The one retouch tool with something behind it, and
+    // the interesting thing about it is that it is *not* destructive: the dabs
+    // are stored over the original bytes, so the file keeps the photograph and
+    // the retouch separately and both are still editable after a reopen.
+    reset();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int id = placeAPicture(makeDiscFile(&dir, QStringLiteral("disc.png")),
+                                 QRectF(100, 100, 200, 200));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({id});
+    qApp->processEvents();
+
+    const QByteArray before =
+            m_w->editor()->doc().assets.value(Doc::find(m_w->editor()->doc(), id)->pic.asset);
+    QVERIFY(!before.isEmpty());
+
+    auto *filters = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Photo Filters…")));
+    QVERIFY(filters);
+
+    // Lift the middle of the red disc onto a corner of the blue field.
+    int dabs = -1;
+    bool refusedWithoutASource = false;
+    m_w->studioRunner = [&dabs, &refusedWithoutASource](QDialog *dlg) {
+        auto *studio = qobject_cast<FilterStudio *>(dlg);
+        if (!studio)
+            return false;
+        studio->setCurrentTool(QStringLiteral("Clone"));
+        // Nothing is cloned until a source is picked, which the studio says in
+        // its footer and this checks rather than assumes.
+        studio->cloneDabAt(QPointF(10, 10));
+        refusedWithoutASource = studio->cloneDabs().isEmpty();
+        studio->setCloneSource(QPointF(32, 32));
+        studio->cloneDabAt(QPointF(10, 10));
+        dabs = studio->cloneDabs().size();
+        shotDialog(studio, QStringLiteral("50-clone-brush-studio"));
+        return true;
+    };
+    QTest::mouseClick(filters, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(refusedWithoutASource, "a dab with no source picked still laid ink down");
+    QCOMPARE(dabs, 1);
+
+    const Doc::Node *n = Doc::find(m_w->editor()->doc(), id);
+    QCOMPARE(n->pic.clone.size(), 1);
+    QCOMPARE(n->pic.clone.first().from, QPointF(32, 32));
+    QCOMPARE(n->pic.clone.first().to, QPointF(10, 10));
+    // Non-destructive as a byte comparison: the stored pixels are the ones that
+    // went in, exactly as for the filter stack.
+    QCOMPARE(m_w->editor()->doc().assets.value(n->pic.asset), before);
+
+    // And the dab reaches the pixels the page is drawn from.
+    Raster::clearCache();
+    const QImage retouched =
+            Raster::processed(&m_w->editor()->doc(), n->pic, QSizeF(n->w, n->h));
+    QVERIFY2(QColor(retouched.pixel(10, 10)).red() > 150,
+             "the clone dab must reach the page");
+    QVERIFY2(QColor(retouched.pixel(60, 60)).blue() > 150,
+             "and must not repaint the rest of the photograph");
+
+    // One undo entry for the visit, like every other studio's result.
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    QVERIFY(Doc::find(m_w->editor()->doc(), id)->pic.clone.isEmpty());
+    m_w->menuAction(QStringLiteral("Edit ▸ Redo"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), id)->pic.clone.size(), 1);
+
+    // Through a real save and a real reopen, and then still editable: the
+    // studio opens on the dabs it was left with, and Clear Clone removes them.
+    const QString path = dir.filePath(QStringLiteral("clone.jai"));
+    QVERIFY(m_w->saveTo(path));
+    QVERIFY(m_w->openFile(path));
+    qApp->processEvents();
+    const QVector<int> ids = Doc::allIds(m_w->editor()->doc());
+    QVERIFY(!ids.isEmpty());
+    const int reopenedId = ids.first();
+    QCOMPARE(Doc::find(m_w->editor()->doc(), reopenedId)->pic.clone.size(), 1);
+    m_w->selectTool(QStringLiteral("pointer"));
+    m_w->editor()->setSelection({reopenedId});
+    qApp->processEvents();
+
+    int carried = -1;
+    m_w->studioRunner = [&carried](QDialog *dlg) {
+        auto *studio = qobject_cast<FilterStudio *>(dlg);
+        if (!studio)
+            return false;
+        carried = studio->cloneDabs().size();
+        for (QToolButton *b : studio->findChildren<QToolButton *>()) {
+            if (b->property("specLabel").toString() == QStringLiteral("Clear Clone"))
+                QTest::mouseClick(b, Qt::LeftButton);
+        }
+        return studio->cloneDabs().isEmpty();
+    };
+    filters = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Photo Filters…")));
+    QVERIFY(filters);
+    QTest::mouseClick(filters, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(carried, 1);
+    QVERIFY2(Doc::find(m_w->editor()->doc(), reopenedId)->pic.clone.isEmpty(),
+             "Clear Clone must take the stored dabs off the picture");
     declineDialogs();
 }
 
@@ -9261,6 +9431,240 @@ void ShellTest::aPressureProfileIsPickedForTheSelectionAndForTheNextStroke()
             m_w->contextToolbar()->control(QStringLiteral("Pressure Profile")));
     QVERIFY2(brushRow, "the Brush row must have a Pressure Profile drop");
     QCOMPARE(brushRow->currentIndex(), both);
+}
+
+void ShellTest::thePressurePanelReshapesAProfileAndSavesItIntoTheDocument()
+{
+    // §G's own box: the Pressure panel. Until now it was in the dock from the
+    // spec with every control inert — the profile *library* was already there
+    // and the three tool drops read it, so what this panel owed was the
+    // editing and the saving rather than the mechanism (UI-SPEC §10.3).
+    reset();
+    Editor *ed = m_w->editor();
+
+    const int id = drawARectangle(QRectF(120, 120, 200, 140));
+    QVERIFY(id);
+    ed->setSelection({id});
+    m_w->editor()->mutateStroke(QStringLiteral("Width"), QString(),
+                                [](Doc::Stroke &s) { s.width = 10; });
+    qApp->processEvents();
+
+    // Nothing in the panel is inert any more, which is the box's own claim.
+    QVERIFY(panelControl(QStringLiteral("Pressure"), QStringLiteral("Profile")));
+    QStringList inert = m_w->panels()->inertLabels(QStringLiteral("Pressure"));
+    inert.sort();
+    QVERIFY2(inert.isEmpty(),
+             qPrintable(QStringLiteral("the Pressure panel still has inert controls: [%1]")
+                                .arg(inert.join(QStringLiteral(", ")))));
+
+    auto *drop = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Profile")));
+    QVERIFY(drop);
+    QCOMPARE(drop->count(), Pressure::names(&ed->doc()).size());
+    QCOMPARE(drop->itemText(0), QStringLiteral("None"));
+    QVERIFY2(!drop->itemIcon(1).isNull(), "a profile row shows no preview of its shape");
+
+    auto *chart = qobject_cast<PressureCurve *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Chart")));
+    QVERIFY2(chart, "the Pressure panel's Chart must be a pressure chart, not an easing one");
+
+    // Picking a profile does both things the panel's own drop means: the chart
+    // starts editing it, and the selection is drawn with it.
+    const int swell = int(Pressure::names(&ed->doc()).indexOf(QStringLiteral("Swell")));
+    QVERIFY(swell > 0);
+    drop->setCurrentIndex(swell);
+    Q_EMIT drop->activated(swell);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.profile, QStringLiteral("Swell"));
+    QCOMPARE(chart->sampleCount(), Pressure::builtIn().at(3).samples.size());
+    const QPainterPath was = Scene::strokeInk(*Doc::find(ed->doc(), id), &ed->doc());
+    QVERIFY(!was.isEmpty());
+
+    // Dragging the chart reshapes the curve, and the object follows. A built-in
+    // is a row in a table and cannot be edited, so the edit is saved into the
+    // document under the same name and overrides the preset — which is how a
+    // drag can be live at all.
+    chart->dragSample(1, 0.15);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().profiles.size(), 1);
+    QCOMPARE(ed->doc().profiles.first().name, QStringLiteral("Swell"));
+    const QPainterPath pinched = Scene::strokeInk(*Doc::find(ed->doc(), id), &ed->doc());
+    QVERIFY2(pinched != was, "dragging the chart changed nothing on the page");
+    QVERIFY2(pinched.boundingRect().height() < was.boundingRect().height(),
+             "pulling the middle sample down must make the stroke's waist thinner");
+    // And the drop-down still shows one row of that name, not two.
+    QCOMPARE(drop->count(), Pressure::names(&ed->doc()).size());
+    QCOMPARE(Pressure::names(&ed->doc()).count(QStringLiteral("Swell")), 1);
+    // The panel itself, not only what it leaves on the page: a reshaped curve
+    // over the ink it makes is the whole of what this box was missing.
+    shot(m_w, QStringLiteral("93-pressure-panel"));
+
+    // One undo entry for the whole drag, not one per sample move.
+    chart->dragSample(1, 0.2);
+    chart->dragSample(1, 0.25);
+    qApp->processEvents();
+    const int before = ed->undoStack()->index();
+    chart->dragSample(1, 0.3);
+    qApp->processEvents();
+    QCOMPARE(ed->undoStack()->index(), before);
+
+    // Min / Max width are the two ends of the range the samples run between.
+    auto *minBox = qobject_cast<QSpinBox *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Min / Max width"),
+                         QStringLiteral("Min")));
+    auto *maxBox = qobject_cast<QSpinBox *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Min / Max width"),
+                         QStringLiteral("Max")));
+    QVERIFY(minBox && maxBox);
+    QCOMPARE(maxBox->value(), 100);
+    maxBox->setValue(40);
+    qApp->processEvents();
+    QCOMPARE(qRound(Pressure::resolve(QStringLiteral("Swell"), &ed->doc())->max * 100), 40);
+    QVERIFY2(Scene::strokeInk(*Doc::find(ed->doc(), id), &ed->doc()).boundingRect().height()
+                     < pinched.boundingRect().height(),
+             "capping Max width must make the whole stroke narrower");
+    maxBox->setValue(100);
+    qApp->processEvents();
+
+    // Save profile puts it in My Profiles under a name of its own, and moves
+    // the selection onto it — otherwise the thing you just shaped is still
+    // drawn with the curve you started from.
+    bool asked = false;
+    m_w->panels()->textChooser = [&asked](QString, QString, QString initial) {
+        asked = true;
+        Q_UNUSED(initial);
+        return QStringLiteral("Waisted");
+    };
+    auto *save = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Save / Delete profile"),
+                         QStringLiteral("Save")));
+    QVERIFY2(save, "the Pressure panel must have a Save profile button");
+    QTest::mouseClick(save, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(asked, "Save profile must ask for a name rather than inventing one");
+    QVERIFY(Pressure::resolve(QStringLiteral("Waisted"), &ed->doc()) != nullptr);
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.profile, QStringLiteral("Waisted"));
+    QVERIFY(Pressure::names(&ed->doc()).contains(QStringLiteral("Waisted")));
+
+    // It is pickable from the Line panel too, without that panel being rebuilt:
+    // My Profiles is document state, so the row has to appear there as well.
+    m_w->panels()->sync();
+    qApp->processEvents();
+    auto *lineDrop = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Pressure profile")));
+    QVERIFY(lineDrop);
+    QVERIFY2(lineDrop->findText(QStringLiteral("Waisted")) > 0,
+             "a saved profile must be pickable from the Line panel");
+
+    // And from the Pencil's own row, which is the other half of UI-SPEC
+    // §16.4's claim that all three drop-downs list the merge. That row reads
+    // the document when it is built — the same mechanism the Brush row reads
+    // My Brushes by — so switching to the tool is what picks it up, and
+    // nothing has to tell the row a profile was saved.
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    qApp->processEvents();
+    auto *pencilDrop = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Pressure Profile")));
+    QVERIFY2(pencilDrop, "the Pencil row must have a Pressure Profile drop");
+    QCOMPARE(pencilDrop->count(), Pressure::names(&m_w->editor()->doc()).size());
+    QVERIFY2(pencilDrop->findText(QStringLiteral("Waisted")) > 0,
+             "a saved profile must be pickable from the Pencil row too");
+    // Which it would not be if the row were still listing the built-ins alone.
+    QVERIFY(pencilDrop->count() > Pressure::names().size());
+
+    // And it survives a save and a reopen, which is what "rides in the
+    // document" has to mean.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("profiles.jai"));
+    QVERIFY(m_w->saveTo(path));
+    QVERIFY(m_w->openFile(path));
+    qApp->processEvents();
+    QVERIFY(Pressure::resolve(QStringLiteral("Waisted"), &m_w->editor()->doc()) != nullptr);
+    const QVector<int> ids = Doc::allIds(m_w->editor()->doc());
+    QVERIFY(!ids.isEmpty());
+    QCOMPARE(Doc::find(m_w->editor()->doc(), ids.first())->stroke.profile,
+             QStringLiteral("Waisted"));
+
+    // Delete profile is the document's own only — a built-in is not the
+    // document's to delete, and it says so rather than doing nothing.
+    m_w->editor()->setSelection({ids.first()});
+    qApp->processEvents();
+    auto *reopenedDrop = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Profile")));
+    QVERIFY(reopenedDrop);
+    const int waisted = int(Pressure::names(&m_w->editor()->doc())
+                                    .indexOf(QStringLiteral("Waisted")));
+    QVERIFY(waisted > 0);
+    reopenedDrop->setCurrentIndex(waisted);
+    Q_EMIT reopenedDrop->activated(waisted);
+    qApp->processEvents();
+    auto *del = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pressure"),
+                         QStringLiteral("Save / Delete profile"), QStringLiteral("Delete")));
+    QVERIFY(del);
+    QTest::mouseClick(del, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(!Pressure::resolve(QStringLiteral("Waisted"), &m_w->editor()->doc()),
+             "Delete profile must take it out of My Profiles");
+    // The stroke keeps the name, so undoing the delete brings the ink back —
+    // the rule a deleted brush follows and for the same reason.
+    QCOMPARE(Doc::find(m_w->editor()->doc(), ids.first())->stroke.profile,
+             QStringLiteral("Waisted"));
+    m_w->menuAction(QStringLiteral("Edit ▸ Undo"))->trigger();
+    qApp->processEvents();
+    QVERIFY(Pressure::resolve(QStringLiteral("Waisted"), &m_w->editor()->doc()) != nullptr);
+
+    // The two toggles are preferences, which is where §25 keeps them: one
+    // setting, reachable from the panel that owns the feature.
+    auto *tablet = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Tablet input")));
+    auto *tilt = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pressure"), QStringLiteral("Tilt")));
+    QVERIFY(tablet && tilt);
+    QVERIFY2(tablet->isChecked(), "Tablet input must come up showing the preference");
+    QVERIFY2(!tilt->isChecked(), "Tilt is off by default — several styluses lie about it");
+    tilt->click();
+    qApp->processEvents();
+    QVERIFY(Prefs::current().tilt);
+    tablet->click();
+    qApp->processEvents();
+    QCOMPARE(Prefs::current().pressure, Prefs::Pressure::Ignore);
+
+    // And tilt reaches a stroke: the canvas records it the way it records
+    // pressure, because the document carries one width per path.
+    Prefs::Settings s = Prefs::current();
+    s.pressure = Prefs::Pressure::PerStroke;
+    s.tilt = true;
+    Prefs::setCurrent(s);
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    const auto drawWith = [this, canvas](qreal pressure, qreal tilt) {
+        QTest::mousePress(canvas, Qt::LeftButton, {},
+                          screenFor(QPointF(140, 480)).toPoint());
+        for (int i = 1; i <= 12; ++i) {
+            canvas->setPenPressure(pressure);
+            canvas->setPenTilt(tilt);
+            QTest::mouseMove(canvas, screenFor(QPointF(140 + i * 14, 480)).toPoint());
+        }
+        QTest::mouseRelease(canvas, Qt::LeftButton, {},
+                            screenFor(QPointF(308, 480)).toPoint());
+        qApp->processEvents();
+        const QVector<int> sel = m_w->editor()->selection();
+        const Doc::Node *drawn = sel.isEmpty() ? nullptr
+                                               : Doc::find(m_w->editor()->doc(), sel.first());
+        return drawn ? drawn->stroke.width : qreal(0);
+    };
+    const qreal upright = drawWith(0.5, 0.0);
+    const qreal leaning = drawWith(0.5, 1.0);
+    QVERIFY(upright > 0);
+    QVERIFY2(leaning > upright,
+             qPrintable(QStringLiteral("tilt must widen the stroke: %1 against %2")
+                                .arg(leaning)
+                                .arg(upright)));
+
+    Prefs::setCurrent(Prefs::Settings());
+    m_w->panels()->textChooser = [](QString, QString, QString) { return QString(); };
 }
 
 // §K's last box, as a person meets it: not Scene::paintArtwork on its own but

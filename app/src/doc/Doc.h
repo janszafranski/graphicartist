@@ -479,9 +479,10 @@ struct Stroke
      *  along its length, or empty for an even one (FORMATS §35).
      *
      *  A *name*, like `brush` and for the same reason — editing a profile has
-     *  to change every stroke pointing at it. The library is a table in
-     *  Pressure.cpp; unlike a brush there is no document half, because a
-     *  profile you saved yourself belongs with the Pressure panel in §G. */
+     *  to change every stroke pointing at it. The built-in library is a table
+     *  in Pressure.cpp and a profile you saved yourself rides in
+     *  `Document::profiles`, exactly as a brush does and just as
+     *  load-bearing (FORMATS §35.1). */
     QString profile;
 
     /** §7.16 #8: how a photo brush's bitmap maps along this stroke. Inert for
@@ -711,6 +712,33 @@ struct Filter
 QString filterMaskName(Filter::Mask m);
 bool filterMaskFromName(const QString &name, Filter::Mask *out);
 
+/** One stamp of §13's clone brush: a disc of @a radius lifted from @a from and
+ *  laid down at @a to, both in the **source image's** own pixels.
+ *
+ *  Stored rather than painted, which is the whole point. g. 121 lists the clone
+ *  brush beside the red-eye and spot-repair tools as a *retouch* tool, and
+ *  retouching is normally destructive — it edits pixels, not a description of an
+ *  edit. Here it is a list of dabs over the original bytes, exactly as the crop,
+ *  the cutout and the filter stack are (FORMATS §16), and that buys the one
+ *  thing that matters: a clone you painted last week is still re-editable, and
+ *  still removable, after a save and a reopen.
+ *
+ *  Every dab samples the **unretouched** source rather than the pixels the dabs
+ *  before it left behind. That is a real difference from a paint program's clone
+ *  tool, and it is deliberate: sampling the running result would make the stack
+ *  order-dependent in a way nothing in the file could express, and cloning over
+ *  your own clone is not what the tool is for. */
+struct CloneDab
+{
+    QPointF from;
+    QPointF to;
+    qreal radius = 12;
+    qreal opacity = 1.0;
+
+    bool operator==(const CloneDab &o) const;
+    bool operator!=(const CloneDab &o) const { return !(*this == o); }
+};
+
 /** A placed raster image. The node's `w` × `h` is the frame it occupies on the
  *  page, exactly as for a rect, so every transform, alignment and placement
  *  operation in the application already works on one. */
@@ -742,6 +770,12 @@ struct Picture
      *  as an asset key. Over the source rather than over the crop, so
      *  cropping after a cutout does not invalidate it. */
     QString mask;
+
+    /** §13's clone brush, as the dabs it painted. Over the source and before
+     *  the cutout and the crop, for the same reason the mask is over the
+     *  source: a dab names a pixel of the photograph, and cropping must not
+     *  move what it names. */
+    QVector<CloneDab> clone;
 
     QVector<Filter> filters;
 
@@ -962,6 +996,35 @@ struct BrushDef
 
 QString brushNibName(BrushDef::Nib n);
 bool brushNibFromName(const QString &name, BrushDef::Nib *out);
+
+/** One pressure profile — a width along the stroke, which is what §C's
+ *  Pressure Profile drops and §G's Pressure panel both name (FORMATS §35).
+ *
+ *  In Doc.h rather than in Pressure.h, where it began, for exactly the reason
+ *  `BrushDef` is: the Pressure panel's Save makes a profile a thing a
+ *  *document* carries (`Document::profiles`), and `Stroke::profile` is a name,
+ *  so a drawing that travelled without the profiles it was drawn with would
+ *  arrive drawn with an even pen. `Pressure::Def` is an alias for this, so the
+ *  library's own vocabulary is unchanged. */
+struct PressureDef
+{
+    QString name;
+    /** The curve, as width multipliers evenly spaced along the stroke and read
+     *  by linear interpolation between them. Two entries or more.
+     *
+     *  Samples rather than a formula because the panel's chart is draggable
+     *  (UI-SPEC §10.3): a curve you can pull a point out of has to be stored
+     *  as points. */
+    QVector<qreal> samples;
+    /** The ends of the range the samples run between, as fractions of the
+     *  stroke's nominal width — the panel's Min / Max width. A sample of 0 is
+     *  `min` wide and one of 1 is `max` wide. */
+    qreal min = 0;
+    qreal max = 1;
+
+    bool operator==(const PressureDef &o) const;
+    bool operator!=(const PressureDef &o) const { return !(*this == o); }
+};
 
 struct Node
 {
@@ -1380,6 +1443,12 @@ struct Document
      *  tidy: `Stroke::brush` is a *name*, so a drawing that travelled without
      *  the brushes it was drawn with would arrive drawn with the plain pen. */
     QVector<BrushDef> brushes;
+
+    /** The Pressure panel's My Profiles (g. 59). In the document for exactly
+     *  the reason My Brushes is, and just as load-bearing: `Stroke::profile` is
+     *  a *name*, so a drawing that travelled without the profile it was drawn
+     *  with would arrive drawn with an even pen. */
+    QVector<PressureDef> profiles;
 
     /** The Swatch panel's My Patterns — g. 106's "create your own patterns from
      *  drawn shapes".
