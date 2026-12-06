@@ -68,6 +68,13 @@
   --slider-track: 3px;
   --slider-thumb: 11px;
   --scrollbar: 10px;
+  /* The room a scroll bar takes is --scrollbar at every moment; what is painted
+   * in it is not. The inset is the strip left either side of the thumb while
+   * nothing is pointing at the bar, so at rest the thumb is
+   * --scrollbar - 2 * --scrollbar-inset = 4px, a line, and under the pointer it
+   * is the full 10. See DESIGN-TOKENS §5.2 for why it is the bar's padding and
+   * not the thumb's margin. */
+  --scrollbar-inset: 3px;
 
   /* Dialogs breathe where the chrome is dense: a row of toolbar controls is
    * packed because there are thirty of them, and a dialog has six. These are

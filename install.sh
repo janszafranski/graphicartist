@@ -8,13 +8,15 @@
 #   ./install.sh --check        report whether the install matches this checkout
 #                               AND whether it is where your session will find it
 #   ./install.sh --where        print the destinations and where each came from
+#   ./install.sh --force        install even when main holds commits this tree
+#                               does not — a one-off, and recorded as one
 #   ./install.sh --uninstall    remove everything this script installs
 #
 # Build first — this installs app/build/graphicartist, it does not compile it:
 #
 #   tools/run-app.sh --check
 #
-# Two things this script is careful about, both of them scars:
+# Three things this script is careful about, all of them scars:
 #
 # The name. "just a... GRAPHICartist" is already in Jan's menu, pointing at the
 # Python build in just-a-collection-of-apps. Two entries with one name is worse
@@ -29,6 +31,15 @@
 # The destinations. They are resolved from the SESSION's environment, never
 # from this shell's — see tools/xdg-session-paths.sh for why that distinction
 # is load-bearing, and JAN-78 for the five installers it had already bitten.
+#
+# The branch. This script replaces the whole application, not just the change
+# the branch you are on made to it, so installing from a tree that `main` has
+# moved past takes other people's landed work off the machine and says nothing.
+# Six worktrees of this repository were live on 5 December when that happened
+# to four of the seven Python applications (JAN-368). So the tree is checked
+# against `main` before anything is copied, the commit installed is recorded
+# beside the payload as `.installed-from`, and --check reads it back:
+# tools/install-source-guard.sh is both, and the reasoning.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,7 +62,11 @@ for arg in "$@"; do
         --replace-draw) REPLACE=1 ;;
         --restore-draw) RESTORE=1 ;;
         --uninstall) UNINSTALL=1 ;;
-        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        # One escape, shared with the other two code bases and with the
+        # `cmake --install` path that has no flags to pass: the flag sets the
+        # environment variable the guard actually reads.
+        --force) INSTALL_SOURCE_GUARD_FORCE=1 ;;
+        -h|--help) sed -n '2,42p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -62,6 +77,8 @@ REFERENCE="${GRAPHICARTIST_REFERENCE_BUILD:-}"
 
 # shellcheck source=tools/xdg-session-paths.sh
 . "$SRC/tools/xdg-session-paths.sh"
+# shellcheck source=tools/install-source-guard.sh
+. "$SRC/tools/install-source-guard.sh"
 xdg_session_paths_resolve
 
 # QApplication::setDesktopFileName() in app/src/main.cpp says "graphicartist",
@@ -108,6 +125,10 @@ if [ "$WHERE" = 1 ]; then
     echo
     printf '  %-14s %s\n' 'command' "$BIN/$ID"
     printf '  %-14s %s\n' 'payload' "$DATA"
+    # Which commit the payload came from, read back out of it — the one
+    # question about an install that the checkout you are standing in cannot
+    # answer, and six of these are live (JAN-368).
+    install_source_report "$DATA"
     printf '  %-14s %s\n' 'menu'    "$DESKTOP"
     printf '  %-14s %s\n' 'label'   "$LABEL"
     printf '  %-14s %s\n' 'icons'   "$ICONS/<size>/apps/$ID.png"
@@ -164,13 +185,18 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # --- --check -----------------------------------------------------------------
-# Two questions. The first is "does the install match this checkout", answered
-# by building a pristine reference install into a throwaway tree and comparing
-# payload by payload, so a file added to this script tomorrow is covered the
-# day it is added. The second is the one JAN-78 was actually about: does the
-# application resolve the same config root this script resolved? An install can
-# be complete, current and running and still be reading settings out of a
-# directory nothing ever writes to.
+# Three questions. The first is "does the install match this checkout",
+# answered by building a pristine reference install into a throwaway tree and
+# comparing payload by payload, so a file added to this script tomorrow is
+# covered the day it is added. The second is the one JAN-78 was actually about:
+# does the application resolve the same config root this script resolved? An
+# install can be complete, current and running and still be reading settings
+# out of a directory nothing ever writes to.
+#
+# The third is WHICH COMMIT is installed. The first answers whether the files
+# differ from this checkout; it cannot say which of six live worktrees they
+# came from, and that is the question Jan was left with when a neighbouring
+# card's install quietly took the scroll-bar change back off (JAN-368).
 if [ "$CHECK" = 1 ]; then
     STALE=()
 
@@ -256,22 +282,50 @@ if [ "$CHECK" = 1 ]; then
         fi
     fi
 
+    # --- which commit ---------------------------------------------------------
+    # A divergence here is the JAN-368 symptom by itself: this payload came
+    # from a branch that is not the one in front of you, so a change one of
+    # them made is not on the machine. The note is the other case — an install
+    # made before any of this existed — and is printed rather than counted,
+    # because a --check that cries wolf gets ignored along with its real
+    # findings.
+    install_source_check "$SRC" "$DATA" STALE
+    NOTE="$(install_source_check_note "$DATA")"
+
     if [ "${#STALE[@]}" -eq 0 ]; then
         echo "just a... GRAPHICartist $VERSION matches this checkout and is where your session looks:"
         xdg_session_paths_report
         printf '  %-14s %s\n' 'label' "$LABEL"
         [ -n "${resolved:-}" ] && printf '  %-14s %s\n' 'settings' "$resolved"
+        install_source_report "$DATA"
+        [ -n "$NOTE" ] && printf '  %-14s %s\n' 'note' "$NOTE"
         exit 0
     fi
 
     echo "just a... GRAPHICartist: ${#STALE[@]} problem(s)" >&2
     printf '  %s\n' "${STALE[@]}" >&2
+    [ -n "$NOTE" ] && printf '  (%s)\n' "$NOTE" >&2
     echo >&2
     xdg_session_paths_report >&2
+    install_source_report "$DATA" >&2
     exit 1
 fi
 
 # --- install -----------------------------------------------------------------
+# Before anything is copied: is this tree one that carries `main`? Asked first
+# because it is the cheapest check and the most serious failure — an install
+# from a stale branch succeeds completely and takes someone else's landed work
+# with it.
+#
+# Not in a reference build. --check runs this same script into a throwaway tree
+# from this same checkout, so the guard would reach the same verdict twice, and
+# a refusal would surface as "could not build a reference install" instead of
+# as the sentence the guard wrote. --check asks the ancestry question itself,
+# further up.
+if [ -z "$REFERENCE" ]; then
+    install_source_guard "$SRC"
+fi
+
 EXE="$SRC/app/build/$ID"
 [ -x "$EXE" ] || die "$EXE is not built. Run:  tools/run-app.sh --check"
 
@@ -493,6 +547,12 @@ if [ -z "$REFERENCE" ]; then
         warn "Your menu now has two entries called \"$LABEL\"."
         warn "  ./install.sh --replace-draw   gives this one the plain name and hides the other"
     fi
+
+    # Last, and only on a run that got here: the commit these files came from,
+    # written into the payload so that "what is actually on this machine" is a
+    # question with an answer. A run that died above stamps nothing, which is
+    # the point of it being here rather than beside the guard.
+    install_source_record "$SRC" "$DATA"
 
     echo
     log "Done. Open \"$LABEL\" from your app menu, or run: $ID"
