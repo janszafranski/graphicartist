@@ -315,6 +315,12 @@ page's layers are painted under the page's own.
   and `Ctrl+1` for actual size. `Shift`-wheel pans sideways; `Ctrl`-wheel pans
   up and down; holding `Space` turns any tool into the Pan tool for as long as
   you hold it.
+- **Moving the page** — four ways, in every tool: the Pan tool (`H`), holding
+  `Space`, dragging with the **middle** button, and dragging with the **right**
+  button. A right-drag only becomes a pan once the pointer has travelled past
+  the desktop's drag threshold; a right-click that does not travel still does
+  whatever the right button does in the tool you are in, so the Zoom tool still
+  zooms out on a right-click.
 - **Rulers, guides and the grid** — all under **View ▸**. Drag a guide off a
   ruler. The grid has a spacing and a number of divisions.
 - **Snapping** — to the grid, to guides, to objects and to page edges and

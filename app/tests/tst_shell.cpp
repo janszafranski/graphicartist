@@ -429,6 +429,10 @@ private slots:
     void aWorkspaceRemembersTheWholeLayoutAndABuiltInResetsIt();
     void theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten();
 
+    void aRightDragPansAndARightClickStillDoesWhatItDid();
+    void aRightPressUnderTheThresholdIsStillAClick();
+    void middleDragAndSpaceDragStillPan();
+
     void theTitleBarNamesTheApplication();
     void minimumWindowIsUsable();
     void windowRendersSomething();
@@ -8609,6 +8613,176 @@ void ShellTest::theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten()
              "Delete took a built-in with it");
 
     m_w->applyWorkspace(QStringLiteral("Default"));
+}
+
+// =============================================================================
+// JAN-417: right-drag moves the page, and the right button keeps what it meant.
+//
+// Jan, on JAN-412: *"ALSO can you make the right-click drag move the page/
+// document in all the apps"*. The whole difficulty of the card is in the second
+// half of its title -- *without eating the right-click menu*. So these three
+// cases are one claim in three parts: the drag pans, the click still clicks,
+// and the gestures that panned before this card still pan.
+//
+// The Zoom tool is the tool they are driven in because it is the one place this
+// canvas answers the right button at all: a right-click there zooms *out*
+// (`mouseReleaseEvent`'s ZoomMarquee case), where a left-click zooms in. That
+// makes the zoom factor a reading of whether the click was delivered, which is
+// a far better witness than "no menu appeared".
+// =============================================================================
+
+void ShellTest::aRightDragPansAndARightClickStillDoesWhatItDid()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+
+    // --- a right-drag pans, and does not zoom -------------------------------
+    const QPointF before = canvas->viewport().origin;
+    const qreal zoomBefore = canvas->zoom();
+    const QPoint from(420, 300);
+    const QPoint to = from + QPoint(90, 60);
+    QTest::mousePress(canvas, Qt::RightButton, {}, from);
+    // Nothing may have happened yet: the press is the one event that must not
+    // decide anything, and a canvas that panned on press would fail here.
+    QCOMPARE(canvas->viewport().origin, before);
+    for (int i = 1; i <= 6; ++i)
+        QTest::mouseMove(canvas, from + (to - from) * i / 6);
+    QTest::mouseRelease(canvas, Qt::RightButton, {}, to);
+    qApp->processEvents();
+
+    const QPointF moved = canvas->viewport().origin;
+    QVERIFY2(moved != before, "a right-drag did not pan the view");
+    // It panned by the distance dragged, from where the button went down --
+    // so a right-drag covers the ground a middle-drag covers and the document
+    // does not lose the first ten pixels of the gesture to the threshold.
+    const QPointF want = before - QPointF(to - from) / zoomBefore;
+    QVERIFY2(QLineF(moved, want).length() < 1.0,
+             qPrintable(QStringLiteral("panned to %1,%2, expected %3,%4")
+                                .arg(moved.x()).arg(moved.y())
+                                .arg(want.x()).arg(want.y())));
+    QVERIFY2(qFuzzyCompare(canvas->zoom(), zoomBefore),
+             qPrintable(QStringLiteral("the right-drag also zoomed, to %1 from %2 -- the "
+                                       "zoom-out is supposed to be cancelled for good "
+                                       "once the pan starts")
+                                .arg(canvas->zoom()).arg(zoomBefore)));
+
+    // --- a right-click that never travels still zooms out -------------------
+    canvas->setZoom(1.0);
+    QTest::mouseClick(canvas, Qt::RightButton, {}, QPoint(400, 320));
+    qApp->processEvents();
+    QVERIFY2(canvas->zoom() < 1.0,
+             qPrintable(QStringLiteral("a right-click in the Zoom tool left the zoom at "
+                                       "%1 -- it is supposed to zoom out, as it did "
+                                       "before this card").arg(canvas->zoom())));
+    // Whether the click *also* panned is asked in the Pointer tool, below: a
+    // zoom-out is anchored on the cursor and so moves the origin by design, and
+    // a case that read the origin here could not tell that apart from a pan.
+}
+
+void ShellTest::aRightPressUnderTheThresholdIsStillAClick()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+
+    // The line is Qt's own drag threshold, measured as a manhattan length, so
+    // the two cases are written off it rather than off a hard-coded 10. A hand
+    // on a mouse wobbles a few pixels on every click, and the whole point of
+    // the threshold is that those pixels are not a drag.
+    const int thr = QApplication::startDragDistance();
+    QVERIFY2(thr >= 4, "the platform's drag threshold is too small to test either side of");
+
+    const QPoint at(430, 310);
+    const int under = (thr - 2) / 2;          // manhattan travel of thr-2
+
+    // Under the line, in the Zoom tool: the click was delivered, which the zoom
+    // factor is the witness for.
+    QTest::mousePress(canvas, Qt::RightButton, {}, at);
+    for (int i = 1; i <= 3; ++i)
+        QTest::mouseMove(canvas, at + QPoint(under, under) * i / 3);
+    QTest::mouseRelease(canvas, Qt::RightButton, {}, at + QPoint(under, under));
+    qApp->processEvents();
+    QVERIFY2(canvas->zoom() < 1.0,
+             qPrintable(QStringLiteral("a right-press that wobbled %1px (threshold %2) "
+                                       "did not zoom out -- a wobble is a click")
+                                .arg(under * 2).arg(thr)));
+
+    // Under the line, in the Pointer tool: the view did not move. Asked here
+    // rather than above because the Pointer's right-click has no business with
+    // the viewport at all, so the origin is a clean reading.
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    canvas->setZoom(1.0);
+    const QPointF still = canvas->viewport().origin;
+    QTest::mousePress(canvas, Qt::RightButton, {}, at);
+    for (int i = 1; i <= 3; ++i)
+        QTest::mouseMove(canvas, at + QPoint(under, under) * i / 3);
+    QTest::mouseRelease(canvas, Qt::RightButton, {}, at + QPoint(under, under));
+    qApp->processEvents();
+    QVERIFY2(QLineF(canvas->viewport().origin, still).length() < 1.0,
+             qPrintable(QStringLiteral("a right-press that wobbled %1px (threshold %2) "
+                                       "panned the view").arg(under * 2).arg(thr)));
+
+    // And one pixel the other side of the line is a pan and nothing else.
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    const QPointF held = canvas->viewport().origin;
+    const int over = thr;                      // manhattan travel of 2*thr
+    QTest::mousePress(canvas, Qt::RightButton, {}, at);
+    for (int i = 1; i <= 3; ++i)
+        QTest::mouseMove(canvas, at + QPoint(over, over) * i / 3);
+    QTest::mouseRelease(canvas, Qt::RightButton, {}, at + QPoint(over, over));
+    qApp->processEvents();
+
+    QVERIFY2(canvas->viewport().origin != held,
+             qPrintable(QStringLiteral("a right-drag of %1px (threshold %2) did not pan")
+                                .arg(over * 2).arg(thr)));
+    QVERIFY2(qFuzzyCompare(canvas->zoom(), 1.0),
+             qPrintable(QStringLiteral("a right-drag of %1px still zoomed out, to %2")
+                                .arg(over * 2).arg(canvas->zoom())));
+}
+
+void ShellTest::middleDragAndSpaceDragStillPan()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+
+    const QPoint from(420, 300);
+    const QPoint to = from + QPoint(70, 45);
+
+    // The middle button, which is what Jan is using today and what this card
+    // must not take away from him while it is adding the right one.
+    QPointF before = canvas->viewport().origin;
+    QTest::mousePress(canvas, Qt::MiddleButton, {}, from);
+    for (int i = 1; i <= 5; ++i)
+        QTest::mouseMove(canvas, from + (to - from) * i / 5);
+    QTest::mouseRelease(canvas, Qt::MiddleButton, {}, to);
+    qApp->processEvents();
+    QVERIFY2(canvas->viewport().origin != before, "a middle-drag no longer pans");
+
+    // Space held, with the left button, which is the other way in.
+    before = canvas->viewport().origin;
+    QTest::keyPress(canvas, Qt::Key_Space);
+    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+    for (int i = 1; i <= 5; ++i)
+        QTest::mouseMove(canvas, from + (to - from) * i / 5);
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+    QTest::keyRelease(canvas, Qt::Key_Space);
+    qApp->processEvents();
+    QVERIFY2(canvas->viewport().origin != before, "a space-drag no longer pans");
+
+    // And the Hand tool, which is the third.
+    QVERIFY(m_w->selectTool(QStringLiteral("pan")));
+    before = canvas->viewport().origin;
+    drag(canvas, QPointF(from), QPointF(to));
+    QVERIFY2(canvas->viewport().origin != before, "the Hand tool no longer pans");
 }
 
 // UI-SPEC §2.1's title bar: the document, then the application. The name is one

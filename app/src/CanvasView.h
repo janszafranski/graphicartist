@@ -468,6 +468,23 @@ private:
     QPointF m_panOrigin;
     bool m_spaceDown = false;
 
+    /** JAN-417: right-drag pans, without the right button losing what it
+     *  already means. A right-press cannot act and cannot pan either, so it
+     *  arms a candidate and the pointer decides: past
+     *  `QApplication::startDragDistance()` it is a pan and the right-click for
+     *  that press is cancelled for good; released under it, the press and the
+     *  release are replayed into this canvas as the click they turned out to
+     *  be. Replaying rather than re-implementing is deliberate — a right-press
+     *  reaches a dozen button-agnostic paths in `mousePressEvent` (the Colour
+     *  Picker, the Fill tool's gradient handles, the Zoom tool's zoom-out) and
+     *  every one of them stays reached by the code that always reached it. */
+    enum class RightPan { None, Armed, Panning };
+    RightPan m_rightPan = RightPan::None;
+    QPointF m_rightPanOrigin;    // m_vp.origin when the button went down
+    QPointF m_rightPressPos;     // where it went down, in widget pixels
+    Qt::KeyboardModifiers m_rightPressMods = Qt::NoModifier;
+    bool m_rightReplay = false;  // inside the replay, so it cannot re-arm
+
     int m_textNode = 0;
     int m_caret = 0;
     int m_anchor = 0;

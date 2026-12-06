@@ -9,6 +9,7 @@
 #include "doc/Anim.h"
 #include "render/Scene.h"
 
+#include <QApplication>
 #include <QFileInfo>
 #include <QHash>
 #include <QKeyEvent>
@@ -1249,6 +1250,24 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
+    // JAN-417: and so does the right button — but a right-press has not decided
+    // yet, so it does nothing at all. It arms a candidate pan; `mouseMoveEvent`
+    // turns that into a pan once the pointer passes the drag threshold, and
+    // `mouseReleaseEvent` replays the whole press as a right-click if it never
+    // did. `m_rightReplay` is that replay, which must fall through to the tools.
+    //
+    // `m_drag == Drag::None` because a right-press *during* somebody else's
+    // drag is not a candidate pan: there is already a gesture in flight, and
+    // hijacking it would be a change to what a chorded press does today. It
+    // falls through to the tools instead, exactly as it did.
+    if (e->button() == Qt::RightButton && !m_rightReplay && m_drag == Drag::None) {
+        m_rightPan = RightPan::Armed;
+        m_rightPanOrigin = m_vp.origin;
+        m_rightPressPos = pos;
+        m_rightPressMods = e->modifiers();
+        return;
+    }
+
     if (m_mode == Mode::Zoom) {
         m_drag = Drag::ZoomMarquee;
         return;
@@ -1578,6 +1597,27 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     if (onPointerMoved)
         onPointerMoved(pos.toPoint());
 
+    // JAN-417: an undecided right-press, deciding. Ahead of `m_drag` because a
+    // candidate right-pan is not a drag yet — no tool has been told anything
+    // and none will be if the pointer keeps going.
+    if (m_rightPan != RightPan::None) {
+        const QPointF moved = pos - m_rightPressPos;
+        if (m_rightPan == RightPan::Armed) {
+            if (qAbs(moved.x()) + qAbs(moved.y())
+                < QApplication::startDragDistance())
+                return;
+            m_rightPan = RightPan::Panning;
+            setCursor(Qt::ClosedHandCursor);
+        }
+        // From where the button went down, so a right-drag covers exactly the
+        // ground a middle-drag covers.
+        m_vp.origin = m_rightPanOrigin - moved / m_vp.zoom;
+        if (onResized)
+            onResized();
+        update();
+        return;
+    }
+
     switch (m_drag) {
     case Drag::Panning: {
         m_vp.origin = m_panOrigin - (pos - m_pressPos) / m_vp.zoom;
@@ -1864,6 +1904,31 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
 void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 {
     const QPointF pos = e->position();
+
+    // JAN-417: the right button comes up and the candidate is settled. A pan
+    // that happened eats the right-click. One that never started is replayed as
+    // the press-and-release pair the canvas would have had, so whatever the
+    // right button meant in the current tool — zoom out, pick a colour, place a
+    // gradient handle — is reached by the code that always reached it.
+    if (m_rightPan != RightPan::None) {
+        const bool panned = m_rightPan == RightPan::Panning;
+        m_rightPan = RightPan::None;
+        if (panned) {
+            setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::ArrowCursor);
+            return;
+        }
+        const QPointF global = e->globalPosition();
+        m_rightReplay = true;
+        QMouseEvent press(QEvent::MouseButtonPress, m_rightPressPos, global,
+                          Qt::RightButton, Qt::RightButton, m_rightPressMods);
+        mousePressEvent(&press);
+        QMouseEvent release(QEvent::MouseButtonRelease, m_rightPressPos, global,
+                            Qt::RightButton, Qt::NoButton, m_rightPressMods);
+        mouseReleaseEvent(&release);
+        m_rightReplay = false;
+        return;
+    }
+
     const bool moved = QLineF(m_pressPos, pos).length() >= kMinDrag;
 
     switch (m_drag) {
