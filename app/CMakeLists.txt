@@ -258,6 +258,33 @@ add_test(NAME engine COMMAND tst_engine)
 add_test(NAME shell COMMAND tst_shell)
 set_tests_properties(engine shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# Is this tree one that carries `main`? FIRST, before a single file is copied.
+# `install.sh` asks the same question, but `cmake --install` is the other way
+# this binary reaches a prefix and it overwrites the same `bin/graphicartist`,
+# so a guard on only one of the two is not a guard. On 6 December an install
+# from a tree without 858d49c took JAN-337's centred page off Jan's machine
+# with no error anywhere (JAN-368).
+#
+# The guard is a shell script rather than CMake because it is one file shared
+# by the three code bases that install here, byte for byte, and `install.sh`
+# sources that same one. `INSTALL_SOURCE_GUARD_FORCE=1 cmake --install ...` is
+# the escape, because there is no `--force` to pass through this path.
+#
+# Status 1 is a refusal and must stop the install. Anything else — no bash, the
+# script missing from a stripped source tree — is a warning: a guard that
+# cannot run is not grounds for refusing to install software.
+install(CODE "
+execute_process(
+    COMMAND bash \"${REPO_ROOT}/tools/install-source-guard.sh\"
+            --guard \"${REPO_ROOT}\"
+    RESULT_VARIABLE guard_status)
+if(guard_status EQUAL 1)
+    message(FATAL_ERROR \"refusing to install: see above, or set INSTALL_SOURCE_GUARD_FORCE=1 to install this tree deliberately\")
+elseif(NOT guard_status EQUAL 0)
+    message(WARNING \"could not run tools/install-source-guard.sh (\${guard_status}); installing without checking this tree against main\")
+endif()
+")
+
 install(TARGETS graphicartist RUNTIME DESTINATION bin)
 
 # The fonts are inside the binary, but their licences have to be readable
@@ -266,3 +293,27 @@ install(TARGETS graphicartist RUNTIME DESTINATION bin)
 install(FILES ${REPO_ROOT}/assets/fonts/README.txt
         DESTINATION share/doc/graphicartist
         RENAME bundled-fonts.txt)
+
+# The stamp goes in `share/graphicartist` because that is the DATA directory
+# `install.sh` writes ($XDG_DATA_HOME/graphicartist) and therefore the one
+# `install.sh --check` reads it back from. Nothing else on this path puts a
+# file there — the binary goes to `bin` and the font notice to
+# `share/doc/graphicartist` — and `install_source_record` is a deliberate
+# no-op when the payload directory does not exist, because an application
+# directory copied out on its own is a real way to install this software. So
+# the directory is created here, or the stamp below would succeed and write
+# nothing.
+install(DIRECTORY DESTINATION share/graphicartist)
+
+# Last: the commit these files came from, written into the payload so that
+# "which of the six worktrees is this?" has an answer on the machine rather
+# than only in the checkout that produced it.
+#
+# A DESTDIR build is stamped too, deliberately: the package then carries the
+# commit it was built from, which is the same question one step removed.
+install(CODE "
+execute_process(
+    COMMAND bash \"${REPO_ROOT}/tools/install-source-guard.sh\"
+            --record \"${REPO_ROOT}\"
+            \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/share/graphicartist\")
+")
