@@ -72,6 +72,7 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QContextMenuEvent>
+#include <QWheelEvent>
 #include <QSplitter>
 #include <QSplitterHandle>
 #include <QTabBar>
@@ -317,6 +318,9 @@ private slots:
     void saveAndReopenKeepsTheDrawing();
     void exportProducesAPictureOfThePage();
     void wheelZoomHoldsThePointUnderTheCursor();
+    void aTurnOfTheWheelOverTheCanvasZooms();
+    void aHighResolutionWheelZoomsByHowFarItTurned();
+    void theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows();
 
     // Curves and nodes — the part of a vector editor that is not rectangles.
     void penDrawsBezierCurves();
@@ -3331,6 +3335,175 @@ void ShellTest::wheelZoomHoldsThePointUnderTheCursor()
     const QPointF docAfter = canvas->viewport().screenToDoc(anchor);
     QVERIFY2(QLineF(docBefore, docAfter).length() < 1e-6,
              "zooming moved the document point under the cursor");
+}
+
+void ShellTest::aTurnOfTheWheelOverTheCanvasZooms()
+{
+    // The case above calls zoomBy() directly, so it measures the arithmetic
+    // and not the wiring: it would still pass if wheelEvent had never been
+    // reimplemented, or if some ancestor ate the wheel before the canvas saw
+    // it. JAN-337 is Jan reporting that the wheel does not zoom, so the claim
+    // this suite has to be able to make is about the *event*.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    const QPointF anchor(canvas->width() * 0.4, canvas->height() * 0.6);
+    const QPointF docBefore = canvas->viewport().screenToDoc(anchor);
+    const qreal zoomBefore = canvas->zoom();
+
+    const auto turn = [canvas, anchor](int notches) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(),
+                      QPoint(0, 120 * notches), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    turn(1);
+    QVERIFY2(canvas->zoom() > zoomBefore, "a wheel notch up did not zoom in");
+    // §8's invariant, now proved through the event rather than around it.
+    QVERIFY2(QLineF(docBefore, canvas->viewport().screenToDoc(anchor)).length() < 1e-6,
+             "the wheel moved the document point under the cursor");
+
+    turn(-1);
+    QVERIFY2(qAbs(canvas->zoom() - zoomBefore) < 1e-9,
+             "a notch down did not undo a notch up");
+
+    // Shift and Ctrl pan instead, which is the other half of the contract and
+    // the half that would make a zoom look like it had stopped working.
+    const QPointF originBefore = canvas->viewport().origin;
+    QWheelEvent shifted(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(), QPoint(0, 120),
+                        Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(canvas, &shifted);
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), zoomBefore);
+    QVERIFY(!qFuzzyCompare(canvas->viewport().origin.x(), originBefore.x()));
+    QCOMPARE(canvas->viewport().origin.y(), originBefore.y());
+}
+
+void ShellTest::aHighResolutionWheelZoomsByHowFarItTurned()
+{
+    // The case above sends one clean notch, which is the one thing Jan's mouse
+    // never sends. His is a high-resolution wheel: several sub-notch events
+    // per detent, and on a smooth-scrolling path an angle of nothing at all
+    // with the distance in pixelDelta instead. Both were mishandled, and this
+    // is the case that can tell.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    const QPointF anchor(canvas->width() * 0.5, canvas->height() * 0.5);
+
+    const auto wheel = [canvas, anchor](QPoint angle, QPoint pixels) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), pixels, angle, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    // One notch, as a reference.
+    const qreal start = canvas->zoom();
+    wheel(QPoint(0, 120), QPoint());
+    const qreal oneNotch = canvas->zoom();
+    QVERIFY2(oneNotch > start, "a whole notch did not zoom in");
+
+    // The same detent, delivered the way his mouse delivers it. Eight sub-notch
+    // events must come to the same place — not to 1.15^8, which is 2.8x for one
+    // click of the wheel, and not to nothing.
+    canvas->setZoom(start);
+    for (int i = 0; i < 8; ++i)
+        wheel(QPoint(0, 15), QPoint());
+    QVERIFY2(qAbs(canvas->zoom() - oneNotch) < 1e-9,
+             qPrintable(QStringLiteral("eight sub-notch events gave %1 where one notch gives %2")
+                                .arg(canvas->zoom())
+                                .arg(oneNotch)));
+
+    // And no single one of them may be discarded, which is what "the wheel
+    // does nothing at all" was.
+    canvas->setZoom(start);
+    wheel(QPoint(0, 15), QPoint());
+    QVERIFY2(canvas->zoom() > start, "a sub-notch wheel event was dropped");
+
+    // A device that reports distance and no angle at all.
+    canvas->setZoom(start);
+    wheel(QPoint(), QPoint(0, 50));
+    QVERIFY2(canvas->zoom() > start, "a pixelDelta-only wheel event was dropped");
+
+    // Down undoes up exactly, at sub-notch resolution too.
+    canvas->setZoom(start);
+    wheel(QPoint(0, 15), QPoint());
+    wheel(QPoint(0, -15), QPoint());
+    QVERIFY2(qAbs(canvas->zoom() - start) < 1e-9, "a sub-notch notch down did not undo it");
+}
+
+void ShellTest::theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows()
+{
+    // JAN-337, and the reason it only shows up on Jan's machine. Hyprland
+    // tiles: the window is mapped at the size Qt asked for and then resized to
+    // the tile it landed in. The fit ran on the first of those two sizes and
+    // nothing re-fitted, so the page was left at a zoom computed for a window
+    // that no longer existed — small, and pinned to the top-left corner,
+    // because the viewport holds the document point at the canvas *origin* and
+    // every pixel a resize adds therefore lands on the right and the bottom.
+    //
+    // 3440 x 1440 is his monitor (HDMI-A-2, scale 1), which is also why he saw
+    // it worst: the growth from Qt's idea of a window to that tile is large.
+    MainWindow w;
+    w.resize(tk("win-min-w"), tk("win-min-h"));
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    qApp->processEvents();
+
+    CanvasView *canvas = w.canvas();
+    const Doc::Page *page = w.editor()->doc().page();
+    QVERIFY(page);
+
+    const auto pageOnScreen = [canvas, page] {
+        return canvas->viewport().docToScreen(page->rect());
+    };
+    const auto offCentre = [canvas](const QRectF &box) {
+        return QLineF(box.center(), QRectF(canvas->rect()).center()).length();
+    };
+
+    QVERIFY2(offCentre(pageOnScreen()) < 2.0,
+             qPrintable(QStringLiteral("the page did not open centred: canvas %1x%2 at %3, page "
+                                       "%4x%5 at %6,%7, off by %8px")
+                                .arg(canvas->width())
+                                .arg(canvas->height())
+                                .arg(canvas->zoom())
+                                .arg(pageOnScreen().width())
+                                .arg(pageOnScreen().height())
+                                .arg(pageOnScreen().x())
+                                .arg(pageOnScreen().y())
+                                .arg(offCentre(pageOnScreen()))));
+
+    w.resize(3440, 1440);
+    qApp->processEvents();
+    QTRY_VERIFY(canvas->width() > 2000);
+    qApp->processEvents();
+
+    const QRectF grown = pageOnScreen();
+    QVERIFY2(offCentre(grown) < 2.0,
+             qPrintable(QStringLiteral("growing the window left the page %1px off centre in a "
+                                       "%2x%3 canvas")
+                                .arg(offCentre(grown))
+                                .arg(canvas->width())
+                                .arg(canvas->height())));
+    // A portrait page in a window this wide is fitted to the height, so that
+    // is the dimension that says whether the fit followed the window at all.
+    QVERIFY2(grown.height() > canvas->height() * 0.8,
+             qPrintable(QStringLiteral("the page is %1px tall in a %2px canvas — the fit is "
+                                       "still the one computed for the small window")
+                                .arg(grown.height())
+                                .arg(canvas->height())));
+
+    // Shrinking is the same promise from the other side, and it must not
+    // re-fit: a view the person has zoomed in on stays where they put it.
+    canvas->zoomBy(2.0, QRectF(canvas->rect()).center());
+    const qreal zoomed = canvas->zoom();
+    w.resize(1600, 1000);
+    qApp->processEvents();
+    QTRY_VERIFY(canvas->width() < 2000);
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), zoomed);
+    QVERIFY2(offCentre(pageOnScreen()) < 2.0, "shrinking the window moved what was centred");
 }
 
 void ShellTest::penDrawsBezierCurves()

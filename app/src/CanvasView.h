@@ -592,6 +592,10 @@ private:
     QRectF m_overlayLive;   // document pixels, as the drag currently has it
     QPointF m_overlayGrab;  // the document point the press landed on
     bool m_fitPending = true;
+    /** Which fit the viewport is still *standing on*, if any — see
+     *  resizeEvent for what it buys and why a boolean would not do. */
+    enum class AutoFit { None, Page, Width };
+    AutoFit m_autoFit = AutoFit::Page;
 
     QString m_toolId;
     Mode m_mode = Mode::Select;

@@ -372,6 +372,10 @@ platform UI face so the chrome matches the host OS.
 
 Rules:
 
+- **The line-height half of that first column is a mockup number.** Qt Style
+  Sheets parse `line-height` and then ignore it, so it is honoured in
+  `mockups/` and nowhere in the app. Air between lines of chrome comes from
+  `--sp-panel-row` and `--sp-row-pad` instead — see §5.1.
 - `font-variant-numeric: tabular-nums` on **every** numeric field and readout,
   so values stop jittering during a drag.
 - Letter-spacing: `0` everywhere except `--type-micro`, which gets `0.02em`.
@@ -396,6 +400,25 @@ A 2px base with a 4px working rhythm — 4px is too coarse for 22px controls.
 | `--sp-5` | 12 |
 | `--sp-6` | 16 |
 | `--sp-7` | 24 |
+| `--sp-panel-row` | 8 (`--sp-4`) |
+| `--sp-row-pad` | 4 (`--sp-2`) |
+
+`--sp-panel-row` is the vertical gap between rows **inside a panel**, and it is
+a token of its own rather than a use of `--sp-4` because the two numbers answer
+different questions. Within one row — a label and the field it names — 4px is
+right: the parts belong together and the gap says so. Down a column of twenty
+rows of 11px text it is not, and the Studio dock at 3440 × 1440 reads as a
+block of prose rather than a list of controls (JAN-337). Anything stacking rows
+in a panel uses this; anything spacing a row's own parts does not.
+
+`--sp-row-pad` is the same rhythm for a **list**. A layer list and a labelled
+column of fields sit side by side in the Studio dock and should be read at one
+pitch, but an item view has no spacing between its rows — the gap is padding on
+each of the two, so the token is half `--sp-panel-row`. Move the two together.
+Note that this is the *only* place the air can come from: Qt Style Sheets parse
+`line-height` and then ignore it, so a type-scale line value is a mockup
+number, and on screen the spacing of a list is its item padding and its row
+height.
 
 ### 5.2 Controls
 
