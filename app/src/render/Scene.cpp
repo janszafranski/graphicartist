@@ -450,7 +450,7 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
             // empty one can be picked up at all — so the warped frame goes in
             // alongside the warped glyphs.
             QPainterPath frame;
-            frame.addRect(TextLayout::bounds(n));
+            frame.addRect(TextLayout::bounds(n, d));
             path.addPath(n.warped(frame));
         }
         if (filled && path.contains(local))
@@ -499,8 +499,10 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
     case NodeType::Text:
         // A frame is hit anywhere inside it, which is the only way an empty
         // frame can be picked up at all. Artistic text and text on a path are
-        // hit by their inked box, for the same reason.
-        return TextLayout::bounds(n).adjusted(-edge, -edge, edge, edge).contains(local);
+        // hit by their inked box, for the same reason — and so is shape text,
+        // whose box is where the glyphs landed inside its container, so the
+        // container is still grabbable everywhere the text is not.
+        return TextLayout::bounds(n, d).adjusted(-edge, -edge, edge, edge).contains(local);
     case NodeType::Picture:
         // The frame, not the opaque pixels. A cut-out photograph is still
         // grabbable by the empty corner it used to fill, which is deliberate:

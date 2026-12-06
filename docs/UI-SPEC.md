@@ -1587,7 +1587,7 @@ snapping is a line claiming a catch that did not happen.
 | Fill path | 1px `--fill-path` line with 7px circular stop handles (g. 104) |
 | Shadow nodes | the six controls at g. 132, as 7px circles |
 | Dimension nodes | blue extension-line end nodes plus a label node (g. 52) |
-| Text overflow | a red ⊞ badge at the frame's bottom-right |
+| Text overflow | a red ⊞ badge at the frame's bottom-right — or, for shape text, at its container outline's |
 | Replicate boundary | dashed `--accent` box with corner handles (g. 71) |
 | Presentation slide | shaded rectangle, number badge, and a drag-out link icon (g. 170) |
 

@@ -210,7 +210,13 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [x] Align and distribute panel (p. 81)
 - [x] Z-order: front/back/forward/backward (p. 82)
 - [x] Layers panel: add, reorder, lock, hide, rename, move objects between layers (p. 83) — reorder is from the panel menu, not by drag
-- [x] Multi-page documents, add/delete/reorder pages, master pages (p. 22) — Page Manager (bulk insert/delete) is not in
+- [x] Multi-page documents, add/delete/reorder pages, master pages (p. 22) — Page
+      Manager (bulk insert/delete) is not in. P4's own acceptance line is now a
+      case rather than a claim:
+      `EngineTest::aTenPageSixLayerDrawingRoundTripsAndExportsPageByPage` takes
+      ten pages of six layers each — one hidden and one locked per page —
+      through `.jai` and back identical, then exports each page on its own and
+      checks every layer's ink landed, and that the hidden layer's did not
 - [x] Arrange panel, Transform panel with numeric X/Y/W/H/rotation/shear
 
 ## F. Text `P4`
@@ -220,9 +226,59 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       OpenType features (§7.28 #7)**, which is specified and says so; the two
       rows' only other inert control is Wrap around objects
 - [x] Fit text to a path (p. 63) — a selected curve, or one of four presets
-- [ ] Flow text in a shape, linked frames, overflow indicator — **linked frames
-      and the overflow badge are in and driven by the test; flowing text inside
-      an arbitrary *shape* is not**, so this stays unticked
+- [x] Flow text in a shape, linked frames, overflow indicator — linked frames
+      and the badge were already in and driven; **shape text** was the name
+      left on this line and is the guide's own third kind of text (p. 61),
+      where "shape and flow contribute to the overall layout". Its door is the
+      one the guide gives and not a new control, because there is none to
+      copy: take an existing shape, pick the Artistic Text tool, click it and
+      type. The decision behind it was **who owns the geometry**. Fit Text to a
+      Path *consumes* its curve — a baseline is not artwork — and doing that
+      here would delete the shape the reader is supposed to see, while copying
+      its outline into the text node would be two geometries to keep in step.
+      So `TextBody::shape` is **the container's id**, and the outline is mapped
+      into the text's own space through both world transforms on every layout
+      with nothing cached (FORMATS §15.8). Four behaviours then cost nothing
+      and cannot go stale: **editing the shape reflows the text** — a node
+      drag, a resize, a boolean, Convert to Curves, all of them, because they
+      all change the one outline the layout reads; **moving the shape moves the
+      text**; **deleting the shape does not delete the text**, which degrades
+      to a frame of the `w × h` the container was measured into, and `.jai`
+      drops a container that does not resolve and says so, the same treatment a
+      chain link gets; and **nothing downstream needed a shape-text case** — a
+      text node's outline is still its glyphs, so the fill, the gradient, the
+      stroke, the effects, Convert to Curves, SVG's real `<text>`, EPS, PDF,
+      the printer and hit-testing are the code they already were. The line
+      breaking is a **scanline**: the crossings of a horizontal line against
+      the flattened outline, paired by the path's own fill rule, intersected
+      over rows two pixels apart across the *whole* line's band — so an
+      ascender cannot leave the shape — and the widest run of what survives is
+      that line's measure, which `QTextLine::setLineWidth` then breaks to. **A
+      band too narrow to set a word in is skipped and the text drops a quarter
+      line**, which is the whole of "flow": it is what pours a paragraph into a
+      triangle instead of stopping at its apex. Overflow and the chain are the
+      frame's, unchanged — a shape says so with §12.4's badge at its outline's
+      bottom-right, and Link Frames chains a shape to a frame either way,
+      which is p. 62's own "overflowed shape text". The costs are stated
+      rather than discovered: the band's height is the paragraph's **tallest**
+      font (the measure has to be decided before the line is broken, so it errs
+      narrow), it is the **widest** run and not every run (text does not split
+      round a hole), and vertical alignment and Grow frame stay frame controls
+      because moving a block inside an outline moves every line into a band of
+      a different width and growing a container would be an edit to somebody
+      else's object — Shrink to fit works. A pointer click that lands on the
+      words picks up the **container**, since moving the satellite alone would
+      move nothing; Alt+click still picks the exact object. Evidence is
+      `EngineTest::textFlowedInAShapeStaysInsideItAndReflowsWithIt` (every
+      line's ink inside the outline, the apex skipped, each line further left
+      than the last, reflow on a node edit and on a move, the container intact,
+      a duplicated pair staying a pair, Shrink to fit),
+      `EngineTest::shapeTextOverflowsIntoALinkedFrameAndSurvivesItsShape`
+      (the badge's condition, the chain with nothing lost or repeated, and the
+      deleted container) and
+      `ShellTest::theTextToolPoursTextIntoTheShapeItIsClickedOn` (the guide's
+      door, re-entering the same text, the pointer redirect, and the words
+      travelling with the shape)
 - [x] Text as curves; text with fills, strokes, effects, contours — all four,
       and for one reason: a text object's outline *is* a path (FORMATS §15.3),
       so the effect stack, the gradient fill, the aligned stroke and

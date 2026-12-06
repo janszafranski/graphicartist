@@ -43,6 +43,14 @@ bool nodeTypeFromName(const QString &name, NodeType *out);
  *  rectangular, which is worse than not warping it (FORMATS §29.6). */
 bool warpSupported(NodeType t);
 
+struct Node;
+
+/** Whether @a n can be the container shape text flows inside (p. 61): a shape
+ *  with an area to pour text into. Not a line, which has none; not a text
+ *  object, which would be a layout that asked for itself; not a group or a
+ *  picture, neither of which is one outline (FORMATS §15.8). */
+bool canHoldShapeText(const Node &n);
+
 /** One path command — the SVG subset, so import and export are both direct.
  *
  *  Up here rather than beside `Node` because a vector pattern's tile is made
@@ -587,9 +595,13 @@ struct TextBody
                    *   a newline, and the node's transform scales the glyphs. */
         Frame,    /**< §7.29: text poured into a box of w × h, wrapped, in
                    *   columns, overflowing into `nextFrame`. */
-        OnPath    /**< Fit Text to a Path: the node's own `cmds` are the path,
+        OnPath,   /**< Fit Text to a Path: the node's own `cmds` are the path,
                    *   so a text-on-a-path node *is* a path node that paints
                    *   glyphs along itself (FORMATS §15.4). */
+        InShape   /**< Shape text (p. 61): the text pours into another object's
+                   *   outline, named by `shape`. Wraps and overflows like a
+                   *   frame, measured against that outline rather than a box
+                   *   (FORMATS §15.8). */
     };
 
     /** §7.28 #16 Text Fitting and §7.29 #26 Autofit, which are the same two
@@ -616,6 +628,14 @@ struct TextBody
      *  nothing stores a character offset. */
     int next = 0;
     int prev = 0;
+
+    /** InShape only: the object whose outline the text flows inside. The
+     *  container keeps its own fill, stroke and node editing — it is an
+     *  ordinary object that the text reads, not a copy of one — so editing or
+     *  moving it reflows the text with no second geometry to keep in step
+     *  (FORMATS §15.8). A `shape` that no longer resolves is not an error: the
+     *  text falls back to its own `w × h` box. */
+    int shape = 0;
 
     // --- OnPath only. ---
     qreal pathStart = 0; // 0–1 along the path's length

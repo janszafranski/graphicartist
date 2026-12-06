@@ -1357,12 +1357,13 @@ per frame rather than once.
 Node { type: Text, text: TextBody, w, h, cmds }
 
 TextBody {
-  flow:   Artistic | Frame | OnPath
+  flow:   Artistic | Frame | OnPath | InShape
   paras:  [ { fmt: ParaFmt, runs: [ { text, fmt: CharFmt } ] } ]
   fit:    NoFit | ShrinkText | GrowFrame
   columns, gutter, inset, vAlign, wrap      // Frame
-  next, prev                                 // Frame — the chain
+  next, prev                                 // Frame and InShape — the chain
   pathStart, pathAbove                       // OnPath
+  shape                                      // InShape — the container's id
 }
 ```
 
@@ -1374,7 +1375,10 @@ TextBody {
 - **The flow decides what the rest of the node means.** For `Frame`, `w × h` is
   the frame, exactly as for a rect. For `OnPath`, `cmds` is the baseline — so a
   text-on-a-path node *is* a path node that paints glyphs along itself, and
-  needs no second object and no link between two.
+  needs no second object and no link between two. For `InShape` it is the one
+  flow that *does* name another object: `shape` is the container's id, and
+  §15.8 is the argument for reading its outline rather than taking a copy of
+  it.
 - **A linked story's text lives in the head** — the frame whose `prev` is 0. A
   continuation frame holds no paragraphs of its own, which is why the text can
   never get out of step between frames. Resolving a continuation therefore
@@ -1471,12 +1475,94 @@ option we set three calls earlier.
 - **OpenType features** (§7.28 #7) — ligatures, alternates, figures, fractions.
   The control is there and says so.
 - **Wrap around objects** (§7.29 #23). Same.
+- **Pouring an existing text object into a shape.** The door the guide gives
+  for shape text is the tool on the shape (§15.8); converting a frame story
+  into a shape story afterwards is not a command here.
+- **Vertical alignment inside a shape** (§7.29 #22) and **Grow frame** on one —
+  both are frame controls and §15.8 says why neither can mean anything against
+  an outline.
 - **Numbered lists** draw the bullet kinds but no numeral.
 - **Text styles** (Format ▸ Text Style) — there is no named-style mechanism yet;
   it belongs with graphic styles in §H.
 - **Pasting formatted text** from another application. Ctrl+V takes plain text,
   which is said out loud rather than dropping formatting silently.
 - **Text as a clipping shape**, and effects on text, which wait on §H.
+
+### 15.8 Shape text: the container is read, not taken
+
+The guide's third kind of text (p. 61): the words pour into a shape's outline
+instead of a box, "where shape and flow contribute to the overall layout". The
+door is the one it gives — select the shape, take the Artistic Text tool, click
+it and type — and there is no new control, because there was none to copy.
+
+The one decision worth recording is **who owns the geometry**. Text on a path
+*consumes* its curve (§15.4): the curve becomes the text node's own `cmds`, and
+the object you drew is gone, which is right there because a baseline is not
+artwork. A shape-text container is the opposite — it keeps its fill, its stroke
+and its nodes, and it is the thing the reader sees — so consuming it is not
+available, and copying its outline into the text node would be two geometries
+to keep in step. So `TextBody::shape` is **the container's id**, and
+`TextLayout::container()` maps that object's outline into the text's own local
+space through both world transforms, every layout, with nothing cached.
+
+Five things fall out of that and none of them is code:
+
+- **Editing the shape reflows the text**, whether it is a node drag, a resize,
+  a boolean operation or Convert to Curves — they all change the one outline
+  the layout reads.
+- **Moving the shape moves the text.** The outline arrives in the text's space
+  through `inverse(world(text)) · world(shape)`, so where the container goes,
+  its words go. The other direction is the honest cost: moving a shape-text
+  object *on its own* moves nothing you can see, which is why a pointer click
+  that lands on shape text selects the container instead (Alt+click still picks
+  the exact object under the pointer, and the Layers panel still lists both).
+- **Deleting the shape does not delete the text.** With no container to read, a
+  shape-text node lays out in its own `w × h` — the box the container was
+  measured into when the text was poured in — so it degrades to a frame rather
+  than vanishing or dangling. `Jai::read` drops a `shape` that does not resolve
+  and says so, the same treatment a text chain link gets.
+- **Nothing downstream changed.** A text node's outline is still its glyphs
+  (§15.5), so the fill, the gradient, the stroke, the effects, Convert to
+  Curves, SVG's real `<text>`, EPS, PDF, the printer and hit-testing needed no
+  shape-text case at all.
+- **A copy of a pair is a pair.** Duplicate, Paste, Paste in Place and
+  duplicating a layer or a page give the copies fresh ids and then re-point the
+  text references *inside the copied set* at each other (`relinkTextRefs`), so
+  a shape duplicated with its text does not leave the duplicate's words inside
+  the original's outline. A reference out of the set is left pointing where it
+  pointed. The frame chain had the same hole and is fixed by the same pass.
+
+**The line breaking is a scanline.** For each line, `layoutLinear` asks the
+outline what it leaves at that height: the crossings of a horizontal line
+against the flattened subpaths, paired by the path's own fill rule into spans,
+intersected over rows two document pixels apart across the **whole** line's
+band, and the widest run of what survives — inset on both sides — is that
+line's measure. `QTextLine::setLineWidth` then breaks to it, which is why one
+`QTextLayout` can set a paragraph whose every line has a different width.
+
+- The band is measured over a line's full height rather than at its baseline,
+  so an ascender or a descender cannot leave the outline.
+- Its height is the paragraph's **tallest** font, not the line's own, because
+  the measure has to be decided before the line is broken. Conservative in the
+  same direction: a mixed-size paragraph gets slightly narrower lines, never
+  wider ones.
+- **A band too narrow to set a word in is skipped**, and `y` drops by a quarter
+  of a line until one fits. That is what pours text into a triangle instead of
+  stopping at its apex, and it is the whole of "flow".
+- The widest run, not every run: text does not split into two columns either
+  side of a hole. A ring reads as a shape with one measure per height.
+- Vertical alignment (§7.29 #22) is a frame control. Moving a block down inside
+  a shape would move every line into a band of a different width, so the block
+  that was measured is not the block you would get; the same argument makes
+  **Grow frame** a frame control, since growing a container would be an edit to
+  somebody else's object. **Shrink to fit** works, because it is a layout
+  decision like anywhere else.
+
+**Overflow and the chain are the frame's.** A shape that cannot hold the whole
+story reports it and shows the badge of §12.4 at its outline's bottom-right,
+and Link Frames chains a shape to a frame or a frame to a shape — the guide's
+own "overflowed shape text" (p. 62). The chain never needed to know which
+geometry a link has, so it did not learn.
 
 ---
 

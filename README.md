@@ -14,15 +14,17 @@ set. The native application builds and runs from that spec, **and it draws** —
 shapes, lines, freehand strokes and Bézier curves; node editing with handles;
 the boolean operations; gradients, dashes, arrowheads and hairlines driven by
 live Colour, Swatch, Line and Transparency panels; layers, pages and master
-pages; artistic and frame text typed on the canvas, in linked frames or riding
-a curve; select, move, scale and rotate; undo/redo; save and reopen `.jai`;
-export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
+pages; artistic and frame text typed on the canvas, in linked frames, poured
+into a shape or riding a curve; select, move, scale and rotate; undo/redo; save
+and reopen `.jai`; export PNG and SVG. See the umbrella task JAN-126 and the
+`docs/` folder.
 
-**Chapter C of the parity list — lines, curves and shapes — is complete.** The
-last of it was the Alt+click and lasso selections, the contours' greyscale
-ramp, pressure-profiled strokes, and the Gallery of ready-made designs you
-drag onto the page. `node tools/phase-status.mjs` prints where every other
-chapter stands, counted out of `docs/FEATURE-PARITY.md` rather than remembered.
+**Chapters C, D, E and F of the parity list are complete** — lines, curves and
+shapes; fills, lines, colour and transparency; objects, layers and pages; and
+text. The last of it was **shape text**: words that flow inside a shape you
+drew, where the shape stays an ordinary object and editing it reflows them.
+`node tools/phase-status.mjs` prints where every other chapter stands, counted
+out of `docs/FEATURE-PARITY.md` rather than remembered.
 
 ## Naming
 

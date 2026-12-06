@@ -87,11 +87,34 @@ QVector<Node> *parentListAt(Document &d, const NodeRef &r)
     return level;
 }
 
-void reassignIds(Node *n, Document *d)
+/** Fresh ids for @a n and everything inside it, recorded in @a map so that
+ *  references *between* the copies can be re-pointed afterwards. */
+void reassignIds(Node *n, Document *d, QHash<int, int> *map = nullptr)
 {
+    const int was = n->id;
     n->id = d->takeId();
+    if (map)
+        map->insert(was, n->id);
     for (Node &c : n->children)
-        reassignIds(&c, d);
+        reassignIds(&c, d, map);
+}
+
+/** Point a copy's text references at the other copies rather than at the
+ *  originals: the shape-text container (FORMATS §15.8) and the frame chain.
+ *
+ *  A reference between two copied objects is part of what was copied — a
+ *  duplicated shape and its text must come out as a pair, or the duplicate's
+ *  words land inside the original's shape. A reference *out* of the copied set
+ *  is left pointing where it pointed. */
+void relinkTextRefs(Node *n, const QHash<int, int> &map)
+{
+    if (n->type == NodeType::Text) {
+        n->text.shape = map.value(n->text.shape, n->text.shape);
+        n->text.next = map.value(n->text.next, n->text.next);
+        n->text.prev = map.value(n->text.prev, n->text.prev);
+    }
+    for (Node &c : n->children)
+        relinkTextRefs(&c, map);
 }
 
 } // namespace
@@ -344,17 +367,28 @@ void Editor::duplicateSelection()
     const QVector<int> ids = m_state.selection;
     apply(QStringLiteral("Duplicate"), QString(), [&](Document &d, QVector<int> &sel) {
         QVector<int> made;
+        QHash<int, int> map;
+        QVector<QPair<int, Node>> pending; // the source id, and its copy
         for (int id : ids) {
             const Node *src = find(d, id);
             int idx = -1;
-            QVector<Node> *list = parentList(d, id, &idx);
-            if (!src || !list)
+            if (!src || !parentList(d, id, &idx))
                 continue;
             Node copy = *src;
-            reassignIds(&copy, &d);
+            reassignIds(&copy, &d, &map);
             copy.t = Geom::mul(Geom::translate(10, 10), copy.t);
-            list->push_back(copy);
+            pending.push_back({id, copy});
             made.push_back(copy.id);
+        }
+        // Every new id is known before anything is linked, so a pair
+        // duplicated together comes out as a pair. The parent list is resolved
+        // again per copy rather than held across the loop: pushing into one
+        // level can move the vector another level is nested inside.
+        for (auto &p : pending) {
+            relinkTextRefs(&p.second, map);
+            int idx = -1;
+            if (QVector<Node> *list = parentList(d, p.first, &idx))
+                list->push_back(p.second);
         }
         sel = made;
     });
@@ -1624,7 +1658,11 @@ bool Editor::linkTextFrames()
     QVector<int> frames;
     for (int id : m_state.selection) {
         const Node *n = find(m_state.doc, id);
-        if (n && n->type == NodeType::Text && n->text.flow == TextBody::Frame)
+        // A shape links like a frame: both wrap, both overflow, and the guide
+        // calls what runs out of one "overflowed shape text" (p. 62). The
+        // chain does not care which geometry each link has.
+        if (n && n->type == NodeType::Text
+            && (n->text.flow == TextBody::Frame || n->text.flow == TextBody::InShape))
             frames.push_back(id);
     }
     if (frames.size() < 2)
@@ -3241,12 +3279,18 @@ void Editor::paste()
         if (!l)
             return;
         QVector<int> made;
+        QHash<int, int> map;
+        QVector<Node> copies;
         for (const Node &n : clip) {
             Node copy = n;
-            reassignIds(&copy, &d);
+            reassignIds(&copy, &d, &map);
             copy.t = Geom::mul(Geom::translate(10, 10), copy.t);
-            l->children.push_back(copy);
+            copies.push_back(copy);
             made.push_back(copy.id);
+        }
+        for (Node &copy : copies) {
+            relinkTextRefs(&copy, map);
+            l->children.push_back(copy);
         }
         sel = made;
     });
@@ -3262,11 +3306,17 @@ void Editor::pasteInPlace()
         if (!l)
             return;
         QVector<int> made;
+        QHash<int, int> map;
+        QVector<Node> copies;
         for (const Node &n : clip) {
             Node copy = n;
-            reassignIds(&copy, &d);
-            l->children.push_back(copy); // no offset: that is the whole point
+            reassignIds(&copy, &d, &map);
+            copies.push_back(copy);
             made.push_back(copy.id);
+        }
+        for (Node &copy : copies) {
+            relinkTextRefs(&copy, map);
+            l->children.push_back(copy); // no offset: that is the whole point
         }
         sel = made;
     });
@@ -3381,8 +3431,11 @@ void Editor::duplicateLayer(int layerId)
         Layer copy = p->layers.at(i);
         copy.id = d.takeId();
         copy.name = tr("%1 copy").arg(copy.name);
+        QHash<int, int> map;
         for (Node &n : copy.children)
-            reassignIds(&n, &d);
+            reassignIds(&n, &d, &map);
+        for (Node &n : copy.children)
+            relinkTextRefs(&n, map);
         p->layers.insert(i + 1, copy);
         p->activeLayer = i + 1;
     });
@@ -3598,10 +3651,17 @@ int Editor::duplicatePage(int pageId)
         Page copy = list.at(i);
         copy.id = d.takeId();
         copy.name = tr("%1 copy").arg(copy.name);
+        QHash<int, int> map;
         for (Layer &l : copy.layers) {
             l.id = d.takeId();
             for (Node &n : l.children)
-                reassignIds(&n, &d);
+                reassignIds(&n, &d, &map);
+        }
+        // The whole page's ids first, then the links: a chain or a shape-text
+        // container that was on the page is on the copy of the page.
+        for (Layer &l : copy.layers) {
+            for (Node &n : l.children)
+                relinkTextRefs(&n, map);
         }
         for (Guide &g : copy.guides)
             g.id = d.takeId();

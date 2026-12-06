@@ -560,6 +560,11 @@ private:
     void moveCaret(int to, bool extend);
     /** A new text object at @a doc, in the current text format. */
     int createTextAt(QPointF docPt, const QRectF &frame);
+    /** The text object already flowing inside @a shapeId, or 0. */
+    int shapeTextIn(int shapeId) const;
+    /** A new shape-text object poured into @a shapeId, which keeps its own
+     *  fill, stroke and nodes (p. 61, FORMATS §15.8). */
+    int createShapeTextIn(int shapeId);
 
     /** Place the next pending picture into @a box, or at its natural size when
      *  the box is a click rather than a drag. Consumes the list's head. */

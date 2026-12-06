@@ -207,6 +207,83 @@ void justifyLine(Line *line, qreal slack)
     line->segments = words;
 }
 
+/** A horizontal run of the inside of a shape, oversampled. */
+struct Span
+{
+    qreal a = 0;
+    qreal b = 0;
+    qreal width() const { return b - a; }
+};
+
+/** One edge crossing a scanline, with which way it was going. */
+struct Cross
+{
+    qreal x = 0;
+    int dir = 0;
+};
+
+/** The spans of the inside of @a polys at height @a y — the x ranges a
+ *  horizontal line at that height spends inside the shape.
+ *
+ *  A scanline rather than QPainterPath::intersected(): the answer wanted here
+ *  is "what is inside at this height", and the bounding rectangle of an
+ *  intersection cannot say that for anything concave. Crossings are counted
+ *  half-open in y, so a vertex shared by two edges counts once and a span does
+ *  not double up where two subpaths meet. */
+QVector<Span> spansAt(const QVector<QPolygonF> &polys, bool evenOdd, qreal y)
+{
+    QVector<Cross> xs;
+    for (const QPolygonF &poly : polys) {
+        const int n = poly.size();
+        for (int i = 0; i < n; ++i) {
+            const QPointF p = poly.at(i);
+            const QPointF q = poly.at((i + 1) % n);
+            if (qFuzzyCompare(p.y() + 1, q.y() + 1))
+                continue; // a horizontal edge crosses nothing
+            if (y < qMin(p.y(), q.y()) || y >= qMax(p.y(), q.y()))
+                continue;
+            const qreal t = (y - p.y()) / (q.y() - p.y());
+            xs.push_back(Cross{p.x() + t * (q.x() - p.x()), q.y() > p.y() ? 1 : -1});
+        }
+    }
+    std::sort(xs.begin(), xs.end(), [](const Cross &a, const Cross &b) { return a.x < b.x; });
+
+    QVector<Span> out;
+    int wind = 0;
+    for (int i = 0; i + 1 < xs.size(); ++i) {
+        wind += evenOdd ? 1 : xs.at(i).dir;
+        const bool inside = evenOdd ? (wind % 2 != 0) : (wind != 0);
+        if (!inside)
+            continue;
+        const Span s{xs.at(i).x, xs.at(i + 1).x};
+        // Spans that meet — the usual case where two subpaths share an edge —
+        // are one span, not two the text would be laid out in separately.
+        if (!out.isEmpty() && s.a - out.last().b < 0.5)
+            out.last().b = qMax(out.last().b, s.b);
+        else if (s.width() > 0)
+            out.push_back(s);
+    }
+    return out;
+}
+
+/** The runs both @a a and @a b are inside. Both are sorted and disjoint. */
+QVector<Span> intersectSpans(const QVector<Span> &a, const QVector<Span> &b)
+{
+    QVector<Span> out;
+    int i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        const qreal lo = qMax(a.at(i).a, b.at(j).a);
+        const qreal hi = qMin(a.at(i).b, b.at(j).b);
+        if (hi > lo)
+            out.push_back(Span{lo, hi});
+        if (a.at(i).b < b.at(j).b)
+            ++i;
+        else
+            ++j;
+    }
+    return out;
+}
+
 struct Box
 {
     qreal wrapWidth = kNoWrap; // oversampled
@@ -216,14 +293,72 @@ struct Box
     qreal columnStride = 0; // x step between columns
     qreal left = 0;
     bool wrapping = false;
+
+    // Shape text: the container in this node's own local space, flattened once
+    // (FORMATS §15.8). `wrapWidth` is then the widest a line could ever be and
+    // every line's real measure comes from the shape at its own height.
+    bool inShape = false;
+    QVector<QPolygonF> polys;
+    bool evenOdd = false;
+    qreal inset = 0;
 };
 
-Box boxFor(const Node &n)
+/** The widest run of the container a line of height @a h starting at @a y fits
+ *  across, inset on both sides. False when there is no usable one — which is
+ *  not a failure but the reason text pours into a triangle rather than
+ *  stopping at its first narrow band.
+ *
+ *  The band is measured at rows two document pixels apart and the spans
+ *  intersected, so what comes back is a run the *whole* line sits inside. That
+ *  is deliberately conservative: a measure that fitted only the baseline would
+ *  put ascenders and descenders outside the outline. */
+bool bandAt(const Box &box, qreal y, qreal h, qreal minWidth, Span *out)
+{
+    const int rows = qBound(3, int(h / (2 * kOS)) + 1, 9);
+    QVector<Span> spans;
+    for (int r = 0; r < rows; ++r) {
+        const qreal at = y + h * r / qreal(rows - 1);
+        const QVector<Span> here =
+                spansAt(box.polys, box.evenOdd, qBound(y + 0.01, at, y + h - 0.01));
+        spans = r == 0 ? here : intersectSpans(spans, here);
+        if (spans.isEmpty())
+            return false;
+    }
+    bool found = false;
+    for (const Span &s : spans) {
+        const Span in{s.a + box.inset, s.b - box.inset};
+        if (in.width() < minWidth || (found && in.width() <= out->width()))
+            continue;
+        *out = in;
+        found = true;
+    }
+    return found;
+}
+
+Box boxFor(const Node &n, const QPainterPath &container)
 {
     Box b;
     const TextBody &t = n.text;
-    if (t.flow != TextBody::Frame)
+    if (t.flow == TextBody::InShape && !container.isEmpty()) {
+        const QPainterPath s = Geom::scale(kOS, kOS).map(container);
+        b.polys = s.toSubpathPolygons();
+        b.evenOdd = s.fillRule() == Qt::OddEvenFill;
+        const QRectF r = s.boundingRect();
+        b.inset = qMax(0.0, t.inset) * kOS;
+        b.left = r.left();
+        b.wrapWidth = qMax(1.0, r.width());
+        b.colTop = r.top();
+        b.colBottom = r.bottom();
+        b.wrapping = true;
+        b.inShape = !b.polys.isEmpty();
+        if (b.inShape)
+            return b;
+    }
+    if (t.flow != TextBody::Frame && t.flow != TextBody::InShape)
         return b;
+    // A shape-text node whose container has gone reads as a frame of its own
+    // w × h, which is the box the container was measured into when the text
+    // was poured in. Nothing disappears and nothing has to be repaired.
     const qreal inset = t.inset * kOS;
     const qreal gutter = qMax(0.0, t.gutter) * kOS;
     const int cols = qBound(1, t.columns, 20);
@@ -239,15 +374,36 @@ Box boxFor(const Node &n)
     return b;
 }
 
-/** Artistic and frame text. Everything is in oversampled pixels until the
- *  divide at the end. */
-Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
+/** The tallest line @a fp could produce, oversampled: the height of its
+ *  largest font. A shape's spans are measured over a band this tall, so the
+ *  measure has to be an upper bound rather than the height of the line that
+ *  came back — which is not known until after the line has been broken to a
+ *  width this decides. */
+qreal paraBandHeight(const FlatPara &fp)
+{
+    qreal h = 0;
+    CharFmt last;
+    bool first = true;
+    for (const CharFmt &f : fp.fmt) {
+        if (!first && f == last)
+            continue;
+        h = qMax(h, QFontMetricsF(shapingFont(f)).height());
+        last = f;
+        first = false;
+    }
+    return h > 0 ? h : QFontMetricsF(shapingFont(CharFmt())).height();
+}
+
+/** Artistic, frame and shape text. Everything is in oversampled pixels until
+ *  the divide at the end. */
+Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start,
+                  const QPainterPath &container = QPainterPath())
 {
     Laid out;
     out.start = start;
     out.storyLength = totalLength(flat);
 
-    const Box box = boxFor(n);
+    const Box box = boxFor(n, container);
     const Loc2 begin = locateFlat(flat, start);
 
     qreal y = box.colTop;
@@ -261,6 +417,10 @@ Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
         const int paraFlat = flatIndexOf(flat, pi, paraOffset);
         const qreal indent = fp.para.indent * kOS;
         const qreal leading = qBound(50.0, fp.para.leading, 400.0) / 100.0;
+        // Shape text only: how tall a band each of this paragraph's lines
+        // needs, and the narrowest one worth trying to set a word in.
+        const qreal bandH = box.inShape ? paraBandHeight(fp) * leading : 0;
+        const qreal minBand = box.inShape ? bandH * 0.9 : 0;
 
         y += fp.para.spaceBefore * kOS;
 
@@ -282,12 +442,37 @@ Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
             QTextLine line = tl.createLine();
             if (!line.isValid())
                 break;
-            line.setLineWidth(qMax(1.0, box.wrapWidth - indent));
+
+            // Where this line goes and how wide it is. In a box that is the
+            // column; in a shape it is whatever the outline leaves at this
+            // height, found by dropping down the shape until a band of the
+            // paragraph's own line height fits across it. Skipping a band is
+            // what pours text into a triangle instead of stopping at its
+            // first narrow row.
+            qreal lineLeft = box.left + column * box.columnStride;
+            qreal lineWidth = box.wrapWidth;
+            bool noRoom = false;
+            if (box.inShape) {
+                Span band;
+                while (!bandAt(box, y, bandH, minBand, &band)) {
+                    y += qMax(1.0, bandH * 0.25);
+                    if (y + bandH > box.colBottom + 0.01) {
+                        noRoom = true;
+                        break;
+                    }
+                }
+                if (!noRoom) {
+                    lineLeft = band.a;
+                    lineWidth = band.width();
+                }
+            }
+
+            line.setLineWidth(qMax(1.0, lineWidth - indent));
             line.setPosition(QPointF(0, 0)); // positions are ours, not Qt's
             const qreal lh = line.height() * leading;
 
             bool forced = false;
-            if (box.wrapping && y + lh > box.colBottom + 0.01) {
+            if (noRoom || (box.wrapping && y + lh > box.colBottom + 0.01)) {
                 if (column + 1 < box.columns) {
                     ++column;
                     y = box.colTop;
@@ -296,8 +481,12 @@ Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
                     // line, overhanging. Text that silently vanished would be
                     // worse — and in a linked chain a frame that consumed
                     // nothing would stall the story for every frame after it.
+                    // A shape with no band wide enough anywhere shows its one
+                    // line across the top of the outline for the same reason.
                     out.overflow = true;
                     forced = true;
+                    if (box.inShape)
+                        y = box.colTop;
                 } else {
                     // The story continues in the next frame from here.
                     out.overflow = true;
@@ -315,8 +504,7 @@ Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
             L.ascent = line.ascent();
             L.descent = line.descent();
             L.baseline = y + line.ascent();
-            L.rect = QRectF(box.left + column * box.columnStride + indent, y,
-                            line.naturalTextWidth(), lh);
+            L.rect = QRectF(lineLeft + indent, y, line.naturalTextWidth(), lh);
             emitSegments(&L, line, fp, paraOffset, paraFlat, L.rect.left(), L.baseline);
 
             // Alignment, and justification for every line but a paragraph's
@@ -324,7 +512,7 @@ Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
             // justified text look broken.
             const bool lastOfPara = line.textStart() + line.textLength()
                     >= fp.text.size() - paraOffset;
-            const qreal avail = box.wrapping ? box.wrapWidth - indent : 0;
+            const qreal avail = box.wrapping ? lineWidth - indent : 0;
             const qreal slack = avail - line.naturalTextWidth();
             if (fp.para.align == ParaFmt::Justify && box.wrapping && !lastOfPara) {
                 justifyLine(&L, slack);
@@ -375,7 +563,10 @@ Laid layoutLinear(const QVector<FlatPara> &flat, const Node &n, int start)
     }
 
     // §7.29 #22: the block sits at the top, middle or bottom of its column.
-    if (box.wrapping && n.text.vAlign != TextBody::Top && !out.lines.isEmpty()) {
+    // A shape has no column and moving the block inside one would move every
+    // line into a band of a different width, so it is a frame control only
+    // (FORMATS §15.8).
+    if (box.wrapping && !box.inShape && n.text.vAlign != TextBody::Top && !out.lines.isEmpty()) {
         for (int col = 0; col < box.columns; ++col) {
             qreal top = 0, bottom = 0;
             bool any = false;
@@ -517,11 +708,18 @@ Laid layoutOnPath(const QVector<FlatPara> &flat, const Node &n, qreal sizeScale)
     return out;
 }
 
+/** True of the two flows that wrap, chain and overflow: a box and a shape. */
+bool chains(const Node &n)
+{
+    return n.type == NodeType::Text
+            && (n.text.flow == TextBody::Frame || n.text.flow == TextBody::InShape);
+}
+
 /** The chain's text, and where @a n's share of it begins. */
 QVector<FlatPara> storyFlat(const Node &n, const Document *d, int *startOut)
 {
     *startOut = 0;
-    if (n.text.flow != TextBody::Frame || n.text.prev == 0 || !d)
+    if (!chains(n) || n.text.prev == 0 || !d)
         return flatten(n.text);
 
     // Walk back to the head, then forward, laying out each predecessor to find
@@ -551,7 +749,7 @@ QVector<FlatPara> storyFlat(const Node &n, const Document *d, int *startOut)
         const Node *f = find(*d, id);
         if (!f || f->type != NodeType::Text)
             break;
-        start += layoutLinear(flat, *f, start).consumed;
+        start += layoutLinear(flat, *f, start, container(*f, d)).consumed;
     }
     *startOut = start;
     return flat;
@@ -597,6 +795,25 @@ QFont shapingFont(const CharFmt &f)
 
 // ----------------------------------------------------------------- layout ---
 
+QPainterPath container(const Node &n, const Document *d)
+{
+    if (n.type != NodeType::Text || n.text.flow != TextBody::InShape || !d)
+        return QPainterPath();
+    const Node *s = find(*d, n.text.shape);
+    // Not a text object — which would be a layout that asked for itself — and
+    // not a group, which has no outline of its own.
+    if (!s || s->id == n.id || s->type == NodeType::Text || s->type == NodeType::Group)
+        return QPainterPath();
+
+    // Into the text's own local space, through both transforms. Nothing is
+    // copied and nothing is cached, which is the whole of why moving, scaling
+    // or node-editing the container reflows the text (FORMATS §15.8).
+    bool ok = false;
+    const QTransform inv = worldTransform(*d, n.id).inverted(&ok);
+    const QTransform into = ok ? Geom::mul(inv, worldTransform(*d, s->id)) : QTransform();
+    return into.map(s->path());
+}
+
 Laid layout(const Node &n, const Document *d)
 {
     if (n.type != NodeType::Text)
@@ -628,12 +845,16 @@ Laid layout(const Node &n, const Document *d)
         return out;
     }
 
-    Laid out = layoutLinear(flat, n, start);
-    if (n.text.flow == TextBody::Frame && n.text.fit == TextBody::ShrinkText && out.overflow) {
+    const QPainterPath shape = container(n, d);
+    Laid out = layoutLinear(flat, n, start, shape);
+    // Shrink to fit is a layout decision on either geometry, so a shape takes
+    // it as a box does. Grow frame does not: growing a shape would be an edit
+    // to somebody else's object (FORMATS §15.8).
+    if (chains(n) && n.text.fit == TextBody::ShrinkText && out.overflow) {
         qreal s = 1;
         for (int i = 0; i < 30 && out.overflow; ++i) {
             s *= 0.94;
-            out = layoutLinear(scaled(flat, s), n, start);
+            out = layoutLinear(scaled(flat, s), n, start, shape);
             out.fitScale = s;
         }
         out.start = start;
@@ -727,12 +948,23 @@ QRectF bounds(const Node &n, const Document *d)
 {
     if (n.type != NodeType::Text)
         return QRectF();
-    if (n.text.flow == TextBody::Frame)
+    // Shape text is measured by its ink, like artistic text, so the container
+    // stays grabbable everywhere the words are not. With no container to read
+    // it is the frame it degrades to: its own w × h (FORMATS §15.8), which is
+    // also the answer `Node::localBounds()` gets, since that has no document
+    // to resolve one with.
+    const QPainterPath shape = container(n, d);
+    if (n.text.flow == TextBody::Frame
+        || (n.text.flow == TextBody::InShape && shape.isEmpty()))
         return QRectF(0, 0, qMax(1.0, n.w), qMax(1.0, n.h)); // the frame is the object
 
     const Laid laid = layout(n, d);
     if (!laid.box.isNull())
         return laid.box;
+    // Shape text with nothing typed in it yet is the container's box, so the
+    // object is where the shape is rather than at the node's own origin.
+    if (!shape.boundingRect().isNull())
+        return shape.boundingRect();
     // Empty text still needs a box: one em square, so it can be clicked and
     // so the caret has somewhere to stand.
     const CharFmt f = formatAt(n.text, 0);

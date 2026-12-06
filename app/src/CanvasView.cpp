@@ -1713,6 +1713,25 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             moveCaret(textIndexAt(pos), false);
             return;
         }
+        // Shape text, p. 61: "select the shape, then the Artistic Text Tool,
+        // then begin typing." Clicking a shape that already holds some goes
+        // back into it rather than pouring a second story into the same
+        // outline — there is only one text in a shape, which is what makes it
+        // feel like the shape's own.
+        if (n && !n->locked && Doc::canHoldShapeText(*n)
+            && m_toolId != QLatin1String("frame-text")) {
+            const int existing = shapeTextIn(hit);
+            const int id = existing ? existing : createShapeTextIn(hit);
+            if (id) {
+                m_editor->setSelection({id});
+                beginTextEdit(id, 0);
+                moveCaret(textIndexAt(pos), false);
+                hint(existing ? QStringLiteral("Shape text — type to edit")
+                              : QStringLiteral("Shape text — the words flow inside the "
+                                               "shape, and reflow when you edit it"));
+                return;
+            }
+        }
         if (m_toolId == QLatin1String("frame-text")) {
             // A frame is dragged out, like a rectangle: its size is the point.
             m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
@@ -1956,6 +1975,18 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
                          .arg(stack.indexOf(id) + 1)
                          .arg(stack.size()));
         }
+    }
+
+    // Shape text belongs to its shape. Its glyphs are laid out inside the
+    // container wherever the container is (FORMATS §15.8), so dragging the
+    // text object on its own would move nothing at all — a click picks up the
+    // shape instead, which is the object p. 61 treats as one. Alt+click is
+    // exempt: it is the one click that means "exactly this one".
+    if (id && !alt) {
+        const Node *n = Doc::find(m_editor->doc(), id);
+        if (n && n->type == NodeType::Text && n->text.flow == TextBody::InShape
+            && Doc::find(m_editor->doc(), n->text.shape))
+            id = n->text.shape;
     }
 
     if (id) {
@@ -3445,6 +3476,64 @@ int CanvasView::createTextAt(QPointF docPt, const QRectF &frame)
     return id;
 }
 
+int CanvasView::shapeTextIn(int shapeId) const
+{
+    if (!shapeId)
+        return 0;
+    const Document &d = m_editor->doc();
+    const Page *page = d.page();
+    if (!page)
+        return 0;
+    int found = 0;
+    std::function<void(const Node &)> visit = [&](const Node &n) {
+        if (found)
+            return;
+        if (n.type == NodeType::Group) {
+            for (const Node &c : n.children)
+                visit(c);
+            return;
+        }
+        if (n.type == NodeType::Text && n.text.flow == TextBody::InShape
+            && n.text.shape == shapeId && !n.locked)
+            found = n.id;
+    };
+    for (const Layer &l : page->layers) {
+        for (const Node &n : l.children)
+            visit(n);
+    }
+    return found;
+}
+
+int CanvasView::createShapeTextIn(int shapeId)
+{
+    const Node *s = Doc::find(m_editor->doc(), shapeId);
+    if (!s || !Doc::canHoldShapeText(*s))
+        return 0;
+
+    Node n;
+    n.type = NodeType::Text;
+    n.name = QStringLiteral("Shape Text");
+    n.text = TextBody::of(QString(), m_charFmt);
+    n.text.flow = TextBody::InShape;
+    n.text.shape = shapeId;
+    // The container's own space, so the glyph coordinates are the shape's own
+    // and the fallback box (FORMATS §15.8) lands where the shape is.
+    n.t = Doc::worldTransform(m_editor->doc(), shapeId);
+    const QRectF box = s->localBounds();
+    n.w = qMax(1.0, box.width());
+    n.h = qMax(1.0, box.height());
+    // Filled, not stroked, like every other text object — but never in the
+    // shape's own fill colour, which is the one colour the words could not be
+    // read against.
+    QColor ink = m_stroke.paint.kind == Paint::None ? QColor(0x1b, 0x20, 0x26)
+                                                    : m_stroke.paint.colour;
+    if (s->fill.kind == Paint::Solid && ink == s->fill.colour)
+        ink = ink.lightnessF() > 0.5 ? QColor(0x1b, 0x20, 0x26) : QColor(Qt::white);
+    n.fill = Paint::solid(ink);
+    n.stroke.paint = Paint::none();
+    return m_editor->addNode(n, QStringLiteral("Shape Text"));
+}
+
 void CanvasView::beginTextEdit(int id, int at)
 {
     const Node *n = Doc::find(m_editor->doc(), id);
@@ -3476,9 +3565,15 @@ void CanvasView::endTextEdit()
     // it goes rather than being left on the page as a trap. An empty *frame* is
     // a different thing: it has a box you can see and click, and §7.29's Link
     // Frames needs an empty one to pour the overflow into.
+    //
+    // Shape text goes with the artistic kind, for its reason and not the
+    // frame's: what you can see and click there is the *container*, which is
+    // its own object and stays — and clicking it with this tool again starts
+    // another one straight away, so nothing is lost by not keeping an empty
+    // satellite over it.
     const Node *n = Doc::find(m_editor->doc(), id);
-    if (n && n->type == NodeType::Text && n->text.flow == TextBody::Artistic
-        && n->text.length() == 0) {
+    if (n && n->type == NodeType::Text && n->text.length() == 0
+        && (n->text.flow == TextBody::Artistic || n->text.flow == TextBody::InShape)) {
         m_editor->setSelection({id});
         m_editor->deleteSelection();
     }
@@ -3807,6 +3902,37 @@ void CanvasView::paintTextFurniture(QPainter *p)
             return;
         const QTransform screen = Geom::mul(m_vp.matrix(), world);
 
+        // The red badge of §12.4, wherever the text ran out of room: a frame's
+        // bottom-right corner, or a shape's. One drawing of it, because a
+        // shape overflows for the same reason a frame does and says so the
+        // same way.
+        const auto overflowBadge = [&](QPointF at) {
+            const QRectF badge(at.x() - 13, at.y() - 13, 12, 12);
+            p->setPen(QPen(Tokens::colour(QStringLiteral("danger")), 1));
+            p->setBrush(Tokens::colour(QStringLiteral("danger")));
+            p->drawRect(badge);
+            p->setPen(QPen(Qt::white, 1));
+            p->drawLine(badge.center() - QPointF(3, 0), badge.center() + QPointF(3, 0));
+            p->drawLine(badge.center() - QPointF(0, 3), badge.center() + QPointF(0, 3));
+            p->drawRect(badge.adjusted(2, 2, -2, -2));
+        };
+
+        if (n.text.flow == TextBody::InShape) {
+            const QPainterPath shape = TextLayout::container(n, &d);
+            if (shape.isEmpty())
+                return;
+            if (m_textNode == n.id) {
+                // While the text is being edited, the outline it is pouring
+                // into is worth seeing — the container may have no stroke.
+                p->setBrush(Qt::NoBrush);
+                p->setPen(QPen(Tokens::colour(QStringLiteral("guide-dynamic")), 1, Qt::DotLine));
+                p->drawPath(screen.map(shape));
+            }
+            if (TextLayout::layout(n, &d).overflow)
+                overflowBadge(screen.map(shape.boundingRect().bottomRight()));
+            return;
+        }
+
         if (n.text.flow == TextBody::Frame) {
             const QPolygonF box = screen.map(QPolygonF(QRectF(0, 0, n.w, n.h)));
             p->setBrush(Qt::NoBrush);
@@ -3824,19 +3950,10 @@ void CanvasView::paintTextFurniture(QPainter *p)
                                 screen.map(QPointF(x, n.h - n.text.inset)));
                 }
             }
-            if (TextLayout::layout(n, &d).overflow) {
-                // The red badge of §12.4: this frame has more text than it can
-                // show, and Link Frames is what it wants.
-                const QPointF at = screen.map(QPointF(n.w, n.h));
-                const QRectF badge(at.x() - 13, at.y() - 13, 12, 12);
-                p->setPen(QPen(Tokens::colour(QStringLiteral("danger")), 1));
-                p->setBrush(Tokens::colour(QStringLiteral("danger")));
-                p->drawRect(badge);
-                p->setPen(QPen(Qt::white, 1));
-                p->drawLine(badge.center() - QPointF(3, 0), badge.center() + QPointF(3, 0));
-                p->drawLine(badge.center() - QPointF(0, 3), badge.center() + QPointF(0, 3));
-                p->drawRect(badge.adjusted(2, 2, -2, -2));
-            }
+            // More text than this frame can show, and Link Frames is what it
+            // wants.
+            if (TextLayout::layout(n, &d).overflow)
+                overflowBadge(screen.map(QPointF(n.w, n.h)));
         } else if (n.text.flow == TextBody::OnPath && m_textNode == n.id) {
             // While the text is being edited, its baseline is worth seeing.
             Node base = n;

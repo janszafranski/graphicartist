@@ -394,6 +394,7 @@ private slots:
     void pageOperationsAndFreshIds();
     void aMasterPagePaintsUnderneathItsPage();
     void masterPagesRoundTripAndADanglingOneIsDropped();
+    void aTenPageSixLayerDrawingRoundTripsAndExportsPageByPage();
     void placementReportsTheObjectsOwnBoxThroughARotation();
     void resizingAboutAnAnchorHoldsThatAnchorStill();
     void resizingWithoutScalingLineWeightsKeepsTheWeight();
@@ -412,6 +413,8 @@ private slots:
     void frameTextWrapsAndSaysWhenItOverflows();
     void linkedFramesSplitOneStoryWithNothingLostOrRepeated();
     void autofitEitherShrinksTheTextOrGrowsTheFrame();
+    void textFlowedInAShapeStaysInsideItAndReflowsWithIt();
+    void shapeTextOverflowsIntoALinkedFrameAndSurvivesItsShape();
     void paragraphAlignmentMovesTheLines();
     void textOnAPathRidesTheCurve();
     void textRoundTripsThroughJai();
@@ -3573,6 +3576,87 @@ void EngineTest::aMasterPagePaintsUnderneathItsPage()
     QVERIFY(!ed.doc().activeMaster());
 }
 
+void EngineTest::aTenPageSixLayerDrawingRoundTripsAndExportsPageByPage()
+{
+    // P4's own acceptance line, as a case rather than a claim: ten pages of
+    // six layers each, out to `.jai` and back, then exported one page at a
+    // time. Both halves matter together — a round trip that kept the pages and
+    // lost which layer was hidden would still print wrong.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    static const QColor inks[6] = {QColor(0, 160, 220),  QColor(220, 0, 160),
+                                   QColor(240, 200, 0),  QColor(30, 30, 30),
+                                   QColor(0, 150, 80),   QColor(150, 90, 200)};
+    const QSizeF size(200, 100);
+
+    Document d = Document::blank();
+    d.title = QStringLiteral("ten pages");
+    d.pages.clear();
+    for (int p = 0; p < 10; ++p) {
+        Page page;
+        page.id = d.takeId();
+        page.name = QStringLiteral("Page %1").arg(p + 1);
+        page.width = size.width();
+        page.height = size.height();
+        for (int li = 0; li < 6; ++li) {
+            Layer l;
+            l.id = d.takeId();
+            l.name = QStringLiteral("Layer %1").arg(li + 1);
+            l.visible = li != 4; // one hidden layer per page
+            l.locked = li == 5;  // and one locked, which still paints
+            Node n = rect(10 + li * 30, 40, 20, 20);
+            n.id = d.takeId();
+            n.name = QStringLiteral("p%1 l%2").arg(p + 1).arg(li + 1);
+            n.fill = Paint::solid(inks[(p + li) % 6]);
+            n.stroke.paint = Paint::none();
+            l.children << n;
+            page.layers << l;
+        }
+        page.activeLayer = page.layers.first().id;
+        d.pages << page;
+    }
+
+    const QString path = dir.filePath(QStringLiteral("ten-pages.jai"));
+    QString err;
+    QVERIFY2(Jai::save(path, d, {}, &err), qPrintable(err));
+    Document back;
+    QStringList warnings;
+    QVERIFY2(Jai::load(path, &back, nullptr, &err, &warnings), qPrintable(err));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+    QCOMPARE(back.pages.size(), 10);
+    QCOMPARE(back.pages.at(3).layers.size(), 6);
+    QVERIFY2(back == d, "ten pages of six layers must reopen identical");
+
+    // One PNG per page, 1:1 with document pixels, straight from the file that
+    // was just written — so this is the round trip's output being printed and
+    // not the document still in memory.
+    for (int p = 1; p <= 10; ++p) {
+        ExportCommand::Request png;
+        png.input = path;
+        png.output = dir.filePath(QStringLiteral("page-%1.png").arg(p));
+        png.dpi = 96;
+        png.page = p;
+        const ExportCommand::Outcome r = ExportCommand::run(png);
+        QVERIFY2(r.ok(), qPrintable(r.error));
+        QCOMPARE(r.pixelSize, size.toSize());
+
+        const QImage img(png.output);
+        QCOMPARE(img.size(), size.toSize());
+        for (int li = 0; li < 6; ++li) {
+            const QPoint at(10 + li * 30 + 10, 50);
+            const QColor want = li == 4 ? QColor(Qt::white) : inks[(p - 1 + li) % 6];
+            QVERIFY2(QColor(img.pixel(at)) == want,
+                     qPrintable(QStringLiteral("page %1 layer %2 at %3,%4 is %5, wanted %6")
+                                        .arg(p)
+                                        .arg(li + 1)
+                                        .arg(at.x())
+                                        .arg(at.y())
+                                        .arg(QColor(img.pixel(at)).name(), want.name())));
+        }
+    }
+}
+
 void EngineTest::masterPagesRoundTripAndADanglingOneIsDropped()
 {
     Editor ed;
@@ -3884,6 +3968,37 @@ Node frameNode(const QString &text, qreal w, qreal h, qreal size = 12)
     return n;
 }
 
+/** A triangle standing on its base, apex at the top, @a w × @a h — the shape
+ *  that makes shape text's own claim visible, because every line of it has a
+ *  different measure and the apex has room for none at all. */
+Node triangleNode(qreal w, qreal h)
+{
+    Node n;
+    n.type = NodeType::Path;
+    n.name = QStringLiteral("Triangle");
+    n.cmds = {cmd('M', QPointF(w / 2, 0)), cmd('L', QPointF(w, h)), cmd('L', QPointF(0, h)),
+              cmd('Z')};
+    n.fill = Paint::solid(QColor(0x9d, 0xc3, 0xe6));
+    n.stroke.paint = Paint::solid(Qt::black);
+    n.stroke.width = 1;
+    return n;
+}
+
+/** A text object flowing inside @a shape — the node CanvasView's Artistic Text
+ *  tool builds when it is clicked on a shape (p. 61). */
+Node shapeTextNode(const QString &text, const Node &shape, int shapeId, qreal size = 11)
+{
+    Node n = textNode(text, size);
+    n.name = QStringLiteral("Shape Text");
+    n.text.flow = TextBody::InShape;
+    n.text.shape = shapeId;
+    n.t = shape.t; // the container's own space
+    const QRectF box = shape.localBounds();
+    n.w = qMax(1.0, box.width());
+    n.h = qMax(1.0, box.height());
+    return n;
+}
+
 } // namespace
 
 void EngineTest::artisticTextMeasuresItsOwnBlock()
@@ -4112,6 +4227,193 @@ void EngineTest::autofitEitherShrinksTheTextOrGrowsTheFrame()
     QCOMPARE(find(ed.doc(), grow.id)->h, was);
 }
 
+void EngineTest::textFlowedInAShapeStaysInsideItAndReflowsWithIt()
+{
+    const QString prose = QStringLiteral(
+            "One two three four five six seven eight nine ten eleven twelve thirteen "
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty.");
+
+    Document d = Document::blank();
+    Node shape = triangleNode(340, 280);
+    shape.t = Geom::translate(60, 40);
+    shape.id = d.takeId();
+    Node text = shapeTextNode(prose, shape, shape.id);
+    text.id = d.takeId();
+    d.pages[0].layers[0].children << shape << text;
+
+    const auto laidOut = [&](const Document &doc) {
+        const Node *n = find(doc, text.id);
+        return TextLayout::layout(*n, &doc);
+    };
+    const TextLayout::Laid laid = laidOut(d);
+    QVERIFY(laid.lines.size() >= 4);
+
+    // The claim, and the only one that matters: every line's ink is inside the
+    // outline. The container comes back in the text's own local space, so the
+    // two are directly comparable (FORMATS §15.8).
+    const QPainterPath outline = TextLayout::container(*find(d, text.id), &d);
+    QVERIFY(!outline.isEmpty());
+    for (const TextLayout::Line &L : laid.lines) {
+        for (const TextLayout::Segment &s : L.segments) {
+            const qreal x1 = s.pos.x() + s.caretX.last();
+            const QVector<QPointF> ink = {QPointF(s.pos.x(), s.pos.y() - L.ascent),
+                                          QPointF(x1, s.pos.y() - L.ascent),
+                                          QPointF(s.pos.x(), s.pos.y() + L.descent),
+                                          QPointF(x1, s.pos.y() + L.descent)};
+            for (QPointF p : ink) {
+                QVERIFY2(outline.contains(p),
+                         qPrintable(QStringLiteral("\"%1\" has ink at %2,%3, outside the shape")
+                                            .arg(s.text)
+                                            .arg(p.x())
+                                            .arg(p.y())));
+            }
+        }
+    }
+
+    // A triangle is narrower at the top than at the bottom, so each line
+    // starts further left than the one above it and the first line is not at
+    // the very apex — there is no band up there wide enough to set a word in,
+    // and dropping past one is what pours text into a shape rather than into
+    // its bounding box.
+    QVERIFY2(laid.lines.first().rect.top() > 8,
+             qPrintable(QStringLiteral("first line at y=%1 — the apex was not skipped")
+                                .arg(laid.lines.first().rect.top())));
+    for (int i = 1; i < laid.lines.size(); ++i) {
+        QVERIFY2(laid.lines.at(i).rect.left() < laid.lines.at(i - 1).rect.left(),
+                 qPrintable(QStringLiteral("line %1 starts at %2, line %3 at %4")
+                                    .arg(i - 1)
+                                    .arg(laid.lines.at(i - 1).rect.left())
+                                    .arg(i)
+                                    .arg(laid.lines.at(i).rect.left())));
+    }
+
+    // Reflow, which is what nothing-is-cached buys (§15.1). Editing the
+    // container's own nodes — the Node tool's own edit, on an ordinary object —
+    // relays the text out: a triangle twice as wide holds the story in fewer
+    // lines.
+    Editor ed;
+    ed.reset(d);
+    ed.editNode(shape.id, QStringLiteral("Node"), QString(), [](Node &n) {
+        n.cmds = {cmd('M', QPointF(340, 0)), cmd('L', QPointF(680, 280)),
+                  cmd('L', QPointF(0, 280)), cmd('Z')};
+    });
+    const TextLayout::Laid wider = laidOut(ed.doc());
+    QVERIFY2(wider.lines.size() < laid.lines.size(),
+             qPrintable(QStringLiteral("%1 lines in the wide shape, %2 in the narrow one")
+                                .arg(wider.lines.size())
+                                .arg(laid.lines.size())));
+    ed.undoStack()->undo();
+    QCOMPARE(laidOut(ed.doc()).lines.size(), laid.lines.size());
+
+    // The container is read, not taken: it is still a path with its own fill
+    // and stroke, unlike Fit Text to a Path, which consumes its curve.
+    const Node *after = find(ed.doc(), shape.id);
+    QCOMPARE(after->type, NodeType::Path);
+    QCOMPARE(after->fill.kind, Paint::Solid);
+    QCOMPARE(after->cmds.size(), 4);
+
+    // Moving the shape moves the text, with nothing to keep in step: the
+    // outline is mapped into the text's space through both transforms, so the
+    // glyphs are wherever the shape is.
+    const auto inkInWorld = [&](const Document &doc) {
+        return Doc::worldTransform(doc, text.id).mapRect(laidOut(doc).box);
+    };
+    const auto shapeInWorld = [&](const Document &doc) {
+        const Node *s = find(doc, shape.id);
+        return Doc::worldTransform(doc, shape.id).mapRect(s->path().boundingRect());
+    };
+    QVERIFY(shapeInWorld(ed.doc()).contains(inkInWorld(ed.doc())));
+    ed.setSelection({shape.id});
+    ed.nudgeSelection(Geom::translate(120, 70), QStringLiteral("Move"));
+    QVERIFY(shapeInWorld(ed.doc()).contains(inkInWorld(ed.doc())));
+    QVERIFY2(inkInWorld(ed.doc()).left() > inkInWorld(d).left() + 100,
+             "the text must travel with the shape it is poured into");
+
+    // A reference between two selected objects is part of what is copied:
+    // duplicating the shape and its text gives a *pair*, not a second text
+    // flowing inside the original's outline.
+    ed.setSelection({shape.id, text.id});
+    ed.duplicateSelection();
+    const QVector<int> made = ed.selection();
+    QCOMPARE(made.size(), 2);
+    const Node *copyShape = find(ed.doc(), made.at(0));
+    const Node *copyText = find(ed.doc(), made.at(1));
+    QVERIFY(copyShape && copyText);
+    QCOMPARE(copyText->text.shape, copyShape->id);
+    QVERIFY(copyText->text.shape != shape.id);
+    // And the copy of a text whose shape stayed behind still reads that shape,
+    // because a reference out of the copied set is left where it pointed.
+    ed.setSelection({text.id});
+    ed.duplicateSelection();
+    QCOMPARE(find(ed.doc(), ed.selection().first())->text.shape, shape.id);
+
+    // Shrink to fit is a layout decision on this geometry too, so it costs the
+    // document nothing — while Grow frame has nothing to grow, because the
+    // container belongs to somebody else.
+    Document small = Document::blank();
+    Node tri = triangleNode(150, 90);
+    tri.id = small.takeId();
+    Node tight = shapeTextNode(prose, tri, tri.id);
+    tight.id = small.takeId();
+    small.pages[0].layers[0].children << tri << tight;
+    QVERIFY(TextLayout::layout(*find(small, tight.id), &small).overflow);
+    find(small, tight.id)->text.fit = TextBody::ShrinkText;
+    const TextLayout::Laid fitted = TextLayout::layout(*find(small, tight.id), &small);
+    QVERIFY(!fitted.overflow);
+    QVERIFY(fitted.fitScale < 1.0);
+    QCOMPARE(find(small, tight.id)->text.paras.first().runs.first().fmt.size, 11.0);
+}
+
+void EngineTest::shapeTextOverflowsIntoALinkedFrameAndSurvivesItsShape()
+{
+    const QString prose = QStringLiteral(
+            "One two three four five six seven eight nine ten eleven twelve thirteen "
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty.");
+
+    Document d = Document::blank();
+    Node shape = triangleNode(170, 120);
+    shape.t = Geom::translate(30, 30);
+    shape.id = d.takeId();
+    Node head = shapeTextNode(prose, shape, shape.id);
+    head.id = d.takeId();
+    Node tail = frameNode(QString(), 200, 300);
+    tail.t = Geom::translate(260, 30);
+    tail.id = d.takeId();
+    head.text.next = tail.id;
+    tail.text.prev = head.id;
+    d.pages[0].layers[0].children << shape << head << tail;
+
+    const TextLayout::Laid a = TextLayout::layout(*find(d, head.id), &d);
+    const TextLayout::Laid b = TextLayout::layout(*find(d, tail.id), &d);
+
+    // p. 62's "overflowed shape text": a shape holds what it can and says so,
+    // and a frame linked after it takes the rest. The chain does not care
+    // which geometry each link has.
+    QVERIFY(a.overflow);
+    QVERIFY(a.consumed > 0);
+    QVERIFY(a.consumed < prose.size());
+    QCOMPARE(b.start, a.consumed);
+    QVERIFY(!b.overflow);
+    const QString shown = prose.mid(a.start, a.consumed) + prose.mid(b.start, b.consumed);
+    QCOMPARE(shown, prose.left(a.consumed + b.consumed));
+
+    // The container deleted. The text does not go with it and does not have to
+    // be repaired: with no shape to read, a shape-text node lays out in the
+    // w × h the shape was measured into, which is a frame of the same size.
+    Editor ed;
+    ed.reset(d);
+    ed.setSelection({shape.id});
+    ed.deleteSelection();
+    const Node *orphan = find(ed.doc(), head.id);
+    QVERIFY(orphan);
+    QVERIFY(TextLayout::container(*orphan, &ed.doc()).isEmpty());
+    const TextLayout::Laid fallback = TextLayout::layout(*orphan, &ed.doc());
+    QVERIFY(!fallback.lines.isEmpty());
+    Node asFrame = frameNode(prose, orphan->w, orphan->h, 11);
+    asFrame.text.inset = orphan->text.inset;
+    QCOMPARE(fallback.lines.size(), TextLayout::layout(asFrame).lines.size());
+}
+
 void EngineTest::paragraphAlignmentMovesTheLines()
 {
     const QString prose = QStringLiteral("short line\nand a rather longer line of text here");
@@ -4223,7 +4525,13 @@ void EngineTest::textRoundTripsThroughJai()
     p.cmds = {cmd('M', QPointF(0, 0)), cubic(QPointF(30, -30), QPointF(60, 30), QPointF(90, 0))};
     p.id = d.takeId();
 
-    d.pages[0].layers[0].children << a << f << g << p;
+    Node tri = triangleNode(200, 160);
+    tri.t = Geom::translate(300, 300);
+    tri.id = d.takeId();
+    Node shaped = shapeTextNode(QStringLiteral("poured into a shape"), tri, tri.id);
+    shaped.id = d.takeId();
+
+    d.pages[0].layers[0].children << a << f << g << p << tri << shaped;
 
     QString err;
     QStringList warnings;
@@ -4231,6 +4539,19 @@ void EngineTest::textRoundTripsThroughJai()
     QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &err, &warnings), qPrintable(err));
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
     QVERIFY2(back == d, "a text document must reopen identical");
+    // The container survives as the id it is, so the reopened drawing reads
+    // the same outline rather than a copy of it (FORMATS §15.8).
+    QCOMPARE(find(back, shaped.id)->text.shape, tri.id);
+
+    // A container that does not resolve is dropped rather than left dangling,
+    // and the text stays: it reads as a frame of its own w × h.
+    Document orphaned = d;
+    orphaned.pages[0].layers[0].children.last().text.shape = 9999;
+    QVERIFY2(Jai::read(Jai::write(orphaned, {}), &back, nullptr, &err, &warnings),
+             qPrintable(err));
+    QCOMPARE(find(back, shaped.id)->text.shape, 0);
+    QVERIFY(!warnings.isEmpty());
+    QCOMPARE(find(back, shaped.id)->text.plain(), QStringLiteral("poured into a shape"));
 
     // The chain is rebuilt from `next`, so a file whose two directions
     // disagree still loads as one consistent chain rather than dangling.

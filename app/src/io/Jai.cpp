@@ -560,7 +560,13 @@ QJsonObject textBodyJson(const TextBody &b)
     }
     o.insert(QStringLiteral("paragraphs"), paras);
 
-    if (b.flow == TextBody::Frame) {
+    if (b.flow == TextBody::InShape) {
+        // The container is a reference to another object, not a copy of its
+        // geometry: one shape, edited in one place (FORMATS §15.8).
+        if (b.shape)
+            o.insert(QStringLiteral("shape"), idString(b.shape));
+    }
+    if (b.flow == TextBody::Frame || b.flow == TextBody::InShape) {
         if (b.columns != 1)
             o.insert(QStringLiteral("columns"), b.columns);
         o.insert(QStringLiteral("gutter"), b.gutter);
@@ -619,6 +625,7 @@ TextBody textBodyFrom(const QJsonObject &o)
     b.wrap = o.value(QStringLiteral("wrap")).toBool(false);
     b.next = idValue(o.value(QStringLiteral("next")).toString());
     b.prev = idValue(o.value(QStringLiteral("prev")).toString());
+    b.shape = idValue(o.value(QStringLiteral("shape")).toString());
     b.pathStart = o.value(QStringLiteral("pathStart")).toDouble(0);
     b.pathAbove = o.value(QStringLiteral("pathAbove")).toBool(true);
     return b;
@@ -896,7 +903,9 @@ QJsonObject nodeJson(const Node &n)
     }
     case NodeType::Text: {
         o.insert(QStringLiteral("text"), textBodyJson(n.text));
-        if (n.text.flow == TextBody::Frame) {
+        if (n.text.flow == TextBody::Frame || n.text.flow == TextBody::InShape) {
+            // Shape text writes its box as well as its container: it is what
+            // the text falls back to when the container has gone.
             o.insert(QStringLiteral("w"), n.w);
             o.insert(QStringLiteral("h"), n.h);
         }
@@ -1669,6 +1678,23 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
                 continue;
             }
             nx->text.prev = n->id;
+        }
+
+        // A shape-text container that does not resolve is dropped rather than
+        // left dangling. The text does not disappear with it: a shape-text
+        // node with no container lays out in its own w × h (FORMATS §15.8).
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->type != NodeType::Text || !n->text.shape)
+                continue;
+            const Node *s = find(d, n->text.shape);
+            if (s && s->id != n->id && s->type != NodeType::Text
+                && s->type != NodeType::Group)
+                continue;
+            if (warnings)
+                warnings->append(
+                        QStringLiteral("dropped a shape-text container that does not resolve"));
+            n->text.shape = 0;
         }
     }
 

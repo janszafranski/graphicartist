@@ -210,10 +210,19 @@ arrowheads, and stroke alignment against the path.
 
 ## 6. Text
 
-Two kinds. **Artistic text** (`T`) is a line of type you place and scale like
+Three kinds. **Artistic text** (`T`) is a line of type you place and scale like
 any other object. **Frame text** flows inside a frame; frames can be **linked**,
 so text that overflows one continues in the next, and a frame with more text
-than it can show carries an overflow badge.
+than it can show carries an overflow badge. **Shape text** flows inside a shape
+you have drawn: take the Artistic Text tool, click the shape and type.
+
+The shape stays an ordinary object — its own fill, its own outline, its own
+nodes — and the words are measured against it line by line, so editing,
+resizing or moving the shape reflows the text inside it, and a line that will
+not fit across a narrow part drops until it does. Delete the shape and the text
+stays, flowing in the box the shape occupied. A shape with more text than it
+can hold carries the same overflow badge a frame does, and **Link Frames**
+chains it to a frame the way it chains two frames.
 
 Type straight onto the canvas. While the caret is up the canvas owns the
 keyboard, so the one-letter tool keys do not fire — but `Ctrl+S` and `Ctrl+Z`
@@ -444,8 +453,10 @@ specified and some of it is partly built; none of it is finished.
   profiles are not in.
 - **Contours** — the greyscale ramp. Every step takes the original's style, so a
   contour is concentric rather than graduated.
-- **Text** — OpenType features, Wrap around objects, and flowing text inside an
-  arbitrary shape (linked *frames* are in).
+- **Text** — OpenType features, and Wrap around objects. Shape text is in;
+  what it does not do is pour an *existing* text object into a shape, split
+  round a hole in one, or take Grow frame or vertical alignment, which are
+  frame controls.
 - **Cutout** — the edge feather is built and applied but nothing drives it.
 - **Photo Filters** — the clone brush.
 - **Gallery** — the ready-made object gallery, and adding your own to it.

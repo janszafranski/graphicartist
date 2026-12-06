@@ -63,6 +63,25 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
     return false; // an unknown type is dropped, not fatal (§4)
 }
 
+bool canHoldShapeText(const Node &n)
+{
+    switch (n.type) {
+    case NodeType::Rect:
+    case NodeType::Ellipse:
+        return n.w > 0 && n.h > 0;
+    case NodeType::Path:
+        // Open or closed: an open curve still encloses the region its own
+        // fill rule says it does, and that is the region being poured into.
+        return n.cmds.size() > 1;
+    case NodeType::Line:
+    case NodeType::Text:
+    case NodeType::Picture:
+    case NodeType::Group:
+        break;
+    }
+    return false;
+}
+
 bool warpSupported(NodeType t)
 {
     return t == NodeType::Rect || t == NodeType::Ellipse || t == NodeType::Line
@@ -1046,7 +1065,8 @@ bool valueOf(const Named<T> (&table)[N], const QString &name, T *out)
 
 const Named<TextBody::Flow> kFlows[] = {{"artistic", TextBody::Artistic},
                                         {"frame", TextBody::Frame},
-                                        {"path", TextBody::OnPath}};
+                                        {"path", TextBody::OnPath},
+                                        {"shape", TextBody::InShape}};
 const Named<TextBody::Fit> kFits[] = {{"none", TextBody::NoFit},
                                       {"shrink", TextBody::ShrinkText},
                                       {"grow", TextBody::GrowFrame}};
@@ -1129,6 +1149,7 @@ bool TextBody::operator==(const TextBody &o) const
     return flow == o.flow && paras == o.paras && fit == o.fit && columns == o.columns
             && qFuzzyCompare(gutter + 1, o.gutter + 1) && qFuzzyCompare(inset + 1, o.inset + 1)
             && vAlign == o.vAlign && wrap == o.wrap && next == o.next && prev == o.prev
+            && shape == o.shape
             && qFuzzyCompare(pathStart + 1, o.pathStart + 1) && pathAbove == o.pathAbove;
 }
 

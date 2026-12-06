@@ -364,6 +364,7 @@ private slots:
     void anEmptyTextObjectIsDiscardedOnEscape();
     void theFrameTextToolDragsAFrameAndPoursTextIntoIt();
     void linkFramesFromTheRowPoursTheOverflowOn();
+    void theTextToolPoursTextIntoTheShapeItIsClickedOn();
     void theTextRowDrivesTheCharacterFormatting();
     void aTextSelectionIsFormattedOnItsOwn();
     void textRidesAPresetPathFromTheRow();
@@ -4811,6 +4812,22 @@ void ShellTest::anEmptyTextObjectIsDiscardedOnEscape()
     qApp->processEvents();
     QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), before);
     QCOMPARE(m_w->canvas()->textNode(), 0);
+
+    // The same for shape text, for the same reason and not the frame's: what
+    // you can see and click there is the container, and it is its own object.
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(m_w->canvas(), screenFor(QPointF(200, 200)), screenFor(QPointF(360, 320)));
+    qApp->processEvents();
+    const int shape = m_w->editor()->selection().first();
+    const int withShape = Doc::allIds(m_w->editor()->doc()).size();
+    QVERIFY(m_w->selectTool(QStringLiteral("artistic-text")));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(280, 260)).toPoint());
+    qApp->processEvents();
+    QVERIFY(m_w->canvas()->textNode());
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), withShape);
+    QVERIFY2(Doc::find(m_w->editor()->doc(), shape), "the container is not the thing discarded");
 }
 
 void ShellTest::theFrameTextToolDragsAFrameAndPoursTextIntoIt()
@@ -4941,6 +4958,106 @@ void ShellTest::linkFramesFromTheRowPoursTheOverflowOn()
     const Doc::Node *b2 = Doc::find(m_w->editor()->doc(), texts.at(1));
     QCOMPARE(b2->text.prev, 0);
     QVERIFY2(b2->text.length() > 0, "unlinking must keep the text the frame was showing");
+}
+
+void ShellTest::theTextToolPoursTextIntoTheShapeItIsClickedOn()
+{
+    reset();
+    // p. 61's own door into shape text: an existing shape, the Artistic Text
+    // tool, and typing. No new control, because the guide gives none.
+    QVERIFY(m_w->selectTool(QStringLiteral("ellipse")));
+    drag(m_w->canvas(), screenFor(QPointF(80, 100)), screenFor(QPointF(420, 320)));
+    qApp->processEvents();
+    const int shape = m_w->editor()->selection().first();
+    QVERIFY(shape);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("artistic-text")));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(250, 210)).toPoint());
+    qApp->processEvents();
+    const int text = firstText(m_w->editor()->doc());
+    QVERIFY2(text, "clicking a shape with the text tool must start shape text in it");
+    QCOMPARE(m_w->canvas()->textNode(), text);
+    {
+        const Doc::Node *n = Doc::find(m_w->editor()->doc(), text);
+        QCOMPARE(int(n->text.flow), int(Doc::TextBody::InShape));
+        QCOMPARE(n->text.shape, shape);
+    }
+
+    QTest::keyClicks(m_w->canvas(),
+                     QStringLiteral("One two three four five six seven eight nine ten "
+                                    "eleven twelve thirteen fourteen fifteen sixteen."));
+    qApp->processEvents();
+    const Doc::Document &d = m_w->editor()->doc();
+    const Doc::Node *n = Doc::find(d, text);
+    const TextLayout::Laid laid = TextLayout::layout(*n, &d);
+    QVERIFY2(laid.lines.size() > 2, "the words must wrap to the shape");
+
+    // An ellipse is narrower at the top than across its middle, so its lines
+    // do not all start in the same place — which is the difference between
+    // flowing in a shape and flowing in its bounding box.
+    qreal leftmost = 1e9, rightmost = -1e9;
+    for (const TextLayout::Line &L : laid.lines) {
+        leftmost = qMin(leftmost, L.rect.left());
+        rightmost = qMax(rightmost, L.rect.left());
+    }
+    QVERIFY2(rightmost > leftmost + 10,
+             qPrintable(QStringLiteral("every line started at the same x (%1–%2)")
+                                .arg(leftmost)
+                                .arg(rightmost)));
+    // And every line of it is inside the outline the shape draws.
+    const QPainterPath outline = TextLayout::container(*n, &d);
+    QVERIFY(!outline.isEmpty());
+    for (const TextLayout::Line &L : laid.lines)
+        QVERIFY2(outline.contains(L.rect), qPrintable(QStringLiteral("line at %1,%2 %3x%4 is "
+                                                                     "outside the shape")
+                                                              .arg(L.rect.x())
+                                                              .arg(L.rect.y())
+                                                              .arg(L.rect.width())
+                                                              .arg(L.rect.height())));
+    shot(m_w, QStringLiteral("42b-shape-text"));
+
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->textNode(), 0);
+
+    // Clicking the same shape again goes back into the text it already holds
+    // rather than pouring a second story into the same outline.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(250, 150)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(m_w->canvas()->textNode(), text);
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+
+    // The shape is still the object: a Pointer click that lands on the words
+    // picks up the container, because moving the text on its own would move
+    // nothing at all (FORMATS §15.8).
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    const QPointF word = TextLayout::layout(*Doc::find(m_w->editor()->doc(), text),
+                                            &m_w->editor()->doc())
+                                 .box.center();
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                      screenFor(Doc::worldTransform(m_w->editor()->doc(), text).map(word))
+                              .toPoint());
+    qApp->processEvents();
+    QCOMPARE(m_w->editor()->selection(), QVector<int>{shape});
+
+    // Dragging the shape takes the words with it: the outline is mapped into
+    // the text's space every layout, so there is nothing to keep in step. The
+    // text node's own transform does not move at all, which is the point.
+    const auto inkInWorld = [this, text] {
+        const Doc::Document &doc = m_w->editor()->doc();
+        const Doc::Node *t = Doc::find(doc, text);
+        return Doc::worldTransform(doc, text).mapRect(TextLayout::layout(*t, &doc).box);
+    };
+    const QRectF was = inkInWorld();
+    drag(m_w->canvas(), screenFor(QPointF(250, 300)), screenFor(QPointF(350, 380)));
+    qApp->processEvents();
+    const QRectF now = inkInWorld();
+    QVERIFY2(now.left() > was.left() + 50,
+             qPrintable(QStringLiteral("the text stayed at x=%1 while its shape moved to x=%2")
+                                .arg(now.left())
+                                .arg(Doc::worldBounds(m_w->editor()->doc(), shape).left())));
+    QVERIFY(Doc::worldBounds(m_w->editor()->doc(), shape).contains(now));
 }
 
 void ShellTest::theTextRowDrivesTheCharacterFormatting()
