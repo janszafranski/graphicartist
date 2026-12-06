@@ -56,6 +56,7 @@
 #include "Studios.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
+#include "doc/Patterns.h"
 #include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
@@ -330,6 +331,8 @@ private slots:
     // Fills, lines and colour — the Studio panels doing real work.
     void theColourPanelPaintsTheSelection();
     void theSwatchPanelAppliesSolidsAndGradients();
+    void theSwatchPanelsVectorCategoryIsAPatternLibrary();
+    void theFillRowsPatternKnobsDriveTheSelection();
     void theLinePanelDrivesEveryStrokeProperty();
     void theTransparencyPanelRampsTheFill();
     void theFillToolAimsAGradientOnTheCanvas();
@@ -3816,6 +3819,160 @@ void ShellTest::theSwatchPanelAppliesSolidsAndGradients()
     QCOMPARE(fill.kind, Doc::Paint::Linear);
     QCOMPARE(fill.stops.size(), 2);
     shot(m_w, QStringLiteral("21-swatch-panel-gradients"));
+}
+
+void ShellTest::theSwatchPanelsVectorCategoryIsAPatternLibrary()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+
+    auto *grid = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
+    auto *palette = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    auto *vector = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Category"),
+                         QStringLiteral("Vector")));
+    QVERIFY(grid);
+    QVERIFY(palette);
+    QVERIFY2(vector, "the Swatch panel has no Vector category button");
+
+    // The Category radio turns the Palette drop-down into the pattern
+    // categories — one second axis, whichever library is up.
+    QTest::mouseClick(vector, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(palette->count(), Patterns::panelCategories().size());
+    palette->setCurrentText(QStringLiteral("Brick"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(),
+             Patterns::forCategory(ed->doc(), QStringLiteral("Brick")).size());
+    QVERIFY(grid->count() > 0);
+    QVERIFY(grid->paints().first().isPattern());
+    shot(m_w, QStringLiteral("22-swatch-panel-patterns"));
+
+    // Picking a cell gives the object a pattern fill, geometry and all.
+    grid->pick(0);
+    qApp->processEvents();
+    const Doc::Paint fill = Doc::find(ed->doc(), id)->fill;
+    QCOMPARE(fill.kind, Doc::Paint::Pattern);
+    QVERIFY(!fill.pat.elements.isEmpty());
+    QCOMPARE(fill.pat.category, QStringLiteral("Brick"));
+
+    // Every category the panel names has either cells or a reason. Brick, Tile,
+    // Dot, Screen, Line and Hatch are the library's; Document is computed and
+    // now has the pattern just applied in it; My Patterns starts empty.
+    for (const QString &category : Patterns::panelCategories()) {
+        palette->setCurrentText(category);
+        qApp->processEvents();
+        if (category == QLatin1String("My Patterns"))
+            QCOMPARE(grid->count(), 0);
+        else
+            QVERIFY2(grid->count() > 0, qPrintable(category));
+    }
+
+    // Add makes a pattern out of the selection and puts it in My Patterns.
+    palette->setCurrentText(QStringLiteral("My Patterns"));
+    qApp->processEvents();
+    auto *add = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Add / Delete / Rename"),
+                         QStringLiteral("Add")));
+    QVERIFY(add);
+    QTest::mouseClick(add, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().patterns.size(), 1);
+    QCOMPARE(grid->count(), 1);
+
+    // And Delete takes it away again.
+    auto *del = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Add / Delete / Rename"),
+                         QStringLiteral("Delete")));
+    QVERIFY(del);
+    QTest::mouseClick(del, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().patterns.size(), 0);
+
+    // Switching back to Solid puts the colour palettes back, not a pattern
+    // category left over in the drop-down.
+    auto *solid = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Category"),
+                         QStringLiteral("Solid")));
+    QVERIFY(solid);
+    QTest::mouseClick(solid, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(palette->findText(QStringLiteral("Document Palette")) >= 0);
+    QVERIFY(palette->findText(QStringLiteral("Brick")) < 0);
+}
+
+void ShellTest::theFillRowsPatternKnobsDriveTheSelection()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 120, 200, 160));
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->selectTool(QStringLiteral("fill")));
+    qApp->processEvents();
+    ContextBar *bar = m_w->contextToolbar();
+    QVERIFY(bar);
+
+    // §7.14 #1: Vector is a fill type now, not a hint saying it is not.
+    auto *type = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")));
+    QVERIFY(type);
+    QVERIFY(type->findText(QStringLiteral("Vector")) >= 0);
+    type->setCurrentText(QStringLiteral("Vector"));
+    qApp->processEvents();
+    const auto pat = [ed, id] { return Doc::find(ed->doc(), id)->fill.pat; };
+    QCOMPARE(Doc::find(ed->doc(), id)->fill.kind, Doc::Paint::Pattern);
+    QCOMPARE(pat().name, Patterns::defaultName());
+
+    // #8 Scale and #9 Spacing are percentages on the row and multipliers in the
+    // model, so the conversion has to be real.
+    // Whole percentages, so the spec builds these two as integer spins.
+    auto *scale = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Scale")));
+    QVERIFY2(scale, "the Fill row has no Scale spin");
+    QCOMPARE(scale->maximum(), 1000);
+    scale->setValue(250);
+    qApp->processEvents();
+    QVERIFY(qAbs(pat().scale - 2.5) < 1e-6);
+
+    auto *spacing = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Spacing")));
+    QVERIFY(spacing);
+    spacing->setValue(400);
+    qApp->processEvents();
+    QVERIFY(qAbs(pat().spacing - 4.0) < 1e-6);
+
+    auto *rotation = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Rotation")));
+    QVERIFY(rotation);
+    rotation->setValue(-45);
+    qApp->processEvents();
+    QVERIFY(qAbs(pat().rotation + 45) < 1e-6);
+    // And the field shows what it set. A spin whose Values cell the builder
+    // could not parse a range out of would silently clamp a negative angle to
+    // zero and the object would turn while the row said it had not.
+    QVERIFY2(qAbs(rotation->value() + 45) < 1e-6,
+             qPrintable(QStringLiteral("the Rotation field reads %1 after being set to -45")
+                                .arg(rotation->value())));
+    shot(m_w, QStringLiteral("23-fill-row-vector-pattern"));
+
+    // Each knob is one undo entry per gesture, by merge key — spinning Scale
+    // must not leave twenty of them on the stack.
+    const int entries = ed->undoStack()->count();
+    scale->setValue(300);
+    qApp->processEvents();
+    scale->setValue(320);
+    qApp->processEvents();
+    QCOMPARE(ed->undoStack()->count(), entries + 1);
+
+    // And the knobs are harmless on an object that has no pattern: switching
+    // back to Solid and spinning Scale leaves the solid alone.
+    type->setCurrentText(QStringLiteral("Solid"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->fill.kind, Doc::Paint::Solid);
+    const Doc::Paint solid = Doc::find(ed->doc(), id)->fill;
+    scale->setValue(150);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->fill, solid);
 }
 
 void ShellTest::theLinePanelDrivesEveryStrokeProperty()

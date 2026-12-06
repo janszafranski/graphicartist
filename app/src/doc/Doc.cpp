@@ -4,6 +4,7 @@
 #include "TextLayout.h"
 
 #include <QCryptographicHash>
+#include <QPainter>
 #include <QSet>
 #include <QStringList>
 #include <QtMath>
@@ -11,6 +12,13 @@
 #include <algorithm>
 
 namespace Doc {
+
+namespace {
+/** Declared here and defined with the rest of the geometry below: a vector
+ *  pattern's tile is a command list too, and a paint is painted long before a
+ *  node is. */
+QPainterPath pathOfCmds(const QVector<PathCmd> &cmds, bool evenOdd);
+} // namespace
 
 QString nodeTypeName(NodeType t)
 {
@@ -76,10 +84,140 @@ QColor Stop::effective() const
     return c;
 }
 
+// ---------------------------------------------------------------- pattern ---
+
+bool PatternElement::operator==(const PatternElement &o) const
+{
+    return cmds == o.cmds && stroked == o.stroked && qFuzzyCompare(width + 1, o.width + 1)
+            && paper == o.paper && evenOdd == o.evenOdd;
+}
+
+bool Pattern::operator==(const Pattern &o) const
+{
+    return name == o.name && category == o.category && tile == o.tile && elements == o.elements
+            && qFuzzyCompare(scale + 1, o.scale + 1)
+            && qFuzzyCompare(spacing + 1, o.spacing + 1)
+            && qFuzzyCompare(rotation + 1, o.rotation + 1) && ink.rgba() == o.ink.rgba()
+            && paper.rgba() == o.paper.rgba();
+}
+
+namespace {
+
+// The spec's 1–1000% on §7.14 #8 and #9, as the multipliers they are. Clamped
+// here rather than at the spin boxes so a file cannot arrive with a scale that
+// asks for a tile the size of the page.
+constexpr qreal kPatternMin = 0.01;
+constexpr qreal kPatternMax = 10.0;
+
+QColor withAlpha(QColor c, qreal alpha)
+{
+    c.setAlphaF(qBound(0.0, c.alphaF() * qBound(0.0, alpha, 1.0), 1.0));
+    return c;
+}
+
+} // namespace
+
+QSizeF Pattern::pitch() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    const qreal g = qBound(kPatternMin, spacing, kPatternMax);
+    return QSizeF(qMax(0.01, tile.width() * s * g), qMax(0.01, tile.height() * s * g));
+}
+
+QVector<PatternElement> Pattern::placed() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    const QSizeF step = pitch();
+    // `scale` grows the ink, `spacing` only grows the gap — which is the whole
+    // difference between the spec's two spin boxes. So the content is drawn at
+    // its scaled size and centred in whatever room the pitch leaves it, and a
+    // dot screen at 400% spacing is the same dot further apart.
+    const QTransform m = QTransform::fromScale(s, s)
+            * QTransform::fromTranslate((step.width() - tile.width() * s) / 2.0,
+                                        (step.height() - tile.height() * s) / 2.0);
+
+    QVector<PatternElement> out;
+    out.reserve(elements.size());
+    for (const PatternElement &e : elements) {
+        PatternElement c = e;
+        c.width = e.width * s;
+        for (PathCmd &cmd : c.cmds) {
+            cmd.c1 = m.map(cmd.c1);
+            cmd.c2 = m.map(cmd.c2);
+            cmd.p = m.map(cmd.p);
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+QImage Pattern::image(qreal pixelsPerUnit, qreal alpha) const
+{
+    const QSizeF step = pitch();
+    // 4096 is the ceiling a 1000%-scaled tile at 800% zoom would otherwise go
+    // past; beyond it the tile stops getting crisper and starts costing
+    // megabytes, so it clamps rather than refusing to paint.
+    const qreal ppu = qBound(0.05, pixelsPerUnit, 256.0);
+    const int w = qBound(1, qRound(step.width() * ppu), 4096);
+    const int h = qBound(1, qRound(step.height() * ppu), 4096);
+
+    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor ground = withAlpha(paper, alpha);
+    if (ground.alpha() > 0)
+        p.fillRect(QRect(0, 0, w, h), ground);
+
+    // Tile units to the image's own pixels, taken from the rounded size rather
+    // than from `ppu`: the brush below undoes exactly this matrix, so a tile
+    // that rounded up by half a pixel still repeats seamlessly.
+    p.scale(w / step.width(), h / step.height());
+
+    const QVector<PatternElement> items = placed();
+    const QColor inkc = withAlpha(ink, alpha);
+    const QColor paperc = ground;
+    // The eight neighbours as well as this tile, so geometry that crosses an
+    // edge arrives back on the other side. That is what makes a 45° hatch a
+    // continuous line across the fill instead of a row of dashes.
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            p.save();
+            p.translate(dx * step.width(), dy * step.height());
+            for (const PatternElement &e : items) {
+                const QColor c = e.paper ? paperc : inkc;
+                if (c.alpha() == 0)
+                    continue;
+                const QPainterPath path = pathOfCmds(e.cmds, e.evenOdd);
+                if (path.isEmpty())
+                    continue;
+                if (e.stroked) {
+                    p.setPen(QPen(c, qMax(0.01, e.width), Qt::SolidLine, Qt::RoundCap,
+                                  Qt::RoundJoin));
+                    p.setBrush(Qt::NoBrush);
+                    p.drawPath(path);
+                } else {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(c);
+                    p.drawPath(path);
+                }
+            }
+            p.restore();
+        }
+    }
+    p.end();
+    return img;
+}
+
+// ------------------------------------------------------------------ paint ---
+
 bool Paint::operator==(const Paint &o) const
 {
     if (kind != o.kind || !qFuzzyCompare(alpha + 1, o.alpha + 1))
         return false;
+    if (isPattern())
+        return pat == o.pat;
     if (!isGradient())
         return colour.rgb() == o.colour.rgb();
     return stops == o.stops && from == o.from && to == o.to;
@@ -87,6 +225,11 @@ bool Paint::operator==(const Paint &o) const
 
 QColor Paint::effective() const
 {
+    // A pattern's one colour is its ink: it is what the Colour panel shows, what
+    // the colour picker lifts, and what a `.jai` or an SVG reader that does not
+    // understand patterns degrades to.
+    if (isPattern())
+        return withAlpha(pat.ink, alpha);
     if (isGradient() && !stops.isEmpty()) {
         QColor c = rampStops().first().effective();
         c.setAlphaF(qBound(0.0, c.alphaF() * alpha, 1.0));
@@ -110,6 +253,17 @@ Paint Paint::solid(const QColor &c, qreal a)
     p.kind = Solid;
     p.colour = c;
     p.alpha = a;
+    return p;
+}
+
+Paint Paint::pattern(const Doc::Pattern &tile)
+{
+    Paint p;
+    p.kind = Pattern;
+    p.pat = tile;
+    // The swatch a reader that does not understand patterns falls back to —
+    // §4's "degrade rather than fail", the same rule a gradient follows.
+    p.colour = tile.ink;
     return p;
 }
 
@@ -162,6 +316,26 @@ Paint Paint::asGradient(Kind kind) const
     return out;
 }
 
+Paint Paint::asPattern(const Doc::Pattern &tile) const
+{
+    Paint out = pattern(tile);
+    out.alpha = alpha;
+    if (isPattern()) {
+        out.pat.scale = pat.scale;
+        out.pat.spacing = pat.spacing;
+        out.pat.rotation = pat.rotation;
+        out.pat.ink = pat.ink;
+        out.pat.paper = pat.paper;
+    } else {
+        QColor base = isGradient() && !stops.isEmpty() ? rampStops().first().colour : colour;
+        if (!base.isValid())
+            base = Qt::black;
+        out.pat.ink = base;
+    }
+    out.colour = out.pat.ink;
+    return out;
+}
+
 QVector<Stop> Paint::rampStops() const
 {
     QVector<Stop> out = stops;
@@ -174,12 +348,33 @@ QVector<Stop> Paint::rampStops() const
     return out;
 }
 
-QBrush Paint::brush(const QRectF &bounds) const
+QBrush Paint::brush(const QRectF &bounds, qreal pixelsPerUnit) const
 {
     if (kind == None)
         return QBrush(Qt::NoBrush);
     if (kind == Solid)
         return QBrush(effective());
+
+    if (kind == Pattern) {
+        if (pat.elements.isEmpty())
+            return QBrush(effective());
+        const QImage img = pat.image(pixelsPerUnit, alpha);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        const QSizeF step = pat.pitch();
+        QBrush out(img);
+        // Anchored at the object's **local origin**, not at its bounding box:
+        // the tiling then moves, scales and rotates with the object (which is
+        // what a gradient's bounding-box axis buys it) *and* stays put when a
+        // node is reshaped, which a box-anchored pattern would not. It is also
+        // what lets the SVG writer say this in one `<pattern>` at x=0,y=0
+        // instead of one per object. `bounds` is unused here for that reason.
+        QTransform m;
+        m.rotate(pat.rotation);
+        m.scale(step.width() / img.width(), step.height() / img.height());
+        out.setTransform(m);
+        return out;
+    }
 
     // Bounding-box units to local coordinates. A zero-extent box (a flat line,
     // a degenerate shape) has no bounding box to be relative to, so the paint
@@ -242,6 +437,8 @@ QString paintKindName(Paint::Kind k)
         return QStringLiteral("none");
     case Paint::Solid:
         return QStringLiteral("solid");
+    case Paint::Pattern:
+        return QStringLiteral("pattern");
     case Paint::Linear:
         return QStringLiteral("linear");
     case Paint::Radial:
@@ -262,6 +459,7 @@ bool paintKindFromName(const QString &name, Paint::Kind *out)
         Paint::Kind kind;
     } table[] = {{"none", Paint::None},
                  {"solid", Paint::Solid},
+                 {"pattern", Paint::Pattern},
                  {"linear", Paint::Linear},
                  {"radial", Paint::Radial},
                  {"elliptical", Paint::Elliptical},
@@ -1135,7 +1333,8 @@ bool Document::operator==(const Document &o) const
             && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
-            && brushes == o.brushes && designs == o.designs && mode == o.mode && anim == o.anim
+            && brushes == o.brushes && patterns == o.patterns && designs == o.designs
+            && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
 

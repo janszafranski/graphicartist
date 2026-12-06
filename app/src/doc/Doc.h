@@ -7,6 +7,7 @@
 #include <QBrush>
 #include <QByteArray>
 #include <QColor>
+#include <QImage>
 #include <QMap>
 #include <QPainterPath>
 #include <QSize>
@@ -40,6 +41,21 @@ bool nodeTypeFromName(const QString &name, NodeType *out);
  *  rectangular, which is worse than not warping it (FORMATS §29.6). */
 bool warpSupported(NodeType t);
 
+/** One path command — the SVG subset, so import and export are both direct.
+ *
+ *  Up here rather than beside `Node` because a vector pattern's tile is made
+ *  of these too (`Paint::Pattern`), and a paint is declared before a node is. */
+struct PathCmd
+{
+    char k = 'M'; // 'M' | 'L' | 'C' | 'Z'
+    QPointF c1, c2, p;
+
+    bool operator==(const PathCmd &o) const
+    {
+        return k == o.k && c1 == o.c1 && c2 == o.c2 && p == o.p;
+    }
+};
+
 /** One stop of a gradient: a position along the ramp, a colour, and its own
  *  opacity.
  *
@@ -58,16 +74,90 @@ struct Stop
     QColor effective() const;
 };
 
+/** One drawn item inside a vector pattern's tile, in tile units.
+ *
+ *  Two colours and no more: a pattern element is painted with the fill's `ink`
+ *  or its `paper`, never with a colour of its own. That is what makes §7.14
+ *  #11's Recolour a two-swatch control rather than a palette editor — a brick
+ *  pattern recoloured is the same geometry with different ink. */
+struct PatternElement
+{
+    QVector<PathCmd> cmds;
+    /** Stroke the path @a width tile-units wide; otherwise fill it. */
+    bool stroked = false;
+    qreal width = 1.0;
+    /** Paint with `paper` instead of `ink` — how a tile draws a hole. */
+    bool paper = false;
+    bool evenOdd = false;
+
+    bool operator==(const PatternElement &o) const;
+    bool operator!=(const PatternElement &o) const { return !(*this == o); }
+};
+
+/** §7.14's vector pattern fill: a tile of geometry plus the four knobs the
+ *  context toolbar puts on it (FORMATS §13.11).
+ *
+ *  The tile travels **in the paint**, not as a name looked up in a library.
+ *  That is the one place this differs from §D's brushes, and deliberately: a
+ *  brush's definition is shared by every stroke drawn with it and wanted one
+ *  home, while a pattern fill is recoloured, scaled and rotated per object —
+ *  so the library is only where a tile is *copied from*. A paint that carries
+ *  its own tile is a paint that `brush()` can render with nothing else in
+ *  hand, which is why the canvas, the swatch grid, the PNG export, the
+ *  printer and the page thumbnails need no pattern-specific code at all. */
+struct Pattern
+{
+    /** The library entry this tile came from, for the panel to show. A label,
+     *  like `Node::style` — nothing resolves it. */
+    QString name;
+    QString category;
+
+    /** The tile's own extent in tile units; its content is drawn inside it. */
+    QSizeF tile = QSizeF(16, 16);
+    QVector<PatternElement> elements;
+
+    qreal scale = 1.0;   // §7.14 #8, 0.01–10 (the spec's 1–1000%)
+    qreal spacing = 1.0; // §7.14 #9, spreads the tiles without growing the ink
+    qreal rotation = 0;  // §7.14 #10, degrees
+    QColor ink = QColor(0x1b, 0x20, 0x26);  // §7.14 #11
+    QColor paper = QColor(0xff, 0xff, 0xff);
+
+    bool operator==(const Pattern &o) const;
+    bool operator!=(const Pattern &o) const { return !(*this == o); }
+
+    /** The pitch one tile repeats at, in document units — the tile's extent
+     *  taken through `scale` and then `spacing`. */
+    QSizeF pitch() const;
+
+    /** The tile rendered at @a pixelsPerUnit device pixels per document unit,
+     *  with @a alpha folded into both colours.
+     *
+     *  Seamless by construction: the element set is drawn over the eight
+     *  neighbouring tile positions as well as its own, so geometry that
+     *  crosses an edge arrives back on the other side instead of being
+     *  clipped — which is the difference between a hatch and a row of dashes.
+     *  @a pixelsPerUnit is what keeps a pattern crisp at 800% and cheap at
+     *  25%; the renderer reads it off the painter rather than guessing. */
+    QImage image(qreal pixelsPerUnit, qreal alpha = 1.0) const;
+
+    /** The tile's geometry laid out once at its painting size — `scale`
+     *  applied, centred in `pitch()`, rotation *not* applied. What a vector
+     *  exporter writes into one `<pattern>` tile (FORMATS §13.12). */
+    QVector<PatternElement> placed() const;
+};
+
 struct Paint
 {
     // Order matters: everything from Linear up is a gradient, which isGradient()
-    // relies on and the file format does not — it writes names.
-    enum Kind { None, Solid, Linear, Radial, Elliptical, Conical };
+    // relies on and the file format does not — it writes names. Pattern sits
+    // below Linear for exactly that reason — it is a fill, not a ramp.
+    enum Kind { None, Solid, Pattern, Linear, Radial, Elliptical, Conical };
 
     Kind kind = Solid;
     QColor colour = QColor(0x3f, 0x8e, 0xf0); // Solid
     qreal alpha = 1.0;                        // multiplies the whole paint
     QVector<Stop> stops;                      // a gradient has two or more
+    Doc::Pattern pat;                         // the tile, when kind == Pattern
 
     // The gradient's axis in **bounding-box units**: (0,0) is the top-left of
     // the object's own local bounds and (1,1) the bottom-right. Storing it that
@@ -82,6 +172,7 @@ struct Paint
     QPointF to = QPointF(1, 0.5);
 
     bool isGradient() const { return kind >= Linear; }
+    bool isPattern() const { return kind == Pattern; }
 
     bool operator==(const Paint &o) const;
     bool operator!=(const Paint &o) const { return !(*this == o); }
@@ -94,6 +185,9 @@ struct Paint
     static Paint none();
     static Paint solid(const QColor &c, qreal a = 1.0);
 
+    /** A vector pattern fill of @a tile, keeping @a tile's own ink and paper. */
+    static Paint pattern(const Doc::Pattern &tile);
+
     /** A two-stop gradient of @a kind between @a a and @a b, with the axis the
      *  spec's automatic gradients use for that kind. */
     static Paint gradient(Kind kind, const QColor &a, const QColor &b);
@@ -103,6 +197,14 @@ struct Paint
      *  colour to transparent-or-white, keeping any axis already set. */
     Paint asGradient(Kind kind) const;
 
+    /** The same idea for §7.14's Vector type: @a tile applied to this paint,
+     *  inked with the colour the object is already showing — g. 106's patterns
+     *  track the current colour exactly as g. 103's automatic gradients do.
+     *  Switching from one pattern to another keeps the scale, spacing,
+     *  rotation and recolour already set, because those are statements about
+     *  the object and not about the tile. */
+    Paint asPattern(const Doc::Pattern &tile) const;
+
     /** Stops sorted by position, with at least two entries, for painting and
      *  for export. Never mutates; a gradient with one stop is a thing a file
      *  can legally contain. */
@@ -111,8 +213,15 @@ struct Paint
     /** The brush this paint makes over @a bounds — the object's local bounds,
      *  which is what turns the bounding-box axis above into real coordinates.
      *  One definition, so the canvas, the swatch previews, the PNG export and
-     *  the page thumbnails cannot disagree about what a gradient looks like. */
-    QBrush brush(const QRectF &bounds) const;
+     *  the page thumbnails cannot disagree about what a gradient looks like.
+     *
+     *  @a pixelsPerUnit is how many device pixels one document unit is about to
+     *  become, and only a pattern reads it — a gradient is resolution-free and
+     *  a tile is not. The renderer takes it off the painter's own matrix, so a
+     *  pattern is as crisp at 800% as at 100% and no coarser than it has to be
+     *  at 25%. The default of 1 is right for everything that paints a paint at
+     *  document scale: an 18px swatch cell, a 44px gallery thumbnail. */
+    QBrush brush(const QRectF &bounds, qreal pixelsPerUnit = 1.0) const;
 };
 
 QString paintKindName(Paint::Kind k);
@@ -432,18 +541,6 @@ struct Picture
      *  the mask and the whole stack. The render cache is keyed on it, so two
      *  copies of one photo with the same filters decode and process once. */
     QByteArray digest() const;
-};
-
-/** One path command — the SVG subset, so import and export are both direct. */
-struct PathCmd
-{
-    char k = 'M'; // 'M' | 'L' | 'C' | 'Z'
-    QPointF c1, c2, p;
-
-    bool operator==(const PathCmd &o) const
-    {
-        return k == o.k && c1 == o.c1 && c2 == o.c2 && p == o.p;
-    }
 };
 
 /** §I's easing: a cubic ramp in the unit square, two control points like CSS's
@@ -1049,6 +1146,16 @@ struct Document
      *  tidy: `Stroke::brush` is a *name*, so a drawing that travelled without
      *  the brushes it was drawn with would arrive drawn with the plain pen. */
     QVector<BrushDef> brushes;
+
+    /** The Swatch panel's My Patterns — g. 106's "create your own patterns from
+     *  drawn shapes".
+     *
+     *  Unlike My Brushes this is a *convenience* and not load-bearing, because
+     *  a pattern fill carries its own tile (`Doc::Pattern`): a drawing that
+     *  arrived without this list would still paint every pattern on it
+     *  correctly, you just could not reach for the tile again from the panel.
+     *  Carried anyway, for the same reason the others are. */
+    QVector<Pattern> patterns;
 
     /** The Gallery panel's My Designs — g. 53's "store your own designs in a My
      *  Designs section if you would like to reuse them".

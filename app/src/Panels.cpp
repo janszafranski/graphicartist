@@ -10,6 +10,7 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
+#include "doc/Patterns.h"
 #include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "doc/Stencils.h"
@@ -303,9 +304,29 @@ void Panels::rebuildSwatchGrid()
         grid->setPaints(cells);
         return;
     }
+    if (m_swatchCategory == QLatin1String("Vector")) {
+        // §7.14's vector patterns. The Palette drop-down above the grid carries
+        // the pattern category while this one is up — one second axis, used for
+        // whichever library the Category radio has chosen, rather than a second
+        // drop-down that is empty five sixths of the time.
+        QVector<Paint> cells;
+        for (const Doc::Pattern &p :
+             Patterns::forCategory(m_editor->doc(), m_patternCategory)) {
+            cells.push_back(Patterns::swatch(p, 18));
+        }
+        grid->setPaints(cells);
+        if (cells.isEmpty()) {
+            hint(m_patternCategory == QLatin1String("My Patterns")
+                         ? tr("Swatch — My Patterns is empty; Add makes a pattern from the "
+                              "selected shapes")
+                         : tr("Swatch — no %1 patterns in this drawing yet")
+                                   .arg(m_patternCategory));
+        }
+        return;
+    }
     if (m_swatchCategory != QLatin1String("Solid")) {
-        // Bitmap, Plasma and Vector fills are not implemented, so the category
-        // shows nothing rather than showing solids under a false label.
+        // Bitmap and Plasma fills are not implemented, so the category shows
+        // nothing rather than showing solids under a false label.
         grid->setPaints({});
         hint(tr("Swatch — %1 fills are not implemented yet (FEATURE-PARITY §D)")
                      .arg(m_swatchCategory));
@@ -319,6 +340,22 @@ void Panels::rebuildSwatchGrid()
         return;
     }
     grid->setPaints(Palettes::paints(m_palette, documentColours(m_editor->doc())));
+}
+
+void Panels::fillSwatchPalettes()
+{
+    auto *box = qobject_cast<QComboBox *>(
+            control(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    if (!box)
+        return;
+    const bool vector = m_swatchCategory == QLatin1String("Vector");
+    // Blocked, because clear() emits currentTextChanged and would otherwise
+    // write the first item back over the selection being restored.
+    const QSignalBlocker quiet(box);
+    box->clear();
+    box->addItems(vector ? Patterns::panelCategories()
+                         : (Palettes::names() << QStringLiteral("My Palette")));
+    box->setCurrentText(vector ? m_patternCategory : m_palette);
 }
 
 void Panels::rebuildMyPalette()
@@ -663,12 +700,18 @@ void Panels::wire(const QString &panel, QWidget *body)
         wirePair();
         if (auto *palette = combo("Palette")) {
             claim(panel, QStringLiteral("Palette"));
-            palette->clear();
-            palette->addItems(Palettes::names() << QStringLiteral("My Palette"));
-            palette->setCurrentText(m_palette);
             palette->setFixedWidth(150);
+            fillSwatchPalettes();
             connect(palette, &QComboBox::currentTextChanged, this, [this](const QString &name) {
-                m_palette = name;
+                if (name.isEmpty())
+                    return;
+                // One drop-down, two meanings — whichever the Category radio is
+                // on. Kept in two fields so switching categories back and forth
+                // returns to what each was showing.
+                if (m_swatchCategory == QLatin1String("Vector"))
+                    m_patternCategory = name;
+                else
+                    m_palette = name;
                 rebuildSwatchGrid();
             });
         }
@@ -682,6 +725,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             claim(panel, QStringLiteral("Category"));
             connect(b, &QAbstractButton::clicked, this, [this, category] {
                 m_swatchCategory = category;
+                fillSwatchPalettes();
                 rebuildSwatchGrid();
             });
         }
@@ -691,6 +735,20 @@ void Panels::wire(const QString &panel, QWidget *body)
             connect(grid, &PaintGrid::picked, this, [this](const Paint &p) { applyPaint(p); });
         }
         onPick("Add / Delete / Rename", "Add", [this] {
+            if (m_swatchCategory == QLatin1String("Vector")) {
+                // g. 106's own words: a pattern of yours is made from drawn
+                // shapes, so Add here means "tile the selection".
+                const QString name = tr("My Pattern %1").arg(m_editor->doc().patterns.size() + 1);
+                if (!m_editor->addPatternFromSelection(name)) {
+                    hint(tr("Add Pattern — select one or more shapes to tile first"));
+                    return;
+                }
+                m_patternCategory = QStringLiteral("My Patterns");
+                fillSwatchPalettes();
+                rebuildSwatchGrid();
+                hint(tr("My Patterns — \"%1\" added from the selection").arg(name));
+                return;
+            }
             const Paint active = m_fillActive ? m_canvas->fillPaint()
                                               : m_canvas->strokeStyle().paint;
             if (active.kind == Paint::None)
@@ -704,6 +762,18 @@ void Panels::wire(const QString &panel, QWidget *body)
             hint(tr("My Palette — %1 swatch(es)").arg(m_mine.size()));
         });
         onPick("Add / Delete / Rename", "Delete", [this] {
+            if (m_swatchCategory == QLatin1String("Vector")) {
+                const QVector<Doc::Pattern> &mine = m_editor->doc().patterns;
+                if (mine.isEmpty()) {
+                    hint(tr("Delete Pattern — My Patterns is empty"));
+                    return;
+                }
+                const QString name = mine.last().name;
+                m_editor->deletePattern(name);
+                rebuildSwatchGrid();
+                hint(tr("My Patterns — \"%1\" deleted").arg(name));
+                return;
+            }
             if (m_mine.isEmpty())
                 return;
             m_mine.removeLast();

@@ -541,6 +541,31 @@ public:
      *  entry per drag, by merge key. */
     void setFillGradientAxis(QPointF from, QPointF to);
 
+    // §7.14's Vector fill type and its four knobs — docs/FORMATS.md §13.11.
+    //
+    // The tile is written onto the selection rather than named by it, because
+    // that is what a pattern fill is here (`Doc::Pattern`). Each setter below
+    // edits only the paints that are already patterns, so dragging Rotation
+    // with a solid-filled object selected does nothing rather than turning it
+    // into a pattern behind the user's back.
+
+    /** Turn the selection's fill into @a tile, inked with the colour each
+     *  object is already showing (g. 106). */
+    void setFillPattern(const Doc::Pattern &tile);
+    void setFillPatternScale(qreal scale);
+    void setFillPatternSpacing(qreal spacing);
+    void setFillPatternRotation(qreal degrees);
+    /** §7.14 #11's two swatches. */
+    void setFillPatternInk(const QColor &c);
+    void setFillPatternPaper(const QColor &c);
+
+    /** g. 106's "create your own patterns from drawn shapes": the selection's
+     *  outlines as a tile in My Patterns. @returns false when the selection has
+     *  no outline to tile. */
+    bool addPatternFromSelection(const QString &name);
+    void addPattern(const Doc::Pattern &def);
+    void deletePattern(const QString &name);
+
     /** The Transparency panel: a gradient of transparency over the existing
      *  colour, from @a fromAlpha to @a toAlpha. */
     void applyTransparencyRamp(Doc::Paint::Kind kind, qreal fromAlpha, qreal toAlpha);

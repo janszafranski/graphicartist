@@ -138,6 +138,15 @@ struct Writer
             if (n.fill.alpha < 1.0 || n.fill.colour.alpha() < 255)
                 say(QStringLiteral("PostScript has no transparency: partly transparent fills "
                                    "were written opaque"));
+            if (n.fill.isPattern()) {
+                // A PostScript tiling pattern (PatternType 1) could carry this,
+                // and this writer does not emit one — so the tile is written as
+                // its ink and the warning says so, rather than the file quietly
+                // claiming to be the pattern. SVG and PNG do carry it
+                // (FORMATS §13.12).
+                say(QStringLiteral("a vector pattern fill has no tiling pattern in this "
+                                   "PostScript writer and was written as its ink colour"));
+            }
             body += colour(n.fill.effective()) + pathOps(world) + fillOp;
             return;
         }

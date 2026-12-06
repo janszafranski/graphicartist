@@ -22,6 +22,7 @@
 #include "doc/Raster.h"
 #include "doc/Trace.h"
 #include "doc/Editor.h"
+#include "doc/Patterns.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
@@ -476,6 +477,14 @@ private slots:
     void paintThatLandedOnTheCardComesAwayWithIt();
     void aStencilFromTheSelectionCutsOutItsOutline();
     void stencilsRoundTripBothWaysRound();
+
+    // -------------------------------------------- vector patterns (§7.14) ---
+    void everyBuiltInPatternIsASeamlessTileOfRealGeometry();
+    void aPatternsFourKnobsEachChangeExactlyOneThing();
+    void aPatternIsAsCrispAtEightHundredPercentAsAtOne();
+    void aPatternFillRoundTripsThroughJaiAndThroughSvg();
+    void aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument();
+    void anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt();
 
     // ------------------------------------------------- the brush engine (§D) ---
     void everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse();
@@ -6777,6 +6786,428 @@ int stampCount(const QPainterPath &ink)
 
 } // namespace
 
+// ----------------------------------------------- vector patterns (§7.14) ---
+
+namespace {
+
+/** A command list as a path, for measuring a tile's geometry. */
+QPainterPath pathOf(const QVector<Doc::PathCmd> &cmds)
+{
+    QPainterPath p;
+    for (const Doc::PathCmd &c : cmds) {
+        switch (c.k) {
+        case 'M':
+            p.moveTo(c.p);
+            break;
+        case 'L':
+            p.lineTo(c.p);
+            break;
+        case 'C':
+            p.cubicTo(c.c1, c.c2, c.p);
+            break;
+        case 'Z':
+            p.closeSubpath();
+            break;
+        default:
+            break;
+        }
+    }
+    return p;
+}
+
+/** @a n rendered @a zoom times its size — what the canvas does at any zoom
+ *  other than 100%, and the resolution a dense tile has to be measured at: a
+ *  one-unit gap is one antialiased pixel at 100% and four clean ones at 400%. */
+QImage renderNodeAt(const Node &n, QSize size, qreal zoom)
+{
+    QImage img(QSize(qRound(size.width() * zoom), qRound(size.height() * zoom)),
+               QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintNode(&p, n, QTransform::fromScale(zoom, zoom));
+    p.end();
+    return img;
+}
+
+/** A rectangle filled with @a name from the library, at the default knobs. */
+Node patternRect(qreal w, qreal h, const QString &name)
+{
+    Node n = rect(0, 0, w, h);
+    n.id = 1;
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), name);
+    n.fill = tile ? Paint::pattern(*tile) : Paint::solid(Qt::black);
+    n.stroke.paint = Paint::none();
+    return n;
+}
+
+/** How many distinct colours a render puts on the page. A pattern paints two
+ *  and a solid paints one, which is the cheapest possible way of asking
+ *  "did the tile actually get drawn". */
+int distinctColours(const QImage &img)
+{
+    QSet<QRgb> seen;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x)
+            seen.insert(img.pixel(x, y));
+    }
+    return seen.size();
+}
+
+/** The fraction of @a img within @a box that is not the paper colour. */
+qreal inkFraction(const QImage &img, const QRect &box, QRgb paper)
+{
+    int ink = 0;
+    int total = 0;
+    for (int y = box.top(); y <= box.bottom(); ++y) {
+        for (int x = box.left(); x <= box.right(); ++x) {
+            ++total;
+            if (img.pixel(x, y) != paper)
+                ++ink;
+        }
+    }
+    return total == 0 ? 0.0 : qreal(ink) / total;
+}
+
+} // namespace
+
+void EngineTest::everyBuiltInPatternIsASeamlessTileOfRealGeometry()
+{
+    const QVector<Doc::Pattern> all = Patterns::builtIn();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+
+    QSet<QString> cats;
+    QStringList names;
+    for (const Doc::Pattern &p : all) {
+        QVERIFY2(!names.contains(p.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(p.name)));
+        names << p.name;
+        cats << p.category;
+        QVERIFY2(!p.category.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no category").arg(p.name)));
+        QVERIFY2(p.tile.width() > 0 && p.tile.height() > 0,
+                 qPrintable(QStringLiteral("\"%1\" has no tile to repeat").arg(p.name)));
+        QVERIFY2(!p.elements.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" is an empty tile").arg(p.name)));
+
+        // Geometry, not a bitmap — the whole premise (FORMATS §13.11).
+        for (const Doc::PatternElement &e : p.elements) {
+            QVERIFY2(!e.cmds.isEmpty(),
+                     qPrintable(QStringLiteral("\"%1\" has an element with no path")
+                                        .arg(p.name)));
+        }
+
+        // It paints both of its colours onto an object. A tile that drew only
+        // paper would be a solid fill wearing a pattern's name.
+        Node n = patternRect(64, 64, p.name);
+        n.fill.pat.ink = QColor(Qt::black);
+        n.fill.pat.paper = QColor(Qt::white);
+        // At 4× so that a one-unit grout line is four clean pixels rather than
+        // one antialiased one — the densest tiles are otherwise all edge.
+        const QImage img = renderNodeAt(n, QSize(64, 64), 4);
+        const qreal ink = inkFraction(img, QRect(8, 8, 240, 240), qRgb(255, 255, 255));
+        QVERIFY2(ink > 0.01 && ink < 0.99,
+                 qPrintable(QStringLiteral("\"%1\" covers %2 of its object — that is a solid, "
+                                           "not a pattern")
+                                    .arg(p.name)
+                                    .arg(ink)));
+
+        // Seamless: the tile is drawn with its eight neighbours, so the ink
+        // density at the tile boundary matches the density in the middle. A
+        // tile that clipped at its edge would show a seam as a band of paper.
+        const QSizeF step = p.pitch();
+        if (step.width() < 24 && step.height() < 24) {
+            const qreal left = inkFraction(img, QRect(4, 80, 16, 96), qRgb(255, 255, 255));
+            const qreal mid = inkFraction(img, QRect(112, 80, 16, 96), qRgb(255, 255, 255));
+            QVERIFY2(qAbs(left - mid) < 0.45,
+                     qPrintable(QStringLiteral("\"%1\" has a seam: %2 ink at the edge against "
+                                               "%3 in the middle")
+                                        .arg(p.name)
+                                        .arg(left)
+                                        .arg(mid)));
+        }
+
+        // Determinism, like a brush's: the same tile twice is the same bytes.
+        QCOMPARE(p.image(2.0), p.image(2.0));
+    }
+
+    // The six families the guide names (g. 106), each with something in it.
+    for (const char *want : {"Brick", "Tile", "Dot", "Screen", "Line", "Hatch"}) {
+        QVERIFY2(cats.contains(QString::fromUtf8(want)),
+                 qPrintable(QStringLiteral("no %1 patterns").arg(QString::fromUtf8(want))));
+    }
+    // And the panel's two computed categories are named even when empty.
+    QVERIFY(Patterns::panelCategories().contains(QStringLiteral("Document")));
+    QVERIFY(Patterns::panelCategories().contains(QStringLiteral("My Patterns")));
+    QVERIFY(Patterns::byName(all, Patterns::defaultName()) != nullptr);
+}
+
+void EngineTest::aPatternsFourKnobsEachChangeExactlyOneThing()
+{
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), QStringLiteral("Dot Grid"));
+    QVERIFY(tile);
+
+    // #8 Scale grows the ink and the pitch together.
+    Doc::Pattern big = *tile;
+    big.scale = 2.0;
+    QCOMPARE(big.pitch(), QSizeF(tile->tile.width() * 2, tile->tile.height() * 2));
+    const QRectF oneDot = pathOf(tile->placed().first().cmds).boundingRect();
+    const QRectF twoDot = pathOf(big.placed().first().cmds).boundingRect();
+    QVERIFY2(nearly(twoDot.width(), oneDot.width() * 2, 1e-6),
+             "Scale did not grow the ink with the tile");
+
+    // #9 Spacing grows the pitch and leaves the ink alone — that is the whole
+    // difference between the spec's two spin boxes.
+    Doc::Pattern spread = *tile;
+    spread.spacing = 3.0;
+    QCOMPARE(spread.pitch(), QSizeF(tile->tile.width() * 3, tile->tile.height() * 3));
+    const QRectF spreadDot = pathOf(spread.placed().first().cmds).boundingRect();
+    QVERIFY2(nearly(spreadDot.width(), oneDot.width(), 1e-6),
+             "Spacing grew the ink as well as the gap");
+
+    // So a spread tile has strictly less ink on an object than a scaled one.
+    Node a = patternRect(80, 80, QStringLiteral("Dot Grid"));
+    a.fill.pat.ink = QColor(Qt::black);
+    a.fill.pat.paper = QColor(Qt::white);
+    Node b = a;
+    b.fill.pat.spacing = 3.0;
+    const QRect box(2, 2, 76, 76);
+    const qreal plain = inkFraction(renderNode(a, QSize(80, 80)), box, qRgb(255, 255, 255));
+    const qreal thin = inkFraction(renderNode(b, QSize(80, 80)), box, qRgb(255, 255, 255));
+    QVERIFY2(thin < plain, "300% spacing did not thin the pattern out");
+
+    // #10 Rotation turns the pattern space, not the object. A hatch at 90°
+    // paints the same amount of ink in a different direction.
+    Node h = patternRect(80, 80, QStringLiteral("Hatch 45°"));
+    h.fill.pat.ink = QColor(Qt::black);
+    h.fill.pat.paper = QColor(Qt::white);
+    Node turned = h;
+    turned.fill.pat.rotation = 90;
+    const QImage flat = renderNode(h, QSize(80, 80));
+    const QImage spun = renderNode(turned, QSize(80, 80));
+    QVERIFY2(flat != spun, "Rotation did nothing");
+    QVERIFY2(qAbs(inkFraction(flat, box, qRgb(255, 255, 255))
+                  - inkFraction(spun, box, qRgb(255, 255, 255)))
+                     < 0.08,
+             "Rotation changed how much ink there is, not just which way it runs");
+
+    // #11 Recolour is two swatches and nothing else: the geometry is identical
+    // and only the colours moved.
+    Node red = h;
+    red.fill.pat.ink = QColor(Qt::red);
+    red.fill.pat.paper = QColor(Qt::yellow);
+    const QImage recoloured = renderNode(red, QSize(80, 80));
+    QCOMPARE(h.fill.pat.placed(), red.fill.pat.placed());
+    QVERIFY2(qAbs(inkFraction(recoloured, box, qRgb(255, 255, 0))
+                  - inkFraction(flat, box, qRgb(255, 255, 255)))
+                     < 0.03,
+             "Recolour changed the coverage as well as the colours");
+
+    // A pattern's one colour, for everything that wants one, is its ink.
+    QCOMPARE(red.fill.effective().rgb(), QColor(Qt::red).rgb());
+
+    // The knobs are clamped on the way in, so a file cannot ask for a tile the
+    // size of the page or one with no extent at all.
+    Doc::Pattern wild = *tile;
+    wild.scale = 5000;
+    wild.spacing = -3;
+    QVERIFY(wild.pitch().width() > 0 && wild.pitch().width() <= tile->tile.width() * 100);
+}
+
+void EngineTest::aPatternIsAsCrispAtEightHundredPercentAsAtOne()
+{
+    // The point of a tile of geometry rather than a bitmap: the renderer reads
+    // the scale off the painter, so the tile is rendered at the resolution it
+    // is about to be drawn at (FORMATS §13.11).
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), QStringLiteral("Dot Grid"));
+    QVERIFY(tile);
+    QCOMPARE(tile->image(1.0).size(), QSize(16, 16));
+    QCOMPARE(tile->image(8.0).size(), QSize(128, 128));
+    // And it stops asking for more pixels long before it could ask for a
+    // gigabyte.
+    QVERIFY(tile->image(10000.0).width() <= 4096);
+
+    // Drawn at 8× zoom, the same object covers 8× the pixels and the pattern's
+    // edges stay smooth: the count of distinct colours goes *up* with the
+    // resolution (more antialiased edge pixels), where a stretched bitmap would
+    // have blocked up into the same few.
+    Node n = patternRect(40, 40, QStringLiteral("Dot Grid"));
+    n.fill.pat.ink = QColor(Qt::black);
+    n.fill.pat.paper = QColor(Qt::white);
+
+    QImage zoomed(320, 320, QImage::Format_ARGB32_Premultiplied);
+    zoomed.fill(Qt::white);
+    QPainter p(&zoomed);
+    Scene::paintNode(&p, n, QTransform::fromScale(8, 8));
+    p.end();
+
+    const QImage plain = renderNode(n, QSize(40, 40));
+    QVERIFY2(distinctColours(zoomed) > distinctColours(plain),
+             "the zoomed pattern is no smoother than the unzoomed one — it was stretched, "
+             "not re-rendered");
+
+    // The coverage is the same at both zooms: same pattern, more pixels.
+    const qreal small = inkFraction(plain, QRect(1, 1, 38, 38), qRgb(255, 255, 255));
+    const qreal large = inkFraction(zoomed, QRect(8, 8, 304, 304), qRgb(255, 255, 255));
+    QVERIFY2(qAbs(small - large) < 0.06,
+             qPrintable(QStringLiteral("coverage moved with the zoom: %1 against %2")
+                                .arg(small)
+                                .arg(large)));
+}
+
+void EngineTest::aPatternFillRoundTripsThroughJaiAndThroughSvg()
+{
+    Document original = Document::blank();
+    Layer &l = original.pages[0].layers[0];
+    Node n = rect(40, 40, 120, 80);
+    n.id = original.takeId();
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), QStringLiteral("Running Bond"));
+    QVERIFY(tile);
+    n.fill = Paint::pattern(*tile);
+    n.fill.pat.scale = 1.75;
+    n.fill.pat.spacing = 1.25;
+    n.fill.pat.rotation = 30;
+    n.fill.pat.ink = QColor(0x20, 0x40, 0x80);
+    n.fill.pat.paper = QColor(0xf0, 0xe8, 0xd0);
+    n.fill.alpha = 0.8;
+    n.stroke.paint = Paint::none();
+    l.children << n;
+
+    // --- .jai, which has to be exact.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(original, {}), &back, &selection, &error), qPrintable(error));
+    const Node &read = back.pages[0].layers[0].children.first();
+    QCOMPARE(read.fill.kind, Paint::Pattern);
+    QCOMPARE(read.fill.pat, n.fill.pat);
+    QVERIFY(nearly(read.fill.alpha, 0.8, 1e-6));
+
+    // --- and the render is the same render, which is the question the file
+    // format is actually being asked.
+    QCOMPARE(renderNode(read, QSize(200, 160)), renderNode(n, QSize(200, 160)));
+
+    // --- SVG: a real <pattern> of vector content, not a raster.
+    QStringList warnings;
+    const QByteArray svg = Svg::write(original, &warnings);
+    QVERIFY2(!warnings.contains(QStringLiteral("pattern")), "the writer gave up on the pattern");
+    QVERIFY(svg.contains("<pattern"));
+    QVERIFY(svg.contains("patternUnits=\"userSpaceOnUse\""));
+    QVERIFY(svg.contains("data-pattern=\"Running Bond\""));
+    QVERIFY2(!svg.contains("<image"), "the pattern was exported as a bitmap");
+    // One def per distinct pattern, however many objects wear it.
+    Node twin = n;
+    twin.id = original.takeId();
+    twin.t = Geom::translate(220, 40);
+    original.pages[0].layers[0].children << twin;
+    QCOMPARE(Svg::write(original).count("<pattern"), 1);
+
+    // --- and back in. Our own note on the element is what makes this exact;
+    // another editor's <pattern> is reported instead (checked separately).
+    Document fromSvg;
+    QStringList readWarnings;
+    QVERIFY2(Svg::read(svg, &fromSvg, &error, &readWarnings), qPrintable(error));
+    QVERIFY2(readWarnings.isEmpty(), qPrintable(readWarnings.join(QStringLiteral("; "))));
+    const Node &svgNode = fromSvg.pages[0].layers[0].children.first();
+    QCOMPARE(svgNode.fill.kind, Paint::Pattern);
+    QCOMPARE(svgNode.fill.pat.name, QStringLiteral("Running Bond"));
+    QVERIFY(nearly(svgNode.fill.pat.scale, 1.75, 1e-3));
+    QVERIFY(nearly(svgNode.fill.pat.spacing, 1.25, 1e-3));
+    QVERIFY(nearly(svgNode.fill.pat.rotation, 30, 1e-3));
+    QCOMPARE(svgNode.fill.pat.ink.rgb(), n.fill.pat.ink.rgb());
+    QCOMPARE(svgNode.fill.pat.paper.rgb(), n.fill.pat.paper.rgb());
+    QCOMPARE(svgNode.fill.pat.elements.size(), n.fill.pat.elements.size());
+    QCOMPARE(svgNode.fill.pat.pitch(), n.fill.pat.pitch());
+
+    // --- a pattern with no tile is not a pattern: it paints the colour it
+    // carried rather than nothing at all (§4).
+    Node bare = n;
+    bare.fill.pat.elements.clear();
+    QCOMPARE(bare.fill.brush(QRectF(0, 0, 10, 10)).color().rgb(), n.fill.pat.ink.rgb());
+}
+
+void EngineTest::aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument()
+{
+    Editor ed;
+    const int star = ed.addNode(Shapes::make(QStringLiteral("star5"), QRectF(20, 20, 60, 60)),
+                                QStringLiteral("Star"));
+    QVERIFY(star);
+    ed.setSelection({star});
+    QVERIFY2(ed.addPatternFromSelection(QStringLiteral("Stars")), "the star would not tile");
+
+    QCOMPARE(ed.doc().patterns.size(), 1);
+    const Doc::Pattern &mine = ed.doc().patterns.first();
+    QCOMPARE(mine.name, QStringLiteral("Stars"));
+    QCOMPARE(mine.category, QStringLiteral("My Patterns"));
+    QVERIFY(!mine.elements.isEmpty());
+    // Normalised to the library's own working size, so Scale means the same
+    // thing on a pattern of yours as on a built-in.
+    QVERIFY(nearly(qMax(mine.tile.width(), mine.tile.height()), 16.0, 1e-6));
+    // And its geometry is inside its tile.
+    for (const Doc::PatternElement &e : mine.elements) {
+        const QRectF box = pathOf(e.cmds).boundingRect();
+        QVERIFY(box.left() >= -0.01 && box.top() >= -0.01);
+        QVERIFY(box.right() <= mine.tile.width() + 0.01);
+        QVERIFY(box.bottom() <= mine.tile.height() + 0.01);
+    }
+
+    // It reaches the panel through My Patterns, and the undo stack through Add.
+    QVERIFY(Patterns::byName(Patterns::available(ed.doc()), QStringLiteral("Stars")) != nullptr);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("My Patterns")).size(), 1);
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().patterns.size(), 0);
+    ed.undoStack()->redo();
+    QCOMPARE(ed.doc().patterns.size(), 1);
+
+    // It rides in the document, like My Brushes and My Styles.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, &selection, &error), qPrintable(error));
+    QCOMPARE(back.patterns.size(), 1);
+    QCOMPARE(back.patterns.first(), mine);
+
+    // The Document category is computed from the drawing rather than stored,
+    // exactly like the document palette: nothing uses it yet, so it is empty.
+    QVERIFY(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).isEmpty());
+    ed.setFillPattern(mine);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+    // A second object on the same tile is still one entry.
+    const int more = ed.addNode(rect(100, 100, 40, 40), QStringLiteral("Rect"));
+    ed.setSelection({more});
+    ed.setFillPattern(mine);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+    // A different scale is a different entry, because it looks different.
+    ed.setFillPatternScale(4.0);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 2);
+}
+
+void EngineTest::anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt()
+{
+    // A <pattern> from another editor carries no tile, no scale and no two
+    // colours this build could recover, so the objects using it are left
+    // unfilled and the warning says so — the same answer a user-space gradient
+    // axis gets, and for the same reason (FORMATS §13.9).
+    const QByteArray svg = R"SVG(<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <defs>
+    <pattern id="theirs" patternUnits="userSpaceOnUse" width="10" height="10">
+      <circle cx="5" cy="5" r="3" fill="#336699"/>
+    </pattern>
+  </defs>
+  <rect x="10" y="10" width="50" height="50" fill="url(#theirs)"/>
+</svg>)SVG";
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &d, &error, &warnings), qPrintable(error));
+    QCOMPARE(d.pages[0].layers[0].children.size(), 1);
+    QCOMPARE(d.pages[0].layers[0].children.first().fill.kind, Paint::None);
+    QVERIFY2(warnings.join(QStringLiteral(";")).contains(QStringLiteral("pattern #theirs")),
+             qPrintable(QStringLiteral("no warning named the pattern: %1")
+                                .arg(warnings.join(QStringLiteral("; ")))));
+}
+
 void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
 {
     const QVector<BrushDef> all = Brushes::builtIn();
@@ -9729,6 +10160,42 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"deleteBrush", Undoable, [](Editor &e) { e.deleteBrush(QStringLiteral("Mine")); },
          [](Editor &e) {
              e.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
+         }},
+
+        // ------------------------------------------ vector patterns (§7.14) ---
+        {"setFillPattern", Undoable,
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternScale", Undoable, [](Editor &e) { e.setFillPatternScale(3.0); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternSpacing", Undoable, [](Editor &e) { e.setFillPatternSpacing(2.0); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternRotation", Undoable, [](Editor &e) { e.setFillPatternRotation(30); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternInk", Undoable,
+         [](Editor &e) { e.setFillPatternInk(QColor(0x10, 0x90, 0x40)); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternPaper", Undoable,
+         [](Editor &e) { e.setFillPatternPaper(QColor(0xf0, 0xf0, 0xc0)); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"addPattern", Undoable,
+         [](Editor &e) {
+             Doc::Pattern p = *Patterns::byName(Patterns::builtIn(), Patterns::defaultName());
+             p.name = QStringLiteral("Mine");
+             e.addPattern(p);
+         }},
+        {"addPatternFromSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.addPatternFromSelection(QStringLiteral("From Selection"))); }},
+        {"deletePattern", Undoable, [](Editor &e) { e.deletePattern(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             Doc::Pattern p = *Patterns::byName(Patterns::builtIn(), Patterns::defaultName());
+             p.name = QStringLiteral("Mine");
+             e.addPattern(p);
          }},
 
         // ---------------------------------------------- the design gallery ---

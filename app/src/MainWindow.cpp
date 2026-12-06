@@ -29,6 +29,7 @@
 #include "DocWidgets.h"
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
+#include "doc/Patterns.h"
 #include "doc/Pressure.h"
 #include "doc/Editor.h"
 #include "doc/Raster.h"
@@ -3729,7 +3730,7 @@ void MainWindow::wirePointerGeometry()
 
 void MainWindow::syncPointerGeometry()
 {
-    if (m_syncingRow || !m_contextToolbar)
+    if (m_syncingRow || !m_contextToolbar || !m_rowOwnsGeometry)
         return;
     m_syncingRow = true;
     const Editor::Placement p = m_editor->placement(Editor::Anchor::TopLeft);
@@ -4475,7 +4476,8 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // meanings, and the spec says which is which.
     if (rowTool != QLatin1String("brush"))
         onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
-    // §7's Fill Type drop-down, where a row has one: the gradient kinds.
+    // §7's Fill Type drop-down, where a row has one: the gradient kinds, and
+    // §7.14's Vector, which is a tile rather than a ramp.
     if (auto *fillType = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")))) {
         connect(fillType, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
             static const QHash<QString, Doc::Paint::Kind> kinds = {
@@ -4485,6 +4487,18 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                     {QStringLiteral("Radial"), Doc::Paint::Radial},
                     {QStringLiteral("Elliptical"), Doc::Paint::Elliptical},
                     {QStringLiteral("Conical"), Doc::Paint::Conical}};
+            if (name.startsWith(QLatin1String("Vector"), Qt::CaseInsensitive)) {
+                // The pattern the Fill tool opens on; the Swatch panel's Vector
+                // gallery is where another one is chosen.
+                if (const Doc::Pattern *tile =
+                            Patterns::byName(Patterns::builtIn(), Patterns::defaultName())) {
+                    ed->setFillPattern(*tile);
+                    setHint(tr("Vector fill — \"%1\"; Scale, Spacing, Rotation and Recolour "
+                               "are on this row")
+                                    .arg(tile->name));
+                }
+                return;
+            }
             for (auto it = kinds.cbegin(); it != kinds.cend(); ++it) {
                 if (name.startsWith(it.key(), Qt::CaseInsensitive)) {
                     ed->setFillGradientKind(it.value());
@@ -4493,6 +4507,68 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
             }
             setHint(tr("Fill Type — \"%1\" is not implemented yet (FEATURE-PARITY §D)").arg(name));
         });
+    }
+
+    // §7.14 #8–#11, the four controls a pattern fill has and a ramp has not.
+    // Each edits only the paints that are already patterns (Editor does that),
+    // so they are harmless on a row whose object is filled with a solid.
+    //
+    // Scoped to the Fill row by name, and that is load-bearing rather than
+    // tidy: `Scale` and `Rotation` are labels the Insert Picture and Crop rows
+    // carry too, and an unscoped lookup wired the *picture's* Scale spin to the
+    // pattern's. Found by theInertPictureControlsAreTheOnesWeSaidTheyAre, which
+    // reads the claimed labels off the bar for exactly this.
+    if (rowTool == QLatin1String("fill")) {
+        // Whether a `spin` row becomes a QSpinBox or a QDoubleSpinBox is the
+        // spec's decision, not this wiring's — Scale and Spacing are whole
+        // percentages, Rotation states tenths of a degree — so this takes
+        // either. Nothing here re-states a range: the builder read it out of
+        // the Values cell, and a second copy would be a second place to be
+        // wrong.
+        const auto patternSpin = [this, bar, ed](const char *label,
+                                                 void (Editor::*setter)(qreal), qreal toValue) {
+            QWidget *w = bar->control(QString::fromUtf8(label));
+            if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+                connect(d, &QDoubleSpinBox::valueChanged, this,
+                        [this, ed, setter, toValue](double v) {
+                            if (m_syncingRow)
+                                return;
+                            (ed->*setter)(v * toValue);
+                        });
+            } else if (auto *i = qobject_cast<QSpinBox *>(w)) {
+                connect(i, &QSpinBox::valueChanged, this,
+                        [this, ed, setter, toValue](int v) {
+                            if (m_syncingRow)
+                                return;
+                            (ed->*setter)(v * toValue);
+                        });
+            }
+        };
+        // The spec's Scale and Spacing are percentages and the model's are
+        // multipliers, so this is a conversion and not a copy — the same shape
+        // the Line Width field has.
+        patternSpin("Scale", &Editor::setFillPatternScale, 0.01);
+        patternSpin("Spacing", &Editor::setFillPatternSpacing, 0.01);
+        patternSpin("Rotation", &Editor::setFillPatternRotation, 1.0);
+
+        const auto recolour = [this, bar](const char *member, void (Editor::*setter)(const QColor &)) {
+            auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Recolour"), QString::fromUtf8(member)));
+            if (!b)
+                return;
+            connect(b, &QAbstractButton::clicked, this, [this, b, setter] {
+                const QColor start = b->property("colour").value<QColor>();
+                const QColor c = QColorDialog::getColor(start.isValid() ? start : Qt::black, this,
+                                                        tr("Pattern colour"),
+                                                        QColorDialog::ShowAlphaChannel);
+                if (!c.isValid())
+                    return;
+                b->setProperty("colour", c);
+                (m_editor->*setter)(c);
+            });
+        };
+        recolour("ink", &Editor::setFillPatternInk);
+        recolour("paper", &Editor::setFillPatternPaper);
     }
 
     // --- the object actions of the Pointer row (§7.1) ---
@@ -4545,7 +4621,14 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         connect(lock, &QAbstractButton::toggled, this,
                 [ed](bool on) { ed->setSelectionLocked(on); });
     }
-    wirePointerGeometry();
+    // Not on the Fill row: its only field of these names is §7.14 #10's
+    // Rotation, which is the *pattern's* angle and not the object's. Wiring
+    // both to one spin box made the object turn when the pattern was meant to,
+    // and the sync below then wrote the object's 0° back over the −45 the user
+    // had just typed.
+    m_rowOwnsGeometry = rowTool != QLatin1String("fill");
+    if (m_rowOwnsGeometry)
+        wirePointerGeometry();
 
     // --- the Node tool (§7.2) ---
 

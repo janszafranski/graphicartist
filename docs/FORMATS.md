@@ -751,7 +751,17 @@ differs from the default, so an unchanged document's bytes are unchanged.
   "stops": [{ "at": 0, "colour": "#3f8ef0" },
             { "at": 1, "colour": "#f09e3f", "alpha": 0.25 }],
   "from": [0.2, 0.3],
-  "to":   [0.85, 0.65]
+  "to":   [0.85, 0.65],
+  // kind "pattern" only — §7.14's Vector fill, §13.11. The tile travels with
+  // the paint, so this is the whole definition and not a reference.
+  "pattern": {
+    "name": "Running Bond", "category": "Brick",
+    "tile": [32, 16],
+    "scale": 1.75, "spacing": 1.25, "rotation": 30,
+    "ink": "#ff204080", "paper": "#fff0e8d0",
+    "elements": [{ "commands": [ ... ], "stroked": true, "width": 1 },
+                 { "commands": [ ... ], "paper": true, "evenOdd": true }]
+  }
 },
 "stroke": {
   "paint": { ... }, "width": 2,
@@ -768,7 +778,10 @@ Two §4 rules carry through:
   fails.
 - An unknown `kind`, arrowhead or alignment reads as the default rather than
   refusing the file. A gradient that arrives with fewer than two stops is not a
-  gradient and degrades to the solid it already carries.
+  gradient and degrades to the solid it already carries, and a pattern that
+  arrives with no elements is not a pattern and does the same — `colour` is
+  what both of them fall back to, which is why a gradient and a pattern both
+  write one.
 
 ### 13.9 SVG, coming in
 
@@ -789,10 +802,102 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-Bitmap, plasma and vector pattern fills; the brush engine behind Line Style's
-Double, Calligraphic, Brush Stroke and Edge Effect; blend modes (the document
-model has no blend field, so the Colour panel's drop-down is inert and says
-so); graphic styles; pressure profiles.
+**Bitmap** and **plasma** fills; Line Style's **Double**, which is two parallel
+strokes and not one brushed one; **blend modes** (the document model has no
+blend field, so the Colour panel's drop-down is inert and says so).
+
+Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
+Edge Effect, graphic styles and pressure profiles have all since landed; §13.11
+and §13.12 describe the pattern half.
+
+### 13.11 A pattern fill carries its tile, a brush stroke carries a name
+
+§7.14's Vector fill type is `Paint::Kind::Pattern`, and the tile it paints is
+**in the paint** (`Doc::Pattern`): a tile extent in tile units, a list of
+`Doc::PatternElement` paths, and §7.14 #8–#11's `scale`, `spacing`, `rotation`,
+`ink` and `paper`.
+
+That is the opposite arrangement from §30's brushes, where `Stroke::brush` is a
+name the library resolves — and the reason is the four knobs. A brush
+definition is shared by every stroke drawn with it and wanted one home; a
+pattern is recoloured, scaled, spaced and rotated *per object*, so a shared
+definition would have been copied on the first edit anyway. Carrying it has
+three consequences worth stating:
+
+- `Paint::brush()` can render a pattern with **nothing else in hand**. The
+  canvas, the swatch grid, the PNG export, the printer and the page thumbnails
+  needed no pattern-specific code at all; `Patterns` is where a tile is copied
+  *from*, and nothing in the renderer asks it anything.
+- A drawing opened by a build whose library has moved on still paints exactly
+  as it was saved. There is no unresolved-name fallback because there is no
+  name to resolve — `Pattern::name` is a label for the panel, like
+  `Node::style`.
+- `Document::patterns` (the Swatch panel's My Patterns) is therefore a
+  *convenience* rather than load-bearing, which is the one place it differs
+  from My Brushes: a file that arrived without it would still be correct, you
+  just could not reach for the tile again from the panel.
+
+Four more rules the implementation rests on:
+
+**Two colours, never more.** A pattern element is painted with the fill's `ink`
+or its `paper` and carries no colour of its own. That is what makes #11's
+Recolour a two-swatch control instead of a palette editor, and it is why
+`Patterns::fromNodes` — g. 106's "patterns from drawn shapes" — is a stated
+*reduction*: the shapes' own colours are dropped and their outlines kept.
+
+**The pitch is `scale` then `spacing`.** `scale` grows the ink and the tile
+together; `spacing` grows only the gap, so a dot screen at 400% spacing is the
+same dot further apart. The content is drawn at its scaled size and centred in
+whatever room the pitch leaves it. Both are clamped to 0.01–10 on the way in,
+so no file can ask for a tile the size of the page.
+
+**The tile is drawn with its eight neighbours.** Geometry that crosses an edge
+has to arrive back on the other side or a 45° hatch exports as a row of dashes.
+Both the raster tile (`Pattern::image`) and the SVG `<pattern>` do this, and
+for the same reason — `<pattern>` clips its content to the tile exactly as an
+image tile does.
+
+**The anchor is the object's local origin, not its bounding box.** A
+box-anchored pattern would slide under the artwork every time a node was
+reshaped, and it would have forced one `<pattern>` element per object in the
+SVG. Anchored at the origin, the node's own transform carries the pattern with
+it for free. `Paint::brush`'s `bounds` argument is unused for a pattern for
+that reason.
+
+### 13.12 A pattern at any zoom, and in every export
+
+`Paint::brush()` takes a second argument, `pixelsPerUnit`, and only a pattern
+reads it: a gradient is resolution-free and a tile is not. The renderer takes
+it off the painter's own matrix rather than being told what it is drawing for,
+so the canvas at 800%, the PNG export at 300dpi, the printer and a 60px page
+thumbnail each get the right tile without the scene walk knowing the
+difference. The tile is clamped to 4096px a side — past that it stops getting
+crisper and starts costing megabytes.
+
+What each format does with one:
+
+| Format | What it gets | Loss |
+| --- | --- | --- |
+| `.jai` | the whole tile and all four knobs | none |
+| PNG / TIFF / print / PDF | re-rendered at the output resolution | none |
+| SVG | one `<pattern>` of **vector** paths, `patternUnits="userSpaceOnUse"` at the origin, rotation as `patternTransform` | none |
+| EPS | the ink colour, with a warning | the tile |
+
+The SVG is the one worth spelling out, because "exports faithfully to SVG" was
+the acceptance test. It is geometry and not a rasterised tile, so it is as
+crisp as the canvas at any size; one def serves every object wearing the same
+pattern at the same settings, which is what the pattern key in `Svg.cpp`
+collapses; and our own `data-pattern-*` note on the element is what lets the
+reader rebuild the tile exactly, inverting the same `placed()` matrix the
+writer applied. A `<pattern>` **another editor wrote** has no tile, scale or
+two colours to recover, so the objects using it are left unfilled and a warning
+names the element — the same answer `gradientUnits="userSpaceOnUse"` gets in
+§13.9, and for the same reason: a wrong-looking fill is worse than a stated
+gap.
+
+EPS is the exception and it is a gap rather than a decision in principle:
+PostScript Level 2 has tiling patterns (`PatternType 1`) that could carry this,
+and this writer does not emit one. It writes the ink colour and says so.
 
 ---
 

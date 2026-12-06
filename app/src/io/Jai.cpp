@@ -39,6 +39,79 @@ QJsonArray transformJson(const QTransform &t)
     return QJsonArray{t.m11(), t.m12(), t.m21(), t.m22(), t.dx(), t.dy()};
 }
 
+// A vector pattern's tile is a command list, and a paint is written long before
+// the path writer below. Declared, not moved: the command writer belongs with
+// the other geometry.
+QJsonArray cmdsJson(const QVector<PathCmd> &cmds);
+QVector<PathCmd> cmdsFrom(const QJsonArray &a);
+
+/** §7.14's vector pattern, FORMATS §13.11. The tile travels with the paint, so
+ *  a drawing opened by a build whose library has moved on still paints exactly
+ *  as it was saved. */
+QJsonObject patternJson(const Doc::Pattern &p)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), p.name);
+    if (!p.category.isEmpty())
+        o.insert(QStringLiteral("category"), p.category);
+    o.insert(QStringLiteral("tile"), QJsonArray{p.tile.width(), p.tile.height()});
+    if (!qFuzzyCompare(p.scale, 1.0))
+        o.insert(QStringLiteral("scale"), p.scale);
+    if (!qFuzzyCompare(p.spacing, 1.0))
+        o.insert(QStringLiteral("spacing"), p.spacing);
+    if (!qFuzzyCompare(p.rotation + 1, 1.0))
+        o.insert(QStringLiteral("rotation"), p.rotation);
+    o.insert(QStringLiteral("ink"), p.ink.name(QColor::HexArgb));
+    o.insert(QStringLiteral("paper"), p.paper.name(QColor::HexArgb));
+
+    QJsonArray elements;
+    for (const PatternElement &e : p.elements) {
+        QJsonObject eo;
+        eo.insert(QStringLiteral("commands"), cmdsJson(e.cmds));
+        if (e.stroked) {
+            eo.insert(QStringLiteral("stroked"), true);
+            eo.insert(QStringLiteral("width"), e.width);
+        }
+        if (e.paper)
+            eo.insert(QStringLiteral("paper"), true);
+        if (e.evenOdd)
+            eo.insert(QStringLiteral("evenOdd"), true);
+        elements.append(eo);
+    }
+    o.insert(QStringLiteral("elements"), elements);
+    return o;
+}
+
+Doc::Pattern patternFrom(const QJsonObject &o)
+{
+    Doc::Pattern p;
+    p.name = o.value(QStringLiteral("name")).toString();
+    p.category = o.value(QStringLiteral("category")).toString();
+    const QJsonArray tile = o.value(QStringLiteral("tile")).toArray();
+    if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+        p.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+    p.scale = o.value(QStringLiteral("scale")).toDouble(1.0);
+    p.spacing = o.value(QStringLiteral("spacing")).toDouble(1.0);
+    p.rotation = o.value(QStringLiteral("rotation")).toDouble(0.0);
+    if (const QColor c(o.value(QStringLiteral("ink")).toString()); c.isValid())
+        p.ink = c;
+    if (const QColor c(o.value(QStringLiteral("paper")).toString()); c.isValid())
+        p.paper = c;
+    for (const QJsonValue &v : o.value(QStringLiteral("elements")).toArray()) {
+        const QJsonObject eo = v.toObject();
+        PatternElement e;
+        e.cmds = cmdsFrom(eo.value(QStringLiteral("commands")).toArray());
+        if (e.cmds.isEmpty())
+            continue;
+        e.stroked = eo.value(QStringLiteral("stroked")).toBool(false);
+        e.width = eo.value(QStringLiteral("width")).toDouble(1.0);
+        e.paper = eo.value(QStringLiteral("paper")).toBool(false);
+        e.evenOdd = eo.value(QStringLiteral("evenOdd")).toBool(false);
+        p.elements.push_back(e);
+    }
+    return p;
+}
+
 QTransform transformFrom(const QJsonValue &v)
 {
     const QJsonArray a = v.toArray();
@@ -60,6 +133,10 @@ QJsonObject paintJson(const Paint &p)
     o.insert(QStringLiteral("colour"), p.effective().name(QColor::HexRgb));
     if (!qFuzzyCompare(p.alpha, 1.0))
         o.insert(QStringLiteral("alpha"), p.alpha);
+    if (p.isPattern()) {
+        o.insert(QStringLiteral("pattern"), patternJson(p.pat));
+        return o;
+    }
     if (!p.isGradient())
         return o;
 
@@ -103,6 +180,15 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
     if (!p.colour.isValid())
         p.colour = Qt::black;
     p.alpha = o.value(QStringLiteral("alpha")).toDouble(1.0);
+    if (p.isPattern()) {
+        p.pat = patternFrom(o.value(QStringLiteral("pattern")).toObject());
+        // A pattern with no tile is not a pattern. Degrade to the solid it
+        // already carries rather than painting a blank — the same §4 rule a
+        // gradient with one stop follows.
+        if (p.pat.elements.isEmpty())
+            p.kind = Paint::Solid;
+        return p;
+    }
     if (!p.isGradient())
         return p;
 
@@ -1092,6 +1178,15 @@ QJsonObject documentJson(const Document &d)
         }
         o.insert(QStringLiteral("brushes"), brushes);
     }
+    // The Swatch panel's My Patterns. A convenience rather than load-bearing —
+    // a pattern fill carries its own tile — so a file written without this
+    // still paints right; it is carried for the same reason My Brushes is.
+    if (!d.patterns.isEmpty()) {
+        QJsonArray patterns;
+        for (const Doc::Pattern &p : d.patterns)
+            patterns.append(patternJson(p));
+        o.insert(QStringLiteral("patterns"), patterns);
+    }
     // §C's My Designs. A design is a whole object, so its artwork goes through
     // the same `nodeJson` every object on a page does — which is what makes a
     // design able to hold anything a drawing can, effects and groups included,
@@ -1393,6 +1488,13 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         b.bristles = bo.value(QStringLiteral("bristles")).toInt(1);
         b.seed = bo.value(QStringLiteral("seed")).toInt(1);
         d.brushes.push_back(b);
+    }
+    for (const QJsonValue &pv : o.value(QStringLiteral("patterns")).toArray()) {
+        Doc::Pattern p = patternFrom(pv.toObject());
+        if (p.name.isEmpty() || p.elements.isEmpty())
+            continue;
+        p.category = QStringLiteral("My Patterns");
+        d.patterns.push_back(p);
     }
     for (const QJsonValue &dv : o.value(QStringLiteral("designs")).toArray()) {
         const QJsonObject dobj = dv.toObject();

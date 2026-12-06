@@ -700,6 +700,11 @@ private:
     QString m_tool;
     QString m_overlay; // §8: the overlay the row was last built with
     bool m_syncingRow = false; // guards the Pointer row's own fields
+    /** Whether the row showing owns X/Y/W/H/Rotation/Shear as the *object's*
+     *  geometry. The Fill row does not: §7.14 #10's Rotation is the pattern's,
+     *  and a sync that wrote the object's angle into it turned the object and
+     *  then told the field it had not moved. */
+    bool m_rowOwnsGeometry = true;
     QMap<QString, QToolButton *> m_toolButtons;
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id

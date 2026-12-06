@@ -88,6 +88,19 @@ QString paintKey(const Paint &p)
                      num(p.to.y())};
     for (const Stop &s : p.stops)
         bits << num(s.at) << s.colour.name(QColor::HexRgb) << num(s.alpha);
+    if (p.isPattern()) {
+        // A pattern's identity is its tile *and* its four knobs: a brick at
+        // 200% and the same brick at 100% are two `<pattern>` elements, and
+        // two objects wearing the same brick at the same settings are one.
+        bits << p.pat.name << num(p.pat.scale) << num(p.pat.spacing) << num(p.pat.rotation)
+             << p.pat.ink.name(QColor::HexArgb) << p.pat.paper.name(QColor::HexArgb)
+             << num(p.pat.tile.width()) << num(p.pat.tile.height()) << num(p.alpha);
+        for (const PatternElement &e : p.pat.elements) {
+            bits << (e.stroked ? QStringLiteral("s") : QStringLiteral("f")) << num(e.width)
+                 << (e.paper ? QStringLiteral("p") : QStringLiteral("i"))
+                 << pathData(e.cmds).remove(QLatin1Char(' '));
+        }
+    }
     return bits.join(QLatin1Char('|'));
 }
 
@@ -122,6 +135,8 @@ struct Defs
     QMap<QString, bool> arrowStarts;
     QMap<QString, QString> filterIds;              // stack key -> "fx1"
     QMap<QString, QVector<Fx::Effect>> filters;    // id -> the stack
+    QMap<QString, QString> patternIds;             // paintKey -> "pat1"
+    QMap<QString, Paint> patterns;                 // id -> the paint
 
     QString gradient(const Paint &p)
     {
@@ -132,6 +147,17 @@ struct Defs
             gradients.insert(id, p);
         }
         return gradientIds.value(key);
+    }
+
+    QString pattern(const Paint &p)
+    {
+        const QString key = paintKey(p);
+        if (!patternIds.contains(key)) {
+            const QString id = QStringLiteral("pat%1").arg(patternIds.size() + 1);
+            patternIds.insert(key, id);
+            patterns.insert(id, p);
+        }
+        return patternIds.value(key);
     }
 
     QString filter(const QVector<Fx::Effect> &stack)
@@ -179,10 +205,14 @@ void collectDefs(const Node &n, Defs *defs)
     }
     if (n.fill.isGradient() && n.type != NodeType::Line)
         defs->gradient(n.fill);
+    if (n.fill.isPattern() && n.type != NodeType::Line)
+        defs->pattern(n.fill);
     if (n.stroke.paint.kind == Paint::None)
         return;
     if (n.stroke.paint.isGradient())
         defs->gradient(n.stroke.paint);
+    if (n.stroke.paint.isPattern())
+        defs->pattern(n.stroke.paint);
     const QColor head = n.stroke.paint.effective();
     if (n.stroke.startArrow != Arrow::None)
         defs->arrow(n.stroke.startArrow, head, true);
@@ -219,6 +249,116 @@ void writeGradient(QXmlStreamWriter *w, const QString &id, const Paint &p)
         if (!qFuzzyCompare(s.alpha, 1.0))
             w->writeAttribute(QStringLiteral("stop-opacity"), num(s.alpha));
         w->writeEndElement();
+    }
+    w->writeEndElement();
+}
+
+/** §7.14's vector pattern as one SVG `<pattern>` — geometry, not a raster, so
+ *  the export is as crisp as the canvas at any size (FORMATS §13.12).
+ *
+ *  `patternUnits="userSpaceOnUse"` at x=0,y=0 is exactly what `Paint::brush`
+ *  does: the tile is anchored to the object's own local origin, so the node's
+ *  `transform` attribute carries the pattern with the object for free and one
+ *  def serves every object wearing the same pattern.
+ *
+ *  The element set is written over the eight neighbouring tile positions as
+ *  well as its own, for the same reason the raster tile is drawn that way —
+ *  `<pattern>` clips its content to the tile, so a 45° hatch written once
+ *  would export as a row of dashes. */
+void writePattern(QXmlStreamWriter *w, const QString &id, const Paint &paint)
+{
+    const Doc::Pattern &pat = paint.pat;
+    const QSizeF step = pat.pitch();
+    const auto fold = [a = qBound(0.0, paint.alpha, 1.0)](const QColor &c) {
+        return qBound(0.0, c.alphaF() * a, 1.0);
+    };
+
+    w->writeStartElement(QStringLiteral("pattern"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    w->writeAttribute(QStringLiteral("patternUnits"), QStringLiteral("userSpaceOnUse"));
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("width"), num(step.width()));
+    w->writeAttribute(QStringLiteral("height"), num(step.height()));
+    if (!qFuzzyCompare(pat.rotation + 1, 1.0)) {
+        w->writeAttribute(QStringLiteral("patternTransform"),
+                          QStringLiteral("rotate(%1)").arg(num(pat.rotation)));
+    }
+    // Enough to rebuild the paint on the way back in, beside the geometry that
+    // any other renderer reads. The same trick `data-kind` plays for a conical
+    // gradient and `data-arrow` for an arrowhead.
+    w->writeAttribute(QStringLiteral("data-pattern"), pat.name);
+    w->writeAttribute(QStringLiteral("data-pattern-tile"),
+                      QStringLiteral("%1 %2").arg(num(pat.tile.width()), num(pat.tile.height())));
+    w->writeAttribute(QStringLiteral("data-pattern-scale"), num(pat.scale));
+    w->writeAttribute(QStringLiteral("data-pattern-spacing"), num(pat.spacing));
+    w->writeAttribute(QStringLiteral("data-pattern-rotation"), num(pat.rotation));
+    w->writeAttribute(QStringLiteral("data-pattern-ink"), pat.ink.name(QColor::HexArgb));
+    w->writeAttribute(QStringLiteral("data-pattern-paper"), pat.paper.name(QColor::HexArgb));
+
+    if (pat.paper.alpha() > 0) {
+        w->writeStartElement(QStringLiteral("rect"));
+        w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+        w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+        w->writeAttribute(QStringLiteral("width"), num(step.width()));
+        w->writeAttribute(QStringLiteral("height"), num(step.height()));
+        w->writeAttribute(QStringLiteral("fill"), pat.paper.name(QColor::HexRgb));
+        if (!qFuzzyCompare(fold(pat.paper) + 1, 2.0))
+            w->writeAttribute(QStringLiteral("fill-opacity"), num(fold(pat.paper)));
+        w->writeEndElement();
+    }
+
+    const QVector<PatternElement> items = pat.placed();
+    // The tile's own cell first and labelled, so our own reader can find the
+    // one copy of the geometry among the eight that are only there to stop
+    // `<pattern>` clipping the edges.
+    QVector<QPoint> cells{QPoint(0, 0)};
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx != 0 || dy != 0)
+                cells.push_back(QPoint(dx, dy));
+        }
+    }
+    for (const QPoint &cell : cells) {
+        const int dx = cell.x();
+        const int dy = cell.y();
+        {
+            if (items.isEmpty())
+                break;
+            w->writeStartElement(QStringLiteral("g"));
+            if (dx == 0 && dy == 0) {
+                w->writeAttribute(QStringLiteral("data-pattern-cell"),
+                                  QStringLiteral("origin"));
+            } else {
+                w->writeAttribute(QStringLiteral("transform"),
+                                  QStringLiteral("translate(%1,%2)")
+                                          .arg(num(dx * step.width()), num(dy * step.height())));
+            }
+            for (const PatternElement &e : items) {
+                const QColor c = e.paper ? pat.paper : pat.ink;
+                if (c.alpha() == 0)
+                    continue;
+                w->writeStartElement(QStringLiteral("path"));
+                w->writeAttribute(QStringLiteral("d"), pathData(e.cmds));
+                if (e.stroked) {
+                    w->writeAttribute(QStringLiteral("fill"), QStringLiteral("none"));
+                    w->writeAttribute(QStringLiteral("stroke"), c.name(QColor::HexRgb));
+                    w->writeAttribute(QStringLiteral("stroke-width"), num(qMax(0.01, e.width)));
+                    w->writeAttribute(QStringLiteral("stroke-linecap"), QStringLiteral("round"));
+                    w->writeAttribute(QStringLiteral("stroke-linejoin"), QStringLiteral("round"));
+                    if (!qFuzzyCompare(fold(c) + 1, 2.0))
+                        w->writeAttribute(QStringLiteral("stroke-opacity"), num(fold(c)));
+                } else {
+                    w->writeAttribute(QStringLiteral("fill"), c.name(QColor::HexRgb));
+                    if (e.evenOdd)
+                        w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
+                    if (!qFuzzyCompare(fold(c) + 1, 2.0))
+                        w->writeAttribute(QStringLiteral("fill-opacity"), num(fold(c)));
+                }
+                w->writeEndElement();
+            }
+            w->writeEndElement();
+        }
     }
     w->writeEndElement();
 }
@@ -263,6 +403,8 @@ QString paintRef(const Paint &p, Defs *defs)
 {
     if (p.isGradient())
         return QStringLiteral("url(#%1)").arg(defs->gradient(p));
+    if (p.isPattern())
+        return QStringLiteral("url(#%1)").arg(defs->pattern(p));
     return p.colour.name(QColor::HexRgb);
 }
 
@@ -1018,6 +1160,125 @@ struct GradRec
     QVector<Stop> stops;
 };
 
+/** §7.14 vector patterns, by id — the `<pattern>` elements our own writer
+ *  produced (FORMATS §13.12).
+ *
+ *  A pass of its own for the same reason the gradients are: a `fill` can point
+ *  at a `<pattern>` that appears later in the file. Only patterns carrying our
+ *  `data-pattern-*` note are rebuilt; a `<pattern>` from another editor has no
+ *  tile, scale or recolour to recover and is reported rather than guessed at,
+ *  exactly as a user-space gradient axis is. */
+QMap<QString, Paint> readPatterns(const QByteArray &bytes, QStringList *warnings)
+{
+    QMap<QString, Paint> out;
+    QXmlStreamReader r(bytes);
+    while (!r.atEnd()) {
+        r.readNext();
+        if (!r.isStartElement() || r.name() != QLatin1String("pattern"))
+            continue;
+
+        const QXmlStreamAttributes at = r.attributes();
+        const QString id = at.value(QStringLiteral("id")).toString();
+        const bool ours = at.hasAttribute(QStringLiteral("data-pattern-tile"));
+
+        Doc::Pattern pat;
+        pat.name = at.value(QStringLiteral("data-pattern")).toString();
+        const QStringList tile = at.value(QStringLiteral("data-pattern-tile"))
+                                         .toString()
+                                         .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+            pat.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+        pat.scale = at.value(QStringLiteral("data-pattern-scale")).toString().toDouble();
+        pat.spacing = at.value(QStringLiteral("data-pattern-spacing")).toString().toDouble();
+        pat.rotation = at.value(QStringLiteral("data-pattern-rotation")).toString().toDouble();
+        if (pat.scale <= 0)
+            pat.scale = 1.0;
+        if (pat.spacing <= 0)
+            pat.spacing = 1.0;
+        if (const QColor c(at.value(QStringLiteral("data-pattern-ink")).toString()); c.isValid())
+            pat.ink = c;
+        if (const QColor c(at.value(QStringLiteral("data-pattern-paper")).toString()); c.isValid())
+            pat.paper = c;
+
+        // `placed()` scaled the geometry and centred it in the pitch on the way
+        // out; the same matrix inverted takes it back to tile units, so what
+        // comes in is the tile that went out rather than a tile at the size it
+        // happened to be exported at.
+        const qreal s = qBound(0.01, pat.scale, 10.0);
+        const QSizeF step = pat.pitch();
+        const QTransform place = QTransform::fromScale(s, s)
+                * QTransform::fromTranslate((step.width() - pat.tile.width() * s) / 2.0,
+                                            (step.height() - pat.tile.height() * s) / 2.0);
+        const QTransform back = place.inverted();
+
+        bool inOrigin = false;
+        int depth = 0;
+        while (!r.atEnd()) {
+            r.readNext();
+            if (r.isEndElement()) {
+                if (r.name() == QLatin1String("pattern"))
+                    break;
+                if (r.name() == QLatin1String("g") && depth-- == 1)
+                    inOrigin = false;
+                continue;
+            }
+            if (!r.isStartElement())
+                continue;
+            if (r.name() == QLatin1String("g")) {
+                ++depth;
+                if (depth == 1) {
+                    inOrigin = r.attributes().value(QStringLiteral("data-pattern-cell"))
+                            == QLatin1String("origin");
+                }
+                continue;
+            }
+            if (!inOrigin || r.name() != QLatin1String("path"))
+                continue;
+            const QXmlStreamAttributes pa = r.attributes();
+            PatternElement e;
+            e.cmds = parsePathData(pa.value(QStringLiteral("d")).toString(), nullptr);
+            if (e.cmds.isEmpty())
+                continue;
+            const QString strokeAttr = pa.value(QStringLiteral("stroke")).toString();
+            e.stroked = !strokeAttr.isEmpty() && strokeAttr != QLatin1String("none");
+            if (e.stroked) {
+                e.width = pa.value(QStringLiteral("stroke-width")).toString().toDouble() / s;
+                if (e.width <= 0)
+                    e.width = 1.0;
+            }
+            e.evenOdd = pa.value(QStringLiteral("fill-rule")) == QLatin1String("evenodd");
+            // Which of the fill's two colours this element wore. Written as the
+            // colour itself, so it is read back by comparison rather than by a
+            // flag nothing else would understand.
+            const QString worn = e.stroked ? strokeAttr
+                                           : pa.value(QStringLiteral("fill")).toString();
+            e.paper = QColor(worn).isValid()
+                    && QColor(worn).rgb() == pat.paper.rgb()
+                    && pat.paper.rgb() != pat.ink.rgb();
+            for (PathCmd &c : e.cmds) {
+                c.c1 = back.map(c.c1);
+                c.c2 = back.map(c.c2);
+                c.p = back.map(c.p);
+            }
+            pat.elements.push_back(e);
+        }
+
+        if (id.isEmpty())
+            continue;
+        if (!ours || pat.elements.isEmpty()) {
+            if (warnings) {
+                *warnings << QStringLiteral("pattern #%1 is not one this build wrote and its "
+                                            "tile could not be recovered; the objects using it "
+                                            "were left unfilled")
+                                     .arg(id);
+            }
+            continue;
+        }
+        out.insert(id, Paint::pattern(pat));
+    }
+    return out;
+}
+
 /** Gradient definitions, by id.
  *
  *  A gradient can be referenced before the `<defs>` that holds it, and it can
@@ -1449,11 +1710,13 @@ QByteArray write(const Document &d, QStringList *warnings)
         for (const Node &n : l.children)
             collectDefs(n, &defs);
     }
-    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty()
-        || !defs.filters.isEmpty()) {
+    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty() || !defs.filters.isEmpty()
+        || !defs.patterns.isEmpty()) {
         w.writeStartElement(QStringLiteral("defs"));
         for (auto it = defs.gradients.cbegin(); it != defs.gradients.cend(); ++it)
             writeGradient(&w, it.key(), it.value());
+        for (auto it = defs.patterns.cbegin(); it != defs.patterns.cend(); ++it)
+            writePattern(&w, it.key(), it.value());
         for (auto it = defs.arrowShapes.cbegin(); it != defs.arrowShapes.cend(); ++it) {
             writeMarker(&w, it.key(), it.value(), defs.arrowColours.value(it.key()),
                         defs.arrowStarts.value(it.key()));
@@ -1510,7 +1773,12 @@ bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *w
 {
     // Two passes over the bytes before the walk: a reference can point forwards
     // and a gradient can inherit from another one.
-    const QMap<QString, Paint> gradients = readGradients(bytes, warnings);
+    // One map of paints by id. A `fill` does not care whether the thing it
+    // points at was a ramp or a tile, so neither does the lookup.
+    QMap<QString, Paint> gradients = readGradients(bytes, warnings);
+    const QMap<QString, Paint> readPats = readPatterns(bytes, warnings);
+    for (auto it = readPats.cbegin(); it != readPats.cend(); ++it)
+        gradients.insert(it.key(), it.value());
     const QMap<QString, Arrow> markers = readMarkers(bytes, warnings);
 
     QXmlStreamReader r(bytes);

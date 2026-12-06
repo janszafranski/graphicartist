@@ -90,6 +90,9 @@ private:
     void noteRecent(const QColor &c);
     void rebuildSwatchGrid();
     void rebuildMyPalette();
+    /** Refill the Swatch panel's Palette drop-down for whichever Category
+     *  radio is up: the colour palettes, or §7.14's pattern categories. */
+    void fillSwatchPalettes();
     /** The Styles gallery for the current category and subcategory, built from
      *  the library plus the document's own My Styles. */
     void rebuildStyleGallery();
@@ -115,6 +118,10 @@ private:
     bool m_linked = false;
     QString m_swatchCategory = QStringLiteral("Solid");
     QString m_palette = QStringLiteral("Document Palette");
+    /** Which pattern category the Vector swatch gallery is showing. Its own
+     *  field and not `m_palette`, so switching back to Solid returns to the
+     *  palette that was up rather than to a pattern category's name. */
+    QString m_patternCategory = QStringLiteral("Hatch");
     QVector<QColor> m_recent;
     QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
     QColor m_picked = QColor(0x3f, 0x8e, 0xf0);

@@ -2,6 +2,7 @@
 
 #include "Blend.h"
 #include "Gallery.h"
+#include "Patterns.h"
 #include "Stencils.h"
 #include "Raster.h"
 #include "Styles.h"
@@ -2272,6 +2273,116 @@ void Editor::setFillGradientAxis(QPointF from, QPointF to)
                        n.fill.from = from;
                        n.fill.to = to;
                    });
+}
+
+void Editor::setFillPattern(const Doc::Pattern &tile)
+{
+    if (tile.elements.isEmpty())
+        return;
+    styleSelection(tr("Pattern fill"), QString(),
+                   [&tile](Node &n) { n.fill = n.fill.asPattern(tile); });
+}
+
+namespace {
+/** The four knobs share this: only a paint that is already a pattern has one
+ *  to turn, and the merge key gives a spin box's whole drag one undo entry. */
+void tweakPattern(Node &n, const std::function<void(Doc::Pattern &)> &fn)
+{
+    if (!n.fill.isPattern())
+        return;
+    fn(n.fill.pat);
+    n.fill.colour = n.fill.pat.ink;
+}
+} // namespace
+
+void Editor::setFillPatternScale(qreal scale)
+{
+    const qreal v = qBound(0.01, scale, 10.0);
+    styleSelection(tr("Pattern scale"), QStringLiteral("pattern-scale"), [v](Node &n) {
+        tweakPattern(n, [v](Doc::Pattern &p) { p.scale = v; });
+    });
+}
+
+void Editor::setFillPatternSpacing(qreal spacing)
+{
+    const qreal v = qBound(0.01, spacing, 10.0);
+    styleSelection(tr("Pattern spacing"), QStringLiteral("pattern-spacing"), [v](Node &n) {
+        tweakPattern(n, [v](Doc::Pattern &p) { p.spacing = v; });
+    });
+}
+
+void Editor::setFillPatternRotation(qreal degrees)
+{
+    const qreal v = qBound(-180.0, degrees, 180.0);
+    styleSelection(tr("Pattern rotation"), QStringLiteral("pattern-rotation"), [v](Node &n) {
+        tweakPattern(n, [v](Doc::Pattern &p) { p.rotation = v; });
+    });
+}
+
+void Editor::setFillPatternInk(const QColor &c)
+{
+    if (!c.isValid())
+        return;
+    styleSelection(tr("Pattern ink"), QString(), [c](Node &n) {
+        tweakPattern(n, [c](Doc::Pattern &p) { p.ink = c; });
+    });
+}
+
+void Editor::setFillPatternPaper(const QColor &c)
+{
+    if (!c.isValid())
+        return;
+    styleSelection(tr("Pattern paper"), QString(), [c](Node &n) {
+        tweakPattern(n, [c](Doc::Pattern &p) { p.paper = c; });
+    });
+}
+
+bool Editor::addPatternFromSelection(const QString &name)
+{
+    if (name.isEmpty())
+        return false;
+    QVector<Node> chosen;
+    for (int id : m_state.selection) {
+        if (const Node *n = find(m_state.doc, id)) {
+            // World space, like a design's: a pattern made from objects inside
+            // a scaled group has to tile at the proportions it looked.
+            Node copy = *n;
+            copy.t = worldTransform(m_state.doc, id);
+            chosen.push_back(copy);
+        }
+    }
+    const Doc::Pattern def = Patterns::fromNodes(chosen, name);
+    if (def.name != name || def.elements.isEmpty())
+        return false;
+    addPattern(def);
+    return true;
+}
+
+void Editor::addPattern(const Doc::Pattern &def)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(tr("Add Pattern"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.patterns.size(); ++i) {
+            if (d.patterns.at(i).name == def.name) {
+                d.patterns[i] = def;
+                return;
+            }
+        }
+        d.patterns.push_back(def);
+    });
+}
+
+void Editor::deletePattern(const QString &name)
+{
+    apply(tr("Delete Pattern"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.patterns.size(); ++i) {
+            if (d.patterns.at(i).name == name) {
+                d.patterns.remove(i);
+                return;
+            }
+        }
+    });
 }
 
 void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAlpha)

@@ -58,11 +58,26 @@ QRectF paintedExtent(QPainter *p)
     return extent.isEmpty() ? QRectF() : extent.adjusted(-1, -1, 1, 1);
 }
 
-QPen penFor(const Node &n, const QRectF &bounds)
+/** How many device pixels one of @a p's current logical units is about to
+ *  become — what a vector pattern's tile has to be rendered at
+ *  (`Doc::Pattern::image`).
+ *
+ *  Read off the painter's own matrix rather than passed down from the
+ *  viewport, so the canvas at 800%, the PNG export at 300dpi, the printer and
+ *  a 60px page thumbnail each get the right answer without the renderer being
+ *  told what it is drawing for. Every other paint is resolution-free and
+ *  ignores it. */
+qreal pixelsPerUnit(const QPainter *p)
+{
+    const QTransform m = p->combinedTransform();
+    return qMax(0.05, std::hypot(m.m11(), m.m12()));
+}
+
+QPen penFor(const Node &n, const QRectF &bounds, qreal ppu)
 {
     if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline))
         return QPen(Qt::NoPen);
-    QPen pen(n.stroke.paint.brush(bounds), n.stroke.width);
+    QPen pen(n.stroke.paint.brush(bounds, ppu), n.stroke.width);
     // A hairline is one device pixel whatever the zoom, which is Qt's cosmetic
     // pen — not a very thin scaled one, and not the same as width 0 either way.
     pen.setWidthF(n.stroke.hairline ? 0 : n.stroke.width);
@@ -102,7 +117,7 @@ void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
         return;
     p->save();
     p->setPen(Qt::NoPen);
-    p->setBrush(n.stroke.paint.brush(bounds));
+    p->setBrush(n.stroke.paint.brush(bounds, pixelsPerUnit(p)));
     p->drawPath(heads);
     p->restore();
 }
@@ -331,9 +346,14 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // The fill goes down first and unclipped: an inside-aligned stroke must not
     // take the fill with it. Glyphs are filled by exactly this code, which is
     // what gets text a gradient fill for free.
+    // A pattern tile is the one paint whose rendering depends on the zoom, so
+    // the scale the painter is about to apply is measured once here and handed
+    // to every paint below it.
+    const qreal ppu = pixelsPerUnit(p);
+
     if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
         p->setPen(Qt::NoPen);
-        p->setBrush(n.fill.brush(bounds));
+        p->setBrush(n.fill.brush(bounds, ppu));
         p->drawPath(shape);
     }
 
@@ -358,12 +378,12 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     if (!ink.isEmpty()) {
         p->save();
         p->setPen(Qt::NoPen);
-        p->setBrush(n.stroke.paint.brush(bounds));
+        p->setBrush(n.stroke.paint.brush(bounds, ppu));
         p->drawPath(ink);
         p->restore();
     }
 
-    const QPen pen = ink.isEmpty() ? penFor(n, bounds) : QPen(Qt::NoPen);
+    const QPen pen = ink.isEmpty() ? penFor(n, bounds, ppu) : QPen(Qt::NoPen);
     if (pen.style() != Qt::NoPen) {
         p->save();
         const bool clipped = clipForAlign(p, n, shape);
