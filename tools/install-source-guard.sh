@@ -20,8 +20,14 @@
 #
 #   the guard    an install refuses when the tree it is installing from is not
 #                a descendant of the repository's `main` — i.e. when `main`
-#                holds commits this build does not. `--force` is the escape
-#                for a deliberate one-off, and it is recorded as one.
+#                holds commits this build does not — and, when it is shown the
+#                payload directory, when that tree does not carry the commit
+#                already installed there either. The second question is the one
+#                `main` cannot answer: two sibling branches each a single
+#                commit ahead of `main` both pass the first, and installing
+#                either takes the other's work off the machine (JAN-412).
+#                `--force` is the escape for a deliberate one-off, and it is
+#                recorded as one.
 #   the stamp    the commit installed is written beside the payload, as
 #                `.installed-from`, so "what is actually on this machine" stops
 #                being unanswerable.
@@ -53,7 +59,7 @@
 # to a caller that cannot source bash — `cmake --install`, which reaches it
 # through `install(CODE)`:
 #
-#   bash install-source-guard.sh --guard  <source dir>
+#   bash install-source-guard.sh --guard  <source dir> [payload dir...]
 #   bash install-source-guard.sh --record <source dir> <payload dir>
 #   bash install-source-guard.sh --describe <source dir>
 
@@ -136,22 +142,186 @@ _isg_reference_commits() { # _isg_reference_commits <source dir>
         refs/heads/main refs/remotes/origin/main 2>/dev/null || true
 }
 
-#: Refuse to install a tree that `main` has commits beyond. Prints what is
-#: missing and what to do about it, then exits 1.
+#: Refuse to install over a payload whose own commit this tree does not carry.
+#: Prints what would be lost and what to do about it, then exits 1.
+#:
+#: This is the question `main` cannot answer, and the reason JAN-412 exists.
+#: Measured on JAN-366: `~/.local/bin/pagedesigner` was installed at 22:08 from
+#: `jan-369-sizing-readout`, which was `main` + one unlanded commit — 1 ahead,
+#: 0 behind. `jan-351-hairline-scrollbars` was also `main` + one, also 0
+#: behind, so it passed the check above with nothing to say; installing it
+#: would have taken JAN-369's sizing readout off the machine, off a card
+#: already marked `done`. Two siblings each 1 ahead are both descendants of
+#: `main` and neither is a descendant of the other, so branch topology against
+#: `main` is structurally blind to the pair. Only the artifact knows: the stamp
+#: beside the payload names the commit that is actually installed, and that is
+#: the commit this tree has to carry.
+#:
+#: Silent when there is nothing to compare — no payload, no stamp, or the
+#: stamped commit is already an ancestor of this tree (a routine upgrade, which
+#: is most installs).
+#:
+#: Reports rather than refuses, deliberately, in the two cases it cannot
+#: evaluate:
+#:
+#:   no stamp    every install already on this machine predates the stamp, so
+#:               refusing here would refuse the first install of the fix that
+#:               introduces it. _isg_unstamped_report() compares content
+#:               instead, which is a hint and not a proof.
+#:   not ours    a commit this repository does not have at all — a payload from
+#:               Jan's own clone (JAN-315), or from a branch since rewritten or
+#:               deleted. Unprovable either way, and the guard's own scar is
+#:               that one that cries wolf gets forced past and then is not a
+#:               guard.
+_isg_guard_against_installed() { # _isg_guard_against_installed <source dir> <payload dir>
+    local src="$1" payload="$2" installed branch state ahead
+
+    [ -d "$payload" ] || return 0
+    installed="$(install_source_stamp_field "$payload" commit)"
+    if [ -z "$installed" ]; then
+        _isg_unstamped_report "$src" "$payload"
+        return 0
+    fi
+
+    [ "$installed" = "$ISG_COMMIT" ] && return 0
+    git -C "$src" merge-base --is-ancestor "$installed" "$ISG_COMMIT" 2>/dev/null && return 0
+
+    branch="$(install_source_stamp_field "$payload" branch)"
+    state="$(install_source_stamp_field "$payload" state)"
+
+    if ! git -C "$src" rev-parse --verify --quiet "$installed^{commit}" >/dev/null 2>&1; then
+        _isg_warn "What is installed came from $installed (${branch:-unknown branch}), which is not"
+        _isg_warn "a commit in this repository, so whether this tree carries it cannot be checked."
+        _isg_warn "Installing anyway. If that payload came from another clone, land its work here first."
+        return 0
+    fi
+
+    ahead="$(git -C "$src" rev-list --count "$ISG_COMMIT..$installed" 2>/dev/null || echo '?')"
+    _isg_warn "This tree does not carry what is already installed."
+    _isg_warn ""
+    _isg_warn "  installing from   ${ISG_BRANCH:-(detached)} at ${ISG_COMMIT:0:7}"
+    _isg_warn "  already installed ${branch:-(detached)} at ${installed:0:7}${state:+, $state}"
+    _isg_warn "  $ahead commit(s) only the installed build has:"
+    _isg_warn ""
+    local row shown=0
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        if [ "$shown" -ge 10 ]; then
+            _isg_warn "      ...and $((ahead - 10)) more"
+            break
+        fi
+        _isg_warn "      $row"
+        shown=$((shown + 1))
+    done <<EOF
+$(git -C "$src" log --oneline --no-decorate "$ISG_COMMIT..$installed" 2>/dev/null)
+EOF
+    _isg_warn ""
+    _isg_warn "Both branches carry everything main carries, so the main check above had nothing"
+    _isg_warn "to say — and installing this would still take those commits off this machine."
+    _isg_warn "That is JAN-412, and it is why this stopped."
+    _isg_warn ""
+    _isg_warn "Land it first — the path JAN-366 took by hand:"
+    _isg_warn "  git log --oneline ${ISG_COMMIT:0:7}..${installed:0:7}   # what is only in the installed build"
+    _isg_warn "  git merge ${branch:-${installed:0:7}}   # bring it into this branch, move \`main\` to the"
+    _isg_warn "                      # merge, and install from there"
+    _isg_warn ""
+    _isg_warn "Or install this tree deliberately, and have the stamp say so:"
+    _isg_warn "  install.sh --force   — or INSTALL_SOURCE_GUARD_FORCE=1 for \`cmake --install\`"
+    _isg_die  "refusing to install ${ISG_BRANCH:-this tree} over a build this tree does not carry."
+}
+
+#: Say what can be said about a payload with no stamp: when it was installed,
+#: and whether its files match what this tree would install. Echoes nothing
+#: that would read as a refusal, and never exits.
+#:
+#: Content, not topology, because there is no commit to do topology with. The
+#: comparison is deliberately conservative: it indexes this checkout's TRACKED
+#: files by basename and only compares a payload file whose basename occurs
+#: exactly once in the index, so an ambiguous match (`main.py`, which seven
+#: applications here each have) is counted as not comparable rather than
+#: guessed at. A Qt payload is built binaries with no counterpart in the source
+#: tree at all, so it compares nothing and says so in one line rather than
+#: implying the install is unexamined.
+_isg_unstamped_report() { # _isg_unstamped_report <source dir> <payload dir>
+    local src="$1" payload="$2" installed_at same=0 differ=0 uncomparable=0
+    local rel base path hits
+
+    installed_at="$(find "$payload" -type f -newer "$payload" -printf '%TY-%Tm-%Td %TH:%TM\n' 2>/dev/null \
+        | sort -r | head -1)"
+    [ -n "$installed_at" ] || installed_at="$(date -r "$payload" '+%Y-%m-%d %H:%M' 2>/dev/null)"
+
+    local index
+    index="$(git -C "$src" ls-files 2>/dev/null)" || index=""
+
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        [ "$rel" = "$ISG_STAMP_NAME" ] && continue
+        base="${rel##*/}"
+        hits="$(printf '%s\n' "$index" | grep -c "/${base}\$\\|^${base}\$" 2>/dev/null || true)"
+        if [ "${hits:-0}" != 1 ]; then
+            uncomparable=$((uncomparable + 1))
+            continue
+        fi
+        path="$(printf '%s\n' "$index" | grep -m1 "/${base}\$\\|^${base}\$")"
+        if cmp -s "$payload/$rel" "$src/$path"; then
+            same=$((same + 1))
+        else
+            differ=$((differ + 1))
+        fi
+    done <<EOF
+$(cd "$payload" 2>/dev/null && find . -type f -printf '%P\n' 2>/dev/null | head -400)
+EOF
+
+    _isg_warn "What is installed carries no $ISG_STAMP_NAME, so which commit it came from is not"
+    _isg_warn "recorded and this install cannot be checked against it. Installing anyway${installed_at:+ — the}"
+    [ -n "$installed_at" ] && _isg_warn "payload there was last written $installed_at."
+    if [ "$differ" -gt 0 ]; then
+        _isg_warn "By content: $differ file(s) there differ from what this tree would install, $same match"
+        _isg_warn "($uncomparable not comparable). Some of those differences may be work that only exists"
+        _isg_warn "in the installed build — \`install.sh --check\` reports them one by one."
+    elif [ "$same" -gt 0 ]; then
+        _isg_warn "By content: all $same comparable file(s) match what this tree would install."
+    fi
+    _isg_warn "This install records the stamp, so the next one is checked properly."
+}
+
+#: Refuse to install a tree that `main` has commits beyond, or that does not
+#: carry the commit already installed. Prints what is missing and what to do
+#: about it, then exits 1.
+#:
+#: Two questions, not one, and they are blind to different things:
+#:
+#:   against main              a branch that `main` has moved past (JAN-368).
+#:   against what is installed two siblings each 1 ahead of `main`, where both
+#:                             pass the first question (JAN-412).
+#:
+#: The payload directories are optional, and every caller that has one should
+#: pass it: without one only the first question can be asked, which is the
+#: behaviour this file shipped with.
 #:
 #: Silent and successful when there is nothing to check: no checkout, no
-#: `main`, or HEAD already carries it. Silence is deliberate — this runs on
-#: every install of every application, and a line of reassurance seven times
-#: over is a line people stop reading.
-install_source_guard() { # install_source_guard <source dir>
-    local src="$1" row name commit behind shown seen=""
+#: `main`, no payload, or HEAD already carries all of it. Silence is deliberate
+#: — this runs on every install of every application, and a line of reassurance
+#: seven times over is a line people stop reading.
+install_source_guard() { # install_source_guard <source dir> [payload dir...]
+    local src="$1" row name commit behind shown seen="" payload
+    shift
 
     install_source_describe "$src" || return 0
 
     if [ -n "$INSTALL_SOURCE_GUARD_FORCE" ]; then
-        _isg_warn "--force: installing ${ISG_BRANCH:-this tree} without checking it against main."
+        _isg_warn "--force: installing ${ISG_BRANCH:-this tree} without checking it against main"
+        _isg_warn "         or against what is already installed."
         return 0
     fi
+
+    # The installed build first. It is the more specific question and the one
+    # that names work that is live on this machine right now; `main` holding
+    # commits is a condition, but a payload being overwritten is a loss.
+    for payload in "$@"; do
+        [ -n "$payload" ] || continue
+        _isg_guard_against_installed "$src" "$payload"
+    done
 
     while IFS=' ' read -r name commit; do
         [ -n "$commit" ] || continue
@@ -319,7 +489,14 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
     case "${1:-}" in
         --guard)
             [ -n "${2:-}" ] || _isg_die "--guard needs a source directory"
-            install_source_guard "$2"
+            # Any further arguments are payload directories, and an empty one
+            # is dropped rather than treated as the current directory: the
+            # `cmake --install` caller passes its payload path unconditionally
+            # and leaves it empty for a DESTDIR build, where the staging
+            # directory is not what is installed on this machine and has
+            # nothing to say about it.
+            shift
+            install_source_guard "$@"
             ;;
         --record)
             [ -n "${3:-}" ] || _isg_die "--record needs a source directory and a payload directory"
@@ -337,7 +514,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
             fi
             ;;
         *)
-            _isg_die "usage: install-source-guard.sh --guard|--record|--describe <source dir> [payload dir]"
+            _isg_die "usage: install-source-guard.sh --guard|--record|--describe <source dir> [payload dir...]"
             ;;
     esac
 fi

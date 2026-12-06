@@ -367,8 +367,14 @@ fi
 # a refusal would surface as "could not build a reference install" instead of
 # as the sentence the guard wrote. --check asks the ancestry question itself,
 # further up.
+# $DATA as well as the checkout. Shown the payload, the guard asks a second
+# question: does this tree carry the commit that is already installed there?
+# Topology against `main` cannot answer that one — two sibling branches each a
+# single commit ahead of `main` both pass it, and installing either removes the
+# other's work. That is JAN-412, and it is the shape that took JAN-337's
+# centred page off this machine.
 if [ -z "$REFERENCE" ]; then
-    install_source_guard "$SRC"
+    install_source_guard "$SRC" "$DATA"
 fi
 
 EXE="$SRC/app/build/$ID"
