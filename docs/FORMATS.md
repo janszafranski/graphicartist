@@ -838,16 +838,19 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-Line Style's **Double**, which is two parallel strokes and not one brushed one;
-**blend modes** (the document model has no blend field, so the Colour panel's
-drop-down is inert and says so); **photo brushes**, which stamp a bitmap.
+Line Style's **Double**, which is two parallel strokes and not one brushed one,
+and **blend modes** (the document model has no blend field, so the Colour
+panel's drop-down is inert and says so).
 
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
 Edge Effect, graphic styles and pressure profiles have all since landed, and so
 now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
-pattern half, §13.13 and §13.14 the two pixel ones. §7.14's fill-type list is
-complete apart from Square, Three Colour, Four Colour and Mesh, which are
-gradient *shapes* rather than fill types and are still a stated gap on the row.
+pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
+were the third name on this list and the last of §D's brush box, are in as well:
+they stamp a bitmap, and §30.10 is where that exception lives and why. §7.14's
+fill-type list is complete apart from Square, Three Colour, Four Colour and
+Mesh, which are gradient *shapes* rather than fill types and are still a stated
+gap on the row.
 
 ### 13.11 A pattern fill carries its tile, a brush stroke carries a name
 
@@ -992,6 +995,12 @@ not rewrite a photograph.** So a bitmap splits where it already wants to:
   picture *and* as a fill is one asset and one decode. Placing the same texture
   on twenty objects stores it once.
 - The **knobs** are small and per object, so they go in the paint.
+
+This section has since been asked the same question a third time, by §7.16's
+photo brushes, and the answer did not change: `BrushDef::photo` is a
+`Doc::Bitmap` and a brush references its pixels out of the same store under the
+same content addressing. That is deliberately *not* a second answer — see
+§30.10, which states what the reuse costs.
 
 Three consequences, stated rather than discovered:
 
@@ -3317,9 +3326,11 @@ mechanism is and, more usefully, what it deliberately is not.
 ### 30.1 A brush is a nib and a rhythm, not a bitmap
 
 `Doc::BrushDef` is a nib shape, a stamp pitch, and the amount each stamp may
-differ from the last: thirteen numbers and one of five nib shapes. There is no
-image anywhere in it, and that is the decision the rest of the section follows
-from.
+differ from the last: thirteen numbers and one of five nib shapes. For
+twenty-six of the thirty-two built-ins there is no image anywhere in it, and
+that is the decision the rest of the section follows from. The six in `Photo`
+are the stated exception and §30.10 is where it lives — read this first, because
+that section is only legible as an exception to this one.
 
 A stamped bitmap is what most brush engines are, and it would have had to be
 resampled for the screen at every zoom, resampled again for a 1200dpi print,
@@ -3333,10 +3344,11 @@ twenty-six built-ins cost nothing in the binary.
 Every number in a brush is a **multiple of the stroke width**, so one brush
 looks like itself at 2pt and at 60pt.
 
-What the choice costs is named rather than hidden: there are no photo brushes,
-so the Brushes panel's `Photo` category is empty and says why when you open it,
-and §7.16 #8's `Repeat` — which maps a brush bitmap along a stroke — has
-nothing to map and says so too.
+What the choice costs is named rather than hidden, and it is worth saying what
+it cost *before* §30.10: the `Photo` category was empty and said why, and
+§7.16 #8's `Repeat` — which maps a brush bitmap along a stroke — had nothing to
+map and said so too. Both are now in, and the twenty-six brushes above are
+unchanged by it. Geometry stayed the default; pixels became the exception.
 
 ### 30.2 The ink is one path, not a stack of stamps
 
@@ -3405,7 +3417,9 @@ the renderer sees no ink, and the `QPen` beside it draws. That is also what
 so undoing the delete restores every one of them.
 
 A `BrushDef` writes all fifteen of its fields, including the seed, because the
-seed is what the artwork looks like and not a detail of how it was made.
+seed is what the artwork looks like and not a detail of how it was made. A photo
+brush writes a sixteenth, `photo`, and it is the same `bitmapJson` a bitmap fill
+writes — §30.10 is why.
 
 ### 30.6 Arrowheads became geometry
 
@@ -3471,6 +3485,167 @@ of the brush and the same on every stroke drawn with it — it is not pressure.
 panel it would read from is still §G's work. Said in the tooltip rather than
 wired to the taper: a profile that silently meant "taper" would be a control
 that looked like it did something else.
+
+### 30.10 Photo brushes: the exception is a paint, not a second pipeline
+
+§7.16's `Photo` category stamps an image along the spine (g. 56–59). That is the
+one thing §30.1 said this engine does not do and §30.2 said it could not do, so
+the only question worth answering carefully is **where the exception lives**.
+
+The answer is: **in the paint, and in one compositing step.** It is not in the
+ink. `Brushes::outline()` is byte-for-byte the function it was; a photo brush is
+a tight square-nib ribbon like any other brush, so all four of the things §30.2
+bought are still bought:
+
+| §30.2 bought | Still true under a photo brush |
+| --- | --- |
+| one object in an EPS, a PDF and an SVG | the ink is one `QPainterPath` with a winding rule |
+| something hit-testing can measure | §30.4 is unchanged; the grab region is the spine's reach |
+| a gradient that applies *across* the stroke | the paint goes over the whole path before the tone touches it |
+| one definition every consumer reads | `Brushes::paintInk` is the one, and the plain fill is its null case |
+
+What a photo brush adds is this and nothing else: the stroke's own paint is laid
+over that one path, and then **kept only where the photo has tone** — one
+`CompositionMode_DestinationIn` against a mask, in `Brushes::paintInk`, which
+the canvas, the printer, the PNG export and the gallery cell all go through.
+
+#### The bitmap is the ink's tone, not a picture
+
+This is what makes the shape above available rather than a dodge, and the spec
+is what forces it. §7.16 #3's Notes cell reads **"photo brushes recolour too
+(g. 57)"**. The line colour is the colour. So the pixels cannot *be* the
+picture — the one thing left for them to carry is **how much ink there is**, and
+`Brushes::Tone` is therefore white with an alpha channel and nothing else.
+
+Three things fall out of that, and each of them would have been separate work
+under any other reading:
+
+- **Recolour is free.** There is no Recolour toggle, because the paint was never
+  the photo's.
+- **A gradient still ramps.** It is painted over the whole ink before the mask
+  is applied, so a gradient-filled photo brush stroke is a ramp across the
+  stroke and not a ramp per stamp.
+- **The SVG needs no second encoding.** An SVG `<mask>` is luminance × alpha,
+  and white × alpha *is* alpha, so the image the canvas composites is the image
+  the file carries.
+
+What it means for a *photograph* used as a brush is said plainly rather than
+discovered: a photo brush lays the photograph's **light** down in the line
+colour, so the dark half of a picture is where the stroke has no ink.
+
+#### The pixels are referenced, not carried — and that was answered once
+
+`BrushDef::photo` is a `Doc::Bitmap`: the same type, the same asset store, the
+same content addressing §13.13 settled for bitmap fills. A photograph used as a
+picture, as a fill and as a brush is one asset and one decode. Answering "by id
+or inline" a second time was the mistake available here and it was not taken.
+
+Two of a `Bitmap`'s seven fields mean nothing to a brush, and that is the
+reuse's whole cost, stated: **a brush stroke's `scale` is its width and its
+`rotation` is its tangent**, so the stroke supplies both.
+
+The six built-ins carry no asset at all. Their `name` keys a **generator** in
+`Brushes.cpp` — `Textures`' arrangement for `Textures`' reason, so the library
+stays free of artwork, the binary pays nothing, and `docs/THIRD-PARTY.md` gains
+nothing because a generator is code (`docs/CLEAN-ROOM.md`). One noise function
+again: the generators read `Doc::Plasma::at`, the same periodic, seed-determined
+field the bitmap fills read, which is why each of them tiles along a stroke with
+no seam *by construction*. Two rules make a tile usable as a brush and both are
+asserted: periodic in u, so §7.16 #8's copies meet at the join; soft at v = 0
+and v = 1, so the ribbon beneath never shows a straight cut edge.
+
+A photo brush whose pixels will not resolve — a deleted asset, a generator from
+a later build — paints as a **plain ribbon of the stroke's own paint**. The same
+degradation §13.13 gives a bitmap fill whose asset has gone, for the same
+reason: a stroke that vanished would be worse than one that is flat.
+
+#### §7.16 #8's Repeat is a statement about the stroke
+
+`Stretch`, `Repeat` and `Repeat to fit` map the photo **along the spine**, cut
+into chords — so the photo follows the arc of the stroke instead of being a
+texture pasted across its bounding box. The photo's *height* is the stroke's
+width exactly, so its aspect decides how far one copy spans: one copy of a 4:1
+tile is four stroke widths. Every number in a photo brush is still a multiple of
+the width (§30.1), so one looks like itself at 2pt and at 60pt.
+
+A chord ends at whichever comes first: the point where the spine has turned
+three more degrees, or the next join between copies. Stopping at a join is what
+makes `Repeat` exact rather than smeared, because a chord that straddled one
+would sample across the seam. The turning is what decides the rest, and
+**deliberately not `outline()`'s stamp pitch**: a stamp has to be laid every
+`spacing` because the rhythm *is* the brush, where a chord of the photo only has
+to be short enough that its straight edge still follows the curve. A straight
+stroke is one chord however long it is.
+
+| Mapping | One copy spans |
+| --- | --- |
+| `Stretch` | the whole stroke, however long it is |
+| `Repeat` | the photo's own aspect × the width; the last copy is cut short |
+| `Repeat to fit` | the stroke ÷ a whole number of copies, so no join lands mid-photo |
+
+It rides on **`Doc::Stroke`**, beside `profile`, and not on `BrushDef` beside
+`taper`. That is §35.3's distinction applied a second time, and it decides
+cleanly: how long the stroke is decides how the photo falls along it, so the
+mapping is the stroke's; the photo is the same on every stroke drawn with that
+brush, so the photo is the brush's. §7.16 #8 therefore sets the style the next
+stroke takes, as #4's Width and #6's Profile beside it do, and is **enabled only
+while the tool holds a brush that has a bitmap to map** — with the other case
+said in the tooltip rather than left looking broken.
+
+The mask is capped at four megapixels, for §30.3's reason about the other axis:
+without it, a photo brush stroke across a 10,000px page at 800% would ask for a
+600-megapixel mask on every repaint. Past the cap the tone is built coarser and
+scaled up, which is a photo brush that reads a little softer on a very long
+stroke — the same trade `kMaxStamps` makes about the rhythm.
+
+#### What it costs, measured
+
+A photo brush stroke costs **about what an ordinary brush stroke costs** —
+0.8× a `Chalk` stroke at 100% and 0.6× at 400%, for forty strokes a frame.
+`EngineTest::aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned` is
+that measurement, as a ratio rather than a budget so it measures the design and
+not the machine.
+
+That it comes out *cheaper* at 400% is worth a line, because it is the opposite
+of what the offscreen looks like it should do: the rasterizer fills the ink path
+into a buffer the size of the stroke instead of the size of the page, and at a
+high zoom that is a large cache-locality win against the cost of one extra blit.
+
+Two things had to be true for it, and both were got wrong first:
+
+- **The chords are curvature-driven, not stamp-driven.** A slice per stamp cost
+  249ms a frame for forty strokes and 1.5s at 400%.
+- **The spine is flattened once.** `QPainterPath::pointAtPercent` and
+  `angleAtPercent` each flatten the whole path to answer one question, so asking
+  them per chord is quadratic in the path.
+
+And one measurement was wrong rather than one decision: taken with antialiasing
+**off**, which is not how `CanvasView` paints artwork, the offscreen looked four
+times dearer than it is. The lesson is in the test, which turns antialiasing on
+and says why.
+
+#### What each export does, stated
+
+Every one of the four gets an answer rather than a silent approximation.
+
+| Writer | What it does |
+| --- | --- |
+| **PNG** (and the printer, and the canvas) | exact. All three go through `Scene`, so the mask is built at the resolution it is about to be drawn at — §13.12's rule, for the one thing in a brush that is pixels. A 1200dpi print renders the tone at 1200dpi. |
+| **PDF** | exact, and needed nothing, for §30.6's reason: it goes through `Scene` too. It warns about nothing. |
+| **SVG** | the tone is a `<mask>` holding one `<image>` at 2× document resolution, and the ink path **keeps its real `fill`** — so a gradient-filled photo brush stroke is still a vector gradient in the file and only the tone is pixels. 2× is the number `writePlasmaPattern` picks and it is stated for the same reason: a generated image has no source resolution to be faithful to, so the file has to choose one. One mask per stroke and never shared, because a tone is the photo mapped along *this* spine. It is in the warnings. |
+| **EPS** | the flat ribbon in the stroke's own colour, **named in the warnings**. PostScript fills a path with a colour; an image mask would be Level 3, and a writer that emitted one for a brush while writing a photograph as opaque RGB (§23) would be two writers. This is the same answer EPS already gives a bitmap and a plasma fill. |
+
+#### What a photo brush still does not do
+
+- There is no **brush editor**, so you cannot point a built-in at your own
+  photograph from the UI. §30.8 is unchanged: Add copies the brush in hand into
+  My Brushes with a fresh seed. The *format* carries an arbitrary asset key, and
+  `Document::collectAssets` keeps a My Brushes photo's pixels on the terms a
+  style's bitmap fill is kept on — so the mechanism is complete and only the
+  door into it is missing.
+- A photo brush's **tone is not re-read from a `.dpp`** and never will be:
+  §30's rule about not importing Serif's format is `docs/CLEAN-ROOM.md`'s, not
+  this section's.
 
 ---
 

@@ -890,7 +890,8 @@ bool Stroke::operator==(const Stroke &o) const
     return paint == o.paint && qFuzzyCompare(width + 1, o.width + 1) && hairline == o.hairline
             && cap == o.cap && join == o.join && qFuzzyCompare(mitre + 1, o.mitre + 1)
             && dash == o.dash && startArrow == o.startArrow && endArrow == o.endArrow
-            && align == o.align && brush == o.brush && profile == o.profile;
+            && align == o.align && brush == o.brush && profile == o.profile
+            && brushRepeat == o.brushRepeat;
 }
 
 bool BrushDef::operator==(const BrushDef &o) const
@@ -901,7 +902,7 @@ bool BrushDef::operator==(const BrushDef &o) const
             && same(scatter, o.scatter) && same(sizeJitter, o.sizeJitter)
             && same(angleJitter, o.angleJitter) && same(dropout, o.dropout)
             && same(taper, o.taper) && same(wave, o.wave) && same(wavePitch, o.wavePitch)
-            && bristles == o.bristles && seed == o.seed;
+            && bristles == o.bristles && seed == o.seed && photo == o.photo;
 }
 
 QString brushNibName(BrushDef::Nib n)
@@ -934,6 +935,49 @@ bool brushNibFromName(const QString &name, BrushDef::Nib *out)
         }
     }
     return false;
+}
+
+QString brushRepeatName(BrushRepeat r)
+{
+    switch (r) {
+    case BrushRepeat::Stretch:
+        return QStringLiteral("stretch");
+    case BrushRepeat::Repeat:
+        return QStringLiteral("repeat");
+    case BrushRepeat::RepeatToFit:
+        return QStringLiteral("repeat-to-fit");
+    }
+    return QStringLiteral("stretch");
+}
+
+bool brushRepeatFromName(const QString &name, BrushRepeat *out)
+{
+    for (BrushRepeat r : allBrushRepeats()) {
+        if (brushRepeatName(r) == name) {
+            if (out)
+                *out = r;
+            return true;
+        }
+    }
+    return false;
+}
+
+QVector<BrushRepeat> allBrushRepeats()
+{
+    return {BrushRepeat::Stretch, BrushRepeat::Repeat, BrushRepeat::RepeatToFit};
+}
+
+QString brushRepeatLabel(BrushRepeat r)
+{
+    switch (r) {
+    case BrushRepeat::Stretch:
+        return QStringLiteral("Stretch");
+    case BrushRepeat::Repeat:
+        return QStringLiteral("Repeat");
+    case BrushRepeat::RepeatToFit:
+        return QStringLiteral("Repeat to fit");
+    }
+    return QStringLiteral("Stretch");
 }
 
 namespace Dashes {
@@ -1721,6 +1765,14 @@ void Document::collectAssets()
             note(s.fill);
         if (s.setsStroke)
             note(s.stroke.paint);
+    }
+    // And a photo brush in My Brushes, on exactly the terms a style's bitmap
+    // fill is kept on (§30.10): the brush is the reference, so its pixels stay
+    // while it is in the library and not while something is drawn with it —
+    // otherwise a brush you made would survive a save with nothing to stamp.
+    for (const BrushDef &b : brushes) {
+        if (!b.photo.asset.isEmpty())
+            live.insert(b.photo.asset);
     }
     for (const QString &key : assets.keys()) {
         if (!live.contains(key))

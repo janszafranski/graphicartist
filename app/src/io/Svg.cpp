@@ -141,6 +141,14 @@ QString effectStackKey(const QVector<Fx::Effect> &stack)
     return bits.join(QLatin1Char('|'));
 }
 
+/** Two device pixels per document unit, for the one thing in a drawing that is
+ *  pixels and has no source resolution of its own to be faithful to: a photo
+ *  brush's tone, which is generated (FORMATS §30.10). The same number
+ *  `writePlasmaPattern` picks, for the same reason and stated the same way —
+ *  the file has to choose one, and 2× is smooth at the size artwork is looked
+ *  at. `Brushes::tone`'s own 4-megapixel cap keeps a page-long stroke bounded. */
+constexpr qreal kToneResolution = 2.0;
+
 struct Defs
 {
     QMap<QString, QString> gradientIds; // paintKey -> "grad1"
@@ -186,6 +194,15 @@ struct Defs
         }
         return filterIds.value(key);
     }
+
+    /** §7.16's photo brushes, one per stroke and never shared: a tone is the
+     *  photo mapped along *this* spine, so two strokes of the same brush do not
+     *  have the same one (FORMATS §30.10). Counted rather than keyed off the
+     *  node id, because a blend's generated steps are written out like any
+     *  other object and carry an id that is not their own. */
+    int inkMasks = 0;
+
+    QString inkMask() { return QStringLiteral("inkmask%1").arg(++inkMasks); }
 
     QString arrow(Arrow a, const QColor &c, bool start)
     {
@@ -904,7 +921,8 @@ QStringList writeFilter(QXmlStreamWriter *w, const QString &id, const QVector<Fx
     return dropped;
 }
 
-void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc)
+void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc,
+               QStringList *warnings)
 {
     if (!n.visible)
         return;
@@ -961,6 +979,46 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
             w->writeEndElement();
         }
 
+        // §7.16's Photo category, and SVG is the one export that can say it
+        // properly (FORMATS §30.10). The tone goes out as a `<mask>` holding
+        // one `<image>`, and the ink path keeps its real `fill` — so a
+        // gradient-filled photo brush stroke is still a vector gradient in the
+        // file and only the *tone* is pixels. A luminance mask of white × alpha
+        // is alpha, which is why `Brushes::Tone` is already in the right form
+        // and nothing is re-encoded here.
+        QString maskId;
+        if (const Brushes::Tone tone = Brushes::toneFor(n, doc, kToneResolution);
+            !tone.isNull()) {
+            maskId = defs->inkMask();
+            w->writeStartElement(QStringLiteral("defs"));
+            w->writeStartElement(QStringLiteral("mask"));
+            w->writeAttribute(QStringLiteral("id"), maskId);
+            w->writeAttribute(QStringLiteral("maskUnits"), QStringLiteral("userSpaceOnUse"));
+            w->writeAttribute(QStringLiteral("maskContentUnits"),
+                              QStringLiteral("userSpaceOnUse"));
+            w->writeAttribute(QStringLiteral("x"), num(tone.at.x()));
+            w->writeAttribute(QStringLiteral("y"), num(tone.at.y()));
+            w->writeAttribute(QStringLiteral("width"), num(tone.at.width()));
+            w->writeAttribute(QStringLiteral("height"), num(tone.at.height()));
+            w->writeStartElement(QStringLiteral("image"));
+            w->writeAttribute(QStringLiteral("x"), num(tone.at.x()));
+            w->writeAttribute(QStringLiteral("y"), num(tone.at.y()));
+            w->writeAttribute(QStringLiteral("width"), num(tone.at.width()));
+            w->writeAttribute(QStringLiteral("height"), num(tone.at.height()));
+            w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+            w->writeAttribute(QStringLiteral("href"), dataUri(tone.mask));
+            w->writeEndElement();
+            w->writeEndElement();
+            w->writeEndElement();
+            if (warnings) {
+                *warnings << QObject::tr("a photo brush stroke's tone was written as an image "
+                                         "at %1× document resolution: a photo brush is pixels "
+                                         "and SVG has no other way to say one. Its colour is "
+                                         "still a real SVG paint")
+                                     .arg(kToneResolution);
+            }
+        }
+
         QPainterPath marks = ink;
         marks.addPath(Arrows::outline(n));
         w->writeStartElement(QStringLiteral("path"));
@@ -972,6 +1030,8 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         if (!qFuzzyCompare(n.stroke.paint.alpha, 1.0))
             w->writeAttribute(QStringLiteral("fill-opacity"), num(n.stroke.paint.alpha));
         w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
+        if (!maskId.isEmpty())
+            w->writeAttribute(QStringLiteral("mask"), QStringLiteral("url(#%1)").arg(maskId));
         // Which brush drew it, so our own files round-trip the name rather than
         // reading back as a pile of stamps.
         w->writeAttribute(QStringLiteral("data-brush"), n.stroke.brush);
@@ -1014,10 +1074,10 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // nothing in between — the file would not be what was on screen.
         if (n.isBlend()) {
             for (const Node &c : blendPaintList(n))
-                writeNode(w, c, defs, doc);
+                writeNode(w, c, defs, doc, warnings);
         } else {
             for (const Node &c : n.children)
-                writeNode(w, c, defs, doc);
+                writeNode(w, c, defs, doc, warnings);
         }
         w->writeEndElement();
         return;
@@ -2043,7 +2103,7 @@ QByteArray write(const Document &d, QStringList *warnings)
         if (!l.visible)
             w.writeAttribute(QStringLiteral("display"), QStringLiteral("none"));
         for (const Node &n : l.children)
-            writeNode(&w, n, &defs, &d);
+            writeNode(&w, n, &defs, &d, warnings);
         w.writeEndElement();
     }
 

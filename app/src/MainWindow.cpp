@@ -5240,13 +5240,26 @@ void MainWindow::wireBrushRow(const QString &rowTool)
     // drawn with it, where a profile belongs to the stroke — so the two
     // multiply rather than one standing in for the other (FORMATS §35.3).
 
-    // #8's Repeat maps a brush *bitmap* along the stroke, and every brush here
-    // is geometry (FORMATS §30.1). It says so rather than doing something else.
+    // #8's Repeat maps a photo brush's bitmap along the stroke (FORMATS
+    // §30.10). It sets the style the next stroke takes, like #4's Width and
+    // #6's Profile beside it, rather than editing the selection — and it is
+    // enabled only while the tool is holding a brush that has a bitmap to map,
+    // which `syncBrushRow` decides because that is where the brush changes.
     if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Repeat")))) {
-        connect(box, &QComboBox::currentTextChanged, this, [this](const QString &name) {
-            setHint(tr("Repeat — \"%1\" maps a brush bitmap along the stroke, and these "
-                       "brushes are geometry (FORMATS §30.1)")
-                            .arg(name));
+        box->clear();
+        for (Doc::BrushRepeat r : Doc::allBrushRepeats())
+            box->addItem(Doc::brushRepeatLabel(r));
+        box->setCurrentIndex(
+                qMax(0, int(Doc::allBrushRepeats().indexOf(canvas->strokeStyle().brushRepeat))));
+        connect(box, &QComboBox::currentIndexChanged, this, [this, canvas](int at) {
+            const QVector<Doc::BrushRepeat> all = Doc::allBrushRepeats();
+            if (at < 0 || at >= all.size())
+                return;
+            Doc::Stroke s = canvas->strokeStyle();
+            s.brushRepeat = all.at(at);
+            canvas->setStrokeStyle(s);
+            setHint(tr("Repeat — %1 maps a photo brush's bitmap along the stroke")
+                            .arg(Doc::brushRepeatLabel(all.at(at))));
         });
     }
 
@@ -5261,6 +5274,22 @@ void MainWindow::syncBrushRow(const QString &category)
         return;
     m_brushCategory = category;
 
+    // #8's Repeat, before the gallery and not after it: it is a statement about
+    // the brush the tool is *holding*, which is not always something in the
+    // category being browsed, and the empty-category path below returns early.
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Repeat")))) {
+        const Doc::BrushDef *held = Brushes::resolve(canvas->brushName(), &m_editor->doc());
+        const bool maps = held && held->isPhoto();
+        box->setEnabled(maps);
+        box->setToolTip(maps ? tr("Repeat — how \"%1\"'s bitmap maps along the stroke "
+                                  "(FORMATS §30.10)")
+                                       .arg(held->name)
+                             : tr("Repeat — maps a photo brush's bitmap along the stroke. "
+                                  "\"%1\" is a nib and a rhythm, so it has none to map "
+                                  "(FORMATS §30.1)")
+                                       .arg(canvas->brushName()));
+    }
+
     auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Brush")));
     if (!gallery)
         return;
@@ -5274,13 +5303,10 @@ void MainWindow::syncBrushRow(const QString &category)
     }
     menu->clear();
     if (shown.isEmpty()) {
-        // An empty category is a real answer for two of the eight, and which
-        // two it is matters: Photo has no brushes because a photo brush stamps
-        // a bitmap, and the other two are empty until the drawing fills them.
-        QAction *why = menu->addAction(
-                m_brushCategory == QLatin1String("Photo")
-                        ? tr("Photo brushes stamp a bitmap — these are geometry")
-                        : tr("Nothing in %1 yet").arg(m_brushCategory));
+        // Two of the eight categories are the document's rather than the
+        // library's, and both are empty until the drawing fills them. The other
+        // six always have brushes in them.
+        QAction *why = menu->addAction(tr("Nothing in %1 yet").arg(m_brushCategory));
         why->setEnabled(false);
         gallery->setText(tr("—"));
         return;

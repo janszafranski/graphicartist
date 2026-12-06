@@ -716,9 +716,10 @@ QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr)
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(0x1b, 0x20, 0x26));
-    p.drawPath(Brushes::preview(b, cell, cell));
+    // Painted by the engine rather than filled here, because a photo brush's
+    // preview is not a path: a cell that drew only `preview()`'s outline would
+    // show all six of them as the same grey ribbon (FORMATS §30.10).
+    Brushes::paintPreview(&p, b, cell, cell, QColor(0x1b, 0x20, 0x26), ratio);
     return pm;
 }
 

@@ -352,10 +352,24 @@ struct Writer
             // §D's brush or §C's profile: ink where the pen would have gone,
             // never both (FORMATS §35.5).
             const QPainterPath ink = Scene::strokeInk(n, local, doc);
-            if (ink.isEmpty())
+            if (ink.isEmpty()) {
                 paintStroke(n, world, t);
-            else
+            } else {
+                // §7.16's Photo category, stated rather than approximated
+                // (FORMATS §30.10). The ribbon goes down flat in the stroke's
+                // own colour, which is the same answer this writer gives a
+                // bitmap and a plasma fill and for the same reason: PostScript
+                // fills a path with a colour. An image mask of the tone would
+                // be Level 3, and a writer that emitted one for a brush while
+                // writing a photograph as opaque RGB would be two writers.
+                if (Brushes::isPhotoStroke(n, doc)) {
+                    say(QStringLiteral("a photo brush stroke was written as its flat ink: "
+                                       "PostScript fills a path with a colour, so the photo's "
+                                       "tone is gone and the ribbon it was mapped along is "
+                                       "what is left"));
+                }
                 paintInk(n, ink, t);
+            }
             paintInk(n, Arrows::outline(n), t);
         }
 

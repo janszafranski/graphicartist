@@ -420,6 +420,28 @@ enum class StrokeAlign { Centre, Inside, Outside };
 QString strokeAlignName(StrokeAlign a);
 bool strokeAlignFromName(const QString &name, StrokeAlign *out);
 
+/** §7.16 #8's Repeat: how a photo brush's bitmap maps along the stroke it is
+ *  drawn on (FORMATS §30.10).
+ *
+ *  This rides on `Stroke`, beside `profile`, rather than on `BrushDef` beside
+ *  `taper` — and the reason is §35.3's distinction applied a second time. How
+ *  long the stroke is decides how the photo falls along it, so the mapping
+ *  belongs to the stroke; the photo itself is the same on every stroke drawn
+ *  with that brush, so it belongs to the brush. */
+enum class BrushRepeat {
+    Stretch,     // one copy over the whole stroke, however long it is
+    Repeat,      // copies at the photo's own aspect, the last one cut short
+    RepeatToFit, // a whole number of copies, each stretched a little to fit
+};
+
+/** The file-format token, lowercase, like `brushNibName`'s. */
+QString brushRepeatName(BrushRepeat r);
+bool brushRepeatFromName(const QString &name, BrushRepeat *out);
+/** The three in the order §7.16 #8's drop-down shows them. */
+QVector<BrushRepeat> allBrushRepeats();
+/** The label the drop-down shows — the spec's own words, not the token. */
+QString brushRepeatLabel(BrushRepeat r);
+
 struct Stroke
 {
     Paint paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
@@ -453,6 +475,12 @@ struct Stroke
      *  Pressure.cpp; unlike a brush there is no document half, because a
      *  profile you saved yourself belongs with the Pressure panel in §G. */
     QString profile;
+
+    /** §7.16 #8: how a photo brush's bitmap maps along this stroke. Inert for
+     *  the other twenty-six brushes and for the plain pen, which have no
+     *  bitmap to map — the same way `dash` is inert under a brush
+     *  (FORMATS §30.10). */
+    BrushRepeat brushRepeat = BrushRepeat::Stretch;
 
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
@@ -884,6 +912,29 @@ struct BrushDef
      *  export and on every machine — scatter that changed under a redraw would
      *  not be a brush, it would be a flicker. */
     int seed = 1;
+
+    /** §7.16's Photo category: the image this brush stamps, or an empty one for
+     *  the twenty-six that are a nib and a rhythm (FORMATS §30.10).
+     *
+     *  A `Doc::Bitmap` and not a type of its own, because §13.13 has already
+     *  answered the only question a photo brush asks about its pixels: they are
+     *  **referenced** out of `Document::assets` by content-addressed key, so a
+     *  photograph used as a picture, as a fill and as a brush is one asset and
+     *  one decode. Answering it twice was the mistake available here.
+     *
+     *  A built-in's `asset` is empty and its `name` keys the generator in
+     *  Brushes.cpp instead — `Textures`' arrangement, for `Textures`' reason: a
+     *  generator is code, so the library stays free of artwork and costs the
+     *  binary nothing (docs/CLEAN-ROOM.md).
+     *
+     *  Two of the seven fields mean nothing here, and that is the reuse's whole
+     *  cost, stated: a brush stroke's `scale` is its width and its `rotation`
+     *  is its tangent, so the stroke supplies both. */
+    Doc::Bitmap photo;
+
+    /** Whether this brush stamps pixels — the one question the renderer, both
+     *  vector exporters and the gallery cell each ask once. */
+    bool isPhoto() const { return !photo.name.isEmpty() || !photo.asset.isEmpty(); }
 
     bool operator==(const BrushDef &o) const;
     bool operator!=(const BrushDef &o) const { return !(*this == o); }

@@ -423,6 +423,7 @@ private slots:
     void anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut();
     void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
     void theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument();
+    void aPhotoBrushPaintsPixelsAndTheRowsRepeatIsLiveOnlyForOne();
     void theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn();
     void aWarpHandleIsWhereItIsDrawnAndOneDragIsOneUndoEntry();
     void theInstantThreeDGripTurnsTheObjectOnTheCanvas();
@@ -7259,16 +7260,21 @@ void ShellTest::theBrushToolPaintsWithWhatItsOwnRowIsHolding()
     QVERIFY2(sprays.size() >= 4 && sprays.first()->isEnabled(),
              "choosing Spray did not refill the gallery");
 
-    // The Photo category is in the list and is empty, and says why rather
-    // than looking broken (FORMATS §30.1).
+    // The Photo category is in the list and has brushes in it, each with a
+    // preview you could pick it by (FORMATS §30.10). It used to be the one
+    // category that was empty and said why.
     const int photo = category->findText(QStringLiteral("Photo"));
     QVERIFY(photo >= 0);
     category->setCurrentIndex(photo);
     qApp->processEvents();
-    QCOMPARE(gallery->menu()->actions().size(), 1);
-    QVERIFY(!gallery->menu()->actions().first()->isEnabled());
-    QVERIFY2(gallery->menu()->actions().first()->text().contains(QStringLiteral("bitmap")),
-             qPrintable(gallery->menu()->actions().first()->text()));
+    const QList<QAction *> photos = gallery->menu()->actions();
+    QCOMPARE(photos.size(), Brushes::forCategory(ed->doc(), QStringLiteral("Photo")).size());
+    QVERIFY2(photos.size() >= 4 && photos.first()->isEnabled(),
+             "the Photo category is still empty");
+    for (QAction *a : photos) {
+        QVERIFY2(!a->icon().isNull(),
+                 qPrintable(QStringLiteral("\"%1\" has no gallery preview").arg(a->text())));
+    }
 
     // Pick a brush by clicking the gallery, which is the only way a user has.
     category->setCurrentIndex(spray);
@@ -7443,6 +7449,99 @@ void ShellTest::theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument()
     qApp->processEvents();
     QVERIFY2(Doc::find(ed->doc(), id)->stroke.brush.isEmpty(),
              "Solid left the brush on the stroke");
+}
+
+void ShellTest::aPhotoBrushPaintsPixelsAndTheRowsRepeatIsLiveOnlyForOne()
+{
+    // §7.16 #8 and FORMATS §30.10, from the window's side: the Photo category
+    // fills the gallery, the Repeat drop-down is live for a brush that has a
+    // bitmap to map and inert for the thirty-one that have not, and a drag with
+    // one of them in hand puts pixels on the page.
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->selectTool(QStringLiteral("brush")));
+    qApp->processEvents();
+    ContextBar *bar = m_w->contextToolbar();
+
+    auto *repeat = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Repeat")));
+    QVERIFY2(repeat, "§7.16 #8's Repeat is not on the row");
+    QCOMPARE(repeat->count(), Doc::allBrushRepeats().size());
+    QCOMPARE(repeat->itemText(0), QStringLiteral("Stretch"));
+
+    auto *category = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Brush Category")));
+    auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Brush")));
+    QVERIFY(category && gallery);
+    // Picked out of the gallery and not set behind the row's back, because the
+    // click is the only way a user has — and the tool keeps the brush it was
+    // last given, so which one that is cannot be assumed here.
+    const auto pick = [&](const QString &drawer, const QString &brush) {
+        category->setCurrentIndex(category->findText(drawer));
+        qApp->processEvents();
+        QAction *found = nullptr;
+        for (QAction *a : gallery->menu()->actions()) {
+            if (a->text() == brush)
+                found = a;
+        }
+        if (!found)
+            return false;
+        found->trigger();
+        qApp->processEvents();
+        return canvas->brushName() == brush;
+    };
+
+    // A brush that is a nib and a rhythm has no bitmap to map, so Repeat is
+    // inert and says that rather than looking broken. This is what used to be
+    // true of the whole Photo category.
+    QVERIFY2(pick(QStringLiteral("Natural Media"), QStringLiteral("Chalk")),
+             "the Natural Media category has no Chalk brush");
+    QVERIFY2(!repeat->isEnabled(), "Repeat is live for a brush with no bitmap");
+    QVERIFY2(repeat->toolTip().contains(QStringLiteral("nib and a rhythm")),
+             qPrintable(repeat->toolTip()));
+
+    QVERIFY2(pick(QStringLiteral("Photo"), QStringLiteral("Spatter")),
+             "the Photo category has no Spatter brush");
+    QCOMPARE(canvas->brushName(), QStringLiteral("Spatter"));
+    QVERIFY2(repeat->isEnabled(), "Repeat is still inert with a photo brush in hand");
+    QVERIFY2(repeat->toolTip().contains(QStringLiteral("Spatter")), qPrintable(repeat->toolTip()));
+
+    // #8 sets the style the next stroke takes, the way #4's Width and #6's
+    // Profile beside it do, rather than editing a selection.
+    repeat->setCurrentIndex(repeat->findText(QStringLiteral("Repeat to fit")));
+    qApp->processEvents();
+    QCOMPARE(canvas->strokeStyle().brushRepeat, Doc::BrushRepeat::RepeatToFit);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Repeat to fit")),
+             qPrintable(m_w->hintText()));
+    shot(m_w, QStringLiteral("82b-photo-brush-row"));
+
+    // Paint with it. The same freehand drag every other brush takes.
+    const QPointF start = screenFor(QPointF(140, 480));
+    QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+    for (int i = 1; i <= 40; ++i) {
+        const qreal x = 140 + i * 9;
+        const qreal y = 480 + 60 * std::sin(i / 6.0);
+        QTest::mouseMove(canvas, screenFor(QPointF(x, y)).toPoint());
+    }
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(500, 480)).toPoint());
+    qApp->processEvents();
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    const Doc::Node *n = Doc::find(ed->doc(), ids.first());
+    QVERIFY(n);
+    QCOMPARE(n->stroke.brush, QStringLiteral("Spatter"));
+    QCOMPARE(n->stroke.brushRepeat, Doc::BrushRepeat::RepeatToFit);
+
+    // The ink is still one path, which is the whole claim of §30.10 — the
+    // exception is the paint, so nothing about the ink pipeline moved.
+    QVERIFY(Brushes::isBrushStroke(*n, &ed->doc()));
+    QVERIFY(Brushes::isPhotoStroke(*n, &ed->doc()));
+    const QPainterPath ink = Brushes::outlineFor(*n, &ed->doc());
+    QVERIFY2(!ink.isEmpty(), "a photo brush stroke laid no ink");
+    QCOMPARE(ink.fillRule(), Qt::WindingFill);
+    QVERIFY2(!Brushes::toneFor(*n, &ed->doc(), 1.0).isNull(),
+             "a photo brush stroke mapped no tone");
+    shot(m_w, QStringLiteral("83b-photo-brush-stroke"));
 }
 
 void ShellTest::theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns()

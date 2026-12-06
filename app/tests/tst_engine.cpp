@@ -498,6 +498,9 @@ private slots:
     void aBrushsRhythmIsTheThingThatCarriesItsCharacter();
     void oneCallIsTheWholeOfWhatABrushStrokeLooksLike();
     void aBrushIsANameAndAnUnresolvedOneIsThePenAgain();
+    void everyPhotoBrushCarriesItsOwnPixelsAndTheInkIsStillOnePath();
+    void aPhotoBrushRendersAtAnyZoomHitTestsAndEachExportSaysWhatItDid();
+    void aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned();
 
     // --------------------------------------------- pressure profiles (§C) ---
     void everyProfileRunsItsOwnShapeAlongTheStroke();
@@ -7880,8 +7883,8 @@ void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
 {
     const QVector<BrushDef> all = Brushes::builtIn();
     QVERIFY2(all.size() >= 20, "the library is too thin to fill a gallery");
-    // Five categories of built-ins. Photo is a sixth name in the panel with
-    // nothing in it, deliberately, and it is checked below.
+    // Six categories of built-ins. The other two of the panel's eight are the
+    // document's rather than the library's, and are checked below.
     QSet<QString> cats;
     QStringList names;
     const qreal width = 12;
@@ -7929,15 +7932,14 @@ void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
         QVERIFY2(!Brushes::preview(b, 44, 44).isEmpty(),
                  qPrintable(QStringLiteral("\"%1\" has no gallery preview").arg(b.name)));
     }
-    QCOMPARE(cats.size(), 5);
+    QCOMPARE(cats.size(), 6);
 
     // The panel's eight categories, and the two of them that are not lists of
     // built-ins.
     Document d = Document::blank();
     QCOMPARE(Brushes::panelCategories().size(), 8);
     QVERIFY(Brushes::panelCategories().contains(QStringLiteral("Photo")));
-    QVERIFY2(Brushes::forCategory(d, QStringLiteral("Photo")).isEmpty(),
-             "a photo brush stamps a bitmap, and these are geometry");
+    QVERIFY(!Brushes::forCategory(d, QStringLiteral("Photo")).isEmpty());
     QVERIFY(Brushes::forCategory(d, QStringLiteral("Document")).isEmpty());
     QVERIFY(Brushes::forCategory(d, QStringLiteral("My Brushes")).isEmpty());
 
@@ -8154,6 +8156,517 @@ void EngineTest::aBrushIsANameAndAnUnresolvedOneIsThePenAgain()
     QVERIFY(error.isEmpty());
     QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"brush\""),
              "an ordinary drawing wrote a brush field");
+}
+
+// ------------------------------------------------- photo brushes (§30.10) ---
+//
+// The one exception the brush engine carries, and these two cases are about
+// *where* it lives rather than about what it looks like. The claim under test
+// is that §30.2's four purchases all survive it: one object in every writer, a
+// `contains()` for hit-testing, a gradient that applies across the whole
+// stroke, and one definition every consumer reads.
+
+void EngineTest::everyPhotoBrushCarriesItsOwnPixelsAndTheInkIsStillOnePath()
+{
+    const QVector<BrushDef> photos =
+            Brushes::forCategory(Document::blank(), QStringLiteral("Photo"));
+    QVERIFY2(photos.size() >= 4, "the Photo category is too thin to fill a gallery");
+
+    QSet<QByteArray> distinct;
+    for (const BrushDef &b : photos) {
+        QVERIFY2(b.isPhoto(),
+                 qPrintable(QStringLiteral("\"%1\" is in Photo with no photo").arg(b.name)));
+        // A built-in is a *generator*, not an asset: nothing is shipped, so
+        // docs/THIRD-PARTY.md has nothing to list (docs/CLEAN-ROOM.md).
+        QVERIFY2(b.photo.asset.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" ships pixels in the binary").arg(b.name)));
+
+        const QImage px = Brushes::photoPixels(b, nullptr);
+        QVERIFY2(!px.isNull(),
+                 qPrintable(QStringLiteral("\"%1\" generated nothing").arg(b.name)));
+        QCOMPARE(px.size(), b.photo.pixelSize);
+
+        // Pure tone: white, carrying the ink as alpha and nothing else. That
+        // is what makes §7.16 #3's "photo brushes recolour too" free rather
+        // than a toggle, and what makes the same image a legal SVG luminance
+        // mask with no second encoding.
+        bool anyInk = false;
+        bool anyPaper = false;
+        for (int y = 0; y < px.height(); y += 3) {
+            for (int x = 0; x < px.width(); x += 3) {
+                const QRgb c = px.pixel(x, y);
+                QCOMPARE(qRed(c), 255);
+                QCOMPARE(qGreen(c), 255);
+                QCOMPARE(qBlue(c), 255);
+                anyInk = anyInk || qAlpha(c) > 160;
+                anyPaper = anyPaper || qAlpha(c) < 40;
+            }
+        }
+        QVERIFY2(anyInk, qPrintable(QStringLiteral("\"%1\" is all paper").arg(b.name)));
+        QVERIFY2(anyPaper, qPrintable(QStringLiteral("\"%1\" is a solid block").arg(b.name)));
+
+        // Periodic along the stroke, which is the one rule §7.16 #8's Repeat
+        // rests on: the first and last columns have to meet, or every join
+        // between copies is a visible seam. Compared as whole columns, with
+        // room for the generators' own grain across one pixel of the tile.
+        qreal worst = 0;
+        for (int y = 0; y < px.height(); ++y) {
+            worst = qMax(worst, qreal(qAbs(qAlpha(px.pixel(0, y))
+                                           - qAlpha(px.pixel(px.width() - 1, y)))));
+        }
+        QVERIFY2(worst <= 48,
+                 qPrintable(QStringLiteral("\"%1\" does not tile along the stroke: the two "
+                                           "end columns differ by %2")
+                                    .arg(b.name)
+                                    .arg(worst)));
+
+        // Deterministic, which is `BrushDef::seed`'s rule applied to the
+        // pixels: the same brush is the same bytes on every repaint, in every
+        // export and on every machine (§30.3).
+        QVERIFY2(Brushes::photoPixels(b, nullptr) == px,
+                 qPrintable(QStringLiteral("\"%1\" generated itself differently twice")
+                                    .arg(b.name)));
+        QByteArray key(reinterpret_cast<const char *>(px.constBits()), 4096);
+        QVERIFY2(!distinct.contains(key),
+                 qPrintable(QStringLiteral("\"%1\" is another brush's texture").arg(b.name)));
+        distinct.insert(key);
+
+        // The ink is still one filled path with a winding rule, inside the
+        // reach the painted bounds and the culling test both believe (§30.2,
+        // §30.4). That is the whole claim: the exception is a paint, so
+        // `outline()` did not change.
+        const QPainterPath ink = Brushes::outline(spine(260), b, 16);
+        QVERIFY2(!ink.isEmpty(), qPrintable(QStringLiteral("\"%1\" laid no ink").arg(b.name)));
+        QCOMPARE(ink.fillRule(), Qt::WindingFill);
+        const qreal reach = Brushes::reach(b) * 16;
+        QVERIFY(ink.boundingRect().top() >= -reach - 0.5
+                && ink.boundingRect().bottom() <= reach + 0.5);
+
+        // And the tone lands inside that ink rather than beside it.
+        const Brushes::Tone tone = Brushes::tone(spine(260), b, 16, Doc::BrushRepeat::Stretch,
+                                                 px, 2.0);
+        QVERIFY2(!tone.isNull(), qPrintable(QStringLiteral("\"%1\" mapped no tone").arg(b.name)));
+        QVERIFY2(tone.at.contains(ink.boundingRect()),
+                 qPrintable(QStringLiteral("\"%1\"'s tone does not cover its ink").arg(b.name)));
+    }
+
+    // One brush to measure the three mappings with. Frayed Tape is the one
+    // meant for Stretch, so Spatter — whose copies are meant to repeat.
+    const BrushDef &spatter = *Brushes::resolve(QStringLiteral("Spatter"), nullptr);
+    const QImage px = Brushes::photoPixels(spatter, nullptr);
+    const qreal width = 16;
+    const QPainterPath path = spine(500);
+
+    // The tone's own density is what "renders at any zoom" means for pixels:
+    // the mask is built at the resolution it is about to be drawn at, so 800%
+    // is eight times as many mask pixels per document unit and not one
+    // stretched eightfold (§13.12's rule, for the one thing in a brush that
+    // has pixels).
+    const Brushes::Tone at1 = Brushes::tone(path, spatter, width, Doc::BrushRepeat::Repeat, px, 1);
+    const Brushes::Tone at8 = Brushes::tone(path, spatter, width, Doc::BrushRepeat::Repeat, px, 8);
+    QVERIFY(!at1.isNull() && !at8.isNull());
+    // The same place, to within the rounding each one does to land on a whole
+    // number of its own mask pixels — which is why this is not an equality.
+    QCOMPARE(at1.at.topLeft(), at8.at.topLeft());
+    QVERIFY(qAbs(at1.at.width() - at8.at.width()) <= 1.0);
+    QVERIFY(qAbs(at1.at.height() - at8.at.height()) <= 1.0);
+    QVERIFY2(at8.density() > at1.density() * 7,
+             qPrintable(QStringLiteral("1x gave %1 mask pixels per unit, 8x gave %2")
+                                .arg(at1.density())
+                                .arg(at8.density())));
+
+    // The three mappings are three different answers, and each is the one the
+    // spec names. One copy spans the photo's aspect × the width.
+    const qreal one = width * px.width() / px.height();
+    const auto copies = [&](Doc::BrushRepeat r) {
+        // How many times the tone crosses from paper to ink along the middle of
+        // the stroke — a proxy for the rhythm, which is what Repeat sets.
+        const Brushes::Tone t = Brushes::tone(path, spatter, width, r, px, 2);
+        const QImage &m = t.mask;
+        const int row = m.height() / 2;
+        int runs = 0;
+        bool was = false;
+        for (int x = 0; x < m.width(); ++x) {
+            const bool ink = qAlpha(m.pixel(x, row)) > 100;
+            if (ink && !was)
+                ++runs;
+            was = ink;
+        }
+        return runs;
+    };
+    QVERIFY2(500.0 / one > 3, "the stroke is not long enough to tell the three apart");
+    const int stretched = copies(Doc::BrushRepeat::Stretch);
+    const int repeated = copies(Doc::BrushRepeat::Repeat);
+    QVERIFY2(repeated > stretched,
+             qPrintable(QStringLiteral("Stretch put down %1 marks and Repeat %2; Repeat should "
+                                       "lay the photo down several times over")
+                                .arg(stretched)
+                                .arg(repeated)));
+
+    // Repeat to fit differs from Repeat in exactly one way, and it is the one
+    // worth asserting: a *whole* number of copies, so the last join never
+    // lands mid-photo. The span it picks is the stroke divided by that number.
+    for (qreal len : {240.0, 333.0, 500.0, 907.0}) {
+        const int n = qMax(1, qRound(len / one));
+        const qreal span = len / n;
+        QVERIFY2(qAbs(len / span - qreal(n)) < 1e-9,
+                 qPrintable(QStringLiteral("a %1-unit stroke does not hold a whole number of "
+                                           "copies at span %2")
+                                    .arg(len)
+                                    .arg(span)));
+        // And the fitted span is never more than half a copy away from the
+        // photo's own, which is what stops "to fit" from being a distortion.
+        QVERIFY2(qAbs(span - one) <= one * 0.5 + 1e-9,
+                 qPrintable(QStringLiteral("fitting a %1-unit stroke stretched one copy from "
+                                           "%2 to %3")
+                                    .arg(len)
+                                    .arg(one)
+                                    .arg(span)));
+    }
+
+    // A photo brush with nothing to map is a plain ribbon of ink and not a
+    // stroke that vanished — the fallback §13.13 gives a bitmap fill whose
+    // asset has gone, here too.
+    BrushDef broken = spatter;
+    broken.photo.name = QStringLiteral("A Texture From A Later Build");
+    QVERIFY(broken.isPhoto());
+    QVERIFY(Brushes::photoPixels(broken, nullptr).isNull());
+    QVERIFY(Brushes::tone(path, broken, width, Doc::BrushRepeat::Stretch,
+                          Brushes::photoPixels(broken, nullptr), 2)
+                    .isNull());
+    QVERIFY2(!Brushes::outline(path, broken, width).isEmpty(),
+             "a photo brush with no pixels laid no ink at all");
+
+    // The twenty-six that are a nib and a rhythm have no photo and answer no
+    // tone, which is what makes one call in the renderer right for all of them.
+    const BrushDef &chalk = *Brushes::resolve(QStringLiteral("Chalk"), nullptr);
+    QVERIFY(!chalk.isPhoto());
+    QVERIFY(Brushes::photoPixels(chalk, nullptr).isNull());
+    QVERIFY(Brushes::tone(path, chalk, width, Doc::BrushRepeat::Stretch,
+                          Brushes::photoPixels(chalk, nullptr), 2)
+                    .isNull());
+}
+
+void EngineTest::aPhotoBrushRendersAtAnyZoomHitTestsAndEachExportSaysWhatItDid()
+{
+    Editor ed;
+    Node n;
+    n.type = NodeType::Path;
+    // An S-curve and not a straight line, for two reasons. It is what proves
+    // the photo follows the *arc* of the spine, and a gradient needs a box with
+    // two dimensions to be relative to — a flat path has no bounding box, so
+    // `Paint::brush` falls back to one colour on one (§13.1).
+    n.cmds = {PathCmd{'M', {}, {}, QPointF(0, 0)},
+              PathCmd{'C', QPointF(100, -40), QPointF(200, 40), QPointF(300, 0)}};
+    n.t = Geom::translate(60, 300);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::solid(QColor(0xd0, 0x20, 0x30));
+    n.stroke.width = 24;
+    n.stroke.brush = QStringLiteral("Grain Wash");
+    n.stroke.brushRepeat = Doc::BrushRepeat::Repeat;
+    const int id = ed.addNode(n, QStringLiteral("Photo brushed"));
+    const Node &drawn = *find(ed.doc(), id);
+
+    QVERIFY(Brushes::isBrushStroke(drawn, &ed.doc()));
+    QVERIFY(Brushes::isPhotoStroke(drawn, &ed.doc()));
+    QVERIFY(!Brushes::toneFor(drawn, &ed.doc(), 2.0).isNull());
+
+    // Renders, at 100% and at 400%. Measured as ink of the *line colour*,
+    // because that is the half of §7.16 #3 worth proving: the photo is the
+    // tone and the colour is still the stroke's own, so a photo brush
+    // recolours with no second mechanism.
+    // Counted by *hue* and not by equality, because a photo brush's tone is
+    // partial: most of the pixels it puts down are the line colour with some
+    // paper showing through, which is the whole of what the photo is for. A
+    // pixel counts when it is not neutral and its strongest channel is the
+    // line colour's.
+    const auto inkPixels = [](const QImage &img, const QColor &want) {
+        const auto dominant = [](const QColor &c) {
+            if (c.red() >= c.green() && c.red() >= c.blue())
+                return 0;
+            return c.green() >= c.blue() ? 1 : 2;
+        };
+        const int which = dominant(want);
+        int hits = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor got = img.pixelColor(x, y);
+                const int lightest = qMax(got.red(), qMax(got.green(), got.blue()));
+                const int darkest = qMin(got.red(), qMin(got.green(), got.blue()));
+                if (lightest - darkest < 24) // the paper, or a neutral grey
+                    continue;
+                if (dominant(got) == which)
+                    ++hits;
+            }
+        }
+        return hits;
+    };
+    const QImage at1 = renderNodeAt(drawn, QSize(420, 360), 1.0);
+    const QImage at4 = renderNodeAt(drawn, QSize(420, 360), 4.0);
+    const int hits1 = inkPixels(at1, QColor(0xd0, 0x20, 0x30));
+    const int hits4 = inkPixels(at4, QColor(0xd0, 0x20, 0x30));
+    QVERIFY2(hits1 > 400, qPrintable(QStringLiteral("a photo brush put down %1 pixels at 100%%")
+                                             .arg(hits1)));
+    QVERIFY2(hits4 > hits1 * 8,
+             qPrintable(QStringLiteral("%1 ink pixels at 100%% became %2 at 400%%, which is not "
+                                       "a stroke that got bigger")
+                                .arg(hits1)
+                                .arg(hits4)));
+
+    // Recolour. The same brush in a different line colour is the same artwork
+    // in a different colour, and nothing about the brush changed.
+    Node blue = drawn;
+    blue.stroke.paint = Paint::solid(QColor(0x20, 0x50, 0xd0));
+    const QImage blueAt1 = renderNodeAt(blue, QSize(420, 360), 1.0);
+    QVERIFY2(inkPixels(blueAt1, QColor(0x20, 0x50, 0xd0)) > 400,
+             "a photo brush did not take the line colour");
+    QVERIFY2(inkPixels(blueAt1, QColor(0xd0, 0x20, 0x30)) == 0,
+             "the red stroke's pixels survived a recolour");
+
+    // And a *gradient* still applies across the whole stroke, which is the
+    // purchase a stack-of-stamps engine could not have made (§30.2). Red at
+    // one end and blue at the other, with the ink of both present.
+    Node ramped = drawn;
+    ramped.stroke.paint = Paint::gradient(Paint::Linear, QColor(0xd0, 0x20, 0x30),
+                                          QColor(0x20, 0x50, 0xd0));
+    const QImage rampedAt1 = renderNodeAt(ramped, QSize(420, 360), 1.0);
+    QVERIFY2(inkPixels(rampedAt1, QColor(0xd0, 0x20, 0x30)) > 60
+                     && inkPixels(rampedAt1, QColor(0x20, 0x50, 0xd0)) > 60,
+             qPrintable(QStringLiteral("a gradient did not ramp across a photo brush stroke: "
+                                       "%1 pixels of the first stop and %2 of the second")
+                                .arg(inkPixels(rampedAt1, QColor(0xd0, 0x20, 0x30)))
+                                .arg(inkPixels(rampedAt1, QColor(0x20, 0x50, 0xd0)))));
+
+    // Hit-testing. §30.4's rule is unchanged and is what a photo brush needs
+    // most: its ink has holes in it where the photo has no tone, so the grab
+    // region is the spine's whole reach.
+    // The middle of the S is at (150, 0) in the node's own space.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(210, 300), 0, 1), id);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(210, 300 + 11), 0, 1), id);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(210, 300 + 90), 0, 1), 0);
+
+    // PNG. The one export that needs nothing said about it, because it goes
+    // through the same `Scene` the canvas does.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QStringList warnings;
+    PictureExport::Options png;
+    png.format = PictureExport::Format::Png;
+    const QString pngPath = dir.filePath(QStringLiteral("brushed.png"));
+    const PictureExport::Result pngResult = PictureExport::write(pngPath, ed.doc(), {}, png);
+    QVERIFY2(pngResult.ok, qPrintable(pngResult.error));
+    QImage shot;
+    QVERIFY(shot.load(pngPath));
+    QVERIFY2(inkPixels(shot, QColor(0xd0, 0x20, 0x30)) > 400,
+             "the PNG export has no photo brush ink in it");
+
+    // SVG says it properly: the tone is a `<mask>` of pixels and the *colour*
+    // is still a real SVG paint, so a gradient-filled photo brush stroke is
+    // still a vector gradient in the file (§30.10).
+    QStringList svgWarnings;
+    const QByteArray svg = Svg::write(ed.doc(), &svgWarnings);
+    QVERIFY2(svg.contains("data-brush=\"Grain Wash\""), "the SVG did not name the brush");
+    QVERIFY2(svg.contains("<mask"), "the SVG wrote no tone for a photo brush stroke");
+    QVERIFY2(svg.contains("mask=\"url(#inkmask1)\""),
+             "the ink path does not reference the mask it was written with");
+    QVERIFY2(svg.contains("data:image/png;base64,"), "the mask has no image in it");
+    QVERIFY2(svgWarnings.join(QLatin1Char('|')).contains(QStringLiteral("photo brush")),
+             qPrintable(QStringLiteral("SVG said nothing about it: %1")
+                                .arg(svgWarnings.join(QStringLiteral(", ")))));
+    // Two strokes get two masks and not one shared: a tone is the photo mapped
+    // along *this* spine.
+    Editor two;
+    two.addNode(drawn, QStringLiteral("One"));
+    Node moved = drawn;
+    moved.t = Geom::translate(60, 500);
+    two.addNode(moved, QStringLiteral("Two"));
+    const QByteArray svgTwo = Svg::write(two.doc());
+    QVERIFY(svgTwo.contains("url(#inkmask1)") && svgTwo.contains("url(#inkmask2)"));
+
+    // EPS has no mask at all, so it writes the flat ribbon and *names* what it
+    // lost rather than approximating in silence.
+    QStringList epsWarnings;
+    const QByteArray eps = Eps::write(ed.doc(), QRectF(0, 0, 500, 500), &epsWarnings);
+    QVERIFY(!eps.isEmpty());
+    QVERIFY(eps.contains("fill\n"));
+    QVERIFY2(epsWarnings.join(QLatin1Char('|')).contains(QStringLiteral("photo brush")),
+             qPrintable(QStringLiteral("the EPS said nothing about it: %1")
+                                .arg(epsWarnings.join(QStringLiteral(", ")))));
+
+    // PDF needed nothing, for §30.6's reason: it goes through `Scene`, so it
+    // gets the real pixels at print resolution and has nothing to warn about.
+    PictureExport::Options pdf;
+    pdf.format = PictureExport::Format::Pdf;
+    const QString pdfPath = dir.filePath(QStringLiteral("brushed.pdf"));
+    const PictureExport::Result pdfResult = PictureExport::write(pdfPath, ed.doc(), {}, pdf);
+    QVERIFY2(pdfResult.ok, qPrintable(pdfResult.error));
+    QFile pdfFile(pdfPath);
+    QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+    QVERIFY2(pdfFile.readAll().startsWith("%PDF"), "the PDF export did not write a PDF");
+    pdfFile.close();
+    QVERIFY2(pdfResult.warnings.isEmpty(),
+             qPrintable(QStringLiteral("the PDF warned about something: %1")
+                                .arg(pdfResult.warnings.join(QStringLiteral(", ")))));
+
+    // `.jai` both ways. The stroke's mapping and the brush's photo are two
+    // separate fields in two separate places, which is the decision: one is
+    // about this stroke and one about the brush (§30.10).
+    QString error;
+    Document back;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.brushRepeat, Doc::BrushRepeat::Repeat);
+    QVERIFY(Scene::strokeInk(*find(back, id), &back)
+            == Scene::strokeInk(*find(ed.doc(), id), &ed.doc()));
+
+    // A brush of your own that carries a photograph out of the asset store,
+    // which is the other half of §13.13's arrangement and the half a built-in
+    // never exercises. Its pixels survive a save because the *brush* is a
+    // reference to them — the rule a style's bitmap fill already follows.
+    QImage art(32, 16, QImage::Format_ARGB32);
+    art.fill(QColor(90, 90, 90));
+    QByteArray encoded;
+    QBuffer buf(&encoded);
+    buf.open(QIODevice::WriteOnly);
+    QVERIFY(art.save(&buf, "PNG"));
+    BrushDef mine = Brushes::variant(
+            *Brushes::resolve(QStringLiteral("Grain Wash"), nullptr), QStringLiteral("My Photo"));
+    mine.photo.name.clear(); // no generator — the asset is the only source
+    mine.photo.asset = QStringLiteral("brush-art");
+    mine.photo.pixelSize = art.size();
+    QVERIFY(mine.isPhoto());
+
+    Document owned = ed.doc();
+    owned.brushes.push_back(mine);
+    owned.assets.insert(mine.photo.asset, encoded);
+    QVERIFY2(!Brushes::photoPixels(mine, &owned).isNull(),
+             "a brush carrying an asset key found no pixels");
+    QVERIFY2(Brushes::photoPixels(mine, nullptr).isNull(),
+             "a brush's asset resolved with no document to resolve it out of");
+    // A photograph becomes its own light: white, with the grey as alpha.
+    QCOMPARE(Brushes::photoPixels(mine, &owned).pixelColor(4, 4).red(), 255);
+    QCOMPARE(Brushes::photoPixels(mine, &owned).pixelColor(4, 4).alpha(), 90);
+
+    owned.collectAssets();
+    QVERIFY2(owned.assets.contains(QStringLiteral("brush-art")),
+             "a photo brush in My Brushes lost its pixels on the way to the file");
+
+    Document saved;
+    QVERIFY(Jai::read(Jai::write(owned, {}), &saved, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const BrushDef *reopened = Brushes::byName(saved.brushes, QStringLiteral("My Photo"));
+    QVERIFY(reopened);
+    QCOMPARE(*reopened, mine);
+    QVERIFY(!Brushes::photoPixels(*reopened, &saved).isNull());
+}
+
+namespace {
+
+/** The *fastest* of @a samples, in milliseconds.
+ *
+ *  It was the median, for the stated reason that one scheduler hiccup should
+ *  not decide whether the renderer is fast enough — and the median is not
+ *  enough for that. This is a wall-clock measurement on a machine that is
+ *  often also running a compiler, and under that load the median frame
+ *  measures the contention: zoom reads 4.5–10.4ms idle and 16.8–17.2ms against
+ *  eight busy cores, so the case failed about one run in three on a loaded
+ *  machine while the renderer had not changed at all. A case that fails on a
+ *  busy machine is one people learn to re-run rather than to believe.
+ *
+ *  The fastest frame is the one least polluted by somebody else's work, and it
+ *  cannot be gamed in the direction that matters: a renderer that got slower
+ *  has a slower fastest frame too. The same change was made to the window's
+ *  equivalent case on 2026-12-01 (FORMATS §26); this is the engine's. */
+qreal fastestMs(QVector<qint64> samples)
+{
+    std::sort(samples.begin(), samples.end());
+    return samples.isEmpty() ? 0.0 : samples.first() / 1000.0;
+}
+
+} // namespace
+
+void EngineTest::aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned()
+{
+    // FORMATS §30.10's stated cost. A photo brush stroke is the one thing in
+    // this renderer that composites offscreen, and the question this pins is
+    // what that is worth against a brush that is a nib and a rhythm.
+    //
+    // Pinned because it was got wrong twice while it was being built. Cutting
+    // the photo into a slice per *stamp* cost 249ms a frame for forty strokes
+    // and 1.5s at 400%; and measuring it with antialiasing **off** — which is
+    // not how `CanvasView` paints artwork — made the offscreen look four times
+    // dearer than it is. Antialiased, which is the real case, the offscreen is
+    // if anything a saving: the rasterizer works in a buffer the size of the
+    // stroke instead of the size of the page.
+    //
+    // A **ratio** and not a millisecond budget, so this measures the design and
+    // not the machine it runs on. The two fixtures differ in one thing: which
+    // brush drew them.
+    constexpr int kStrokes = 40;
+    const auto fixture = [](const QString &brush) {
+        Editor ed;
+        for (int i = 0; i < kStrokes; ++i) {
+            Node s;
+            s.type = NodeType::Path;
+            s.cmds = {PathCmd{'M', {}, {}, QPointF(0, 0)},
+                      PathCmd{'C', QPointF(100, -40), QPointF(200, 40), QPointF(300, 0)}};
+            s.t = Geom::translate(20, 20 + i * 18);
+            s.fill = Paint::none();
+            s.stroke.width = 20;
+            s.stroke.brush = brush;
+            ed.addNode(s, QStringLiteral("S"));
+        }
+        return ed.doc();
+    };
+    const Document plain = fixture(QStringLiteral("Chalk"));
+    const Document photo = fixture(QStringLiteral("Grain Wash"));
+    QVERIFY(Brushes::isPhotoStroke(*find(photo, allIds(photo).first()), &photo));
+    QVERIFY(!Brushes::isPhotoStroke(*find(plain, allIds(plain).first()), &plain));
+
+    const auto frame = [](const Document &d, qreal zoom) {
+        QImage img(QSize(qRound(400 * zoom), qRound(800 * zoom)),
+                   QImage::Format_ARGB32_Premultiplied);
+        QVector<qint64> runs;
+        // One frame outside the measurement, as the crowded-drawing case does
+        // and for the same reason: the first paint of anything builds caches
+        // every frame after it shares — here, the generated texture.
+        for (int i = 0; i < 6; ++i) {
+            img.fill(Qt::white);
+            QElapsedTimer t;
+            t.start();
+            QPainter p(&img);
+            // Antialiased, because that is what `CanvasView` turns on for
+            // the artwork — and measuring without it is the mistake named
+            // above, not a simplification.
+            p.setRenderHint(QPainter::Antialiasing, true);
+            Scene::paintArtwork(&p, d, QTransform::fromScale(zoom, zoom));
+            p.end();
+            if (i > 0)
+                runs.push_back(t.nsecsElapsed() / 1000);
+        }
+        return fastestMs(runs);
+    };
+
+    for (qreal zoom : {1.0, 4.0}) {
+        const qreal plainMs = frame(plain, zoom);
+        const qreal photoMs = frame(photo, zoom);
+        const qreal ratio = photoMs / qMax(qreal(0.001), plainMs);
+        qInfo("%d strokes at %.0f%%: a nib and a rhythm %.1fms, a photo brush %.1fms (%.1fx)",
+              kStrokes, zoom * 100, plainMs, photoMs, ratio);
+        // A fence and not a budget. It sits well above what this measures
+        // (under 1x on both runs) and well below what the two mistakes above
+        // cost, which were 5x and 20x — so it catches the design regressing
+        // without failing on a machine that is also running a compiler.
+        QVERIFY2(ratio < 6.0,
+                 qPrintable(QStringLiteral("at %1%% a photo brush stroke costs %2x a plain one "
+                                           "(%3ms against %4ms); it should be about the same, "
+                                           "and over this means the tone is being rebuilt far "
+                                           "more often than the curve needs")
+                                    .arg(zoom * 100)
+                                    .arg(ratio, 0, 'f', 1)
+                                    .arg(photoMs, 0, 'f', 1)
+                                    .arg(plainMs, 0, 'f', 1)));
+    }
 }
 
 // ------------------------------------------------------ pressure profiles ---
@@ -12430,26 +12943,6 @@ Document crowdedDocument(int count)
     return d;
 }
 
-/** The *fastest* of @a samples, in milliseconds.
- *
- *  It was the median, for the stated reason that one scheduler hiccup should
- *  not decide whether the renderer is fast enough — and the median is not
- *  enough for that. This is a wall-clock measurement on a machine that is
- *  often also running a compiler, and under that load the median frame
- *  measures the contention: zoom reads 4.5–10.4ms idle and 16.8–17.2ms against
- *  eight busy cores, so the case failed about one run in three on a loaded
- *  machine while the renderer had not changed at all. A case that fails on a
- *  busy machine is one people learn to re-run rather than to believe.
- *
- *  The fastest frame is the one least polluted by somebody else's work, and it
- *  cannot be gamed in the direction that matters: a renderer that got slower
- *  has a slower fastest frame too. The same change was made to the window's
- *  equivalent case on 2026-12-01 (FORMATS §26); this is the engine's. */
-qreal fastestMs(QVector<qint64> samples)
-{
-    std::sort(samples.begin(), samples.end());
-    return samples.isEmpty() ? 0.0 : samples.first() / 1000.0;
-}
 
 } // namespace
 

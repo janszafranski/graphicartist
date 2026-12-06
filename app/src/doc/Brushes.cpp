@@ -2,8 +2,11 @@
 
 #include "Pressure.h"
 
+#include <QHash>
+#include <QPainter>
 #include <QtMath>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
@@ -146,10 +149,336 @@ QPainterPath stamp(const BrushDef &b, qreal len, qreal wide, int index)
     return p;
 }
 
-/** The table. Twenty-six brushes, five nibs and thirteen numbers each — the
+// --------------------------------------------- §7.16's Photo textures (§30.10) ---
+//
+// Six, and every one of them is **ours**: a lambda over `Doc::Plasma::at` — the
+// same noise function the bitmap fills read (§13.13) — and the two shape
+// helpers below it. There is no artwork in this repository and nothing for
+// docs/THIRD-PARTY.md to list, which is the same way the clean-room rule landed
+// in our favour for the texture gallery: the guide shows a gallery of photo
+// brushes (g. 56–59) and names almost none of them, so there is a shape of a
+// feature to match and no bitmap to copy (docs/CLEAN-ROOM.md).
+//
+// Every generator obeys two rules, and both are load-bearing rather than
+// tidy:
+//
+//   · **Periodic in u**, so §7.16 #8's `Repeat` lays copy after copy along a
+//     stroke with no seam at the join. The `du -= round(du)` in both helpers is
+//     the whole of it — a dot near one end of the tile is the same dot near the
+//     other.
+//   · **Soft at v = 0 and v = 1**, so the ribbon of ink underneath never shows
+//     a straight cut edge where the photo stops. A photo brush whose texture
+//     reached its own border at full tone would read as a taped-down strip.
+
+/** The tile every photo brush is generated at. Four to one, so one copy spans
+ *  four stroke widths along the spine — long enough for `Repeat` to be a
+ *  rhythm rather than a stutter, small enough that six of them cached cost
+ *  under 400KB. */
+const QSize kPhotoSize(256, 64);
+
+/** A field to read grain and wisp out of — `Textures::field`'s twin, and
+ *  deliberately the same noise function rather than a second one. */
+Doc::Plasma field(quint32 seed, int octaves, qreal roughness, bool ridged = false)
+{
+    Doc::Plasma f;
+    f.seed = seed;
+    f.octaves = octaves;
+    f.roughness = roughness;
+    f.ridged = ridged;
+    return f;
+}
+
+/** A smooth falloff across the ribbon: 1 down the middle, 0 at both edges, over
+ *  @a edge of the half width. */
+qreal across(qreal v, qreal edge)
+{
+    const qreal e = qBound(0.02, edge, 1.0);
+    const qreal s = qBound(0.0, (1.0 - qAbs(v * 2.0 - 1.0)) / e, 1.0);
+    return s * s * (3.0 - 2.0 * s); // smoothstep, as `taperAt` uses
+}
+
+/** @a count soft dots hashed across the tile from @a seed, the largest of them
+ *  @a radius stroke widths across, fading over the outer @a soft of each.
+ *
+ *  Measured in stroke widths and not in u, which is why @a ar is here: the tile
+ *  is four to one, so a dot that is round in the pixels is four times as wide
+ *  in u as it is in v. */
+qreal dots(qreal u, qreal v, qreal ar, int seed, int count, qreal radius, qreal soft)
+{
+    qreal most = 0;
+    for (int i = 0; i < count; ++i) {
+        qreal du = u - rnd(seed, i, 0);
+        du -= std::round(du); // the nearest copy, which is what seams the tile
+        const qreal dv = v - rnd(seed, i, 1);
+        const qreal r = radius * (0.35 + 0.65 * rnd(seed, i, 2));
+        const qreal d = std::hypot(du * ar, dv) / qMax(1e-4, r);
+        most = qMax(most, qBound(0.0, (1.0 - d) / qMax(1e-3, soft), 1.0));
+    }
+    return most;
+}
+
+/** The same again, but each mark is a pointed ellipse turned to its own angle —
+ *  the one shape the eye reads as a leaf at forty pixels across. */
+qreal leaves(qreal u, qreal v, qreal ar, int seed, int count, qreal size)
+{
+    qreal most = 0;
+    for (int i = 0; i < count; ++i) {
+        qreal du = u - rnd(seed, i, 0);
+        du -= std::round(du);
+        const qreal dv = v - rnd(seed, i, 1);
+        const qreal a = rnd(seed, i, 2) * 2.0 * M_PI;
+        const qreal r = qMax(1e-4, size * (0.55 + 0.45 * rnd(seed, i, 3)));
+        const qreal x = (du * ar * std::cos(a) - dv * std::sin(a)) / r;
+        const qreal y = (du * ar * std::sin(a) + dv * std::cos(a)) / (r * 0.38);
+        most = qMax(most, qBound(0.0, (1.0 - std::hypot(x, y)) / 0.32, 1.0));
+    }
+    return most;
+}
+
+/** How much ink the photo @a name lays down at @a u along the tile and @a v
+ *  across it, 0–1, or no generator at all for a name the library has not got.
+ *
+ *  One table, so `photoTexture` and the gallery ask the same question of the
+ *  same six functions. */
+const QHash<QString, std::function<qreal(qreal, qreal)>> &generators()
+{
+    static const qreal ar = qreal(kPhotoSize.width()) / qreal(kPhotoSize.height());
+    static const QHash<QString, std::function<qreal(qreal, qreal)>> all = {
+            // Thrown ink: separate droplets, nothing between them. The grain
+            // multiplied in is what stops thirty-four identical discs reading
+            // as a pattern.
+            {QStringLiteral("Spatter"),
+             [](qreal u, qreal v) {
+                 const Doc::Plasma grain = field(31, 3, 0.55);
+                 return dots(u, v, ar, 1301, 34, 0.17, 0.45)
+                         * (0.55 + 0.45 * grain.at(u, v)) * across(v, 0.12);
+             }},
+            // A loaded wash: full across the middle, grainy, dry at the edges.
+            // The brush a photograph of paint would actually look like.
+            {QStringLiteral("Grain Wash"),
+             [](qreal u, qreal v) {
+                 const Doc::Plasma grain = field(47, 4, 0.62);
+                 return across(v, 0.58) * (0.30 + 0.70 * grain.at(u, v));
+             }},
+            // Out-of-focus highlights, which is the one thing on this list that
+            // is only a photograph: two sizes of soft disc, overlapping.
+            {QStringLiteral("Bokeh"),
+             [](qreal u, qreal v) {
+                 const qreal big = dots(u, v, ar, 2203, 7, 0.46, 0.92);
+                 const qreal small = dots(u, v, ar, 2207, 13, 0.20, 0.70);
+                 return qBound(0.0, (0.60 * big + 0.55 * small) * across(v, 0.14), 1.0);
+             }},
+            {QStringLiteral("Foliage"),
+             [](qreal u, qreal v) {
+                 const Doc::Plasma grain = field(59, 3, 0.5);
+                 return leaves(u, v, ar, 3301, 22, 0.40) * (0.62 + 0.38 * grain.at(u, v))
+                         * across(v, 0.10);
+             }},
+            // Ridged noise is veining in a fill and a wisp in a stroke — one
+            // flag on the same field, which is why there is one field.
+            {QStringLiteral("Smoke"),
+             [](qreal u, qreal v) {
+                 const Doc::Plasma wisp = field(71, 5, 0.66, true);
+                 return across(v, 0.92) * qBound(0.0, 1.25 * wisp.at(u, v) - 0.18, 1.0);
+             }},
+            // The one brush on the list that is meant for Stretch: a band with
+            // torn edges, so one copy over a whole stroke reads as a strip of
+            // tape laid down rather than as a rule.
+            {QStringLiteral("Frayed Tape"),
+             [](qreal u, qreal v) {
+                 const Doc::Plasma tear = field(89, 3, 0.48);
+                 const qreal top = 0.06 + 0.16 * tear.at(u, 0.22);
+                 const qreal bottom = 1.0 - (0.06 + 0.16 * tear.at(u, 0.78));
+                 const qreal edge = 0.035;
+                 const qreal in = qMin(qBound(0.0, (v - top) / edge, 1.0),
+                                       qBound(0.0, (bottom - v) / edge, 1.0));
+                 return in * (0.84 + 0.16 * tear.at(u, v));
+             }},
+    };
+    return all;
+}
+
+/** A tile of pure tone: **white, with the ink as its alpha** and nothing else.
+ *
+ *  Non-premultiplied, because a transparent pixel here is "no ink" and not "no
+ *  colour", and premultiplying would throw the white away before anything saw
+ *  it. @a px is handed the pixel's centre, so the first and last column of the
+ *  tile are not the same lattice column twice — which for a texture that has to
+ *  be periodic in u is the difference between a seam and none. */
+QImage renderTone(QSize size, const std::function<qreal(qreal, qreal)> &px)
+{
+    QImage img(size, QImage::Format_ARGB32);
+    for (int y = 0; y < size.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        const qreal v = (y + 0.5) / size.height();
+        for (int x = 0; x < size.width(); ++x) {
+            const qreal a = qBound(0.0, px((x + 0.5) / size.width(), v), 1.0);
+            line[x] = qRgba(255, 255, 255, qRound(a * 255));
+        }
+    }
+    return img;
+}
+
+/** The most mask pixels one stroke's tone may be built from.
+ *
+ *  A cap for exactly §30.3's reason, about the other axis: without one, a photo
+ *  brush stroke across a 10,000px page at 800% zoom would ask for a
+ *  600-megapixel mask on every repaint. Past it the tone is built coarser and
+ *  scaled up, which is a photo brush that reads a little softer on a very long
+ *  stroke — the same trade `kMaxStamps` makes about the rhythm. */
+constexpr qreal kMaxTonePixels = 4.0 * 1024 * 1024;
+
+/** A spine flattened **once**, with the running arc length at every point.
+ *
+ *  `QPainterPath::pointAtPercent` and `angleAtPercent` each flatten the whole
+ *  path to answer one question, so asking them per slice is quadratic in the
+ *  path's size — which is a thing you only find by measuring. Forty photo brush
+ *  strokes cost 249ms a frame at 100% and 1.5s at 400% through those two, with
+ *  the path walk and not the compositing holding the time; cutting the slice
+ *  count in half made it *worse*, because the probes that decided where to cut
+ *  were themselves path walks. This is the fix, and it is also where the chords
+ *  come from, so one flattening answers both questions.
+ *
+ *  `outline()` still goes through Qt's own percent lookups, and deliberately:
+ *  it is sampling a rhythm the file format pins down, where this is sampling a
+ *  curve. The two agreeing to a fraction of a pixel is enough, because the tone
+ *  is only ever intersected with the ink. */
+struct Walk
+{
+    QVector<QPointF> pts;
+    QVector<qreal> at; // the arc length at pts[i]; at.first() is 0
+
+    qreal length() const { return at.isEmpty() ? 0 : at.last(); }
+    bool usable() const { return pts.size() >= 2 && length() > 0; }
+
+    /** The index of the segment @a s falls in. */
+    int segment(qreal s) const
+    {
+        const auto after = std::upper_bound(at.cbegin(), at.cend(), s);
+        return qBound(0, int(after - at.cbegin()) - 1, int(pts.size()) - 2);
+    }
+
+    QPointF point(qreal s) const
+    {
+        const int i = segment(s);
+        const qreal span = at.at(i + 1) - at.at(i);
+        const qreal k = span > 1e-12 ? (s - at.at(i)) / span : 0.0;
+        return pts.at(i) + (pts.at(i + 1) - pts.at(i)) * qBound(0.0, k, 1.0);
+    }
+
+    /** The heading at @a s in degrees, ready for `QTransform::rotate` — no sign
+     *  flip, because this never goes through Qt's own y-up angle convention the
+     *  way `outline()` has to. */
+    qreal heading(qreal s) const
+    {
+        const int i = segment(s);
+        const QPointF d = pts.at(i + 1) - pts.at(i);
+        return qRadiansToDegrees(std::atan2(d.y(), d.x()));
+    }
+};
+
+Walk walk(const QPainterPath &spine)
+{
+    Walk w;
+    // In order and concatenated, which is how Qt's own percent lookups treat a
+    // path with more than one subpath — so a tone and an ink built from the
+    // same spine put the same part of the photo in the same place.
+    for (const QPolygonF &poly : spine.toSubpathPolygons()) {
+        for (const QPointF &p : poly) {
+            if (!w.pts.isEmpty() && (p - w.pts.last()).manhattanLength() < 1e-9)
+                continue;
+            w.at << (w.pts.isEmpty() ? 0.0
+                                     : w.at.last() + std::hypot(p.x() - w.pts.last().x(),
+                                                                p.y() - w.pts.last().y()));
+            w.pts << p;
+        }
+    }
+    return w;
+}
+
+/** Where the photo is cut into chords along @a w: an arc position per chord
+ *  edge, starting at 0 and ending at the spine's length.
+ *
+ *  **Not** `outline()`'s stamp pitch, and the difference is the whole of why a
+ *  photo brush is affordable. A stamp has to be laid every `spacing` because
+ *  the rhythm *is* the brush; a chord of the photo only has to be short enough
+ *  that its straight edge still follows the curve. So a straight stroke is one
+ *  chord however long it is, and a tight spiral is as many as the cap allows.
+ *
+ *  Three degrees a chord: at a 100px radius that is a 2.6px chord sagging a
+ *  fiftieth of a pixel, which is invisible at any zoom the mask cap allows. */
+QVector<qreal> chords(const Walk &w)
+{
+    QVector<qreal> out;
+    out << 0.0;
+    qreal turn = 0;
+    for (int i = 1; i + 1 < w.pts.size() && out.size() < kMaxStamps; ++i) {
+        const QPointF a = w.pts.at(i) - w.pts.at(i - 1);
+        const QPointF b = w.pts.at(i + 1) - w.pts.at(i);
+        const qreal delta = qAbs(qRadiansToDegrees(
+                std::atan2(a.x() * b.y() - a.y() * b.x(), a.x() * b.x() + a.y() * b.y())));
+        turn += delta;
+        if (turn >= 3.0) {
+            out << w.at.at(i);
+            turn = 0;
+        }
+    }
+    out << w.length();
+    return out;
+}
+
+/** Any image as a tone: white, carrying the light it had as its alpha.
+ *
+ *  Worth stating plainly, because it is what a *photograph* used as a brush
+ *  does — a photo brush lays the photograph's **light** down in the line
+ *  colour, so the dark half of a picture is where the stroke has no ink. That
+ *  is the only reading §7.16 #3 leaves available: with the line colour
+ *  supplying the colour, the one thing left for the pixels to carry is how much
+ *  ink there is. The six built-in generators already answer in this form, so
+ *  they are not put through it. */
+QImage asTone(const QImage &src)
+{
+    if (src.isNull())
+        return src;
+    const QImage in = src.convertToFormat(QImage::Format_ARGB32);
+    QImage out(in.size(), QImage::Format_ARGB32);
+    for (int y = 0; y < in.height(); ++y) {
+        const auto *from = reinterpret_cast<const QRgb *>(in.constScanLine(y));
+        auto *to = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < in.width(); ++x)
+            to[x] = qRgba(255, 255, 255, qGray(from[x]) * qAlpha(from[x]) / 255);
+    }
+    return out;
+}
+
+/** The spine every brush preview is drawn along, across a @a w × @a h box.
+ *
+ *  An S rather than a straight line: half of what tells two brushes apart is
+ *  what they do on a curve — whether the nib turns with it, how the scatter
+ *  falls on the outside of a bend, whether a photo follows the arc. */
+QPainterPath previewSpine(qreal w, qreal h)
+{
+    const qreal pad = qMax(qreal(2), h * 0.22);
+    QPainterPath spine;
+    spine.moveTo(pad, h - pad);
+    spine.cubicTo(w * 0.34, h - pad, w * 0.22, pad, w * 0.52, pad);
+    spine.cubicTo(w * 0.84, pad, w * 0.70, h - pad, w - pad, h - pad);
+    return spine;
+}
+
+/** A preview that used the tool's own width would show a 1px smear for a
+ *  hairline and a solid block for a 60pt wash. A fixed fraction of the cell
+ *  shows the rhythm, which is what the gallery is for. */
+qreal previewWidth(qreal h)
+{
+    return qMax(qreal(2.2), h * 0.17);
+}
+
+/** The table. Thirty-two brushes, five nibs and thirteen numbers each — the
  *  whole library, which is the point of making a brush a row rather than an
  *  asset. `seed` differs per brush so that two scatter brushes of the same
- *  shape do not scatter in step. */
+ *  shape do not scatter in step. The six in `Photo` carry one field more, and
+ *  it is still not an asset: a generator's name (§30.10). */
 const QVector<BrushDef> &table()
 {
     static const QVector<BrushDef> all = [] {
@@ -230,6 +559,49 @@ const QVector<BrushDef> &table()
              0, 0});
         add({QStringLiteral("Scallop"), edge, BrushDef::Nib::Round, 1.0, 0, true, 0.92, 0, 0, 0, 0,
              0, 0.18, 2});
+
+        // --- Photo: the six whose ink carries pixels (§30.10) ---
+        //
+        // Appended, although §7.16 #1's drop-down lists Photo before Edge, and
+        // the reason is `add` itself: it derives each brush's seed from its
+        // position, so inserting a category in the middle would re-roll the
+        // scatter of every brush after it — and the seed is what the artwork
+        // looks like (§30.3). Four Edge strokes in somebody's drawing changing
+        // shape is a worse outcome than a gallery whose categories are
+        // populated in a different order from the drop-down that selects them,
+        // which nothing can see: `forCategory` filters by name.
+        //
+        // A square ribbon and nothing else, because a photo brush's edge *is*
+        // the photo: a nib rhythm on top of it would be two characters fighting
+        // over one stroke. The one knob kept is the taper, since a stroke that
+        // narrows at its ends has to narrow the photo with it.
+        //
+        // The pitch is a third of a width rather than the eighth the natural
+        // media use, and that is not a detail. These stamps are not a rhythm
+        // anybody can see — they are how a *ribbon* gets said in this engine's
+        // vocabulary — so laying one every eighth of a width spends 130
+        // subpaths saying "a ribbon", on every repaint and in every SVG and
+        // EPS. Fifty says the same thing. The ceiling is the curve: stamps much
+        // longer than this start to show as facets on a tight bend.
+        const auto addPhoto = [&add](const QString &name, qreal taper) {
+            BrushDef b;
+            b.name = name;
+            b.category = QStringLiteral("Photo");
+            b.nib = BrushDef::Nib::Square;
+            b.aspect = 0.40; // a shade over `spacing`, so the stamps abut
+            b.spacing = 0.34;
+            b.taper = taper;
+            b.photo.name = name;
+            b.photo.category = b.category;
+            b.photo.pixelSize = kPhotoSize;
+            add(b);
+        };
+        addPhoto(QStringLiteral("Spatter"), 0.05);
+        addPhoto(QStringLiteral("Grain Wash"), 0.14);
+        addPhoto(QStringLiteral("Bokeh"), 0.08);
+        addPhoto(QStringLiteral("Foliage"), 0.06);
+        addPhoto(QStringLiteral("Smoke"), 0.22);
+        addPhoto(QStringLiteral("Frayed Tape"), 0);
         return v;
     }();
     return all;
@@ -472,18 +844,271 @@ QPainterPath preview(const BrushDef &b, qreal w, qreal h)
 {
     if (w <= 2 || h <= 2)
         return {};
-    // An S rather than a straight line: half of what tells two brushes apart
-    // is what they do on a curve — whether the nib turns with it, how the
-    // scatter falls on the outside of a bend.
-    const qreal pad = qMax(qreal(2), h * 0.22);
-    QPainterPath spine;
-    spine.moveTo(pad, h - pad);
-    spine.cubicTo(w * 0.34, h - pad, w * 0.22, pad, w * 0.52, pad);
-    spine.cubicTo(w * 0.84, pad, w * 0.70, h - pad, w - pad, h - pad);
-    // A thumbnail that used the tool's own width would show a 1px smear for a
-    // hairline and a solid block for a 60pt wash. A fixed fraction of the cell
-    // shows the rhythm, which is what the gallery is for.
-    return outline(spine, b, qMax(qreal(2.2), h * 0.17));
+    return outline(previewSpine(w, h), b, previewWidth(h));
+}
+
+void paintPreview(QPainter *p, const BrushDef &b, qreal w, qreal h, const QColor &ink, qreal dpr)
+{
+    if (!p || w <= 2 || h <= 2)
+        return;
+    const QPainterPath spine = previewSpine(w, h);
+    const qreal width = previewWidth(h);
+    // Stretch, whatever §7.16 #8 is set to: a 44px cell either shows one whole
+    // copy of the photo or it shows nothing you could tell from another brush.
+    // `tone()` answers null for the twenty-six that have no photo, which is
+    // what makes this one call right for every brush in the library.
+    paintInk(p, outline(spine, b, width), ink,
+             tone(spine, b, width, Doc::BrushRepeat::Stretch, photoPixels(b, nullptr),
+                  qMax(qreal(1), dpr)));
+}
+
+// ----------------------------------------------------- §7.16's Photo ink ---
+
+bool isPhotoStroke(const Node &n, const Document *d)
+{
+    const BrushDef *b = isBrushStroke(n, d) ? resolve(n.stroke.brush, d) : nullptr;
+    return b && b->isPhoto();
+}
+
+QImage photoTexture(const QString &name)
+{
+    const auto gen = generators().constFind(name);
+    if (gen == generators().cend())
+        return QImage();
+    // Cached, unlike `Textures::pixels`, and the difference is how often each
+    // is asked: a bitmap fill's generator runs once, when the fill is applied
+    // and its pixels go into the asset store, where a photo brush's runs on
+    // every repaint of every stroke drawn with it. Six tiles is under 400KB and
+    // they are immutable — the whole point of being deterministic.
+    static QHash<QString, QImage> made;
+    const auto it = made.constFind(name);
+    if (it != made.cend())
+        return *it;
+    return *made.insert(name, renderTone(kPhotoSize, *gen));
+}
+
+QImage photoPixels(const BrushDef &b, const Document *d)
+{
+    if (!b.isPhoto())
+        return QImage();
+    // The asset first, so a brush made from a photograph on the page beats a
+    // built-in that happens to share its name — the opposite of `resolve`'s
+    // order, and for a different question: that one is about which *brush* a
+    // name means, this one about where one brush's pixels are.
+    if (const QImage img = b.photo.image(d); !img.isNull())
+        return asTone(img);
+    return photoTexture(b.photo.name);
+}
+
+qreal Tone::density() const
+{
+    if (mask.isNull() || at.width() <= 0)
+        return 0;
+    return qreal(mask.width()) / at.width();
+}
+
+Tone tone(const QPainterPath &spine, const BrushDef &b, qreal width, Doc::BrushRepeat repeat,
+          const QImage &pixels, qreal pixelsPerUnit)
+{
+    Tone out;
+    if (pixels.isNull() || width <= 0 || spine.elementCount() == 0)
+        return out;
+    const Walk path = walk(spine);
+    if (!path.usable())
+        return out;
+    const qreal len = path.length();
+
+    // How tall a slice of the photo is drawn: **half the stroke's width**, so
+    // the photo's height is the stroke's width exactly, which is what mapping
+    // it along the spine is defined to mean. Not §30.4's `reach`, which is a
+    // little more than that for a square nib — a band wider than the ink would
+    // be a band the ink *cuts*, and a spatter brush whose droplets came out
+    // with one flat side is what that looks like.
+    //
+    // The scatter and the wave are in, and the size jitter multiplies, because
+    // those three put ink further out and a stamp the tone did not reach would
+    // simply be masked away. All six built-ins have none of them, so for every
+    // brush in the library this is exactly half the width.
+    //
+    // What is deliberately *not* here is the taper, the pressure profile and
+    // the nib. All three are in the ink, and the ink is what this is
+    // intersected with — the ink is the shape, the tone is the texture, and
+    // neither has to recompute the other's half.
+    const qreal half = width * (0.5 + qAbs(b.scatter) + qAbs(b.wave))
+            * (1.0 + qMax(qreal(0), b.sizeJitter));
+    // The *rectangle* is still the ink's whole reach, even though the band
+    // inside it is narrower: the mask has to cover every pixel the ink path can
+    // hold, or the composite would clip the stroke at the mask's edge.
+    const qreal pad = qMax(reach(b) * width, half) + 1;
+    QRectF at = spine.boundingRect().adjusted(-pad, -pad, pad, pad);
+    if (at.isEmpty())
+        return out;
+
+    qreal density = qMax(qreal(0.05), pixelsPerUnit);
+    density = qMin(density, std::sqrt(kMaxTonePixels / (at.width() * at.height())));
+    const QSize size(qMax(1, int(std::ceil(at.width() * density))),
+                     qMax(1, int(std::ceil(at.height() * density))));
+    // Grown to whole mask pixels, so the mask is *exactly* `density` pixels to
+    // the unit rather than a rounded-up fraction of one. What that buys is at
+    // the other end: the composite draws the mask back into `at`, and at 100%
+    // that is now a one-to-one blit with nothing resampled.
+    at.setWidth(size.width() / density);
+    at.setHeight(size.height() / density);
+    QImage mask(size, QImage::Format_ARGB32_Premultiplied);
+    if (mask.isNull())
+        return out;
+    mask.fill(Qt::transparent);
+
+    // One copy's length along the stroke: the photo's aspect taken through the
+    // width, since `half` above has already fixed its height to the width. So a
+    // photo brush is as right at 2pt as at 60pt, for the same reason every
+    // other number in a brush is a multiple of the width (§30.1).
+    const qreal one =
+            qMax(width * qreal(pixels.width()) / qreal(qMax(1, pixels.height())), qreal(1e-3));
+    qreal span = len;
+    switch (repeat) {
+    case Doc::BrushRepeat::Stretch:
+        span = len;
+        break;
+    case Doc::BrushRepeat::Repeat:
+        span = one;
+        break;
+    case Doc::BrushRepeat::RepeatToFit:
+        // A whole number of copies, so no join lands mid-photo at the end of
+        // the stroke — which is the whole difference from `Repeat`.
+        span = len / qreal(qMax(1, qRound(len / one)));
+        break;
+    }
+
+    QPainter p(&mask);
+    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    // Local units to mask pixels. Exactly `density` in both axes, which is what
+    // growing `at` above was for.
+    QTransform base;
+    base.scale(density, density);
+    base.translate(-at.x(), -at.y());
+
+    const QVector<qreal> cuts = chords(path);
+    const qreal sw = pixels.width();
+    const qreal sh = pixels.height();
+    // Half a mask pixel of overlap each side. Neighbouring slices sit at
+    // slightly different angles, and butted exactly they leave a hairline of
+    // paper showing between them on anything but a straight stroke.
+    const qreal grow = 0.5 / density;
+
+    // One slice at a time, stopping at whichever comes first: the next place
+    // the curve has turned far enough to need a new chord, or the next join
+    // between copies. Stopping at a join is what makes `Repeat` exact rather
+    // than smeared — a slice that straddled one would sample across the seam.
+    qreal from = 0;
+    int next = 1;
+    for (int guard = 0; from < len - 1e-6 && guard < kMaxStamps * 2; ++guard) {
+        while (next < cuts.size() && cuts.at(next) <= from + 1e-6)
+            ++next;
+        const qreal nextChord = next < cuts.size() ? cuts.at(next) : len;
+        const qreal nextJoin = (std::floor(from / span) + 1) * span;
+        const qreal to = qMin(len, qMin(nextChord, nextJoin));
+        if (to <= from + 1e-6)
+            break;
+
+        const qreal mid = (from + to) / 2;
+        // Which copy this slice belongs to, taken from its middle — it cannot
+        // straddle two, which is the point of stopping at a join.
+        const qreal copyAt = std::floor(mid / span) * span;
+        const qreal u0 = qBound(qreal(0), (from - copyAt) / span, qreal(1));
+        const qreal u1 = qBound(u0, (to - copyAt) / span, qreal(1));
+
+        QTransform slice = base;
+        const QPointF centre = path.point(mid);
+        slice.translate(centre.x(), centre.y());
+        slice.rotate(path.heading(mid));
+        p.setWorldTransform(slice);
+
+        const qreal along = to - from;
+        p.drawImage(QRectF(-along / 2 - grow, -half, along + 2 * grow, half * 2), pixels,
+                    QRectF(u0 * sw, 0, qMax(qreal(1e-3), (u1 - u0) * sw), sh));
+        from = to;
+    }
+    p.end();
+
+    out.mask = mask;
+    out.at = at;
+    return out;
+}
+
+Tone toneFor(const Node &n, const QPainterPath &spine, const Document *d, qreal pixelsPerUnit)
+{
+    if (!isPhotoStroke(n, d))
+        return {};
+    const BrushDef *b = resolve(n.stroke.brush, d);
+    const QImage pixels = photoPixels(*b, d);
+    if (pixels.isNull())
+        return {};
+    // No pressure profile here, and that is not an omission: §C's profile
+    // narrows the *ink*, which `outlineFor` already applies, and the tone is
+    // only ever intersected with the ink. A profiled photo brush stroke is
+    // therefore the photo seen through a narrowing ribbon, with one place
+    // deciding the width instead of two that could disagree (FORMATS §35.3).
+    return tone(spine, *b, n.stroke.hairline ? 1.0 : n.stroke.width, n.stroke.brushRepeat,
+                pixels, pixelsPerUnit);
+}
+
+Tone toneFor(const Node &n, const Document *d, qreal pixelsPerUnit)
+{
+    if (!isPhotoStroke(n, d))
+        return {};
+    return toneFor(n, n.path(), d, pixelsPerUnit);
+}
+
+void paintInk(QPainter *p, const QPainterPath &ink, const QBrush &paint, const Tone &t)
+{
+    if (!p || ink.isEmpty())
+        return;
+    p->save();
+    p->setPen(Qt::NoPen);
+    // One path filled with one paint — the plain-brush path, and also the
+    // fallback a photo brush takes when its pixels will not resolve. The same
+    // degradation §13.13 gives a bitmap fill whose asset has gone, and for the
+    // same reason: a stroke that vanished would be worse than one that is flat.
+    if (t.isNull()) {
+        p->setBrush(paint);
+        p->drawPath(ink);
+        p->restore();
+        return;
+    }
+
+    QImage layer(t.mask.size(), QImage::Format_ARGB32_Premultiplied);
+    if (layer.isNull()) {
+        p->setBrush(paint);
+        p->drawPath(ink);
+        p->restore();
+        return;
+    }
+    layer.fill(Qt::transparent);
+    QTransform m;
+    m.scale(qreal(t.mask.width()) / t.at.width(), qreal(t.mask.height()) / t.at.height());
+    m.translate(-t.at.x(), -t.at.y());
+    {
+        // Offscreen, because `DestinationIn` against the page would erase
+        // whatever is already underneath the stroke. Note what goes on first:
+        // the stroke's **own paint over the whole one path**, so a gradient
+        // still ramps across the whole stroke and a transparency ramp still
+        // applies to it as a body — the four things §30.2 bought, all four kept
+        // (FORMATS §30.10).
+        QPainter lp(&layer);
+        lp.setRenderHint(QPainter::Antialiasing, true);
+        lp.setWorldTransform(m);
+        lp.setPen(Qt::NoPen);
+        lp.setBrush(paint);
+        lp.drawPath(ink);
+        lp.setWorldTransform(QTransform());
+        lp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        lp.drawImage(0, 0, t.mask);
+    }
+    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    p->drawImage(t.at, layer);
+    p->restore();
 }
 
 BrushDef variant(const BrushDef &b, const QString &name)

@@ -384,6 +384,11 @@ QJsonObject strokeJson(const Stroke &s)
     // rest of this object already describes (FORMATS §35.4).
     if (!s.profile.isEmpty())
         o.insert(QStringLiteral("profile"), s.profile);
+    // §7.16 #8's Repeat, which means something only under a photo brush — and
+    // is written on the stroke all the same, because it is a statement about
+    // *this* stroke's length and not about the brush (FORMATS §30.10).
+    if (s.brushRepeat != Doc::BrushRepeat::Stretch)
+        o.insert(QStringLiteral("brushRepeat"), Doc::brushRepeatName(s.brushRepeat));
     return o;
 }
 
@@ -408,6 +413,10 @@ Stroke strokeFrom(const QJsonObject &o)
     strokeAlignFromName(o.value(QStringLiteral("align")).toString(), &s.align);
     s.brush = o.value(QStringLiteral("brush")).toString();
     s.profile = o.value(QStringLiteral("profile")).toString();
+    // A mapping this build does not know reads as Stretch rather than refusing
+    // the file (§4) — the same terms as the nib, the arrowhead and the
+    // alignment above.
+    Doc::brushRepeatFromName(o.value(QStringLiteral("brushRepeat")).toString(), &s.brushRepeat);
     return s;
 }
 
@@ -1260,21 +1269,30 @@ QJsonObject documentJson(const Document &d)
     if (!d.brushes.isEmpty()) {
         QJsonArray brushes;
         for (const BrushDef &b : d.brushes) {
-            brushes.append(QJsonObject{{QStringLiteral("name"), b.name},
-                                       {QStringLiteral("nib"), brushNibName(b.nib)},
-                                       {QStringLiteral("aspect"), b.aspect},
-                                       {QStringLiteral("angle"), b.angle},
-                                       {QStringLiteral("follow"), b.follow},
-                                       {QStringLiteral("spacing"), b.spacing},
-                                       {QStringLiteral("scatter"), b.scatter},
-                                       {QStringLiteral("sizeJitter"), b.sizeJitter},
-                                       {QStringLiteral("angleJitter"), b.angleJitter},
-                                       {QStringLiteral("dropout"), b.dropout},
-                                       {QStringLiteral("taper"), b.taper},
-                                       {QStringLiteral("wave"), b.wave},
-                                       {QStringLiteral("wavePitch"), b.wavePitch},
-                                       {QStringLiteral("bristles"), b.bristles},
-                                       {QStringLiteral("seed"), b.seed}});
+            QJsonObject bo{{QStringLiteral("name"), b.name},
+                           {QStringLiteral("nib"), brushNibName(b.nib)},
+                           {QStringLiteral("aspect"), b.aspect},
+                           {QStringLiteral("angle"), b.angle},
+                           {QStringLiteral("follow"), b.follow},
+                           {QStringLiteral("spacing"), b.spacing},
+                           {QStringLiteral("scatter"), b.scatter},
+                           {QStringLiteral("sizeJitter"), b.sizeJitter},
+                           {QStringLiteral("angleJitter"), b.angleJitter},
+                           {QStringLiteral("dropout"), b.dropout},
+                           {QStringLiteral("taper"), b.taper},
+                           {QStringLiteral("wave"), b.wave},
+                           {QStringLiteral("wavePitch"), b.wavePitch},
+                           {QStringLiteral("bristles"), b.bristles},
+                           {QStringLiteral("seed"), b.seed}};
+            // §7.16's Photo category — the fourteenth number is an image, and
+            // it is the *same* `bitmapJson` a bitmap fill writes, because it is
+            // the same question answered once (§13.13, §30.10): the pixels are
+            // in `assets` under a content-addressed key and this is the
+            // reference to them. A built-in's `asset` is empty and its `name`
+            // keys the generator, so one of those costs eleven bytes.
+            if (b.isPhoto())
+                bo.insert(QStringLiteral("photo"), bitmapJson(b.photo));
+            brushes.append(bo);
         }
         o.insert(QStringLiteral("brushes"), brushes);
     }
@@ -1587,6 +1605,8 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         b.wavePitch = bo.value(QStringLiteral("wavePitch")).toDouble(4.0);
         b.bristles = bo.value(QStringLiteral("bristles")).toInt(1);
         b.seed = bo.value(QStringLiteral("seed")).toInt(1);
+        if (bo.contains(QStringLiteral("photo")))
+            b.photo = bitmapFrom(bo.value(QStringLiteral("photo")).toObject());
         d.brushes.push_back(b);
     }
     for (const QJsonValue &pv : o.value(QStringLiteral("patterns")).toArray()) {

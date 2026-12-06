@@ -51,6 +51,14 @@ build, and a build step should not need a package manager.
   again: the guide shows a gallery (g. 105) and names no list, so there is a
   shape of a feature to match and no artwork to copy. The same is true of the
   plasma presets, which are a seed and a ramp each.
+- The **photo brushes** of §7.16 (spatter, wash, bokeh, foliage, smoke, frayed
+  tape) are the same answer a second time, and it is the one place in §D where
+  a copied bitmap would have been easiest: a photo brush *is* an image, and
+  DrawPlus ships a gallery of them. Ours are generators in
+  `app/src/doc/Brushes.cpp` reading the same noise function the textures above
+  do — white with an alpha channel, computed, nothing on disk. The guide shows
+  the gallery (g. 56–59) and names almost none of them, so again there was a
+  feature to match and no artwork to copy.
 
 No artwork, string, metric or line of code here comes from Serif or from any
 other product. See `docs/CLEAN-ROOM.md`.

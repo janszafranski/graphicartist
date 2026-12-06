@@ -2,11 +2,16 @@
 
 #include "Doc.h"
 
+#include <QBrush>
+#include <QImage>
 #include <QPainterPath>
+#include <QRectF>
 #include <QStringList>
 #include <QVector>
 
 #include <functional>
+
+class QPainter;
 
 // The brush engine behind UI-SPEC §7.16's Brush tool, §10.3's Brushes panel
 // and the Line panel's Calligraphic, Brush Stroke and Edge Effect line styles
@@ -25,6 +30,15 @@
 // same arrangement §H's warp has, and for the same reason: a brush stroke that
 // looked one way on screen and another in a PDF would not be a brush, it would
 // be two.
+//
+// §7.16's **Photo** category is the one exception the engine carries, and the
+// decision worth reading here is *where* it lives (FORMATS §30.10). It is not a
+// second ink pipeline. `outline()` is untouched and a photo brush's ink is one
+// filled path exactly like every other brush's; what a photo brush adds is one
+// compositing step, `tone()` and `paintInk()` below, which keeps the stroke's
+// own paint only where the photo has any tone. §7.16 #3's Notes cell is what
+// forces that shape — "photo brushes recolour too" means the line colour is
+// still the colour, so the bitmap cannot be the picture: it is the ink's tone.
 namespace Brushes {
 
 /** Every built-in brush, in gallery order. */
@@ -39,11 +53,7 @@ QString defaultName();
 QStringList panelCategories();
 
 /** The brushes @a category holds, given @a d for the two categories that are
- *  the document's rather than the library's.
- *
- *  `Photo` answers empty, deliberately and not by omission: a photo brush
- *  stamps a bitmap, every brush here is geometry, and the panel says so rather
- *  than quietly dropping the category the spec lists. */
+ *  the document's rather than the library's. */
 QVector<Doc::BrushDef> forCategory(const Doc::Document &d, const QString &category);
 
 /** The built-ins plus @a documentBrushes, which land in My Brushes. This is
@@ -120,11 +130,101 @@ qreal reach(const Doc::BrushDef &b);
  *  none. */
 qreal reachFor(const Doc::Node &n, const Doc::Document *d);
 
+// ------------------------------------------------------- §7.16's Photo ink ---
+//
+// Everything below is the exception, and it is the only part of this header
+// that knows an image exists. FORMATS §30.10 is the argument; this is the
+// mechanism.
+
+/** Whether @a n is drawn with a brush that stamps pixels: `isBrushStroke` and
+ *  that brush being a photo brush. */
+bool isPhotoStroke(const Doc::Node &n, const Doc::Document *d);
+
+/** @a name's pixels, generated. Null for a name the photo library has not got.
+ *
+ *  Deterministic, which is the rule `Doc::BrushDef::seed` and
+ *  `Textures::pixels` both follow and for the same reason: the same brush is
+ *  the same bytes on every repaint, in every export and on every machine. And
+ *  **ours** — every one is procedural code, so there is no artwork in the
+ *  repository and nothing for docs/THIRD-PARTY.md to list. */
+QImage photoTexture(const QString &name);
+
+/** The pixels @a b stamps, wherever they are: out of @a d's asset store when
+ *  the brush carries a key (§13.13), from `photoTexture` when its name is a
+ *  built-in's. Null for every brush that is a nib and a rhythm — and null is
+ *  also what a photo brush whose asset has gone answers, which is the signal
+ *  the whole pipeline falls back to a plain ribbon of ink on. */
+QImage photoPixels(const Doc::BrushDef &b, const Doc::Document *d);
+
+/** The ink's tone: a photo mapped along a spine, as **white with an alpha
+ *  channel** and nothing else.
+ *
+ *  White-with-alpha rather than the photo's own colours, because the colour is
+ *  the stroke's — §7.16 #3's "photo brushes recolour too". It is also exactly
+ *  what an SVG `<mask>` wants, since a luminance mask of white × alpha *is*
+ *  alpha, so the canvas and the SVG take the same image with no second
+ *  encoding (FORMATS §30.10). */
+struct Tone
+{
+    QImage mask;
+    /** Where `mask` lands, in the spine's own units. */
+    QRectF at;
+
+    bool isNull() const { return mask.isNull() || at.isEmpty(); }
+    /** Mask pixels per spine unit — what `at` and `mask.size()` say together,
+     *  and what tells a test that the tone really did get denser at 800%. */
+    qreal density() const;
+};
+
+/** The photo @a pixels mapped along @a spine at @a width, per @a repeat, drawn
+ *  at @a pixelsPerUnit mask pixels to the spine's unit.
+ *
+ *  Cut into chords **along the spine**, which is what makes the photo follow
+ *  the arc of the stroke rather than being a texture pasted across its bounding
+ *  box, with a chord ending wherever the curve has turned far enough or a copy
+ *  of the photo does.
+ *
+ *  Laid across the brush's whole `reach()` and *not* shaped: no taper, no
+ *  pressure profile, no nib. All three of those are in the ink, and the ink is
+ *  what this is intersected with — so the ink is the shape and the tone is the
+ *  texture, with one place deciding the width instead of two that could
+ *  disagree. */
+Tone tone(const QPainterPath &spine, const Doc::BrushDef &b, qreal width,
+          Doc::BrushRepeat repeat, const QImage &pixels, qreal pixelsPerUnit);
+
+/** @a n's tone in @a n's own local space, or a null one for every stroke that
+ *  is not a photo brush's. @a spine is the node's outline, which the caller
+ *  usually already has. */
+Tone toneFor(const Doc::Node &n, const QPainterPath &spine, const Doc::Document *d,
+             qreal pixelsPerUnit);
+Tone toneFor(const Doc::Node &n, const Doc::Document *d, qreal pixelsPerUnit);
+
+/** @a ink filled with @a paint, kept only where @a tone has any — the one
+ *  compositing step a photo brush costs, in one place so the canvas, the
+ *  printer, the PNG export and the gallery cell cannot disagree.
+ *
+ *  A null @a tone fills @a ink flat, which is both the plain-brush path and the
+ *  fallback a photo brush with no pixels takes. Leaves the painter as it found
+ *  it. */
+void paintInk(QPainter *p, const QPainterPath &ink, const QBrush &paint, const Tone &tone);
+
+// -----------------------------------------------------------------------------
+
 /** A left-to-right S-stroke of @a b across a @a w × @a h box, for a gallery
  *  thumbnail and for the Line panel's current-brush swatch. The spec's 44px
  *  cell is small, so the stroke is drawn at a width the rhythm is legible at
  *  rather than at the tool's own. */
 QPainterPath preview(const Doc::BrushDef &b, qreal w, qreal h);
+
+/** The same preview, *painted* in @a ink over a @a w × @a h box at @a dpr
+ *  device pixels per box pixel.
+ *
+ *  The gallery cell, the context toolbar's button and the Line panel's swatch
+ *  all go through this rather than filling `preview()` themselves, because a
+ *  photo brush's preview is not a path: a cell that drew only the outline would
+ *  show every photo brush as the same grey ribbon. */
+void paintPreview(QPainter *p, const Doc::BrushDef &b, qreal w, qreal h, const QColor &ink,
+                  qreal dpr = 1.0);
 
 /** @a b with a fresh seed and @a name, for the Brushes panel's Add: two
  *  strokes of the same scatter brush that scattered identically would look

@@ -376,13 +376,17 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // be in it: a brush already lays ink down, so a profiled *brush* stroke is
     // the brush's own stamps scaled by the curve (Brushes::outlineFor reads the
     // profile) rather than a second ribbon over the top (FORMATS §35.3).
-    const QPainterPath ink = strokeInk(n, n.type == NodeType::Line ? n.path() : shape, d);
+    //
+    // §7.16's Photo category is the one brush whose ink carries pixels, and
+    // this is still one line: the ink is the same single filled path, and the
+    // tone beside it is what the paint gets cut down to (FORMATS §30.10).
+    // `toneFor` answers null for the other thirty-one brushes and for a
+    // pressure ribbon, so `Brushes::paintInk` is the plain fill for all of them.
+    const QPainterPath spine = n.type == NodeType::Line ? n.path() : shape;
+    const QPainterPath ink = strokeInk(n, spine, d);
     if (!ink.isEmpty()) {
-        p->save();
-        p->setPen(Qt::NoPen);
-        p->setBrush(n.stroke.paint.brush(bounds, ppu, d));
-        p->drawPath(ink);
-        p->restore();
+        Brushes::paintInk(p, ink, n.stroke.paint.brush(bounds, ppu, d),
+                          Brushes::toneFor(n, spine, d, ppu));
     }
 
     const QPen pen = ink.isEmpty() ? penFor(n, bounds, ppu, d) : QPen(Qt::NoPen);
