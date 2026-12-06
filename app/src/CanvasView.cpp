@@ -606,6 +606,7 @@ void CanvasView::setZoom(qreal z)
 void CanvasView::zoomBy(qreal factor, QPointF screenAnchor)
 {
     const qreal before = m_vp.zoom;
+    m_autoFit = AutoFit::None;
     m_vp.zoomAt(m_vp.zoom * factor, screenAnchor);
     if (!qFuzzyCompare(before, m_vp.zoom))
         Q_EMIT zoomChanged(m_vp.zoom);
@@ -621,6 +622,7 @@ void CanvasView::fitPage()
         return;
     m_vp.fitRect(page->rect(), size(), 28);
     m_fitPending = false;
+    m_autoFit = AutoFit::Page;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
@@ -635,6 +637,7 @@ void CanvasView::fitWidth()
     m_vp.zoom = qBound(Viewport::kMinZoom, (width() - 56) / page->width, Viewport::kMaxZoom);
     m_vp.origin = QPointF(page->rect().center().x() - width() / (2 * m_vp.zoom), m_vp.origin.y());
     m_fitPending = false;
+    m_autoFit = AutoFit::Width;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
@@ -650,6 +653,9 @@ void CanvasView::fitSelection()
     }
     m_vp.fitRect(box, size(), 48);
     m_fitPending = false;
+    // Not an AutoFit: "fit this selection" is an answer about one object, and
+    // re-deriving it from a later resize would re-frame a view somebody chose.
+    m_autoFit = AutoFit::None;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
@@ -1938,6 +1944,7 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
 
     switch (m_drag) {
     case Drag::Panning: {
+        m_autoFit = AutoFit::None;
         m_vp.origin = m_panOrigin - (pos - m_pressPos) / m_vp.zoom;
         if (onResized)
             onResized();
@@ -2320,6 +2327,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 
     case Drag::ZoomMarquee:
         if (moved) {
+            m_autoFit = AutoFit::None;
             m_vp.fitRect(m_vp.screenToDoc(QRectF(m_pressPos, pos).normalized()), size(), 8);
             Q_EMIT zoomChanged(m_vp.zoom);
         } else {
@@ -2623,13 +2631,41 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
 void CanvasView::wheelEvent(QWheelEvent *e)
 {
     const QPointF pos = e->position();
-    const int dy = e->angleDelta().y();
-    if (dy == 0)
+
+    // A notch of a wheel is 120, in QWheelEvent's units, and a high-resolution
+    // wheel — Jan's Compx, and most mice sold now — does not send one event of
+    // 120 per detent. It sends several sub-notch ones, and a device that
+    // reports smooth scrolling instead may send an angle of nothing at all and
+    // put the whole of it in pixelDelta.
+    //
+    // Both were mishandled, in opposite directions. `if (dy == 0) return;`
+    // discarded a pixel-only event in silence, which is the one shape of fault
+    // that reads as *nothing at all happens* rather than as a wrong amount;
+    // and one fixed 1.15 step per event meant eight sub-notch events for one
+    // detent compounded to 1.15^8 — 2.8x for a single click of the wheel.
+    //
+    // So: take the angle where there is one and read the pixels where there is
+    // not, and scale by how far the wheel actually turned. Eight events of 15
+    // then come to exactly the 1.15 that one event of 120 does, nothing is
+    // dropped, and nothing is counted twice. That is also why there is no
+    // accumulated residual here: scaling continuously spends every event as it
+    // arrives, where a residual would hold the first seven back and then spend
+    // them in a jump.
+    const qreal kDetent = 120;
+    // A smooth-scrolling device reports distance, not rotation. 50px is one
+    // detent's worth of it — the figure Qt's own scroll-per-line default works
+    // out to on a 16px line, so a touchpad and a wheel cover the same ground.
+    const qreal kPixelsPerDetent = 50;
+    qreal dy = e->angleDelta().y();
+    if (qFuzzyIsNull(dy))
+        dy = e->pixelDelta().y() * (kDetent / kPixelsPerDetent);
+    if (qFuzzyIsNull(dy))
         return;
 
     if (e->modifiers() & Qt::ShiftModifier) {
         // Shift-wheel pans horizontally; there are no scroll bars in this
         // chrome, so the wheel's plain job is the zoom.
+        m_autoFit = AutoFit::None;
         m_vp.origin += QPointF(-dy / m_vp.zoom, 0);
         if (onResized)
             onResized();
@@ -2648,7 +2684,10 @@ void CanvasView::wheelEvent(QWheelEvent *e)
     // space-drag already pan in every direction and in every tool, and that is
     // where panning belongs on a canvas with no scroll bars — a wheel moves
     // one axis at a time, a drag moves both.
-    zoomBy(dy > 0 ? 1.15 : 1 / 1.15, pos);
+    //
+    // Nothing is lost by Ctrl no longer clearing the auto-fit itself: zoomBy()
+    // clears it, which is the only reason the old branch did.
+    zoomBy(qPow(1.15, dy / kDetent), pos);
 }
 
 bool CanvasView::event(QEvent *e)
@@ -2756,8 +2795,39 @@ void CanvasView::leaveEvent(QEvent *e)
 
 void CanvasView::resizeEvent(QResizeEvent *e)
 {
-    if (m_fitPending)
+    // JAN-337: the canvas is not the size it will be shown at when the window
+    // is first laid out, and the viewport is two absolute numbers — a zoom and
+    // the document point at the canvas *top-left*. A resize therefore spends
+    // every pixel it adds on the right and the bottom, and a fit computed
+    // before the last resize is a fit for a window that never existed.
+    //
+    // It happens twice on the way to a visible window. The Studio docks claim
+    // their width after the first layout, which took 210 pixels off a 1024
+    // window and left the page 105 off centre; and on a tiling compositor —
+    // Jan's Hyprland — the window is mapped at the size Qt asked for and then
+    // resized again to fill its tile, which on a 3440 x 1440 monitor is the
+    // difference between a page that fills the height and a small one in the
+    // corner. Both are "the application opens wrong", and neither is anything
+    // the person did.
+    //
+    // So a fit the application chose is re-derived whenever the canvas
+    // changes size, and a view the person chose is not: it keeps its zoom, and
+    // keeps the document point in the *middle* rather than the corner, so a
+    // window that grows grows evenly around what you were looking at.
+    switch (m_autoFit) {
+    case AutoFit::Page:
         fitPage();
+        break;
+    case AutoFit::Width:
+        fitWidth();
+        break;
+    case AutoFit::None:
+        if (e->oldSize().isValid() && !qFuzzyIsNull(m_vp.zoom)) {
+            m_vp.origin += QPointF((e->oldSize().width() - e->size().width()) / (2 * m_vp.zoom),
+                                   (e->oldSize().height() - e->size().height()) / (2 * m_vp.zoom));
+        }
+        break;
+    }
     if (onResized)
         onResized();
     QWidget::resizeEvent(e);
@@ -3571,6 +3641,7 @@ void CanvasView::showDocRect(const QRectF &docRect)
         return;
     m_vp.fitRect(docRect, QSizeF(width(), height()), 0);
     m_fitPending = false;
+    m_autoFit = AutoFit::None;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
