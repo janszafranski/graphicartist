@@ -72,7 +72,20 @@ int hitTest(const Doc::Document &d, QPointF docPt, qreal screenTolerance, qreal 
 int hitTestInGroup(const Doc::Document &d, int groupId, QPointF docPt, qreal screenTolerance,
                    qreal zoom);
 
+/** Every node under @a docPt, front-most first, on the same terms as hitTest().
+ *  hitTest() answers this list's first entry.
+ *
+ *  This is what g. 24's "if objects overlap, use the Alt key while clicking
+ *  repeatedly" needs: the whole stack under the pointer, in the order the eye
+ *  sees it, so a click can step to the next one down. */
+QVector<int> hitTestAll(const Doc::Document &d, QPointF docPt, qreal screenTolerance, qreal zoom);
+
 /** Top-level nodes whose world bounds fall inside @a docRect — the marquee. */
 QVector<int> hitTestRect(const Doc::Document &d, const QRectF &docRect);
+
+/** Top-level nodes whose world bounds fall inside @a lasso — g. 26's lasso,
+ *  "for very precise object selection". Enclosure, exactly as the marquee: the
+ *  shape of the region is the only difference between the two gestures. */
+QVector<int> hitTestPath(const Doc::Document &d, const QPainterPath &lasso);
 
 } // namespace Scene

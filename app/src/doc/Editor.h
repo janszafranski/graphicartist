@@ -131,9 +131,27 @@ public:
     // reselects them.
     void setSelection(const QVector<int> &ids);
     void select(int id, bool additive = false);
-    void selectAll();
     void clearSelection();
     bool isSelected(int id) const { return m_state.selection.contains(id); }
+
+    /** The objects a selection command can reach, back to front: the members of
+     *  the group being edited when there is one (Arrange ▸ Enter Group), and
+     *  otherwise the top-level objects of every visible, unlocked layer.
+     *
+     *  Edit ▸ Select All, Invert Selection and Select by Type ▸ all run off
+     *  this one list, which is what makes "select several" and "select inside
+     *  groups" (g. 24–26) the same two sentences rather than three
+     *  near-identical walks that disagree at the edges. */
+    QVector<int> selectableIds() const;
+
+    void selectAll();
+
+    /** Edit ▸ Invert Selection (g. 26): everything reachable that is not
+     *  selected now, and nothing that is. */
+    void invertSelection();
+
+    /** Edit ▸ Select by Type ▸: everything reachable of one node type. */
+    void selectByType(Doc::NodeType type);
 
     // -------------------------------------------------------- mutations ---
     int addNode(const Doc::Node &n, const QString &what);

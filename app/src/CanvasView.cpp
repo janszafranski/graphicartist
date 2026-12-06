@@ -1384,6 +1384,17 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawRect(r);
     }
 
+    if (m_drag == Drag::Lasso && m_lasso.size() > 1) {
+        // Drawn already closed, because that is the region it will test
+        // against: a lasso that looked open and then behaved as though it were
+        // shut would be selecting things the user did not see it round.
+        QColor wash = accent;
+        wash.setAlpha(28);
+        p->setPen(QPen(accent, 1, Qt::DashLine));
+        p->setBrush(wash);
+        p->drawPath(m_vp.matrix().map(lassoPath()));
+    }
+
     if (m_drag == Drag::BlendTo) {
         // g. 135's dashed line. Drawn to the pointer rather than to the object
         // under it, so that a drag which is not yet over anything looks
@@ -1896,6 +1907,35 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     if (!id)
         id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
     const bool additive = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
+    const bool alt = e->modifiers() & Qt::AltModifier;
+
+    // g. 24: "if objects overlap, use the Alt key while clicking repeatedly
+    // until the desired item is selected." The whole stack under the pointer in
+    // the order the eye sees it, stepped one place per click and wrapping at
+    // the back — so repeating the click is a way *through* the pile rather than
+    // a way to get stuck on the bottom of it.
+    //
+    // Not inside a group: there, a click already resolves one level in, and the
+    // two meanings of "the next one down" would fight.
+    if (id && alt && !m_editor->groupContext()) {
+        const QVector<int> stack = Scene::hitTestAll(m_editor->doc(), doc, 4, m_vp.zoom);
+        if (stack.size() > 1) {
+            int at = -1;
+            for (int i = 0; i < stack.size(); ++i) {
+                if (m_editor->isSelected(stack.at(i))) {
+                    at = i;
+                    break;
+                }
+            }
+            // at == -1 — nothing in the pile is selected yet — lands on 0, the
+            // front-most, which is what a plain click would have given.
+            id = stack.at((at + 1) % stack.size());
+            hint(QStringLiteral("%1 of %2 under the pointer — Alt+click again for the next")
+                         .arg(stack.indexOf(id) + 1)
+                         .arg(stack.size()));
+        }
+    }
+
     if (id) {
         if (!m_editor->isSelected(id))
             m_editor->select(id, additive);
@@ -1910,6 +1950,15 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
 
     if (!additive)
         m_editor->clearSelection();
+    // g. 26's lasso: Alt held, dragged from blank page. The marquee's own
+    // restriction applies unchanged — a drag that starts *on* an object moves
+    // it — so the lasso starts where the marquee starts, in a gap.
+    if (alt) {
+        m_drag = Drag::Lasso;
+        m_lasso = {doc};
+        hint(QStringLiteral("Lasso — draw round the objects to select them"));
+        return;
+    }
     m_drag = Drag::Marquee;
 }
 
@@ -1973,6 +2022,15 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
                         snapGuide(m_guidePreviewVertical, doc, noSnap), m_guideDragged);
         return;
     }
+    case Drag::Lasso:
+        // Thinned on the way in, like the Pencil's own trail: a point per
+        // pixel of pointer movement is more than the region needs and makes
+        // QPainterPath::contains slower for no gain in precision.
+        if (m_lasso.isEmpty() || QLineF(m_lasso.last(), doc).length() > 2 / qMax(1e-6, m_vp.zoom))
+            m_lasso.push_back(doc);
+        update();
+        return;
+
     case Drag::Marquee:
     case Drag::ZoomMarquee:
     case Drag::BlendTo:
@@ -2317,6 +2375,26 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             hint(QStringLiteral("%1 object(s) selected").arg(next.size()));
         }
         break;
+
+    case Drag::Lasso: {
+        // The region closes itself, because a lasso you had to finish on the
+        // point you started is a lasso nobody can draw.
+        const QVector<int> ids = m_lasso.size() > 2
+                ? Scene::hitTestPath(m_editor->doc(), lassoPath())
+                : QVector<int>();
+        QVector<int> next = ids;
+        if (e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
+            next = m_editor->selection();
+            for (int id : ids) {
+                if (!next.contains(id))
+                    next.push_back(id);
+            }
+        }
+        m_editor->setSelection(next);
+        hint(QStringLiteral("Lasso — %1 object(s) selected").arg(next.size()));
+        m_lasso.clear();
+        break;
+    }
 
     case Drag::ZoomMarquee:
         if (moved) {
@@ -3048,6 +3126,18 @@ void CanvasView::hint(const QString &text)
 }
 
 // ------------------------------------------------------------ node editing ---
+
+QPainterPath CanvasView::lassoPath() const
+{
+    QPainterPath path;
+    if (m_lasso.size() < 2)
+        return path;
+    path.moveTo(m_lasso.first());
+    for (int i = 1; i < m_lasso.size(); ++i)
+        path.lineTo(m_lasso.at(i));
+    path.closeSubpath();
+    return path;
+}
 
 QVector<QPointF> CanvasView::editPoints(const Node &n) const
 {

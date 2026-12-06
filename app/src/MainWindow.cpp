@@ -175,6 +175,27 @@ QVector<UiSpec::MenuItem> items(const QStringList &labels)
     return out;
 }
 
+/** Edit ▸ Select by Type ▸ (§3) — one row per `Doc::NodeType`, under the names
+ *  the rest of the window uses for them. UI-SPEC leaves the submenu's members
+ *  open on purpose: a list there would be a second place to keep in step with
+ *  the enum, and the day a type was added it would be the stale one.
+ *
+ *  Both the menu items and their handlers come off this table, so a row cannot
+ *  exist without something behind it. */
+const QVector<QPair<QString, Doc::NodeType>> &selectByTypeRows()
+{
+    static const QVector<QPair<QString, Doc::NodeType>> rows = {
+        {QStringLiteral("Rectangles"), Doc::NodeType::Rect},
+        {QStringLiteral("Ellipses"), Doc::NodeType::Ellipse},
+        {QStringLiteral("Lines"), Doc::NodeType::Line},
+        {QStringLiteral("Curves"), Doc::NodeType::Path},
+        {QStringLiteral("Text"), Doc::NodeType::Text},
+        {QStringLiteral("Pictures"), Doc::NodeType::Picture},
+        {QStringLiteral("Groups"), Doc::NodeType::Group},
+    };
+    return rows;
+}
+
 /** Format ▸ Graphic Style ▸ — one submenu per category, then the two actions
  *  that are not a style: §10.3's Add Style from Selection and Detach Style. */
 QVector<UiSpec::MenuItem> graphicStyleMenu()
@@ -492,6 +513,12 @@ void MainWindow::buildMenus()
         {QStringLiteral("toolbars"),
          items({QStringLiteral("Standard"), QStringLiteral("Context"),
                 QStringLiteral("Drawing")})},
+        {QStringLiteral("select-by-type"), [] {
+             QStringList labels;
+             for (const auto &row : selectByTypeRows())
+                 labels << row.first;
+             return items(labels);
+         }()},
     };
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
@@ -717,18 +744,10 @@ void MainWindow::wireMenus()
         {"Edit ▸ Deselect", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
          [ed] { ed->clearSelection(); }},
         {"Edit ▸ Invert Selection", {},
-         [ed] {
-             QVector<int> next;
-             const Page *p = ed->doc().page();
-             if (!p)
-                 return;
-             for (const Layer &l : p->layers) {
-                 for (const Node &n : l.children) {
-                     if (!ed->isSelected(n.id))
-                         next.push_back(n.id);
-                 }
-             }
-             ed->setSelection(next);
+         [this, ed] {
+             ed->invertSelection();
+             setHint(tr("Invert Selection — %n object(s) selected", nullptr,
+                        ed->selection().size()));
          }},
 
         // ------------------------------------------------------------ view ---
@@ -1086,17 +1105,36 @@ void MainWindow::wireMenus()
     };
 
     QStringList missing;
-    for (const Binding &b : bindings) {
-        QAction *a = m_actions.value(QString::fromUtf8(b.path));
+    const auto wire = [&](const QString &path, const QKeySequence &shortcut,
+                          const std::function<void()> &run) {
+        QAction *a = m_actions.value(path);
         if (!a) {
-            missing << QString::fromUtf8(b.path);
-            continue;
+            missing << path;
+            return;
         }
         a->disconnect();
-        if (!b.shortcut.isEmpty())
-            a->setShortcut(b.shortcut);
-        const auto run = b.run;
+        if (!shortcut.isEmpty())
+            a->setShortcut(shortcut);
         connect(a, &QAction::triggered, this, [run] { run(); });
+    };
+    for (const Binding &b : bindings)
+        wire(QString::fromUtf8(b.path), b.shortcut, b.run);
+
+    // Edit ▸ Select by Type ▸ comes off selectByTypeRows() here for the same
+    // reason its menu items do in buildMenus(): one table, so a row and its
+    // handler cannot drift apart.
+    for (const auto &row : selectByTypeRows()) {
+        const Doc::NodeType type = row.second;
+        const QString label = row.first;
+        wire(QStringLiteral("Edit ▸ Select by Type ▸ %1").arg(label), {}, [this, ed, type, label] {
+            ed->selectByType(type);
+            const int n = ed->selection().size();
+            // Said out loud, because a type with nothing of it on the page is
+            // otherwise a menu item that clears your selection for no visible
+            // reason.
+            setHint(n ? tr("%1 — %n selected", nullptr, n).arg(label)
+                      : tr("%1 — nothing of that type here").arg(label));
+        });
     }
     if (!missing.isEmpty()) {
         // A handler whose menu path no longer exists is a bug in either the

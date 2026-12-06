@@ -304,6 +304,9 @@ private slots:
     void dragAHandleToResize();
     void theRotationGripRotates();
     void marqueeSelectsAndDeleteRemoves();
+    void altClickDigsDownThroughOverlappingObjects();
+    void altDragLassosRoundWhatARectangleCouldNotTake();
+    void theEditMenuSelectsByTypeAndInvertsWhatIsSelected();
     void pencilDrawsAFreehandPath();
     void theLineToolDrawsALine();
     void undoAndRedoFromTheEditMenu();
@@ -2998,6 +3001,141 @@ void ShellTest::marqueeSelectsAndDeleteRemoves()
     ed->undoStack()->undo();
     QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
     QCOMPARE(ed->selection().size(), 2);
+}
+
+void ShellTest::altClickDigsDownThroughOverlappingObjects()
+{
+    // g. 24: "if objects overlap, use the Alt key while clicking repeatedly
+    // until the desired item is selected." Three concentric squares, so every
+    // click lands on all three and only the modifier decides which you get.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(300, 300)));
+    const int back = ed->selection().first();
+    drag(canvas, screenFor(QPointF(120, 120)), screenFor(QPointF(280, 280)));
+    const int middle = ed->selection().first();
+    drag(canvas, screenFor(QPointF(140, 140)), screenFor(QPointF(260, 260)));
+    const int front = ed->selection().first();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->clearSelection();
+    const QPoint at = screenFor(QPointF(200, 200)).toPoint();
+
+    // A plain click takes the front one, however often it is repeated.
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, at);
+    QCOMPARE(ed->selection(), QVector<int>({front}));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, at);
+    QCOMPARE(ed->selection(), QVector<int>({front}));
+
+    // Alt steps one place down the pile per click, and wraps at the back —
+    // otherwise a click too many is a dead end rather than another lap.
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::AltModifier, at);
+    QCOMPARE(ed->selection(), QVector<int>({middle}));
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::AltModifier, at);
+    QCOMPARE(ed->selection(), QVector<int>({back}));
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::AltModifier, at);
+    QCOMPARE(ed->selection(), QVector<int>({front}));
+}
+
+void ShellTest::altDragLassosRoundWhatARectangleCouldNotTake()
+{
+    // g. 26: "for very precise object selection, you can draw a lasso around an
+    // object to select it (press the Alt Key down with the selection tool
+    // enabled, then drag around the object)."
+    //
+    // The two squares are placed so that no *rectangle* can enclose one without
+    // enclosing the other — they share a diagonal — which is what makes this a
+    // test of the lasso rather than of the marquee with extra steps.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(180, 180)));
+    const int wanted = ed->selection().first();
+    drag(canvas, screenFor(QPointF(260, 260)), screenFor(QPointF(340, 340)));
+    const int other = ed->selection().first();
+    QVERIFY(wanted != other);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->clearSelection();
+
+    // A triangle round the first square only. Its *bounding box* reaches well
+    // past the second one, so a region tested by bounds would take both.
+    const QVector<QPointF> loop = {QPointF(60, 60), QPointF(400, 60), QPointF(60, 400)};
+    QTest::mousePress(canvas, Qt::LeftButton, Qt::AltModifier, screenFor(loop.first()).toPoint());
+    for (int i = 0; i < loop.size(); ++i) {
+        const QPointF from = loop.at(i);
+        const QPointF to = loop.at((i + 1) % loop.size());
+        for (int s = 1; s <= 12; ++s)
+            QTest::mouseMove(canvas, screenFor(from + (to - from) * (qreal(s) / 12)).toPoint());
+    }
+    QTest::mouseRelease(canvas, Qt::LeftButton, Qt::AltModifier,
+                        screenFor(loop.first()).toPoint());
+    qApp->processEvents();
+
+    QCOMPARE(ed->selection(), QVector<int>({wanted}));
+
+    // And Alt with no drag is still the dig-down click, not an empty lasso that
+    // clears the selection.
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::AltModifier,
+                      screenFor(QPointF(300, 300)).toPoint());
+    QCOMPARE(ed->selection(), QVector<int>({other}));
+}
+
+void ShellTest::theEditMenuSelectsByTypeAndInvertsWhatIsSelected()
+{
+    // §3's Edit menu: Select by Type ▸ was a submenu with "(none)" in it for as
+    // long as the spec has had the row. One item per node type now, each one
+    // wired, which is what §C's "select ... by type" box was short of.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(180, 180)));
+    const int square = ed->selection().first();
+    QVERIFY(m_w->selectTool(QStringLiteral("ellipse")));
+    drag(canvas, screenFor(QPointF(260, 100)), screenFor(QPointF(340, 180)));
+    const int oval = ed->selection().first();
+    QVERIFY(m_w->selectTool(QStringLiteral("straight-line")));
+    drag(canvas, screenFor(QPointF(100, 300)), screenFor(QPointF(340, 300)));
+    const int stroke = ed->selection().first();
+
+    const auto run = [this](const QString &label) {
+        QAction *a = m_w->menuAction(QStringLiteral("Edit ▸ Select by Type ▸ %1").arg(label));
+        QVERIFY2(a, qPrintable(label));
+        QVERIFY2(a->isEnabled(), qPrintable(label));
+        a->trigger();
+        qApp->processEvents();
+    };
+
+    run(QStringLiteral("Rectangles"));
+    QCOMPARE(ed->selection(), QVector<int>({square}));
+    run(QStringLiteral("Ellipses"));
+    QCOMPARE(ed->selection(), QVector<int>({oval}));
+    run(QStringLiteral("Lines"));
+    QCOMPARE(ed->selection(), QVector<int>({stroke}));
+
+    // Every row the submenu offers is wired, not just the three with something
+    // of their type on this page: a row that silently did nothing would look
+    // exactly like a row whose type is absent.
+    for (const QString &label : {QStringLiteral("Curves"), QStringLiteral("Text"),
+                                 QStringLiteral("Pictures"), QStringLiteral("Groups")}) {
+        run(label);
+        QVERIFY2(ed->selection().isEmpty(), qPrintable(label));
+        QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+                 qPrintable(m_w->hintText()));
+    }
+
+    // Invert Selection is the same reachable list read the other way (g. 26).
+    ed->setSelection({square});
+    m_w->menuAction(QStringLiteral("Edit ▸ Invert Selection"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->selection(), QVector<int>({oval, stroke}));
 }
 
 void ShellTest::pencilDrawsAFreehandPath()

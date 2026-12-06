@@ -36,6 +36,29 @@ QVector<Node> *parentList(Document &d, int id, int *indexOut)
     return level;
 }
 
+/** g. 4 and g. 78: a contour's copies "show with decreasing/increasing
+ *  greyscale levels". @a t is 0 at the original and 1 at the outermost step,
+ *  and @a inside picks which end of the ramp the tier runs towards — outside
+ *  grows and lightens towards white, inside shrinks and darkens towards black.
+ *
+ *  The *level* comes off the paint the step inherited, so a contour on a dark
+ *  object starts dark and one on a pale object starts pale rather than both
+ *  running the same fixed ramp. A gradient answers its first stop (`effective`)
+ *  and collapses to a solid: a tier of ramps is not a greyscale level, and the
+ *  guide asks for a level.
+ *
+ *  `None` stays `None`. A shape with no fill has nothing to grey, and giving it
+ *  one would make the tier appear out of a selection the user can see through. */
+Paint greyed(const Paint &p, qreal t, bool inside)
+{
+    if (p.kind == Paint::None)
+        return p;
+    const int from = qGray(p.effective().rgb());
+    const int to = inside ? 0 : 255;
+    const int g = qRound(from + (to - from) * t);
+    return Paint::solid(QColor(g, g, g), p.alpha);
+}
+
 bool sameParent(const NodeRef &a, const NodeRef &b)
 {
     return a.page == b.page && a.layer == b.layer && a.master == b.master
@@ -220,9 +243,19 @@ void Editor::select(int id, bool additive)
     setSelection(next);
 }
 
-void Editor::selectAll()
+QVector<int> Editor::selectableIds() const
 {
     QVector<int> ids;
+    // Inside a group, the group's members *are* the page as far as selecting
+    // goes — that is what entering one means, and a Ctrl+A that jumped back out
+    // to the whole page would be a way of leaving the group by accident.
+    if (const int group = groupContext()) {
+        if (const Node *g = Doc::find(m_state.doc, group)) {
+            for (const Node &n : g->children)
+                ids.push_back(n.id);
+        }
+        return ids;
+    }
     const Page *p = m_state.doc.page();
     if (p) {
         for (const Layer &l : p->layers) {
@@ -232,7 +265,32 @@ void Editor::selectAll()
                 ids.push_back(n.id);
         }
     }
-    setSelection(ids);
+    return ids;
+}
+
+void Editor::selectAll()
+{
+    setSelection(selectableIds());
+}
+
+void Editor::invertSelection()
+{
+    QVector<int> next;
+    for (int id : selectableIds()) {
+        if (!isSelected(id))
+            next.push_back(id);
+    }
+    setSelection(next);
+}
+
+void Editor::selectByType(NodeType type)
+{
+    QVector<int> next;
+    for (int id : selectableIds()) {
+        if (const Node *n = Doc::find(m_state.doc, id); n && n->type == type)
+            next.push_back(id);
+    }
+    setSelection(next);
 }
 
 void Editor::clearSelection()
@@ -667,6 +725,12 @@ int Editor::createContour(const Contour &c)
                 // it onto a larger outline is a worse guess than not copying it.
                 n.effects.clear();
                 n.style.clear();
+                // g. 78's greyscale ramp. Everything else about the paint
+                // travels — width, dash, caps, join, arrowheads — because the
+                // guide tiers the *levels* and not the pen.
+                const qreal t = qreal(i) / steps;
+                n.fill = greyed(base.fill, t, c.inside);
+                n.stroke.paint = greyed(base.stroke.paint, t, c.inside);
                 n.id = d.takeId();
                 tier.push_back(n);
             }

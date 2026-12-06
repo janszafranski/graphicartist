@@ -295,6 +295,10 @@ private slots:
     void dragMergesIntoOneUndoEntry();
     void idsRollBackOnUndo();
     void selectionRidesAlongWithUndo();
+    void selectByTypeAndInvertRunOffTheSameReachableList();
+    void theReachableListIsTheGroupYouAreInside();
+    void altClickWalksDownThroughOverlappingObjects();
+    void theLassoSelectsOnlyWhatItEncloses();
     void openingAFileClearsDirtyAndHistory();
     void groupThenUngroupKeepsWorldTransforms();
     void alignAndDistribute();
@@ -890,6 +894,143 @@ void EngineTest::selectionRidesAlongWithUndo()
     ed.setSelection({a});
     ed.clearSelection();
     QCOMPARE(ed.undoStack()->count(), before);
+}
+
+void EngineTest::selectByTypeAndInvertRunOffTheSameReachableList()
+{
+    // §C's "select one / several / by type" (g. 24–26). Edit ▸ Select by Type ▸
+    // and Edit ▸ Invert Selection are two readings of selectableIds(), which is
+    // why they are tested together: if they disagreed about what is reachable,
+    // inverting a by-type selection would not give the rest of the page.
+    Editor ed;
+    const int r1 = ed.addNode(rect(0, 0, 10, 10), QStringLiteral("R1"));
+    const int r2 = ed.addNode(rect(20, 0, 10, 10), QStringLiteral("R2"));
+    Node e = rect(40, 0, 10, 10);
+    e.type = NodeType::Ellipse;
+    const int oval = ed.addNode(e, QStringLiteral("E"));
+
+    ed.selectByType(NodeType::Rect);
+    QCOMPARE(ed.selection(), QVector<int>({r1, r2}));
+
+    // Inverting that is exactly the rest of the page, and inverting again is
+    // back where it started.
+    ed.invertSelection();
+    QCOMPARE(ed.selection(), QVector<int>({oval}));
+    ed.invertSelection();
+    QCOMPARE(ed.selection(), QVector<int>({r1, r2}));
+
+    ed.selectByType(NodeType::Ellipse);
+    QCOMPARE(ed.selection(), QVector<int>({oval}));
+
+    // A type with nothing of it on the page selects nothing rather than
+    // leaving the previous selection half in place.
+    ed.selectByType(NodeType::Picture);
+    QVERIFY(ed.selection().isEmpty());
+
+    // A locked layer is out of reach, on the same terms as Select All: the
+    // layer the object is on decides, not the command.
+    ed.selectAll();
+    QCOMPARE(ed.selection().size(), 3);
+    ed.setLayerLocked(ed.doc().pages[0].layers[0].id, true);
+    QVERIFY(ed.selectableIds().isEmpty());
+    ed.selectByType(NodeType::Rect);
+    QVERIFY(ed.selection().isEmpty());
+}
+
+void EngineTest::theReachableListIsTheGroupYouAreInside()
+{
+    // g. 24's "select inside groups". Entering a group makes its members the
+    // page as far as selecting goes, so Select All and Select by Type stay
+    // inside it — a Ctrl+A that jumped back out would be a way of leaving the
+    // group by accident.
+    Editor ed;
+    const int loose = ed.addNode(rect(0, 0, 10, 10), QStringLiteral("Outside"));
+    const int a = ed.addNode(rect(100, 0, 10, 10), QStringLiteral("A"));
+    Node e = rect(120, 0, 10, 10);
+    e.type = NodeType::Ellipse;
+    const int b = ed.addNode(e, QStringLiteral("B"));
+    ed.setSelection({a, b});
+    ed.groupSelection();
+    const int group = ed.selection().first();
+
+    // Outside the group, the group is one object and its members are not
+    // reachable at all.
+    ed.selectAll();
+    QCOMPARE(ed.selection(), QVector<int>({loose, group}));
+    ed.selectByType(NodeType::Ellipse);
+    QVERIFY(ed.selection().isEmpty());
+
+    ed.setSelection({group});
+    QVERIFY(ed.enterGroup());
+    ed.selectAll();
+    QCOMPARE(ed.selection(), QVector<int>({a, b}));
+    ed.selectByType(NodeType::Ellipse);
+    QCOMPARE(ed.selection(), QVector<int>({b}));
+    ed.invertSelection();
+    QCOMPARE(ed.selection(), QVector<int>({a}));
+
+    // And out again.
+    QVERIFY(ed.leaveGroup());
+    ed.selectAll();
+    QCOMPARE(ed.selection(), QVector<int>({loose, group}));
+}
+
+void EngineTest::altClickWalksDownThroughOverlappingObjects()
+{
+    // g. 24: "if objects overlap, use the Alt key while clicking repeatedly
+    // until the desired item is selected". hitTest answers the front-most;
+    // hitTestAll answers the pile in the order the eye sees it, which is what
+    // the repeated click steps through.
+    Editor ed;
+    const int back = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("Back"));
+    const int middle = ed.addNode(rect(10, 10, 80, 80), QStringLiteral("Middle"));
+    const int front = ed.addNode(rect(20, 20, 60, 60), QStringLiteral("Front"));
+
+    const QVector<int> pile = Scene::hitTestAll(ed.doc(), QPointF(50, 50), 4, 1.0);
+    QCOMPARE(pile, QVector<int>({front, middle, back}));
+    // The first entry is what a plain click gives, which is the property that
+    // makes stepping from it sensible.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(50, 50), 4, 1.0), pile.first());
+
+    // Only the back square reaches the corner, so the pile there is one deep
+    // and Alt+click has nowhere to step to.
+    QCOMPARE(Scene::hitTestAll(ed.doc(), QPointF(5, 5), 4, 1.0), QVector<int>({back}));
+    QVERIFY(Scene::hitTestAll(ed.doc(), QPointF(500, 500), 4, 1.0).isEmpty());
+}
+
+void EngineTest::theLassoSelectsOnlyWhatItEncloses()
+{
+    // g. 26's lasso, "for very precise object selection". It is the marquee's
+    // rule — enclosure, not contact — with a drawn region instead of a
+    // rectangle, which is the whole reason the two share a walk.
+    Editor ed;
+    const int in = ed.addNode(rect(10, 10, 20, 20), QStringLiteral("In"));
+    ed.addNode(rect(60, 60, 20, 20), QStringLiteral("Out"));
+    // Straddles the lasso's edge: touched, not enclosed, so not selected.
+    ed.addNode(rect(35, 10, 30, 20), QStringLiteral("Straddling"));
+
+    QPainterPath lasso;
+    lasso.addRect(QRectF(0, 0, 50, 50));
+    QCOMPARE(Scene::hitTestPath(ed.doc(), lasso), QVector<int>({in}));
+
+    // A region the marquee could not describe: an L whose bounding box covers
+    // all three squares but which only goes *round* the first. This is the case
+    // that would pass with a lazy implementation testing bounds against bounds.
+    QPainterPath el;
+    el.moveTo(0, 0);
+    el.lineTo(90, 0);
+    el.lineTo(90, 5);
+    el.lineTo(45, 5);
+    el.lineTo(45, 90);
+    el.lineTo(0, 90);
+    el.closeSubpath();
+    QVERIFY(el.boundingRect().contains(QRectF(60, 60, 20, 20)));
+    QCOMPARE(Scene::hitTestPath(ed.doc(), el), QVector<int>({in}));
+
+    // A lasso round nothing selects nothing rather than everything.
+    QPainterPath empty;
+    empty.addRect(QRectF(200, 200, 10, 10));
+    QVERIFY(Scene::hitTestPath(ed.doc(), empty).isEmpty());
 }
 
 void EngineTest::openingAFileClearsDirtyAndHistory()
@@ -5538,10 +5679,26 @@ void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
     // Largest first and the original last, so no step is hidden by the one
     // in front of it. That ordering is the whole point of the command.
     qreal last = 1e9;
+    int lastGrey = 256;
     for (int i = 0; i < 3; ++i) {
         QCOMPARE(kids[i].type, NodeType::Path);
-        // The style travels, the effects deliberately do not.
-        QCOMPARE(kids[i].fill.colour.name(), QColor(Qt::red).name());
+        // The pen travels, the effects deliberately do not, and the colour runs
+        // g. 78's greyscale ramp. kids[0] is the outermost step, so walking the
+        // list is walking inwards and the levels have to fall.
+        const QColor got = kids[i].fill.colour;
+        QCOMPARE(got.red(), got.green());
+        QCOMPARE(got.green(), got.blue());
+        QVERIFY2(got.red() < lastGrey, qPrintable(QStringLiteral("step %1 is grey %2, the one "
+                                                                 "outside it %3")
+                                                          .arg(i)
+                                                          .arg(got.red())
+                                                          .arg(lastGrey)));
+        lastGrey = got.red();
+        // The stroke ramps too, off its own level rather than the fill's.
+        const QColor pen = kids[i].stroke.paint.colour;
+        QCOMPARE(pen.red(), pen.green());
+        QCOMPARE(pen.green(), pen.blue());
+        QCOMPARE(kids[i].stroke.width, base.stroke.width);
         QVERIFY(kids[i].effects.isEmpty());
         const qreal w = worldBounds(ed.doc(), kids[i].id).width();
         QVERIFY2(w < last, qPrintable(QStringLiteral("step %1 is %2 wide, previous %3")
@@ -5555,8 +5712,17 @@ void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
     // The outermost step reaches the full difference, the innermost a third.
     QVERIFY(nearly(worldBounds(ed.doc(), kids[0].id).width(), 40 + 24, 0.5));
     QVERIFY(nearly(worldBounds(ed.doc(), kids[2].id).width(), 40 + 8, 0.5));
-    // The original is untouched — a contour reproduces, it does not alter.
+    // ...and the outermost reaches the end of the ramp as well: nothing holds
+    // it short of white, because any factor that did would be a number the
+    // guide does not give.
+    QCOMPARE(kids[0].fill.colour, QColor(Qt::white));
+    QCOMPARE(kids[0].stroke.paint.colour, QColor(Qt::white));
+    // The innermost step starts from red's *own* level, not from a fixed ramp.
+    QVERIFY(kids[2].fill.colour.red() > qGray(QColor(Qt::red).rgb()));
+    // The original is untouched — a contour reproduces, it does not alter. That
+    // includes its colour: it is still red, and still the only coloured thing.
     QVERIFY(nearly(worldBounds(ed.doc(), id).width(), 40, 0.01));
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.colour.name(), QColor(Qt::red).name());
 
     // One undo entry puts all three back.
     ed.undoStack()->undo();
@@ -5577,7 +5743,24 @@ void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
     for (int sid : ed.selection()) {
         QVERIFY(after.indexOf(*Doc::find(ed.doc(), sid)) > at);
         QVERIFY(worldBounds(ed.doc(), sid).width() < 40);
+        // Inside runs the ramp the other way, so every step is *darker* than
+        // the red it came off rather than lighter.
+        QVERIFY(Doc::find(ed.doc(), sid)->fill.colour.red() < qGray(QColor(Qt::red).rgb()));
     }
+    // And the innermost one — last in the list, because inside stacks forwards
+    // — reaches black.
+    QCOMPARE(after.last().fill.colour, QColor(Qt::black));
+
+    // A shape with no fill has nothing to grey: the tier must not appear out of
+    // a selection you could see through.
+    ed.setSelection({id});
+    ed.setFill(Paint::none());
+    Editor::Contour hollow;
+    hollow.difference = 6;
+    hollow.steps = 2;
+    QCOMPARE(ed.createContour(hollow), 2);
+    for (int sid : ed.selection())
+        QCOMPARE(Doc::find(ed.doc(), sid)->fill.kind, Paint::None);
 }
 
 void EngineTest::aContourOnTextFollowsItsGlyphsAndNotItsBox()
@@ -8797,6 +8980,8 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"setSelection", Neither, [&](Editor &e) { e.setSelection({b.ellipseId}); }},
         {"select", Neither, [&](Editor &e) { e.select(b.ellipseId); }},
         {"selectAll", Neither, [](Editor &e) { e.selectAll(); }},
+        {"invertSelection", Neither, [](Editor &e) { e.invertSelection(); }},
+        {"selectByType", Neither, [](Editor &e) { e.selectByType(NodeType::Rect); }},
         {"clearSelection", Neither, [](Editor &e) { e.clearSelection(); }},
 
         // ---------------------------------------------------- the basics ---

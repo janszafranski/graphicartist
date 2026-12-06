@@ -115,19 +115,31 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 
 ## C. Lines, curves and shapes `P2`
 
-- [ ] Select one / several / inside groups / by type (p. 24)
+- [x] Select one / several / inside groups / by type (p. 24) — click, Shift to
+      add or drop one, the marquee, Select All, Enter Group, and now the three
+      the page was short of: **Alt+click steps down through whatever overlaps**
+      under the pointer and wraps at the back (g. 24), **Alt+drag is g. 26's
+      lasso**, and **Edit ▸ Select by Type ▸** has one row per node type where
+      it used to say `(none)`. Select All, Invert Selection and Select by Type
+      are three readings of one list, `Editor::selectableIds` — which is also
+      what makes "inside groups" true of all three: inside a group its members
+      *are* the page, so Ctrl+A cannot be a way of leaving one by accident
 - [x] Draw lines, curves, closed shapes; close curve with and without a new segment (p. 31)
 - [x] Convert shape to editable curves (p. 48)
 - [x] Join, break, reverse, average, align nodes — plus add/delete node, the three node types, and Clean Curves (FORMATS §12)
 - [x] Boolean operations: add, subtract, intersect, exclude (p. 75) — and Divide, Combine, Split. Curved operands come back flattened; see the soft spot in FORMATS §12
-- [ ] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78) —
-      **Tools ▸ Create Contour… is in** and driven by the test from all three of
-      its entry points, with the guide's own five settings: Difference (three
-      named sizes, a percentage or an exact measure), Number of steps,
-      Alignment inside/outside, and Join with a Mitre limit. The **greyscale
-      ramp is not**: every step takes the original's style unchanged, so the
-      tier is concentric rather than graduated. One short of the line, so no
-      tick (FORMATS §19.6)
+- [x] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78) —
+      Tools ▸ Create Contour… from all three of its entry points, with the
+      guide's own five settings: Difference (three named sizes, a percentage or
+      an exact measure), Number of steps, Alignment inside/outside, and Join
+      with a Mitre limit. The **greyscale ramp is in and is not a sixth
+      setting**: g. 4 and g. 78 describe the copies as showing "with
+      decreasing/increasing greyscale levels", which is behaviour, so step *i*
+      of *n* takes the grey whose level is the inherited paint's own level moved
+      `i/n` of the way to white (Outside) or black (Inside). Off the object's
+      own level rather than a fixed ramp, fill and stroke alike, and the
+      outermost step really does reach the extreme — a fudge factor holding it
+      short would be a number the guide does not give (FORMATS §19.7)
 - [ ] Hairlines and pressure-profiled strokes — **hairlines are in** (one device pixel at any zoom, FORMATS §13.4) and freehand curve fitting with the Smoothness slider is in; pressure is not
 - [ ] Gallery of ready-made objects, drag onto page, add your own (p. 52)
 

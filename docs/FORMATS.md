@@ -335,6 +335,39 @@ otherwise.
 Pixel hit-testing was the alternative: it needs a second surface, a read-back
 per click, and it has no answer at all for an object parked off-screen.
 
+### 6.1 The five ways to select, and the one list behind three of them
+
+`Scene::hitTest` answers the front-most node under a point; `hitTestAll`
+answers the whole pile under it, front-most first, on the same terms. The
+second exists for g. 24's "if objects overlap, use the Alt key while clicking
+repeatedly until the desired item is selected": the pointer click steps one
+place down the pile and **wraps at the back**, because a click too many should
+be another lap rather than a dead end.
+
+`hitTestRect` is the marquee and `hitTestPath` is g. 26's lasso — Alt held and
+dragged, "for very precise object selection". They share a walk and differ only
+in the shape of the region, and both demand **enclosure rather than contact**:
+a region that grabbed everything it brushed past would be unusable in a dense
+drawing. A lasso closes itself, because one you had to finish on the point you
+started is one nobody can draw. Both start in a gap, since a drag that starts
+on an object moves it — the lasso inherits that restriction from the marquee
+rather than inventing a way round it.
+
+The three menu commands — Edit ▸ Select All, Invert Selection and Select by
+Type ▸ — are three readings of one list, `Editor::selectableIds`: the members
+of the group being edited when there is one, and otherwise the top-level
+objects of every visible, unlocked layer. One list is what makes g. 24's
+"select inside groups" true of all three at once. Inside a group its members
+*are* the page as far as selecting goes, so Ctrl+A cannot become a way of
+leaving a group by accident, and inverting a by-type selection gives exactly
+the rest of what you can reach rather than something adjacent to it.
+
+Select by Type ▸'s rows are generated from `Doc::NodeType` in one table that
+both the menu items and their handlers come off (`selectByTypeRows` in
+`MainWindow.cpp`), which is why UI-SPEC §3 leaves the submenu's members open:
+a list in the spec would be a second place to keep in step with the enum, and
+the day a type was added it would be the stale one.
+
 ---
 
 ## 7. Selection frame and handles
@@ -1488,9 +1521,11 @@ Three decisions worth stating:
   wider shape covers a narrower one, so any other order makes steps the user
   paid for invisible. Both directions are one loop in the source; the ordering
   is pinned by a test, having been wrong the first time.
-- **The style travels, the effects do not.** An effect is sized for the object
-  it was authored on, and a 20px bevel copied onto an outline 48px larger is a
-  worse guess than no bevel.
+- **The pen travels, the levels ramp, the effects do not.** Width, dash, caps,
+  join, mitre and arrowheads are copied unchanged; the fill and stroke *colours*
+  run the greyscale ramp below. An effect is sized for the object it was
+  authored on, and a 20px bevel copied onto an outline 48px larger is a worse
+  guess than no bevel.
 - **Difference is relative by default.** Small/Medium/Large are 2%, 6% and 12%
   of the object's smaller side, so they mean the same thing visually on a 40px
   star and a 400px one. The dialog shows the resulting distance in px, because
@@ -1500,11 +1535,30 @@ Text contours come free: a text node's `path()` is its glyph outline (§15.3),
 so the contour follows the letters, counters and all, rather than the layout
 box — checked by subpath count rather than claimed.
 
-**The greyscale ramp is not in.** The guide describes the tiers as running
-through levels of greyscale; here every step takes the original's style
-unchanged, so the result is concentric rather than graduated. None of the
-dialog's five documented settings governs colour, so adding one would be
-invention; it is left out and FEATURE-PARITY §C stays unticked for it.
+**The greyscale ramp is in, and it is not a setting.** The guide says the
+copies "show with decreasing/increasing greyscale levels" (g. 4, g. 78) — that
+is behaviour, not a control, which is why none of the dialog's five documented
+settings governs colour and why adding a sixth would have been invention. Step
+*i* of *n* takes the grey whose level is the inherited paint's own level moved
+`i/n` of the way to white (Outside) or to black (Inside), applied to the fill
+and the stroke alike:
+
+- **The level comes off the object, not off a fixed ramp.** A contour on a dark
+  shape starts dark and one on a pale shape starts pale, so the tier reads as a
+  graduation away from *that* object rather than as the same grey wash on
+  everything.
+- **The outermost step really does reach the extreme** — white outside, black
+  inside. There is no fudge factor holding it short, because any such factor
+  would be a number the guide does not give; a tier that fades into white paper
+  is what "decreasing greyscale levels" describes.
+- **A gradient collapses to a solid** at its first stop's level. A tier of
+  ramps is not a greyscale *level*, and the guide asks for a level.
+- **`None` stays `None`.** A shape with no fill has nothing to grey, and giving
+  it one would make a tier appear out of a selection you could see through.
+
+Recolouring afterwards is the guide's own answer for anything else: its step 7
+says the resulting objects are individually selectable so you can perform
+"standard DrawPlus tasks, such as moving and colouring".
 
 ---
 

@@ -433,6 +433,10 @@ private:
     enum class Drag {
         None,
         Marquee,
+        /** g. 26's lasso — Alt held with a selection tool, dragged round the
+         *  objects. The marquee's rule with a drawn region instead of a
+         *  rectangle, "for very precise object selection". */
+        Lasso,
         Move,
         Scale,
         Rotate,
@@ -528,6 +532,11 @@ private:
     void hint(const QString &text);
     void updateCursorShape(QPointF pos);
 
+    /** m_lasso as a closed region in document space. Closed by the path rather
+     *  than by the user: a lasso you had to finish on the point you started is
+     *  a lasso nobody can draw. */
+    QPainterPath lassoPath() const;
+
     /** Local-space points of a line or path node, for the node tool. */
     QVector<QPointF> editPoints(const Doc::Node &n) const;
     void setEditPoint(Doc::Node *n, int index, QPointF local) const;
@@ -582,6 +591,10 @@ private:
     Handles::Kind m_handle = Handles::Kind::None;
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
+    /** g. 26's lasso, in **document** space — the same choice m_freehand makes,
+     *  so a lasso drawn while the view is scrolled by the autoscroll still
+     *  encloses what it was drawn round. */
+    QVector<QPointF> m_lasso;
     qreal m_smoothness = 50; // the Pencil's Smoothness slider
     QString m_brush;         // §7.16: the Brush tool's brush, set on first use
     qreal m_brushWidth = 8 * 96.0 / 72.0; // §7.16 #4's default, 8pt in document px

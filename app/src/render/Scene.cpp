@@ -13,6 +13,7 @@
 #include <QtMath>
 
 #include <cmath>
+#include <functional>
 
 using namespace Doc;
 
@@ -618,13 +619,40 @@ int hitTestInGroup(const Document &d, int groupId, QPointF docPt, qreal screenTo
     return 0;
 }
 
-QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
+QVector<int> hitTestAll(const Document &d, QPointF docPt, qreal screenTolerance, qreal zoom)
 {
     QVector<int> out;
     const Page *page = d.page();
     if (!page)
         return out;
-    const QRectF r = docRect.normalized();
+    const qreal tolDoc = screenTolerance / qMax(1e-6, zoom);
+    for (int li = page->layers.size() - 1; li >= 0; --li) {
+        const Layer &l = page->layers.at(li);
+        if (!l.visible || l.locked)
+            continue;
+        if (!d.editAllLayers && li != page->activeLayer)
+            continue;
+        for (int i = l.children.size() - 1; i >= 0; --i) {
+            if (const int id = hitNode(l.children.at(i), QTransform(), docPt, tolDoc, &d))
+                out.push_back(id);
+        }
+    }
+    return out;
+}
+
+namespace {
+
+/** The marquee and the lasso differ only in the shape of the region, so they
+ *  share the walk and take the enclosure test as an argument.
+ *
+ *  Fully enclosed, not merely touched: a region that grabbed everything it
+ *  brushed past would be unusable in a dense drawing. */
+QVector<int> enclosed(const Document &d, const std::function<bool(const QRectF &)> &contains)
+{
+    QVector<int> out;
+    const Page *page = d.page();
+    if (!page)
+        return out;
     for (int li = 0; li < page->layers.size(); ++li) {
         const Layer &l = page->layers.at(li);
         if (!l.visible || l.locked)
@@ -634,14 +662,25 @@ QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
         for (const Node &n : l.children) {
             if (!n.visible)
                 continue;
-            // Fully enclosed, not merely touched: a marquee that grabbed
-            // everything it brushed past would be unusable in a dense drawing.
             const QRectF b = n.t.mapRect(n.localBounds());
-            if (!b.isNull() && r.contains(b))
+            if (!b.isNull() && contains(b))
                 out.push_back(n.id);
         }
     }
     return out;
+}
+
+} // namespace
+
+QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
+{
+    const QRectF r = docRect.normalized();
+    return enclosed(d, [&](const QRectF &b) { return r.contains(b); });
+}
+
+QVector<int> hitTestPath(const Document &d, const QPainterPath &lasso)
+{
+    return enclosed(d, [&](const QRectF &b) { return lasso.contains(b); });
 }
 
 } // namespace Scene
