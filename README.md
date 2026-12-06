@@ -193,15 +193,14 @@ Or by hand:
 ```
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-flock "$(git rev-parse --path-format=absolute --git-common-dir)/graphicartist-build.lock" \
-    cmake --build app/build -j4
+flock /var/tmp/paperclip-build.lock cmake --build app/build -j2
 ./app/build/graphicartist
 ```
 
 The `flock` is not decoration: it is the same lock `tools/run-app.sh` takes, and
 a bare `cmake --build app/build` or `ninja -C app/build` takes nothing, so it
 will happily interleave with somebody else's build. See below for what that
-costs.
+costs, and why the path is `/var/tmp` rather than anywhere in the checkout.
 
 The spec and the whole icon set are compiled into the binary, so it runs from
 anywhere once built. Re-run the two spec builds and rebuild whenever
@@ -209,31 +208,42 @@ anywhere once built. Re-run the two spec builds and rebuild whenever
 
 ### One build at a time, and a bounded one
 
-`tools/run-app.sh` holds an exclusive `flock` on `graphicartist-build.lock`
-across the generators and the compile, and releases it before the window, the
-test suite or the screenshot run starts. The lock sits in the shared `.git`
-directory, so it is one lock per repository and every worktree queues on the
-same one — a checkout of its own stops a run sharing anyone else's `app/build`,
-but it does not stop four compilers starting at once, and that is the half of
-the problem this lock still owns. Two builds in one `app/build` do not fail
-honestly: on 2026-12-03 they left `graphicartist_autogen/include/` empty behind
-an AUTOMOC stamp that said it was current, and the next build stopped at
-`fatal error: moc_DocWidgets.cpp: No such file or directory` — which reads like
-a broken Qt install, not a collision. Builds here are often started detached
-and outlive the shell that started them, so looking first does not work. A
-second caller is told who holds the lock and since when, and queues.
+`tools/run-app.sh` holds an exclusive `flock` on
+`/var/tmp/paperclip-build.lock` across the generators and the compile, and
+releases it before the window, the test suite or the screenshot run starts. Two
+builds in one `app/build` do not fail honestly: on 2026-12-03 they left
+`graphicartist_autogen/include/` empty behind an AUTOMOC stamp that said it was
+current, and the next build stopped at `fatal error: moc_DocWidgets.cpp: No such
+file or directory` — which reads like a broken Qt install, not a collision.
+Builds here are often started detached and outlive the shell that started them,
+so looking first does not work. A second caller is told who holds the lock and
+since when, and queues.
+
+**The lock path is outside the checkout on purpose.** It was `app/build.lock`,
+which is relative to the tree it runs in: give every run its own worktree and
+four worktrees are four inodes, so all four take "the" lock at once and nothing
+contends — measured on JAN-381, and that is how four `cmake --build` ran
+together. Moving it to `$(git rev-parse --git-common-dir)` fixed that for this
+repository, but the thing being rationed is the machine's memory, not this build
+tree: a GRAPHICartist compile and a PAGEdesigner compile cost the same RAM and
+have to queue behind each other. So it is one lock for the box, `/var/tmp`, and
+it is the same path the capacity skill's `guarded-build.sh` takes — a build
+started by hand queues behind one started by an agent, and the other way round.
+`PAPERCLIP_BUILD_LOCK` overrides it if you need a private one.
 
 ```
 GRAPHICARTIST_BUILD_LOCK_WAIT=0 tools/run-app.sh --check   # don't queue, exit 75 instead
-CMAKE_BUILD_PARALLEL_LEVEL=2 tools/run-app.sh --check      # fewer compilers than the default 4
+CMAKE_BUILD_PARALLEL_LEVEL=1 tools/run-app.sh --check      # one compiler, not the default 2
 ```
 
-Four compilers, not one per core. Eight `cc1plus` on these translation units at
+Two compilers, not one per core. Eight `cc1plus` on these translation units at
 `-O2 -g` peaked at 2.2G and `systemd-oomd` SIGTERMed the whole build on a 15G
-machine whose zram swap was already half full. Ninja prints `interrupted by
-user` and exits 130 for SIGTERM exactly as it does for Ctrl-C, so the script
-reports the signal and checks the journal for an `oomd` kill instead of leaving
-that message as the explanation. For a full build on a loaded machine, a cgroup
+machine whose zram swap was already half full; one translation unit on its own
+was later measured at 998 MB, against a budget of about 7.4G shared by
+everything else running here, which is what `-j2` is for rather than `nproc`.
+Ninja prints `interrupted by user` and exits 130 for SIGTERM exactly as it does
+for Ctrl-C, so the script reports the signal and checks the journal for an
+`oomd` kill instead of leaving that message as the explanation. For a full build on a loaded machine, a cgroup
 oomd will not pick first:
 
 ```
