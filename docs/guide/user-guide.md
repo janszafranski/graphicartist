@@ -312,9 +312,8 @@ page's layers are painted under the page's own.
 
 - **Zoom** — the wheel, the Zoom tool (`Z`), the zoom box in the Standard
   toolbar, **View ▸ Zoom ▸** from 25% to 4000%, `Ctrl+Shift+P` to fit the page
-  and `Ctrl+1` for actual size. `Shift`-wheel pans sideways; `Ctrl`-wheel pans
-  up and down; holding `Space` turns any tool into the Pan tool for as long as
-  you hold it.
+  and `Ctrl+1` for actual size. `Ctrl`-wheel zooms as well, the way it does
+  everywhere else. `Shift`-wheel pans sideways.
 - **Moving the page** — four ways, in every tool: the Pan tool (`H`), holding
   `Space`, dragging with the **middle** button, and dragging with the **right**
   button. A right-drag only becomes a pan once the pointer has travelled past

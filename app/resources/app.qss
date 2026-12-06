@@ -69,7 +69,7 @@ QFrame#sep {
  * heading per zone, not a vertical menu. */
 #contextOverflowPopup {
   background: %{surface-panel};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
 }
 
 #overflowHeading {
@@ -81,7 +81,7 @@ QFrame#sep {
 
 QMenuBar {
   background: %{surface-chrome};
-  border-bottom: 1px solid %{border-subtle};
+  border-bottom: %{hairline}px solid %{border-subtle};
 }
 
 QMenuBar::item {
@@ -101,7 +101,7 @@ QMenuBar::item {
 
 QMenu {
   background: %{surface-raised};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius-lg}px;
   padding: %{sp-2}px;
 }
@@ -124,7 +124,7 @@ QMenu::item:disabled {
 }
 
 QMenu::separator {
-  height: 1px;
+  height: %{hairline}px;
   background: %{border-subtle};
   margin: %{sp-2}px %{sp-3}px;
 }
@@ -133,7 +133,7 @@ QMenu::separator {
 
 QToolButton {
   background: transparent;
-  border: 1px solid transparent;
+  border: %{hairline}px solid transparent;
   border-radius: %{radius}px;
   color: %{text-muted};
   font-size: %{type-small-size}px;
@@ -175,19 +175,19 @@ QToolButton#slideArrow {
 
 QToolButton#slideArrow {
   background: %{surface-field};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-left: none;
 }
 
 QToolButton#gallery {
   background: %{surface-field};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   text-align: left;
   padding-left: %{sp-2}px;
 }
 
 QToolButton#swatch {
-  border: 1px solid transparent;
+  border: %{hairline}px solid transparent;
   padding: 0;
 }
 
@@ -213,7 +213,7 @@ QAbstractSpinBox,
 QPlainTextEdit,
 QLineEdit#field {
   background: %{surface-field};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius}px;
   padding: 0 %{sp-2}px;
   selection-background-color: %{accent};
@@ -295,7 +295,7 @@ QAbstractSpinBox::up-arrow:disabled {
 
 QComboBox QAbstractItemView {
   background: %{surface-raised};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius}px;
   padding: %{sp-1}px;
   selection-background-color: %{accent-wash};
@@ -357,7 +357,7 @@ QSlider::sub-page:horizontal:disabled {
 
 QFrame#slidePopup {
   background: %{surface-raised};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius-lg}px;
 }
 
@@ -370,7 +370,7 @@ QFrame#slidePopup {
    A hairline in `border-subtle`: not a bevel, not a frame, not a shadow. The
    1px layout margin inside #dockGroup is the frame; this paints it. */
 #dockGroup {
-  border: 1px solid %{border-subtle};
+  border: %{hairline}px solid %{border-subtle};
 }
 
 QTabBar#panelTabs {
@@ -403,7 +403,7 @@ QLabel#panelTitle {
 }
 
 #panelHeader {
-  border-bottom: 1px solid %{border-subtle};
+  border-bottom: %{hairline}px solid %{border-subtle};
 }
 
 /* §11.1's floating panel and §11.3's rail overlay are the same thing seen
@@ -412,12 +412,12 @@ QLabel#panelTitle {
 #floatingPanel,
 #panelOverlay {
   background: %{surface-panel};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
 }
 
 #floatTitle {
   background: %{surface-chrome};
-  border-bottom: 1px solid %{border-subtle};
+  border-bottom: %{hairline}px solid %{border-subtle};
 }
 
 /* §11.2's drop indicator: a 2px accent outline with a 20% accent wash over
@@ -437,7 +437,7 @@ QLabel#panelTitle {
 /* §11.3's 26px rail, and §11.3's chevron on the canvas/dock splitter. */
 #dockRail {
   background: %{surface-chrome};
-  border-left: 1px solid %{border-subtle};
+  border-left: %{hairline}px solid %{border-subtle};
 }
 
 QToolButton#railButton,
@@ -455,7 +455,7 @@ QToolButton#dockChevron:hover {
 
 QLabel#placeholder {
   background: %{surface-sunken};
-  border: 1px dashed %{border};
+  border: %{hairline}px dashed %{border};
   border-radius: %{radius}px;
   color: %{text-faint};
   font-size: %{type-small-size}px;
@@ -523,7 +523,7 @@ QScrollBar::sub-page {
 /* ------------------------------------------------- status and hint bars --- */
 
 #statusBar {
-  border-top: 1px solid %{border-subtle};
+  border-top: %{hairline}px solid %{border-subtle};
 }
 
 #statusBar QLabel {
@@ -533,7 +533,7 @@ QScrollBar::sub-page {
 
 #hintBar {
   background: %{surface-sunken};
-  border-top: 1px solid %{border-subtle};
+  border-top: %{hairline}px solid %{border-subtle};
 }
 
 QLabel#hint {
@@ -551,7 +551,7 @@ QLabel#statusSlot {
 QToolTip {
   background: %{surface-raised};
   color: %{text};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius}px;
   padding: %{sp-2}px %{sp-3}px;
 }
@@ -608,7 +608,7 @@ QPushButton {
   min-height: %{ctl-h}px;
   padding: 0 %{sp-5}px;
   background: %{surface-field};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius}px;
   color: %{text};
 }
@@ -689,7 +689,7 @@ QCheckBox:disabled {
 QGroupBox {
   margin-top: %{sp-5}px;
   padding: %{sp-4}px %{sp-3}px %{sp-3}px %{sp-3}px;
-  border: 1px solid %{border-subtle};
+  border: %{hairline}px solid %{border-subtle};
   border-radius: %{radius-lg}px;
   background: transparent;
 }
@@ -731,7 +731,7 @@ QTabBar::tab:selected {
 
 QAbstractItemView {
   background: %{surface-field};
-  border: 1px solid %{border};
+  border: %{hairline}px solid %{border};
   border-radius: %{radius}px;
   padding: %{sp-1}px;
   outline: none;
@@ -742,7 +742,7 @@ QAbstractItemView {
 
 QAbstractItemView::item {
   border-radius: %{radius-sm}px;
-  padding: %{sp-1}px %{sp-2}px;
+  padding: %{sp-row-pad}px %{sp-2}px;
 }
 
 QAbstractItemView::item:hover {
@@ -763,7 +763,7 @@ QHeaderView::section {
   background: %{surface-chrome};
   color: %{text-muted};
   border: none;
-  border-bottom: 1px solid %{border-subtle};
+  border-bottom: %{hairline}px solid %{border-subtle};
   padding: 0 %{sp-2}px;
   font-size: %{type-small-size}px;
 }

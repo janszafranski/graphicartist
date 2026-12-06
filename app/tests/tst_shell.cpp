@@ -23,8 +23,10 @@
 #include "Help.h"
 #include "PrintUi.h"
 #include "Recent.h"
+#include "Session.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
+#include "Templates.h"
 #include "io/Jai.h"
 #include "render/Scene.h"
 #include "io/Recovery.h"
@@ -37,6 +39,7 @@
 #include "Panels.h"
 #include "Prefs.h"
 #include "PrefsDialog.h"
+#include "SuiteTheme.h"
 #include "StudioDock.h"
 #include "Workspace.h"
 #include "Tokens.h"
@@ -60,20 +63,24 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QContextMenuEvent>
+#include <QWheelEvent>
 #include <QHoverEvent>
 #include <QSplitter>
 #include <QSplitterHandle>
 #include <QTabBar>
+#include <QTableWidget>
 #include <QColor>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetrics>
@@ -285,6 +292,11 @@ private slots:
     void theHelpMenuOpensBothGuidesInAWindowOfTheirOwn();
     void theHelpMenuAsksForACoffeeLast();
     void aSavedDocumentGoesToTheTopOfTheRecentList();
+    void theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt();
+    void aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument();
+    void aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo();
+    void theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge();
+    void theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
     // Drawing — the application doing its actual job, driven by the mouse.
@@ -301,6 +313,10 @@ private slots:
     void saveAndReopenKeepsTheDrawing();
     void exportProducesAPictureOfThePage();
     void wheelZoomHoldsThePointUnderTheCursor();
+    void ctrlWheelZoomsLikeEveryOtherApplication();
+    void aTurnOfTheWheelOverTheCanvasZooms();
+    void aHighResolutionWheelZoomsByHowFarItTurned();
+    void theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows();
 
     // Curves and nodes — the part of a vector editor that is not rectangles.
     void penDrawsBezierCurves();
@@ -409,6 +425,7 @@ private slots:
     void aScrollBarIsALineUntilItIsPointedAt();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
     void theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow();
+    void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
@@ -477,6 +494,13 @@ void ShellTest::initTestCase()
     QVERIFY(m_sandbox.isValid());
     qputenv("GRAPHICARTIST_CONFIG_DIR", m_sandbox.filePath(QStringLiteral("config")).toUtf8());
     qputenv("GRAPHICARTIST_RECOVERY_DIR", m_sandbox.filePath(QStringLiteral("recovery")).toUtf8());
+    // The colour scheme is kept in a file this application *shares* with the
+    // seven Python ones (JAN-256), so without this the suite would set the
+    // scheme of every "just a..." window on the machine it is running on —
+    // including, because the window follows the file, part way through a case
+    // that was checking something else.
+    qputenv("GRAPHICARTIST_SUITE_THEME_FILE",
+            m_sandbox.filePath(QStringLiteral("justapps/theme.json")).toUtf8());
     Prefs::setCurrent(Prefs::Settings());
 
     QString error;
@@ -1677,6 +1701,726 @@ void ShellTest::theStartupAssistantStartsADrawingAndRemembersBeingTurnedOff()
     m_w->applyPreferences(before);
 }
 
+// §3's templates — g. 12's "instant drawing from a pre-designed sample", and
+// the other half of the startup-screen box.
+//
+// The property the whole feature rests on is **what the window does not
+// adopt**: a drawing started from a template has no path, so the first Ctrl+S
+// asks where to put it instead of writing it over the sample. That is the one
+// mistake a template system can make that costs somebody the template, and it
+// is invisible on screen — the window looks identical either way — so it is
+// asserted here rather than photographed.
+void ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument()
+{
+    reset();
+    const QString dir = Templates::directory();
+    const QStringList recentBefore = m_w->recentFiles();
+
+    // Four built-ins, in code rather than shipped as .jai assets, so a schema
+    // move cannot take the samples with it.
+    QCOMPARE(Templates::builtIns().size(), 4);
+    QCOMPARE(m_w->templates().size(), 4);
+
+    // ------------------------------------------- a built-in, from the Assistant ---
+    const auto old = m_w->studioRunner;
+    int rows = -1;
+    QString firstRow;
+    m_w->studioRunner = [&rows, &firstRow](QDialog *dlg) {
+        auto *list = dlg->findChild<QListWidget *>(QStringLiteral("start-templates"));
+        if (!list || list->count() == 0)
+            return false;
+        rows = int(list->count());
+        firstRow = list->item(0)->text();
+        list->setCurrentRow(0); // Business card — 85 × 55 mm, nothing like A4
+        // Shares 87 with the Assistant's own shot deliberately: the number is
+        // for ordering, and these two are the same dialog.
+        shotDialog(dlg, QStringLiteral("87-startup-assistant-templates"));
+        QPushButton *use = dialogButton(dlg, QStringLiteral("Use Template"));
+        if (!use)
+            return false;
+        use->click();
+        return true;
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Start Screen…"))->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+
+    QCOMPARE(rows, 4);
+    QVERIFY2(firstRow.startsWith(QStringLiteral("Business card")),
+             qPrintable(QStringLiteral("the first template row reads \"%1\"").arg(firstRow)));
+
+    const Doc::Page *page = m_w->editor()->doc().page();
+    QVERIFY(page);
+    const qreal wantW = Geom::fromUnit(85, Geom::Unit::Mm);
+    const qreal wantH = Geom::fromUnit(55, Geom::Unit::Mm);
+    QVERIFY2(qAbs(page->width - wantW) < 0.5 && qAbs(page->height - wantH) < 0.5,
+             qPrintable(QStringLiteral("the business card is %1 × %2, wanted %3 × %4")
+                                .arg(page->width)
+                                .arg(page->height)
+                                .arg(wantW)
+                                .arg(wantH)));
+    // The sample's own content: the two text objects and the four guides round
+    // the safe area. The guides are the half that is easy to lose, because a
+    // margin is drawn and does not snap — a sample that shows you where the
+    // safe area is and then leaves you to eyeball it is half a sample.
+    QCOMPARE(page->layers.first().children.size(), 2);
+    QCOMPARE(page->guides.size(), 4);
+    // ...and it is a *new* document. No path, nothing in the undo stack, and
+    // not in the recent list or the session: nobody opened a drawing.
+    QVERIFY2(m_w->editor()->path().isEmpty(),
+             "a drawing made from a template must not carry the template's path");
+    QVERIFY2(!m_w->editor()->undoStack()->canUndo(),
+             "a template arrived as an undoable edit");
+    QCOMPARE(m_w->recentFiles(), recentBefore);
+
+    // ------------------------------------------------- File ▸ Save As Template… ---
+    reset();
+    const int id = drawARectangle(QRectF(40, 40, 120, 80));
+    QVERIFY(id > 0);
+    QVERIFY2(m_w->editor()->isDirty(), "drawing a rectangle left the document clean");
+
+    const auto oldText = m_w->textChooser;
+    QString asked;
+    // A name with a slash and a colon in it: both are legal in a template name
+    // and neither is legal in a file name, so this is the case that proves the
+    // name is sanitised on the way to disk rather than rejected at the prompt.
+    m_w->textChooser = [&asked](const QString &, const QString &, const QString &initial) {
+        asked = initial;
+        return QStringLiteral("Jan's sheet: 2026/12");
+    };
+    m_w->menuAction(QStringLiteral("File ▸ Save As Template…"))->trigger();
+    qApp->processEvents();
+    m_w->textChooser = oldText;
+
+    QVERIFY2(!asked.isEmpty(), "the prompt suggested no name at all");
+    const QString written =
+            QDir(dir).filePath(Templates::fileNameFor(QStringLiteral("Jan's sheet: 2026/12")));
+    QVERIFY2(QFileInfo::exists(written), qPrintable(QStringLiteral("no %1").arg(written)));
+    QCOMPARE(QFileInfo(written).fileName(), QStringLiteral("Jan's sheet 2026 12.jai"));
+
+    // The document in the window is untouched by having been copied out. Not
+    // renamed, not given the template's path, and **still dirty** — a drawing
+    // that came to look saved because a template was written from it is a
+    // drawing somebody closes without saving.
+    QVERIFY2(m_w->editor()->path().isEmpty(), "Save As Template adopted the template's path");
+    QVERIFY2(m_w->editor()->isDirty(), "Save As Template marked the drawing saved");
+
+    // --------------------------------- and the saved one is offered back, and works ---
+    const QVector<Templates::Entry> now = m_w->templates();
+    QCOMPARE(now.size(), 5);
+    QVERIFY2(!now.at(4).isBuiltIn(), "the user's own template was listed as a built-in");
+
+    reset(); // clean, so using a template asks nothing
+    QVERIFY(m_w->newFromTemplate(now.at(4)));
+    const Doc::Page *back = m_w->editor()->doc().page();
+    QVERIFY(back);
+    QCOMPARE(back->layers.first().children.size(), 1);
+    QVERIFY2(m_w->editor()->path().isEmpty(),
+             "using one of your own templates adopted its path");
+
+    reset();
+}
+
+namespace {
+
+/** One step of a drag on a widget, with a global position that may be well
+ *  outside it — which is the whole point for §12.1's guide gesture: the press
+ *  lands on the ruler and the position that matters is over the canvas.
+ *
+ *  Real QMouseEvents rather than QTest::mouse*, because QTest::mouseMove takes
+ *  no modifiers and §12.3's Alt has to be carried by the move itself. */
+void dragStep(QWidget *target, QEvent::Type type, QPoint globalPos, Qt::MouseButton button,
+              Qt::MouseButtons buttons, Qt::KeyboardModifiers mods = Qt::NoModifier)
+{
+    QMouseEvent e(type, QPointF(target->mapFromGlobal(globalPos)), QPointF(globalPos), button,
+                  buttons, mods);
+    QCoreApplication::sendEvent(target, &e);
+    qApp->processEvents();
+}
+
+/** Snapping off, so a case about *where a guide goes* is not really a case
+ *  about where the grid is. The master flag, which is §12.5's Snap button. */
+void stopSnapping(Editor *editor)
+{
+    Doc::Snap s = editor->doc().snap;
+    s.enabled = false;
+    editor->setSnap(s);
+}
+
+} // namespace
+
+// §12.1's guide gesture, which is the one thing in this window that starts on
+// one widget and finishes on another: the press lands on a Ruler, the position
+// that matters is over the CanvasView, and the guide goes into the document.
+//
+// Until this went in, `Editor::addGuide` had exactly one caller in the whole
+// tree — the undo census — so guides were a feature of the file format and of
+// nothing a person could reach. That is why this case drives real mouse events
+// at the ruler rather than calling addGuide: the question is whether the
+// gesture exists, not whether the engine can hold a guide.
+void ShellTest::aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    QVERIFY(m_w->editor()->doc().page()->guides.isEmpty());
+
+    CanvasView *canvas = m_w->canvas();
+    Ruler *top = m_w->horizontalRuler();
+    Ruler *left = m_w->verticalRuler();
+    QVERIFY(top && left);
+
+    const auto guides = [this] { return m_w->editor()->doc().page()->guides; };
+
+    // ---------------------------------- pulled down from the top ruler ---
+    // The top ruler makes a *horizontal* guide: you drag down off it, and the
+    // number that matters is the y it lands on, which is not along that
+    // ruler's length at all. Getting that pair the wrong way round is the
+    // obvious mistake here, so it is the first thing asserted.
+    const QPoint onto(canvas->width() / 2, 70);
+    dragStep(top, QEvent::MouseButtonPress, top->mapToGlobal(QPoint(top->width() / 2, 4)),
+             Qt::LeftButton, Qt::LeftButton);
+    dragStep(top, QEvent::MouseMove, canvas->mapToGlobal(onto), Qt::NoButton, Qt::LeftButton);
+    // Mid-drag it is a preview and nothing is in the document yet, so a
+    // gesture somebody abandons leaves no undo entry to press through.
+    QVERIFY2(guides().isEmpty(), "the guide was in the document before it was let go");
+    dragStep(top, QEvent::MouseButtonRelease, canvas->mapToGlobal(onto), Qt::LeftButton,
+             Qt::NoButton);
+
+    QCOMPARE(guides().size(), 1);
+    QVERIFY2(!guides().first().vertical,
+             "a drag off the top ruler made a vertical guide — the axes are crossed");
+    const qreal wantY = canvas->viewport().screenToDoc(QPointF(onto)).y();
+    QVERIFY2(qAbs(guides().first().at - wantY) < 0.5,
+             qPrintable(QStringLiteral("the guide is at %1, wanted %2")
+                                .arg(guides().first().at)
+                                .arg(wantY)));
+    QCOMPARE(m_w->editor()->undoStack()->count(), 1);
+
+    // --------------------------------- and out from the left-hand ruler ---
+    const QPoint across(90, canvas->height() / 2);
+    dragStep(left, QEvent::MouseButtonPress, left->mapToGlobal(QPoint(4, left->height() / 2)),
+             Qt::LeftButton, Qt::LeftButton);
+    dragStep(left, QEvent::MouseMove, canvas->mapToGlobal(across), Qt::NoButton, Qt::LeftButton);
+    dragStep(left, QEvent::MouseButtonRelease, canvas->mapToGlobal(across), Qt::LeftButton,
+             Qt::NoButton);
+    QCOMPARE(guides().size(), 2);
+    QVERIFY2(guides().at(1).vertical, "a drag off the left ruler made a horizontal guide");
+
+    // ------------------------ taken out and put back leaves no guide ---
+    // A gesture that ends back on the ruler is somebody changing their mind,
+    // not an edit: no guide, and nothing on the undo stack to step through.
+    const int before = m_w->editor()->undoStack()->count();
+    const QPoint back(top->width() / 2, 4);
+    dragStep(top, QEvent::MouseButtonPress, top->mapToGlobal(back), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(top, QEvent::MouseMove, canvas->mapToGlobal(onto), Qt::NoButton, Qt::LeftButton);
+    dragStep(top, QEvent::MouseButtonRelease, top->mapToGlobal(back), Qt::LeftButton,
+             Qt::NoButton);
+    QCOMPARE(guides().size(), 2);
+    QCOMPARE(m_w->editor()->undoStack()->count(), before);
+
+    // ------------------------------- the guide is grabbed on the canvas ---
+    const Doc::Guide vertical = guides().at(1);
+    const QPointF onIt = canvas->viewport().docToScreen(QPointF(vertical.at, 0));
+    QCOMPARE(canvas->guideAt(QPointF(onIt.x(), canvas->height() / 2)), vertical.id);
+    // Four pixels away is still a grab and forty is not — a guide that could
+    // be picked up from anywhere would make selecting anything behind it
+    // impossible.
+    QCOMPARE(canvas->guideAt(QPointF(onIt.x() + 40, canvas->height() / 2)), 0);
+
+    const QPoint grab(int(onIt.x()), canvas->height() / 2);
+    const QPoint moveTo(grab.x() + 60, grab.y());
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(grab), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(moveTo), Qt::NoButton,
+             Qt::LeftButton);
+    // Still a preview: the document holds the guide where it was until the
+    // release, which is what makes one drag one undo entry.
+    QCOMPARE(guides().at(1).at, vertical.at);
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(moveTo), Qt::LeftButton,
+             Qt::NoButton);
+
+    QCOMPARE(guides().size(), 2);
+    QCOMPARE(guides().at(1).id, vertical.id); // moved, not replaced
+    const qreal wantX = canvas->viewport().screenToDoc(QPointF(moveTo)).x();
+    QVERIFY2(qAbs(guides().at(1).at - wantX) < 0.5, "the guide did not follow the drag");
+    QCOMPARE(m_w->editor()->undoStack()->count(), before + 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Move Guide"));
+    // Nothing was selected by a press that was a grab on a guide, which is the
+    // other half of why guideAt() has to be narrow.
+    QVERIFY2(m_w->editor()->selection().isEmpty(),
+             "grabbing a guide also selected whatever was behind it");
+
+    // ---------------------------- dragged off the page, past the ruler ---
+    // The release lands above the canvas's own top edge, which is where the
+    // ruler is — Qt keeps delivering to the canvas because the press grabbed
+    // the mouse, so the position simply goes negative.
+    const QPoint off(moveTo.x(), -12);
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(moveTo), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(off), Qt::NoButton, Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(off), Qt::LeftButton,
+             Qt::NoButton);
+    QCOMPARE(guides().size(), 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Delete Guide"));
+    // One press back, and the guide returns where it was rather than where the
+    // drag left it.
+    m_w->editor()->undoStack()->undo();
+    QCOMPARE(guides().size(), 2);
+    QVERIFY(qAbs(guides().at(1).at - wantX) < 0.5);
+    m_w->editor()->undoStack()->redo();
+
+    // ------------------------------------------------ §12.3's Alt ---
+    // The same drag, twice, to the same place: once plain, which catches on a
+    // grid line, and once with Alt held on the *move*, which does not. The
+    // same target both times is the point — a test that dropped the two in
+    // different places would prove nothing about Alt.
+    //
+    // Alt is read per move event rather than at the press, which is also why
+    // only a test that holds it on the move can tell the two readings apart.
+    m_w->editor()->setGuides({});
+    const int alone = m_w->editor()->addGuide(false, 200);
+    Doc::Grid grid;
+    grid.spacing = 100; // 100 document px apart: at 1:1 the 7px snap radius
+    grid.divisions = 1; // reaches a line from 3px away and nothing from 50
+    grid.visible = true;
+    m_w->editor()->setGrid(grid);
+    Doc::Snap snap;
+    snap.enabled = true;
+    snap.toGrid = true;
+    snap.toGuides = false; // or the guide would catch on the one it used to be
+    snap.toObjects = false;
+    snap.toPage = false;
+    m_w->editor()->setSnap(snap);
+
+    // Exactly 1:1 with the document, origin at the page's corner, so a screen
+    // pixel is a document pixel and the rounding in and out of QPoint cannot
+    // move the guide by enough to matter. Fitting a rect the canvas's own size
+    // with no padding is the one call that guarantees that.
+    canvas->showDocRect(QRectF(0, 0, canvas->width(), canvas->height()));
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), 1.0);
+    QVERIFY2(canvas->height() > 220,
+             "the canvas is too short at 1:1 for the guide at y=200 to be on it");
+
+    const auto dragGuideTo = [&](int docY, Qt::KeyboardModifiers mods) {
+        const QPoint from(canvas->width() / 2,
+                          int(canvas->viewport().docToScreen(QPointF(0, guides().first().at)).y()));
+        const QPoint to(canvas->width() / 2, docY);
+        dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(from), Qt::LeftButton,
+                 Qt::LeftButton);
+        dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(to), Qt::NoButton, Qt::LeftButton,
+                 mods);
+        dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(to), Qt::LeftButton,
+                 Qt::NoButton, mods);
+        return guides().first().at;
+    };
+
+    const qreal caught = dragGuideTo(197, Qt::NoModifier);
+    QCOMPARE(guides().size(), 1);
+    QCOMPARE(guides().first().id, alone); // still the same guide, moved
+    QVERIFY2(qAbs(caught - 200) < 0.5,
+             qPrintable(QStringLiteral("snapping did not catch: dropped 3px from the grid line "
+                                       "at 200 and the guide is at %1")
+                                .arg(caught)));
+
+    const qreal freed = dragGuideTo(197, Qt::AltModifier);
+    QVERIFY2(qAbs(freed - 197) < 0.5,
+             qPrintable(QStringLiteral("Alt did not suspend snapping: the same drop that snapped "
+                                       "to 200 left the guide at %1, wanted 197")
+                                .arg(freed)));
+
+    reset();
+}
+
+// The rest of §12.1 and §12.2: the ruler's own context menu, the Guides
+// Manager behind it, the ruler origin, and the pasteboard's edge.
+//
+// The pasteboard is measured in pixels off the real painted canvas, because
+// what was wrong with it was only ever visible: `--pasteboard` was flooded over
+// the whole viewport, so there was no edge, and an area you can park an object
+// on looked exactly like the empty space beyond it.
+void ShellTest::theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    CanvasView *canvas = m_w->canvas();
+    Ruler *top = m_w->horizontalRuler();
+
+    // ------------------------------------------------ the context menu ---
+    QContextMenuEvent ctx(QContextMenuEvent::Mouse, QPoint(top->width() / 2, 4),
+                          top->mapToGlobal(QPoint(top->width() / 2, 4)));
+    QCoreApplication::sendEvent(top, &ctx);
+    qApp->processEvents();
+
+    QMenu *menu = m_w->rulerMenu();
+    QVERIFY(menu);
+    QStringList labels;
+    for (QAction *a : menu->actions()) {
+        if (!a->isSeparator())
+            labels << a->text().remove(QLatin1Char('&'));
+    }
+    // §12.1's list, in §12.1's order.
+    QCOMPARE(labels,
+             QStringList({QStringLiteral("Units"), QStringLiteral("Guides Manager…"),
+                          QStringLiteral("Set Origin Here"), QStringLiteral("Reset Origin"),
+                          QStringLiteral("Hide Rulers")}));
+
+    // g. 18's unit list is the five items Tools ▸ Measurement Units owns, and
+    // the *same* QActions — not copies, which would be five more ticks to keep
+    // in step with the document.
+    QMenu *units = menu->actions().first()->menu();
+    QVERIFY(units);
+    QCOMPARE(units->actions().size(), 5);
+    QCOMPARE(units->actions().first(),
+             m_w->menuAction(QStringLiteral("Tools ▸ Measurement Units ▸ Millimetres")));
+    shot(m_w, QStringLiteral("08-ruler-context-menu"), menu);
+    menu->hide();
+
+    // --------------------------------------------- Guides Manager… ---
+    // Driven through the dialog's own table and buttons, not through
+    // setGuides: the question is whether the dialog produces the list, and a
+    // case that called setGuides itself would pass against a dialog whose OK
+    // button was wired to nothing.
+    m_w->editor()->addGuide(false, 250);
+    const int had = m_w->editor()->undoStack()->count();
+
+    const auto old = m_w->studioRunner;
+    int rows = -1;
+    m_w->studioRunner = [&rows](QDialog *dlg) {
+        auto *table = dlg->findChild<QTableWidget *>(QStringLiteral("guideTable"));
+        if (!table)
+            return false;
+        rows = table->rowCount();
+        // Retype the existing guide's position, in ruler units — the column is
+        // editable in place and that is the numeric way in the menu promises.
+        table->item(0, 1)->setText(QStringLiteral("20"));
+        if (QPushButton *addV = dialogButton(dlg, QStringLiteral("Add Vertical")))
+            addV->click();
+        else
+            return false;
+        shotDialog(dlg, QStringLiteral("09-guides-manager"));
+        return true;
+    };
+    QVERIFY(m_w->openGuidesManager());
+    m_w->studioRunner = old;
+
+    QCOMPARE(rows, 1); // it opened on the guide that was there
+    const QVector<Doc::Guide> after = m_w->editor()->doc().page()->guides;
+    QCOMPARE(after.size(), 2);
+    // 20mm, read back through the document's own conversion rather than a
+    // number worked out twice.
+    QVERIFY2(qAbs(after.at(0).at - m_w->editor()->doc().fromRuler(20)) < 0.5,
+             qPrintable(QStringLiteral("the retyped guide is at %1").arg(after.at(0).at)));
+    QVERIFY(after.at(1).vertical);
+    // A dialog's worth of edits — one retype and one new row — is one entry.
+    QCOMPARE(m_w->editor()->undoStack()->count(), had + 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Guides"));
+
+    // Cancel leaves nothing behind, which is the half of a dialog nobody
+    // notices until it has already written something.
+    const QVector<Doc::Guide> kept = m_w->editor()->doc().page()->guides;
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *table = dlg->findChild<QTableWidget *>(QStringLiteral("guideTable"));
+        if (table && table->rowCount() > 0)
+            table->removeRow(0);
+        return false; // Cancel
+    };
+    QVERIFY(!m_w->openGuidesManager());
+    m_w->studioRunner = old;
+    QCOMPARE(m_w->editor()->doc().page()->guides, kept);
+
+    // -------------------------------------------------- the origin ---
+    // The rulers' zero moves and the drawing does not: view state, so no undo
+    // entry and no dirty flag of its own.
+    QCOMPARE(m_w->rulerOrigin(), QPointF());
+    const int entries = m_w->editor()->undoStack()->count();
+    const QPoint here(140, 90);
+    QContextMenuEvent again(QContextMenuEvent::Mouse, QPoint(here.x(), 4),
+                            canvas->mapToGlobal(here));
+    QCoreApplication::sendEvent(top, &again);
+    qApp->processEvents();
+    for (QAction *a : menu->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Set Origin Here"))
+            a->trigger();
+    }
+    qApp->processEvents();
+
+    const QPointF wanted = canvas->viewport().screenToDoc(QPointF(here));
+    QVERIFY2(QLineF(m_w->rulerOrigin(), wanted).length() < 1.0,
+             qPrintable(QStringLiteral("the origin is %1,%2 and the click was at %3,%4")
+                                .arg(m_w->rulerOrigin().x())
+                                .arg(m_w->rulerOrigin().y())
+                                .arg(wanted.x())
+                                .arg(wanted.y())));
+    QCOMPARE(top->origin(), m_w->rulerOrigin().x());
+    QCOMPARE(m_w->verticalRuler()->origin(), m_w->rulerOrigin().y());
+    QCOMPARE(m_w->editor()->undoStack()->count(), entries);
+
+    for (QAction *a : menu->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Reset Origin"))
+            a->trigger();
+    }
+    qApp->processEvents();
+    QCOMPARE(m_w->rulerOrigin(), QPointF());
+    menu->hide();
+
+    // The corner box: dragged, the origin follows; double-clicked, it goes
+    // back. Real events on the real widget, so this is the gesture and not the
+    // function behind it.
+    RulerCorner *corner = m_w->rulerCorner();
+    QVERIFY(corner);
+    canvas->setZoom(1.0);
+    dragStep(corner, QEvent::MouseButtonPress, corner->mapToGlobal(QPoint(4, 4)), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(corner, QEvent::MouseMove, corner->mapToGlobal(QPoint(44, 34)), Qt::NoButton,
+             Qt::LeftButton);
+    dragStep(corner, QEvent::MouseButtonRelease, corner->mapToGlobal(QPoint(44, 34)),
+             Qt::LeftButton, Qt::NoButton);
+    QVERIFY2(qAbs(m_w->rulerOrigin().x() - 40) < 1.0 && qAbs(m_w->rulerOrigin().y() - 30) < 1.0,
+             qPrintable(QStringLiteral("dragging the corner 40,30 at 100%% moved the origin to "
+                                       "%1,%2")
+                                .arg(m_w->rulerOrigin().x())
+                                .arg(m_w->rulerOrigin().y())));
+    QMouseEvent twice(QEvent::MouseButtonDblClick, QPointF(4, 4),
+                      QPointF(corner->mapToGlobal(QPoint(4, 4))), Qt::LeftButton, Qt::NoButton,
+                      Qt::NoModifier);
+    QCoreApplication::sendEvent(corner, &twice);
+    qApp->processEvents();
+    QCOMPARE(m_w->rulerOrigin(), QPointF());
+
+    // ------------------------------------------------ Hide Rulers ---
+    // The same action as View ▸ Rulers, not a second one that could disagree
+    // with it — this is the one control in the window that hides the control
+    // it lives on.
+    QAction *viewRulers = m_w->menuAction(QStringLiteral("View ▸ Rulers"));
+    QVERIFY(viewRulers && viewRulers->isChecked());
+    for (QAction *a : menu->actions()) {
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Hide Rulers"))
+            a->trigger();
+    }
+    qApp->processEvents();
+    QVERIFY2(!viewRulers->isChecked(), "Hide Rulers left View ▸ Rulers ticked");
+    QVERIFY(!top->isVisible());
+    viewRulers->setChecked(true);
+    // Shut the popup before leaving: a menu left up is a top-level window that
+    // takes the active window away from the test's own, and the case three
+    // along that depends on a shortcut firing would fail for that reason
+    // instead of its own.
+    menu->hide();
+    qApp->processEvents();
+
+    // ---------------------------------- §12.2: the pasteboard has an edge ---
+    // Measured off the painted canvas, because what was wrong here was only
+    // ever visible: `--pasteboard` was flooded over the whole viewport, so
+    // there was no edge, and the area you can park an object on looked exactly
+    // like the empty space past it.
+    //
+    // The guides go first: a guide is a line across the whole canvas and would
+    // land on a sampled pixel. That is also the manager's empty answer, which
+    // has to mean "every row was deleted" and not "the dialog said nothing".
+    m_w->editor()->setGuides({});
+    QVERIFY(m_w->editor()->doc().page()->guides.isEmpty());
+
+    // Zoomed well out about the middle. At Fit Page the page nearly fills the
+    // canvas and the band — half a page in every direction — is entirely off
+    // it, so there would be no edge on screen to photograph.
+    canvas->fitPage();
+    qApp->processEvents();
+    canvas->zoomBy(0.2 / canvas->zoom(), QRectF(canvas->rect()).center());
+    qApp->processEvents();
+
+    const QRect page = canvas->pageRect();
+    const QRect band = page.adjusted(-page.width() / 2, -page.height() / 2, page.width() / 2,
+                                     page.height() / 2);
+    QVERIFY2(canvas->rect().contains(band.topLeft() - QPoint(6, 6)),
+             qPrintable(QStringLiteral("the band %1x%2 fills the %3x%4 canvas at this zoom, so "
+                                       "its edge is not on screen to measure")
+                                .arg(band.width())
+                                .arg(band.height())
+                                .arg(canvas->width())
+                                .arg(canvas->height())));
+
+    const QColor board = Tokens::colour(QStringLiteral("pasteboard"));
+    const QColor beyond = Tokens::colour(QStringLiteral("surface-sunken"));
+    QVERIFY2(board != beyond, "the two tones are the same, so this case cannot see an edge");
+
+    const auto pixel = [canvas](QPoint at) {
+        return canvas->grab(QRect(at, QSize(1, 1))).toImage().pixelColor(0, 0);
+    };
+    // Six pixels left of the page is board — and left, not right, because the
+    // page's own shadow is cast down and to the right.
+    QCOMPARE(pixel(QPoint(page.left() - 6, page.center().y())), board);
+    // Six pixels outside the band's corner is not.
+    QCOMPARE(pixel(band.topLeft() - QPoint(6, 6)), beyond);
+
+    QAction *pasteboard = m_w->menuAction(QStringLiteral("View ▸ Pasteboard"));
+    QVERIFY2(pasteboard, "View ▸ Pasteboard is in the spec but not in the window");
+    QVERIFY(pasteboard->isCheckable() && pasteboard->isChecked());
+    pasteboard->setChecked(false);
+    qApp->processEvents();
+    QVERIFY(!canvas->showPasteboard());
+    QCOMPARE(pixel(QPoint(page.left() - 6, page.center().y())), beyond);
+    // The page itself is still there — the item takes the board away, not the
+    // drawing standing on it.
+    QCOMPARE(pixel(page.center()), Tokens::colour(QStringLiteral("page")));
+    pasteboard->setChecked(true);
+    qApp->processEvents();
+
+    reset();
+}
+
+
+// §4 item 18, through the window: the standard toolbar's split control, the
+// rectangle it puts on the page, and the two things that read it.
+//
+// The control was on the bar and inert — no entry in MainWindow's toMenu table,
+// because unlike every other button there it is not a second way to reach a
+// menu item. So this case starts from the button, not from the Editor.
+void ShellTest::theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    CanvasView *canvas = m_w->canvas();
+    const Doc::Document &d = m_w->editor()->doc();
+    QVERIFY(!d.exportOverlay.visible && !d.printOverlay.visible);
+
+    QWidget *host = m_w->standardControl(QStringLiteral("Overlays"));
+    QVERIFY2(host, "Overlays is item 18 of the standard toolbar and is not on it");
+    auto *button = host->findChild<QAbstractButton *>();
+    QVERIFY(button);
+
+    // ------------------------------------------------ the button turns it on ---
+    button->click();
+    qApp->processEvents();
+    QVERIFY2(d.exportOverlay.visible, "the Overlays button did not turn the Export Overlay on");
+    QVERIFY2(!d.printOverlay.visible, "the button turned on the overlay the arrow is for");
+    // Never placed, so it starts as the page — an overlay that first appeared
+    // as a dot in the corner would be a control nobody could find.
+    QCOMPARE(canvas->overlayRect(Editor::OverlayKind::Export), d.page()->rect());
+    QVERIFY2(m_w->editor()->undoStack()->count() == 0,
+             "showing an overlay made an undo entry");
+
+    // ------------------------------------------------- dragged by its middle ---
+    const QRectF before = canvas->overlayRect(Editor::OverlayKind::Export);
+    const QPoint from = canvas->viewport().docToScreen(before.center()).toPoint();
+    const QPoint to = from + QPoint(40, 25);
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(from), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(to), Qt::NoButton, Qt::LeftButton,
+             Qt::AltModifier);
+    // Mid-drag the document still holds the old rectangle: one gesture, one
+    // entry, told once on release.
+    QCOMPARE(d.exportOverlay.rect, QRectF());
+    QVERIFY(canvas->overlayDragActive());
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(to), Qt::LeftButton,
+             Qt::NoButton, Qt::AltModifier);
+
+    QCOMPARE(m_w->editor()->undoStack()->count(), 1);
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Export Overlay"));
+    const QRectF moved = d.exportOverlay.rect;
+    QVERIFY2(!moved.isNull(), "the drag left no rectangle behind");
+    QVERIFY2(qAbs(moved.width() - before.width()) < 1.0
+                     && qAbs(moved.height() - before.height()) < 1.0,
+             "dragging the middle resized the overlay");
+    const QPointF delta = canvas->viewport().screenToDoc(QPointF(to))
+            - canvas->viewport().screenToDoc(QPointF(from));
+    QVERIFY2(QLineF(moved.center(), before.center() + delta).length() < 1.5,
+             "the overlay did not follow the drag");
+
+    // ------------------------------------------------ resized by a handle ---
+    const QPointF corner = canvas->viewport().docToScreen(moved.bottomRight());
+    const QPoint grab(int(corner.x()), int(corner.y()));
+    const QPoint pull = grab - QPoint(60, 40);
+    dragStep(canvas, QEvent::MouseButtonPress, canvas->mapToGlobal(grab), Qt::LeftButton,
+             Qt::LeftButton);
+    dragStep(canvas, QEvent::MouseMove, canvas->mapToGlobal(pull), Qt::NoButton, Qt::LeftButton,
+             Qt::AltModifier);
+    dragStep(canvas, QEvent::MouseButtonRelease, canvas->mapToGlobal(pull), Qt::LeftButton,
+             Qt::NoButton, Qt::AltModifier);
+    const QRectF resized = d.exportOverlay.rect;
+    QVERIFY2(resized.width() < moved.width() - 30 && resized.height() < moved.height() - 20,
+             qPrintable(QStringLiteral("the handle did not resize: %1x%2 -> %3x%4")
+                                .arg(moved.width())
+                                .arg(moved.height())
+                                .arg(resized.width())
+                                .arg(resized.height())));
+    // The opposite corner stayed put, which is what a resize means.
+    QVERIFY2(QLineF(resized.topLeft(), moved.topLeft()).length() < 1.5,
+             "resizing from the bottom-right moved the top-left");
+    QCOMPARE(m_w->editor()->undoStack()->count(), 2);
+    // The only picture of an overlay there can be: it is off by default and
+    // nothing on a command line turns it on, so a photograph of the launched
+    // application cannot show one. This frame is the canvas drawing it after
+    // the two drags above.
+    shot(m_w, QStringLiteral("10-export-overlay"));
+
+    // ------------------------------- off and on again keeps the region ---
+    button->click();
+    qApp->processEvents();
+    QVERIFY(!d.exportOverlay.visible);
+    button->click();
+    qApp->processEvents();
+    QVERIFY2(d.exportOverlay.visible, "the button would not turn the overlay back on");
+    QCOMPARE(d.exportOverlay.rect, resized);
+    QVERIFY2(canvas->overlayRect(Editor::OverlayKind::Export) != d.page()->rect(),
+             "turning the overlay off and on again handed back the page");
+
+    // ------------------------------------------- the export reads it ---
+    // The reason the overlay exists at all. The dialog is intercepted and
+    // asked what region it was opened with.
+    const auto old = m_w->studioRunner;
+    QRectF offered;
+    m_w->studioRunner = [&offered](QDialog *dlg) {
+        auto *ex = qobject_cast<ExportPictureDialog *>(dlg);
+        if (!ex)
+            return false;
+        offered = ex->options().region;
+        return false; // Close, not Export: this case is about the region
+    };
+    m_w->exportPicture();
+    m_w->studioRunner = old;
+    QVERIFY2(offered == resized,
+             qPrintable(QStringLiteral("Export opened on %1,%2 %3x%4, wanted the overlay's "
+                                       "%5,%6 %7x%8")
+                                .arg(offered.x()).arg(offered.y())
+                                .arg(offered.width()).arg(offered.height())
+                                .arg(resized.x()).arg(resized.y())
+                                .arg(resized.width()).arg(resized.height())));
+
+    // ------------------------------------- the arrow chooses the other one ---
+    QMenu *menu = m_w->overlaysMenu();
+    QVERIFY(menu);
+    QStringList labels;
+    for (QAction *a : menu->actions())
+        labels << a->text().remove(QLatin1Char('&'));
+    QCOMPARE(labels, QStringList({QStringLiteral("Export Overlay"),
+                                  QStringLiteral("Print Overlay")}));
+    QVERIFY2(menu->actions().first()->isChecked(),
+             "the arrow menu does not show the overlay that is on");
+    menu->actions().at(1)->trigger();
+    qApp->processEvents();
+    QVERIFY(d.printOverlay.visible);
+    QVERIFY2(d.exportOverlay.visible, "choosing the Print Overlay turned the other one off");
+
+    // §7.1 #8's drop is the same state, not a second copy of it.
+    m_w->selectTool(QStringLiteral("pointer"));
+    qApp->processEvents();
+    if (auto *drop = qobject_cast<QComboBox *>(
+                m_w->contextToolbar()->control(QStringLiteral("Overlays")))) {
+        QCOMPARE(drop->currentText(), QStringLiteral("Export Overlay"));
+        drop->setCurrentText(QStringLiteral("None"));
+        qApp->processEvents();
+        QVERIFY2(!d.exportOverlay.visible && !d.printOverlay.visible,
+                 "the Pointer row's None left an overlay on");
+        QVERIFY2(!button->isChecked(), "the toolbar button and the row's drop disagree");
+    } else {
+        QFAIL("§7.1 #8's Overlays drop is in the spec but not on the row");
+    }
+
+    reset();
+}
+
 // §3's Help row. The two guides were the one item on JAN-146 that could have
 // shipped as a menu entry that does nothing, so the case is about them opening
 // something with the application's own words in it.
@@ -1845,6 +2589,112 @@ void ShellTest::aSavedDocumentGoesToTheTopOfTheRecentList()
     QVERIFY2(!recent->actions().first()->isEnabled(),
              "an empty Open Recent must be a disabled line, not a clickable one");
 
+    m_w->editor()->markSaved();
+}
+
+// File ▸ Restore Last Session (g. 16, FORMATS §33). The session is the one
+// list in the application that is defined by what it *drops*, so the cases
+// that matter are the asymmetries rather than the happy path:
+//
+//  · Close takes a document out of it and Exit does not. That is the guide's
+//    own distinction — "remember to close the program at the end of your
+//    session (as opposed to closing individual drawings)" — and it is the
+//    whole difference between this list and the recent list, which never
+//    drops anything.
+//  · asking for the session ignores the preference, because asking for it is
+//    asking for it; the preference only decides what *launching* does.
+//  · an empty session leaves the menu item disabled and saying why, rather
+//    than clickable and silent.
+void ShellTest::theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt()
+{
+    reset();
+    QVERIFY2(Session::path().startsWith(m_sandbox.path()),
+             qPrintable(QStringLiteral("the session is at %1, outside the sandbox")
+                                .arg(Session::path())));
+    QVERIFY(QFile::exists(Session::path()) ? QFile::remove(Session::path()) : true);
+
+    QAction *item = m_w->menuAction(QStringLiteral("File ▸ Restore Last Session"));
+    QVERIFY2(item, "File has no Restore Last Session item");
+
+    // Empty: disabled, and the status tip says why rather than leaving a grey
+    // line with no explanation.
+    m_w->updateSessionAction();
+    QVERIFY2(!item->isEnabled(), "an empty session must leave the item disabled");
+    QVERIFY2(item->statusTip().contains(QStringLiteral("no saved session")),
+             qPrintable(item->statusTip()));
+    QVERIFY(m_w->sessionFiles().isEmpty());
+
+    // Saving is one of the two moments a path becomes the thing you were last
+    // working on, so it is what fills the session.
+    const QString first = m_sandbox.filePath(QStringLiteral("session-one.jai"));
+    const QString second = m_sandbox.filePath(QStringLiteral("session-two.jai"));
+    drawARectangle(QRectF(70, 70, 110, 80));
+    QVERIFY(m_w->saveTo(first));
+    QVERIFY(m_w->saveTo(second));
+    QCOMPARE(m_w->sessionFiles(), QStringList({second, first}));
+    QVERIFY2(item->isEnabled(), "a session exists, so the item must be live");
+
+    // Restoring opens the head of the list — "the file you most recently
+    // saved" — and not all of it: this window holds one drawing at a time.
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    QVERIFY(m_w->editor()->path().isEmpty());
+    QVERIFY(m_w->restoreLastSession());
+    QCOMPARE(m_w->editor()->path(), second);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("session-two.jai")),
+             qPrintable(m_w->hintText()));
+
+    // File ▸ Close takes it out. Triggering the real menu item, because the
+    // forget is wired to the item and not to newDocument() — New must not
+    // empty the session.
+    m_w->editor()->markSaved();
+    QAction *close = m_w->menuAction(QStringLiteral("File ▸ Close"));
+    QVERIFY(close);
+    close->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->sessionFiles(), QStringList({first}));
+
+    // And New does **not**, which is the half a forget in newDocument() would
+    // have broken silently.
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    QCOMPARE(m_w->sessionFiles(), QStringList({first}));
+
+    // On launch: with the preference on, offerStartScreen restores instead of
+    // showing the Assistant. The runner would have to be called for the
+    // Assistant to appear, so counting its calls is how we know which path
+    // ran rather than inferring it from the result.
+    const auto old = m_w->studioRunner;
+    int assistantShown = 0;
+    m_w->studioRunner = [&assistantShown](QDialog *) {
+        ++assistantShown;
+        return false;
+    };
+
+    Prefs::Settings s = Prefs::current();
+    s.restoreLastSession = true;
+    s.showStartScreen = true;
+    m_w->applyPreferences(s);
+    m_w->editor()->markSaved();
+    m_w->newDocument();
+    QVERIFY(m_w->offerStartScreen());
+    QCOMPARE(assistantShown, 0);
+    QCOMPARE(m_w->editor()->path(), first);
+
+    // With nothing left to restore the same preference falls through to the
+    // Assistant, rather than leaving a blank window and offering nothing —
+    // which would read as a failed launch.
+    m_w->editor()->markSaved();
+    QVERIFY(QFile::remove(first));
+    m_w->newDocument();
+    QVERIFY(m_w->sessionFiles().isEmpty());
+    m_w->offerStartScreen();
+    QCOMPARE(assistantShown, 1);
+
+    m_w->studioRunner = old;
+    Prefs::Settings back = Prefs::current();
+    back.restoreLastSession = false;
+    m_w->applyPreferences(back);
     m_w->editor()->markSaved();
 }
 
@@ -2324,6 +3174,234 @@ void ShellTest::wheelZoomHoldsThePointUnderTheCursor()
     const QPointF docAfter = canvas->viewport().screenToDoc(anchor);
     QVERIFY2(QLineF(docBefore, docAfter).length() < 1e-6,
              "zooming moved the document point under the cursor");
+}
+
+void ShellTest::ctrlWheelZoomsLikeEveryOtherApplication()
+{
+    // JAN-360. Ctrl-wheel panned vertically here, and nowhere else: it is zoom
+    // in browsers, in Inkscape, Illustrator and GIMP, and in PAGEdesigner,
+    // which is the app this one shares a suite with. The case above calls
+    // zoomBy() directly, so it measures the arithmetic and never sends a wheel
+    // event at all — it would pass whatever the modifiers did. This is the case
+    // that can tell.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    // The centre, because setZoom() zooms about the centre: anchoring there is
+    // what lets the restores below put the view back exactly where it started
+    // between one measurement and the next.
+    const QPointF anchor(canvas->width() * 0.5, canvas->height() * 0.5);
+
+    const auto turn = [canvas, anchor](int notches, Qt::KeyboardModifiers mods) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(),
+                      QPoint(0, 120 * notches), Qt::NoButton, mods, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    const qreal start = canvas->zoom();
+    const QPointF docBefore = canvas->viewport().screenToDoc(anchor);
+
+    // A pan leaves the zoom exactly where it was, so this is the assertion that
+    // says Ctrl-wheel is not a pan any more.
+    turn(1, Qt::ControlModifier);
+    const qreal ctrlNotch = canvas->zoom();
+    QVERIFY2(ctrlNotch > start, "Ctrl-wheel up did not zoom in");
+    QVERIFY2(QLineF(docBefore, canvas->viewport().screenToDoc(anchor)).length() < 1e-6,
+             "Ctrl-wheel moved the document point under the cursor");
+
+    // And it is the zoom the plain wheel gives, not a second step size of its
+    // own — Ctrl is deliberately a no-op modifier here, not a precision one.
+    canvas->setZoom(start);
+    turn(1, Qt::NoModifier);
+    QVERIFY2(qAbs(canvas->zoom() - ctrlNotch) < 1e-9,
+             qPrintable(QStringLiteral("a plain wheel gives %1 where Ctrl-wheel gives %2")
+                                .arg(canvas->zoom())
+                                .arg(ctrlNotch)));
+
+    canvas->setZoom(start);
+    turn(1, Qt::ControlModifier);
+    turn(-1, Qt::ControlModifier);
+    QVERIFY2(qAbs(canvas->zoom() - start) < 1e-9, "Ctrl-wheel down did not undo Ctrl-wheel up");
+
+    // Shift still wins when both are held: panning sideways is the binding with
+    // nowhere else to live, and Ctrl now has what the plain wheel has.
+    reset();
+    const qreal zoomBefore = canvas->zoom();
+    const QPointF originBefore = canvas->viewport().origin;
+    turn(1, Qt::ControlModifier | Qt::ShiftModifier);
+    QCOMPARE(canvas->zoom(), zoomBefore);
+    QVERIFY2(!qFuzzyCompare(canvas->viewport().origin.x(), originBefore.x()),
+             "Ctrl+Shift-wheel did not pan sideways");
+}
+
+void ShellTest::aTurnOfTheWheelOverTheCanvasZooms()
+{
+    // The case above calls zoomBy() directly, so it measures the arithmetic
+    // and not the wiring: it would still pass if wheelEvent had never been
+    // reimplemented, or if some ancestor ate the wheel before the canvas saw
+    // it. JAN-337 is Jan reporting that the wheel does not zoom, so the claim
+    // this suite has to be able to make is about the *event*.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    const QPointF anchor(canvas->width() * 0.4, canvas->height() * 0.6);
+    const QPointF docBefore = canvas->viewport().screenToDoc(anchor);
+    const qreal zoomBefore = canvas->zoom();
+
+    const auto turn = [canvas, anchor](int notches) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(),
+                      QPoint(0, 120 * notches), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    turn(1);
+    QVERIFY2(canvas->zoom() > zoomBefore, "a wheel notch up did not zoom in");
+    // §8's invariant, now proved through the event rather than around it.
+    QVERIFY2(QLineF(docBefore, canvas->viewport().screenToDoc(anchor)).length() < 1e-6,
+             "the wheel moved the document point under the cursor");
+
+    turn(-1);
+    QVERIFY2(qAbs(canvas->zoom() - zoomBefore) < 1e-9,
+             "a notch down did not undo a notch up");
+
+    // Shift pans sideways instead, which is the other half of the contract and
+    // the half that would make a zoom look like it had stopped working. Ctrl
+    // zooms, as of JAN-360, and the case above is the one that says so.
+    const QPointF originBefore = canvas->viewport().origin;
+    QWheelEvent shifted(anchor, canvas->mapToGlobal(anchor.toPoint()), QPoint(), QPoint(0, 120),
+                        Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(canvas, &shifted);
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), zoomBefore);
+    QVERIFY(!qFuzzyCompare(canvas->viewport().origin.x(), originBefore.x()));
+    QCOMPARE(canvas->viewport().origin.y(), originBefore.y());
+}
+
+void ShellTest::aHighResolutionWheelZoomsByHowFarItTurned()
+{
+    // The case above sends one clean notch, which is the one thing Jan's mouse
+    // never sends. His is a high-resolution wheel: several sub-notch events
+    // per detent, and on a smooth-scrolling path an angle of nothing at all
+    // with the distance in pixelDelta instead. Both were mishandled, and this
+    // is the case that can tell.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    const QPointF anchor(canvas->width() * 0.5, canvas->height() * 0.5);
+
+    const auto wheel = [canvas, anchor](QPoint angle, QPoint pixels) {
+        QWheelEvent e(anchor, canvas->mapToGlobal(anchor.toPoint()), pixels, angle, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &e);
+        qApp->processEvents();
+    };
+
+    // One notch, as a reference.
+    const qreal start = canvas->zoom();
+    wheel(QPoint(0, 120), QPoint());
+    const qreal oneNotch = canvas->zoom();
+    QVERIFY2(oneNotch > start, "a whole notch did not zoom in");
+
+    // The same detent, delivered the way his mouse delivers it. Eight sub-notch
+    // events must come to the same place — not to 1.15^8, which is 2.8x for one
+    // click of the wheel, and not to nothing.
+    canvas->setZoom(start);
+    for (int i = 0; i < 8; ++i)
+        wheel(QPoint(0, 15), QPoint());
+    QVERIFY2(qAbs(canvas->zoom() - oneNotch) < 1e-9,
+             qPrintable(QStringLiteral("eight sub-notch events gave %1 where one notch gives %2")
+                                .arg(canvas->zoom())
+                                .arg(oneNotch)));
+
+    // And no single one of them may be discarded, which is what "the wheel
+    // does nothing at all" was.
+    canvas->setZoom(start);
+    wheel(QPoint(0, 15), QPoint());
+    QVERIFY2(canvas->zoom() > start, "a sub-notch wheel event was dropped");
+
+    // A device that reports distance and no angle at all.
+    canvas->setZoom(start);
+    wheel(QPoint(), QPoint(0, 50));
+    QVERIFY2(canvas->zoom() > start, "a pixelDelta-only wheel event was dropped");
+
+    // Down undoes up exactly, at sub-notch resolution too.
+    canvas->setZoom(start);
+    wheel(QPoint(0, 15), QPoint());
+    wheel(QPoint(0, -15), QPoint());
+    QVERIFY2(qAbs(canvas->zoom() - start) < 1e-9, "a sub-notch notch down did not undo it");
+}
+
+void ShellTest::theDrawingFitsTheWindowItEndsUpInAndStaysCentredAsItGrows()
+{
+    // JAN-337, and the reason it only shows up on Jan's machine. Hyprland
+    // tiles: the window is mapped at the size Qt asked for and then resized to
+    // the tile it landed in. The fit ran on the first of those two sizes and
+    // nothing re-fitted, so the page was left at a zoom computed for a window
+    // that no longer existed — small, and pinned to the top-left corner,
+    // because the viewport holds the document point at the canvas *origin* and
+    // every pixel a resize adds therefore lands on the right and the bottom.
+    //
+    // 3440 x 1440 is his monitor (HDMI-A-2, scale 1), which is also why he saw
+    // it worst: the growth from Qt's idea of a window to that tile is large.
+    MainWindow w;
+    w.resize(tk("win-min-w"), tk("win-min-h"));
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    qApp->processEvents();
+
+    CanvasView *canvas = w.canvas();
+    const Doc::Page *page = w.editor()->doc().page();
+    QVERIFY(page);
+
+    const auto pageOnScreen = [canvas, page] {
+        return canvas->viewport().docToScreen(page->rect());
+    };
+    const auto offCentre = [canvas](const QRectF &box) {
+        return QLineF(box.center(), QRectF(canvas->rect()).center()).length();
+    };
+
+    QVERIFY2(offCentre(pageOnScreen()) < 2.0,
+             qPrintable(QStringLiteral("the page did not open centred: canvas %1x%2 at %3, page "
+                                       "%4x%5 at %6,%7, off by %8px")
+                                .arg(canvas->width())
+                                .arg(canvas->height())
+                                .arg(canvas->zoom())
+                                .arg(pageOnScreen().width())
+                                .arg(pageOnScreen().height())
+                                .arg(pageOnScreen().x())
+                                .arg(pageOnScreen().y())
+                                .arg(offCentre(pageOnScreen()))));
+
+    w.resize(3440, 1440);
+    qApp->processEvents();
+    QTRY_VERIFY(canvas->width() > 2000);
+    qApp->processEvents();
+
+    const QRectF grown = pageOnScreen();
+    QVERIFY2(offCentre(grown) < 2.0,
+             qPrintable(QStringLiteral("growing the window left the page %1px off centre in a "
+                                       "%2x%3 canvas")
+                                .arg(offCentre(grown))
+                                .arg(canvas->width())
+                                .arg(canvas->height())));
+    // A portrait page in a window this wide is fitted to the height, so that
+    // is the dimension that says whether the fit followed the window at all.
+    QVERIFY2(grown.height() > canvas->height() * 0.8,
+             qPrintable(QStringLiteral("the page is %1px tall in a %2px canvas — the fit is "
+                                       "still the one computed for the small window")
+                                .arg(grown.height())
+                                .arg(canvas->height())));
+
+    // Shrinking is the same promise from the other side, and it must not
+    // re-fit: a view the person has zoomed in on stays where they put it.
+    canvas->zoomBy(2.0, QRectF(canvas->rect()).center());
+    const qreal zoomed = canvas->zoom();
+    w.resize(1600, 1000);
+    qApp->processEvents();
+    QTRY_VERIFY(canvas->width() < 2000);
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), zoomed);
+    QVERIFY2(offCentre(pageOnScreen()) < 2.0, "shrinking the window moved what was centred");
 }
 
 void ShellTest::penDrawsBezierCurves()
@@ -7467,6 +8545,159 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     // after it read their expectations out of whichever theme is in force, and
     // a theme picked here would be a theme they were not set up in.
     QApplication::setPalette(desktopWas);
+    m_w->applyPreferences(before);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+}
+
+// JAN-256, and the half of JAN-253 that was left as a decision. Jan sets the
+// colour scheme once and expects every "just a..." window to follow; the seven
+// Python applications keep one copy of the mode for the whole suite in
+// `~/.local/share/justapps/theme.json`, and until this card the Qt build was
+// the one window that neither read nor wrote it.
+//
+// Two directions, and the second is the one nothing had ever tested: a scheme
+// picked *here* has to reach them, and a scheme picked *there* has to reach an
+// open window of ours without a restart.
+void ShellTest::theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    const Tokens::Theme themeWas = Tokens::theme();
+    const QString sharedWas = SuiteTheme::read();
+
+    QMenu *appearance = nullptr;
+    for (QAction *a : m_w->menuBar()->actions()) {
+        if (a->text().remove(QLatin1Char('&')) != QStringLiteral("View"))
+            continue;
+        for (QAction *v : a->menu()->actions()) {
+            if (v->text().remove(QLatin1Char('&')) == QStringLiteral("Appearance"))
+                appearance = v->menu();
+        }
+    }
+    QVERIFY2(appearance, "there is no View ▸ Appearance");
+    const auto item = [appearance](const QString &label) {
+        for (QAction *a : appearance->actions()) {
+            if (a->text().remove(QLatin1Char('&')) == label)
+                return a;
+        }
+        return static_cast<QAction *>(nullptr);
+    };
+    const auto ticked = [appearance] {
+        for (QAction *a : appearance->actions())
+            if (a->isChecked())
+                return a->text().remove(QLatin1Char('&'));
+        return QString();
+    };
+    // The menu bar's own background is `--surface-chrome`, read off the pixels
+    // at the empty right-hand end of the row — a stylesheet that was *set* is
+    // not yet a window that was re-polished, and that difference is the whole
+    // of "it repainted".
+    const auto chromeInk = [this] {
+        const QImage bar = m_w->menuBar()->grab().toImage();
+        const int inset = qRound(10 * bar.devicePixelRatio());
+        return bar.pixelColor(bar.width() - inset, bar.height() / 2);
+    };
+
+    // --- outwards: the menu moves the whole suite ---------------------------
+    //
+    // The bytes, not the round trip. Our own reader would accept a spelling
+    // theirs does not, and the failure would be silent: `theme_mode()` falls
+    // back to `auto`, so the suite would go back to following the desktop the
+    // next time one of the seven opened.
+    const auto sharedMode = [] {
+        QFile f(SuiteTheme::path());
+        if (!f.open(QIODevice::ReadOnly))
+            return QStringLiteral("<absent>");
+        return QJsonDocument::fromJson(f.readAll())
+                .object()
+                .value(QStringLiteral("mode"))
+                .toString();
+    };
+
+    QAction *light = item(QStringLiteral("Light"));
+    QVERIFY(light);
+    light->trigger();
+    QCOMPARE(sharedMode(), QStringLiteral("light"));
+
+    // "Follow desktop" is `auto` over there and the empty string here, which
+    // is the one mapping that can go wrong without anything failing.
+    QAction *follow = item(QStringLiteral("Follow desktop"));
+    QVERIFY(follow);
+    follow->trigger();
+    QCOMPARE(sharedMode(), QStringLiteral("auto"));
+    // And our own `theme` preference is kept in step as the fallback a machine
+    // with no suite installed reads (FORMATS §25.2).
+    QCOMPARE(Prefs::load(Prefs::path()).theme, QString());
+
+    // --- inwards: DRAWmaster moves this window ------------------------------
+    //
+    // Written the way they write it — `json.dump({'mode': mode})`, no schema
+    // key, no indent — so this is their file and not a fixture of ours.
+    const auto writeAsTheSuiteWould = [](const QByteArray &mode) {
+        QFile f(SuiteTheme::path());
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("{\"mode\": \"" + mode + "\"}");
+    };
+
+    // From the baked light set and not from "Follow desktop", so that the
+    // pixel check below cannot pass because the desktop this ran on happened
+    // to be dark already.
+    item(QStringLiteral("Light"))->trigger();
+    QTRY_VERIFY(near(chromeInk(), tone("surface-chrome")));
+    const QColor wasPaintedIn = chromeInk();
+
+    writeAsTheSuiteWould("dark");
+    // check() rather than waiting on the QFileSystemWatcher: a watcher is not
+    // synchronous, and a case that waited on one would be a case that
+    // sometimes waits forever on a filesystem that does not report.
+    m_w->suiteTheme()->check();
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Dark);
+    QCOMPARE(ticked(), QStringLiteral("Dark"));
+    QCOMPARE(Prefs::current().theme, QStringLiteral("dark"));
+    // The window, and not only the tokens — a tick saying "Dark" over a window
+    // still painted light is the failure this is here to catch. A pass of the
+    // event loop later, because ModernStyle::reapply coalesces.
+    QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
+                 qPrintable(QStringLiteral("the menu bar is %1, not %2: it did not repaint "
+                                           "for a scheme set in another application")
+                                    .arg(chromeInk().name(), tone("surface-chrome").name())));
+    QVERIFY2(!near(chromeInk(), wasPaintedIn),
+             "the window was already in this scheme, so the check above proved nothing");
+    // It says where it came from. "Appearance — Dark" on its own, with Jan's
+    // hand nowhere near this window, is a window that looks like it changed
+    // itself.
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("another")), qPrintable(m_w->hintText()));
+
+    // A write of the mode that is already in force is not a change, and must
+    // not be announced as one.
+    const QString saidSoOnce = m_w->hintText();
+    writeAsTheSuiteWould("dark");
+    m_w->suiteTheme()->check();
+    QCOMPARE(m_w->hintText(), saidSoOnce);
+
+    // Nothing the suite understands is "no opinion", not a scheme: a
+    // half-written file must not drag an open window to light.
+    QFile bad(SuiteTheme::path());
+    QVERIFY(bad.open(QIODevice::WriteOnly));
+    bad.write(QByteArrayLiteral("{not json"));
+    bad.close();
+    m_w->suiteTheme()->check();
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Dark);
+
+    // And the window picking a scheme does not then report its own write as
+    // somebody else's — the echo this would otherwise have.
+    item(QStringLiteral("Light"))->trigger();
+    m_w->suiteTheme()->check();
+    QCOMPARE(m_w->hintText(), QStringLiteral("Appearance — Light"));
+
+    // Back to what this case found, for the pixel cases after it.
+    if (sharedWas.isNull())
+        QFile::remove(SuiteTheme::path());
+    else
+        SuiteTheme::write(sharedWas);
+    m_w->suiteTheme()->check();
     m_w->applyPreferences(before);
     Tokens::setTheme(themeWas);
     ModernStyle::reapply();

@@ -26,7 +26,12 @@
 # --restore-draw can put it back and `draw` still runs from a terminal.
 # *When* to run --replace-draw is not a judgement call either: ask
 # `node tools/check-rename-gate.mjs`, which reads the chapter of
-# docs/FEATURE-PARITY.md that decides whether the window feels finished.
+# docs/FEATURE-PARITY.md that decides whether the window feels finished. It
+# opened on 6 Dec 2026 at 12 of 12 and --replace-draw has been run (JAN-164),
+# so the plain name is what is installed now and plain ./install.sh is the way
+# back rather than the normal course. NOT --restore-draw for that: it only
+# un-hides draw.desktop, which Jan asked to be hidden on its own account
+# (JAN-252), and it does not touch the label at all.
 #
 # The destinations. They are resolved from the SESSION's environment, never
 # from this shell's — see tools/xdg-session-paths.sh for why that distinction
@@ -103,8 +108,15 @@ VERSION="$(cat "$SRC/VERSION")"
 # under the roots the SESSION resolves rather than this shell's. Offscreen
 # because QApplication aborts outright with no display, and an installer is
 # very often run from a terminal that has none.
+#
+# HOME too, and for the same reason as the rest: the suite's shared colour
+# scheme (JAN-256) is `~/.local/share/justapps/theme.json` expanded through
+# $HOME, which an agent run points into a /tmp sandbox. Without this the
+# `suite-theme` line would report a path that is both wrong and temporary,
+# which is the JAN-78 symptom in miniature.
 app_paths() {
     QT_QPA_PLATFORM=offscreen \
+    HOME="$XDGS_HOME" \
     XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
     XDG_DATA_HOME="$XDGS_DATA_HOME" \
         "$BIN/$ID" --paths 2>/dev/null
@@ -113,9 +125,15 @@ app_paths() {
 if [ "$REPLACE" = 1 ]; then
     LABEL="just a... GRAPHICartist"
 else
-    # Pre-release, and the Python build is the one that opens a finished
-    # drawing today. The parenthesis is the whole distinction, so it is in the
-    # Name rather than only in the Comment, where a menu would never show it.
+    # Since JAN-164 this is no longer "the Python build is the better one
+    # today" — the gate opened on 6 Dec 2026 and --replace-draw has been run,
+    # so the plain name is what is installed. This branch is the way *back*:
+    # step 4 of the card, for the day the rename turns out to have been early.
+    # It is deliberately still the default, because an install that silently
+    # took a name already in the menu would be the JAN-156 collision again.
+    #
+    # The parenthesis is the whole distinction, so it is in the Name rather
+    # than only in the Comment, where a menu would never show it.
     LABEL="just a... GRAPHICartist (Qt preview)"
 fi
 
@@ -141,6 +159,19 @@ if [ "$WHERE" = 1 ]; then
         printf '  %-14s %s\n' 'settings' "$(app_paths | sed -n 's/^config\t//p')"
         printf '  %-14s   %s\n' '' 'from: the installed binary, asked directly'
         printf '  %-14s %s\n' 'recovery' "$(app_paths | sed -n 's/^data\t//p')"
+        # Not under either root, and not ours alone: one file for the whole
+        # collection, so a scheme set in any "just a..." window moves them all
+        # (JAN-256). Worth a line here precisely because it is the one setting
+        # that is not where the other two are — and worth saying so when the
+        # installed binary predates it, rather than printing an empty field.
+        scheme="$(app_paths | sed -n 's/^suite-theme\t//p')"
+        if [ -n "$scheme" ]; then
+            printf '  %-14s %s\n' 'scheme' "$scheme"
+            printf '  %-14s   %s\n' '' 'shared with the seven Python applications'
+        else
+            printf '  %-14s %s\n' 'scheme' \
+                "kept per-application — the installed build predates the shared one"
+        fi
     else
         printf '  %-14s %s\n' 'settings' "under $XDGS_CONFIG_HOME (not installed yet)"
     fi
@@ -199,6 +230,20 @@ fi
 # card's install quietly took the scroll-bar change back off (JAN-368).
 if [ "$CHECK" = 1 ]; then
     STALE=()
+
+    # Which of the two labels the entry wears is a choice made at install
+    # time, not a property of this checkout, so read it instead of assuming
+    # the default. Without this, every --check from the moment JAN-164's
+    # rename landed answers "graphicartist.desktop is not the version in this
+    # checkout" — for ever, on a correct install — and the only clean answer
+    # needs `--check --replace-draw`, a flag the reader has to remember. A
+    # standing false problem is worse than none: it is how the real difference
+    # this check exists to find gets waved through as the known one.
+    if [ "$REPLACE" = 0 ] && [ -f "$DESKTOP" ] &&
+       ! grep -q '^Name=.*(Qt preview)$' "$DESKTOP"; then
+        REPLACE=1
+        LABEL="just a... GRAPHICartist"
+    fi
 
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/graphicartist-check.XXXXXX")"
     trap 'rm -rf "$WORK"' EXIT

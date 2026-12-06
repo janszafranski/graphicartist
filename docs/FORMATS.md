@@ -379,6 +379,42 @@ still while the zoom changes.** That is what makes scroll-wheel zoom feel
 right, and the TypeScript build had a test pinning exactly that. Whatever
 replaces it should have one too.
 
+A **resize** has the second trap, and it follows from "the document point at
+the canvas top-left": left alone, a resize spends every pixel it gives or
+takes on the right and the bottom, so the drawing drifts into a corner. Two
+rules, both in `CanvasView::resizeEvent`:
+
+- A fit the *application* chose — Fit Page, Fit Width, the fit a new or
+  newly-opened document gets — is **re-derived** on every resize, and stays
+  the standing fit until the person zooms or pans.
+- A view the *person* chose keeps its zoom and keeps the document point in
+  the **middle** of the canvas, not the corner.
+
+This is not a nicety. The canvas is not the size it will be shown at when the
+window is first laid out: the Studio docks claim their width after the first
+layout, and a tiling compositor maps the window at the size Qt asked for and
+then resizes it again to fill its tile. A fit computed before either of those
+is a fit for a window that never existed — JAN-337, where a new drawing opened
+small and 105px off centre at 1024 × 700, and much worse on a 3440 × 1440
+monitor under Hyprland.
+
+The **wheel** has the third trap, and it is a hardware one. A notch is 120 in
+QWheelEvent's units, but a high-resolution wheel — which is most mice sold now
+— does not send one event of 120 per detent; it sends several sub-notch ones.
+A smooth-scrolling device may send no angle at all and put the distance in
+`pixelDelta` instead. So `wheelEvent` reads the angle where there is one and
+the pixels where there is not, and scales the zoom by `1.15^(dy/120)` — by how
+far the wheel actually turned, rather than one fixed step per event.
+
+Both halves of that matter, and both were wrong in opposite directions.
+Discarding an event with no angle is the one shape of fault that reads as
+*nothing at all happens* rather than as a wrong amount, which is what Jan
+reported. And a fixed step per event compounds: eight sub-notch events for one
+detent came to 1.15⁸, which is 2.8× for a single click of the wheel. There is
+deliberately **no accumulated residual** — scaling continuously spends every
+event as it arrives, where a residual would hold the first seven back and then
+spend them in a jump.
+
 ---
 
 ## 9. Order of a frame
@@ -2020,10 +2056,15 @@ person looking at a dialog:
 
 ### 23.9 What §23 does not do
 
-- **The Export Overlay on the canvas** (g. 165–166): the export region is set
-  numerically and exported as Selected Area, but there is no draggable,
-  nameable overlay layer on the page yet, and the standard toolbar's Overlays
-  button is still inert.
+- **The Export Overlay's own context row** (g. 166). The overlay itself is in:
+  it is aimed on the page from the standard toolbar's Overlays control, and
+  Selected Area reads the rectangle it put there (§34). What is not in is
+  UI-SPEC §8's **Export overlay** row, or §9's on-canvas bar for it — Export
+  Name, Export, Make Bitmap Fill and Make Vector Fill have nowhere to appear,
+  because an overlay is chrome and not a selection. FEATURE-PARITY chapter J
+  carries that as a box of its own. It used to be a sentence inside a ticked
+  box, which is why nothing on the board moved when the overlay landed
+  (JAN-359).
 - **Image slices and hotspots** (g. 164 step 5) — there is no web-element model
   to export.
 - **Dynamic Preview** (g. 163's "editing during preview").
@@ -2090,6 +2131,19 @@ A run outranks a merge key a mutator minted for its own internal use.
 `setPlacementSize` numbers each call so that the two halves of one resize merge
 with each other; under a run, the run's name wins, which is what a spun W field
 needs.
+
+There is a second way to get one entry out of one gesture, and §12.1's guides
+use it: **draw the drag yourself and tell the Editor once, at the end.** A
+merge key collapses a run of edits into one entry, but the entry keeps the text
+of the *first* of them — so a guide dragged live and then dropped off the page
+would land one entry labelled `Move Guide` that had in fact deleted something,
+and a drag that was abandoned would land an entry whose undo does nothing at
+all. `CanvasView::setGuidePreview` holds the guide being dragged on screen
+while the document still holds it where it was, and `moveGuide` or
+`removeGuide` is called exactly once, on release. Which to prefer is decided by
+whether the thing being dragged is already drawn for you: a slider's value has
+to go through the model to be seen, so it merges, while a guide is one line the
+canvas can draw itself.
 
 ### 24.3 The census
 
@@ -2173,6 +2227,18 @@ the user sets again tomorrow, which is why nothing is corrected quietly.
 `load(write(s)) == s` is a test, so a preference that gains a field and forgets
 its serialisation fails the build instead of resetting itself on the next start.
 
+**One field in here is not only ours.** The colour scheme's mode lives in
+`~/.local/share/justapps/theme.json` — one file for all eight applications in
+the collection — because Jan sets the scheme once and expects every "just a…"
+window to follow (JAN-256). The `theme` key stays in `preferences.json` as that
+file's shadow: where the shared file exists it wins, and where it does not — a
+machine with no suite installed — the preference is the whole answer. So the
+round-trip test is unaffected and nothing had to migrate. `--theme`, and the
+suite's own `JUSTA_THEME`, override both for one run and pin the mode for it: an
+override that the next write from another application could overturn is not an
+override. `graphicartist --paths` prints the shared file's location alongside
+the config and data roots, for the same reason it prints those.
+
 ### 25.3 What each page does, and what it cannot do
 
 | Page | Settings | Applies |
@@ -2207,10 +2273,15 @@ The **Appearance** page is the one that is also somewhere else, and that is the
 point of it: the colour scheme's real home is `View ▸ Appearance ▸` in the menu
 bar (UI-SPEC §3), because a theme control reachable only through a dialog —
 and, until JAN-253, only through the dialog's *Units* page — is a theme control
-nobody finds. Both write the same `theme` key and both repaint the open window
-(`MainWindow::setTheme`); nothing about the layout depends on the scheme, which
-is why this one can be taken live where the interface size cannot
-(`DESIGN-TOKENS.md` §3.9).
+nobody finds. Both repaint the open window (`MainWindow::setTheme`); nothing
+about the layout depends on the scheme, which is why this one can be taken live
+where the interface size cannot (`DESIGN-TOKENS.md` §3.9).
+
+It is also the one page whose setting leaves this application. Both faces write
+the suite's shared `theme.json` as well as the `theme` preference, so a scheme
+picked here moves the other seven; and `SuiteTheme::Follower` watches that file,
+so a scheme picked in `just a... DRAWmaster` repaints this window without a
+restart. "Immediately" in the table above therefore means in either direction.
 
 ### 25.4 The undo limit is a memory budget
 
@@ -3349,3 +3420,213 @@ would take the type from `drawcreator.desktop`, the only entry that does claim
 it. So `type_default` checks the answer against that entry's own `MimeType=`
 before treating it as a default: SVG still records Firefox, which genuinely
 claims it, and the `.dpp` records nothing.
+
+
+---
+
+## 33. The session, the templates, and the file that is not the recent list
+
+`AppConfigLocation` holds four files, and the whole reason this section exists
+is that two of them are easy to confuse with each other. They answer different
+questions, and what tells them apart is not what they keep but what **removes**
+something from them:
+
+| File | Question it answers | Removed by |
+| --- | --- | --- |
+| `recents.json` | what have I opened? | the list falling off the end, and nothing else |
+| `session.json` | what was open when I stopped? | File ▸ Close |
+| `workspaces.json` | what did the window look like? | View ▸ Workspace ▸ Manage… |
+| `preferences.json` | what did I decide? | nothing; every key has a default |
+
+All four take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
+side-by-side build never write the real ones. So does the fifth thing in here,
+which is not a file at all: the `templates` directory of §33.3.
+
+### 33.1 Restore Last Session is about documents, and is written as you work
+
+g. 16: "Instead of launching the Startup Assistant, DrawPlus can restore your
+last session. This option opens the file you most recently saved." Three
+properties, each of which is a line in `Session.h`:
+
+- **Most recently touched first.** `Session::note` is called when a document is
+  opened and when one is saved — the two moments at which a path becomes the
+  thing you were last working on, and the same two that feed `Recent::note` —
+  so "the file you most recently saved" is `documents.first()`. Noting a path
+  twice does not list it twice, or the head of the list would stop meaning
+  anything.
+- **Written as you work, not at exit.** A session written only on the way out is
+  a session lost to the one thing nobody controls. Crash recovery (§25.6) is a
+  different mechanism for a different thing: a snapshot left behind means a
+  crash and offers back work that was *never saved*, where this holds paths to
+  files that were, and restoring one is an ordinary open.
+- **File ▸ Close removes a document; exiting does not.** That is the guide's own
+  note — "remember to close the DrawPlus program at the end of your session (as
+  opposed to closing individual drawings)" — and it is the one rule that tells
+  this file apart from `recents.json`, which never forgets anything because you
+  closed it.
+
+That last one is wired to the **menu item** and not to `MainWindow::newDocument`,
+which is what `File ▸ Close` happens to call. `File ▸ New` goes through the same
+function and must *not* empty the session, so a forget placed in the shared
+function would have been wrong in a way nothing on screen would show. The item
+reads the path before closing and forgets it only if the close actually
+happened, because `confirmDiscard()` can refuse.
+
+A path that no longer exists is dropped when the file is **read** and never when
+it is written. A document on a share that is not mounted today is not gone, and
+pruning it on write would lose it for good the first time the application ran
+without the share — the same rule, for the same reason, as `Recent::load`.
+`EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut` asserts the
+file still names the absent document after an unrelated write, which is the
+half a prune-on-write would quietly break.
+
+### 33.2 Two settings, not one three-way, because the pair has no dead state
+
+The guide offers restoring two ways — "on an ad hoc basis when you open
+DrawPlus, or choose to always restore the last session by default" — so there
+are two separate things to say, and `Prefs` says them with two booleans:
+
+| | `showStartScreen` | `restoreLastSession` |
+| --- | --- | --- |
+| default | `true` | `false` |
+| question | do I want the Assistant? | do I want my work back? |
+
+`restoreLastSession` **wins**, because g. 16's wording is "*instead of*
+launching the Startup Assistant". The obvious alternative is one `onStartup`
+enum of `Assistant` / `LastSession` / `Blank`, and it was written that way
+first. It is worse, for one reason: with two flags the combination *both on* is
+not a dead state, it is the most useful behaviour in the feature —
+
+> restore my last session, and if there isn't one, show me the Assistant.
+
+An enum cannot express that at all; it forces someone who wants it to pick
+which half to lose. So `offerStartScreen` tries the session first and falls
+through to the Assistant when there is nothing to restore, rather than leaving
+a blank window with nothing offered — which on a first run with the box ticked
+would read as a failed launch. The shell case counts calls to the dialog runner
+rather than inspecting the result, because which path ran is the thing being
+asserted.
+
+Nothing migrates. `showStartScreen` keeps the meaning and the default it has
+always had, which is the point of adding a key beside it instead of replacing
+it: the one preference a person deliberately turned *off* is not one to
+reinterpret, and a `preferences.json` written before this reads back as the
+same window it described.
+
+`File ▸ Restore Last Session` does **not** consult either flag — asking for the
+session is asking for it — and it is disabled, with the reason in its status
+tip, when there is no session. A greyed item that does not say why is
+indistinguishable from one that is broken.
+
+### 33.3 A template is a document, and the directory is the only thing that says so
+
+`AppDataLocation/templates` — a directory beside the four files above, taking
+the same `GRAPHICARTIST_CONFIG_DIR` override, holding ordinary `.jai` documents
+(`app/src/Templates.*`). There is no template format, no `.dpx` as X8 has, and
+no flag inside the file. A template is a document that happens to live there.
+
+That makes **one rule** carry the whole feature:
+
+> Using a template produces a new, *untitled* document. The window never adopts
+> the template's path.
+
+X8 gets that guarantee from a separate extension. We get it from
+`MainWindow::newFromTemplate` calling `Editor::reset(d)` with no path, so the
+first `Ctrl+S` on a drawing made from a template asks where to put it. Get this
+wrong and `Ctrl+S` out of habit writes the drawing over the sample it came from
+— which is the one mistake in a template system that costs somebody the
+template, and it is invisible: the window looks identical either way. It is
+also not noted as a recent or a session document, because nobody opened a
+drawing; they started one.
+
+`File ▸ Save As Template…` is the other direction, and it is a **copy out**:
+the document in the window is not renamed, not marked saved and not given the
+template's path. A drawing that came to look saved because a template was
+written from it is a drawing somebody closes without saving.
+
+The name is the label and the file name both, so everything a file name cannot
+hold becomes a space — `Half/term: sheet` is written as `Half term sheet.jai`
+and still reads as what it was called. An apostrophe is **kept**: `Jan's sheet`
+is legal on every platform this ships on and is what people type. The name is
+never rejected at the prompt; a label with the file system's rules leaking into
+it is a label nobody can predict.
+
+The four built-ins are built in **code**, the way `Workspace::builtIns()` is,
+and not shipped as `.jai` assets: a sample that has to round-trip through the
+reader to be shown is a sample that breaks when the schema moves. Each is a
+page in the unit it is specified in — 85 × 55 mm, A4, 1080 × 1080 px, A4
+landscape — with **guides where the thing you align to is**, because a margin
+is drawn and does not snap where a guide snaps, and a sample that tells you
+where the safe area is and then leaves you to eyeball it is half a sample. For
+three of them that is the margin box; for the storyboard it is the two gutters
+between the columns and the one between the rows, since its frames already sit
+on the margins.
+
+A directory that does not exist is a first run and not an error; the built-ins
+are all there is until somebody saves one. Evidence is
+`EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips` for the store
+— all four built-ins, because the shell suite only ever picks the first — and
+`ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument`
+for the two paths through the window.
+
+---
+
+## 34. The overlays, and why they are not layers
+
+§4 item 18 and g. 165: "the region, shown as a bounding box, is actually a
+layer overlay which can be resized, repositioned over the export area and
+shown/hidden". Ours is a rectangle on the document and deliberately **not** a
+layer. A layer would turn up in the Layers panel, in the layer menus and in
+the drawing itself, and an overlay is none of those — it is a thing you aim,
+not a thing you draw on.
+
+There are two, one per item on the control's arrow menu, and nothing
+distinguishes them except who reads them:
+
+| Overlay | Read by | As |
+| --- | --- | --- |
+| Export Overlay | `File ▸ Export ▸ Picture…` | `PictureExport::Area::SelectedArea`'s region |
+| Print Overlay | `Print…` and `Publish PDF…` | `Print::Range::Overlay` |
+
+### 34.1 `visible` and `rect` are two fields on purpose
+
+```json
+"exportOverlay": { "visible": true, "rect": [120, 80, 400, 300] }
+```
+
+The rectangle outlives the switch. Turning an overlay off and on again has to
+bring back the region you set, not the page — otherwise every trip through the
+menu throws away the aiming, which is the only work the feature asks of
+anybody. So `rect` is written whether or not `visible` is set, and a null rect
+means "never placed", for which the page is the first answer. An overlay that
+first appeared as a dot in the corner would be a control nobody could find.
+
+The two fields also sit in different rows of §24.1's table. Moving the
+rectangle is an **edit** — one undo entry, told once on release, by the same
+preview mechanism as a guide (§24.2) — while showing or hiding it is an
+**aid**: no undo entry, because Ctrl+Z after turning an overlay on should undo
+your last edit and not the turn, but dirty, because it is in the file.
+
+### 34.2 What `Range::Overlay` does to a sheet
+
+`Print::Placement` gained a `source` rectangle: the part of the page that goes
+into the placement's slot, null for the whole page. Every other range leaves it
+null, so nothing else changed shape.
+
+It is on the placement rather than read out of the document inside the painter
+because `sheets()` is the one answer to "what is printed where" — the preview,
+the PDF writer and the paper all ask it, and a painter that consulted the
+document directly would be a second place for that answer to come from. The
+auto-rotate question, the fit and the scale are then all asked about the
+*source* rather than the page, because the source is what will be on the sheet.
+
+`Range::Overlay` prints **one** page, the active one, for the same reason
+`Range::CurrentSelection` prints only the pages the selection is on: the same
+rectangle on page four is not the thing anybody aimed at. With no overlay
+placed it prints the whole page and says so in the job's warnings rather than
+printing nothing.
+
+`Overlay` is appended to the `Range` enum and to the dialog's drop-down in the
+same order, because `PrintOptionsForm` indexes one straight into the other —
+`setHasSelection` disables `Current Selection` by its enum value. A value
+inserted in the middle would renumber every range in every saved job.

@@ -45,6 +45,19 @@
   --sp-5: 12px;
   --sp-6: 16px;
   --sp-7: 24px;
+  /* The vertical rhythm *between* rows in a panel, as opposed to the gap
+     between two controls on one row. Its own token because the two are read
+     at different distances: a row's own parts should read as one thing and a
+     4px gap says so, while a column of twenty of them at 11px needs air or it
+     reads as a block of text. JAN-337. */
+  --sp-panel-row: var(--sp-4);
+  /* The same rhythm for a list, where the rows are an item view's and the gap
+     between two of them is padding on each rather than spacing between. Half
+     of --sp-panel-row, so a column of layer names and a column of labelled
+     fields are read at the same pitch; move the two together. Qt Style Sheets
+     do not implement line-height, so this and the row's own height are the
+     only places the air can come from. */
+  --sp-row-pad: var(--sp-2);
 
   /* --- controls -------------------------------------------------------- */
   --ctl-h: 22px;
@@ -93,7 +106,14 @@
    * Assistant's *body*; the banner above it is as tall as the artwork's own
    * aspect ratio makes it at --start-w, so there is no second number here to
    * fall out of step with a PNG. */
-  --start-w: 560px;
+  /* 840 and not the 560 this was while the Assistant had two columns. The
+   * third one (templates) had to come from somewhere, and taking it out of a
+   * fixed width shrinks the two that already worked: 560 less the padding is
+   * 248px a column at two and 165px at three, which is narrower than the
+   * shortest preset's own label. 840 keeps a column 258px wide — what one was
+   * — and still opens inside §15's 1024 × 700 minimum window with the banner
+   * above it. */
+  --start-w: 840px;
   --start-h: 420px;
   --help-w: 920px;
   --help-h: 840px;

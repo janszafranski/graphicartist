@@ -975,6 +975,20 @@ QJsonObject documentJson(const Document &d)
                          {QStringLiteral("toPage"), d.snap.toPage},
                          {QStringLiteral("radius"), d.snap.radius}});
     o.insert(QStringLiteral("guidesVisible"), d.guidesVisible);
+    // §4 item 18's overlays. The rect is written whether or not the overlay is
+    // shown, because turning one off must not lose the region it was aimed at
+    // — that is the whole of what separates `visible` from `rect` (FORMATS
+    // §34). A null rect is written as an absent one and read back as null.
+    const auto overlayJson = [](const Doc::Overlay &ov) {
+        QJsonObject j{{QStringLiteral("visible"), ov.visible}};
+        if (!ov.rect.isNull()) {
+            j.insert(QStringLiteral("rect"),
+                     QJsonArray{ov.rect.x(), ov.rect.y(), ov.rect.width(), ov.rect.height()});
+        }
+        return j;
+    };
+    o.insert(QStringLiteral("exportOverlay"), overlayJson(d.exportOverlay));
+    o.insert(QStringLiteral("printOverlay"), overlayJson(d.printOverlay));
     o.insert(QStringLiteral("nextId"), d.nextId);
 
     // One writer for both lists: a master page is a Page, so it serialises
@@ -1217,6 +1231,19 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
     d.snap.toPage = s.value(QStringLiteral("toPage")).toBool(true);
     d.snap.radius = s.value(QStringLiteral("radius")).toDouble(7);
     d.guidesVisible = o.value(QStringLiteral("guidesVisible")).toBool(true);
+    const auto readOverlay = [&o](const char *key) {
+        Doc::Overlay ov;
+        const QJsonObject j = o.value(QLatin1String(key)).toObject();
+        ov.visible = j.value(QStringLiteral("visible")).toBool(false);
+        const QJsonArray r = j.value(QStringLiteral("rect")).toArray();
+        if (r.size() == 4) {
+            ov.rect = QRectF(r.at(0).toDouble(), r.at(1).toDouble(), r.at(2).toDouble(),
+                             r.at(3).toDouble());
+        }
+        return ov;
+    };
+    d.exportOverlay = readOverlay("exportOverlay");
+    d.printOverlay = readOverlay("printOverlay");
     d.nextId = o.value(QStringLiteral("nextId")).toInt(1);
 
     // Assets come from the zip entries themselves, not from assets/index.json.

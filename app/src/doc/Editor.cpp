@@ -3628,8 +3628,9 @@ bool Editor::leaveGroup()
 
 // ------------------------------------------------------------- page, view ---
 
-void Editor::addGuide(bool vertical, qreal at)
+int Editor::addGuide(bool vertical, qreal at)
 {
+    int made = 0;
     apply(QStringLiteral("Add Guide"), QString(), [&](Document &d, QVector<int> &) {
         Page *p = d.page();
         if (!p)
@@ -3639,6 +3640,40 @@ void Editor::addGuide(bool vertical, qreal at)
         g.vertical = vertical;
         g.at = at;
         p->guides.push_back(g);
+        made = g.id;
+    });
+    // The lambda runs on apply()'s copy, and restore() then installs that copy
+    // whole — so the id it took is the id the document now carries, and
+    // reading it out here is not reading from a document that was thrown away.
+    return made;
+}
+
+void Editor::moveGuide(int id, qreal at)
+{
+    apply(QStringLiteral("Move Guide"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        for (Guide &g : p->guides) {
+            if (g.id == id) {
+                g.at = at;
+                return;
+            }
+        }
+    });
+}
+
+void Editor::setGuides(const QVector<Guide> &guides)
+{
+    apply(QStringLiteral("Guides"), QString(), [&](Document &d, QVector<int> &) {
+        Page *p = d.page();
+        if (!p)
+            return;
+        p->guides = guides;
+        for (Guide &g : p->guides) {
+            if (g.id == 0)
+                g.id = d.takeId();
+        }
     });
 }
 
@@ -3655,6 +3690,27 @@ void Editor::removeGuide(int id)
             }
         }
     });
+}
+
+void Editor::setOverlay(OverlayKind kind, const QRectF &rect)
+{
+    apply(kind == OverlayKind::Export ? QStringLiteral("Export Overlay")
+                                      : QStringLiteral("Print Overlay"),
+          QString(), [&](Document &d, QVector<int> &) {
+              Overlay &ov = kind == OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+              ov.rect = rect.normalized();
+          });
+}
+
+void Editor::setOverlayVisible(OverlayKind kind, bool on)
+{
+    Overlay &ov = kind == OverlayKind::Export ? m_state.doc.exportOverlay
+                                              : m_state.doc.printOverlay;
+    if (ov.visible == on)
+        return;
+    ov.visible = on;
+    touch();
+    Q_EMIT changed();
 }
 
 void Editor::setGridVisible(bool on)

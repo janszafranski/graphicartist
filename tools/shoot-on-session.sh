@@ -3,6 +3,7 @@
 # it, without putting anything on a screen he is looking at.
 #
 #   tools/shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases]
+#                             [--output NAME]
 #
 #   --config DIR   GRAPHICARTIST_CONFIG_DIR for the launched application, so a
 #                  fixture layout can be restored without touching the real
@@ -12,6 +13,12 @@
 #                  usually to prove what Jan is actually running, not what the
 #                  build tree holds.
 #   --cases        also run tst_shell's three placement cases here first.
+#   --output NAME  borrow an existing output rather than create one. A created
+#                  headless is 1920x1080 and cannot be resized from here, so
+#                  this is the only way to photograph at Jan's 3440 x 1440.
+#                  A borrowed output is left behind, not removed.
+#   -- ...         everything after `--` is passed to the application, e.g.
+#                  `-- --sample` to photograph a window with a drawing in it.
 #
 # Why this exists
 # ---------------
@@ -52,6 +59,8 @@ set -euo pipefail
 OUT=""
 CFG=""
 SUITE=""
+USE=""
+APPARGS=()
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # $HOME in an agent run is a sandbox, not /home/jan. JAN-78 is the five
 # installers that got this wrong; its answer is this helper, so use it.
@@ -64,11 +73,13 @@ while [ $# -gt 0 ]; do
         --config) CFG="$2"; shift 2 ;;
         --bin)    BIN="$2"; shift 2 ;;
         --cases)  SUITE="$here/app/build/tst_shell"; shift ;;
-        -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --output) USE="$2"; shift 2 ;;
+        --)       shift; APPARGS=("$@"); break ;;
+        -h|--help) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) OUT="$1"; shift ;;
     esac
 done
-[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases]" >&2; exit 2; }
+[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--cases] [--output NAME] [-- app args]" >&2; exit 2; }
 [ -x "$BIN" ] || { echo "no such binary: $BIN" >&2; exit 2; }
 command -v grim >/dev/null || { echo "grim is not installed; no way to capture the output" >&2; exit 2; }
 
@@ -106,15 +117,29 @@ home_mon=$(j activeworkspace | pick '["monitor"]')
 home_ws=$(j activeworkspace  | pick '["id"]')
 echo "before: $(snapshot)"
 
-hyprctl output create headless >/dev/null
-sleep 1
-HL=$(j monitors | python3 -c 'import json,sys;print([m["name"] for m in json.load(sys.stdin) if m["name"].startswith("HEADLESS")][-1])')
-echo "virtual output: $HL"
+# A created headless output is 1920x1080 and there is no way to resize it from
+# here: `hyprctl keyword monitor` is the only lever and the Lua parser refuses
+# it outright (see above). So a resolution-dependent claim — "the drawing opens
+# too small on a 3440 x 1440 monitor", JAN-337 — needs an output that is
+# already the right size, and --output names one to borrow instead of making a
+# new one. A borrowed output is NOT removed on the way out; it was not ours.
+MINE=""
+if [ -n "$USE" ]; then
+    j monitors | python3 -c "import json,sys;sys.exit(0 if any(m['name']=='$USE' for m in json.load(sys.stdin)) else 1)" \
+        || { echo "no such output: $USE" >&2; exit 2; }
+    HL="$USE"
+else
+    hyprctl output create headless >/dev/null
+    sleep 1
+    HL=$(j monitors | python3 -c 'import json,sys;print([m["name"] for m in json.load(sys.stdin) if m["name"].startswith("HEADLESS")][-1])')
+    MINE=$HL
+fi
+echo "virtual output: $HL ($(j monitors | python3 -c "import json,sys;m=[m for m in json.load(sys.stdin) if m['name']=='$HL'][0];print(f\"{m['width']}x{m['height']} scale {m['scale']}\")"))"
 
 cleanup() {
     [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null || true
     sleep 1
-    hyprctl output remove "$HL" >/dev/null 2>&1 || true
+    [ -n "$MINE" ] && hyprctl output remove "$MINE" >/dev/null 2>&1 || true
     sleep 1
     lua "hl.dsp.focus{monitor='$home_mon'}" >/dev/null 2>&1 || true
     lua "hl.dsp.focus{workspace=$home_ws}"  >/dev/null 2>&1 || true
@@ -141,7 +166,7 @@ if [ -n "$SUITE" ]; then
 fi
 
 echo "=== $BIN${CFG:+, GRAPHICARTIST_CONFIG_DIR=$CFG}"
-env ${CFG:+GRAPHICARTIST_CONFIG_DIR="$CFG"} QT_QPA_PLATFORM=wayland "$BIN" >/dev/null 2>&1 &
+env ${CFG:+GRAPHICARTIST_CONFIG_DIR="$CFG"} QT_QPA_PLATFORM=wayland "$BIN" ${APPARGS[@]+"${APPARGS[@]}"} >/dev/null 2>&1 &
 APP_PID=$!
 for _ in $(seq 1 60); do
     sleep 0.5

@@ -201,8 +201,12 @@ PrintOptionsForm::PrintOptionsForm(QWidget *parent) : QWidget(parent)
     top->setSpacing(6);
     outer->addLayout(top);
 
+    // In the enum's own order, so the combo's index *is* the Range value and
+    // nothing has to map between them — which is also why Range::Overlay was
+    // appended to the enum rather than inserted.
     m_range = drop({QStringLiteral("Entire Drawing"), QStringLiteral("Current Page"),
-                    QStringLiteral("Pages"), QStringLiteral("Current Selection")},
+                    QStringLiteral("Pages"), QStringLiteral("Current Selection"),
+                    QStringLiteral("Overlay Area")},
                    QStringLiteral("Range"));
     m_pages = new QLineEdit;
     m_pages->setPlaceholderText(QStringLiteral("1,3,5 or 2-5"));

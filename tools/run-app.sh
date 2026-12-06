@@ -13,10 +13,11 @@
 # a window position and so cannot answer the question those cases ask (JAN-269).
 # Those three open a window for a moment; nothing else here does.
 #
-# Two environment variables, both for the build:
+# Three environment variables, all three for the build:
 #
 #   CMAKE_BUILD_PARALLEL_LEVEL=2     how many compilers at once (default 4)
 #   GRAPHICARTIST_BUILD_LOCK_WAIT=0  do not queue behind another build; exit 75
+#   PAPERCLIP_BUILD_TMPDIR=DIR       where the compiler's intermediates go
 #
 set -euo pipefail
 
@@ -139,6 +140,45 @@ if [[ -z $jobs ]]; then
     jobs=$(( cpus < 4 ? cpus : 4 ))
 fi
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
+
+# ---------------------------------------------------------------------------
+# Intermediates that outlive the run, for the same reason the lock lives
+# outside the tree: the default TMPDIR is run-scoped and the build is not.
+#
+# In a Paperclip agent run TMPDIR points inside the run's scratch directory,
+# which Paperclip deletes when the run ends. A build here is routinely started
+# detached and takes longer than that, so gcc writes an assembler intermediate
+# into TMPDIR, the run ends, the directory goes, and `as` then fails to read a
+# file that is no longer there. What surfaces is
+#
+#   FAILED: .../MainWindowObjects.cpp.o
+#   /tmp/paperclip-run-jan-308-af212218-188-TtRdws/ccduw50m.s: Assembler messages:
+#   Error: can't open .../ccduw50m.s for reading: No such file or directory
+#
+# naming a source file with nothing wrong with it and no line number, because
+# the fault is not in the code. Do not go looking for it there (JAN-308/399).
+#
+# /var/tmp, not /tmp, and not merely for the lifetime: /tmp here is a 7.8 GB
+# tmpfs, so intermediates written to it sit in the same RAM the -j cap above
+# exists to protect. /var/tmp is on disk with ~186 GB free.
+#
+# Set unconditionally, including when the capacity skill's guarded-build.sh
+# already exported it to us: both default to this same directory, so there is
+# nothing to detect and no second value to pick between.
+# ---------------------------------------------------------------------------
+build_tmp=${PAPERCLIP_BUILD_TMPDIR:-/var/tmp/paperclip-build-tmp}
+if ! mkdir -p "$build_tmp"; then
+    echo "cannot create build tmpdir $build_tmp" >&2
+    echo "Refusing to compile into a TMPDIR that is deleted at run end." >&2
+    echo "Point PAPERCLIP_BUILD_TMPDIR somewhere writable and durable." >&2
+    exit 1
+fi
+export TMPDIR="$build_tmp" TMP="$build_tmp" TEMP="$build_tmp"
+
+# Run-end deletion was also what cleaned up after a killed compile. The
+# directory is durable now, so prune it here instead. A day is far longer than
+# any build on this machine, so this never takes a live build's files.
+find "$build_tmp" -maxdepth 1 -type f -mtime +1 -delete 2>/dev/null || true
 
 mem_read() {
     mem_avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)

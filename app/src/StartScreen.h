@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Help.h"
+#include "Templates.h"
 #include "geom/Geom.h"
 
 #include <QDialog>
@@ -16,9 +17,10 @@ class QListWidget;
 // The Startup Assistant — UI-SPEC §3's File ▸ Start Screen…, and the first
 // thing the application shows.
 //
-// Two columns under the product banner. Left: start a new drawing at one of
-// eleven page presets. Right: open an existing one, from a file chooser or
-// from the recent list, and two buttons into the guides.
+// Three columns under the product banner. Left: start a new drawing at one of
+// eleven page presets. Middle: start one from a template (g. 12), either one of
+// the four built-ins or one of your own. Right: open an existing one, from a
+// file chooser or from the recent list, and two buttons into the guides.
 //
 // It is **additive**. Dismissing it leaves a blank page and a fully usable
 // window, which is the whole reason it is allowed to be the first thing on
@@ -45,31 +47,35 @@ public:
     };
 
     /** What the dialog was closed *for*. Separate from accepted/rejected
-     *  because three of the four outcomes accept: the caller needs to know
+     *  because four of the five outcomes accept: the caller needs to know
      *  which, and QDialog::result() is not available when a test's runner
      *  stands in for exec(). */
     struct Choice
     {
         enum class What {
-            Nothing,  //!< dismissed — start with a blank page
-            NewPage,  //!< start a new drawing at `page`
-            OpenFile, //!< open `path`
-            ReadGuide //!< open `guide` and get out of the way
+            Nothing,     //!< dismissed — start with a blank page
+            NewPage,     //!< start a new drawing at `page`
+            NewTemplate, //!< start a new drawing from `templ`
+            OpenFile,    //!< open `path`
+            ReadGuide    //!< open `guide` and get out of the way
         };
 
         What what = What::Nothing;
         QSizeF page;
         QString path;
+        Templates::Entry templ;
         Help::Guide guide = Help::Guide::UserGuide;
     };
 
     /** @a recent is the recent-document list, newest first — already filtered
-     *  to files that exist (Recent::load). @a chooser asks for a path to open
-     *  and returns an empty string when it was cancelled; it comes from
-     *  MainWindow::openChooser, because a QFileDialog static opened from here
-     *  would be a modal with nobody to close it offscreen. */
-    StartScreen(const QStringList &recent, std::function<QString()> chooser,
-                bool showAtStartup, QWidget *parent = nullptr);
+     *  to files that exist (Recent::load). @a templates is what the middle
+     *  column offers, in list order (Templates::all) — passed in rather than
+     *  read here, so the dialog touches no disk of its own. @a chooser asks for
+     *  a path to open and returns an empty string when it was cancelled; it
+     *  comes from MainWindow::openChooser, because a QFileDialog static opened
+     *  from here would be a modal with nobody to close it offscreen. */
+    StartScreen(const QStringList &recent, const QVector<Templates::Entry> &templates,
+                std::function<QString()> chooser, bool showAtStartup, QWidget *parent = nullptr);
 
     Choice choice() const { return m_choice; }
 
@@ -87,11 +93,14 @@ public:
 
 private:
     void chooseNew();
+    void chooseTemplate();
     void openRecent();
 
     Choice m_choice;
     QListWidget *m_pages = nullptr;
+    QListWidget *m_templates = nullptr;
     QListWidget *m_recent = nullptr;
     QCheckBox *m_dontShow = nullptr;
     std::function<QString()> m_chooser;
+    QVector<Templates::Entry> m_entries;
 };

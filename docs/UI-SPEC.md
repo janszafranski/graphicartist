@@ -228,15 +228,73 @@ appended, not a row reordered around a new item.
 The three modes are `Follow desktop`, `Light` and `Dark`, checkable and
 exclusive, ticked to show the scheme the window is *actually* being painted in
 — which `--theme` can set without the preference agreeing. Picking one repaints
-the open window (`ModernStyle::reapply`, tokens §3.9) and writes the
-preference, so the choice survives a restart. `Tools ▸ Options…` keeps the same
-control on its own **Appearance** page (FORMATS §25.3); it is no longer on
-`Units`.
+the open window (`ModernStyle::reapply`, tokens §3.9) and remembers it, so the
+choice survives a restart. `Tools ▸ Options…` keeps the same control on its own
+**Appearance** page (FORMATS §25.3); it is no longer on `Units`.
+
+And it is the same setting as the other seven applications', not a copy of it:
+the mode is kept in `~/.local/share/justapps/theme.json`, one file for the whole
+collection, so picking a scheme here moves every "just a…" window and a scheme
+picked in one of theirs repaints this one without a restart (JAN-256, tokens
+§3.9). The menu's tick and the hint bar say which — the hint names the
+application the change came from when it came from another one, because a window
+that appears to have changed its own colours is a window nobody trusts.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
-which is also what the application opens with unless the preference is off.
+which is also what the application opens with unless the preference says
+otherwise. Three columns under the product banner: start a new drawing at one of
+eleven page presets, start one from a template, or open an existing one, from a
+chooser or from the recent list. The two `Learn` buttons under the recent list
+each close the Assistant and leave a guide open behind it — this dialog is
+application-modal, and a help window opened from under one cannot be scrolled or
+closed until the dialog it came from is gone.
+
+The Assistant is `--start-w` wide, which went from 560 to **840** when the
+template column arrived: taking a third column out of a fixed width shrinks the
+two that already worked, to 165px each, which is narrower than the shortest
+preset's own label. 840 keeps a column the 258px it was and still opens inside
+§15's 1024 × 700 minimum window with the banner above it.
+
 `File ▸ Open Recent ▸` is built from `recents.json` (`app/src/Recent.*`) and
 carries a disabled `(none)` until there is something in it.
+
+**`File ▸ Restore Last Session` (g. 16)** reopens the document you were last
+working on, from `session.json` (`app/src/Session.*`, FORMATS §33). It is the
+one item in the File row whose state depends on a *list* rather than on the
+document in the window: it is disabled, with the reason in its status tip, when
+there is no session, because a greyed item that does not say why is
+indistinguishable from one that is broken. It opens the head of the list and
+not all of it — this window holds one drawing at a time, and the rest of the
+list is what `File ▸ Open Recent ▸` is for.
+
+It does not consult the preference. Asking for the session is asking for it,
+whatever the default says.
+
+`Tools ▸ Options…` carries the other way the guide asks for — **`Restore the
+last session at startup`**, beside `Show the Startup Assistant at startup`.
+Two tick boxes rather than one `On start up` drop-down, because the pair has no
+dead combination and the enum loses the useful one: *both* on means restore my
+session, and show me the Assistant when there is nothing to restore. FORMATS
+§33.2 is the argument in full.
+
+**Templates** are the Assistant's middle column and `File ▸ Save As Template…`
+(`app/src/Templates.*`, FORMATS §33.3) — g. 12's "instant drawing from a
+pre-designed sample". Four built-ins, then whatever is in the `templates`
+directory, each row reading `name — what it is for`; `Use Template`, or a
+double-click, starts the drawing. The column offers no page-size list of its
+own, because a template *is* a page size among other things and offering to
+resize one here would be offering to undo the thing that was chosen.
+
+A drawing started from a template is **new and untitled** — the window never
+adopts the template's path, so the first `Ctrl+S` asks where to put the drawing
+rather than writing it over the sample. `Save As Template…` is the other
+direction and is a copy out: it asks for a name through the same prompt
+`View ▸ Workspace ▸ Save Current…` uses, and leaves the document in the window
+renamed by nothing and still unsaved. FORMATS §33.3 is why both of those
+sentences are the feature rather than details of it.
+
+`Restore Last Session` is deliberately only in the File menu, not also on the
+Assistant.
 
 ---
 
@@ -277,6 +335,30 @@ job.
 Items 12–17 duplicate commands available on the Arrange panel and the Arrange
 menu. That duplication is intentional: these are the operations people reach for
 dozens of times an hour.
+
+**Overlays** (item 18) is the one control here that puts something *on the
+page*. g. 165: "the region, shown as a bounding box, is actually a layer
+overlay which can be resized, repositioned over the export area and
+shown/hidden". Ours is a rectangle on the document — not a layer, because a
+layer would appear in the Layers panel and in the drawing, and an overlay is
+neither — and there are two of them, one per menu item:
+
+| Item | What the box means | Who reads it |
+| --- | --- | --- |
+| Export Overlay | the region `Export ▸ Picture…` offers as **Selected area** | `PictureExport::Options::region` |
+| Print Overlay | the region `Print…` and `Publish PDF…` offer as **Overlay area** | `PrintJob::Range::Overlay` |
+
+The button toggles the Export Overlay, which is the one people use; the arrow
+chooses. Either overlay, once on, is dragged by its middle and resized by any
+of its eight handles — §12.4's 7px squares, so it is grabbed the way everything
+else on the canvas is — snapped like any other box, and each drag is one undo
+entry. Turning one off does not forget where it was: the rectangle stays on the
+document, so the next `Overlays ▸ Export Overlay` brings back the region you
+set rather than the page.
+
+It is drawn in `--accent` with a dashed edge and a 10% wash, which is
+deliberately not what a selection looks like: an export region is a thing you
+*aim*, and a box that looked selected would invite the delete key.
 
 ---
 
@@ -1422,12 +1504,56 @@ numeral, minor every 5, fine every 1 above 200% zoom.
 - Ruler units and page units diverge when a drawing scale is set (g. 20); the
   ruler always shows ruler units.
 
+**A guide is created by dragging from a ruler**, and that is the only gesture
+in the window that starts on one widget and finishes on another: the press
+lands on the `Ruler`, the position that matters is over the `CanvasView`, and
+the guide goes into the *document*, where FORMATS §24.1 makes it an undoable
+edit like any other. The top ruler makes a **horizontal** guide, which is the
+part worth saying out loud: you drag *down* off it, so the number that matters
+is a y, and it is not along that ruler's length at all. The ruler therefore
+reports the pointer in **global** coordinates and the window maps it onto the
+canvas — a ruler that converted for itself would have to know what it is next
+to, and the position is in neither widget's own space anyway.
+
+A guide being dragged is drawn as a **preview** and is not in the document
+until it is let go. That is what makes one gesture one undo entry whose text
+says what the gesture actually did: a live edit followed by a delete would be
+two entries, or one labelled `Move Guide` that deleted something. It is also
+why a drag that goes back onto the ruler and is released there leaves no guide
+and nothing to undo — that is somebody changing their mind, not an edit.
+
+Once it exists, a guide is grabbed on the canvas within four pixels of its
+line — narrow on purpose, since a guide that could be picked up from anywhere
+would make selecting what is behind it impossible — dragged to move it, and
+dragged off the page, past either ruler, to delete it. One undo entry either
+way. `Guides Manager…` is the numeric way in: the page's guides in ruler units,
+with Add, the position editable in place, and Delete, applied through
+`Editor::setGuides` as a single entry, because a dialog that applied row by row
+is a dialog whose Cancel is the only way back.
+
+**`Set Origin Here` / `Reset Origin` and the corner box move the rulers, not
+the drawing.** The origin is *view* state and is owned by the window, not by
+the document — for the same reason the text caret is (FORMATS §18.3): it changes what a
+number says and moves nothing, so putting it in the undo snapshot would make
+sliding the origin undoable, and putting it in the `.jai` would mean a drawing
+arrived measured from somewhere the person who opened it did not choose. What
+follows the origin is the ruler numerals and the cursor readout that tracks
+them, which are one thing; an object's own X/Y stay page-relative, because
+that is what a stored coordinate is.
+
 ### 12.2 Page and pasteboard
 
 The page is `--page` with a 2px `--page-shadow` offset, margins drawn in
 `--margin-line`. The pasteboard extends 50% of the page size in every direction
 and objects may be parked on it. Multi-page documents show one page at a time;
 folded documents show the spread (g. 22).
+
+**The pasteboard has an edge**, which is what makes it a pasteboard rather than
+a background colour: `--pasteboard` is painted over that 50% band and
+`--surface-sunken` beyond it, so the canvas shows where you can park something
+and where there is nothing. `View ▸ Pasteboard` turns the band off and leaves
+the page on the sunken tone — the same item X8 has, under the same name, and
+the thing it toggles is the pasteboard and not the objects on it.
 
 ### 12.3 Grid, guides, snapping
 
@@ -1440,6 +1566,13 @@ folded documents show the spread (g. 22).
 Snapping targets are grid, guides, object edges/centres, page edges and margins,
 each independently toggled. Snap radius is 6px in **screen** space, so it does
 not change with zoom. Holding `Alt` suspends snapping during a drag.
+
+`Alt` is read at the moment the snap is asked for — per move event — and not at
+the moment the drag began, so it suspends and resumes *within* one drag. That
+is the only reading that is any use: you reach for it because the thing you are
+dragging has caught on something, and that is after you started dragging. It
+takes the dashed lines with it, because a dynamic guide drawn while nothing is
+snapping is a line claiming a catch that did not happen.
 
 ### 12.4 On-canvas furniture
 
@@ -1541,13 +1674,17 @@ live preview of the laid-out sheet on the right.
 
 | Dialog | Controls, in order |
 | --- | --- |
-| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
+| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection / Overlay Area) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
 | **Publish PDF** (g. 161) | Profile `drop` (Screen-ready / Professional / PDF/X-1a / PDF/X-1 / PDF/X-3) · Compatibility, read-only, set by the profile · the profile's own note, which says what it does **and what it does not promise** · then Range, Include, Scale and More Options exactly as Print has them · footer: More Options, Cancel, OK |
 
 Range ▸ Current Selection is offered only once something is selected (g. 160).
-The page-list field takes g. 160's "1,3,5" or "2-5" or any combination. The
-preview shows what the profile will actually do, marks and flattening included,
-rather than what the form says on its own.
+Range ▸ **Overlay Area** is §4 item 18's Print Overlay: the current page
+cropped to the rectangle that overlay is aimed at, and one page rather than
+all of them, because the same rectangle on page four is not the thing anybody
+aimed at. With no overlay placed it prints the whole page and says so in the
+job's warnings. The page-list field takes g. 160's "1,3,5" or "2-5" or any
+combination. The preview shows what the profile will actually do, marks and
+flattening included, rather than what the form says on its own.
 
 ---
 

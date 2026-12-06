@@ -74,7 +74,24 @@ QStringList desktopTokens();
 void setScale(qreal factor);
 qreal scale();
 
-/** Numeric token, e.g. px("region-toolcol") -> 34, scaled by scale(). */
+/** @a authored multiplied by scale() and rounded the way
+ *  docs/DESIGN-TOKENS.md §2 rounds a region metric: to the nearest **even**
+ *  integer, and never to nothing. Identity at 100%, where the authored value
+ *  already *is* the answer. UI-SPEC §15's `scalePx()`. */
+int scalePx(qreal authored);
+
+/** Numeric token, e.g. px("region-toolcol") -> 34, scaled by scale().
+ *
+ *  Three behaviours, all of them §2's:
+ *
+ *   · `region-*` — §2.2's region metrics — go through scalePx(), so the
+ *     lengths the layout is measured off are even at every scale.
+ *   · `hairline` is **not scaled at all**. It is 1 below 150% and 2 at and
+ *     above it, which is the whole of "never scale a border": a 1px border
+ *     multiplied by 1.5 is the single most common source of blurry chrome,
+ *     and every border in `app.qss` reads `%{hairline}px` for that reason.
+ *   · everything else scales continuously. A 7px handle is 7px because it
+ *     centres on a pixel, not because 7 approximates something. */
 int px(const QString &name);
 
 /** Colour token, e.g. colour("surface-chrome"). */

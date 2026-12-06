@@ -97,6 +97,16 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
                              "same preference. File ▸ Start Screen… opens it either "
                              "way."),
                           this));
+
+        auto *restore = new QCheckBox(tr("Restore the last session at startup"));
+        keep(QStringLiteral("restore-last-session"), restore);
+        form->addRow(QString(), restore);
+        form->addRow(QString(),
+                     note(tr("Reopens the drawing you were last working on, instead of the "
+                             "Assistant. File ▸ Restore Last Session does it once without "
+                             "changing this. Closing a drawing takes it out of the session; "
+                             "leaving the application does not."),
+                          this));
     }
 
     // ---------------------------------------------------------- appearance ---
@@ -377,6 +387,7 @@ void PrefsDialog::setSettings(const Prefs::Settings &s)
                                                                     ->findData(s.theme)));
     spin(QStringLiteral("recent-limit"))->setValue(s.recentLimit);
     check(QStringLiteral("show-start-screen"))->setChecked(s.showStartScreen);
+    check(QStringLiteral("restore-last-session"))->setChecked(s.restoreLastSession);
 
     check(QStringLiteral("autosave"))->setChecked(s.autosave);
     spin(QStringLiteral("autosave-minutes"))->setValue(s.autosaveMinutes);
@@ -422,6 +433,7 @@ Prefs::Settings PrefsDialog::settings() const
     s.theme = combo(QStringLiteral("theme"))->currentData().toString();
     s.recentLimit = spin(QStringLiteral("recent-limit"))->value();
     s.showStartScreen = check(QStringLiteral("show-start-screen"))->isChecked();
+    s.restoreLastSession = check(QStringLiteral("restore-last-session"))->isChecked();
 
     s.autosave = check(QStringLiteral("autosave"))->isChecked();
     s.autosaveMinutes = spin(QStringLiteral("autosave-minutes"))->value();

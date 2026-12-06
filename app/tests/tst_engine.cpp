@@ -40,15 +40,21 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "IconLoader.h"
 #include "Migrate.h"
 #include "Prefs.h"
+#include "Session.h"
+#include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "Version.h"
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QImage>
@@ -521,10 +527,16 @@ private slots:
     void everyOperationIsEitherUndoableOrSaysWhyNot();
     void everyPreferenceSurvivesTheRoundTrip();
     void aPreferencesFileThatIsWrongIsClampedAndSaysSo();
+    void theColourSchemeModeIsReadAndWrittenInTheSuitesOwnSpelling();
     void pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet();
     void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
+    void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
+    void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
+    void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
+    void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
+    void anOverlayIsAimedAndKeptAndCropsWhatIsPrinted();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -9244,7 +9256,22 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
 
         // ------------------------------------- guides, grid, measurement ---
         {"addGuide", Undoable, [](Editor &e) { e.addGuide(false, 333); }},
+        {"moveGuide", Undoable, [&](Editor &e) { e.moveGuide(b.guideId, 222); }},
         {"removeGuide", Undoable, [&](Editor &e) { e.removeGuide(b.guideId); }},
+        // One entry for a dialog's worth of rows — §12.1's Guides Manager.
+        {"setGuides", Undoable,
+         [](Editor &e) {
+             Guide g;
+             g.vertical = true;
+             g.at = 111;
+             e.setGuides({g});
+         }},
+        // §4 item 18. The rectangle is artwork — somebody aimed it and it is
+        // in the file — and whether it is *shown* is an aid, like the grid.
+        {"setOverlay", Undoable,
+         [](Editor &e) { e.setOverlay(Editor::OverlayKind::Export, QRectF(10, 20, 120, 80)); }},
+        {"setOverlayVisible", DirtyOnly,
+         [](Editor &e) { e.setOverlayVisible(Editor::OverlayKind::Print, true); }},
         {"setGridVisible", DirtyOnly, [](Editor &e) { e.setGridVisible(true); }},
         {"setGuidesVisible", DirtyOnly, [](Editor &e) { e.setGuidesVisible(false); }},
         {"setSnap", DirtyOnly,
@@ -9439,6 +9466,92 @@ void EngineTest::aPreferencesFileThatIsWrongIsClampedAndSaysSo()
     QCOMPARE(broken.size(), 1);
 }
 
+// The colour scheme's mode lives in a file this application shares with the
+// seven Python ones (JAN-256). Writing the wrong spelling into it would not
+// fail here — it would quietly set the scheme of the whole suite to "auto",
+// because `auto` is what their reader falls back to. So the bytes are checked
+// and not just the round trip.
+void EngineTest::theColourSchemeModeIsReadAndWrittenInTheSuitesOwnSpelling()
+{
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("justapps/theme.json"));
+    qputenv("GRAPHICARTIST_SUITE_THEME_FILE", file.toUtf8());
+    QCOMPARE(SuiteTheme::path(), file);
+
+    // Nothing there yet. Null is "the suite has no opinion", which is a
+    // different answer from "" — "follow the desktop" — and the callers rely
+    // on the difference: a machine with no suite installed must fall back to
+    // our own `theme` preference rather than be forced to auto.
+    QVERIFY(SuiteTheme::read().isNull());
+
+    const auto raw = [&file] {
+        QFile f(file);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<absent>");
+    };
+
+    struct Case
+    {
+        const char *pref; // ours: the `theme` preference and --theme
+        const char *mode; // theirs
+    };
+    // `auto` ⇄ the empty string is the whole of the mapping, and it is the
+    // half that can go wrong silently.
+    for (const Case &c : {Case{"", "auto"}, Case{"light", "light"}, Case{"dark", "dark"}}) {
+        QVERIFY(SuiteTheme::write(QString::fromLatin1(c.pref)));
+        QCOMPARE(QJsonDocument::fromJson(raw())
+                         .object()
+                         .value(QStringLiteral("mode"))
+                         .toString(),
+                 QString::fromLatin1(c.mode));
+        const QString back = SuiteTheme::read();
+        QVERIFY2(!back.isNull(), c.mode);
+        QCOMPARE(back, QString::fromLatin1(c.pref));
+    }
+
+    // Writing the mode that is already there does not touch the file: this is
+    // a file seven other applications read, and a window repainting itself in
+    // the scheme it is already in has no business rewriting it.
+    QVERIFY(SuiteTheme::write(QStringLiteral("dark")));
+    const QDateTime stamp = QFileInfo(file).lastModified();
+    QTest::qWait(20);
+    QVERIFY(SuiteTheme::write(QStringLiteral("dark")));
+    QCOMPARE(QFileInfo(file).lastModified(), stamp);
+
+    // A mode none of the three — a hand-edited file, or a future version of
+    // the suite — is "no opinion" and not a scheme. Falling back to our own
+    // preference is right; inventing light is not.
+    QFile f(file);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QByteArrayLiteral("{\"mode\": \"midnight\"}"));
+    f.close();
+    QVERIFY(SuiteTheme::read().isNull());
+
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QByteArrayLiteral("{not json"));
+    f.close();
+    QVERIFY(SuiteTheme::read().isNull());
+
+    // An unrecognised *preference* still writes a file their reader
+    // understands, for the same reason Tokens::themeFromName treats one as
+    // "follow the desktop": a file nobody can read is worse than one that
+    // says the default.
+    QVERIFY(SuiteTheme::write(QStringLiteral("midnight")));
+    QCOMPARE(SuiteTheme::read(), QString::fromLatin1(""));
+
+    // JUSTA_THEME is the collection's own one-launch override, in their
+    // spelling, mapped back into ours.
+    qputenv("JUSTA_THEME", "Light");  // trimmed and lower-cased, as they do
+    QCOMPARE(SuiteTheme::envOverride(), QStringLiteral("light"));
+    qputenv("JUSTA_THEME", "auto");
+    QCOMPARE(SuiteTheme::envOverride(), QString::fromLatin1(""));
+    qputenv("JUSTA_THEME", "lights-out");
+    QVERIFY(SuiteTheme::envOverride().isNull());
+    qunsetenv("JUSTA_THEME");
+    QVERIFY(SuiteTheme::envOverride().isNull());
+
+    qunsetenv("GRAPHICARTIST_SUITE_THEME_FILE");
+}
+
 void EngineTest::pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet()
 {
     Prefs::Settings s;
@@ -9569,15 +9682,20 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
     QVERIFY(toolColumn > 0 && body > 0);
 
     Tokens::setScale(1.5);
-    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), qRound(toolColumn * 1.5));
+    // A region metric is rounded to the nearest *even* integer (§2), so this
+    // is 52 and not the 51 a continuous round would give.
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), Tokens::scalePx(toolColumn));
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")) % 2, 0);
     // The type scales with the boxes, which is the whole difference between a
     // scalable interface and bigger text in the same chrome.
     QCOMPARE(Tokens::px(QStringLiteral("type-body-size")), qRound(body * 1.5));
     QCOMPARE(Tokens::uiFont().pixelSize(), qRound(body * 1.5));
     // The stylesheet too: a scale that stopped at the C++ metrics would grow
-    // the regions and leave every padding inside them where it was.
+    // the regions and leave every padding inside them where it was — and it
+    // has to round the same way px() does, or a widget's own border lands a
+    // pixel inside the region drawn around it.
     QCOMPARE(Tokens::value(QStringLiteral("region-toolcol")),
-             QString::number(qRound(toolColumn * 1.5)));
+             QString::number(Tokens::scalePx(toolColumn)));
 
     // A colour is not a length and must come back untouched.
     const QColor chrome = Tokens::colour(QStringLiteral("surface-chrome"));
@@ -9594,6 +9712,491 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), toolColumn);
+}
+
+// docs/DESIGN-TOKENS.md §2's table, as the assertions it is. Every row of it
+// at every scale it names, because the two defects this found were both
+// invisible in a diff and both shipped:
+//
+//  · `--hairline` came out of tools/build-tokens.mjs as **2 at every scale**.
+//    The `@media (min-resolution: 1.5dppx)` block's inner `:root` was being
+//    read as a base rule, so the override overwrote the value it is an
+//    override of, and every border in the window was two pixels on a 100%
+//    display. `--dur-1` and `--dur-2` went the same way and shipped as `0ms`.
+//  · and nothing in `app.qss` read the token anyway — twenty-three literal
+//    `1px solid` declarations, which hold a border at one pixel while the
+//    region around it grows by half again. tools/check-qss-coverage.mjs now
+//    refuses a literal, so this case is about the values and that one is
+//    about the spellings.
+void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+
+    // §2.2's table. Not a sample of it: a region metric that is odd puts every
+    // hairline inside it on a half pixel, and there is no reason for one of
+    // these to be exempt that would not also exempt the next one.
+    static const char *kRegions[] = {
+        "region-titlebar",      "region-menubar",   "region-toolbar",
+        "region-context",       "region-toolcol",   "region-ruler",
+        "region-dock",          "region-dock-min",  "region-dock-max",
+        "region-dock-collapsed","region-botdock",   "region-botdock-min",
+        "region-botdock-grip",  "region-objectbar", "region-statusbar",
+        "region-hintbar",       "region-tabstrip",  "region-panelhdr",
+        "region-doctab",
+    };
+
+    for (const qreal factor : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        Tokens::setScale(factor);
+        QCOMPARE(Tokens::scale(), factor);
+
+        for (const char *name : kRegions) {
+            const int v = Tokens::px(QLatin1String(name));
+            QVERIFY2(v > 0,
+                     qPrintable(QStringLiteral("--%1 is not a length at %2%")
+                                        .arg(QLatin1String(name))
+                                        .arg(factor * 100)));
+            QVERIFY2(v % 2 == 0,
+                     qPrintable(QStringLiteral("--%1 is %2 at %3% — odd, so every "
+                                               "hairline inside it is on a half pixel")
+                                        .arg(QLatin1String(name))
+                                        .arg(v)
+                                        .arg(factor * 100)));
+        }
+
+        // "Never scale a border": 1px below 150%, 2px at and above it, and in
+        // neither case the scale factor times anything.
+        const int hairline = Tokens::px(QStringLiteral("hairline"));
+        QCOMPARE(hairline, factor >= 1.5 ? 2 : 1);
+        QCOMPARE(Tokens::value(QStringLiteral("hairline")), QString::number(hairline));
+        // The stylesheet is where that value has to land, and it is the half
+        // that was wrong for every border in the window.
+        const QString qss = Tokens::styleSheet();
+        QVERIFY2(!qss.contains(QStringLiteral("%{hairline}")),
+                 "the token was left unsubstituted in the stylesheet");
+        QVERIFY2(qss.contains(QStringLiteral("border: %1px solid").arg(hairline)),
+                 qPrintable(QStringLiteral("no border came out at %1px at %2%")
+                                    .arg(hairline)
+                                    .arg(factor * 100)));
+
+        // §15: the minimum window scales too, and 1024 × 700 at 100% is
+        // 1280 × 875 at 125% — odd on purpose, which is why the minimum is
+        // *not* in the even-rounding set above.
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-w")), qRound(1024 * factor));
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-h")), qRound(700 * factor));
+
+        // §2's icon raster column: 16 / 20 / 24 / 28 / 32. Icons are SVG and
+        // re-rendered at the target size, so this is the size asked for and
+        // not a bitmap stretched to it.
+        const int icon = Tokens::px(QStringLiteral("icon"));
+        QCOMPARE(icon, qRound(16 * factor));
+        const QPixmap glyph = Icons::pixmap(QStringLiteral("std-new"), icon);
+        QVERIFY2(!glyph.isNull(), "std-new did not render");
+        QCOMPARE(glyph.deviceIndependentSize().toSize(), QSize(icon, icon));
+    }
+
+    Tokens::setScale(1.0);
+    QCOMPARE(Tokens::px(QStringLiteral("hairline")), 1);
+}
+
+// Session.h's store, which is the half of Restore Last Session that has no UI
+// in it. The one rule worth a case of its own is where the pruning happens: a
+// path that no longer exists is dropped on the way *out* and never on the way
+// in, so a drawing on a share that is not mounted today is still in the file
+// tomorrow. Pruning on write would lose it for good the first time the
+// application ran without the share, and that is not recoverable.
+void EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("session.json"));
+
+    // A first run: no file, no error, nothing to restore.
+    QVERIFY(Session::load(file).documents.isEmpty());
+
+    const QString one = dir.filePath(QStringLiteral("one.jai"));
+    const QString two = dir.filePath(QStringLiteral("two.jai"));
+    for (const QString &p : {one, two}) {
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("{}");
+    }
+
+    // Most recently touched first, and noting the same path twice does not
+    // list it twice — the head of the list is "the file you most recently
+    // saved", which only means anything if it is unique.
+    QVERIFY(Session::note(one, file));
+    QVERIFY(Session::note(two, file));
+    QVERIFY(Session::note(one, file));
+    QCOMPARE(Session::load(file).documents, QStringList({one, two}));
+
+    // Gone from the disk: dropped from what load() reports...
+    QVERIFY(QFile::remove(two));
+    QCOMPARE(Session::load(file).documents, QStringList({one}));
+    // ...but still in the file, which is the whole point. Noting something
+    // else must not quietly rewrite the list without it.
+    QVERIFY(Session::note(one, file));
+    QFile raw(file);
+    QVERIFY(raw.open(QIODevice::ReadOnly));
+    QVERIFY2(QString::fromUtf8(raw.readAll()).contains(QStringLiteral("two.jai")),
+             "an absent document was pruned on write, which loses it for good");
+
+    // forget() is File ▸ Close, and it does remove it.
+    QVERIFY(Session::forget(one, file));
+    QVERIFY(Session::load(file).documents.isEmpty());
+    // Forgetting something that is not there is not a failure — Close on an
+    // untitled document has nothing to take out.
+    QVERIFY(Session::forget(one, file));
+
+    // save() round-trips, and == is by content so the case can say so.
+    Session::File f;
+    f.documents = QStringList({one, two});
+    QVERIFY(Session::save(f, file));
+    QVERIFY(Session::load(file) != f); // two.jai is gone from the disk
+    QCOMPARE(Session::load(file).documents, QStringList({one}));
+
+    // The override the other two settings files take, so a test and a
+    // side-by-side build never touch the real one.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Session::path(), QDir(dir.path()).filePath(QStringLiteral("session.json")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// §3's templates, as a store. The window case (ShellTest) drives one built-in
+// and one of the user's own through the Assistant; this one builds **all four**
+// built-ins, because a sample that comes out as an empty page is a sample
+// nobody notices until they pick it, and the shell suite only ever picks the
+// first.
+void EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // A directory that does not exist is a first run, not an error: the
+    // built-ins are all there is until somebody saves one.
+    const QString missing = dir.filePath(QStringLiteral("not-yet"));
+    QCOMPARE(Templates::all(missing).size(), Templates::builtIns().size());
+
+    // The page each one is **specified** in, in the unit it is spoken in — the
+    // whole reason a template is worth more than a page preset is that it
+    // arrives already measured in the right thing. A card in millimetres whose
+    // readouts are in pixels is a card measured in the wrong unit, and the
+    // document default is Mm, so only the square can catch that.
+    struct Wanted
+    {
+        const char *name;
+        qreal w;
+        qreal h;
+        Geom::Unit unit;
+        int guides; //!< where the thing you align to is, which is not always the margin
+    };
+    const Wanted wanted[] = {
+        {"Business card", 85, 55, Geom::Unit::Mm, 4},
+        {"A4 poster", 210, 297, Geom::Unit::Mm, 5},
+        {"Social square", 1080, 1080, Geom::Unit::Px, 6},
+        // The storyboard guides its **gutters** and not its margins: its frames
+        // already sit on the margin box, and the lines you need are the two
+        // between the columns and the one between the rows.
+        {"Storyboard — six frames", 297, 210, Geom::Unit::Mm, 3},
+    };
+    QCOMPARE(Templates::builtIns().size(), 4);
+    QCOMPARE(int(sizeof(wanted) / sizeof(wanted[0])), Templates::builtIns().size());
+    for (int i = 0; i < Templates::builtIns().size(); ++i) {
+        const Templates::Entry &e = Templates::builtIns().at(i);
+        const Wanted &w = wanted[i];
+        QCOMPARE(e.name, QString::fromUtf8(w.name));
+        QVERIFY2(e.isBuiltIn(), qPrintable(e.name));
+        QVERIFY2(!e.note.isEmpty(), qPrintable(e.name));
+
+        Doc::Document d;
+        QString error;
+        QVERIFY2(Templates::document(e, &d, &error), qPrintable(error));
+        QVERIFY2(!d.pages.isEmpty(), qPrintable(e.name));
+        const Doc::Page &p = d.pages.first();
+        QCOMPARE(int(d.units), int(w.unit));
+        const qreal wantW = Geom::fromUnit(w.w, w.unit);
+        const qreal wantH = Geom::fromUnit(w.h, w.unit);
+        QVERIFY2(qAbs(p.width - wantW) < 0.5 && qAbs(p.height - wantH) < 0.5,
+                 qPrintable(QStringLiteral("%1 is %2 × %3, wanted %4 × %5")
+                                    .arg(e.name)
+                                    .arg(p.width)
+                                    .arg(p.height)
+                                    .arg(wantW)
+                                    .arg(wantH)));
+        // Margins inside the page, and guides on them: a margin is drawn and
+        // does not snap, where a guide snaps. Every built-in goes through the
+        // same pageOf() helper, so margins wider than the page break all four.
+        QVERIFY2(p.margins.left > 0 && p.margins.left * 2 < p.width, qPrintable(e.name));
+        QCOMPARE(p.guides.size(), w.guides);
+        // The title is what the Assistant showed, so the window's title bar
+        // says what the drawing was started from rather than `untitled-1`.
+        QCOMPARE(d.title, e.name);
+    }
+
+    // A name nobody would guess is a built-in, so the lookup in document()
+    // fails loudly rather than handing back a blank page.
+    Doc::Document nope;
+    QString error;
+    Templates::Entry bogus;
+    bogus.name = QStringLiteral("Not A Template");
+    QVERIFY(!Templates::document(bogus, &nope, &error));
+    QVERIFY(!error.isEmpty());
+
+    // One of your own: saved, listed after the built-ins, and read back with
+    // its content. The name carries characters a file name cannot, which is
+    // sanitised on the way to disk and kept in the list.
+    Doc::Document mine = Doc::Document::blank();
+    mine.title = QStringLiteral("untitled-1");
+    Doc::Node n = Shapes::make(QStringLiteral("square"), QRectF(10, 10, 60, 40));
+    n.id = mine.takeId();
+    mine.pages[0].layers[0].children.push_back(n);
+
+    const QString path =
+            Templates::save(QStringLiteral("Half/term: sheet"), mine, dir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    QCOMPARE(QFileInfo(path).fileName(), QStringLiteral("Half term sheet.jai"));
+
+    const QVector<Templates::Entry> all = Templates::all(dir.path());
+    QCOMPARE(all.size(), Templates::builtIns().size() + 1);
+    const Templates::Entry &own = all.last();
+    QVERIFY(!own.isBuiltIn());
+    QCOMPARE(own.name, QStringLiteral("Half term sheet"));
+
+    Doc::Document back;
+    QVERIFY2(Templates::document(own, &back, &error), qPrintable(error));
+    QCOMPARE(back.pages.first().layers.first().children.size(), 1);
+    // Named for the row that was picked, not for whatever the document that
+    // produced it happened to be called.
+    QCOMPARE(back.title, own.name);
+
+    // An empty name still produces a file rather than a dot-file: `.jai` with
+    // nothing in front of it is not a template anybody can find again.
+    QCOMPARE(Templates::fileNameFor(QStringLiteral("   ")), QStringLiteral("template.jai"));
+
+    // The same override the other settings files take.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Templates::directory(), QDir(dir.path()).filePath(QStringLiteral("templates")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// §12.1's guides, from the engine's side: the four operations and what each one
+// costs in undo entries.
+//
+// The count is the point of this case rather than a detail of it. A guide
+// gesture that landed one entry per mouse move — which a live edit would — is a
+// guide you cannot undo in one press, and a Guides Manager that applied row by
+// row is a dialog whose Cancel is the only way back. Both are invisible until
+// somebody presses Ctrl+Z, which is the worst time to find out.
+void EngineTest::aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce()
+{
+    Editor e;
+    e.reset(Document::blank());
+    const Page *page = e.doc().page();
+    QVERIFY(page);
+    QVERIFY(page->guides.isEmpty());
+    QVERIFY(!e.undoStack()->canUndo());
+
+    // ------------------------------------------------------------- add ---
+    // The id comes back, because every caller wants to go on talking about the
+    // guide it has just made — the canvas to drag it, the window to name it in
+    // a hint.
+    const int first = e.addGuide(false, 300);
+    QVERIFY2(first > 0, "addGuide did not answer with the new guide's id");
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    QVERIFY(!e.doc().page()->guides.first().vertical);
+    QCOMPARE(e.doc().page()->guides.first().at, 300.0);
+    QCOMPARE(e.undoStack()->count(), 1);
+
+    // ------------------------------------------------------------ move ---
+    e.moveGuide(first, 420);
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+    QCOMPARE(e.undoStack()->count(), 2);
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.first().at, 300.0);
+    e.undoStack()->redo();
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+
+    // Moving a guide that is not there is a no-op and not a new entry: the
+    // canvas can be asked to finish a drag whose guide an undo removed.
+    const int entries = e.undoStack()->count();
+    e.moveGuide(first + 9999, 10);
+    QCOMPARE(e.undoStack()->count(), entries);
+
+    // ---------------------------------------------------------- manager ---
+    // A list with the existing guide kept by id, one new row with no id, and
+    // the vertical/horizontal mix the dialog can produce. One entry for all of
+    // it, and the new row is given an id here rather than by the dialog.
+    Guide keep;
+    keep.id = first;
+    keep.vertical = false;
+    keep.at = 500;
+    Guide fresh;
+    fresh.vertical = true;
+    fresh.at = 120;
+    e.setGuides({keep, fresh});
+    QCOMPARE(e.undoStack()->count(), entries + 1);
+
+    const QVector<Guide> &now = e.doc().page()->guides;
+    QCOMPARE(now.size(), 2);
+    QCOMPARE(now.at(0).id, first); // the same guide, moved, not a replacement
+    QCOMPARE(now.at(0).at, 500.0);
+    QVERIFY2(now.at(1).id > 0, "a guide the manager invented was left with no id");
+    QVERIFY2(now.at(1).id != first, "the new guide was given an id already in use");
+    QVERIFY(now.at(1).vertical);
+    QCOMPARE(now.at(1).at, 120.0);
+
+    // One press back, to exactly the one guide that was there before.
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+    e.undoStack()->redo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // ---------------------------------------------------------- remove ---
+    const int second = e.doc().page()->guides.at(1).id;
+    e.removeGuide(second);
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // An empty list is a legal answer from the manager — somebody deleted every
+    // row — and must not be mistaken for "the dialog said nothing".
+    e.setGuides({});
+    QVERIFY(e.doc().page()->guides.isEmpty());
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // None of it is a view setting: guides are in the file, so each operation
+    // marks the document dirty. §K's census is where that is proved for every
+    // mutator; this is the one line of it these four need.
+    QVERIFY(e.isDirty());
+}
+
+
+// §4 item 18's overlays, from the engine's side: the two fields, the round
+// trip, and the one thing that makes the Print Overlay a control rather than
+// a drawing — that something reads it.
+//
+// The property worth most here is that `rect` outlives `visible`. Turning an
+// overlay off and on again has to bring back the region you aimed at, and
+// nothing on screen tells you it has not: the box reappears either way, on the
+// page instead of where you put it, and you only find out when the export is
+// wrong.
+void EngineTest::anOverlayIsAimedAndKeptAndCropsWhatIsPrinted()
+{
+    Editor e;
+    e.reset(Document::blank());
+    QVERIFY(!e.doc().exportOverlay.visible);
+    QVERIFY(e.doc().exportOverlay.rect.isNull());
+
+    // ------------------------------------- showing is an aid, aiming is an edit ---
+    e.setOverlayVisible(Editor::OverlayKind::Export, true);
+    QVERIFY(e.doc().exportOverlay.visible);
+    QVERIFY2(e.undoStack()->count() == 0,
+             "showing an overlay made an undo entry; Ctrl+Z should undo the last edit");
+    QVERIFY2(e.isDirty(), "showing an overlay is written to the file and must mark it dirty");
+
+    const QRectF aimed(120, 80, 400, 300);
+    e.setOverlay(Editor::OverlayKind::Export, aimed);
+    QCOMPARE(e.doc().exportOverlay.rect, aimed);
+    QCOMPARE(e.undoStack()->count(), 1);
+    QCOMPARE(e.undoStack()->undoText(), QStringLiteral("Export Overlay"));
+
+    // ...and the aiming survives being turned off and on again, which is the
+    // whole reason visible and rect are two fields.
+    e.setOverlayVisible(Editor::OverlayKind::Export, false);
+    e.setOverlayVisible(Editor::OverlayKind::Export, true);
+    QCOMPARE(e.doc().exportOverlay.rect, aimed);
+
+    // The two overlays are independent: the print one is untouched by all of
+    // the above, which is what makes them two items rather than one.
+    QVERIFY(!e.doc().printOverlay.visible);
+    QVERIFY(e.doc().printOverlay.rect.isNull());
+
+    // A drag that normalises: handles are dragged past their opposite edge all
+    // the time, and a stored rectangle with a negative width is a rectangle
+    // every reader of it has to defend against.
+    e.setOverlay(Editor::OverlayKind::Print, QRectF(QPointF(300, 400), QPointF(100, 200)));
+    QCOMPARE(e.doc().printOverlay.rect, QRectF(100, 200, 200, 200));
+
+    // ------------------------------------------------------- the round trip ---
+    QString error;
+    QVector<int> sel;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(e.doc(), {}), &back, &sel, &error), qPrintable(error));
+    QCOMPARE(back.exportOverlay.visible, true);
+    QCOMPARE(back.exportOverlay.rect, aimed);
+    QCOMPARE(back.printOverlay.visible, false);
+    // Written even though it is hidden — that is the point.
+    QCOMPARE(back.printOverlay.rect, QRectF(100, 200, 200, 200));
+
+    // A document that has never had an overlay reads back with null rects
+    // rather than a zero-sized rectangle at the origin, which would be a
+    // region somebody could neither see nor use.
+    Document plainBack;
+    QVERIFY2(Jai::read(Jai::write(Document::blank(), {}), &plainBack, &sel, &error),
+             qPrintable(error));
+    QVERIFY(plainBack.exportOverlay.rect.isNull());
+    QVERIFY(!plainBack.exportOverlay.visible);
+
+    // --------------------------------- and Print::Range::Overlay reads it ---
+    // The half that makes the Print Overlay a control. Without this the arrow
+    // menu would offer an item that put a rectangle on the page and changed
+    // nothing anywhere else, which is the bug the whole box is about.
+    Document doc = Document::blank();
+    doc.printOverlay.visible = true;
+    doc.printOverlay.rect = QRectF(100, 200, 200, 200);
+
+    Print::Options o;
+    o.range = Print::Range::Overlay;
+    o.scaling = Print::Scaling::ScaleToFit;
+    QStringList warnings;
+    const QVector<int> pages = Print::pagesForRange(doc, o, {}, &warnings);
+    QCOMPARE(pages.size(), 1); // one page: the same rectangle on page four is
+    QCOMPARE(pages.first(), 0); // not the thing anybody aimed at
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+
+    const QVector<Print::Sheet> sheets = Print::sheets(doc, o, pages);
+    QCOMPARE(sheets.size(), 1);
+    QCOMPARE(sheets.first().places.size(), 1);
+    const Print::Placement &pl = sheets.first().places.first();
+    QCOMPARE(pl.source, doc.printOverlay.rect);
+    // Square region, scaled to fit: the placement is square too. Against the
+    // page's own 1:√2 it would not be, which is what says the fit was computed
+    // from the source and not from the page.
+    QVERIFY2(qAbs(pl.rect.width() - pl.rect.height()) < 0.5,
+             qPrintable(QStringLiteral("a square region came out %1 x %2 on the sheet")
+                                .arg(pl.rect.width())
+                                .arg(pl.rect.height())));
+
+    // Every other range leaves the source null, so nothing else changed shape.
+    Print::Options whole;
+    whole.range = Print::Range::CurrentPage;
+    const QVector<Print::Sheet> all =
+            Print::sheets(doc, whole, Print::pagesForRange(doc, whole));
+    QVERIFY(!all.isEmpty() && !all.first().places.isEmpty());
+    QVERIFY2(all.first().places.first().source.isNull(),
+             "a range that is not Overlay set a source rectangle");
+
+    // An overlay nobody has placed prints the whole page and says so, rather
+    // than printing nothing at all.
+    Document unplaced = Document::blank();
+    unplaced.printOverlay.visible = true;
+    QStringList why;
+    const QVector<int> some = Print::pagesForRange(unplaced, o, {}, &why);
+    QCOMPARE(some.size(), 1);
+    QVERIFY2(!why.isEmpty(), "an unplaced Print Overlay printed silently");
+    const QVector<Print::Sheet> fallback = Print::sheets(unplaced, o, some);
+    QVERIFY(!fallback.isEmpty() && !fallback.first().places.isEmpty());
+    QVERIFY2(fallback.first().places.first().source.isNull(),
+             "an unplaced overlay cropped the sheet to nothing");
 }
 
 namespace {
