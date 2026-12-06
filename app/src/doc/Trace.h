@@ -3,8 +3,11 @@
 #include "Doc.h"
 
 #include <QImage>
+#include <QPoint>
 #include <QString>
 #include <QVector>
+
+#include <functional>
 
 // AutoTrace: a bitmap to editable vectors — docs/FORMATS.md §17.
 //
@@ -66,6 +69,30 @@ struct Region
     QVector<Doc::PathCmd> cmds; // closed, in image pixel coordinates
     qint64 area = 0;            // pixels, for ordering and for the tests
 };
+
+/** The three numbers that turn a set of pixels into closed curves — steps 2 to
+ *  4 of the pipeline above.
+ *
+ *  Named apart from Options because §7.13's Flood is the second caller of those
+ *  three steps and reaches them from its own single dial (FORMATS §13.15), and
+ *  because Options::simplify is a 0–100 position on a slider whose ends this
+ *  file chooses, which cannot express the twenty-pixel tolerance a coarse
+ *  flood asks for. */
+struct Fit
+{
+    qreal tolerance = 1;   // Douglas–Peucker, in pixels
+    qreal smoothness = 55; // straight into Curve::fitFreehand
+    qreal cornerAngle = 48;
+};
+
+/** One region's boundary as closed, fitted curves, in pixel coordinates.
+ *
+ *  @a pixels is the region; @a inside answers whether a *neighbour* is in it,
+ *  which both callers can decide more cheaply than a search can — a trace reads
+ *  its label buffer, a flood reads its mask. Holes come out wound the other way
+ *  and so need `Node::evenOdd`. */
+QVector<Doc::PathCmd> traceRegion(int w, int h, const QVector<QPoint> &pixels,
+                                  const std::function<bool(int, int)> &inside, const Fit &fit);
 
 /** Trace @a img. Regions are ordered by area, largest first. */
 QVector<Region> regions(const QImage &img, const Options &opt);

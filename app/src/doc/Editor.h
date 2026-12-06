@@ -188,6 +188,16 @@ public:
      *  Recurses into groups. Returns how many nodes changed. */
     int convertSelectionToCurves();
 
+    /** §7.13's Flood: @a n goes in at the **bottom** of the active layer, and is
+     *  selected only when #8's Select on Create says so.
+     *
+     *  Bottom, where every other create goes on top, and that is not a
+     *  preference: the region a flood traces is bounded by the ink around it,
+     *  and #3's Inflate is specified as the way to "ensure there are no gaps" —
+     *  which means growing the shape *under* the lines that defined it. On top,
+     *  a positive Inflate would paint over them (FORMATS §13.15). */
+    int addFlood(const Doc::Node &n, bool select);
+
     /** Arrange ▸ Join. Operands are consumed and the result takes the
      *  bottom-most one's style and place in the stack, which is the
      *  convention a user of a drawing application will already expect. */

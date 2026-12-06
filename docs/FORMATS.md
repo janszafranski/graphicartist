@@ -847,10 +847,17 @@ Edge Effect, graphic styles and pressure profiles have all since landed, and so
 now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
 pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
 were the third name on this list and the last of §D's brush box, are in as well:
-they stamp a bitmap, and §30.10 is where that exception lives and why. §7.14's
-fill-type list is complete apart from Square, Three Colour, Four Colour and
-Mesh, which are gradient *shapes* rather than fill types and are still a stated
-gap on the row.
+they stamp a bitmap, and §30.10 is where that exception lives and why. The
+**Flood tool** has landed too — §13.15, the one thing in this section that works
+on pixels because a crossing of two curves gives it nothing else to work on.
+§7.14's fill-type list is complete apart from Square, Three Colour, Four Colour
+and Mesh, which are gradient *shapes* rather than fill types and are still a
+stated gap on the row.
+
+The **Transparency tool** is still not in, and it is the only tool §D owns that
+is not: a transparency *gradient* is in and is the same object as a colour one
+(§13.2), so what is missing is the on-canvas gesture that aims one, not the
+model behind it.
 
 ### 13.11 A pattern fill carries its tile, a brush stroke carries a name
 
@@ -1089,6 +1096,85 @@ from each other, and the reason the Plasma gallery needs no preview images.
 application tiles without a seam by construction rather than by being drawn
 carefully, determinism-from-a-seed is implemented once, and the two halves of
 §7.14's pixel story share the thing they both actually needed.
+
+### 13.15 The flood is a trace of one region, and it goes underneath
+
+§7.13's Flood tool is `render/Flood.{h,cpp}`. It is the one thing in section D
+that works on **pixels instead of geometry**, and that is forced rather than
+chosen: the tool exists for the area between curves that merely *cross*, and a
+crossing has no intersection point in the model. The guide says so itself —
+"areas are flooded by pixels and the shapes you create then become editable
+like any other object" (g. 39) — and both halves of that sentence are load
+bearing here.
+
+Four stages, and only the first is new.
+
+**Look.** The page is rendered through `Scene::paintPage` with a different base
+matrix, which is §9's rule: what a flood can find is exactly what the canvas is
+showing, because it is the same scene walk that drew it. On the page's own white
+paper, because paper is part of what the eye sees. The rectangle is the **page**
+and nothing wider — a flood has to be bounded by something, and the page edge is
+the one boundary every drawing has; clicking the paper outside a closed shape
+then floods the paper, which is the honest answer rather than a region running
+to wherever the pasteboard happens to end. §7.13 #4's `Current layer` is the
+same document with the other layers switched off and the same walk run again, so
+the setting cannot produce an answer the canvas disagrees with.
+
+**Fill.** 4-connected, outwards from the click, while a pixel stays within #1's
+Tolerance **of the pixel under the pointer**. Not of its own neighbour: the
+guide's wording is "the difference from the starting pixel", and a
+neighbour-to-neighbour test creeps along a gradient until it has flooded the
+page. The metric is Chebyshev over the three channels, which is the reading
+under which "50" means half a channel rather than half of a diagonal nobody can
+picture.
+
+**Grow or shrink.** #3's Inflate/Deflate is a threshold on a two-pass chamfer
+distance transform of the sample grid — one implementation for both directions,
+and within 4% of Euclidean, which is far closer than the one sample the result
+is quantised to anyway. An erosion treats everything beyond the grid as outside,
+so a flood that reached the page edge can still be pulled away from it.
+
+**Trace.** `Trace::traceRegion` — AutoTrace's own steps 2, 3 and 4 (§17), which
+is why a flood arrives as a closed curve with nodes a human would have drawn and
+not as a mask. That function is the seam this work cut: the boundary-walking,
+simplifying and curve-fitting half of `Trace::regions` now has two callers and
+one body. They reach it through `Trace::Fit` rather than `Trace::Options`
+because the AutoTrace studio's Simplify is a 0–100 slider whose ends that file
+chooses, and a coarse flood asks for a tolerance of twenty pixels.
+
+**Feature Size is a sampling rate, not a smoothing dial.** That is the decision
+worth naming. The grid is sampled once per Feature Size document pixels, which
+makes the guide's "a smaller value ensures an accurately shaped flood" true in
+both of its senses at once: the grid decides how finely the boundary is measured
+*and* the smallest gap that can still stop the flood escaping. With the grid
+carrying the coarseness, the simplifier downstream can be left near-exact on it
+— three quarters of a sample — instead of a second, independent opinion about
+how much detail to keep. The grid is capped at 4,096 samples a side, the same
+ceiling §13.12 puts on a pattern tile and for the same reason.
+
+**A flood goes in at the bottom of its layer**, where every other create goes on
+top. `Editor::addFlood` exists for that one difference, and it is #3's doing
+rather than a preference: Inflate is specified as the way to "ensure there are no
+gaps", which means growing the shape *under* the ink that bounded it. On top, a
+positive Inflate would paint over the very lines that defined the region. For
+the same reason the shape has no outline of its own unless #7 asks for one — a
+flood sits under the ink, it does not add a second edge beside it.
+
+**Nothing in the file format is new, and that is the point.** A flood *is* a
+`Path` node from the moment it exists — identity transform, document
+coordinates, `evenOdd` so a flooded ring keeps its hole — so `.jai`, SVG, EPS,
+PNG, the printer, hit-testing and the Node tool needed no flood-specific code
+at all. #9's **Clean Curves is the Node tool's own command**, `CanvasView::nodeClean`
+over `Curve::simplify`, pointed at the shape the click just selected and run at
+the Feature Size the flood was measured at: one command on two rows rather than
+a second simplifier with its own idea of which node matters.
+
+**What it does not do.** One region per click, so the noughts and the crosses of
+g. 39 are a click each. And the row is the one place in the window where **eight
+of nine labels belong to another row as well** — Fill, Opacity, Sample, Select
+on Create, Clean Curves — each meaning something else over there, which is why
+`MainWindow::wireFloodRow` is scoped by row rather than by label. §13.11's Scale
+collision is what that costs when it is not.
 
 ---
 

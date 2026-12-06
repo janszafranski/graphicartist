@@ -343,6 +343,7 @@ private slots:
     void theLinePanelDrivesEveryStrokeProperty();
     void theTransparencyPanelRampsTheFill();
     void theFillToolAimsAGradientOnTheCanvas();
+    void theFloodToolClicksAnAreaAndItsRowDrivesTheClick();
     void aGradientFillRendersAsARampOnTheCanvas();
     void thePanelsFollowTheSelection();
     void theInertPanelControlsAreTheOnesWeSaidTheyAre();
@@ -680,7 +681,6 @@ void ShellTest::everyToolIsReachableByClick()
                         QStringLiteral("connector"),
                         QStringLiteral("dimension"),
                         QStringLiteral("erase"),
-                        QStringLiteral("flood"),
                         QStringLiteral("freeform-paint"),
                         QStringLiteral("knife"),
                         QStringLiteral("presentation-camera"),
@@ -4498,6 +4498,130 @@ void ShellTest::theFillToolAimsAGradientOnTheCanvas()
     QVERIFY2(qAbs(aimed.to.x() - 0.083) < 0.03, qPrintable(QString::number(aimed.to.x())));
     QVERIFY(qAbs(aimed.from.x() - fill.from.x()) < 0.001); // the near end stayed put
     shot(m_w, QStringLiteral("24-gradient-on-the-canvas"));
+}
+
+void ShellTest::theFloodToolClicksAnAreaAndItsRowDrivesTheClick()
+{
+    reset();
+    // The guide's noughts-and-crosses case (g. 39): four bars that cross, so
+    // nothing here is a closed shape and nothing can be filled by clicking it.
+    for (const QRectF &bar : {QRectF(80, 100, 240, 8), QRectF(80, 250, 240, 8),
+                              QRectF(100, 60, 8, 240), QRectF(300, 60, 8, 240)})
+        QVERIFY(drawARectangle(bar));
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    const int bars = Doc::allIds(ed->doc()).size();
+
+    QVERIFY(m_w->selectTool(QStringLiteral("flood")));
+    qApp->processEvents();
+    ContextBar *bar = m_w->contextToolbar();
+    QVERIFY(bar);
+    // The row opens showing the spec's own defaults rather than whatever the
+    // builder's sample value happened to be.
+    QCOMPARE(canvas->floodOptions().featureSize, 4.0);
+    QCOMPARE(canvas->floodOptions().tolerance, 20.0);
+    QVERIFY(canvas->floodOptions().allLayers);
+    QVERIFY(canvas->floodOptions().selectOnCreate);
+
+    // §7.13 #1–#4, #7 and #8 each drive one field and nothing else. Scoped by
+    // row on purpose: five of these labels are labels another row carries, and
+    // on those rows they mean something else entirely.
+    auto *feature = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Feature Size")));
+    QVERIFY2(feature, "the Flood row has no Feature Size spin");
+    feature->setValue(8);
+    qApp->processEvents();
+    QCOMPARE(canvas->floodOptions().featureSize, 8.0);
+
+    auto *inflate = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Inflate / Deflate")));
+    QVERIFY(inflate);
+    inflate->setValue(3);
+    qApp->processEvents();
+    QCOMPARE(canvas->floodOptions().inflate, 3.0);
+    inflate->setValue(0);
+    qApp->processEvents();
+
+    auto *tolerance = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Tolerance")));
+    QVERIFY(tolerance);
+    tolerance->setText(QStringLiteral("35"));
+    qApp->processEvents();
+    QCOMPARE(canvas->floodOptions().tolerance, 35.0);
+
+    auto *sample = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Sample")));
+    QVERIFY(sample);
+    QVERIFY(sample->findText(QStringLiteral("Current layer")) >= 0);
+    sample->setCurrentText(QStringLiteral("Current layer"));
+    qApp->processEvents();
+    QVERIFY(!canvas->floodOptions().allLayers);
+    sample->setCurrentText(QStringLiteral("All layers"));
+    qApp->processEvents();
+    QVERIFY(canvas->floodOptions().allLayers);
+
+    auto *lineStyle =
+            qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Apply Line Style")));
+    QVERIFY(lineStyle);
+    QVERIFY(!lineStyle->isChecked()); // the spec's default is off
+    auto *selectOn =
+            qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Select on Create")));
+    QVERIFY(selectOn);
+    QVERIFY(selectOn->isChecked());
+
+    // #6's Opacity is the next flood's *fill*, not the selection's — the Brush
+    // row's own exception, for the same reason (one label, three meanings).
+    auto *opacity = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Opacity")));
+    QVERIFY(opacity);
+    opacity->setText(QStringLiteral("60"));
+    qApp->processEvents();
+    QVERIFY2(qAbs(canvas->fillPaint().alpha - 0.6) < 0.02,
+             qPrintable(QStringLiteral("the row's Opacity left the fill at %1")
+                                .arg(canvas->fillPaint().alpha)));
+    opacity->setText(QStringLiteral("100"));
+    qApp->processEvents();
+
+    // And now the click. One press inside the frame, and the area between four
+    // bars is an object — in the colour the Fill swatch is holding (#5), which
+    // is the same paint every other tool here draws with.
+    const QColor ink(0xe0, 0x6c, 0x2a);
+    canvas->setFillPaint(Doc::Paint::solid(ink));
+    drag(canvas, screenFor(QPointF(200, 180)), screenFor(QPointF(200, 180)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), bars + 1);
+    QCOMPARE(ed->selection().size(), 1);
+    const int id = ed->selection().first();
+    const Doc::Node *flood = Doc::find(ed->doc(), id);
+    QVERIFY(flood);
+    QCOMPARE(flood->type, Doc::NodeType::Path);
+    QVERIFY2(flood->name == QStringLiteral("Flood"), qPrintable(flood->name));
+    QCOMPARE(flood->fill.colour.rgb(), ink.rgb());
+    QVERIFY2(flood->stroke.paint.kind == Doc::Paint::None,
+             "Apply Line Style is off, so the flood should have no outline of its own");
+    // Under the four bars, which is where Inflate needs it to be.
+    QCOMPARE(ed->doc().pages[0].layers[0].children.first().id, id);
+    const QRectF box = flood->path().boundingRect();
+    QVERIFY2(box.width() > 150 && box.width() < 220 && box.height() > 100
+                     && box.height() < 170,
+             qPrintable(QStringLiteral("the flood came out %1×%2")
+                                .arg(box.width()).arg(box.height())));
+    QVERIFY(m_w->hintText().contains(QStringLiteral("Flood")));
+    shot(m_w, QStringLiteral("26-flood-between-four-bars"));
+
+    // #9 Clean Curves is the Node tool's own command over the shape the click
+    // selected, so it takes nodes out and leaves a closed path behind.
+    const int before = canvas->nodeCount();
+    QVERIFY(before > 0);
+    auto *clean = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clean Curves")));
+    QVERIFY(clean);
+    clean->click();
+    qApp->processEvents();
+    QVERIFY2(canvas->nodeCount() <= before,
+             qPrintable(QStringLiteral("Clean Curves went from %1 nodes to %2")
+                                .arg(before).arg(canvas->nodeCount())));
+    QVERIFY(Doc::find(ed->doc(), id)->cmds.last().k == 'Z');
+
+    // A click on the pasteboard, where there is nothing to flood, says so and
+    // leaves the drawing alone.
+    const int count = Doc::allIds(ed->doc()).size();
+    drag(canvas, screenFor(QPointF(-120, -120)), screenFor(QPointF(-120, -120)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), count);
+    QVERIFY(m_w->hintText().contains(QStringLiteral("nothing to flood")));
 }
 
 void ShellTest::aGradientFillRendersAsARampOnTheCanvas()

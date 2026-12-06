@@ -474,6 +474,27 @@ int Editor::convertSelectionToCurves()
     return changed;
 }
 
+int Editor::addFlood(const Node &n, bool select)
+{
+    if (n.cmds.isEmpty())
+        return 0;
+    int newId = 0;
+    apply(tr("Flood"), QString(), [&](Document &d, QVector<int> &sel) {
+        Layer *l = d.layer();
+        if (!l || l->locked)
+            return;
+        Node copy = n;
+        copy.id = d.takeId();
+        // The bottom of the layer, not the top — see Editor.h for why that is
+        // Inflate's doing and not a preference.
+        l->children.prepend(copy);
+        newId = copy.id;
+        if (select)
+            sel = {copy.id};
+    });
+    return newId;
+}
+
 void Editor::booleanSelection(Boolean op)
 {
     if (m_state.selection.size() < 2)

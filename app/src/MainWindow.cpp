@@ -4715,10 +4715,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         s.hairline = false;
         canvas->setStrokeStyle(s);
     });
-    // Object opacity — except on the Brush row, where §7.16 #5's Opacity is
-    // the brush's own paint and not the object's. One label, two rows, two
-    // meanings, and the spec says which is which.
-    if (rowTool != QLatin1String("brush"))
+    // Object opacity — except on the Brush and Flood rows, where §7.16 #5's
+    // Opacity is the brush's own paint and §7.13 #6's is the next flood's fill.
+    // One label, three rows, three meanings, and the spec says which is which.
+    if (rowTool != QLatin1String("brush") && rowTool != QLatin1String("flood"))
         onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
     // §7's Fill Type drop-down, where a row has one: the gradient kinds, and
     // §7.14's Vector, which is a tile rather than a ramp.
@@ -4980,6 +4980,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onClick(button("Lift Stencil"), [canvas] {
         canvas->runObjectBarCommand(QStringLiteral("Lift Stencil"));
     });
+
+    // --- §7.13's Flood row ---
+    wireFloodRow(rowTool);
+    syncFloodRow(); // the row opens showing what the next click will do
 
     // --- §7.21's Blend row, and §8's Blend group overlay ---
     wireBlendRow();
@@ -5331,6 +5335,157 @@ void MainWindow::syncBrushRow(const QString &category)
 }
 
 // ------------------------------------------------------------- blends (§H) ---
+
+void MainWindow::wireFloodRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("flood"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    // Every setting here edits one field of the Flood tool's own options and
+    // nothing in the document: a flood is made by a click, and these decide
+    // what that click will do. There is no selection to keep in step, which is
+    // what makes this the shortest row in the window to wire and the easiest
+    // one to wire to the wrong thing — see the header for the labels it shares.
+    const auto edit = [this, canvas](const std::function<void(Flood::Options &)> &fn) {
+        if (m_syncingRow)
+            return;
+        Flood::Options next = canvas->floodOptions();
+        fn(next);
+        canvas->setFloodOptions(next);
+    };
+    const auto field = [bar](const char *label) {
+        return qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
+    };
+    const auto toggle = [bar](const char *label) {
+        return qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
+    };
+
+    // #1 Tolerance and #6 Opacity are `slide`s, which are fields with a popup.
+    if (auto *edit0 = field("Tolerance")) {
+        connect(edit0, &QLineEdit::textChanged, this, [edit](const QString &text) {
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (ok)
+                edit([v](Flood::Options &o) { o.tolerance = v; });
+        });
+    }
+    // #6's Opacity is the next flood's *fill* opacity, which is the same place
+    // a gradient's own alpha lives (FORMATS §13.2) — so it goes on the paint
+    // the canvas is holding rather than on the selection.
+    if (auto *opacity = field("Opacity")) {
+        connect(opacity, &QLineEdit::textChanged, this, [this, canvas](const QString &text) {
+            if (m_syncingRow)
+                return;
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (!ok)
+                return;
+            Doc::Paint p = canvas->fillPaint();
+            p.alpha = qBound(0.0, v / 100.0, 1.0);
+            canvas->setFillPaint(p);
+        });
+    }
+
+    // #2 Feature Size and #3 Inflate / Deflate are whole pixels, so the spec's
+    // builder made them QSpinBoxes. Nothing here re-states a range: the Values
+    // cell is the only place that says what they are.
+    if (auto *spin = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Feature Size")))) {
+        connect(spin, &QSpinBox::valueChanged, this, [edit](int v) {
+            edit([v](Flood::Options &o) { o.featureSize = v; });
+        });
+    }
+    if (auto *spin =
+                qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Inflate / Deflate")))) {
+        connect(spin, &QSpinBox::valueChanged, this, [edit](int v) {
+            edit([v](Flood::Options &o) { o.inflate = v; });
+        });
+    }
+
+    // #4 Sample. The spec's two entries, matched on the one word that differs,
+    // so a build whose spec says "All visible layers" still reads.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Sample")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            const bool all = !name.contains(QStringLiteral("Current"), Qt::CaseInsensitive);
+            edit([all](Flood::Options &o) { o.allLayers = all; });
+        });
+    }
+
+    // #5 Fill. The row's swatch is the *next* flood's colour and deliberately
+    // does not touch the selection — the same division the shape tools draw.
+    if (auto *swatch = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Fill")))) {
+        connect(swatch, &QAbstractButton::clicked, this, [this, canvas, swatch] {
+            const QColor c = swatch->property("colour").value<QColor>();
+            if (!c.isValid())
+                return;
+            canvas->setFillPaint(Doc::Paint::solid(c, canvas->fillPaint().alpha));
+            setHint(tr("Flood — the next flood is %1").arg(c.name()));
+        });
+    }
+
+    // #7 and #8, both `tgl`.
+    if (auto *line = toggle("Apply Line Style")) {
+        line->setCheckable(true);
+        connect(line, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Flood::Options &o) { o.applyLineStyle = on; });
+        });
+    }
+    if (auto *select = toggle("Select on Create")) {
+        select->setCheckable(true);
+        connect(select, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Flood::Options &o) { o.selectOnCreate = on; });
+        });
+    }
+
+    // #9 Clean Curves. The Node row's own command, over the flood the click
+    // just selected (g. 41) — and it says so when there is nothing selected,
+    // because Select on Create is a toggle and that is a reachable state.
+    if (auto *clean = toggle("Clean Curves")) {
+        connect(clean, &QAbstractButton::clicked, this, [this, canvas] {
+            if (!canvas->curveTarget()) {
+                setHint(tr("Clean Curves — select a flood shape first (§7.13 #8)"));
+                return;
+            }
+            canvas->floodClean();
+        });
+    }
+}
+
+void MainWindow::syncFloodRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("flood"))
+        return;
+    const Flood::Options o = m_canvas->floodOptions();
+    m_syncingRow = true;
+    if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Tolerance"))))
+        edit->setText(QString::number(qRound(o.tolerance)));
+    if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Opacity"))))
+        edit->setText(QString::number(qRound(m_canvas->fillPaint().alpha * 100)));
+    if (auto *spin = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Feature Size"))))
+        spin->setValue(qRound(o.featureSize));
+    if (auto *spin = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Inflate / Deflate"))))
+        spin->setValue(qRound(o.inflate));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Sample")))) {
+        for (int i = 0; i < drop->count(); ++i) {
+            if (drop->itemText(i).contains(QStringLiteral("Current"), Qt::CaseInsensitive)
+                != o.allLayers) {
+                drop->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    if (auto *line = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Apply Line Style"))))
+        line->setChecked(o.applyLineStyle);
+    if (auto *select = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Select on Create"))))
+        select->setChecked(o.selectOnCreate);
+    m_syncingRow = false;
+}
 
 void MainWindow::wireBlendRow()
 {
@@ -6994,6 +7149,9 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("pen"), tr("Click to place points; Enter finishes, click the first point to "
                                    "close, Escape cancels.")},
         {QStringLiteral("fill"), tr("Click an object to fill it with the current colour.")},
+        {QStringLiteral("flood"),
+         tr("Click an area bounded by lines to flood it. What you get is a real closed "
+            "shape, under the ink that bounded it — Clean Curves tidies its nodes.")},
         {QStringLiteral("colour-picker"), tr("Click anywhere to pick that colour as the fill.")},
         {QStringLiteral("artistic-text"),
          tr("Click to place a line of text and type. Click existing text to edit it; Escape "

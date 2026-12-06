@@ -40,6 +40,7 @@
 #include "io/Zip.h"
 #include "render/Arrows.h"
 #include "render/Handles.h"
+#include "render/Flood.h"
 #include "render/Scene.h"
 #include "render/Snapping.h"
 #include "render/Viewport.h"
@@ -492,6 +493,10 @@ private slots:
     void scaleAndRotationAreOnePairOfControlsOverThreeFillTypes();
     void bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
     void aBitmapAndAPlasmaAreBothRightAtEightHundredPercent();
+
+    // ------------------------------------------------- the Flood tool (§7.13) ---
+    void aFloodIsTheAreaBetweenCrossingLinesAndComesOutARealShape();
+    void aFloodsFourSettingsEachChangeExactlyOneThing();
 
     // ------------------------------------------------- the brush engine (§D) ---
     void everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse();
@@ -7879,6 +7884,229 @@ void EngineTest::aBitmapAndAPlasmaAreBothRightAtEightHundredPercent()
     QVERIFY(lumaSpan(renderFill(bitmap, ed.doc(), QSize(60, 60), 8.0)) > 0.02);
 }
 
+
+// ------------------------------------------------------ the Flood tool (§7.13) ---
+
+namespace {
+
+/** Four black bars crossing at their ends, like the guide's noughts-and-crosses
+ *  grid (g. 39). There is **no closed path in the model** anywhere in here —
+ *  every bar overhangs the two it crosses — which is the whole case the Flood
+ *  tool exists for. What the eye sees enclosed is (108,108) to (300,250). */
+Document crossingLines()
+{
+    Document d = Document::blank();
+    const auto bar = [&d](qreal x, qreal y, qreal w, qreal h) {
+        Node n = rect(x, y, w, h);
+        n.fill = Paint::solid(Qt::black);
+        n.stroke.paint = Paint::none();
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+    };
+    bar(80, 100, 240, 8);  // top, overhanging both verticals
+    bar(80, 250, 240, 8);  // bottom
+    bar(100, 60, 8, 240);  // left, overhanging both horizontals
+    bar(300, 60, 8, 240);  // right
+    return d;
+}
+
+/** The enclosed area the fixture above has, in document pixels. */
+constexpr qreal kEnclosed = 192.0 * 142.0;
+
+qint64 maskArea(const QImage &mask)
+{
+    qint64 n = 0;
+    for (int y = 0; y < mask.height(); ++y) {
+        const uchar *row = mask.constScanLine(y);
+        for (int x = 0; x < mask.width(); ++x)
+            n += row[x] ? 1 : 0;
+    }
+    return n;
+}
+
+/** The area a flood of @a opt at @a at covers, in document pixels — measured
+ *  out of the mask rather than recomputed from the settings. */
+qreal floodedArea(const Document &d, QPointF at, const Flood::Options &opt)
+{
+    const Flood::Canvas c = Flood::look(d, opt);
+    if (c.isNull())
+        return 0;
+    return maskArea(Flood::region(c, at, opt)) * c.step * c.step;
+}
+
+} // namespace
+
+void EngineTest::aFloodIsTheAreaBetweenCrossingLinesAndComesOutARealShape()
+{
+    Editor ed;
+    ed.reset(crossingLines());
+    const Flood::Options opt; // the spec's own defaults: tolerance 20, 4px features
+
+    const Flood::Canvas canvas = Flood::look(ed.doc(), opt);
+    QVERIFY(!canvas.isNull());
+    const QImage inside = Flood::region(canvas, QPointF(200, 180), opt);
+    QVERIFY(!inside.isNull());
+
+    // It found the area between the bars — measured off the mask, not derived
+    // from the numbers that made it.
+    const qreal area = maskArea(inside) * canvas.step * canvas.step;
+    QVERIFY2(qAbs(area - kEnclosed) < kEnclosed * 0.06,
+             qPrintable(QStringLiteral("flooded %1 px² where the enclosed area is %2")
+                                .arg(area)
+                                .arg(kEnclosed)));
+
+    // The same click on the paper outside the frame floods the paper instead,
+    // which is far larger: the flood found an *edge*, not the page.
+    const qreal outside = floodedArea(ed.doc(), QPointF(560, 700), opt);
+    QVERIFY2(outside > area * 5,
+             qPrintable(QStringLiteral("outside the frame flooded only %1 px²").arg(outside)));
+
+    // And it is a real closed shape, not a colouring-in of pixels.
+    const Node made = Flood::shape(canvas, inside, Paint::solid(QColor(0x22, 0x88, 0x44)),
+                                   Stroke(), opt);
+    const int id = ed.addFlood(made, opt.selectOnCreate);
+    QVERIFY(id);
+    const Node *n = Doc::find(ed.doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->type, NodeType::Path);
+    QVERIFY2(n->evenOdd, "a flooded ring's hole would fill in");
+    QVERIFY2(n->cmds.last().k == 'Z', "the flood is not closed");
+    QVERIFY2(n->stroke.paint.kind == Paint::None,
+             "Apply Line Style is off, so the flood should have no outline of its own");
+    QCOMPARE(ed.selection(), QVector<int>{id});
+
+    const QRectF b = n->path().boundingRect();
+    const qreal slack = canvas.step * 2;
+    QVERIFY2(qAbs(b.left() - 108) < slack && qAbs(b.top() - 108) < slack
+                     && qAbs(b.right() - 300) < slack && qAbs(b.bottom() - 250) < slack,
+             qPrintable(QStringLiteral("the flood came out at %1,%2 %3×%4")
+                                .arg(b.x()).arg(b.y()).arg(b.width()).arg(b.height())));
+
+    // Under the ink that bounded it, not over it (FORMATS §13.15).
+    QCOMPARE(ed.doc().pages[0].layers[0].children.first().id, id);
+
+    // One undo entry for one click, and undo takes it away again.
+    const QVector<PathCmd> cmds = n->cmds;
+    ed.undoStack()->undo();
+    QVERIFY(!Doc::find(ed.doc(), id));
+    ed.undoStack()->redo();
+    QVERIFY(Doc::find(ed.doc(), id));
+
+    // A flood is an ordinary path from the moment it exists, so it needs no
+    // format of its own — and that is the claim this checks rather than asserts.
+    const QByteArray bytes = Jai::write(ed.doc(), {});
+    Document back;
+    QVector<int> sel;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Jai::read(bytes, &back, &sel, &error, &warnings), qPrintable(error));
+    const Node *again = Doc::find(back, id);
+    QVERIFY(again);
+    QVERIFY2(again->cmds == cmds, "the flood's geometry did not survive a .jai round trip");
+    QVERIFY(again->evenOdd);
+}
+
+void EngineTest::aFloodsFourSettingsEachChangeExactlyOneThing()
+{
+    const Document d = crossingLines();
+    const QPointF middle(200, 180);
+    const Flood::Options base;
+    const qreal plain = floodedArea(d, middle, base);
+    QVERIFY(plain > 0);
+
+    // #3 Inflate grows the region and Deflate shrinks it, both by about the
+    // perimeter times the distance — so this checks the direction and the
+    // rough size rather than pretending a chamfer is exact.
+    Flood::Options fat = base;
+    fat.inflate = 8;
+    Flood::Options thin = base;
+    thin.inflate = -8;
+    const qreal grown = floodedArea(d, middle, fat);
+    const qreal shrunk = floodedArea(d, middle, thin);
+    QVERIFY2(grown > plain * 1.1,
+             qPrintable(QStringLiteral("Inflate 8 went from %1 to %2").arg(plain).arg(grown)));
+    QVERIFY2(shrunk < plain * 0.9,
+             qPrintable(QStringLiteral("Deflate 8 went from %1 to %2").arg(plain).arg(shrunk)));
+
+    // #2 Feature Size is a sampling rate: a coarse flood is the same area and
+    // measurably fewer nodes. Both halves matter — fewer nodes on a region that
+    // had moved would be a different shape, not a coarser one.
+    Flood::Options coarse = base;
+    coarse.featureSize = 16;
+    const Flood::Canvas fine = Flood::look(d, base);
+    const Flood::Canvas rough = Flood::look(d, coarse);
+    QVERIFY2(rough.step > fine.step, "Feature Size did not change the sample grid");
+    const Node fineShape =
+            Flood::shape(fine, Flood::region(fine, middle, base), Paint::solid(Qt::red),
+                         Stroke(), base);
+    const Node roughShape =
+            Flood::shape(rough, Flood::region(rough, middle, coarse), Paint::solid(Qt::red),
+                         Stroke(), coarse);
+    const int fineNodes = Curve::anchorCount(Curve::fromCmds(fineShape.cmds));
+    const int roughNodes = Curve::anchorCount(Curve::fromCmds(roughShape.cmds));
+    QVERIFY2(roughNodes <= fineNodes,
+             qPrintable(QStringLiteral("16px features gave %1 nodes against %2 at 4px")
+                                .arg(roughNodes).arg(fineNodes)));
+    // Still the same region, quantised to the grid and nothing worse: a coarse
+    // flood can lose or gain at most one sample all the way round, because a
+    // sample straddling an 8px bar renders grey and reads as a boundary. That
+    // is a bound the grid predicts rather than a tolerance somebody chose, and
+    // it is the whole cost of Feature Size being a sampling rate.
+    const qreal roughArea = floodedArea(d, middle, coarse);
+    const qreal least = (192 - 2 * rough.step) * (142 - 2 * rough.step);
+    const qreal most = (192 + 2 * rough.step) * (142 + 2 * rough.step);
+    QVERIFY2(roughArea >= least && roughArea <= most,
+             qPrintable(QStringLiteral("the coarse flood covers %1, outside the %2–%3 one "
+                                       "sample of slack allows (fine: %4)")
+                                .arg(roughArea).arg(least).arg(most).arg(plain)));
+
+    // #1 Tolerance is measured against the pixel under the pointer. A pale bar
+    // across the middle is 25 away from white: inside the default 20 (of 100,
+    // so 51 of 255) and outside a tolerance of 5.
+    Document shaded = d;
+    Node pale = rect(108, 170, 192, 10);
+    pale.fill = Paint::solid(QColor(230, 230, 230));
+    pale.stroke.paint = Paint::none();
+    pale.id = shaded.takeId();
+    shaded.pages[0].layers[0].children << pale;
+    Flood::Options fussy = base;
+    fussy.tolerance = 5;
+    const qreal through = floodedArea(shaded, QPointF(200, 130), base);
+    const qreal stopped = floodedArea(shaded, QPointF(200, 130), fussy);
+    QVERIFY2(through > stopped * 1.5,
+             qPrintable(QStringLiteral("tolerance 20 flooded %1 and tolerance 5 flooded %2")
+                                .arg(through).arg(stopped)));
+
+    // #4 Sample. With the bottom bar on a second layer, flooding the active
+    // layer alone has nothing holding the region in at the bottom, so it
+    // escapes — which is the only observable difference the setting can make.
+    Document layered = Document::blank();
+    layered.pages[0].layers << Layer();
+    layered.pages[0].layers[1].id = layered.takeId();
+    layered.pages[0].layers[1].name = QStringLiteral("Lower");
+    {
+        const Document one = crossingLines();
+        const QVector<Node> bars = one.pages[0].layers[0].children;
+        for (int i = 0; i < bars.size(); ++i) {
+            Node n = bars.at(i);
+            n.id = layered.takeId();
+            // The bottom bar — bars[1] — is the one on the other layer.
+            layered.pages[0].layers[i == 1 ? 1 : 0].children << n;
+        }
+    }
+    layered.pages[0].activeLayer = 0;
+    Flood::Options thisLayer = base;
+    thisLayer.allLayers = false;
+    const qreal seeingBoth = floodedArea(layered, middle, base);
+    const qreal seeingOne = floodedArea(layered, middle, thisLayer);
+    QVERIFY2(qAbs(seeingBoth - plain) < plain * 0.06,
+             qPrintable(QStringLiteral("all layers flooded %1, not %2")
+                                .arg(seeingBoth).arg(plain)));
+    QVERIFY2(seeingOne > seeingBoth * 2,
+             qPrintable(QStringLiteral("the current layer alone flooded %1, so the bar on "
+                                       "the other layer still stopped it").arg(seeingOne)));
+}
+
 void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
 {
     const QVector<BrushDef> all = Brushes::builtIn();
@@ -11249,6 +11477,16 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
                          });
          }},
         {"convertSelectionToCurves", Undoable, [](Editor &e) { e.convertSelectionToCurves(); }},
+        // §7.13's Flood. The node is handed in already traced, so the census
+        // needs geometry and not a page to find it on.
+        {"addFlood", Undoable,
+         [](Editor &e) {
+             Node f;
+             f.type = NodeType::Path;
+             f.cmds << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0))
+                    << cmd('L', QPointF(10, 10)) << cmd('Z');
+             QVERIFY(e.addFlood(f, true) > 0);
+         }},
         {"booleanSelection", Undoable,
          [](Editor &e) { e.booleanSelection(Editor::Boolean::Unite); },
          [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId}); }},

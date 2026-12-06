@@ -285,7 +285,7 @@ QVector<QPointF> dropCollinear(const QVector<QPointF> &poly)
  *  bulges outside the pixels it came from, so a trace of a full-frame
  *  background ends up larger than the frame. Splitting at the sharp turns and
  *  fitting each run between them keeps a corner a corner and a curve a curve. */
-QVector<PathCmd> fitRing(const QVector<QPointF> &poly, const Options &opt)
+QVector<PathCmd> fitRing(const QVector<QPointF> &poly, const Fit &fit)
 {
     const int n = poly.size();
     if (n < 3)
@@ -295,7 +295,7 @@ QVector<PathCmd> fitRing(const QVector<QPointF> &poly, const Options &opt)
     // The angle is between the two edge *directions*: 0° of turn is a cosine
     // of 1, a right angle is 0, a reversal is −1. So a turn larger than
     // cornerAngle is a cosine below its own cosine.
-    const qreal limit = std::cos(qDegreesToRadians(qBound(1.0, opt.cornerAngle, 179.0)));
+    const qreal limit = std::cos(qDegreesToRadians(qBound(1.0, fit.cornerAngle, 179.0)));
     for (int i = 0; i < n; ++i) {
         const QPointF a = poly.at(i) - poly.at((i + n - 1) % n);
         const QPointF b = poly.at((i + 1) % n) - poly.at(i);
@@ -335,7 +335,7 @@ QVector<PathCmd> fitRing(const QVector<QPointF> &poly, const Options &opt)
 
     QVector<PathCmd> cmds;
     for (const QVector<QPointF> &run : runs) {
-        QVector<PathCmd> part = Curve::fitFreehand(run, opt.smoothness);
+        QVector<PathCmd> part = Curve::fitFreehand(run, fit.smoothness);
         if (part.isEmpty())
             continue;
         if (cmds.isEmpty()) {
@@ -503,6 +503,46 @@ QImage reduce(const QImage &img, const Options &opt)
     return work;
 }
 
+QVector<PathCmd> traceRegion(int w, int h, const QVector<QPoint> &pixels,
+                             const std::function<bool(int, int)> &inside, const Fit &fit)
+{
+    if (w <= 0 || h <= 0 || pixels.isEmpty() || !inside)
+        return {};
+
+    // One directed edge per side of a region pixel that faces something else,
+    // wound inside-on-the-right.
+    Loops loops(w, h);
+    for (const QPoint &p : pixels) {
+        const int x = p.x(), y = p.y();
+        if (!inside(x, y - 1))
+            loops.addEdge(QPoint(x, y), QPoint(x + 1, y));
+        if (!inside(x + 1, y))
+            loops.addEdge(QPoint(x + 1, y), QPoint(x + 1, y + 1));
+        if (!inside(x, y + 1))
+            loops.addEdge(QPoint(x + 1, y + 1), QPoint(x, y + 1));
+        if (!inside(x - 1, y))
+            loops.addEdge(QPoint(x, y + 1), QPoint(x, y));
+    }
+
+    QVector<PathCmd> out;
+    for (QVector<QPointF> loop : loops.chain()) {
+        loop = simplifyPolygon(dropCollinear(loop), fit.tolerance);
+        if (loop.size() < 3)
+            continue;
+        // Through the Pencil's own fitter, which is why a traced edge is a
+        // curve with editable nodes rather than a polyline — broken at the
+        // corners, so a right angle stays one.
+        QVector<PathCmd> cmds = fitRing(loop, fit);
+        if (cmds.size() < 2)
+            continue;
+        PathCmd z;
+        z.k = 'Z';
+        cmds.push_back(z);
+        out += cmds;
+    }
+    return out;
+}
+
 QVector<Region> regions(const QImage &img, const Options &opt)
 {
     const QImage flat = reduce(img, opt);
@@ -553,43 +593,20 @@ QVector<Region> regions(const QImage &img, const Options &opt)
             if (qint64(pixels.size()) < floor)
                 continue;
 
-            // One directed edge per side of a component pixel that faces
-            // something else, wound inside-on-the-right.
-            Loops loops(w, h);
             const auto mine = [&label, id, w, h](int x, int y) {
                 return x >= 0 && y >= 0 && x < w && y < h && label.at(y * w + x) == id;
             };
-            for (const QPoint &p : pixels) {
-                const int x = p.x(), y = p.y();
-                if (!mine(x, y - 1))
-                    loops.addEdge(QPoint(x, y), QPoint(x + 1, y));
-                if (!mine(x + 1, y))
-                    loops.addEdge(QPoint(x + 1, y), QPoint(x + 1, y + 1));
-                if (!mine(x, y + 1))
-                    loops.addEdge(QPoint(x + 1, y + 1), QPoint(x, y + 1));
-                if (!mine(x - 1, y))
-                    loops.addEdge(QPoint(x, y + 1), QPoint(x, y));
-            }
 
             Region region;
             region.colour = QColor(want);
             region.area = pixels.size();
-            const qreal tol = 0.25 + opt.simplify / 100.0 * 2.5;
-            for (QVector<QPointF> loop : loops.chain()) {
-                loop = simplifyPolygon(dropCollinear(loop), tol);
-                if (loop.size() < 3)
-                    continue;
-                // Through the Pencil's own fitter, which is why a traced edge
-                // is a curve with editable nodes rather than a polyline —
-                // broken at the corners, so a right angle stays one.
-                QVector<PathCmd> cmds = fitRing(loop, opt);
-                if (cmds.size() < 2)
-                    continue;
-                PathCmd z;
-                z.k = 'Z';
-                cmds.push_back(z);
-                region.cmds += cmds;
-            }
+            // Steps 2 to 4, shared with §7.13's Flood: the Simplify slider's
+            // ends are chosen here and nowhere else.
+            Fit fit;
+            fit.tolerance = 0.25 + opt.simplify / 100.0 * 2.5;
+            fit.smoothness = opt.smoothness;
+            fit.cornerAngle = opt.cornerAngle;
+            region.cmds = traceRegion(w, h, pixels, mine, fit);
             if (!region.cmds.isEmpty())
                 out.push_back(region);
         }

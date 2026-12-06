@@ -599,6 +599,15 @@ private:
     /** Which category the Brush row's gallery is showing. */
     QString m_brushCategory = QStringLiteral("Natural Media");
 
+    /** §7.13's Flood row. Its own function because **eight of its nine labels
+     *  are labels another row carries** — Fill, Opacity, Sample, Select on
+     *  Create, Clean Curves — and every one of them means something else over
+     *  there: the flood's Opacity is the next flood's fill, not the selection's.
+     *  Scoping by row is the only thing that keeps those apart, and the Scale
+     *  collision §13.11 cost us is why that is stated rather than assumed. */
+    void wireFloodRow(const QString &rowTool);
+    void syncFloodRow();
+
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen
      *  whenever a blend is selected, whatever tool that is. */

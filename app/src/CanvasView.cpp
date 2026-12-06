@@ -383,6 +383,7 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("pen"), Mode::Pen},
         {QStringLiteral("b-spline"), Mode::Pen},
         {QStringLiteral("fill"), Mode::Fill},
+        {QStringLiteral("flood"), Mode::Flood},
         {QStringLiteral("colour-picker"), Mode::Picker},
         {QStringLiteral("artistic-text"), Mode::Text},
         {QStringLiteral("frame-text"), Mode::Text},
@@ -410,6 +411,7 @@ void CanvasView::setTool(const QString &toolId)
         break;
     case Mode::Zoom:
     case Mode::Picker:
+    case Mode::Flood:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Shape:
@@ -1642,6 +1644,12 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
                 m_editor->setFill(p);
             hint(QStringLiteral("Colour Picker — picked %1").arg(picked.name()));
         }
+        return;
+    }
+
+    if (m_mode == Mode::Flood) {
+        if (!floodAt(doc))
+            hint(QStringLiteral("Flood — nothing to flood at that point"));
         return;
     }
 
@@ -3191,6 +3199,32 @@ void CanvasView::nodeClean(qreal percent)
     });
     m_nodeSel.clear();
     hint(QStringLiteral("Clean Curves — %1 nodes to %2").arg(before).arg(nodeCount()));
+}
+
+int CanvasView::floodAt(QPointF docPoint)
+{
+    // The whole of §7.13 in one expression: the row's settings, the row's Fill
+    // swatch and the Line panel's style. The canvas supplies *where*, and
+    // nothing else — which is why this is testable without a mouse.
+    const Node flood = Flood::at(m_editor->doc(), docPoint, m_fill, m_stroke, m_flood);
+    if (flood.cmds.isEmpty())
+        return 0;
+    const int id = m_editor->addFlood(flood, m_flood.selectOnCreate);
+    if (!id)
+        return 0;
+    update();
+    hint(QStringLiteral("Flood — %1 node(s) at feature size %2 px")
+                 .arg(Curve::anchorCount(Curve::fromCmds(flood.cmds)))
+                 .arg(m_flood.featureSize));
+    return id;
+}
+
+void CanvasView::floodClean()
+{
+    // nodeClean's dial is 0–100 over six document pixels of tolerance, so this
+    // is the conversion and not a second opinion about how much to clean: the
+    // Feature Size the flood was measured at is the tolerance it is tidied to.
+    nodeClean(qBound(0.0, m_flood.featureSize / 6.0 * 100.0, 100.0));
 }
 
 void CanvasView::nodeSelectAll()

@@ -3,6 +3,7 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Editor.h"
+#include "render/Flood.h"
 #include "render/Handles.h"
 #include "render/Snapping.h"
 #include "render/Viewport.h"
@@ -359,6 +360,28 @@ public:
      *  implementation either way. */
     void runObjectBarCommand(const QString &label, Qt::KeyboardModifiers mods = {});
 
+    // --------------------------------------------------------- the flood ---
+
+    /** §7.13's settings, as the Flood tool's own — the same division the shape
+     *  tools draw between the row's fill colour and the selection: these decide
+     *  what the *next* click floods, and the shape it makes is an ordinary
+     *  object from the moment it exists. */
+    void setFloodOptions(const Flood::Options &o) { m_flood = o; }
+    Flood::Options floodOptions() const { return m_flood; }
+
+    /** One flood at @a docPoint with the current settings and the current Fill
+     *  swatch: the new object's id, or 0 when there was nothing to flood there.
+     *
+     *  Public because the row's own Clean Curves and the test both need to
+     *  flood without manufacturing a mouse event, and because a click is the
+     *  only caller that should have to know where the pointer was. */
+    int floodAt(QPointF docPoint);
+
+    /** §7.13 #9's Clean Curves. The flood's Feature Size *is* the tolerance, so
+     *  the button has no second dial — and the command underneath it is the
+     *  Node tool's own `nodeClean`, not a second simplifier. */
+    void floodClean();
+
     // --------------------------------------------------------- the blend ---
 
     /** §7.21's settings, as the Blend tool's defaults — what the *next* blend
@@ -443,7 +466,7 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend, Brush
+        Text, Picture, Crop, Camera, Blend, Brush, Flood
     };
     enum class Drag {
         None,
@@ -634,6 +657,7 @@ private:
     qreal m_brushWidth = 8 * 96.0 / 72.0; // §7.16 #4's default, 8pt in document px
     qreal m_brushOpacity = 1.0;           // §7.16 #5, 0–1
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
+    Flood::Options m_flood;  // the Flood tool's settings; see setFloodOptions
     int m_blendFrom = 0;     // the object a blend drag started on
     int m_warpNode = 0;      // §H: the object whose warp is being dragged
     int m_warpIndex = -1;    // which control point, or 0 for the orbit grip

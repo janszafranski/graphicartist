@@ -169,6 +169,7 @@ set(APP_SOURCES
     src/render/Arrows.h src/render/Arrows.cpp
     src/render/Handles.h src/render/Handles.cpp
     src/render/Snapping.h src/render/Snapping.cpp
+    src/render/Flood.h src/render/Flood.cpp
     src/io/Zip.h src/io/Zip.cpp
     src/io/Jai.h src/io/Jai.cpp
     src/io/Recovery.h src/io/Recovery.cpp
