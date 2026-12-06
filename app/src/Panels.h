@@ -91,6 +91,14 @@ private:
     // The one rule for where a colour goes: the front swatch of the pair, or
     // both when they are linked.
     void applyPaint(const Doc::Paint &p);
+    /** `applyPaint` for a §7.14 bitmap cell, which cannot go through it: the
+     *  pixels have to enter the asset store in the same undo entry as the
+     *  paint (FORMATS §13.13). */
+    void applyBitmapPaint(const Doc::Paint &p);
+    /** The pixels behind a §7.14 bitmap fill, for the swatches that have to
+     *  draw one and no document to resolve it with. Null for every other kind
+     *  of paint, which draws itself. */
+    QImage bitmapPreview(const Doc::Paint &p) const;
     void noteRecent(const QColor &c);
     void rebuildSwatchGrid();
     void rebuildMyPalette();
@@ -126,6 +134,10 @@ private:
      *  field and not `m_palette`, so switching back to Solid returns to the
      *  palette that was up rather than to a pattern category's name. */
     QString m_patternCategory = QStringLiteral("Hatch");
+    /** And the same for §7.14's two pixel fills, for the same reason: one
+     *  drop-down, four meanings, each remembering where it was. */
+    QString m_bitmapCategory = QStringLiteral("Paper");
+    QString m_plasmaCategory = QStringLiteral("Cloud");
     QVector<QColor> m_recent;
     QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
     QColor m_picked = QColor(0x3f, 0x8e, 0xf0);

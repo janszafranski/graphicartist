@@ -2284,8 +2284,9 @@ void Editor::setFillPattern(const Doc::Pattern &tile)
 }
 
 namespace {
-/** The four knobs share this: only a paint that is already a pattern has one
- *  to turn, and the merge key gives a spin box's whole drag one undo entry. */
+/** The pattern-only knobs share this: only a paint that is already a pattern
+ *  has one to turn, and the merge key gives a spin box's whole drag one undo
+ *  entry. */
 void tweakPattern(Node &n, const std::function<void(Doc::Pattern &)> &fn)
 {
     if (!n.fill.isPattern())
@@ -2295,11 +2296,110 @@ void tweakPattern(Node &n, const std::function<void(Doc::Pattern &)> &fn)
 }
 } // namespace
 
-void Editor::setFillPatternScale(qreal scale)
+void Editor::setFillScale(qreal scale)
 {
     const qreal v = qBound(0.01, scale, 10.0);
-    styleSelection(tr("Pattern scale"), QStringLiteral("pattern-scale"), [v](Node &n) {
-        tweakPattern(n, [v](Doc::Pattern &p) { p.scale = v; });
+    styleSelection(tr("Fill scale"), QStringLiteral("fill-scale"), [v](Node &n) {
+        // One control, three kinds. Written out rather than pushed behind a
+        // pointer-to-member, because the three fields are on three different
+        // structs and a shared accessor would be a fourth thing to keep in step.
+        switch (n.fill.kind) {
+        case Paint::Pattern:
+            n.fill.pat.scale = v;
+            break;
+        case Paint::Bitmap:
+            n.fill.bmp.scale = v;
+            break;
+        case Paint::Plasma:
+            n.fill.plas.scale = v;
+            break;
+        default:
+            break;
+        }
+    });
+}
+
+void Editor::setFillRotation(qreal degrees)
+{
+    const qreal v = qBound(-180.0, degrees, 180.0);
+    styleSelection(tr("Fill rotation"), QStringLiteral("fill-rotation"), [v](Node &n) {
+        // Not a plasma: §7.14 #10's Notes cell says bitmap and vector only,
+        // and a field with no preferred direction has nothing to turn.
+        if (n.fill.isPattern())
+            n.fill.pat.rotation = v;
+        else if (n.fill.isBitmap())
+            n.fill.bmp.rotation = v;
+    });
+}
+
+/** The shared half of the two bitmap setters: store the pixels if they are not
+ *  in the document already, then write the paint @a assign makes.
+ *
+ *  Both halves are in **one** `apply()` and so in one undo entry, because they
+ *  are not separable: a paint naming an asset the document has not got draws
+ *  grey, and an asset nothing references is dropped by `collectAssets()` on the
+ *  next save (FORMATS §13.13). */
+void Editor::applyBitmap(const QString &what, const Doc::Bitmap &image, const QImage &pixels,
+                         const std::function<void(Node &, const Doc::Bitmap &)> &assign)
+{
+    Doc::Bitmap bmp = image;
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    std::function<void(Node &)> walk = [&](Node &n) {
+        // A group carries no paint of its own, the same as every other styling
+        // edit (`styleSelection`). Not written through that one because the
+        // pixels have to be stored inside the *same* entry as the paint, and it
+        // hands out a node and not the document.
+        if (n.type == NodeType::Group) {
+            for (Node &c : n.children)
+                walk(c);
+            return;
+        }
+        assign(n, bmp);
+    };
+    apply(what, QString(), [&](Document &d, QVector<int> &) {
+        if (bmp.asset.isEmpty() || !d.assets.contains(bmp.asset)) {
+            if (pixels.isNull())
+                return; // nothing to store and nothing to point at
+            // Content-addressed, so the same texture on twenty objects is one
+            // asset and reapplying it is free (§16.2).
+            bmp.asset = Raster::storeImage(&d, pixels);
+            bmp.pixelSize = pixels.size();
+            bmp.dpi = 96;
+        }
+        for (int id : ids) {
+            if (Node *n = find(d, id))
+                walk(*n);
+        }
+    });
+}
+
+void Editor::setFillBitmap(const Doc::Bitmap &image, const QImage &pixels)
+{
+    applyBitmap(tr("Bitmap fill"), image, pixels,
+                [](Node &n, const Doc::Bitmap &bmp) { n.fill = n.fill.asBitmap(bmp); });
+}
+
+void Editor::setStrokeBitmap(const Doc::Bitmap &image, const QImage &pixels)
+{
+    applyBitmap(tr("Bitmap line"), image, pixels, [](Node &n, const Doc::Bitmap &bmp) {
+        n.stroke.paint = n.stroke.paint.asBitmap(bmp);
+    });
+}
+
+void Editor::setFillPlasma(const Doc::Paint &plasma)
+{
+    if (!plasma.isPlasma())
+        return;
+    styleSelection(tr("Plasma fill"), QString(), [&plasma](Node &n) {
+        Paint out = n.fill.asPlasma(plasma.plas);
+        // The preset's ramp wins over the object's: picking "Ember" out of the
+        // gallery and getting the object's old blue would make the gallery a
+        // list of twelve identical cells.
+        out.stops = plasma.stops;
+        out.colour = plasma.colour;
+        n.fill = out;
     });
 }
 
@@ -2308,14 +2408,6 @@ void Editor::setFillPatternSpacing(qreal spacing)
     const qreal v = qBound(0.01, spacing, 10.0);
     styleSelection(tr("Pattern spacing"), QStringLiteral("pattern-spacing"), [v](Node &n) {
         tweakPattern(n, [v](Doc::Pattern &p) { p.spacing = v; });
-    });
-}
-
-void Editor::setFillPatternRotation(qreal degrees)
-{
-    const qreal v = qBound(-180.0, degrees, 180.0);
-    styleSelection(tr("Pattern rotation"), QStringLiteral("pattern-rotation"), [v](Node &n) {
-        tweakPattern(n, [v](Doc::Pattern &p) { p.rotation = v; });
     });
 }
 

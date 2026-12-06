@@ -42,6 +42,15 @@ build, and a build step should not need a package manager.
 - `spec/`, `app/resources/` — generated from `docs/UI-SPEC.md` and
   `docs/DESIGN-TOKENS.md`.
 - `app/src/` — written for this project.
+- The **bitmap fill textures** of §7.14 (paper, fabric, stone, metal) are
+  *generators* in `app/src/doc/Textures.cpp`, not images: code that computes
+  its pixels from a seed, not a file somebody drew. So there is nothing to list
+  here and nothing shipped — which is the point. A gallery of bitmap textures
+  is the one §D feature that would otherwise have wanted a pile of artwork of
+  unknown provenance, and `docs/CLEAN-ROOM.md`'s rule landed in our favour
+  again: the guide shows a gallery (g. 105) and names no list, so there is a
+  shape of a feature to match and no artwork to copy. The same is true of the
+  plasma presets, which are a seed and a ramp each.
 
 No artwork, string, metric or line of code here comes from Serif or from any
 other product. See `docs/CLEAN-ROOM.md`.

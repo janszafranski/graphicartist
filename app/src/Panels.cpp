@@ -11,6 +11,7 @@
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
 #include "doc/Patterns.h"
+#include "doc/Textures.h"
 #include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "doc/Stencils.h"
@@ -252,6 +253,51 @@ QStringList Panels::inertLabels(const QString &panel) const
     return out;
 }
 
+void Panels::applyBitmapPaint(const Paint &p)
+{
+    // The one gallery cell that is not simply a paint to hand over. Its pixels
+    // have to enter the asset store in the *same* undo entry as the paint, so
+    // this goes through the Editor's own pair of setters rather than through
+    // applyPaint (FORMATS §13.13) — but it follows applyPaint's rule about
+    // where a pick lands, because a cell in this grid means the same thing
+    // whichever category is up. A cell from the Document category already has
+    // its asset and brings no pixels, which is the point of a key.
+    const QImage pixels = Textures::pixels(p.bmp.name);
+    const bool toFill = m_fillActive || m_linked;
+    const bool toLine = !m_fillActive || m_linked;
+    if (toFill) {
+        m_editor->setFillBitmap(p.bmp, pixels);
+        // The canvas's own default style follows a pick, so the next shape
+        // drawn wears what was just chosen — but only once the asset is really
+        // in the document. A default pointing at an asset nothing holds would
+        // draw the fallback grey, which is worse than leaving the default be.
+        if (const Doc::Node *n = m_editor->firstSelected(); n && n->fill.isBitmap())
+            m_canvas->setFillPaint(n->fill);
+    }
+    if (toLine) {
+        m_editor->setStrokeBitmap(p.bmp, pixels);
+        if (const Doc::Node *n = m_editor->firstSelected(); n && n->stroke.paint.isBitmap()) {
+            Stroke s = m_canvas->strokeStyle();
+            s.paint = n->stroke.paint;
+            m_canvas->setStrokeStyle(s);
+        }
+    }
+    sync();
+    if (m_editor->selection().isEmpty()) {
+        hint(tr("Bitmap fill — select an object first; the pixels enter the drawing with "
+                "the fill"));
+        return;
+    }
+    hint(tr("Bitmap fill — \"%1\"; Scale and Rotation are on the Fill row").arg(p.bmp.name));
+}
+
+QImage Panels::bitmapPreview(const Paint &p) const
+{
+    if (!p.isBitmap())
+        return QImage();
+    return Textures::pixelsFor(m_editor->doc(), p.bmp);
+}
+
 void Panels::applyPaint(const Paint &p)
 {
     // One rule for where a colour lands: the front swatch of the pair, or both
@@ -324,11 +370,42 @@ void Panels::rebuildSwatchGrid()
         }
         return;
     }
+    if (m_swatchCategory == QLatin1String("Bitmap")) {
+        // §7.14's bitmap textures. The cells carry a *preview image* as well as
+        // a paint, because a bitmap fill's pixels live in the document and a
+        // built-in has not entered one yet (FORMATS §13.13) — picking the cell
+        // is what puts them there.
+        QVector<Paint> cells;
+        QVector<QImage> previews;
+        for (const Doc::Bitmap &b :
+             Textures::forCategory(m_editor->doc(), m_bitmapCategory)) {
+            cells.push_back(Textures::paintFor(b));
+            previews.push_back(Textures::pixelsFor(m_editor->doc(), b));
+        }
+        grid->setPaints(cells, previews);
+        if (cells.isEmpty()) {
+            hint(tr("Swatch — no bitmap fills or pictures in this drawing yet; the four "
+                    "texture categories are beside Document"));
+        }
+        return;
+    }
+    if (m_swatchCategory == QLatin1String("Plasma")) {
+        // A plasma carries its whole field in the paint, so unlike the bitmaps
+        // above these cells render themselves with nothing else in hand — the
+        // same way a pattern's do.
+        QVector<Paint> cells;
+        for (const Paint &p :
+             Textures::plasmasForCategory(m_editor->doc(), m_plasmaCategory)) {
+            cells.push_back(Textures::plasmaSwatch(p, 18));
+        }
+        grid->setPaints(cells);
+        if (cells.isEmpty())
+            hint(tr("Swatch — no plasma fills in this drawing yet"));
+        return;
+    }
     if (m_swatchCategory != QLatin1String("Solid")) {
-        // Bitmap and Plasma fills are not implemented, so the category shows
-        // nothing rather than showing solids under a false label.
         grid->setPaints({});
-        hint(tr("Swatch — %1 fills are not implemented yet (FEATURE-PARITY §D)")
+        hint(tr("Swatch — \"%1\" is not a fill category this build has")
                      .arg(m_swatchCategory));
         return;
     }
@@ -348,14 +425,30 @@ void Panels::fillSwatchPalettes()
             control(QStringLiteral("Swatch"), QStringLiteral("Palette")));
     if (!box)
         return;
-    const bool vector = m_swatchCategory == QLatin1String("Vector");
+    // One drop-down, four meanings — whichever the Category radio is on. The
+    // three texture categories each bring their own library's categories;
+    // Solid and Gradient share the colour palettes.
+    QStringList items;
+    QString current;
+    if (m_swatchCategory == QLatin1String("Vector")) {
+        items = Patterns::panelCategories();
+        current = m_patternCategory;
+    } else if (m_swatchCategory == QLatin1String("Bitmap")) {
+        items = Textures::categories();
+        current = m_bitmapCategory;
+    } else if (m_swatchCategory == QLatin1String("Plasma")) {
+        items = Textures::plasmaCategories();
+        current = m_plasmaCategory;
+    } else {
+        items = Palettes::names() << QStringLiteral("My Palette");
+        current = m_palette;
+    }
     // Blocked, because clear() emits currentTextChanged and would otherwise
     // write the first item back over the selection being restored.
     const QSignalBlocker quiet(box);
     box->clear();
-    box->addItems(vector ? Patterns::panelCategories()
-                         : (Palettes::names() << QStringLiteral("My Palette")));
-    box->setCurrentText(vector ? m_patternCategory : m_palette);
+    box->addItems(items);
+    box->setCurrentText(current);
 }
 
 void Panels::rebuildMyPalette()
@@ -710,6 +803,10 @@ void Panels::wire(const QString &panel, QWidget *body)
                 // returns to what each was showing.
                 if (m_swatchCategory == QLatin1String("Vector"))
                     m_patternCategory = name;
+                else if (m_swatchCategory == QLatin1String("Bitmap"))
+                    m_bitmapCategory = name;
+                else if (m_swatchCategory == QLatin1String("Plasma"))
+                    m_plasmaCategory = name;
                 else
                     m_palette = name;
                 rebuildSwatchGrid();
@@ -732,7 +829,26 @@ void Panels::wire(const QString &panel, QWidget *body)
         if (auto *grid = qobject_cast<PaintGrid *>(
                     control(panel, QStringLiteral("Swatch grid")))) {
             claim(panel, QStringLiteral("Swatch grid"));
-            connect(grid, &PaintGrid::picked, this, [this](const Paint &p) { applyPaint(p); });
+            connect(grid, &PaintGrid::picked, this, [this](const Paint &p) {
+                if (p.isBitmap()) {
+                    applyBitmapPaint(p);
+                    return;
+                }
+                if (p.isPlasma()) {
+                    // The gallery cell's scale is the *cell's* (one repeat to
+                    // 18px) and has no business on the page, so the preset goes
+                    // on at document scale. Past that a plasma is an ordinary
+                    // paint — it carries its whole field — so it goes through
+                    // the one place that knows about the Line/Fill pair.
+                    Paint field = p;
+                    field.plas.scale = 1.0;
+                    applyPaint(field);
+                    hint(tr("Plasma fill — \"%1\"; Scale is on the Fill row")
+                                 .arg(p.plas.name));
+                    return;
+                }
+                applyPaint(p);
+            });
         }
         onPick("Add / Delete / Rename", "Add", [this] {
             if (m_swatchCategory == QLatin1String("Vector")) {
@@ -747,6 +863,24 @@ void Panels::wire(const QString &panel, QWidget *body)
                 fillSwatchPalettes();
                 rebuildSwatchGrid();
                 hint(tr("My Patterns — \"%1\" added from the selection").arg(name));
+                return;
+            }
+            if (m_swatchCategory == QLatin1String("Bitmap")) {
+                // There is no My Bitmaps to add to, and adding the fallback
+                // *colour* of a bitmap fill to My Palette — which is what
+                // falling through here would do — is a grey swatch nobody
+                // asked for. The way an image of your own becomes a fill is to
+                // place it (`Insert ▸ Picture…`) and take it out of the
+                // Document category, which is what referencing an asset by key
+                // buys (FORMATS §13.13).
+                hint(tr("Add Bitmap — place a picture on the page and it appears in the "
+                        "Document category"));
+                return;
+            }
+            if (m_swatchCategory == QLatin1String("Plasma")) {
+                hint(tr("Add Plasma — the twelve presets are the library; a plasma of your "
+                        "own is one of them with the Fill row's Scale and the Colour "
+                        "panel's stops moved"));
                 return;
             }
             const Paint active = m_fillActive ? m_canvas->fillPaint()
@@ -772,6 +906,14 @@ void Panels::wire(const QString &panel, QWidget *body)
                 m_editor->deletePattern(name);
                 rebuildSwatchGrid();
                 hint(tr("My Patterns — \"%1\" deleted").arg(name));
+                return;
+            }
+            if (m_swatchCategory == QLatin1String("Bitmap")
+                || m_swatchCategory == QLatin1String("Plasma")) {
+                // Nothing of yours to delete, and deleting a *built-in* is not
+                // what this button means anywhere else in the application.
+                hint(tr("Delete — the %1 categories are a library, not a list of yours")
+                             .arg(m_swatchCategory));
                 return;
             }
             if (m_mine.isEmpty())
@@ -1248,9 +1390,13 @@ void Panels::wire(const QString &panel, QWidget *body)
         for (const char *member : {"Gradient", "Bitmap"}) {
             const QString name = QString::fromUtf8(member);
             onPick("Category", member, [this, name] {
-                if (name == QLatin1String("Bitmap"))
+                if (name == QLatin1String("Bitmap")) {
+                    // Not the same thing as §7.14's bitmap *fill*, which is in:
+                    // this is an alpha field over the object, and the fill
+                    // supplies nothing towards it (FORMATS §13.2).
                     hint(tr("Transparency — bitmap transparency is not implemented yet "
-                            "(FEATURE-PARITY §D)"));
+                            "(FORMATS §13.2); §7.14's bitmap fill is a different thing"));
+                }
             });
         }
     }
@@ -2145,7 +2291,11 @@ void Panels::sync()
             continue;
         if (auto *pair = qobject_cast<SwatchPair *>(
                     control(panel, QStringLiteral("Line / Fill swatch pair")))) {
-            pair->setPaints(fill, stroke.paint);
+            // A bitmap fill cannot draw itself in a widget — its pixels are in
+            // the document (FORMATS §13.13) — so the panel, which has the
+            // document, resolves them on its behalf.
+            pair->setPaints(fill, stroke.paint, bitmapPreview(fill),
+                            bitmapPreview(stroke.paint));
             pair->setFillActive(m_fillActive);
         }
     }
@@ -2158,9 +2308,20 @@ void Panels::sync()
     // of the palette that claims to list what the drawing uses, until you
     // switched palettes and back. A fixed palette ("Greys") owes the document
     // nothing and is deliberately left alone.
+    // The same goes for the three texture libraries' own `Document` category,
+    // which is computed from the drawing for the same reason and would
+    // otherwise go on claiming the drawing has no bitmap fills in it until the
+    // category was switched away and back.
+    const QString textureCategory = m_swatchCategory == QLatin1String("Vector")
+            ? m_patternCategory
+            : (m_swatchCategory == QLatin1String("Bitmap")
+                       ? m_bitmapCategory
+                       : (m_swatchCategory == QLatin1String("Plasma") ? m_plasmaCategory
+                                                                     : QString()));
+    const bool computedTexture = textureCategory == QLatin1String("Document");
     if (m_wired.contains(QStringLiteral("Swatch"))
         && (m_palette == QLatin1String("Document Palette")
-            || m_swatchCategory == QLatin1String("Gradient")))
+            || m_swatchCategory == QLatin1String("Gradient") || computedTexture))
         rebuildSwatchGrid();
 
     if (m_wired.contains(QStringLiteral("Colour"))) {

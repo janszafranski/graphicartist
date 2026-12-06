@@ -26,6 +26,8 @@
 // still reports a clean 120 × 80 in the Transform fields.
 namespace Doc {
 
+struct Document;
+
 enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group };
 
 QString nodeTypeName(NodeType t);
@@ -146,18 +148,136 @@ struct Pattern
     QVector<PatternElement> placed() const;
 };
 
+/** §7.14's Bitmap fill: an image the paint **references**, plus #8's Scale and
+ *  #10's Rotation (FORMATS §13.13).
+ *
+ *  The opposite arrangement from §13.11's pattern, and the reason §13.11 gives
+ *  for carrying a tile is what decides it. What made a tile travel was that
+ *  every one of its knobs rewrites the thing being carried — #11's Recolour
+ *  reinterprets the tile's own geometry — so a shared definition would have
+ *  been copied on the first edit anyway. A Scale knob does not rewrite a
+ *  photograph. So a bitmap splits where it already wants to: the pixels go
+ *  into `Document::assets`, where a picture node's pixels already go and are
+ *  already content-addressed (§16.2), and the paint carries the key and the
+ *  two knobs. One decode serves a photograph used as a fill and as a picture.
+ *
+ *  The cost is stated rather than hidden. `Paint::brush()` takes a
+ *  `const Document *` to resolve one — the shape `Raster::source(d, pic)` and
+ *  `Scene::paintedBounds(n, d)` already have — and degrades to the paint's
+ *  `colour` without it, which is the same fallback a reader that does not
+ *  understand bitmap fills gets. */
+struct Bitmap
+{
+    /** The gallery entry this came from, for the panel to show. A label, like
+     *  `Pattern::name` — nothing resolves it. */
+    QString name;
+    QString category;
+
+    /** Key into `Document::assets`. Empty is a bitmap fill with no pixels, and
+     *  it paints as the fallback colour rather than as nothing. */
+    QString asset;
+
+    /** The asset's own dimensions and resolution, so the tile's extent is
+     *  answerable **without decoding it** — which is what lets `pitch()`, the
+     *  `.jai` writer and the SVG writer work from a paint alone. */
+    QSize pixelSize = QSize(128, 128);
+    qreal dpi = 96;
+
+    qreal scale = 1.0;  // §7.14 #8, 0.01–10 (the spec's 1–1000%)
+    qreal rotation = 0; // §7.14 #10, degrees
+
+    bool operator==(const Bitmap &o) const;
+    bool operator!=(const Bitmap &o) const { return !(*this == o); }
+
+    /** The pitch one copy repeats at, in document units: the pixels at their
+     *  own dpi, taken through `scale`. */
+    QSizeF pitch() const;
+
+    /** The pixels out of @a d's asset store, with @a alpha folded in. Null when
+     *  there is no document, no asset or nothing that decodes — all three of
+     *  which `brush()` answers with the fallback colour.
+     *
+     *  No `pixelsPerUnit`: the brush holds the image at its own resolution and
+     *  the painter's matrix scales it, so a bitmap fill is as right at 800% as
+     *  the image itself is (FORMATS §13.12). */
+    QImage image(const Document *d, qreal alpha = 1.0) const;
+};
+
+/** §7.14's Plasma fill: a procedural noise field, coloured through the paint's
+ *  own ramp (FORMATS §13.14).
+ *
+ *  Two rules carry the whole type. It is **deterministic from `seed`** — the
+ *  rule `Doc::BrushDef::seed` follows, and for the same reason: a fill that
+ *  re-rolled on repaint would be a flicker and not a texture. And the noise is
+ *  **periodic**, so the field tiles seamlessly at `pitch()`; that is what lets
+ *  one `QBrush` paint it exactly as a pattern's tile is painted, instead of a
+ *  per-object render that the canvas, the printer and three exporters would
+ *  each need their own copy of.
+ *
+ *  The colours are `Paint::stops` and not a list of this type's own. A plasma
+ *  *is* a ramp that a noise field indexes, so the file format's `stops` array,
+ *  `rampStops()` and everything that already edits a gradient's colours all
+ *  mean the right thing with no second mechanism to keep in step — the same
+ *  decision §13.2 made about transparency. */
+struct Plasma
+{
+    QString name;
+    QString category;
+
+    /** The field is this and nothing else random. */
+    quint32 seed = 1;
+
+    qreal scale = 1.0; // §7.14 #8; #10's Rotation is bitmap/vector only
+
+    /** The tile's extent in document units at scale 1. Large, because a plasma
+     *  is meant to read as a field and not as a motif. */
+    QSizeF tile = QSizeF(192, 192);
+
+    /** How many octaves of noise are summed and how fast they fall off — what
+     *  makes one preset a cloud and another a marble. */
+    int octaves = 4;
+    qreal roughness = 0.5;
+
+    /** Fold the field about its middle before the ramp is indexed, which is
+     *  what turns a cloud into veining. */
+    bool ridged = false;
+
+    bool operator==(const Plasma &o) const;
+    bool operator!=(const Plasma &o) const { return !(*this == o); }
+
+    /** The pitch one copy repeats at, in document units. */
+    QSizeF pitch() const;
+
+    /** The field's value in 0–1 at @a u, @a v in 0–1 across the tile. Periodic
+     *  in both, which is what makes the tile seamless; exposed because that is
+     *  the property worth asserting. */
+    qreal at(qreal u, qreal v) const;
+
+    /** The field rendered at @a pixelsPerUnit device pixels per document unit,
+     *  coloured through @a ramp with @a alpha folded in.
+     *
+     *  Unlike a bitmap this *does* read `pixelsPerUnit`: there is no source
+     *  resolution to be faithful to, so the field is evaluated at whatever
+     *  resolution it is about to be drawn at (FORMATS §13.12). */
+    QImage image(qreal pixelsPerUnit, const QVector<Stop> &ramp, qreal alpha = 1.0) const;
+};
+
 struct Paint
 {
     // Order matters: everything from Linear up is a gradient, which isGradient()
-    // relies on and the file format does not — it writes names. Pattern sits
-    // below Linear for exactly that reason — it is a fill, not a ramp.
-    enum Kind { None, Solid, Pattern, Linear, Radial, Elliptical, Conical };
+    // relies on and the file format does not — it writes names. Pattern,
+    // Bitmap and Plasma sit below Linear for exactly that reason — they are
+    // fills, not ramps. A plasma uses `stops` all the same, which is why
+    // isGradient() has to be the position in this list and not "has stops".
+    enum Kind { None, Solid, Pattern, Bitmap, Plasma, Linear, Radial, Elliptical, Conical };
 
     Kind kind = Solid;
     QColor colour = QColor(0x3f, 0x8e, 0xf0); // Solid
     qreal alpha = 1.0;                        // multiplies the whole paint
-    QVector<Stop> stops;                      // a gradient has two or more
+    QVector<Stop> stops;                      // a gradient has two or more; so has a plasma
     Doc::Pattern pat;                         // the tile, when kind == Pattern
+    Doc::Bitmap bmp;                          // the asset key, when kind == Bitmap
+    Doc::Plasma plas;                         // the field, when kind == Plasma
 
     // The gradient's axis in **bounding-box units**: (0,0) is the top-left of
     // the object's own local bounds and (1,1) the bottom-right. Storing it that
@@ -173,6 +293,14 @@ struct Paint
 
     bool isGradient() const { return kind >= Linear; }
     bool isPattern() const { return kind == Pattern; }
+    bool isBitmap() const { return kind == Bitmap; }
+    bool isPlasma() const { return kind == Plasma; }
+
+    /** The three fills that are neither a flat colour nor a ramp, and the set
+     *  §7.14 #8's Scale applies to. #10's Rotation is the first two of them —
+     *  the spec's own Notes cells say which, and the Fill row reads them from
+     *  here rather than naming the kinds again. */
+    bool isTextured() const { return kind == Pattern || kind == Bitmap || kind == Plasma; }
 
     bool operator==(const Paint &o) const;
     bool operator!=(const Paint &o) const { return !(*this == o); }
@@ -187,6 +315,14 @@ struct Paint
 
     /** A vector pattern fill of @a tile, keeping @a tile's own ink and paper. */
     static Paint pattern(const Doc::Pattern &tile);
+
+    /** A bitmap fill of @a image, with @a fallback as the colour everything
+     *  that cannot resolve the asset shows instead. */
+    static Paint bitmap(const Doc::Bitmap &image, const QColor &fallback = Qt::lightGray);
+
+    /** A plasma fill of @a field between @a a and @a b — a two-stop ramp, the
+     *  same shape `gradient()` builds, because a plasma's colours *are* stops. */
+    static Paint plasma(const Doc::Plasma &field, const QColor &a, const QColor &b);
 
     /** A two-stop gradient of @a kind between @a a and @a b, with the axis the
      *  spec's automatic gradients use for that kind. */
@@ -205,6 +341,25 @@ struct Paint
      *  the object and not about the tile. */
     Paint asPattern(const Doc::Pattern &tile) const;
 
+    /** The same idea again for §7.14's Bitmap type: @a image applied to this
+     *  paint, keeping the Scale and Rotation already set — those are
+     *  statements about the object, not about the picture — and keeping the
+     *  colour the object is already showing as the fallback. */
+    Paint asBitmap(const Doc::Bitmap &image) const;
+
+    /** And for Plasma, with one difference worth stating because it is the
+     *  opposite of `asPattern`'s: this leaves a *usable* ramp rather than the
+     *  final one. A ramp already in hand survives and otherwise one is derived
+     *  from the colour the object is showing, the way `asGradient` does — so a
+     *  `Paint` built here alone is never a plasma with nothing to colour it,
+     *  which is the shape the `.jai` reader degrades to a solid. But every
+     *  plasma in the application arrives as a **preset**, and a preset's
+     *  colours are the preset: Cloud, Fire, Ice and Spectrum are palettes and
+     *  not just four fields, so `Editor::setFillPlasma` writes the preset's
+     *  stops over whatever this left. Scale survives, for `asBitmap`'s
+     *  reason. */
+    Paint asPlasma(const Doc::Plasma &field) const;
+
     /** Stops sorted by position, with at least two entries, for painting and
      *  for export. Never mutates; a gradient with one stop is a thing a file
      *  can legally contain. */
@@ -216,12 +371,20 @@ struct Paint
      *  the page thumbnails cannot disagree about what a gradient looks like.
      *
      *  @a pixelsPerUnit is how many device pixels one document unit is about to
-     *  become, and only a pattern reads it — a gradient is resolution-free and
-     *  a tile is not. The renderer takes it off the painter's own matrix, so a
-     *  pattern is as crisp at 800% as at 100% and no coarser than it has to be
-     *  at 25%. The default of 1 is right for everything that paints a paint at
-     *  document scale: an 18px swatch cell, a 44px gallery thumbnail. */
-    QBrush brush(const QRectF &bounds, qreal pixelsPerUnit = 1.0) const;
+     *  become, and a pattern and a plasma read it — a gradient is
+     *  resolution-free, and a bitmap has a resolution of its own that the
+     *  painter's matrix scales. The renderer takes it off the painter's own
+     *  matrix, so a tile is as crisp at 800% as at 100% and no coarser than it
+     *  has to be at 25%. The default of 1 is right for everything that paints a
+     *  paint at document scale: an 18px swatch cell, a 44px gallery thumbnail.
+     *
+     *  @a d is the document, and only a bitmap fill reads it: its pixels live
+     *  in the asset store (FORMATS §13.13). Without one — a swatch cell, a
+     *  gallery thumbnail, any caller that has a paint and no drawing — a
+     *  bitmap paints as its fallback colour, which is what a reader that does
+     *  not understand the kind would show too. */
+    QBrush brush(const QRectF &bounds, qreal pixelsPerUnit = 1.0,
+                 const Document *d = nullptr) const;
 };
 
 QString paintKindName(Paint::Kind k);

@@ -155,6 +155,7 @@ set(APP_SOURCES
     src/doc/Stencils.h src/doc/Stencils.cpp
     src/doc/Brushes.h src/doc/Brushes.cpp
     src/doc/Patterns.h src/doc/Patterns.cpp
+    src/doc/Textures.h src/doc/Textures.cpp
     src/doc/Pressure.h src/doc/Pressure.cpp
     src/doc/Gallery.h src/doc/Gallery.cpp
     src/doc/Curve.h src/doc/Curve.cpp

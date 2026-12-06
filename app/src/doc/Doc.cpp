@@ -210,6 +210,191 @@ QImage Pattern::image(qreal pixelsPerUnit, qreal alpha) const
     return img;
 }
 
+// ----------------------------------------------------------------- bitmap ---
+
+bool Bitmap::operator==(const Bitmap &o) const
+{
+    return name == o.name && category == o.category && asset == o.asset
+            && pixelSize == o.pixelSize && qFuzzyCompare(dpi + 1, o.dpi + 1)
+            && qFuzzyCompare(scale + 1, o.scale + 1)
+            && qFuzzyCompare(rotation + 1, o.rotation + 1);
+}
+
+QSizeF Bitmap::pitch() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    // The pixels at their own dpi, which is what "insert at 100%" means for a
+    // photograph (`Raster::naturalSize`) and so what Scale 100% has to mean
+    // for one used as a fill.
+    const qreal unit = 96.0 / qMax(1.0, dpi);
+    return QSizeF(qMax(0.01, pixelSize.width() * unit * s),
+                  qMax(0.01, pixelSize.height() * unit * s));
+}
+
+QImage Bitmap::image(const Document *d, qreal alpha) const
+{
+    if (!d || asset.isEmpty())
+        return QImage();
+    const QByteArray bytes = d->assets.value(asset);
+    if (bytes.isEmpty())
+        return QImage();
+    // Decoded here rather than through `Raster::source`, which answers a
+    // *picture* — a crop, a cutout mask and a filter stack are a picture node's
+    // instructions over its bytes and mean nothing to a fill (§16.1).
+    QImage img = QImage::fromData(bytes);
+    if (img.isNull())
+        return QImage();
+    const qreal a = qBound(0.0, alpha, 1.0);
+    if (qFuzzyCompare(a + 1, 2.0))
+        return img;
+    // One pass over the pixels, which is the only thing `alpha` can honestly
+    // mean on an image: the brush below has no opacity of its own.
+    QImage faded(img.size(), QImage::Format_ARGB32_Premultiplied);
+    faded.fill(Qt::transparent);
+    QPainter p(&faded);
+    p.setOpacity(a);
+    p.drawImage(0, 0, img);
+    p.end();
+    return faded;
+}
+
+// ----------------------------------------------------------------- plasma ---
+
+namespace {
+
+// A plasma is deterministic from its seed and periodic across its tile, and
+// both of those are properties of this hash rather than of a random generator:
+// there is no state to carry, so the same cell answers the same value whoever
+// asks and in whatever order. The constants are the usual odd 32-bit mixers.
+quint32 noiseHash(quint32 x, quint32 y, quint32 seed)
+{
+    quint32 h = seed * 0x9e3779b9u;
+    h ^= x * 0x85ebca6bu;
+    h = (h << 13) | (h >> 19);
+    h ^= y * 0xc2b2ae35u;
+    h = (h << 11) | (h >> 21);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    return h;
+}
+
+/** Value noise on a @a period × @a period lattice, wrapping at the edge so the
+ *  field is periodic in both directions — which is the whole of why a plasma
+ *  tile has no seam. Smoothstep interpolation: a plasma wants round blobs, and
+ *  linear interpolation puts a visible diamond grid through them. */
+qreal valueNoise(qreal u, qreal v, int period, quint32 seed)
+{
+    const auto lattice = [period, seed](int x, int y) {
+        const quint32 wx = quint32(((x % period) + period) % period);
+        const quint32 wy = quint32(((y % period) + period) % period);
+        return noiseHash(wx, wy, seed) / qreal(0xffffffffu);
+    };
+    const qreal fx = u * period;
+    const qreal fy = v * period;
+    const int x0 = int(std::floor(fx));
+    const int y0 = int(std::floor(fy));
+    const qreal tx = fx - x0;
+    const qreal ty = fy - y0;
+    const qreal sx = tx * tx * (3.0 - 2.0 * tx);
+    const qreal sy = ty * ty * (3.0 - 2.0 * ty);
+    const qreal a = lattice(x0, y0) + (lattice(x0 + 1, y0) - lattice(x0, y0)) * sx;
+    const qreal b = lattice(x0, y0 + 1) + (lattice(x0 + 1, y0 + 1) - lattice(x0, y0 + 1)) * sx;
+    return a + (b - a) * sy;
+}
+
+} // namespace
+
+bool Plasma::operator==(const Plasma &o) const
+{
+    return name == o.name && category == o.category && seed == o.seed
+            && qFuzzyCompare(scale + 1, o.scale + 1) && tile == o.tile && octaves == o.octaves
+            && qFuzzyCompare(roughness + 1, o.roughness + 1) && ridged == o.ridged;
+}
+
+QSizeF Plasma::pitch() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    return QSizeF(qMax(0.01, tile.width() * s), qMax(0.01, tile.height() * s));
+}
+
+qreal Plasma::at(qreal u, qreal v) const
+{
+    // Octaves on 2, 4, 8, … lattices. Each period divides the tile exactly, so
+    // every octave is periodic and the sum of them is too.
+    const int n = qBound(1, octaves, 8);
+    const qreal gain = qBound(0.05, roughness, 0.95);
+    qreal sum = 0;
+    qreal weight = 0;
+    qreal amp = 1.0;
+    int period = 2;
+    for (int i = 0; i < n; ++i) {
+        sum += amp * valueNoise(u, v, period, seed + quint32(i) * 0x1000193u);
+        weight += amp;
+        amp *= gain;
+        period *= 2;
+    }
+    qreal f = weight > 0 ? sum / weight : 0.5;
+    if (ridged) {
+        // Folded about the middle: the ramp is then walked out and back, which
+        // reads as veining rather than as cloud.
+        f = 1.0 - qAbs(f * 2.0 - 1.0);
+    }
+    return qBound(0.0, f, 1.0);
+}
+
+QImage Plasma::image(qreal pixelsPerUnit, const QVector<Stop> &ramp, qreal alpha) const
+{
+    const QSizeF step = pitch();
+    // The same clamp a pattern tile takes, and for the same two reasons: past
+    // 4096 it stops getting smoother and starts costing megabytes, and below
+    // 1px there is nothing to paint.
+    const qreal ppu = qBound(0.05, pixelsPerUnit, 256.0);
+    const int w = qBound(1, qRound(step.width() * ppu), 4096);
+    const int h = qBound(1, qRound(step.height() * ppu), 4096);
+    const qreal a = qBound(0.0, alpha, 1.0);
+
+    // The ramp as 256 premultiplied entries, so colouring the field is a table
+    // lookup per pixel rather than two stop searches and an interpolation.
+    QVector<Stop> stops = ramp;
+    std::sort(stops.begin(), stops.end(),
+              [](const Stop &x, const Stop &y) { return x.at < y.at; });
+    if (stops.isEmpty())
+        stops = {Stop{0.0, Qt::black, 1.0}, Stop{1.0, Qt::white, 1.0}};
+    if (stops.size() == 1)
+        stops.push_back(Stop{1.0, stops.first().colour.lighter(185), stops.first().alpha});
+    QVector<QRgb> lut(256);
+    for (int i = 0; i < 256; ++i) {
+        const qreal t = i / 255.0;
+        int hi = 0;
+        while (hi < stops.size() && stops.at(hi).at < t)
+            ++hi;
+        const Stop &after = stops.at(qMin(hi, stops.size() - 1));
+        const Stop &before = stops.at(qMax(0, hi - 1));
+        const qreal span = after.at - before.at;
+        const qreal f = span > 1e-9 ? qBound(0.0, (t - before.at) / span, 1.0) : 0.0;
+        const QColor c0 = before.effective();
+        const QColor c1 = after.effective();
+        QColor c = QColor::fromRgbF(c0.redF() + (c1.redF() - c0.redF()) * f,
+                                    c0.greenF() + (c1.greenF() - c0.greenF()) * f,
+                                    c0.blueF() + (c1.blueF() - c0.blueF()) * f,
+                                    qBound(0.0, (c0.alphaF() + (c1.alphaF() - c0.alphaF()) * f) * a,
+                                           1.0));
+        lut[i] = c.rgba();
+    }
+
+    QImage img(w, h, QImage::Format_ARGB32);
+    for (int y = 0; y < h; ++y) {
+        auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        // The pixel *centre*, so the field is sampled symmetrically and the
+        // first and last rows of the tile are not the same lattice row twice.
+        const qreal v = (y + 0.5) / h;
+        for (int x = 0; x < w; ++x)
+            line[x] = lut.at(int(qBound(0.0, at((x + 0.5) / w, v), 1.0) * 255.0 + 0.5));
+    }
+    return img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+}
+
 // ------------------------------------------------------------------ paint ---
 
 bool Paint::operator==(const Paint &o) const
@@ -218,6 +403,10 @@ bool Paint::operator==(const Paint &o) const
         return false;
     if (isPattern())
         return pat == o.pat;
+    if (isBitmap())
+        return bmp == o.bmp && colour.rgb() == o.colour.rgb();
+    if (isPlasma())
+        return plas == o.plas && stops == o.stops;
     if (!isGradient())
         return colour.rgb() == o.colour.rgb();
     return stops == o.stops && from == o.from && to == o.to;
@@ -230,7 +419,12 @@ QColor Paint::effective() const
     // understand patterns degrades to.
     if (isPattern())
         return withAlpha(pat.ink, alpha);
-    if (isGradient() && !stops.isEmpty()) {
+    // A bitmap's one colour is its fallback and nothing cleverer: averaging the
+    // pixels would need the document, which is the one thing every caller of
+    // this is asking *because* it has not got.
+    if (isBitmap())
+        return withAlpha(colour, alpha);
+    if ((isPlasma() || isGradient()) && !stops.isEmpty()) {
         QColor c = rampStops().first().effective();
         c.setAlphaF(qBound(0.0, c.alphaF() * alpha, 1.0));
         return c;
@@ -267,6 +461,28 @@ Paint Paint::pattern(const Doc::Pattern &tile)
     return p;
 }
 
+Paint Paint::bitmap(const Doc::Bitmap &image, const QColor &fallback)
+{
+    Paint p;
+    p.kind = Bitmap;
+    p.bmp = image;
+    // §4's "degrade rather than fail" again, and it carries more weight here
+    // than for a pattern: a bitmap fill can fail to resolve *in this build*
+    // too, when the asset is not in the document the brush was handed.
+    p.colour = fallback.isValid() ? fallback : QColor(Qt::lightGray);
+    return p;
+}
+
+Paint Paint::plasma(const Doc::Plasma &field, const QColor &a, const QColor &b)
+{
+    Paint p;
+    p.kind = Plasma;
+    p.plas = field;
+    p.colour = a;
+    p.stops = {Stop{0.0, a, a.alphaF()}, Stop{1.0, b, b.alphaF()}};
+    return p;
+}
+
 Paint Paint::gradient(Kind kind, const QColor &a, const QColor &b)
 {
     Paint p;
@@ -292,10 +508,30 @@ Paint Paint::gradient(Kind kind, const QColor &a, const QColor &b)
     return p;
 }
 
+namespace {
+
+/** The one colour a paint is showing — what §10.3's "automatic gradients track
+ *  the object's current colour" and g. 106's same rule for patterns both need.
+ *
+ *  Not `effective()`: that folds `alpha` in, and every caller here is building
+ *  a paint that carries `alpha` itself, so folding it twice would darken the
+ *  object on every change of fill type. */
+QColor showing(const Paint &p)
+{
+    if (p.isPattern())
+        return p.pat.ink;
+    if ((p.isPlasma() || p.isGradient()) && !p.stops.isEmpty())
+        return p.rampStops().first().colour;
+    return p.colour;
+}
+
+} // namespace
+
 Paint Paint::asGradient(Kind kind) const
 {
-    const QColor base = isGradient() && !stops.isEmpty() ? rampStops().first().colour
-                                                         : (kind == None ? Qt::black : colour);
+    const QColor base = (isGradient() || isPlasma()) && !stops.isEmpty()
+            ? rampStops().first().colour
+            : (kind == None ? Qt::black : colour);
     // Tracking the object's current colour means the first stop is that colour;
     // the second is the same hue taken to white, which reads as a highlight
     // rather than as an arbitrary second colour.
@@ -327,12 +563,59 @@ Paint Paint::asPattern(const Doc::Pattern &tile) const
         out.pat.ink = pat.ink;
         out.pat.paper = pat.paper;
     } else {
-        QColor base = isGradient() && !stops.isEmpty() ? rampStops().first().colour : colour;
+        QColor base = showing(*this);
         if (!base.isValid())
             base = Qt::black;
         out.pat.ink = base;
     }
     out.colour = out.pat.ink;
+    return out;
+}
+
+Paint Paint::asBitmap(const Doc::Bitmap &image) const
+{
+    QColor base = showing(*this);
+    if (!base.isValid())
+        base = Qt::lightGray;
+    Paint out = bitmap(image, base);
+    out.alpha = alpha;
+    // Scale and Rotation are statements about the object and not about the
+    // picture, so swapping one bitmap for another keeps them — the same rule
+    // `asPattern` follows for its four knobs. A *bitmap's* own two come from
+    // whichever of the three textured kinds was there before, because the Fill
+    // row's spins are one pair of controls over all three (§7.14 #8, #10).
+    if (isBitmap()) {
+        out.bmp.scale = bmp.scale;
+        out.bmp.rotation = bmp.rotation;
+    } else if (isPattern()) {
+        out.bmp.scale = pat.scale;
+        out.bmp.rotation = pat.rotation;
+    } else if (isPlasma()) {
+        out.bmp.scale = plas.scale;
+    }
+    return out;
+}
+
+Paint Paint::asPlasma(const Doc::Plasma &field) const
+{
+    QColor base = showing(*this);
+    if (!base.isValid())
+        base = Qt::black;
+    Paint out = plasma(field, base, base.lighter(185));
+    out.alpha = alpha;
+    // A ramp already in hand is kept, so what this returns is always a plasma
+    // with something to colour it. Not the last word on the colours: a preset
+    // overwrites them in `Editor::setFillPlasma`, because Cloud, Fire, Ice and
+    // Spectrum are palettes and a gallery of twelve cells that all came out
+    // the object's own blue would be a gallery of one.
+    if ((isPlasma() || isGradient()) && stops.size() >= 2)
+        out.stops = stops;
+    if (isPlasma())
+        out.plas.scale = plas.scale;
+    else if (isPattern())
+        out.plas.scale = pat.scale;
+    else if (isBitmap())
+        out.plas.scale = bmp.scale;
     return out;
 }
 
@@ -348,12 +631,50 @@ QVector<Stop> Paint::rampStops() const
     return out;
 }
 
-QBrush Paint::brush(const QRectF &bounds, qreal pixelsPerUnit) const
+QBrush Paint::brush(const QRectF &bounds, qreal pixelsPerUnit, const Document *d) const
 {
     if (kind == None)
         return QBrush(Qt::NoBrush);
     if (kind == Solid)
         return QBrush(effective());
+
+    // A bitmap and a plasma are anchored at the object's **local origin** for
+    // the same reason a pattern is (§13.11): the node's own transform then
+    // carries the fill with it, reshaping a node does not slide the texture
+    // under the artwork, and the SVG writer can say it in one `<pattern>` at
+    // the origin rather than one per object. `bounds` is unused by all three.
+    if (kind == Bitmap) {
+        const QImage img = bmp.image(d, alpha);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        const QSizeF step = bmp.pitch();
+        QBrush out(img);
+        // The image at its own resolution, scaled by the matrix the painter is
+        // about to apply — which is why a bitmap fill does not read
+        // `pixelsPerUnit`. There is no re-rendering to do: the pixels are the
+        // pixels, and asking for more of them would be inventing some.
+        QTransform m;
+        m.rotate(bmp.rotation);
+        m.scale(step.width() / img.width(), step.height() / img.height());
+        out.setTransform(m);
+        return out;
+    }
+
+    if (kind == Plasma) {
+        const QImage img = plas.image(pixelsPerUnit, rampStops(), alpha);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        const QSizeF step = plas.pitch();
+        QBrush out(img);
+        // Taken from the rounded size rather than from `pixelsPerUnit`, so a
+        // field that rounded up by half a pixel still repeats seamlessly — the
+        // same arithmetic `Pattern::image` relies on. No rotation: §7.14 #10 is
+        // bitmap and vector only.
+        QTransform m;
+        m.scale(step.width() / img.width(), step.height() / img.height());
+        out.setTransform(m);
+        return out;
+    }
 
     if (kind == Pattern) {
         if (pat.elements.isEmpty())
@@ -439,6 +760,10 @@ QString paintKindName(Paint::Kind k)
         return QStringLiteral("solid");
     case Paint::Pattern:
         return QStringLiteral("pattern");
+    case Paint::Bitmap:
+        return QStringLiteral("bitmap");
+    case Paint::Plasma:
+        return QStringLiteral("plasma");
     case Paint::Linear:
         return QStringLiteral("linear");
     case Paint::Radial:
@@ -460,6 +785,8 @@ bool paintKindFromName(const QString &name, Paint::Kind *out)
     } table[] = {{"none", Paint::None},
                  {"solid", Paint::Solid},
                  {"pattern", Paint::Pattern},
+                 {"bitmap", Paint::Bitmap},
+                 {"plasma", Paint::Plasma},
                  {"linear", Paint::Linear},
                  {"radial", Paint::Radial},
                  {"elliptical", Paint::Elliptical},
@@ -1362,7 +1689,15 @@ bool Style::operator==(const Style &o) const
 void Document::collectAssets()
 {
     QSet<QString> live;
-    const auto walk = [&live](const QVector<Node> &nodes, const auto &self) -> void {
+    // A §7.14 bitmap fill references the asset store too, which is the whole
+    // of its design (FORMATS §13.13) — and a fill is reached from a *style* as
+    // well as from a node, so a style in My Styles that sets a bitmap fill
+    // keeps its pixels even when nothing in the drawing is wearing it.
+    const auto note = [&live](const Paint &p) {
+        if (p.isBitmap() && !p.bmp.asset.isEmpty())
+            live.insert(p.bmp.asset);
+    };
+    const auto walk = [&live, &note](const QVector<Node> &nodes, const auto &self) -> void {
         for (const Node &n : nodes) {
             if (n.type == NodeType::Picture) {
                 if (!n.pic.asset.isEmpty())
@@ -1370,6 +1705,8 @@ void Document::collectAssets()
                 if (!n.pic.mask.isEmpty())
                     live.insert(n.pic.mask);
             }
+            note(n.fill);
+            note(n.stroke.paint);
             self(n.children, self);
         }
     };
@@ -1378,6 +1715,12 @@ void Document::collectAssets()
             for (const Layer &l : p.layers)
                 walk(l.children, walk);
         }
+    }
+    for (const Style &s : styles) {
+        if (s.setsFill)
+            note(s.fill);
+        if (s.setsStroke)
+            note(s.stroke.paint);
     }
     for (const QString &key : assets.keys()) {
         if (!live.contains(key))

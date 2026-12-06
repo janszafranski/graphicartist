@@ -23,6 +23,7 @@
 #include "doc/Trace.h"
 #include "doc/Editor.h"
 #include "doc/Patterns.h"
+#include "doc/Textures.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
@@ -485,6 +486,12 @@ private slots:
     void aPatternFillRoundTripsThroughJaiAndThroughSvg();
     void aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument();
     void anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt();
+    void everyBuiltInBitmapTextureIsASeamlessTileOfOurOwnPixels();
+    void aPlasmaFieldIsOneSeedAndIsPeriodicAndReadsTheZoom();
+    void aBitmapFillPointsAtThePixelsAndAPlasmaCarriesItsField();
+    void scaleAndRotationAreOnePairOfControlsOverThreeFillTypes();
+    void bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
+    void aBitmapAndAPlasmaAreBothRightAtEightHundredPercent();
 
     // ------------------------------------------------- the brush engine (§D) ---
     void everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse();
@@ -7189,7 +7196,7 @@ void EngineTest::aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument()
     ed.setFillPattern(mine);
     QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
     // A different scale is a different entry, because it looks different.
-    ed.setFillPatternScale(4.0);
+    ed.setFillScale(4.0);
     QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 2);
 }
 
@@ -7218,6 +7225,655 @@ void EngineTest::anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt()
     QVERIFY2(warnings.join(QStringLiteral(";")).contains(QStringLiteral("pattern #theirs")),
              qPrintable(QStringLiteral("no warning named the pattern: %1")
                                 .arg(warnings.join(QStringLiteral("; ")))));
+}
+
+// ------------------------------- §7.14's two pixel fills (FORMATS §§13.13–14) ---
+
+namespace {
+
+/** A rectangle filled with @a paint, rendered against @a d so a bitmap fill can
+ *  resolve its pixels. The one argument the pattern helpers above did not need. */
+QImage renderFill(const Paint &paint, const Document &d, QSize size, qreal zoom = 1.0)
+{
+    Node n = rect(0, 0, size.width(), size.height());
+    n.id = 1;
+    n.fill = paint;
+    n.stroke.paint = Paint::none();
+    QImage img(QSize(qRound(size.width() * zoom), qRound(size.height() * zoom)),
+               QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintNode(&p, n, QTransform::fromScale(zoom, zoom), &d);
+    p.end();
+    return img;
+}
+
+/** How far the tile's first column is from its last, as a mean channel
+ *  difference in 0–1. A tile that clipped at its edge instead of wrapping shows
+ *  up here as a jump, and that is the whole of what "seamless" means for a
+ *  bitmap: the pixel after the right-hand edge is the left-hand one.
+ *
+ *  Measured against the tile's own mean one-pixel step rather than against
+ *  nothing, because a texture with real contrast in it has neighbouring
+ *  columns that differ too — the question is whether the wrap is worse than an
+ *  ordinary step (`meanStepError`). */
+qreal wrapError(const QImage &img, bool horizontal)
+{
+    const int n = horizontal ? img.height() : img.width();
+    const int last = (horizontal ? img.width() : img.height()) - 1;
+    qreal sum = 0;
+    for (int i = 0; i < n; ++i) {
+        const QColor a = horizontal ? img.pixelColor(0, i) : img.pixelColor(i, 0);
+        const QColor b = horizontal ? img.pixelColor(last, i) : img.pixelColor(i, last);
+        sum += (qAbs(a.redF() - b.redF()) + qAbs(a.greenF() - b.greenF())
+                + qAbs(a.blueF() - b.blueF()))
+                / 3.0;
+    }
+    return n == 0 ? 0.0 : sum / n;
+}
+
+/** The darkest and lightest luminance in @a img, as a span in 0–1. This is how
+ *  "it is a texture and not a flat colour" is asked of a generator rather than
+ *  by counting colours: most of these are a ramp between two tones, so the
+ *  number of distinct colours they can produce is bounded by their widest
+ *  channel span and says more about the palette than about the texture. */
+qreal lumaSpan(const QImage &img)
+{
+    qreal lo = 2.0;
+    qreal hi = -1.0;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor c = img.pixelColor(x, y);
+            if (c.alphaF() < 0.5)
+                continue; // a hole in the mesh is not a tone
+            const qreal l = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF();
+            lo = qMin(lo, l);
+            hi = qMax(hi, l);
+        }
+    }
+    return hi < lo ? 0.0 : hi - lo;
+}
+
+/** The fraction of horizontally adjacent pixel pairs that differ at all.
+ *
+ *  What tells a field *re-evaluated* at 8× from the same field rendered at 1×
+ *  and stretched: the stretched one has runs of eight identical pixels, so its
+ *  transition rate is about an eighth of the other's. Counting colours cannot
+ *  ask this — a plasma's ramp is a 256-entry table, so both images have at
+ *  most 256 colours in them however smooth they are. */
+qreal transitionRate(const QImage &img)
+{
+    int moved = 0;
+    int total = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 1; x < img.width(); ++x) {
+            ++total;
+            if (img.pixel(x, y) != img.pixel(x - 1, y))
+                ++moved;
+        }
+    }
+    return total == 0 ? 0.0 : qreal(moved) / total;
+}
+
+/** The mean one-pixel step over the whole tile in the same direction — the
+ *  baseline `wrapError` is compared against.
+ *
+ *  The mean over *everything*, not the step between the first two columns: a
+ *  weave's threads are eight pixels wide, so columns 0 and 1 sit inside one
+ *  thread while the wrap lands on a thread boundary, and comparing those two
+ *  would call a correct tile a seam. The honest question is whether the wrap
+ *  is worse than an ordinary step, and an ordinary step is the average one. */
+qreal meanStepError(const QImage &img, bool horizontal)
+{
+    const int rows = horizontal ? img.height() : img.width();
+    const int cols = (horizontal ? img.width() : img.height()) - 1;
+    qreal sum = 0;
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < cols; ++j) {
+            const QColor a = horizontal ? img.pixelColor(j, i) : img.pixelColor(i, j);
+            const QColor b = horizontal ? img.pixelColor(j + 1, i) : img.pixelColor(i, j + 1);
+            sum += (qAbs(a.redF() - b.redF()) + qAbs(a.greenF() - b.greenF())
+                    + qAbs(a.blueF() - b.blueF()))
+                    / 3.0;
+        }
+    }
+    const int n = rows * cols;
+    return n == 0 ? 0.0 : sum / n;
+}
+
+} // namespace
+
+void EngineTest::everyBuiltInBitmapTextureIsASeamlessTileOfOurOwnPixels()
+{
+    const QVector<Doc::Bitmap> all = Textures::builtIn();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+
+    QSet<QString> cats;
+    QStringList names;
+    for (const Doc::Bitmap &b : all) {
+        QVERIFY2(!names.contains(b.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(b.name)));
+        names << b.name;
+        cats << b.category;
+        QVERIFY2(!b.category.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no category").arg(b.name)));
+        // A gallery entry has **no asset**: the pixels do not exist until one is
+        // applied, which is the whole of §13.13's arrangement.
+        QVERIFY2(b.asset.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" ships with an asset key").arg(b.name)));
+
+        const QImage px = Textures::pixels(b.name);
+        QVERIFY2(!px.isNull(), qPrintable(QStringLiteral("\"%1\" generated nothing").arg(b.name)));
+        QCOMPARE(px.size(), b.pixelSize);
+
+        // Deterministic, like a brush's stamps and for the same reason — and
+        // here it is load-bearing twice over, because the asset store is
+        // content-addressed (§16.2): a generator that drifted would store a
+        // second copy of the same texture on every apply.
+        QVERIFY2(Textures::pixels(b.name) == px,
+                 qPrintable(QStringLiteral("\"%1\" generated itself differently twice")
+                                    .arg(b.name)));
+
+        // It is a texture and not a flat colour. Asked as a tone *span* rather
+        // than as a colour count: most of these are a ramp between two tones,
+        // so the colours available to them are bounded by their palette and a
+        // count would measure the wrong thing.
+        QVERIFY2(lumaSpan(px) > 0.02,
+                 qPrintable(QStringLiteral("\"%1\" spans %2 of the tone range — that is a "
+                                           "solid, not a texture")
+                                    .arg(b.name)
+                                    .arg(lumaSpan(px))));
+        QVERIFY2(distinctColours(px) > 8,
+                 qPrintable(QStringLiteral("\"%1\" has %2 colours in it")
+                                    .arg(b.name)
+                                    .arg(distinctColours(px))));
+
+        // Seamless in both directions. Every generator is periodic by
+        // construction — the weaves and the dent lattice divide the tile
+        // exactly, and the grain is `Plasma::at`, which wraps — so the step
+        // across the wrap is an ordinary step and not a jump. A tile that
+        // clipped at its edge instead of wrapping lands here as a wrap error
+        // the size of its whole tone range against a mean step near zero,
+        // which is why the slack can be this generous and still catch one.
+        for (bool horizontal : {true, false}) {
+            const qreal wrap = wrapError(px, horizontal);
+            const qreal step = meanStepError(px, horizontal);
+            QVERIFY2(wrap <= step * 3.0 + 0.02,
+                     qPrintable(QStringLiteral("\"%1\" has a %2 seam: %3 across the wrap "
+                                               "against a mean step of %4")
+                                        .arg(b.name,
+                                             horizontal ? QStringLiteral("vertical")
+                                                        : QStringLiteral("horizontal"))
+                                        .arg(wrap)
+                                        .arg(step)));
+        }
+    }
+
+    // Four families, plus the computed one the panel names.
+    for (const char *want : {"Paper", "Fabric", "Stone", "Metal"}) {
+        QVERIFY2(cats.contains(QString::fromUtf8(want)),
+                 qPrintable(QStringLiteral("no %1 textures").arg(QString::fromUtf8(want))));
+    }
+    QVERIFY(Textures::categories().contains(QStringLiteral("Document")));
+    QVERIFY(Textures::byName(all, Textures::defaultName()) != nullptr);
+    QVERIFY2(Textures::pixels(QStringLiteral("Nothing By This Name")).isNull(),
+             "a name the library has not got generated something anyway");
+
+    // One of them carries an alpha channel, which is what makes a mesh a mesh
+    // rather than a grey picture of one — and it is the reason the generators
+    // render in non-premultiplied ARGB32.
+    const QImage mesh = Textures::pixels(QStringLiteral("Perforated"));
+    QVERIFY(!mesh.isNull());
+    bool anyHole = false;
+    for (int y = 0; y < mesh.height() && !anyHole; ++y) {
+        for (int x = 0; x < mesh.width(); ++x) {
+            if (qAlpha(mesh.pixel(x, y)) == 0) {
+                anyHole = true;
+                break;
+            }
+        }
+    }
+    QVERIFY2(anyHole, "Perforated has no holes in it");
+}
+
+void EngineTest::aPlasmaFieldIsOneSeedAndIsPeriodicAndReadsTheZoom()
+{
+    const QVector<Paint> all = Textures::builtInPlasmas();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+
+    QSet<QString> cats;
+    QStringList names;
+    for (const Paint &p : all) {
+        QCOMPARE(p.kind, Paint::Plasma);
+        QVERIFY2(!names.contains(p.plas.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(p.plas.name)));
+        names << p.plas.name;
+        cats << p.plas.category;
+        // A preset is a field *and* a ramp: the colours are `stops`, which is
+        // the one decision this type rests on (§13.14).
+        QVERIFY2(p.stops.size() >= 2,
+                 qPrintable(QStringLiteral("\"%1\" has no ramp").arg(p.plas.name)));
+        QVERIFY2(p.plas.seed != 0,
+                 qPrintable(QStringLiteral("\"%1\" has no seed").arg(p.plas.name)));
+
+        // It is still not a gradient, and that matters: `isGradient()` is the
+        // position in the `Kind` list and not "has stops", because a plasma has
+        // stops and is not a ramp.
+        QVERIFY(!p.isGradient());
+        QVERIFY(p.isTextured());
+
+        // Periodic in both directions, which is what makes the tile seamless
+        // and what lets one QBrush paint it.
+        for (qreal t : {0.0, 0.17, 0.5, 0.83}) {
+            QVERIFY2(nearly(p.plas.at(0.0, t), p.plas.at(1.0, t), 1e-9),
+                     qPrintable(QStringLiteral("\"%1\" is not periodic across u")
+                                        .arg(p.plas.name)));
+            QVERIFY2(nearly(p.plas.at(t, 0.0), p.plas.at(t, 1.0), 1e-9),
+                     qPrintable(QStringLiteral("\"%1\" is not periodic down v")
+                                        .arg(p.plas.name)));
+        }
+
+        // Deterministic from the seed. A fill that re-rolled on repaint would
+        // be a flicker (the rule `BrushDef::seed` follows).
+        const QImage field = p.plas.image(1.0, p.rampStops());
+        QVERIFY(!field.isNull());
+        QVERIFY2(p.plas.image(1.0, p.rampStops()) == field,
+                 qPrintable(QStringLiteral("\"%1\" drew itself differently twice")
+                                    .arg(p.plas.name)));
+        QVERIFY2(lumaSpan(field) > 0.03,
+                 qPrintable(QStringLiteral("\"%1\" spans %2 of the tone range — that is a "
+                                           "flat colour, not a field")
+                                    .arg(p.plas.name)
+                                    .arg(lumaSpan(field))));
+        // A colour count *is* meaningful for a plasma, unlike for the ramped
+        // bitmaps above: the ramp is a 256-entry table and a two-dimensional
+        // field walks most of it, so a flat one cannot clear this.
+        QVERIFY2(distinctColours(field) > 32,
+                 qPrintable(QStringLiteral("\"%1\" has %2 colours in it")
+                                    .arg(p.plas.name)
+                                    .arg(distinctColours(field))));
+    }
+    for (const char *want : {"Cloud", "Fire", "Ice", "Spectrum"}) {
+        QVERIFY2(cats.contains(QString::fromUtf8(want)),
+                 qPrintable(QStringLiteral("no %1 plasmas").arg(QString::fromUtf8(want))));
+    }
+    QVERIFY(Textures::plasmaCategories().contains(QStringLiteral("Document")));
+    QVERIFY(Textures::plasmaByName(Textures::defaultPlasmaName()) != nullptr);
+    QVERIFY(Textures::plasmaByName(QStringLiteral("Nothing By This Name")) == nullptr);
+
+    // A different seed is a different field, which is the only thing a seed is
+    // for.
+    const Paint *base = Textures::plasmaByName(Textures::defaultPlasmaName());
+    QVERIFY(base);
+    Doc::Plasma other = base->plas;
+    other.seed = base->plas.seed + 1;
+    QVERIFY2(other.image(1.0, base->rampStops()) != base->plas.image(1.0, base->rampStops()),
+             "two seeds drew the same field");
+
+    // It reads `pixelsPerUnit`, unlike a bitmap: a field has no source
+    // resolution to be faithful to, so it is evaluated at whatever resolution
+    // it is about to be drawn at (§13.12).
+    Doc::Plasma small = base->plas;
+    small.tile = QSizeF(64, 64);
+    QCOMPARE(small.image(1.0, base->rampStops()).size(), QSize(64, 64));
+    QCOMPARE(small.image(4.0, base->rampStops()).size(), QSize(256, 256));
+    // And it stops asking for more pixels long before it could ask for a
+    // gigabyte — the same 4096 clamp a pattern tile takes.
+    QVERIFY(small.image(10000.0, base->rampStops()).width() <= 4096);
+
+    // #8's Scale grows the pitch; #10's Rotation is not a plasma's at all, and
+    // the Editor is where that is enforced rather than here.
+    Doc::Plasma big = small;
+    big.scale = 2.0;
+    QCOMPARE(big.pitch(), QSizeF(128, 128));
+}
+
+void EngineTest::aBitmapFillPointsAtThePixelsAndAPlasmaCarriesItsField()
+{
+    Editor ed;
+    const int one = ed.addNode(rect(0, 0, 120, 90), QStringLiteral("One"));
+    const int two = ed.addNode(rect(140, 0, 120, 90), QStringLiteral("Two"));
+    QVERIFY(one && two);
+
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), QStringLiteral("Granite"));
+    QVERIFY(entry);
+    const QImage pixels = Textures::pixels(QStringLiteral("Granite"));
+    QVERIFY(!pixels.isNull());
+
+    ed.setSelection({one});
+    ed.setFillBitmap(*entry, pixels);
+    const Node *first = Doc::find(ed.doc(), one);
+    QVERIFY(first);
+    QCOMPARE(first->fill.kind, Paint::Bitmap);
+    QVERIFY2(!first->fill.bmp.asset.isEmpty(), "the fill points at nothing");
+    QCOMPARE(ed.doc().assets.size(), 1);
+
+    // The second object on the same texture is the **same asset**: the store is
+    // content-addressed and the generator is deterministic, so this is one copy
+    // of the bytes and one decode however many objects wear it (§13.13).
+    ed.setSelection({two});
+    ed.setFillBitmap(*entry, pixels);
+    QCOMPARE(ed.doc().assets.size(), 1);
+    QCOMPARE(Doc::find(ed.doc(), two)->fill.bmp.asset, first->fill.bmp.asset);
+
+    // One undo entry for the pair of them — the pixels and the paint are not
+    // separable, because a paint naming an asset the document has not got
+    // draws grey.
+    const int entries = ed.undoStack()->count();
+    ed.undoStack()->undo();
+    QCOMPARE(Doc::find(ed.doc(), two)->fill.kind, Paint::Solid);
+    ed.undoStack()->redo();
+    QCOMPARE(ed.undoStack()->count(), entries);
+    QCOMPARE(Doc::find(ed.doc(), two)->fill.kind, Paint::Bitmap);
+
+    // The pixels survive a collect, and so do a style's: an asset kept alive
+    // only by a style nothing is wearing would otherwise go on the next save.
+    Document kept = ed.doc();
+    kept.collectAssets();
+    QCOMPARE(kept.assets.size(), 1);
+
+    Document styled = Document::blank();
+    styled.assets = ed.doc().assets;
+    Doc::Style style;
+    style.name = QStringLiteral("Granite");
+    style.setsFill = true;
+    style.fill = first->fill;
+    styled.styles << style;
+    styled.collectAssets();
+    QVERIFY2(styled.assets.size() == 1,
+             "an asset referenced only by My Styles was collected away");
+
+    // --- the stated cost of referencing by key: without the document, a
+    // bitmap paints its fallback colour. That is what every swatch cell and
+    // gallery thumbnail gets, and it is why they are handed a preview image.
+    const QBrush bare = first->fill.brush(QRectF(0, 0, 50, 50));
+    QCOMPARE(bare.style(), Qt::SolidPattern);
+    QCOMPARE(bare.color().rgb(), first->fill.effective().rgb());
+    const QBrush resolved = first->fill.brush(QRectF(0, 0, 50, 50), 1.0, &ed.doc());
+    QCOMPARE(resolved.style(), Qt::TexturePattern);
+    QCOMPARE(resolved.textureImage().size(), pixels.size());
+
+    // And the render differs accordingly, which is the thing that matters.
+    const QImage withDoc = renderFill(first->fill, ed.doc(), QSize(120, 90));
+    Document empty = Document::blank();
+    const QImage withoutDoc = renderFill(first->fill, empty, QSize(120, 90));
+    QVERIFY2(lumaSpan(withDoc) > 0.02, "a resolved bitmap fill painted flat");
+    QCOMPARE(distinctColours(withoutDoc), 1);
+
+    // --- a plasma needs no document at all, because the field rides in the
+    // paint. That is the one place these two behave differently, and it is why
+    // the Plasma gallery needs no preview images.
+    const Paint *field = Textures::plasmaByName(Textures::defaultPlasmaName());
+    QVERIFY(field);
+    ed.setSelection({one});
+    ed.setFillPlasma(*field);
+    const Paint applied = Doc::find(ed.doc(), one)->fill;
+    QCOMPARE(applied.kind, Paint::Plasma);
+    QCOMPARE(applied.plas.seed, field->plas.seed);
+    QCOMPARE(applied.stops, field->stops);
+    QVERIFY2(lumaSpan(renderFill(applied, empty, QSize(120, 90))) > 0.03,
+             "a plasma needed a document to paint itself");
+
+    // The computed Document categories are taken from the fills themselves, so
+    // a preset this build no longer had would still appear.
+    QCOMPARE(Textures::plasmasInDocument(ed.doc()).size(), 1);
+    QCOMPARE(Textures::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+    QVERIFY(Textures::forCategory(Document::blank(), QStringLiteral("Document")).isEmpty());
+}
+
+void EngineTest::scaleAndRotationAreOnePairOfControlsOverThreeFillTypes()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("Box"));
+    QVERIFY(id);
+    ed.setSelection({id});
+    const auto fill = [&ed, id] { return Doc::find(ed.doc(), id)->fill; };
+
+    // A solid has neither, and spinning them must not turn it into a texture
+    // behind the user's back.
+    const Paint solid = fill();
+    ed.setFillScale(2.5);
+    ed.setFillRotation(45);
+    QCOMPARE(fill(), solid);
+
+    // #8 Scale reaches all three kinds.
+    ed.setFillPattern(*Patterns::byName(Patterns::builtIn(), Patterns::defaultName()));
+    ed.setFillScale(2.5);
+    QVERIFY(nearly(fill().pat.scale, 2.5));
+    ed.setFillRotation(30);
+    QVERIFY(nearly(fill().pat.rotation, 30));
+
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), Textures::defaultName());
+    QVERIFY(entry);
+    ed.setFillBitmap(*entry, Textures::pixels(Textures::defaultName()));
+    // The knobs already set carry across the change of type, because they are
+    // statements about the object and not about the picture.
+    QVERIFY(nearly(fill().bmp.scale, 2.5));
+    QVERIFY(nearly(fill().bmp.rotation, 30));
+    ed.setFillScale(0.5);
+    ed.setFillRotation(-90);
+    QVERIFY(nearly(fill().bmp.scale, 0.5));
+    QVERIFY(nearly(fill().bmp.rotation, -90));
+
+    ed.setFillPlasma(*Textures::plasmaByName(Textures::defaultPlasmaName()));
+    QVERIFY(nearly(fill().plas.scale, 0.5));
+    ed.setFillScale(3.0);
+    QVERIFY(nearly(fill().plas.scale, 3.0));
+
+    // #10 Rotation is **not** a plasma's: UI-SPEC §7.14 #10's own Notes cell
+    // says bitmap and vector only, and a field with no preferred direction has
+    // nothing to turn. So this is a no-op rather than a hidden field.
+    const Paint before = fill();
+    ed.setFillRotation(77);
+    QCOMPARE(fill(), before);
+
+    // Both are clamped on the way in, so a drag cannot ask for a tile the size
+    // of the page or an angle that means nothing.
+    ed.setFillScale(5000);
+    QVERIFY(fill().plas.scale <= 10.0);
+    ed.setFillScale(-3);
+    QVERIFY(fill().plas.scale >= 0.01);
+}
+
+void EngineTest::bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport()
+{
+    Editor ed;
+    const int bmpId = ed.addNode(rect(20, 20, 160, 120), QStringLiteral("Bitmap"));
+    const int plasId = ed.addNode(rect(200, 20, 160, 120), QStringLiteral("Plasma"));
+    QVERIFY(bmpId && plasId);
+
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), QStringLiteral("Marble"));
+    QVERIFY(entry);
+    ed.setSelection({bmpId});
+    ed.setFillBitmap(*entry, Textures::pixels(QStringLiteral("Marble")));
+    ed.setFillScale(1.5);
+    ed.setFillRotation(-30);
+    ed.setSelection({plasId});
+    ed.setFillPlasma(*Textures::plasmaByName(QStringLiteral("Ember")));
+    ed.setFillScale(1.25);
+
+    const Document original = ed.doc();
+    const Paint bmpFill = Doc::find(original, bmpId)->fill;
+    const Paint plasFill = Doc::find(original, plasId)->fill;
+
+    // --- .jai, which has to be exact. The pixels are their own zip entry, so
+    // this is also the test that the asset travelled.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(original, {}), &back, &selection, &error), qPrintable(error));
+    const Paint readBmp = Doc::find(back, bmpId)->fill;
+    const Paint readPlas = Doc::find(back, plasId)->fill;
+    QCOMPARE(readBmp.kind, Paint::Bitmap);
+    QCOMPARE(readBmp.bmp, bmpFill.bmp);
+    QCOMPARE(back.assets, original.assets);
+    QCOMPARE(readPlas.kind, Paint::Plasma);
+    QCOMPARE(readPlas.plas, plasFill.plas);
+    QCOMPARE(readPlas.stops, plasFill.stops);
+
+    // And the render is the same render, which is the question the format is
+    // actually being asked.
+    QCOMPARE(renderFill(readBmp, back, QSize(160, 120)),
+             renderFill(bmpFill, original, QSize(160, 120)));
+    QCOMPARE(renderFill(readPlas, back, QSize(160, 120)),
+             renderFill(plasFill, original, QSize(160, 120)));
+
+    // --- PNG, at 192dpi, which is the row of §13.12's table that says "no
+    // loss": both are re-rendered by the same scene walk the canvas uses, so
+    // there is nothing format-specific to get wrong — but it is asked anyway,
+    // because "the export path has a document in its hand" is exactly the
+    // thing a bitmap fill needs and nothing else in §D did.
+    PictureExport::Options png;
+    png.format = PictureExport::Format::Png;
+    png.dpi = 192;
+    const QImage exported = PictureExport::render(original, {}, png);
+    QVERIFY(!exported.isNull());
+    QVERIFY2(lumaSpan(exported) > 0.1, "the PNG export painted both fills flat");
+
+    // --- SVG. Both go out as a `<pattern>` holding an `<image>`, which is the
+    // honest answer for pixels and is *not* the pattern row's answer — a vector
+    // pattern writes paths. §13.12's table says which is which.
+    QStringList warnings;
+    const QByteArray svg = Svg::write(original, &warnings);
+    QVERIFY(svg.contains("<pattern"));
+    QCOMPARE(svg.count("<image"), 2);
+    QVERIFY(svg.contains("data-bitmap=\"Marble\""));
+    QVERIFY(svg.contains("data-plasma=\"Ember\""));
+    QVERIFY(svg.contains("data-plasma-stops="));
+    // The plasma says it is a raster, because "exports to SVG" means something
+    // weaker for it than for a pattern and a reader should not have to infer
+    // that. The bitmap says nothing, because it loses nothing.
+    const QString said = warnings.join(QStringLiteral("; "));
+    QVERIFY2(said.contains(QStringLiteral("plasma")) && said.contains(QStringLiteral("vector")),
+             qPrintable(QStringLiteral("the writer did not say what a plasma costs: %1")
+                                .arg(said)));
+    QVERIFY2(!said.contains(QStringLiteral("bitmap")),
+             qPrintable(QStringLiteral("a lossless bitmap export warned anyway: %1").arg(said)));
+
+    // One def per distinct fill, however many objects wear it.
+    Document twinned = original;
+    Node twin = *Doc::find(original, bmpId);
+    twin.id = 99;
+    twin.t = Geom::translate(0, 200);
+    twinned.pages[0].layers[0].children << twin;
+    QCOMPARE(Svg::write(twinned).count("<pattern"), 2);
+
+    // --- and back in, exactly, off our own note rather than off the image.
+    Document fromSvg;
+    QStringList readWarnings;
+    QVERIFY2(Svg::read(svg, &fromSvg, &error, &readWarnings), qPrintable(error));
+    const QVector<Node> &kids = fromSvg.pages[0].layers[0].children;
+    QCOMPARE(kids.size(), 2);
+    QCOMPARE(kids.at(0).fill.kind, Paint::Bitmap);
+    QCOMPARE(kids.at(0).fill.bmp.name, QStringLiteral("Marble"));
+    QVERIFY(nearly(kids.at(0).fill.bmp.scale, 1.5, 1e-3));
+    QVERIFY(nearly(kids.at(0).fill.bmp.rotation, -30, 1e-3));
+    QCOMPARE(kids.at(0).fill.bmp.pitch(), bmpFill.bmp.pitch());
+    // The pixels came back into the asset store, where a picture node's go.
+    QCOMPARE(fromSvg.assets.size(), 1);
+    QVERIFY(!kids.at(0).fill.bmp.asset.isEmpty());
+    QVERIFY(fromSvg.assets.contains(kids.at(0).fill.bmp.asset));
+
+    QCOMPARE(kids.at(1).fill.kind, Paint::Plasma);
+    QCOMPARE(kids.at(1).fill.plas.seed, plasFill.plas.seed);
+    QCOMPARE(kids.at(1).fill.plas.octaves, plasFill.plas.octaves);
+    QCOMPARE(kids.at(1).fill.plas.ridged, plasFill.plas.ridged);
+    QVERIFY(nearly(kids.at(1).fill.plas.scale, 1.25, 1e-3));
+    QCOMPARE(kids.at(1).fill.plas.pitch(), plasFill.plas.pitch());
+    QCOMPARE(kids.at(1).fill.stops.size(), plasFill.stops.size());
+    // Rebuilt rather than read off the image: the field is re-rendered, so it
+    // is as crisp at 800% here as it was before the round trip.
+    QCOMPARE(renderFill(kids.at(1).fill, fromSvg, QSize(160, 120)),
+             renderFill(plasFill, original, QSize(160, 120)));
+
+    // --- EPS says a colour, and says which kind it was giving up on. Two
+    // different pieces of news, so two different warnings.
+    QStringList epsWarnings;
+    Eps::write(original, QRectF(0, 0, 400, 200), &epsWarnings);
+    const QString eps = epsWarnings.join(QStringLiteral("; "));
+    QVERIFY2(eps.contains(QStringLiteral("bitmap fill")),
+             qPrintable(QStringLiteral("EPS did not name the bitmap: %1").arg(eps)));
+    QVERIFY2(eps.contains(QStringLiteral("plasma fill")),
+             qPrintable(QStringLiteral("EPS did not name the plasma: %1").arg(eps)));
+
+    // --- and §4's degrade: a bitmap fill whose asset key is gone is not a
+    // bitmap fill, and it reads as the solid it carried rather than as nothing.
+    QByteArray bytes = Jai::write(original, {});
+    Document stripped;
+    QVERIFY2(Jai::read(bytes, &stripped, &selection, &error), qPrintable(error));
+    Paint orphan = Doc::find(stripped, bmpId)->fill;
+    orphan.bmp.asset.clear();
+    QCOMPARE(orphan.brush(QRectF(0, 0, 10, 10), 1.0, &stripped).color().rgb(),
+             orphan.colour.rgb());
+}
+
+void EngineTest::aBitmapAndAPlasmaAreBothRightAtEightHundredPercent()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 60, 60), QStringLiteral("Box"));
+    QVERIFY(id);
+    ed.setSelection({id});
+
+    // --- the plasma reads the zoom, because a field has no source resolution
+    // to be faithful to: it is evaluated at whatever resolution it is about to
+    // be drawn at (FORMATS §13.12).
+    Paint plasma = *Textures::plasmaByName(QStringLiteral("Cumulus"));
+    plasma.plas.tile = QSizeF(60, 60);
+    const QBrush atOne = plasma.brush(QRectF(0, 0, 60, 60), 1.0);
+    const QBrush atEight = plasma.brush(QRectF(0, 0, 60, 60), 8.0);
+    QCOMPARE(atOne.style(), Qt::TexturePattern);
+    QCOMPARE(atEight.textureImage().width(), atOne.textureImage().width() * 8);
+    // And the pitch is unchanged by it: the brush transform undoes the tile's
+    // own rounded size, so eight times the pixels cover the same ground.
+    const QRectF unit(0, 0, 1, 1);
+    QVERIFY2(nearly(atOne.transform().mapRect(unit).width() * atOne.textureImage().width(),
+                    atEight.transform().mapRect(unit).width() * atEight.textureImage().width(),
+                    1e-6),
+             "the plasma's pitch moved with the zoom");
+
+    // On the page that is the difference between a field re-evaluated and a
+    // field stretched, and it is visible: a stretched render has runs of eight
+    // identical pixels where a re-evaluated one has eight different ones.
+    const QImage plain = renderFill(plasma, ed.doc(), QSize(60, 60));
+    const QImage native = renderFill(plasma, ed.doc(), QSize(60, 60), 8.0);
+    const QImage stretched = plain.scaled(native.size(), Qt::IgnoreAspectRatio,
+                                          Qt::FastTransformation);
+    QVERIFY2(transitionRate(native) > transitionRate(stretched) * 2.0,
+             qPrintable(QStringLiteral("the zoomed plasma is no finer than a stretch of the "
+                                       "unzoomed one: %1 against %2")
+                                .arg(transitionRate(native))
+                                .arg(transitionRate(stretched))));
+
+    // --- a bitmap does **not** read the zoom, and must not: the pixels are the
+    // pixels, and asking for more of them would be inventing some. The painter's
+    // own matrix is what scales them.
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), QStringLiteral("Denim"));
+    QVERIFY(entry);
+    ed.setFillBitmap(*entry, Textures::pixels(QStringLiteral("Denim")));
+    ed.setFillScale(0.25); // a 32-unit pitch inside a 60-unit box
+    const Paint bitmap = Doc::find(ed.doc(), id)->fill;
+    QCOMPARE(bitmap.bmp.pitch(), QSizeF(32, 32));
+
+    const QBrush bmpOne = bitmap.brush(QRectF(0, 0, 60, 60), 1.0, &ed.doc());
+    const QBrush bmpEight = bitmap.brush(QRectF(0, 0, 60, 60), 8.0, &ed.doc());
+    QCOMPARE(bmpOne.style(), Qt::TexturePattern);
+    QCOMPARE(bmpOne.textureImage().size(), entry->pixelSize);
+    QVERIFY2(bmpEight.textureImage().size() == bmpOne.textureImage().size(),
+             "the bitmap fill re-rendered itself for the zoom — it read pixelsPerUnit");
+    QVERIFY2(bmpEight.transform() == bmpOne.transform(),
+             "the bitmap fill changed pitch with the zoom");
+
+    // Rotation turns the fill and not the object, so the ink is the same amount
+    // of it facing a different way — the same property #10 has on a pattern.
+    Paint turned = bitmap;
+    turned.bmp.rotation = 37;
+    QVERIFY2(turned.brush(QRectF(0, 0, 60, 60), 1.0, &ed.doc()).transform()
+                     != bmpOne.transform(),
+             "Rotation did nothing to a bitmap fill");
+
+    // And at 8× it is still a texture on the page rather than a fill that gave
+    // up somewhere between the brush and the paint.
+    QVERIFY(lumaSpan(renderFill(bitmap, ed.doc(), QSize(60, 60), 8.0)) > 0.02);
 }
 
 void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
@@ -10178,13 +10834,13 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"setFillPattern", Undoable,
          [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
                                                             Patterns::defaultName())); }},
-        {"setFillPatternScale", Undoable, [](Editor &e) { e.setFillPatternScale(3.0); },
+        {"setFillScale", Undoable, [](Editor &e) { e.setFillScale(3.0); },
          [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
                                                             Patterns::defaultName())); }},
         {"setFillPatternSpacing", Undoable, [](Editor &e) { e.setFillPatternSpacing(2.0); },
          [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
                                                             Patterns::defaultName())); }},
-        {"setFillPatternRotation", Undoable, [](Editor &e) { e.setFillPatternRotation(30); },
+        {"setFillRotation", Undoable, [](Editor &e) { e.setFillRotation(30); },
          [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
                                                             Patterns::defaultName())); }},
         {"setFillPatternInk", Undoable,
@@ -10195,6 +10851,28 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) { e.setFillPatternPaper(QColor(0xf0, 0xf0, 0xc0)); },
          [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
                                                             Patterns::defaultName())); }},
+        // ------------------------------------- bitmap and plasma (§7.14) ---
+        {"setFillBitmap", Undoable,
+         [](Editor &e) {
+             const Doc::Bitmap *b =
+                     Textures::byName(Textures::builtIn(), Textures::defaultName());
+             QVERIFY(b);
+             e.setFillBitmap(*b, Textures::pixels(Textures::defaultName()));
+         }},
+        {"setStrokeBitmap", Undoable,
+         [](Editor &e) {
+             const Doc::Bitmap *b =
+                     Textures::byName(Textures::builtIn(), Textures::defaultName());
+             QVERIFY(b);
+             e.setStrokeBitmap(*b, Textures::pixels(Textures::defaultName()));
+         }},
+        {"setFillPlasma", Undoable,
+         [](Editor &e) {
+             const Doc::Paint *p = Textures::plasmaByName(Textures::defaultPlasmaName());
+             QVERIFY(p);
+             e.setFillPlasma(*p);
+         }},
+
         {"addPattern", Undoable,
          [](Editor &e) {
              Doc::Pattern p = *Patterns::byName(Patterns::builtIn(), Patterns::defaultName());

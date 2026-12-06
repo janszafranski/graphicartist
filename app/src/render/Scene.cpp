@@ -59,25 +59,26 @@ QRectF paintedExtent(QPainter *p)
 }
 
 /** How many device pixels one of @a p's current logical units is about to
- *  become — what a vector pattern's tile has to be rendered at
- *  (`Doc::Pattern::image`).
+ *  become — what a vector pattern's tile and a plasma's field have to be
+ *  rendered at (`Doc::Pattern::image`, `Doc::Plasma::image`).
  *
  *  Read off the painter's own matrix rather than passed down from the
  *  viewport, so the canvas at 800%, the PNG export at 300dpi, the printer and
  *  a 60px page thumbnail each get the right answer without the renderer being
- *  told what it is drawing for. Every other paint is resolution-free and
- *  ignores it. */
+ *  told what it is drawing for. A gradient is resolution-free and ignores it,
+ *  and so does a bitmap fill — that one has a resolution of its own, and the
+ *  painter's matrix is what scales it (FORMATS §13.12). */
 qreal pixelsPerUnit(const QPainter *p)
 {
     const QTransform m = p->combinedTransform();
     return qMax(0.05, std::hypot(m.m11(), m.m12()));
 }
 
-QPen penFor(const Node &n, const QRectF &bounds, qreal ppu)
+QPen penFor(const Node &n, const QRectF &bounds, qreal ppu, const Document *d)
 {
     if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline))
         return QPen(Qt::NoPen);
-    QPen pen(n.stroke.paint.brush(bounds, ppu), n.stroke.width);
+    QPen pen(n.stroke.paint.brush(bounds, ppu, d), n.stroke.width);
     // A hairline is one device pixel whatever the zoom, which is Qt's cosmetic
     // pen — not a very thin scaled one, and not the same as width 0 either way.
     pen.setWidthF(n.stroke.hairline ? 0 : n.stroke.width);
@@ -108,7 +109,7 @@ bool clipForAlign(QPainter *p, const Node &n, const QPainterPath &shape)
     return true;
 }
 
-void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
+void paintArrows(QPainter *p, const Node &n, const QRectF &bounds, const Document *d)
 {
     // The heads are geometry, built once in Arrows and drawn here, in the SVG,
     // in the EPS and in the PDF from the same call.
@@ -117,7 +118,7 @@ void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
         return;
     p->save();
     p->setPen(Qt::NoPen);
-    p->setBrush(n.stroke.paint.brush(bounds, pixelsPerUnit(p)));
+    p->setBrush(n.stroke.paint.brush(bounds, pixelsPerUnit(p), d));
     p->drawPath(heads);
     p->restore();
 }
@@ -346,14 +347,15 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // The fill goes down first and unclipped: an inside-aligned stroke must not
     // take the fill with it. Glyphs are filled by exactly this code, which is
     // what gets text a gradient fill for free.
-    // A pattern tile is the one paint whose rendering depends on the zoom, so
-    // the scale the painter is about to apply is measured once here and handed
-    // to every paint below it.
+    // A pattern tile and a plasma field are the paints whose rendering depends
+    // on the zoom, so the scale the painter is about to apply is measured once
+    // here and handed to every paint below it. The document goes down with it,
+    // for the one paint that keeps its pixels in the asset store (§13.13).
     const qreal ppu = pixelsPerUnit(p);
 
     if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
         p->setPen(Qt::NoPen);
-        p->setBrush(n.fill.brush(bounds, ppu));
+        p->setBrush(n.fill.brush(bounds, ppu, d));
         p->drawPath(shape);
     }
 
@@ -378,12 +380,12 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     if (!ink.isEmpty()) {
         p->save();
         p->setPen(Qt::NoPen);
-        p->setBrush(n.stroke.paint.brush(bounds, ppu));
+        p->setBrush(n.stroke.paint.brush(bounds, ppu, d));
         p->drawPath(ink);
         p->restore();
     }
 
-    const QPen pen = ink.isEmpty() ? penFor(n, bounds, ppu) : QPen(Qt::NoPen);
+    const QPen pen = ink.isEmpty() ? penFor(n, bounds, ppu, d) : QPen(Qt::NoPen);
     if (pen.style() != Qt::NoPen) {
         p->save();
         const bool clipped = clipForAlign(p, n, shape);
@@ -403,7 +405,7 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
         p->restore();
     }
 
-    paintArrows(p, n, bounds);
+    paintArrows(p, n, bounds, d);
     p->restore();
 }
 

@@ -32,7 +32,11 @@ class PaintSwatch : public QAbstractButton
 public:
     explicit PaintSwatch(int side, QWidget *parent = nullptr);
 
-    void setPaint(const Doc::Paint &p);
+    /** @a preview is the pixels to draw instead of asking @a p for a brush,
+     *  and only a §7.14 bitmap fill ever needs one: its pixels live in
+     *  `Document::assets` and a widget has no document (FORMATS §13.13). Null
+     *  for every other paint, which renders itself. */
+    void setPaint(const Doc::Paint &p, const QImage &preview = QImage());
     const Doc::Paint &paint() const { return m_paint; }
 
 protected:
@@ -40,6 +44,7 @@ protected:
 
 private:
     Doc::Paint m_paint;
+    QImage m_preview;
 };
 
 /** §10.3's "Line / Fill swatch pair": two overlapping swatches, the front one
@@ -53,7 +58,11 @@ public:
     bool fillActive() const { return m_fillFront; }
     void setFillActive(bool on);
     bool linked() const;
-    void setPaints(const Doc::Paint &fill, const Doc::Paint &line);
+    /** @a fillPreview and @a linePreview are `PaintSwatch::setPaint`'s: the
+     *  pixels of a §7.14 bitmap fill, which a widget cannot resolve itself. */
+    void setPaints(const Doc::Paint &fill, const Doc::Paint &line,
+                   const QImage &fillPreview = QImage(),
+                   const QImage &linePreview = QImage());
     Doc::Paint activePaint() const;
 
 Q_SIGNALS:
@@ -125,7 +134,14 @@ class PaintGrid : public QWidget
 public:
     PaintGrid(int cell, QWidget *parent = nullptr);
 
-    void setPaints(const QVector<Doc::Paint> &paints);
+    /** @a previews is parallel to @a paints and may be shorter or full of null
+     *  images: a cell with one draws it, a cell without one asks its paint for
+     *  a brush. That is what lets the Bitmap gallery show textures whose pixels
+     *  are not in any document yet (FORMATS §13.13) — and it is also why those
+     *  cells show one copy scaled to the cell rather than a tiling, which is
+     *  the right thing for a photograph and the wrong thing for a hatch. */
+    void setPaints(const QVector<Doc::Paint> &paints,
+                   const QVector<QImage> &previews = QVector<QImage>());
     const QVector<Doc::Paint> &paints() const { return m_paints; }
     int count() const { return m_paints.size(); }
 
@@ -147,6 +163,7 @@ private:
     int columns() const;
 
     QVector<Doc::Paint> m_paints;
+    QVector<QImage> m_previews;
     int m_cell;
     int m_hover = -1;
 };

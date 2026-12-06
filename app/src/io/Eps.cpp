@@ -147,6 +147,24 @@ struct Writer
                 say(QStringLiteral("a vector pattern fill has no tiling pattern in this "
                                    "PostScript writer and was written as its ink colour"));
             }
+            // The two pixel fills of §7.14 land in the same place and for the
+            // same reason, and it is worth being exact about which gap each is.
+            // A bitmap *could* be carried: PostScript Level 2 has image
+            // operators and `PatternType 1`, and this writer emits neither, so
+            // it is the pattern gap again. A plasma could only ever be carried
+            // as pixels, since it has no vector form at all (FORMATS §13.12) —
+            // so SVG gets a raster from it and PostScript gets a colour, and
+            // both say so rather than claiming to be the field.
+            if (n.fill.isBitmap()) {
+                say(QStringLiteral("a bitmap fill has no image or tiling pattern in this "
+                                   "PostScript writer and was written as its fallback "
+                                   "colour"));
+            }
+            if (n.fill.isPlasma()) {
+                say(QStringLiteral("a plasma fill has no vector form and no raster in this "
+                                   "PostScript writer, so it was written as the first colour "
+                                   "of its ramp"));
+            }
             body += colour(n.fill.effective()) + pathOps(world) + fillOp;
             return;
         }

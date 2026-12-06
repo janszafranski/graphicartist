@@ -55,7 +55,13 @@ bool paintHasAlpha(const Paint &p)
         return false;
     if (p.alpha < 1.0)
         return true;
-    if (!p.isGradient())
+    // A bitmap fill's pixels can carry an alpha channel of their own — the
+    // Perforated texture *is* one — and answering that without decoding the
+    // asset is not possible here, so it is assumed. A false positive costs a
+    // flattened page; a false negative loses the holes.
+    if (p.isBitmap())
+        return true;
+    if (!p.isGradient() && !p.isPlasma())
         return p.colour.alpha() < 255;
     for (const Stop &s : p.stops) {
         if (s.alpha < 1.0 || s.colour.alpha() < 255)

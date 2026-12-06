@@ -57,6 +57,7 @@
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/Patterns.h"
+#include "doc/Textures.h"
 #include "doc/Styles.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
@@ -337,6 +338,8 @@ private slots:
     void theSwatchPanelAppliesSolidsAndGradients();
     void theSwatchPanelsVectorCategoryIsAPatternLibrary();
     void theFillRowsPatternKnobsDriveTheSelection();
+    void theSwatchPanelsBitmapAndPlasmaCategoriesAreTextureLibraries();
+    void theFillRowsBitmapAndPlasmaTypesFillTheSelection();
     void theLinePanelDrivesEveryStrokeProperty();
     void theTransparencyPanelRampsTheFill();
     void theFillToolAimsAGradientOnTheCanvas();
@@ -4148,6 +4151,181 @@ void ShellTest::theFillRowsPatternKnobsDriveTheSelection()
     scale->setValue(150);
     qApp->processEvents();
     QCOMPARE(Doc::find(ed->doc(), id)->fill, solid);
+}
+
+void ShellTest::theSwatchPanelsBitmapAndPlasmaCategoriesAreTextureLibraries()
+{
+    reset();
+    const int id = drawARectangle(QRectF(80, 80, 240, 180));
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+
+    auto *grid = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
+    auto *palette = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    QVERIFY(grid);
+    QVERIFY(palette);
+
+    const auto categoryButton = [this](const char *name) {
+        return qobject_cast<QAbstractButton *>(
+                panelControl(QStringLiteral("Swatch"), QStringLiteral("Category"),
+                             QString::fromUtf8(name)));
+    };
+    auto *bitmap = categoryButton("Bitmap");
+    auto *plasma = categoryButton("Plasma");
+    QVERIFY2(bitmap, "the Swatch panel has no Bitmap category button");
+    QVERIFY2(plasma, "the Swatch panel has no Plasma category button");
+
+    // --- Bitmap. The Category radio turns the Palette drop-down into the
+    // texture families, the same second axis the Vector category uses.
+    QTest::mouseClick(bitmap, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(palette->count(), Textures::categories().size());
+    palette->setCurrentText(QStringLiteral("Stone"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(),
+             Textures::forCategory(ed->doc(), QStringLiteral("Stone")).size());
+    QVERIFY(grid->count() > 0);
+    QVERIFY(grid->paints().first().isBitmap());
+    // A gallery cell has no asset yet — the pixels enter the document when one
+    // is picked — which is exactly why the cell carries a preview image.
+    QVERIFY2(grid->paints().first().bmp.asset.isEmpty(),
+             "a gallery cell already had an asset in it");
+    shot(m_w, QStringLiteral("26-swatch-panel-bitmaps"));
+
+    // Picking a cell gives the object a bitmap fill *and* puts its pixels in
+    // the document (FORMATS §13.13).
+    QCOMPARE(ed->doc().assets.size(), 0);
+    grid->pick(0);
+    qApp->processEvents();
+    const Doc::Paint fill = Doc::find(ed->doc(), id)->fill;
+    QCOMPARE(fill.kind, Doc::Paint::Bitmap);
+    QVERIFY(!fill.bmp.asset.isEmpty());
+    QCOMPARE(ed->doc().assets.size(), 1);
+    QVERIFY(ed->doc().assets.contains(fill.bmp.asset));
+
+    // And the Document category now has it, computed from the drawing exactly
+    // as the document palette is.
+    palette->setCurrentText(QStringLiteral("Document"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+
+    // Every family the panel names has cells in it.
+    for (const QString &category : Textures::categories()) {
+        palette->setCurrentText(category);
+        qApp->processEvents();
+        QVERIFY2(grid->count() > 0, qPrintable(category));
+    }
+
+    // --- Plasma. Its cells render themselves, because the field rides in the
+    // paint — so there is no preview image and nothing to store on a pick.
+    QTest::mouseClick(plasma, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(palette->count(), Textures::plasmaCategories().size());
+    palette->setCurrentText(QStringLiteral("Fire"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(),
+             Textures::plasmasForCategory(ed->doc(), QStringLiteral("Fire")).size());
+    QVERIFY(grid->count() > 0);
+    QVERIFY(grid->paints().first().isPlasma());
+    shot(m_w, QStringLiteral("27-swatch-panel-plasmas"));
+
+    const int assets = ed->doc().assets.size();
+    grid->pick(0);
+    qApp->processEvents();
+    const Doc::Paint plas = Doc::find(ed->doc(), id)->fill;
+    QCOMPARE(plas.kind, Doc::Paint::Plasma);
+    QVERIFY(plas.stops.size() >= 2);
+    QCOMPARE(plas.plas.category, QStringLiteral("Fire"));
+    QCOMPARE(ed->doc().assets.size(), assets);
+    // The gallery cell's scale is the *cell's*, one repeat to 18px; what lands
+    // on the page is the preset at document scale.
+    QVERIFY2(qAbs(plas.plas.scale - 1.0) < 1e-6,
+             qPrintable(QStringLiteral("the cell's own scale (%1) reached the page")
+                                .arg(plas.plas.scale)));
+
+    // Switching back to Solid puts the colour palettes back rather than
+    // leaving a texture family's name in the drop-down.
+    auto *solid = categoryButton("Solid");
+    QVERIFY(solid);
+    QTest::mouseClick(solid, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(palette->findText(QStringLiteral("Document Palette")) >= 0);
+    QVERIFY(palette->findText(QStringLiteral("Fire")) < 0);
+}
+
+void ShellTest::theFillRowsBitmapAndPlasmaTypesFillTheSelection()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 120, 200, 160));
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->selectTool(QStringLiteral("fill")));
+    qApp->processEvents();
+    ContextBar *bar = m_w->contextToolbar();
+    QVERIFY(bar);
+
+    auto *type = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")));
+    QVERIFY(type);
+    QVERIFY(type->findText(QStringLiteral("Bitmap")) >= 0);
+    QVERIFY(type->findText(QStringLiteral("Plasma")) >= 0);
+    const auto fill = [ed, id] { return Doc::find(ed->doc(), id)->fill; };
+
+    // §7.14 #1: both are fill types now, not hints saying they are not.
+    type->setCurrentText(QStringLiteral("Bitmap"));
+    qApp->processEvents();
+    QCOMPARE(fill().kind, Doc::Paint::Bitmap);
+    QCOMPARE(fill().bmp.name, Textures::defaultName());
+    QVERIFY2(!fill().bmp.asset.isEmpty(), "the row applied a bitmap fill with no pixels");
+    QCOMPARE(ed->doc().assets.size(), 1);
+
+    // #8 Scale and #10 Rotation are the same two spins the Vector type uses —
+    // one pair of controls over three fill types, which is the whole of why
+    // `setFillScale` exists rather than a third pair of setters.
+    auto *scale = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Scale")));
+    auto *rotation = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Rotation")));
+    QVERIFY(scale);
+    QVERIFY(rotation);
+    scale->setValue(40);
+    qApp->processEvents();
+    QVERIFY(qAbs(fill().bmp.scale - 0.4) < 1e-6);
+    rotation->setValue(-30);
+    qApp->processEvents();
+    QVERIFY(qAbs(fill().bmp.rotation + 30) < 1e-6);
+    shot(m_w, QStringLiteral("28-fill-row-bitmap"));
+
+    // One undo entry per gesture, by merge key, exactly as for a pattern.
+    const int entries = ed->undoStack()->count();
+    scale->setValue(60);
+    qApp->processEvents();
+    scale->setValue(80);
+    qApp->processEvents();
+    QCOMPARE(ed->undoStack()->count(), entries + 1);
+
+    // --- Plasma. Scale carries across from the bitmap, because it is a
+    // statement about the object; Rotation is not a plasma's control at all
+    // (§7.14 #10's Notes cell), so spinning it leaves the fill alone.
+    type->setCurrentText(QStringLiteral("Plasma"));
+    qApp->processEvents();
+    QCOMPARE(fill().kind, Doc::Paint::Plasma);
+    QCOMPARE(fill().plas.name, Textures::defaultPlasmaName());
+    QVERIFY(qAbs(fill().plas.scale - 0.8) < 1e-6);
+    scale->setValue(250);
+    qApp->processEvents();
+    QVERIFY(qAbs(fill().plas.scale - 2.5) < 1e-6);
+
+    const Doc::Paint before = fill();
+    rotation->setValue(75);
+    qApp->processEvents();
+    QCOMPARE(fill(), before);
+    shot(m_w, QStringLiteral("29-fill-row-plasma"));
+
+    // And back to Solid, which collapses both to the colour the object was
+    // showing rather than leaving a texture behind.
+    type->setCurrentText(QStringLiteral("Solid"));
+    qApp->processEvents();
+    QCOMPARE(fill().kind, Doc::Paint::Solid);
 }
 
 void ShellTest::theLinePanelDrivesEveryStrokeProperty()

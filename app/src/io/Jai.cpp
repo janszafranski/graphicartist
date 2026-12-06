@@ -112,6 +112,83 @@ Doc::Pattern patternFrom(const QJsonObject &o)
     return p;
 }
 
+/** §7.14's Bitmap fill, FORMATS §13.13. A *reference*: the pixels are a zip
+ *  entry of their own in the asset store, exactly as an embedded picture's are,
+ *  and this is the key plus the two knobs.
+ *
+ *  `pixels` and `dpi` are written even though the asset holds both, so the
+ *  tile's extent is readable without decoding anything — which is what lets a
+ *  reader lay out a document before it has touched the images. */
+QJsonObject bitmapJson(const Doc::Bitmap &b)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), b.name);
+    if (!b.category.isEmpty())
+        o.insert(QStringLiteral("category"), b.category);
+    o.insert(QStringLiteral("asset"), b.asset);
+    o.insert(QStringLiteral("pixels"), QJsonArray{b.pixelSize.width(), b.pixelSize.height()});
+    if (!qFuzzyCompare(b.dpi, 96.0))
+        o.insert(QStringLiteral("dpi"), b.dpi);
+    if (!qFuzzyCompare(b.scale, 1.0))
+        o.insert(QStringLiteral("scale"), b.scale);
+    if (!qFuzzyCompare(b.rotation + 1, 1.0))
+        o.insert(QStringLiteral("rotation"), b.rotation);
+    return o;
+}
+
+Doc::Bitmap bitmapFrom(const QJsonObject &o)
+{
+    Doc::Bitmap b;
+    b.name = o.value(QStringLiteral("name")).toString();
+    b.category = o.value(QStringLiteral("category")).toString();
+    b.asset = o.value(QStringLiteral("asset")).toString();
+    const QJsonArray px = o.value(QStringLiteral("pixels")).toArray();
+    if (px.size() == 2 && px.at(0).toInt() > 0 && px.at(1).toInt() > 0)
+        b.pixelSize = QSize(px.at(0).toInt(), px.at(1).toInt());
+    b.dpi = o.value(QStringLiteral("dpi")).toDouble(96.0);
+    b.scale = o.value(QStringLiteral("scale")).toDouble(1.0);
+    b.rotation = o.value(QStringLiteral("rotation")).toDouble(0.0);
+    return b;
+}
+
+/** §7.14's Plasma fill, FORMATS §13.14 — the whole field, because a seed and
+ *  five numbers *is* the whole field. The colours are not here: they are the
+ *  paint's own `stops`, which is the one decision this type rests on. */
+QJsonObject plasmaJson(const Doc::Plasma &p)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), p.name);
+    if (!p.category.isEmpty())
+        o.insert(QStringLiteral("category"), p.category);
+    o.insert(QStringLiteral("seed"), double(p.seed));
+    o.insert(QStringLiteral("tile"), QJsonArray{p.tile.width(), p.tile.height()});
+    if (!qFuzzyCompare(p.scale, 1.0))
+        o.insert(QStringLiteral("scale"), p.scale);
+    o.insert(QStringLiteral("octaves"), p.octaves);
+    o.insert(QStringLiteral("roughness"), p.roughness);
+    if (p.ridged)
+        o.insert(QStringLiteral("ridged"), true);
+    return o;
+}
+
+Doc::Plasma plasmaFrom(const QJsonObject &o)
+{
+    Doc::Plasma p;
+    p.name = o.value(QStringLiteral("name")).toString();
+    p.category = o.value(QStringLiteral("category")).toString();
+    // Through double and back: JSON has one number type, and a seed is the one
+    // field here where a silent change of value changes the picture.
+    p.seed = quint32(qBound(0.0, o.value(QStringLiteral("seed")).toDouble(1.0), 4294967295.0));
+    const QJsonArray tile = o.value(QStringLiteral("tile")).toArray();
+    if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+        p.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+    p.scale = o.value(QStringLiteral("scale")).toDouble(1.0);
+    p.octaves = o.value(QStringLiteral("octaves")).toInt(4);
+    p.roughness = o.value(QStringLiteral("roughness")).toDouble(0.5);
+    p.ridged = o.value(QStringLiteral("ridged")).toBool(false);
+    return p;
+}
+
 QTransform transformFrom(const QJsonValue &v)
 {
     const QJsonArray a = v.toArray();
@@ -137,9 +214,19 @@ QJsonObject paintJson(const Paint &p)
         o.insert(QStringLiteral("pattern"), patternJson(p.pat));
         return o;
     }
-    if (!p.isGradient())
+    if (p.isBitmap()) {
+        o.insert(QStringLiteral("bitmap"), bitmapJson(p.bmp));
+        return o;
+    }
+    if (p.isPlasma())
+        o.insert(QStringLiteral("plasma"), plasmaJson(p.plas));
+    else if (!p.isGradient())
         return o;
 
+    // A plasma falls through to here on purpose: its colours *are* a gradient's
+    // `stops`, so there is one writer for both and nothing to keep in step
+    // (§13.14). `from` and `to` go out with them and are simply unread for a
+    // plasma, which costs two pairs of numbers and saves a second branch.
     QJsonArray stops;
     for (const Stop &s : p.stops) {
         QJsonObject so;
@@ -189,7 +276,19 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
             p.kind = Paint::Solid;
         return p;
     }
-    if (!p.isGradient())
+    if (p.isBitmap()) {
+        p.bmp = bitmapFrom(o.value(QStringLiteral("bitmap")).toObject());
+        // A bitmap fill with no asset key is not a bitmap fill. It degrades to
+        // the solid it carries, which is also what a *resolvable* key with no
+        // asset behind it paints — §4's rule and §13.13's fallback meeting in
+        // the same place.
+        if (p.bmp.asset.isEmpty())
+            p.kind = Paint::Solid;
+        return p;
+    }
+    if (p.isPlasma())
+        p.plas = plasmaFrom(o.value(QStringLiteral("plasma")).toObject());
+    else if (!p.isGradient())
         return p;
 
     for (const QJsonValue &v : o.value(QStringLiteral("stops")).toArray()) {
@@ -203,8 +302,9 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
         p.stops.push_back(s);
     }
     if (p.stops.size() < 2) {
-        // A gradient with nothing to ramp between is not a gradient. Degrade to
-        // the solid it already carries instead of painting a guess.
+        // A gradient with nothing to ramp between is not a gradient, and a
+        // plasma with nothing to colour its field is not a plasma. Both degrade
+        // to the solid they already carry instead of painting a guess.
         p.kind = Paint::Solid;
         p.stops.clear();
         return p;

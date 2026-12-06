@@ -552,12 +552,45 @@ public:
     /** Turn the selection's fill into @a tile, inked with the colour each
      *  object is already showing (g. 106). */
     void setFillPattern(const Doc::Pattern &tile);
-    void setFillPatternScale(qreal scale);
     void setFillPatternSpacing(qreal spacing);
-    void setFillPatternRotation(qreal degrees);
     /** §7.14 #11's two swatches. */
     void setFillPatternInk(const QColor &c);
     void setFillPatternPaper(const QColor &c);
+
+    /** §7.14 #8's Scale and #10's Rotation, which are **one pair of controls
+     *  over three fill types** and not three pairs (FORMATS §13.13). Each
+     *  writes to whichever of a pattern, a bitmap or a plasma the paint
+     *  already is — Scale to all three, Rotation to the first two, which is
+     *  what the spec's own Notes cells say — and does nothing at all to a
+     *  solid or a ramp, so spinning either with a plain object selected cannot
+     *  turn it into a texture behind the user's back. */
+    void setFillScale(qreal scale);
+    void setFillRotation(qreal degrees);
+
+    // §7.14's Bitmap and Plasma fill types — docs/FORMATS.md §§13.13–13.14.
+
+    /** Fill the selection with @a image, whose @a pixels enter the asset store
+     *  if they are not in it already.
+     *
+     *  One call and one undo entry, because the two halves are not separable:
+     *  a paint naming an asset the document has not got is a paint that draws
+     *  grey, and an asset nothing references is dropped by `collectAssets()`
+     *  on the next save. @a pixels may be null when @a image already carries
+     *  an asset this document holds — which is how the Document category of
+     *  the gallery applies an image already on the page without a second copy
+     *  of its bytes. */
+    void setFillBitmap(const Doc::Bitmap &image, const QImage &pixels = QImage());
+
+    /** The same for the selection's **line**. Two methods rather than a target
+     *  flag because that is how every other paint on this class is written
+     *  (`setFill` beside `setStrokePaint`), and because the census counts
+     *  operations: "a bitmap fill" and "a bitmap line" are two of them. */
+    void setStrokeBitmap(const Doc::Bitmap &image, const QImage &pixels = QImage());
+
+    /** Fill the selection with @a plasma — a field *and* a ramp, since a
+     *  plasma's colours are `Paint::stops`. Pass a paint whose kind is Plasma;
+     *  anything else is ignored. */
+    void setFillPlasma(const Doc::Paint &plasma);
 
     /** g. 106's "create your own patterns from drawn shapes": the selection's
      *  outlines as a tile in My Patterns. @returns false when the selection has
@@ -900,6 +933,11 @@ private:
 
     void apply(const QString &what, const QString &mergeKey,
                const std::function<void(Doc::Document &, QVector<int> &)> &fn);
+
+    /** The shared half of `setFillBitmap` and `setStrokeBitmap`: the pixels
+     *  enter the asset store and the paint is written in one undo entry. */
+    void applyBitmap(const QString &what, const Doc::Bitmap &image, const QImage &pixels,
+                     const std::function<void(Doc::Node &, const Doc::Bitmap &)> &assign);
     void restore(const State &s);
 
     /** Run @a fn over every selected node and, for a group, over every leaf

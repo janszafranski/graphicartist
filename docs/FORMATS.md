@@ -762,7 +762,8 @@ differs from the default, so an unchanged document's bytes are unchanged.
 
 ```jsonc
 "fill": {
-  "kind": "linear",            // none | solid | linear | radial | elliptical | conical
+  // none | solid | pattern | bitmap | plasma | linear | radial | elliptical | conical
+  "kind": "linear",
   "colour": "#3f8ef0",         // a gradient still writes one: see below
   "alpha": 0.9,
   "stops": [{ "at": 0, "colour": "#3f8ef0" },
@@ -778,6 +779,24 @@ differs from the default, so an unchanged document's bytes are unchanged.
     "ink": "#ff204080", "paper": "#fff0e8d0",
     "elements": [{ "commands": [ ... ], "stroked": true, "width": 1 },
                  { "commands": [ ... ], "paper": true, "evenOdd": true }]
+  },
+  // kind "bitmap" only — §13.13. A *reference*: the pixels are their own zip
+  // entry in the asset store, exactly as an embedded picture's are. `pixels`
+  // and `dpi` are written as well so the tile's extent is readable without
+  // decoding anything.
+  "bitmap": {
+    "name": "Granite", "category": "Stone",
+    "asset": "a1b2c3d4e5f6.png",
+    "pixels": [128, 128], "dpi": 96,
+    "scale": 1.5, "rotation": -30
+  },
+  // kind "plasma" only — §13.14. The whole field, because a seed and five
+  // numbers *is* the whole field. The colours are not here: they are the
+  // paint's own `stops` above, which is the one decision this type rests on.
+  "plasma": {
+    "name": "Ember", "category": "Fire",
+    "seed": 15814656, "tile": [180, 180],
+    "scale": 1.25, "octaves": 5, "roughness": 0.6, "ridged": true
   }
 },
 "stroke": {
@@ -795,10 +814,10 @@ Two §4 rules carry through:
   fails.
 - An unknown `kind`, arrowhead or alignment reads as the default rather than
   refusing the file. A gradient that arrives with fewer than two stops is not a
-  gradient and degrades to the solid it already carries, and a pattern that
-  arrives with no elements is not a pattern and does the same — `colour` is
-  what both of them fall back to, which is why a gradient and a pattern both
-  write one.
+  gradient and degrades to the solid it already carries; a pattern with no
+  elements is not a pattern; a bitmap with no asset key is not a bitmap; a
+  plasma with fewer than two stops has nothing to colour its field. All four
+  fall back to `colour`, which is why every one of them writes one.
 
 ### 13.9 SVG, coming in
 
@@ -819,13 +838,16 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-**Bitmap** and **plasma** fills; Line Style's **Double**, which is two parallel
-strokes and not one brushed one; **blend modes** (the document model has no
-blend field, so the Colour panel's drop-down is inert and says so).
+Line Style's **Double**, which is two parallel strokes and not one brushed one;
+**blend modes** (the document model has no blend field, so the Colour panel's
+drop-down is inert and says so); **photo brushes**, which stamp a bitmap.
 
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
-Edge Effect, graphic styles and pressure profiles have all since landed; §13.11
-and §13.12 describe the pattern half.
+Edge Effect, graphic styles and pressure profiles have all since landed, and so
+now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
+pattern half, §13.13 and §13.14 the two pixel ones. §7.14's fill-type list is
+complete apart from Square, Three Colour, Four Colour and Mesh, which are
+gradient *shapes* rather than fill types and are still a stated gap on the row.
 
 ### 13.11 A pattern fill carries its tile, a brush stroke carries a name
 
@@ -881,40 +903,183 @@ SVG. Anchored at the origin, the node's own transform carries the pattern with
 it for free. `Paint::brush`'s `bounds` argument is unused for a pattern for
 that reason.
 
-### 13.12 A pattern at any zoom, and in every export
+### 13.12 A texture at any zoom, and in every export
 
-`Paint::brush()` takes a second argument, `pixelsPerUnit`, and only a pattern
-reads it: a gradient is resolution-free and a tile is not. The renderer takes
-it off the painter's own matrix rather than being told what it is drawing for,
-so the canvas at 800%, the PNG export at 300dpi, the printer and a 60px page
-thumbnail each get the right tile without the scene walk knowing the
-difference. The tile is clamped to 4096px a side — past that it stops getting
-crisper and starts costing megabytes.
+`Paint::brush()` takes a second argument, `pixelsPerUnit`, and **two of the
+three textured fills read it**: a pattern's tile and a plasma's field are
+rendered at the resolution they are about to be drawn at, a gradient is
+resolution-free, and a *bitmap* has a resolution of its own that the painter's
+matrix scales rather than one this application picks. The renderer takes the
+number off the painter's own matrix rather than being told what it is drawing
+for, so the canvas at 800%, the PNG export at 300dpi, the printer and a 60px
+page thumbnail each get the right tile without the scene walk knowing the
+difference. Both rendered tiles are clamped to 4096px a side — past that they
+stop getting crisper and start costing megabytes.
 
-What each format does with one:
+A third argument, `const Document *`, is **only** read by a bitmap fill, whose
+pixels are in the asset store (§13.13). It defaults to `nullptr` and a bitmap
+degrades to its fallback colour without one, which is what every caller holding
+a paint and no drawing gets: an 18px swatch cell, a gallery thumbnail, the
+Line/Fill swatch pair. Those three are handed a *preview image* instead, which
+is why `PaintGrid::setPaints` takes one per cell.
 
-| Format | What it gets | Loss |
-| --- | --- | --- |
-| `.jai` | the whole tile and all four knobs | none |
-| PNG / TIFF / print / PDF | re-rendered at the output resolution | none |
-| SVG | one `<pattern>` of **vector** paths, `patternUnits="userSpaceOnUse"` at the origin, rotation as `patternTransform` | none |
-| EPS | the ink colour, with a warning | the tile |
+What each format does with each of the three:
 
-The SVG is the one worth spelling out, because "exports faithfully to SVG" was
-the acceptance test. It is geometry and not a rasterised tile, so it is as
-crisp as the canvas at any size; one def serves every object wearing the same
-pattern at the same settings, which is what the pattern key in `Svg.cpp`
-collapses; and our own `data-pattern-*` note on the element is what lets the
-reader rebuild the tile exactly, inverting the same `placed()` matrix the
-writer applied. A `<pattern>` **another editor wrote** has no tile, scale or
-two colours to recover, so the objects using it are left unfilled and a warning
-names the element — the same answer `gradientUnits="userSpaceOnUse"` gets in
-§13.9, and for the same reason: a wrong-looking fill is worse than a stated
-gap.
+| Format | Vector pattern | Bitmap | Plasma |
+| --- | --- | --- | --- |
+| `.jai` | the whole tile and all four knobs — **no loss** | the asset key, the pixel size, the dpi and both knobs; the pixels are their own zip entry — **no loss** | the seed, the tile, the octaves, the roughness, the ridge flag and the ramp — **no loss** |
+| PNG / TIFF / print / PDF | re-rendered at the output resolution — **no loss** | the pixels, scaled by the output matrix — **no loss beyond the source's own** | re-evaluated at the output resolution — **no loss** |
+| SVG | one `<pattern>` of **vector** paths at the origin, rotation as `patternTransform` — **no loss** | one `<pattern>` holding one `<image>` of the pixels as a PNG data URI, plus `data-bitmap-*` — **no loss** | one `<pattern>` holding one `<image>` of the field at **2× document resolution**, plus `data-plasma-*` — **no loss reopening here; a raster to anyone else, and the writer warns** |
+| EPS | the ink colour, with a warning — **the tile** | the fallback colour, with a warning — **the pixels** | the first colour of the ramp, with a warning — **the field** |
 
-EPS is the exception and it is a gap rather than a decision in principle:
-PostScript Level 2 has tiling patterns (`PatternType 1`) that could carry this,
-and this writer does not emit one. It writes the ink colour and says so.
+The SVG column is the one worth spelling out, because "exports faithfully to
+SVG" was the acceptance test, and the three answers are not the same answer.
+
+A **pattern** is geometry and not a rasterised tile, so it is as crisp as the
+canvas at any size. One def serves every object wearing the same pattern at the
+same settings, which is what the pattern key in `Svg.cpp` collapses, and our
+own `data-pattern-*` note is what lets the reader rebuild the tile exactly,
+inverting the same `placed()` matrix the writer applied. A `<pattern>`
+**another editor wrote** has no tile, scale or two colours to recover, so the
+objects using it are left unfilled and a warning names the element — the same
+answer `gradientUnits="userSpaceOnUse"` gets in §13.9, and for the same reason:
+a wrong-looking fill is worse than a stated gap.
+
+A **bitmap** is pixels in both places, so `<pattern>` + `<image>` loses nothing
+at all. The data URI is a PNG, as it is for a picture node (§16.7), and
+`preserveAspectRatio="none"` is honest rather than a stretch: the tile's extent
+*is* the pixels at their own dpi, so the frame and the image agree by
+construction.
+
+A **plasma** is the one export in this file that is pixels **by nature rather
+than by compromise**, and that distinction is the whole reason it is allowed to
+be a raster at all. A conical gradient written as a linear one is an
+approximation of something SVG could nearly express; a plasma has *no* vector
+form — it is a noise field and not an outline — so there is nothing SVG could
+be handed that would be more faithful than its own pixels. It therefore goes
+out as an `<image>` and **not** as a gradient that would look wrong, and the
+writer says so in the warnings, because a reader of this table should not have
+to infer that "SVG: no loss" means something weaker here than it does one row
+up. For *us* it is lossless: `data-plasma-*` carries the seed and the five
+numbers, so our own reader rebuilds the field and re-renders it at any zoom and
+never looks at the image we wrote for everyone else. The ramp rides in one
+`data-plasma-stops` attribute rather than as `<stop>` children, because a
+`<stop>` is only legal inside a gradient element and a file that fails
+validation to carry something only this reader reads is a bad trade.
+
+EPS is a gap in all three columns rather than a decision in principle:
+PostScript Level 2 has tiling patterns (`PatternType 1`) and image operators
+that could carry the first two, and this writer emits neither. Each kind says
+which of the three it is, because "a pattern fill was written as a colour" and
+"a plasma field was written as a colour" are two different pieces of news.
+
+### 13.13 A bitmap fill references its pixels, and a pattern carries its tile
+
+§7.14's Bitmap fill type is `Paint::Kind::Bitmap`, and it is the **opposite**
+arrangement from §13.11's pattern: `Doc::Bitmap` is a key into
+`Document::assets` plus §7.14 #8's Scale and #10's Rotation, where a pattern
+carries its whole tile in the paint.
+
+That looks like an inconsistency and is the same rule applied twice. §13.11's
+reason for carrying a tile was *the knobs*: a shared pattern definition would
+have been copied on the first edit anyway, because every one of a pattern's
+four knobs rewrites the thing being carried — #11's Recolour literally
+reinterprets the tile's own geometry, element by element. **A Scale knob does
+not rewrite a photograph.** So a bitmap splits where it already wants to:
+
+- The **pixels** are big, shareable and already content-addressed for picture
+  nodes (§16.2), so they go where picture pixels go. A photograph used as a
+  picture *and* as a fill is one asset and one decode. Placing the same texture
+  on twenty objects stores it once.
+- The **knobs** are small and per object, so they go in the paint.
+
+Three consequences, stated rather than discovered:
+
+- `Paint::brush()` gained a `const Document *`. That is a real cost and it is
+  the one §13.11 was avoiding — but it is the shape `Raster::source(d, pic)`
+  and `Scene::paintedBounds(n, d)` already have, it defaults to `nullptr`, and
+  without it a bitmap paints its fallback colour rather than nothing. No
+  existing caller had to change.
+- A widget cannot resolve one. The swatch cells, the gallery and the Line/Fill
+  pair take a preview image (§13.12), and the **gallery's cells have no asset
+  at all** until one is picked: `Textures::builtIn()` hands out *generators*,
+  and the pixels are encoded and stored at the moment a fill is applied.
+  `Editor::setFillBitmap` does both halves in one undo entry, because a paint
+  naming an asset the document has not got draws grey.
+- `Document::collectAssets()` had to learn about fills, and about fills reached
+  through a **style**: My Styles can set a bitmap fill, and an asset kept alive
+  only by a style nothing is wearing would otherwise be dropped on the next
+  save.
+
+Two more rules the implementation rests on:
+
+**The anchor is the object's local origin**, exactly as for a pattern and for
+the same three reasons (§13.11): the node's transform carries the fill for
+free, reshaping a node does not slide the texture under the artwork, and the
+SVG is one `<pattern>` at the origin rather than one per object. `bounds` is
+unused by all three textured kinds.
+
+**The extent is readable without decoding.** `pixelSize` and `dpi` are stored
+even though the asset holds both, so `Bitmap::pitch()`, the `.jai` writer and
+the SVG writer all work from a paint alone. Scale 100% means the pixels at
+their own dpi — the same thing "insert at 100%" means for a photograph
+(`Raster::naturalSize`), which is the only reading under which a photo used as
+a picture and as a fill are the same size.
+
+**The gallery is generators, not artwork.** Twelve procedural textures in four
+families (Paper, Fabric, Stone, Metal), written in `Textures.cpp`, every one of
+them ours — so `docs/THIRD-PARTY.md` gains nothing, because a generator is code
+and not a bitmap somebody else drew (`docs/CLEAN-ROOM.md`). The fifth category,
+**Document**, is computed from the drawing: every bitmap fill already in it,
+then every embedded picture's pixels. That last one is the design paying for
+itself — a photograph on the page is a fill you can reach for, with no second
+copy of the bytes.
+
+### 13.14 A plasma is a seed, and its colours are stops
+
+§7.14's Plasma fill type is `Paint::Kind::Plasma`, and `Doc::Plasma` is a seed,
+a tile extent, an octave count, a roughness, a ridge flag and §7.14 #8's Scale.
+That is the entire field. Two rules carry it.
+
+**Deterministic from `seed`.** The same rule `Doc::BrushDef::seed` follows
+(§30.3) and for the same reason: a fill that re-rolled on repaint would be a
+flicker and not a texture. `Plasma::at` is value noise summed over octaves on
+2, 4, 8… lattices, each one hashed from the seed and the cell — there is no
+generator state to carry, so the same cell answers the same value whoever asks
+and in whatever order.
+
+**Periodic.** Every lattice wraps, so the field is periodic in both directions
+across the tile and one `QBrush` paints it — exactly as a pattern's tile is
+painted. The alternative, a per-object render, would have needed its own copy
+in the canvas, the printer, the PNG writer and the SVG writer, and would have
+had nothing to anchor to when the object was reshaped.
+
+**The colours are `Paint::stops`, not a list of this type's own.** A plasma
+*is* a ramp that a noise field indexes, so the file format's `stops` array,
+`rampStops()`, the stop machinery and everything that already edits a
+gradient's colours all mean the right thing with nothing to keep in step — the
+same decision §13.2 made about transparency, and the reason `isGradient()` has
+to be "position in the `Kind` list" rather than "has stops". `Paint::Kind` puts
+Pattern, Bitmap and Plasma *below* `Linear` for exactly that: a plasma carries
+stops and is not a ramp.
+
+#8's Scale applies; **#10's Rotation does not**, because the spec's own Notes
+cell says bitmap and vector only — and a field with no preferred direction has
+nothing to turn. `Editor::setFillRotation` therefore skips a plasma rather than
+wiring a control the spec says that fill has not got.
+
+The library is twelve presets in four families (Cloud, Fire, Ice, Spectrum),
+handed out as finished `Doc::Paint`s rather than as fields: a preset is a field
+*and* a ramp, and splitting them would leave the gallery holding half of one.
+Because the whole field rides in the paint, a plasma cell renders itself with
+nothing else in hand — the one place these two pixel fills behave differently
+from each other, and the reason the Plasma gallery needs no preview images.
+
+**One noise function, not two.** The twelve bitmap generators above read
+`Plasma::at` for their grain, veining and speckle. So every texture in this
+application tiles without a seam by construction rather than by being drawn
+carefully, determinism-from-a-seed is implemented once, and the two halves of
+§7.14's pixel story share the thing they both actually needed.
 
 ---
 

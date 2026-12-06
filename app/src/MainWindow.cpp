@@ -30,6 +30,7 @@
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
 #include "doc/Patterns.h"
+#include "doc/Textures.h"
 #include "doc/Pressure.h"
 #include "doc/Editor.h"
 #include "doc/Raster.h"
@@ -4742,6 +4743,33 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                 }
                 return;
             }
+            // §7.14's two pixel fills. Same shape as Vector above — this row
+            // opens the type on one entry and the Swatch panel's gallery is
+            // where another is chosen — and the one difference is where the
+            // definition comes from: a bitmap's pixels have to enter the
+            // document, a plasma's field rides in the paint (FORMATS §§13.13–14).
+            if (name.startsWith(QLatin1String("Bitmap"), Qt::CaseInsensitive)) {
+                const QString texture = Textures::defaultName();
+                const Doc::Bitmap *entry =
+                        Textures::byName(Textures::builtIn(), texture);
+                if (!entry)
+                    return;
+                ed->setFillBitmap(*entry, Textures::pixels(texture));
+                setHint(tr("Bitmap fill — \"%1\"; Scale and Rotation are on this row, and "
+                           "the Swatch panel's Bitmap gallery has eleven more")
+                                .arg(texture));
+                return;
+            }
+            if (name.startsWith(QLatin1String("Plasma"), Qt::CaseInsensitive)) {
+                if (const Doc::Paint *field =
+                            Textures::plasmaByName(Textures::defaultPlasmaName())) {
+                    ed->setFillPlasma(*field);
+                    setHint(tr("Plasma fill — \"%1\"; Scale is on this row, and the Swatch "
+                               "panel's Plasma gallery has eleven more")
+                                    .arg(field->plas.name));
+                }
+                return;
+            }
             for (auto it = kinds.cbegin(); it != kinds.cend(); ++it) {
                 if (name.startsWith(it.key(), Qt::CaseInsensitive)) {
                     ed->setFillGradientKind(it.value());
@@ -4752,9 +4780,12 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         });
     }
 
-    // §7.14 #8–#11, the four controls a pattern fill has and a ramp has not.
-    // Each edits only the paints that are already patterns (Editor does that),
-    // so they are harmless on a row whose object is filled with a solid.
+    // §7.14 #8–#11, the four controls a textured fill has and a ramp has not.
+    // Each edits only the paints that already are one (Editor does that), so
+    // they are harmless on a row whose object is filled with a solid — and #8
+    // and #10 are **one pair of controls over three fill types** rather than a
+    // pair each, which is what the spec's Notes cells describe and what
+    // `Editor::setFillScale`/`setFillRotation` implement (FORMATS §13.13).
     //
     // Scoped to the Fill row by name, and that is load-bearing rather than
     // tidy: `Scale` and `Rotation` are labels the Insert Picture and Crop rows
@@ -4768,8 +4799,8 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         // either. Nothing here re-states a range: the builder read it out of
         // the Values cell, and a second copy would be a second place to be
         // wrong.
-        const auto patternSpin = [this, bar, ed](const char *label,
-                                                 void (Editor::*setter)(qreal), qreal toValue) {
+        const auto fillSpin = [this, bar, ed](const char *label,
+                                              void (Editor::*setter)(qreal), qreal toValue) {
             QWidget *w = bar->control(QString::fromUtf8(label));
             if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
                 connect(d, &QDoubleSpinBox::valueChanged, this,
@@ -4790,9 +4821,9 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         // The spec's Scale and Spacing are percentages and the model's are
         // multipliers, so this is a conversion and not a copy — the same shape
         // the Line Width field has.
-        patternSpin("Scale", &Editor::setFillPatternScale, 0.01);
-        patternSpin("Spacing", &Editor::setFillPatternSpacing, 0.01);
-        patternSpin("Rotation", &Editor::setFillPatternRotation, 1.0);
+        fillSpin("Scale", &Editor::setFillScale, 0.01);
+        fillSpin("Spacing", &Editor::setFillPatternSpacing, 0.01);
+        fillSpin("Rotation", &Editor::setFillRotation, 1.0);
 
         const auto recolour = [this, bar](const char *member, void (Editor::*setter)(const QColor &)) {
             auto *b = qobject_cast<QAbstractButton *>(
