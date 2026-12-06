@@ -70,6 +70,10 @@ public:
     std::function<void()> onPreviewAnimation;
     std::function<void()> onFrameProperties;
     std::function<void()> onSlideProperties;
+    /** §10.3's Style Manager…, from the Styles panel's own menu. The window
+     *  owns it for the same reason it owns the two above: a panel does not open
+     *  a window of its own. */
+    std::function<void()> onStyleManager;
 
     /** g. 53's "you'll be prompted to type a name for the design", and the
      *  Gallery's Rename. A replaceable seam for the same reason the window's

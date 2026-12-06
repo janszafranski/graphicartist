@@ -1,5 +1,7 @@
 #include "Styles.h"
 
+#include <functional>
+
 namespace Styles {
 
 namespace {
@@ -406,6 +408,33 @@ Doc::Style fromNode(const Doc::Node &n, const QString &name)
     s.setsEffects = true;
     s.effects = n.effects;
     return s;
+}
+
+int wearers(const Doc::Document &d, const QString &name)
+{
+    if (name.isEmpty())
+        return 0;
+    // Recursive because a group's children each carry their own style label —
+    // styling a group styles what is inside it, so the children are where the
+    // names end up.
+    const std::function<int(const QVector<Doc::Node> &)> count =
+            [&](const QVector<Doc::Node> &nodes) {
+                int n = 0;
+                for (const Doc::Node &node : nodes) {
+                    if (node.style == name)
+                        ++n;
+                    n += count(node.children);
+                }
+                return n;
+            };
+    int total = 0;
+    for (const QVector<Doc::Page> *list : {&d.pages, &d.masters}) {
+        for (const Doc::Page &p : *list) {
+            for (const Doc::Layer &l : p.layers)
+                total += count(l.children);
+        }
+    }
+    return total;
 }
 
 Doc::Node previewNode(const Doc::Style &s, QSizeF size)

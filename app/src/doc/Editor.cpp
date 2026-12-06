@@ -2571,6 +2571,57 @@ bool Editor::addStyleFromSelection(const QString &name)
     return true;
 }
 
+void Editor::applyStyleLibrary(const QVector<Style> &styles,
+                               const QHash<QString, QString> &renames,
+                               const QStringList &reapply)
+{
+    apply(QStringLiteral("Style Manager"), QString(), [&](Document &d, QVector<int> &) {
+        d.styles = styles;
+        // A document cannot invent a ninth category (FORMATS §20.1), and the
+        // Manager has no control for one, so the category is set here rather
+        // than trusted from a row or from an imported file.
+        for (Style &s : d.styles)
+            s.category = QStringLiteral("My Styles");
+
+        // One walk for both halves. The rename pass has to come before the
+        // re-apply pass — re-apply is named by the *new* name, and an object
+        // whose label has just been rewritten is one of the objects wearing it.
+        const std::function<void(QVector<Node> &)> relabel = [&](QVector<Node> &nodes) {
+            for (Node &n : nodes) {
+                const auto it = renames.constFind(n.style);
+                if (it != renames.constEnd())
+                    n.style = *it;
+                relabel(n.children);
+            }
+        };
+        const std::function<void(QVector<Node> &, const Style &)> rewrite =
+                [&](QVector<Node> &nodes, const Style &s) {
+                    for (Node &n : nodes) {
+                        if (n.style == s.name)
+                            Styles::applyTo(n, s);
+                        rewrite(n.children, s);
+                    }
+                };
+        const auto everyLevel = [&d](const std::function<void(QVector<Node> &)> &fn) {
+            for (QVector<Page> *list : {&d.pages, &d.masters}) {
+                for (Page &p : *list) {
+                    for (Layer &l : p.layers)
+                        fn(l.children);
+                }
+            }
+        };
+
+        if (!renames.isEmpty())
+            everyLevel(relabel);
+        for (const QString &name : reapply) {
+            const Style *s = Styles::byName(d.styles, name);
+            if (!s)
+                continue; // a row that was deleted in the same pass
+            everyLevel([&](QVector<Node> &nodes) { rewrite(nodes, *s); });
+        }
+    });
+}
+
 void Editor::setBevelAmount(qreal amount)
 {
     mutateSelectedTop(QStringLiteral("Bevel & Emboss"), QStringLiteral("style-bevel"),

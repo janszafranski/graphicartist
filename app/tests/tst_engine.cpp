@@ -10413,6 +10413,19 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          }},
         {"addStyleFromSelection", Undoable,
          [](Editor &e) { QVERIFY(e.addStyleFromSelection(QStringLiteral("From Selection"))); }},
+        {"applyStyleLibrary", Undoable,
+         [](Editor &e) {
+             // §10.3's Style Manager on OK: the library, a rename and a
+             // re-apply, which is one edit however many of the three ran.
+             QVector<Style> library = e.doc().styles;
+             QVERIFY(!library.isEmpty());
+             library[0].name = QStringLiteral("Renamed");
+             e.applyStyleLibrary(library,
+                                 {{QStringLiteral("From Selection"),
+                                   QStringLiteral("Renamed")}},
+                                 {QStringLiteral("Renamed")});
+         },
+         [](Editor &e) { QVERIFY(e.addStyleFromSelection(QStringLiteral("From Selection"))); }},
         {"setBevelAmount", Undoable, [](Editor &e) { e.setBevelAmount(7); },
          [](Editor &e) { e.addEffect(Fx::Kind::Bevel); }},
         {"setFeatherEdge", Undoable, [](Editor &e) { e.setFeatherEdge(5); },

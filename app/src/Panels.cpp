@@ -1657,8 +1657,12 @@ void Panels::wire(const QString &panel, QWidget *body)
                         sync();
                     });
             QAction *manager = menu->addAction(tr("Style Manager…"));
-            manager->setEnabled(false);
-            manager->setToolTip(tr("Style Manager — specified, not implemented yet"));
+            manager->setToolTip(tr("Rename, delete, duplicate, re-order and re-apply "
+                                   "your own styles"));
+            connect(manager, &QAction::triggered, this, [this] {
+                if (onStyleManager)
+                    onStyleManager();
+            });
             b->setMenu(menu);
             b->setPopupMode(QToolButton::InstantPopup);
         }

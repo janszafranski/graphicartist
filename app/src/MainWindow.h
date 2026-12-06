@@ -113,6 +113,22 @@ public:
     const Print::Options &printOptions() const { return m_printOptions; }
     void setPrintOptions(const Print::Options &o) { m_printOptions = o; }
 
+    // -------------------------------------------------------- styles (§H) ---
+
+    /** §10.3's Style Manager…, from the Styles panel's own menu: the
+     *  document's My Styles, with the name and subcategory editable in place,
+     *  Duplicate, Delete, Move Up/Down, Import…, Export… and a Re-apply tick
+     *  per row.
+     *
+     *  Re-apply is here rather than "update live" because a style is a recipe,
+     *  not a link (FORMATS §20) — so writing an edited recipe back over the
+     *  objects wearing its name is an explicit command, and an undoable one.
+     *
+     *  Applies the whole list through Editor::applyStyleLibrary on OK, so a
+     *  dialog's worth of edits is one undo entry and Cancel leaves nothing
+     *  behind. Runs through studioRunner like every other modal. */
+    bool openStyleManager();
+
     // ----------------------------------------------------- animation (§I) ---
     // UI-SPEC §14's modes, §10.3's five bottom-dock panels and File ▸ Export ▸.
 

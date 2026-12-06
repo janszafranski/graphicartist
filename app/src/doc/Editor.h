@@ -618,6 +618,26 @@ public:
     /** §10.3's Add Style from Selection — stored in the document (FORMATS §20),
      *  replacing a style of the same name. Returns false with nothing selected. */
     bool addStyleFromSelection(const QString &name);
+
+    /** §10.3's Style Manager, applied in one go: @a styles becomes the
+     *  document's My Styles library, in that order.
+     *
+     *  @a renames maps a style's old name to its new one, and every object
+     *  wearing the old name has `Node::style` rewritten — because that label
+     *  is the whole of what the link ever is (FORMATS §20). A name mapped to
+     *  the empty string is one the Manager deleted, and its wearers are left
+     *  looking exactly as they did with the label cleared, which is what
+     *  Detach Style already promises.
+     *
+     *  @a reapply names styles to write back onto every object wearing them.
+     *  That is the honest substitute for "update live": a recipe cannot
+     *  propagate, so re-applying it is an explicit, undoable command rather
+     *  than the model growing a link. Names are the *new* ones.
+     *
+     *  One undo entry, because one pass through the dialog is one edit. */
+    void applyStyleLibrary(const QVector<Doc::Style> &styles,
+                           const QHash<QString, QString> &renames,
+                           const QStringList &reapply);
     /** The Styles panel's two sliders, which adjust the object's own stack
      *  rather than applying a style. */
     void setBevelAmount(qreal amount);

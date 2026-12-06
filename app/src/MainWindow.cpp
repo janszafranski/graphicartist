@@ -67,6 +67,7 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QGuiApplication>
+#include <QAbstractItemView>
 #include <QHeaderView>
 #include <QTableWidget>
 #include <QHBoxLayout>
@@ -353,6 +354,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onPreviewAnimation = [this] { openPreview(); };
     m_panels->onFrameProperties = [this] { openFrameProperties(); };
     m_panels->onSlideProperties = [this] { openSlideProperties(); };
+    m_panels->onStyleManager = [this] { openStyleManager(); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
     };
@@ -2475,6 +2477,247 @@ bool MainWindow::openGuidesManager()
     }
     m_editor->setGuides(wanted);
     setHint(tr("Guides Manager — %1 guide(s) on this page").arg(wanted.size()));
+    return true;
+}
+
+// ------------------------------------------------------- styles (§H, §10.3) ---
+
+bool MainWindow::openStyleManager()
+{
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("styleManager"));
+    dialog.setWindowTitle(tr("Style Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    // Said in the dialog, because it is the one place a user meets the trade
+    // FORMATS §20 makes: there is no "update live" here, and Re-apply is what
+    // stands where it would have been.
+    auto *note = new QLabel(
+            tr("A style is a recipe, not a link: applying one writes its fill, line and "
+               "effects onto the object and records the name. Tick Re-apply to write a "
+               "style back over every object wearing its name."),
+            &dialog);
+    note->setWordWrap(true);
+    v->addWidget(note);
+
+    auto *table = new QTableWidget(0, 4, &dialog);
+    table->setObjectName(QStringLiteral("styleTable"));
+    table->setHorizontalHeaderLabels(
+            {tr("Name"), tr("Subcategory"), tr("Objects"), tr("Re-apply")});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    v->addWidget(table);
+
+    // The rows carry their style off to one side, keyed by a number that
+    // nothing renames: the fill, the stroke and the effect stack are not
+    // editable here, but they have to survive a rename, a re-order and a
+    // duplicate, so they cannot live in the cells. UserRole+1 is the name the
+    // row opened with, which is what makes a rename a rename rather than a
+    // delete and an add.
+    QHash<int, Style> recipes;
+    int nextKey = 0;
+    const Document &doc = m_editor->doc();
+    const auto addRow = [&](const Style &s, const QString &original, int at = -1) {
+        const int row = at < 0 ? table->rowCount() : at;
+        const int key = nextKey++;
+        recipes.insert(key, s);
+        table->insertRow(row);
+        auto *name = new QTableWidgetItem(s.name);
+        name->setData(Qt::UserRole, key);
+        name->setData(Qt::UserRole + 1, original);
+        table->setItem(row, 0, name);
+        table->setItem(row, 1, new QTableWidgetItem(s.subcategory));
+        auto *used = new QTableWidgetItem(QString::number(Styles::wearers(doc, original)));
+        used->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table->setItem(row, 2, used);
+        auto *again = new QTableWidgetItem;
+        again->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        again->setCheckState(Qt::Unchecked);
+        table->setItem(row, 3, again);
+        return row;
+    };
+    for (const Style &s : doc.styles)
+        addRow(s, s.name);
+    if (table->rowCount() > 0)
+        table->setCurrentCell(0, 0);
+
+    auto *row = new QHBoxLayout;
+    auto *duplicate = new QPushButton(tr("Duplicate"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    auto *up = new QPushButton(tr("Move Up"), &dialog);
+    auto *down = new QPushButton(tr("Move Down"), &dialog);
+    auto *importStyles = new QPushButton(tr("Import…"), &dialog);
+    auto *exportStyles = new QPushButton(tr("Export…"), &dialog);
+    for (QPushButton *b : {duplicate, remove, up, down, importStyles, exportStyles})
+        row->addWidget(b);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // What the table says right now, in its own order, with the names made
+    // unique: two My Styles called the same thing would be two rows one of
+    // which can never be applied, since a style is looked up by name.
+    const auto collect = [&] {
+        QVector<Style> out;
+        QStringList taken;
+        for (int i = 0; i < table->rowCount(); ++i) {
+            const QTableWidgetItem *name = table->item(i, 0);
+            const QTableWidgetItem *sub = table->item(i, 1);
+            if (!name)
+                continue;
+            Style s = recipes.value(name->data(Qt::UserRole).toInt());
+            QString wanted = name->text().trimmed();
+            if (wanted.isEmpty())
+                wanted = tr("My Style %1").arg(i + 1);
+            QString unique = wanted;
+            for (int n = 2; taken.contains(unique); ++n)
+                unique = QStringLiteral("%1 %2").arg(wanted).arg(n);
+            taken << unique;
+            s.name = unique;
+            s.category = QStringLiteral("My Styles");
+            s.subcategory = sub && !sub->text().trimmed().isEmpty()
+                    ? sub->text().trimmed()
+                    : QStringLiteral("Mine");
+            out.push_back(s);
+        }
+        return out;
+    };
+
+    const auto currentRow = [table] {
+        return table->currentRow() >= 0 ? table->currentRow()
+                                        : (table->rowCount() ? 0 : -1);
+    };
+    connect(duplicate, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        const QTableWidgetItem *name = i >= 0 ? table->item(i, 0) : nullptr;
+        if (!name)
+            return;
+        Style copy = recipes.value(name->data(Qt::UserRole).toInt());
+        copy.name = tr("%1 copy").arg(name->text().trimmed());
+        copy.subcategory = table->item(i, 1) ? table->item(i, 1)->text() : copy.subcategory;
+        // A duplicate has no original name: nothing is wearing it yet, so it
+        // is an addition rather than a rename of the row it came from.
+        table->setCurrentCell(addRow(copy, QString(), i + 1), 0);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        if (i >= 0)
+            table->removeRow(i);
+    });
+    const auto move = [&](int delta) {
+        const int i = currentRow();
+        const int to = i + delta;
+        if (i < 0 || to < 0 || to >= table->rowCount())
+            return;
+        // Taking the whole row out and putting it back is the only reordering
+        // QTableWidget offers that keeps each cell's item — and the first
+        // cell's item is where the key and the original name live.
+        QList<QTableWidgetItem *> cells;
+        for (int c = 0; c < table->columnCount(); ++c)
+            cells << table->takeItem(i, c);
+        table->removeRow(i);
+        table->insertRow(to);
+        for (int c = 0; c < cells.size(); ++c)
+            table->setItem(to, c, cells.at(c));
+        table->setCurrentCell(to, 0);
+    };
+    connect(up, &QPushButton::clicked, &dialog, [move] { move(-1); });
+    connect(down, &QPushButton::clicked, &dialog, [move] { move(1); });
+
+    // Import and export are a `.jai` either way, which is why there is no new
+    // format here: a style library *is* a drawing that happens to carry only
+    // styles, so exporting writes one and importing reads the styles out of
+    // any drawing at all — including one somebody sent you.
+    const QString filter = tr("%1 drawing (*.jai)").arg(QString::fromUtf8(App::kName));
+    connect(importStyles, &QPushButton::clicked, &dialog, [&] {
+        const QString path = openChooser(tr("Import Styles"), filter);
+        if (path.isEmpty())
+            return;
+        Document in;
+        QVector<int> ignored;
+        QString error;
+        if (!Jai::load(path, &in, &ignored, &error)) {
+            QMessageBox::critical(&dialog, tr("Could not import styles"), error);
+            return;
+        }
+        if (in.styles.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Import Styles"),
+                                     tr("\"%1\" carries no styles of its own.")
+                                             .arg(QFileInfo(path).fileName()));
+            return;
+        }
+        int added = -1;
+        for (const Style &s : in.styles)
+            added = addRow(s, QString());
+        table->setCurrentCell(added, 0);
+    });
+    connect(exportStyles, &QPushButton::clicked, &dialog, [&] {
+        const QVector<Style> out = collect();
+        if (out.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Export Styles"),
+                                     tr("There are no styles to export."));
+            return;
+        }
+        const QString path = saveChooser(tr("Export Styles"),
+                                         QStringLiteral("styles.jai"), filter);
+        if (path.isEmpty())
+            return;
+        // A blank page rather than no pages: the file has to be openable as
+        // the drawing it claims to be, not a special case the reader knows.
+        Document library = Document::blank();
+        library.title = QStringLiteral("styles");
+        library.styles = out;
+        QString error;
+        if (!Jai::save(path, library, {}, &error))
+            QMessageBox::critical(&dialog, tr("Could not export styles"), error);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    const QVector<Style> wanted = collect();
+    // Which labels move where. A row that opened with a name and leaves with
+    // another is a rename; a name that opened and is no longer on any row is a
+    // delete, and maps to nothing — the objects wearing it keep every pixel
+    // and lose the label, which is what Detach Style already promises.
+    QHash<QString, QString> renames;
+    QStringList survived;
+    QStringList reapply;
+    for (int i = 0; i < table->rowCount() && i < wanted.size(); ++i) {
+        const QTableWidgetItem *name = table->item(i, 0);
+        if (!name)
+            continue;
+        const QString original = name->data(Qt::UserRole + 1).toString();
+        if (!original.isEmpty()) {
+            survived << original;
+            if (original != wanted.at(i).name)
+                renames.insert(original, wanted.at(i).name);
+        }
+        const QTableWidgetItem *again = table->item(i, 3);
+        if (again && again->checkState() == Qt::Checked)
+            reapply << wanted.at(i).name;
+    }
+    for (const Style &s : m_editor->doc().styles) {
+        if (!survived.contains(s.name))
+            renames.insert(s.name, QString());
+    }
+
+    m_editor->applyStyleLibrary(wanted, renames, reapply);
+    m_panels->sync();
+    if (!reapply.isEmpty()) {
+        setHint(tr("Style Manager — %1 style(s), and %2 re-applied over everything "
+                   "wearing its name")
+                        .arg(wanted.size())
+                        .arg(reapply.join(QStringLiteral(", "))));
+    } else {
+        setHint(tr("Style Manager — %1 style(s) in My Styles").arg(wanted.size()));
+    }
     return true;
 }
 
