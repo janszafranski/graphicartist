@@ -72,6 +72,14 @@ twice, in front of Jan.
 > is left and exits 0 only when nothing is. The keyboard line is excluded
 > because it carries its own `P8` tag, and so was never chapter A's to hold.
 >
+> A tick counts when it is **committed on `main`**, which is the branch an
+> install is built from, and not merely written down: the check exits 3 for a
+> ticked-but-dirty chapter and 4 for one ticked on a branch `main` has not
+> got. Both of those happened, hours apart, on 5–6 Dec 2026 — the second with
+> all seven of P1's commits behind an open PR, so this chapter read 12 of 12
+> on the branch and 7 of 12 on `main` while the build in Jan's menu was three
+> parity commits old.
+>
 > It is this chapter and **not a whole-document percentage**, because Jan's
 > complaint on JAN-156 was about *opening* the thing: the test is whether the
 > window feels finished, not how many features sit behind it. Until the gate

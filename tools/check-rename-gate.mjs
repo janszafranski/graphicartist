@@ -34,6 +34,9 @@
  *
  * Exit 3 means every box is ticked in the working tree but the ticks are not
  * committed — see `uncommittedTicks()`.
+ *
+ * Exit 4 means they are committed, but on a branch `main` has not got — see
+ * `ticksOffMain()`.
  */
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -106,14 +109,45 @@ const RENAME_STEPS = [
  *  clean, or null when git cannot answer — a checkout without git, or a
  *  tarball, is not a dirty tree and must not be reported as one. */
 function uncommittedTicks() {
-  const git = (...args) => {
-    const r = spawnSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' });
-    return r.status === 0 ? r.stdout.trim() : null;
-  };
   const dirty = git('status', '--porcelain', '--', DOC);
   if (dirty === null) return null;
   if (!dirty) return false;
   return git('rev-parse', '--short', 'HEAD') || 'HEAD';
+}
+
+function git(...args) {
+  const r = spawnSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/** Are those committed ticks on `main` — the branch an install is built from?
+ *
+ *  Committed is not enough, which is the third way this gate could be fooled
+ *  and the one that actually happened. Measured on 6 Dec 2026: chapter A read
+ *  **12 of 12** on `jan256-shared-theme`, where P1's seven commits had piled
+ *  up behind an open PR, and **7 of 12** on `main`. The gate said OPEN.
+ *
+ *  Neither thing it would have authorised is honest. `install.sh` installs
+ *  `app/build/graphicartist` *from the checkout you run it in*, so taking the
+ *  plain name from the branch drops whatever `main` has and the branch has not
+ *  — that morning, Ctrl-wheel zoom and the hairline scroll bars, out of Jan's
+ *  installed app — while taking it where the branch is not installed puts the
+ *  plain name on a window without the frame work these ticks certify. The
+ *  build that was installed at the time was three parity commits old.
+ *
+ *  So the condition is the ticks being where an install is made from, not
+ *  merely being written down somewhere. Returns the branch they are stranded
+ *  on, or false when `main` has them, or null when there is no `main` to
+ *  compare against — a tarball or a clone of one branch is not a stranded
+ *  branch and must not be reported as one. */
+function ticksOffMain() {
+  const main = git('rev-parse', '--verify', '--quiet', 'refs/heads/main');
+  if (!main) return null;
+  const last = git('log', '-1', '--format=%H', '--', DOC);
+  if (!last) return null;
+  const onMain = spawnSync('git', ['-C', ROOT, 'merge-base', '--is-ancestor', last, main]);
+  if (onMain.status === 0) return false;
+  return git('rev-parse', '--abbrev-ref', 'HEAD') || 'this branch';
 }
 
 const text = readFileSync(resolve(ROOT, DOC), 'utf8');
@@ -219,6 +253,7 @@ if (open.length) {
 }
 
 const pendingAt = uncommittedTicks();
+const strandedOn = pendingAt ? false : ticksOffMain();
 if (pendingAt) {
   console.log(
     `\nGate OPEN in the working tree — but ${DOC} is not committed, so the\n` +
@@ -227,6 +262,17 @@ if (pendingAt) {
       `promoted to the plain name on uncommitted evidence is JAN-156's\n` +
       `collision with no record of why it was allowed.\n\n` +
       `When that commit lands, the rename is:`
+  );
+} else if (strandedOn) {
+  console.log(
+    `\nGate OPEN on ${strandedOn} — but ${DOC}'s last tick is not on main,\n` +
+      `and main is the branch an install is built from. ./install.sh installs\n` +
+      `app/build/graphicartist out of the checkout it runs in, so renaming from\n` +
+      `here would hand the plain name to a build missing whatever main has and\n` +
+      `${strandedOn} has not, and renaming anywhere else would hand it to a\n` +
+      `window without the frame work these ticks certify.\n` +
+      `Land ${strandedOn} on main and re-run this.\n\n` +
+      `When that merge lands, the rename is:`
   );
 } else {
   console.log(`\nGate OPEN — chapter ${CHAPTER} is ticked through, so JAN-164 is actionable:`);
@@ -237,3 +283,4 @@ RENAME_STEPS.forEach((step, i) => {
 });
 
 if (pendingAt) process.exit(3);
+if (strandedOn) process.exit(4);
