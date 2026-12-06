@@ -71,6 +71,12 @@ public:
     std::function<void()> onFrameProperties;
     std::function<void()> onSlideProperties;
 
+    /** g. 53's "you'll be prompted to type a name for the design", and the
+     *  Gallery's Rename. A replaceable seam for the same reason the window's
+     *  file choosers are: a test that drove this for real would stop on a modal
+     *  dialog nobody can answer. Answers an empty string for cancel. */
+    std::function<QString(QString title, QString label, QString initial)> textChooser;
+
 private:
     /** Whichever dock carries @a panel right now, or nullptr. */
     PanelHost *hostFor(const QString &panel) const;
@@ -93,6 +99,9 @@ private:
     /** The Brushes gallery for the current category and search text — the
      *  built-in library plus the document's own My Brushes. */
     void rebuildBrushGallery();
+    /** The Gallery grid for the current folder, category and search text — the
+     *  built-in library plus the document's own My Designs. */
+    void rebuildDesignGallery();
     void hint(const QString &text);
     /** Mark a spec label as connected, for inertLabels(). */
     void claim(const QString &panel, const QString &label);
@@ -129,6 +138,9 @@ private:
     // document state.
     QString m_brushCategory = QStringLiteral("Natural Media");
     QString m_brushSearch;
+    QString m_designFolder = QStringLiteral("Clipart");
+    QString m_designCategory;
+    QString m_designSearch;
     int m_rotateStep = 90; // the Arrange panel's Rotate split button
     // The Easing panel's Attribute drop. Panel state: which of the seven
     // attributes the envelope is editing.

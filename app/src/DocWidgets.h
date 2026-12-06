@@ -172,6 +172,57 @@ private:
     QVector<Doc::StencilDef> m_shown;
 };
 
+/** §10.3's Gallery panel grid: 64px thumbnails **with names**, which is the one
+ *  thing that makes it different from the three galleries beside it — a design
+ *  is a thing you went looking for by name, not a style you recognise.
+ *
+ *  It is also the only grid in the window you can drag out of and drop onto
+ *  (g. 52–53, FORMATS §36.2). Two mime types, both of them *identifiers* and
+ *  not payloads: a design leaves carrying its name, and an object arrives
+ *  carrying nothing at all, because the selection it came from is still the
+ *  selection. An in-process drag of a document's own objects does not need a
+ *  wire format, and inventing one would be a second thing to keep in step with
+ *  the file. */
+class DesignGrid : public QListWidget
+{
+    Q_OBJECT
+public:
+    explicit DesignGrid(int cell, QWidget *parent = nullptr);
+
+    /** What a design being dragged onto the page carries: its name. */
+    static const char *designMime();
+    /** What an object being dragged off the page carries: nothing. The canvas
+     *  sets this on its own drags so that the grid can tell one from a file. */
+    static const char *selectionMime();
+
+    void setDesigns(const QVector<Doc::DesignDef> &designs);
+    const Doc::DesignDef *designAt(int index) const;
+    /** The one selected, or nullptr — what Delete and Rename act on. */
+    const Doc::DesignDef *chosen() const;
+
+    /** One design's thumbnail at @a cell pixels square. Static, because the
+     *  drag's own cursor wants the same picture and has no item to ask. */
+    static QPixmap thumbnail(const Doc::DesignDef &def, int cell, qreal dpr = 1.0);
+
+Q_SIGNALS:
+    /** A click: the same gesture as the drag without the aim (UI-SPEC §9's
+     *  rule — a shortcut, never the only path). */
+    void designChosen(const Doc::DesignDef &def);
+    /** An object was dropped on the grid. The handler stores the selection. */
+    void objectDropped();
+
+protected:
+    void startDrag(Qt::DropActions supported) override;
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragMoveEvent(QDragMoveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
+
+private:
+    int m_cell;
+    QVector<Doc::DesignDef> m_designs;
+    QVector<Doc::DesignDef> m_shown;
+};
+
 /** §10.3's Brushes panel gallery: a grid of stroke previews.
  *
  *  A stencil's thumbnail is the stencil; a brush's cannot be, because a brush

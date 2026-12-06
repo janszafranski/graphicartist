@@ -864,6 +864,14 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
         return tag(grid, c.label);
     }
 
+    // The Gallery's grid renders whole designs **and labels them**, and it is
+    // the only one in the window you can drag out of and drop onto (g. 52–53).
+    if (t == QLatin1String("grid") && panel == QStringLiteral("Gallery")) {
+        auto *grid = new DesignGrid(panelCellSize(c), parent);
+        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        return tag(grid, c.label);
+    }
+
     if (t == QLatin1String("grid") && panel == QStringLiteral("Styles")) {
         auto *grid = new StyleGrid(panelCellSize(c), parent);
         grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));

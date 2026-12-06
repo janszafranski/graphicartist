@@ -10,6 +10,7 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
+#include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
@@ -192,6 +193,12 @@ Panels::Panels(Editor *editor, CanvasView *canvas, StudioDock *dock, QObject *pa
     , m_canvas(canvas)
     , m_dock(dock)
 {
+    textChooser = [this](const QString &title, const QString &label, const QString &initial) {
+        bool ok = false;
+        const QString text = QInputDialog::getText(m_dock, title, label, QLineEdit::Normal,
+                                                   initial, &ok);
+        return ok ? text.trimmed() : QString();
+    };
 }
 
 void Panels::setBottomDock(BottomDock *bottom)
@@ -397,6 +404,58 @@ void Panels::rebuildStencilGallery()
 
     if (auto *grid = qobject_cast<StencilGrid *>(control(panel, QStringLiteral("Grid"))))
         grid->setStencils(Stencils::inCategory(all, m_stencilCategory));
+}
+
+void Panels::rebuildDesignGallery()
+{
+    const QString panel = QStringLiteral("Gallery");
+    if (!m_wired.contains(panel))
+        return;
+    const QVector<Doc::DesignDef> all = Gallery::available(m_editor->doc());
+    const QStringList folders = Gallery::folders();
+    if (!folders.contains(m_designFolder))
+        m_designFolder = folders.value(0);
+    const QStringList categories = Gallery::categories(all, m_designFolder);
+    if (!categories.contains(m_designCategory))
+        m_designCategory = categories.value(0);
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    const auto fill = [this](const QString &panel, const char *label,
+                             const QStringList &items, const QString &current) {
+        auto *box = qobject_cast<QComboBox *>(control(panel, QString::fromUtf8(label)));
+        if (!box)
+            return;
+        QStringList shown;
+        for (int i = 0; i < box->count(); ++i)
+            shown << box->itemText(i);
+        if (shown != items) {
+            box->clear();
+            box->addItems(items);
+        }
+        box->setCurrentText(current);
+        // My Designs starts empty, so its Category drop has nothing in it until
+        // you put something there. Disabled rather than left looking broken.
+        box->setEnabled(!items.isEmpty());
+    };
+    fill(panel, "Folder", folders, m_designFolder);
+    fill(panel, "Category", categories, m_designCategory);
+    m_syncing = wasSyncing;
+
+    if (auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid"))))
+        grid->setDesigns(Gallery::shown(all, m_designFolder, m_designCategory, m_designSearch));
+
+    // Add, Delete and Rename are "My Designs only" (UI-SPEC §10.3) — the
+    // built-in library is not the document's to edit. Add is the exception: it
+    // stores the *selection*, so it is live wherever you are browsing and takes
+    // you to My Designs rather than refusing from the wrong folder.
+    const bool mine = m_designFolder == Gallery::myFolder();
+    for (const char *member : {"Delete", "Rename"}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    control(panel, QStringLiteral("Add / Delete / Rename"),
+                            QString::fromUtf8(member))))
+            b->setEnabled(mine);
+    }
 }
 
 void Panels::rebuildBrushGallery()
@@ -873,6 +932,139 @@ void Panels::wire(const QString &panel, QWidget *body)
                 m_canvas->setStrokeStyle(s);
             });
         }
+    }
+
+    if (panel == QLatin1String("Gallery")) {
+        if (auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid")))) {
+            claim(panel, QStringLiteral("Grid"));
+            // g. 52 drags a design onto the page, and the canvas's own drop
+            // handler is what answers that. A click is the same gesture
+            // without the aim — it lands the design in the middle of what you
+            // are looking at, which is the §9 rule the spec states: a shortcut,
+            // never the only path.
+            connect(grid, &DesignGrid::designChosen, this, [this, ed](const Doc::DesignDef &def) {
+                const QPointF at = m_canvas ? m_canvas->viewCentreDoc() : QPointF(300, 400);
+                const int id = ed->placeDesign(def, at);
+                if (!id) {
+                    hint(tr("\"%1\" has no artwork to place").arg(def.name));
+                    return;
+                }
+                ed->setSelection({id});
+                hint(tr("\"%1\" placed — or drag a thumbnail to aim it").arg(def.name));
+            });
+            // g. 53's other direction: an object dragged off the page and
+            // dropped here. The drag carries no artwork, because the selection
+            // it came from is still the selection (FORMATS §36.2).
+            connect(grid, &DesignGrid::objectDropped, this, [this, ed] {
+                // g. 53: "you'll be prompted to type a name for the design.
+                // ... By default, designs are labelled as Untitled."
+                const QString name = textChooser
+                        ? textChooser(tr("Add to My Designs"), tr("Design name"),
+                                      tr("Untitled %1").arg(ed->doc().designs.size() + 1))
+                        : QString();
+                if (name.trimmed().isEmpty())
+                    return;
+                if (!ed->addDesignFromSelection(name.trimmed(), m_designCategory)) {
+                    hint(tr("Add — nothing in the selection to store"));
+                    return;
+                }
+                m_designFolder = Gallery::myFolder();
+                m_designCategory = m_designCategory.isEmpty() ? QStringLiteral("Untitled")
+                                                              : m_designCategory;
+                m_designSearch.clear();
+                hint(tr("\"%1\" is in My Designs, and travels with the document")
+                             .arg(name.trimmed()));
+                rebuildDesignGallery();
+            });
+        }
+        if (auto *box = combo("Folder")) {
+            claim(panel, QStringLiteral("Folder"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_designFolder = text;
+                m_designCategory.clear(); // the first category of the new folder
+                rebuildDesignGallery();
+            });
+        }
+        if (auto *box = combo("Category")) {
+            claim(panel, QStringLiteral("Category"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_designCategory = text;
+                rebuildDesignGallery();
+            });
+        }
+        if (auto *search = field("Search")) {
+            claim(panel, QStringLiteral("Search"));
+            connect(search, &QLineEdit::textChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_designSearch = text.trimmed();
+                rebuildDesignGallery();
+            });
+        }
+        onPick("Add / Delete / Rename", "Add", [this, ed] {
+            if (ed->selection().isEmpty()) {
+                hint(tr("Add — select the artwork on the page first, or drag it here"));
+                return;
+            }
+            const QString name = tr("Untitled %1").arg(ed->doc().designs.size() + 1);
+            if (!ed->addDesignFromSelection(name, m_designCategory)) {
+                hint(tr("Add — nothing in the selection to store"));
+                return;
+            }
+            m_designFolder = Gallery::myFolder();
+            m_designSearch.clear();
+            // g. 53: "by default, designs are labelled as Untitled", and
+            // Rename is the item next to this one.
+            hint(tr("\"%1\" is in My Designs — Rename gives it a better name").arg(name));
+            rebuildDesignGallery();
+        });
+        onPick("Add / Delete / Rename", "Delete", [this, ed, panel] {
+            auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid")));
+            const Doc::DesignDef *chosen = grid ? grid->chosen() : nullptr;
+            if (!chosen) {
+                hint(tr("Delete — choose a design in the gallery first"));
+                return;
+            }
+            const QString name = chosen->name;
+            if (!Gallery::byName(ed->doc().designs, name)) {
+                hint(tr("Delete — \"%1\" is a built-in design; only your own can go")
+                             .arg(name));
+                return;
+            }
+            ed->deleteDesign(name);
+            hint(tr("Deleted \"%1\"").arg(name));
+            rebuildDesignGallery();
+        });
+        onPick("Add / Delete / Rename", "Rename", [this, ed, panel] {
+            auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid")));
+            const Doc::DesignDef *chosen = grid ? grid->chosen() : nullptr;
+            if (!chosen) {
+                hint(tr("Rename — choose a design in the gallery first"));
+                return;
+            }
+            const QString from = chosen->name;
+            if (!Gallery::byName(ed->doc().designs, from)) {
+                hint(tr("Rename — \"%1\" is a built-in design; only your own can be renamed")
+                             .arg(from));
+                return;
+            }
+            const QString to = textChooser
+                    ? textChooser(tr("Rename Design"), tr("Design name"), from)
+                    : QString();
+            if (to.trimmed().isEmpty() || to == from)
+                return;
+            if (!ed->renameDesign(from, to.trimmed())) {
+                hint(tr("Rename — \"%1\" is already taken").arg(to.trimmed()));
+                return;
+            }
+            hint(tr("\"%1\" is now \"%2\"").arg(from, to.trimmed()));
+            rebuildDesignGallery();
+        });
+        rebuildDesignGallery();
     }
 
     if (panel == QLatin1String("Brushes")) {
@@ -2080,6 +2272,11 @@ void Panels::sync()
         }
         rebuildStyleGallery();
     }
+
+    // My Designs is the document's, so opening a file changes what the Gallery
+    // holds. Cheap to ask: the grid keeps its thumbnails when the list has not
+    // moved, and a scene walk per cell is exactly what that guard is for.
+    rebuildDesignGallery();
 
     // ------------------------------------------------------- animation (§I) ---
 

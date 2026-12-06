@@ -764,6 +764,34 @@ struct Node
  *  file. Release is the one operation that turns them into real objects. */
 QVector<Node> blendSteps(const Node &group);
 
+/** One entry of the Gallery panel's grid — FORMATS §36.
+ *
+ *  A design is a whole **object**, not an outline: it carries fills, strokes
+ *  and, when it is more than one shape, a group. That is the difference between
+ *  this and the `StencilDef` above, and it is why the artwork is a `Node`
+ *  rather than a path — a drop onto the page has to give you the coloured thing
+ *  the thumbnail showed.
+ *
+ *  Held in a **unit box**: the artwork fits (0,0)–(1,1), so `Gallery::nodeFor`
+ *  is the one place a design becomes a size on the page. One stored at whatever
+ *  size it happened to be drawn at would come out of the gallery bigger or
+ *  smaller than its neighbours for no reason anybody could see.
+ *
+ *  Defined after `Node` because it holds one by value. */
+struct DesignDef
+{
+    QString name;
+    QString folder;
+    QString category;
+    Node node;
+
+    bool operator==(const DesignDef &o) const
+    {
+        return name == o.name && folder == o.folder && category == o.category && node == o.node;
+    }
+    bool operator!=(const DesignDef &o) const { return !(*this == o); }
+};
+
 struct Layer
 {
     int id = 0;
@@ -1021,6 +1049,18 @@ struct Document
      *  tidy: `Stroke::brush` is a *name*, so a drawing that travelled without
      *  the brushes it was drawn with would arrive drawn with the plain pen. */
     QVector<BrushDef> brushes;
+
+    /** The Gallery panel's My Designs — g. 53's "store your own designs in a My
+     *  Designs section if you would like to reuse them".
+     *
+     *  Here the guide and this application disagree, and the disagreement is
+     *  deliberate: g. 53 says a design of yours is "made available in any
+     *  DrawPlus drawing", which is per-machine state. These ride in the
+     *  document, like My Styles, My Stencils and My Brushes, for the reason
+     *  that line gives every time — a drawing you send someone arrives with
+     *  what it was made from, and there is no hidden per-machine store for a
+     *  design to vanish into (FORMATS §36.4). */
+    QVector<DesignDef> designs;
 
     // ------------------------------------------------------------- §I ---
 

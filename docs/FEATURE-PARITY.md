@@ -127,7 +127,15 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [x] Draw lines, curves, closed shapes; close curve with and without a new segment (p. 31)
 - [x] Convert shape to editable curves (p. 48)
 - [x] Join, break, reverse, average, align nodes — plus add/delete node, the three node types, and Clean Curves (FORMATS §12)
-- [x] Boolean operations: add, subtract, intersect, exclude (p. 75) — and Divide, Combine, Split. Curved operands come back flattened; see the soft spot in FORMATS §12
+- [x] Boolean operations: add, subtract, intersect, exclude (p. 75) — and
+      Divide, Combine, Split. Curved operands come back flattened; see the soft
+      spot in FORMATS §12. All five are now **measured** against this phase's
+      own acceptance budget — fifty overlapping shapes under 200ms — by
+      `fiftyOverlappingShapesCombineInsideTheBudget`, which prints every figure
+      whether it passes or not. Writing that case found **Exclude at 2,473ms**,
+      twelve times over, because it was folded down the list as two
+      subtractions per operand; the symmetric difference of *n* regions is an
+      even-odd fill of their outlines, so it is one clip now and runs in 46ms
 - [x] Contours — tiered inner/outer copies with step count and greyscale ramp (p. 78) —
       Tools ▸ Create Contour… from all three of its entry points, with the
       guide's own five settings: Difference (three named sizes, a percentage or
@@ -162,7 +170,24 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       exporter depends on. The **Pressure panel** — its chart, Save/Delete, My
       Profiles and the Tablet input and Tilt toggles — is §G's box, and the
       three drop-downs say so in their tooltip
-- [ ] Gallery of ready-made objects, drag onto page, add your own (p. 52)
+- [x] Gallery of ready-made objects, drag onto page, add your own (p. 52) —
+      UI-SPEC §10.3's panel, live: the guide's six folders over fifteen
+      categories, a Search that crosses the whole library, and 64px thumbnails
+      **with names**, which is what makes this grid different from the three
+      beside it. **Both drags are real** (FORMATS §36.2) — a thumbnail onto the
+      page, and an object off the page into My Designs, which is a Move drag
+      that leaves the canvas and hands itself over. Each also has the aimless
+      path UI-SPEC §9 asks for: a click places, and Add stores. Delete and
+      Rename are yours-only and say so by name rather than appearing to work.
+      A design is a whole **object** in a unit box, so the drop gives you the
+      coloured thing the thumbnail showed and every design is the size of its
+      neighbours. The forty-four designs in fifteen categories are **ours** — the guide names the
+      folders and one category ("Clipart, like Animals") and no design at all —
+      built from one nine-colour palette so a page with four of them on it does
+      not look like four clip-art packs. My Designs rides in the **document**,
+      like My Styles, My Stencils and My Brushes; g. 53 says a design of yours
+      is available in any drawing, and FORMATS §36.4 states the disagreement
+      and its cost rather than hiding it
 
 ## D. Fills, lines, colour, transparency `P3`
 

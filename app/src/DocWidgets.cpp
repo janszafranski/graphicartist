@@ -3,12 +3,18 @@
 #include "IconLoader.h"
 #include "Tokens.h"
 #include "doc/Brushes.h"
+#include "doc/Gallery.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "render/Scene.h"
 
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QMimeData>
 #include <QPainter>
 #include <QToolButton>
 
@@ -507,6 +513,152 @@ void StencilGrid::setStencils(const QVector<Doc::StencilDef> &stencils)
         }
         item->setIcon(QIcon(pm));
     }
+}
+
+// --------------------------------------------------------- design gallery ---
+
+const char *DesignGrid::designMime()
+{
+    return "application/x-graphicartist-design";
+}
+
+const char *DesignGrid::selectionMime()
+{
+    return "application/x-graphicartist-selection";
+}
+
+DesignGrid::DesignGrid(int cell, QWidget *parent)
+    : QListWidget(parent)
+    , m_cell(qBound(32, cell, 96))
+{
+    setViewMode(QListView::IconMode);
+    setFlow(QListView::LeftToRight);
+    setWrapping(true);
+    setResizeMode(QListView::Adjust);
+    setMovement(QListView::Static);
+    setIconSize(QSize(m_cell, m_cell));
+    // Taller than it is wide, and wider than the icon: the cell has to hold
+    // the name under the thumbnail, which the spec asks for by name.
+    setGridSize(QSize(m_cell + 22, m_cell + 26));
+    setSpacing(2);
+    setUniformItemSizes(true);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setMinimumHeight(m_cell + 40);
+    setWordWrap(true);
+    setDragEnabled(true);
+    setAcceptDrops(true);
+    setDropIndicatorShown(false);
+    setDragDropMode(QAbstractItemView::DragDrop);
+    // **And the viewport as well**, which is not the same call and is not
+    // implied by either of the two above. A QAbstractScrollArea copies
+    // `acceptDrops()` onto its viewport when the viewport is *created* — which
+    // is before this constructor body runs — so a view that turns drops on
+    // afterwards has a viewport that still refuses them, and the viewport is
+    // the widget a drag actually lands on. One line, and without it this grid
+    // is a drop target that never hears a drop (FORMATS §36.2).
+    viewport()->setAcceptDrops(true);
+
+    connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (const Doc::DesignDef *def = designAt(row(item)))
+            Q_EMIT designChosen(*def);
+    });
+}
+
+const Doc::DesignDef *DesignGrid::designAt(int index) const
+{
+    if (index < 0 || index >= m_designs.size())
+        return nullptr;
+    return &m_designs.at(index);
+}
+
+const Doc::DesignDef *DesignGrid::chosen() const
+{
+    return designAt(currentRow());
+}
+
+QPixmap DesignGrid::thumbnail(const Doc::DesignDef &def, int cell, qreal dpr)
+{
+    QPixmap pm(QSize(cell, cell) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    // Drawn by the same scene walk as the canvas, so a thumbnail cannot
+    // disagree with the design it puts on the page.
+    const Doc::Node n = Gallery::nodeFor(def, QPointF(cell / 2.0, cell / 2.0), cell - 8);
+    Scene::paintNode(&p, n, QTransform());
+    return pm;
+}
+
+void DesignGrid::setDesigns(const QVector<Doc::DesignDef> &designs)
+{
+    // An unchanged list is left alone, for the reason StencilGrid gives: the
+    // panels sync on every document change and every thumbnail is a scene walk.
+    if (designs == m_shown && count() == designs.size())
+        return;
+    m_shown = designs;
+    m_designs = designs;
+
+    clear();
+    for (const Doc::DesignDef &def : designs) {
+        auto *item = new QListWidgetItem(def.name, this);
+        item->setToolTip(QStringLiteral("%1 — %2 ▸ %3")
+                                 .arg(def.name, def.folder, def.category));
+        item->setData(Qt::UserRole, def.name);
+        item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
+        item->setIcon(QIcon(thumbnail(def, m_cell, devicePixelRatioF())));
+    }
+}
+
+void DesignGrid::startDrag(Qt::DropActions supported)
+{
+    Q_UNUSED(supported);
+    const Doc::DesignDef *def = chosen();
+    if (!def)
+        return;
+    auto *data = new QMimeData;
+    // The name, and nothing else. The canvas resolves it against the library
+    // and the document, which is the same lookup a file's stroke does for its
+    // brush — so a drag cannot carry artwork that disagrees with the gallery.
+    data->setData(QLatin1String(designMime()), def->name.toUtf8());
+    data->setText(def->name);
+
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    const qreal dpr = devicePixelRatioF();
+    drag->setPixmap(thumbnail(*def, m_cell, dpr));
+    drag->setHotSpot(QPoint(m_cell / 2, m_cell / 2));
+    drag->exec(Qt::CopyAction);
+}
+
+void DesignGrid::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasFormat(QLatin1String(selectionMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void DesignGrid::dragMoveEvent(QDragMoveEvent *e)
+{
+    // Overridden as well as dragEnterEvent because QAbstractItemView's own
+    // dragMoveEvent decides whether the drop is on an *item* and would refuse
+    // one that lands in the empty space below the last thumbnail — which, in a
+    // gallery you are adding to, is most of the panel.
+    if (e->mimeData()->hasFormat(QLatin1String(selectionMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void DesignGrid::dropEvent(QDropEvent *e)
+{
+    if (!e->mimeData()->hasFormat(QLatin1String(selectionMime()))) {
+        e->ignore();
+        return;
+    }
+    e->acceptProposedAction();
+    Q_EMIT objectDropped();
 }
 
 // ----------------------------------------------------------- brush gallery ---

@@ -363,6 +363,30 @@ public:
     void addBrush(const Doc::BrushDef &def);
     void deleteBrush(const QString &name);
 
+    // §C's Gallery and UI-SPEC §10.3's Gallery panel. A design of yours rides
+    // in the document, like My Styles, My Stencils and My Brushes (FORMATS
+    // §36.4).
+
+    /** g. 52's "drag any preset design directly onto the page": @a def placed
+     *  centred on @a at, @a width wide. @returns the new node's id, or 0.
+     *
+     *  The width is the caller's rather than the design's, because a design has
+     *  no size of its own — it is stored in a unit box. */
+    int placeDesign(const Doc::DesignDef &def, QPointF at, qreal width = 180);
+
+    /** g. 53's "drag the object from the page and drop it onto the gallery":
+     *  the selection stored in My Designs under @a name, in @a category.
+     *  @returns false when there is nothing with an outline to store, or when
+     *  @a name is blank. */
+    bool addDesignFromSelection(const QString &name, const QString &category = QString());
+
+    /** Add @a def to My Designs, replacing one of the same name. */
+    void addDesign(const Doc::DesignDef &def);
+    void deleteDesign(const QString &name);
+    /** g. 53's Rename Design. @returns false when @a from is not one of the
+     *  document's own, or @a to is blank or already taken. */
+    bool renameDesign(const QString &from, const QString &to);
+
     /** g. 138's Lift Stencil. Everything the card covered is clipped to the
      *  openings and the card is removed; objects clear of the card are left
      *  alone, which is the guide's own note that paint outside the stencil

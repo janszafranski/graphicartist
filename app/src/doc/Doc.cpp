@@ -1135,7 +1135,7 @@ bool Document::operator==(const Document &o) const
             && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
-            && brushes == o.brushes && mode == o.mode && anim == o.anim
+            && brushes == o.brushes && designs == o.designs && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
 

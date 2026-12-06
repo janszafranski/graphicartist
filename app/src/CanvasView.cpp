@@ -4,13 +4,20 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Brushes.h"
+#include "doc/Gallery.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "doc/Anim.h"
 #include "render/Scene.h"
+#include "DocWidgets.h"
 
 #include <QContextMenuEvent>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileInfo>
+#include <QMimeData>
 #include <QHash>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -292,6 +299,7 @@ CanvasView::CanvasView(Editor *editor, QWidget *parent)
     setObjectName(QStringLiteral("canvas"));
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    setAcceptDrops(true); // g. 52's design dropped onto the page (FORMATS §36.2)
     setMinimumSize(320, 240); // §2.2
 
     connect(m_editor, &Editor::changed, this, [this] { update(); });
@@ -1943,6 +1951,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             m_editor->select(id, true); // shift-click an already selected object drops it
         if (m_editor->isSelected(id)) {
             m_drag = Drag::Move;
+            m_gestureUndoIndex = m_editor->undoStack()->index();
             m_editor->beginGesture(QStringLiteral("Move"));
         }
         return;
@@ -2106,6 +2115,13 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     }
 
     case Drag::Move: {
+        // Out of the canvas: the gesture stops being a move and becomes g. 53's
+        // drag to the gallery. Checked before the move is applied, so the frame
+        // that leaves does not also nudge the artwork.
+        if (!rect().contains(pos.toPoint())) {
+            handOffToDrag();
+            return;
+        }
         QPointF delta = doc - m_pressDoc;
         const QRectF box = worldBounds(m_editor->doc(), m_editor->selection());
         if (!box.isNull() && !noSnap) {
@@ -3126,6 +3142,120 @@ void CanvasView::hint(const QString &text)
 }
 
 // ------------------------------------------------------------ node editing ---
+
+// ------------------------------------------------- the Gallery's two drags ---
+
+void CanvasView::handOffToDrag()
+{
+    const QVector<int> ids = m_editor->selection();
+    m_editor->endGesture();
+    // Put the artwork back. A drop into the gallery is a *copy*, and the whole
+    // sweep is one undo entry (§24.2), so one undo is exactly the partial move
+    // and nothing else. Only when something was actually moved: a press at the
+    // very edge that leaves on its first frame has pushed no entry, and undoing
+    // then would undo whatever the user did before this.
+    if (m_gestureUndoIndex >= 0 && m_editor->undoStack()->index() > m_gestureUndoIndex)
+        m_editor->undoStack()->undo();
+    m_gestureUndoIndex = -1;
+    m_drag = Drag::None;
+    m_snap = Snapping::Result{};
+    update();
+    if (ids.isEmpty())
+        return;
+
+    auto *data = new QMimeData;
+    data->setData(QLatin1String(DesignGrid::selectionMime()), QByteArray());
+    data->setText(ids.size() == 1 ? tr("1 object") : tr("%n objects", nullptr, ids.size()));
+
+    // The selection as it looks, at a size a cursor can carry. Drawn by the
+    // same scene walk as everything else, so what follows the pointer is the
+    // artwork and not a generic badge.
+    constexpr int kCursor = 64;
+    QPixmap cursorArt;
+    const QRectF box = worldBounds(m_editor->doc(), ids);
+    if (!box.isEmpty()) {
+        const qreal dpr = devicePixelRatioF();
+        QPixmap pm(QSize(kCursor, kCursor) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const qreal scale = (kCursor - 8) / qMax(box.width(), box.height());
+        p.translate((kCursor - box.width() * scale) / 2, (kCursor - box.height() * scale) / 2);
+        p.scale(scale, scale);
+        p.translate(-box.x(), -box.y());
+        for (int id : ids) {
+            const Node *n = Doc::find(m_editor->doc(), id);
+            if (!n)
+                continue;
+            // paintNode composes the node's own transform, so the base it
+            // wants is the node's *parent* in world space — which is the
+            // node's own world matrix with its own transform taken back out.
+            bool ok = false;
+            const QTransform own = n->t.inverted(&ok);
+            Scene::paintNode(&p, *n,
+                             ok ? Geom::mul(worldTransform(m_editor->doc(), id), own)
+                                : QTransform());
+        }
+        cursorArt = pm;
+    }
+    hint(QStringLiteral("Drop on the Gallery's My Designs to keep it"));
+    if (dragRunner) {
+        dragRunner(data, cursorArt);
+        return;
+    }
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    if (!cursorArt.isNull()) {
+        drag->setPixmap(cursorArt);
+        drag->setHotSpot(QPoint(kCursor / 2, kCursor / 2));
+    }
+    drag->exec(Qt::CopyAction);
+}
+
+void CanvasView::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasFormat(QLatin1String(DesignGrid::designMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void CanvasView::dragMoveEvent(QDragMoveEvent *e)
+{
+    if (e->mimeData()->hasFormat(QLatin1String(DesignGrid::designMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void CanvasView::dropEvent(QDropEvent *e)
+{
+    const QByteArray raw = e->mimeData()->data(QLatin1String(DesignGrid::designMime()));
+    if (raw.isEmpty()) {
+        e->ignore();
+        return;
+    }
+    const QString name = QString::fromUtf8(raw);
+    const Doc::DesignDef *def = Gallery::resolve(name, &m_editor->doc());
+    if (!def) {
+        // A name nothing resolves says so rather than dropping nothing, which
+        // is indistinguishable from a drop that missed.
+        hint(QStringLiteral("\"%1\" is not in the Gallery any more").arg(name));
+        e->ignore();
+        return;
+    }
+    e->acceptProposedAction();
+    const int id = m_editor->placeDesign(*def, docAt(e->position()));
+    if (!id) {
+        hint(QStringLiteral("\"%1\" has no artwork to place").arg(name));
+        return;
+    }
+    // Selected, because the next thing anybody does with a design they just
+    // dropped is move or resize it — the same reason a stencil lands selected.
+    m_editor->setSelection({id});
+    hint(QStringLiteral("\"%1\" placed").arg(name));
+}
 
 QPainterPath CanvasView::lassoPath() const
 {

@@ -595,8 +595,7 @@ transformed outlines have no shared local space. Conventions:
 - operands are taken **bottom to top**; the result takes the bottom-most
   one's fill, stroke and opacity, and its place in the stack;
 - Subtract keeps the bottom object and removes everything above it;
-- Exclude is the symmetric difference, composed from two subtractions
-  because Qt has no xor;
+- Exclude is the symmetric difference, and it is **not a fold** — see below;
 - Divide is defined for a pair and yields three objects — the overlap and
   both differences;
 - the result carries **baked** world geometry under the identity transform.
@@ -606,6 +605,25 @@ transformed outlines have no shared local space. Conventions:
 `Arrange ▸ Combine` is the cheap relative: it makes one even-odd path out of
 the operands' subpaths with no clipping computed, so overlaps punch holes.
 `Arrange ▸ Split` is its inverse, one object per subpath.
+
+**Exclude says what it means rather than folding.** Qt has no xor, so the
+obvious shape is `acc = acc - p + (p - acc)` down the list — three clips per
+operand, each on an accumulator that is getting more fragmented as it goes. On
+JAN-129's own acceptance case (fifty overlapping ellipses, budget 200ms) that
+took **2,473ms**, twelve times over.
+
+The symmetric difference of *n* regions is the set of points covered an **odd**
+number of times, which is exactly what an even-odd fill of all the outlines
+together means. So the outlines go into one even-odd path and the clipper is
+asked once, through `QPainterPath::simplified()`, for real outlines. The same
+case now runs in **46ms**, and the two-square areas the engine test pins have
+not moved — it is the same region computed the direct way rather than an
+approximation of it.
+
+`EngineTest::fiftyOverlappingShapesCombineInsideTheBudget` measures all five
+operations and prints every number whether it passes or not, so the next one to
+drift says so with a figure. Add is ~26ms, Subtract, Intersect and Divide are
+single-digit, and Exclude is the expensive one even now.
 
 **Soft spot (§10).** Qt's path clipper flattens curves to line segments, so a
 boolean between two curved shapes returns a polygonal approximation of the
@@ -3790,3 +3808,129 @@ a file from a later build should open and show its artwork, not refuse.
   shapes the width *along* it. Two different axes, so they multiply rather than
   compete — and the panel's Tablet input toggle, when it lands, is what will
   let you ask for one instead of the other.
+
+---
+
+## 36. The Gallery
+
+§C's "gallery of ready-made objects, drag onto page, add your own" (g. 52) and
+UI-SPEC §10.3's Gallery panel: a Folder over a Category over a grid of named
+thumbnails, with Add, Delete and Rename on the designs that are yours.
+
+### 36.1 A design is artwork in a unit box
+
+`Doc::DesignDef` is a name, a folder, a category and a **`Node`** — not a path.
+That is the difference between this and the `StencilDef` next door (§28), and
+it is the point: a stencil is an outline cut out of a card, where a design is a
+whole object with fills, strokes and, when it has more than one shape, a group.
+A drop has to give you the coloured thing the thumbnail showed.
+
+The artwork is held in a **unit box** — it fits (0,0)–(1,1) — so
+`Gallery::nodeFor` is the one place a design becomes a size on the page. Three
+things fall out of that and none of them needs a second mechanism: dropping a
+design at 25% zoom gives the same object as dropping it at 400%; every design
+in the grid is the same size as its neighbours; and a design made from
+something you had scaled up on the page comes back at the gallery's own size,
+because `Gallery::fromNodes` normalises on the way in. The fit is uniform, so
+nothing gets squashed by being stored.
+
+**The library is ours.** The guide names the six folders — Clipart, Home,
+Office, School, ShapeArt, Web — and exactly one category inside one of them
+("Clipart (like Animals)"). It names no design and shows none large enough to
+copy. So the folders and that one category are the guide's; the other fourteen
+categories and all the artwork are not. Each design is built from a small
+vocabulary of shapes in `Gallery.cpp` against one shared nine-colour palette,
+for the reasons §30 gives for the brushes and §28 for the stencils: one
+definition that the canvas, both vector exporters, the printer and the
+thumbnail all read, resolution-independent, and a library that costs nothing in
+the binary. A page with four designs from four folders on it should not look
+like four clip-art packs.
+
+### 36.2 Two drags, and neither carries artwork
+
+The Gallery is the only grid in the window you can drag out of *and* drop onto.
+Both mime types are **identifiers**:
+
+- **Gallery → page** (`application/x-graphicartist-design`) carries the
+  design's *name*. The canvas resolves it against the library and the document,
+  which is the same lookup a stroke's brush name takes — so a drag cannot place
+  artwork that disagrees with what the gallery is showing, and a name nothing
+  resolves says so rather than dropping nothing, which is what a drop that
+  missed looks like.
+- **Page → Gallery** (`application/x-graphicartist-selection`) carries
+  *nothing at all*, because the selection it came from is still the selection.
+  An in-process drag of a document's own objects does not need a wire format,
+  and inventing one would be a second thing to keep in step with the file.
+
+A Move drag that leaves the canvas becomes the second of those
+(`CanvasView::handOffToDrag`). A drop into the gallery is a **copy**, so the
+partial move has to be put back — and one `undo()` does it exactly, because a
+whole gesture is one undo entry (§24.2). Only when something actually moved: a
+press at the very edge that leaves on its first frame has pushed no entry, and
+undoing then would undo whatever the user did before.
+
+Both ends have a second, aimless path, which is UI-SPEC §9's standing rule that
+a gesture is a shortcut and never the only way in: a **click** on a thumbnail
+places the design in the middle of the view, and the panel's **Add** button
+stores the selection. The guide's own gesture is the drag; the click and the
+button are for the times a drag is awkward, and they run the same commands.
+
+**Two Qt traps, both paid for here** (the fourth and fifth of §18's kind):
+
+- `QAbstractScrollArea` copies `acceptDrops()` onto its viewport when the
+  viewport is *created*, which is before a subclass constructor body runs. A
+  view that turns drops on afterwards therefore has a viewport that still
+  refuses them — and the viewport is the widget a drag lands on. `DesignGrid`
+  calls `viewport()->setAcceptDrops(true)` explicitly; without it the grid is a
+  drop target that never hears a drop.
+- `QAbstractItemView::dragMoveEvent` decides whether the drop is on an *item*,
+  and refuses one that lands in the empty space below the last thumbnail —
+  which, in a gallery you are adding to, is most of the panel. It is overridden
+  as well as `dragEnterEvent` for that reason alone.
+
+`QDrag::exec` enters the platform's own drag loop and only a real pointer can
+end it, so `CanvasView::dragRunner` is a replaceable seam, like the window's
+file choosers and `Panels::textChooser`. Every case in the GUI suite installs
+one, so a case that happens to drag past the canvas edge cannot wedge the run;
+the case that drives the gesture on purpose uses it to deliver the drop.
+
+### 36.3 A design is addressed by name
+
+Built-ins resolve before the document's own, so a drawing cannot shadow one by
+reusing its name: two thumbnails in the same drawing saying "Oak" and placing
+different artwork is a worse outcome than a design of yours that has to be
+renamed. Rename therefore refuses any name anything already answers to, the
+built-ins included, and Delete refuses a built-in by name rather than appearing
+to work.
+
+A design read out of a file is forced into **My Designs** whatever its `folder`
+field says, for the same reason: one claiming to be in Clipart would sit beside
+the built-ins answering to a name they own.
+
+### 36.4 The file, and where My Designs lives
+
+`designs` is written only when the document has some, so every drawing made
+before this section writes exactly the bytes it wrote then. A design's artwork
+goes through the same `nodeJson` every object on a page does — which is what
+lets a design hold anything a drawing can, effects and groups included, without
+a second serialiser to keep in step.
+
+Here the guide and this application **disagree, deliberately**. g. 53 says a
+design of yours is "made available in any DrawPlus drawing": per-machine state.
+These ride in the *document*, like My Styles (§20), My Stencils (§28.4) and My
+Brushes (§30.5), for the reason that line gives every time — a drawing you send
+someone arrives with what it was made from, and there is no hidden per-machine
+store for a design to vanish into. The cost is stated rather than hidden: a
+design you make in one drawing is not in the next one you start. The Gallery's
+built-in library is in every drawing, which is what the guide's sentence is
+mostly about.
+
+### 36.5 What is not in
+
+- **No sub-categories inside My Designs** beyond the one a design is filed
+  under when it is stored. g. 53 mentions "My Designs (or sub-category of
+  that)"; a design here takes the category the panel was browsing, and there is
+  no way to make an empty one.
+- **No drag onto an existing category to re-file a design.** Rename is the only
+  way to change a stored design, and moving one between categories means
+  storing it again.

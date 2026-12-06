@@ -149,7 +149,7 @@ const CARDS = [
  *  edited to match. `--check` prints the new block when they disagree. */
 const ON_THE_BOARD = {
   P1: [12, 12],
-  P2: [7, 8],
+  P2: [8, 8],
   P3: [4, 8],
   P4: [13, 14],
   P5: [2, 5],

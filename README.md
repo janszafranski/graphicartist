@@ -18,6 +18,12 @@ pages; artistic and frame text typed on the canvas, in linked frames or riding
 a curve; select, move, scale and rotate; undo/redo; save and reopen `.jai`;
 export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
 
+**Chapter C of the parity list — lines, curves and shapes — is complete.** The
+last of it was the Alt+click and lasso selections, the contours' greyscale
+ramp, pressure-profiled strokes, and the Gallery of ready-made designs you
+drag onto the page. `node tools/phase-status.mjs` prints where every other
+chapter stands, counted out of `docs/FEATURE-PARITY.md` rather than remembered.
+
 ## Naming
 
 The app is **just a... GRAPHICartist**, which is how Jan writes it: in JAN-145,

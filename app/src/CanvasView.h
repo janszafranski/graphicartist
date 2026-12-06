@@ -8,9 +8,11 @@
 #include "render/Viewport.h"
 
 #include <QStringList>
+#include <QPixmap>
 #include <QWidget>
 
 class QContextMenuEvent;
+class QMimeData;
 class QMouseEvent;
 class QTabletEvent;
 class QTimer;
@@ -404,6 +406,13 @@ public:
     std::function<void()> onResized;
     std::function<void(QString)> onHint;
 
+    /** Runs g. 53's drag out of the canvas. A replaceable seam for the same
+     *  reason the window's file choosers are: `QDrag::exec` enters the
+     *  platform's own drag loop and only a real pointer can end it, so a test
+     *  that drove the gesture for real would stop there and never come back.
+     *  Takes ownership of the data, exactly as `QDrag::setMimeData` does. */
+    std::function<void(QMimeData *, QPixmap)> dragRunner;
+
 Q_SIGNALS:
     void zoomChanged(qreal zoom);
 
@@ -420,6 +429,12 @@ protected:
     void keyReleaseEvent(QKeyEvent *e) override;
     void leaveEvent(QEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
+    /** g. 52's "drag any preset design directly onto the page". The payload is
+     *  a design's *name*, resolved here against the library and the document —
+     *  so what lands is what the gallery is showing (FORMATS §36.2). */
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragMoveEvent(QDragMoveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
     /** Records the pressure and hands the event on: Qt then synthesises the
      *  mouse press/move/release this widget already handles, so there is one
      *  drawing path rather than a second one for pens. */
@@ -582,7 +597,22 @@ private:
     Mode m_mode = Mode::Select;
     QString m_shapeId;
 
+    /** g. 53's "drag the object from the page and drop it onto the gallery":
+     *  a Move drag that leaves the canvas hands itself to a QDrag.
+     *
+     *  Carries nothing, because the selection it came from is still the
+     *  selection — an in-process drag of a document's own objects does not need
+     *  a wire format, and inventing one would be a second thing to keep in step
+     *  with the file (FORMATS §36.2). What it does need is to put the objects
+     *  *back*: a drop into the gallery is a copy, so the partial move is undone
+     *  on the way out, which one `undo()` does exactly because a whole gesture
+     *  is one entry (§24.2). */
+    void handOffToDrag();
+
     Drag m_drag = Drag::None;
+    /** The undo stack's depth when the current gesture began, so handing off
+     *  can tell a drag that has moved something from one that has not. */
+    int m_gestureUndoIndex = -1;
     QPointF m_pressPos;
     QPointF m_pressDoc;
     QPointF m_lastPos;

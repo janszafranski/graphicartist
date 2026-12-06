@@ -15,6 +15,7 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
+#include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
@@ -325,6 +326,7 @@ private slots:
     void convertToCurvesKeepsTheOutline();
     void freehandFitStaysNearItsSamples();
     void booleanOperationsOnTwoOverlappingSquares();
+    void fiftyOverlappingShapesCombineInsideTheBudget();
     void combineThenSplitReturnsTheOperands();
     void everyCurveEditIsOneUndoEntry();
     void roughenGivesTheSameOutlineForTheSameSeedAndAnotherForAnother();
@@ -487,6 +489,12 @@ private slots:
     void aProfileSurvivesAHairpinAndACloseAndEveryCap();
     void aProfiledBrushStrokeIsTheBrushScaledAndNotASecondRibbon();
     void aProfileIsANameAndAnUnresolvedOneIsThePenAgain();
+
+    // -------------------------------------------- the design gallery (§C) ---
+    void everyBuiltInDesignIsArtworkInsideItsOwnUnitBox();
+    void theGalleryIsAFolderOverACategoryAndASearchAcrossBoth();
+    void placingADesignPutsItWhereItWasDroppedAtTheSizeAsked();
+    void aDesignOfYourOwnIsNormalisedAndRidesInTheDocument();
 
     // -------------------------------------------------------- warps (§H) ---
     void anIdentityWarpOfEitherKindChangesNothing();
@@ -1666,6 +1674,79 @@ void EngineTest::booleanOperationsOnTwoOverlappingSquares()
         // And it is one undo entry: the operands come back.
         ed.undoStack()->undo();
         QCOMPARE(allIds(ed.doc()).size(), 2);
+    }
+}
+
+void EngineTest::fiftyOverlappingShapesCombineInsideTheBudget()
+{
+    // JAN-129's own acceptance line: "boolean ops on 50 overlapping shapes
+    // complete under 200ms". A budget, so it is measured and the number goes
+    // into the output whether it passes or not — the same treatment §K's
+    // 5,000-object frame budget gets.
+    //
+    // Overlapping is the expensive part and the point: fifty shapes in a row
+    // that touched nothing would be fifty trivial clips. These all cross, so
+    // every operand contributes to the result.
+    constexpr int kShapes = 50;
+    constexpr qreal kBudgetMs = 200.0;
+
+    struct Case
+    {
+        const char *name;
+        Editor::Boolean op;
+    };
+    const QVector<Case> cases = {{"Add", Editor::Boolean::Unite},
+                                 {"Subtract", Editor::Boolean::Subtract},
+                                 {"Intersect", Editor::Boolean::Intersect},
+                                 {"Exclude", Editor::Boolean::Exclude},
+                                 {"Divide", Editor::Boolean::Divide}};
+
+    for (const Case &c : cases) {
+        Editor ed;
+        QVector<int> ids;
+        for (int i = 0; i < kShapes; ++i) {
+            // A spiral of ellipses, each overlapping its neighbours and the
+            // middle of the pile: curved operands, which §12 flags as the
+            // expensive case because Qt's clipper flattens them.
+            const qreal a = qDegreesToRadians(i * 360.0 / 11.0);
+            Node n = rect(0, 0, 160, 120);
+            n.type = NodeType::Ellipse;
+            n.w = 160;
+            n.h = 120;
+            n.t = Geom::translate(300 + std::cos(a) * (40 + i * 2),
+                                  300 + std::sin(a) * (40 + i * 2));
+            n.fill = Paint::solid(QColor::fromHsv((i * 29) % 360, 180, 200));
+            ids.push_back(ed.addNode(n, QStringLiteral("E%1").arg(i)));
+        }
+        QCOMPARE(ids.size(), kShapes);
+        ed.setSelection(ids);
+
+        QElapsedTimer clock;
+        clock.start();
+        ed.booleanSelection(c.op);
+        const qreal ms = clock.nsecsElapsed() / 1e6;
+
+        qInfo("%s on %d overlapping shapes: %.1fms (budget %.0f), %d object(s) out",
+              c.name, kShapes, ms, kBudgetMs, int(ed.selection().size()));
+        // The operation *ran* — the fifty operands are gone. Not that it
+        // produced something: Subtract on a pile this deep correctly produces
+        // **nothing**, because the bottom shape is entirely covered by the
+        // forty-nine above it. An empty result there is the right answer and
+        // asserting against it would be asserting the arithmetic is wrong.
+        QVERIFY2(ed.doc().pages[0].layers[0].children.size() != kShapes,
+                 qPrintable(QStringLiteral("%1 left the operands alone")
+                                    .arg(QLatin1String(c.name))));
+        QVERIFY2(ms < kBudgetMs,
+                 qPrintable(QStringLiteral("%1 took %2ms against a %3ms budget")
+                                    .arg(QLatin1String(c.name))
+                                    .arg(ms, 0, 'f', 1)
+                                    .arg(kBudgetMs, 0, 'f', 0)));
+        // And it is one undo entry however many operands went in, which is the
+        // other half of what makes the operation usable at this size.
+        const int before = ed.undoStack()->index();
+        ed.undoStack()->undo();
+        QCOMPARE(ed.undoStack()->index(), before - 1);
+        QCOMPARE(ed.doc().pages[0].layers[0].children.size(), kShapes);
     }
 }
 
@@ -7272,6 +7353,234 @@ void EngineTest::aProfileIsANameAndAnUnresolvedOneIsThePenAgain()
              "an ordinary drawing wrote a profile field");
 }
 
+// --------------------------------------------------------- design gallery ---
+// FORMATS §36. A design is a whole object held in a unit box, addressed by name,
+// and the library is ours because the guide names no design.
+
+void EngineTest::everyBuiltInDesignIsArtworkInsideItsOwnUnitBox()
+{
+    const QVector<DesignDef> all = Gallery::builtIn();
+    QVERIFY2(all.size() >= 24, "the library is too thin to fill six folders");
+
+    const QStringList folders = Gallery::folders();
+    QVERIFY(folders.contains(Gallery::myFolder()));
+    QCOMPARE(folders.last(), Gallery::myFolder());
+
+    QSet<QString> names;
+    QSet<QString> used;
+    for (const DesignDef &def : all) {
+        QVERIFY2(!def.name.isEmpty(), "a design with no name cannot be looked up");
+        QVERIFY2(!names.contains(def.name), qPrintable(def.name));
+        names.insert(def.name);
+        QVERIFY2(!def.category.isEmpty(), qPrintable(def.name));
+        QVERIFY2(folders.contains(def.folder), qPrintable(def.folder));
+        // Nothing built in claims to be one of yours: a built-in in My Designs
+        // would sit beside the document's own answering to a name it owns.
+        QVERIFY2(def.folder != Gallery::myFolder(), qPrintable(def.name));
+        used.insert(def.folder);
+
+        // Artwork, inside the unit box, with ink in it. The box is the whole
+        // contract: `nodeFor` turns it into a size on the page, so a design
+        // that overflowed it would arrive bigger than its neighbours.
+        const QRectF bounds = def.node.t.mapRect(def.node.localBounds());
+        QVERIFY2(!bounds.isEmpty(), qPrintable(def.name));
+        QVERIFY2(bounds.left() > -0.02 && bounds.top() > -0.02 && bounds.right() < 1.02
+                         && bounds.bottom() < 1.02,
+                 qPrintable(QStringLiteral("%1 is %2,%3 %4×%5, outside the unit box")
+                                    .arg(def.name)
+                                    .arg(bounds.x())
+                                    .arg(bounds.y())
+                                    .arg(bounds.width())
+                                    .arg(bounds.height())));
+        // And it paints. A design whose pieces were all `Paint::None` would be
+        // a thumbnail of nothing.
+        const Node placed = Gallery::nodeFor(def, QPointF(60, 60), 100);
+        const QImage img = renderNode(placed, QSize(130, 130), 1.0);
+        int inked = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(img.pixel(x, y)) > 20)
+                    ++inked;
+            }
+        }
+        QVERIFY2(inked > 200, qPrintable(QStringLiteral("%1 paints %2 pixels")
+                                                 .arg(def.name)
+                                                 .arg(inked)));
+    }
+
+    // Every folder the drop-down offers has something in it — except My
+    // Designs, which starts empty by definition and is in the list so that
+    // there is somewhere to drop an object.
+    for (const QString &folder : folders) {
+        if (folder == Gallery::myFolder())
+            continue;
+        QVERIFY2(used.contains(folder), qPrintable(folder));
+        QVERIFY2(!Gallery::categories(all, folder).isEmpty(), qPrintable(folder));
+    }
+    // g. 52 names exactly one category — "Clipart (like Animals)" — so that one
+    // is the guide's and has to be there.
+    QVERIFY(Gallery::categories(all, QStringLiteral("Clipart"))
+                    .contains(QStringLiteral("Animals")));
+}
+
+void EngineTest::theGalleryIsAFolderOverACategoryAndASearchAcrossBoth()
+{
+    const QVector<DesignDef> all = Gallery::builtIn();
+    const QString clipart = QStringLiteral("Clipart");
+    const QStringList cats = Gallery::categories(all, clipart);
+    QVERIFY(cats.size() >= 2);
+
+    // A folder and a category narrow; neither leaks the other's contents.
+    const QVector<DesignDef> first = Gallery::shown(all, clipart, cats.first());
+    QVERIFY(!first.isEmpty());
+    for (const DesignDef &def : first) {
+        QCOMPARE(def.folder, clipart);
+        QCOMPARE(def.category, cats.first());
+    }
+    QVERIFY(Gallery::shown(all, clipart, cats.first()).size() < all.size());
+    // An empty category means "the whole folder", which is what the panel asks
+    // for while it is working out which category to open on.
+    QCOMPARE(Gallery::shown(all, clipart, QString()).size(),
+             [&] {
+                 int n = 0;
+                 for (const DesignDef &def : all)
+                     n += def.folder == clipart ? 1 : 0;
+                 return n;
+             }());
+
+    // Search crosses the whole library, not the open drawer — the same rule the
+    // Brushes panel's search follows, and for the same reason.
+    const QVector<DesignDef> hits = Gallery::shown(all, clipart, cats.first(),
+                                                   QStringLiteral("shield"));
+    QCOMPARE(hits.size(), 1);
+    QCOMPARE(hits.first().name, QStringLiteral("Shield"));
+    QCOMPARE(hits.first().folder, QStringLiteral("ShapeArt")); // not the open folder
+    // It looks at the category and the folder too, so a folder's name finds its
+    // contents.
+    QVERIFY(Gallery::shown(all, clipart, cats.first(), QStringLiteral("Animals")).size() >= 2);
+    QVERIFY(Gallery::shown(all, clipart, cats.first(), QStringLiteral("Office")).size() >= 2);
+    QVERIFY(Gallery::shown(all, clipart, cats.first(), QStringLiteral("zzz")).isEmpty());
+}
+
+void EngineTest::placingADesignPutsItWhereItWasDroppedAtTheSizeAsked()
+{
+    Editor ed;
+    const DesignDef *def = Gallery::byName(Gallery::builtIn(), QStringLiteral("Shield"));
+    QVERIFY(def);
+
+    const int id = ed.placeDesign(*def, QPointF(300, 220), 120);
+    QVERIFY(id);
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+
+    // Centred on the drop point and the size asked for. Both come off the unit
+    // box, which is the whole reason a design has one.
+    const QRectF box = worldBounds(ed.doc(), id);
+    QVERIFY2(nearly(box.center().x(), 300, 1.0),
+             qPrintable(QStringLiteral("centred at %1").arg(box.center().x())));
+    QVERIFY2(nearly(box.center().y(), 220, 1.0),
+             qPrintable(QStringLiteral("centred at %1").arg(box.center().y())));
+    QVERIFY2(qMax(box.width(), box.height()) <= 120.5,
+             qPrintable(QStringLiteral("%1×%2, asked for 120")
+                                .arg(box.width())
+                                .arg(box.height())));
+
+    // Twice as wide is twice as wide, and the same artwork.
+    ed.setSelection({});
+    const int big = ed.placeDesign(*def, QPointF(300, 220), 240);
+    QVERIFY(big);
+    const QRectF bigBox = worldBounds(ed.doc(), big);
+    QVERIFY(nearly(bigBox.width(), box.width() * 2, 1.0));
+    QCOMPARE(Doc::find(ed.doc(), big)->children.size(),
+             Doc::find(ed.doc(), id)->children.size());
+
+    // One undo entry each, and the design itself is untouched by having been
+    // placed — it is a library, not a stack.
+    QCOMPARE(*Gallery::byName(Gallery::builtIn(), QStringLiteral("Shield")), *def);
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+}
+
+void EngineTest::aDesignOfYourOwnIsNormalisedAndRidesInTheDocument()
+{
+    // g. 53. The selection goes into My Designs — normalised into the unit box
+    // on the way in, so something you had scaled up on the page comes back out
+    // of the gallery at the gallery's own size like everything else.
+    Editor ed;
+    Node big = rect(400, 500, 600, 300);
+    big.fill = Paint::solid(QColor(Qt::magenta));
+    const int id = ed.addNode(big, QStringLiteral("Wide"));
+    ed.setSelection({id});
+
+    QVERIFY(ed.addDesignFromSelection(QStringLiteral("My Wide Thing")));
+    QCOMPARE(ed.doc().designs.size(), 1);
+    const DesignDef &mine = ed.doc().designs.first();
+    QCOMPARE(mine.folder, Gallery::myFolder());
+    const QRectF unit = mine.node.t.mapRect(mine.node.localBounds());
+    QVERIFY2(unit.right() <= 1.001 && unit.bottom() <= 1.001 && unit.left() >= -0.001
+                     && unit.top() >= -0.001,
+             qPrintable(QStringLiteral("stored at %1,%2 %3×%4")
+                                .arg(unit.x())
+                                .arg(unit.y())
+                                .arg(unit.width())
+                                .arg(unit.height())));
+    // Uniform, so a 2:1 rectangle is still 2:1 — nothing gets squashed by
+    // being stored.
+    QVERIFY(nearly(unit.width() / unit.height(), 2.0, 0.01));
+
+    // It resolves by name alongside the built-ins, and places like one.
+    QVERIFY(Gallery::resolve(QStringLiteral("My Wide Thing"), &ed.doc()));
+    const int placed = ed.placeDesign(mine, QPointF(100, 100), 80);
+    QVERIFY(placed);
+    QCOMPARE(Doc::find(ed.doc(), placed)->fill.colour.name(),
+             QColor(Qt::magenta).name());
+    QVERIFY(nearly(worldBounds(ed.doc(), placed).width(), 80, 0.5));
+
+    // A blank name and an empty selection are both refused rather than stored.
+    QVERIFY(!ed.addDesignFromSelection(QString()));
+    ed.clearSelection();
+    QVERIFY(!ed.addDesignFromSelection(QStringLiteral("Nothing")));
+    QCOMPARE(ed.doc().designs.size(), 1);
+
+    // Rename: not onto a name anything already answers to, built-in included,
+    // because a design is addressed by name.
+    QVERIFY(!ed.renameDesign(QStringLiteral("My Wide Thing"), QStringLiteral("Shield")));
+    QVERIFY(!ed.renameDesign(QStringLiteral("Shield"), QStringLiteral("Not A Built-In")));
+    QVERIFY(ed.renameDesign(QStringLiteral("My Wide Thing"), QStringLiteral("Renamed")));
+    QCOMPARE(ed.doc().designs.first().name, QStringLiteral("Renamed"));
+    QCOMPARE(ed.doc().designs.first().node.name, QStringLiteral("Renamed"));
+
+    // Through the file, artwork and all — and a design in a file is one of
+    // yours whatever its folder field says.
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(back.designs.size(), 1);
+    QCOMPARE(back.designs.first().name, QStringLiteral("Renamed"));
+    QCOMPARE(back.designs.first().folder, Gallery::myFolder());
+    QCOMPARE(back.designs.first().node.fill.colour.name(), QColor(Qt::magenta).name());
+    QVERIFY(nearly(back.designs.first().node.t.mapRect(
+                           back.designs.first().node.localBounds())
+                           .width(),
+                   unit.width(), 1e-6));
+
+    // Delete, and one undo brings it back.
+    ed.deleteDesign(QStringLiteral("Renamed"));
+    QVERIFY(ed.doc().designs.isEmpty());
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().designs.size(), 1);
+
+    // An ordinary drawing writes no designs key, so every file made before this
+    // section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"designs\""),
+             "an ordinary drawing wrote a designs field");
+}
+
 // ------------------------------------------------------------------ warps ---
 // FORMATS §29. A warp is a point-mapping laid over the object's own outline and
 // nothing is baked: the geometry beside it is still what was drawn.
@@ -9420,6 +9729,36 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"deleteBrush", Undoable, [](Editor &e) { e.deleteBrush(QStringLiteral("Mine")); },
          [](Editor &e) {
              e.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
+         }},
+
+        // ---------------------------------------------- the design gallery ---
+        {"placeDesign", Undoable,
+         [](Editor &e) { e.placeDesign(Gallery::builtIn().first(), QPointF(200, 200)); }},
+        {"addDesign", Undoable,
+         [](Editor &e) {
+             DesignDef def = Gallery::builtIn().first();
+             def.name = QStringLiteral("Mine");
+             def.folder = Gallery::myFolder();
+             e.addDesign(def);
+         }},
+        {"addDesignFromSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.addDesignFromSelection(QStringLiteral("From Selection"))); }},
+        {"deleteDesign", Undoable, [](Editor &e) { e.deleteDesign(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             DesignDef def = Gallery::builtIn().first();
+             def.name = QStringLiteral("Mine");
+             def.folder = Gallery::myFolder();
+             e.addDesign(def);
+         }},
+        {"renameDesign", Undoable,
+         [](Editor &e) {
+             QVERIFY(e.renameDesign(QStringLiteral("Mine"), QStringLiteral("Yours")));
+         },
+         [](Editor &e) {
+             DesignDef def = Gallery::builtIn().first();
+             def.name = QStringLiteral("Mine");
+             def.folder = Gallery::myFolder();
+             e.addDesign(def);
          }},
 
         // --------------------------------------------------------- text ---

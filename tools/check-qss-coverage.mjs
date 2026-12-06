@@ -75,6 +75,12 @@ const NOT_A_WIDGET = new Set([
   'QUndoCommand',
   'QProxyStyle',
   'QPainter',
+  // §C's Gallery drags a design onto the page and an object into the gallery
+  // (FORMATS §36.2). A drag is a gesture and its payload is a bag of bytes;
+  // neither draws anything, and the *pixmap* that follows the pointer is
+  // painted by the scene walk like everything else.
+  'QDrag',
+  'QMimeData',
 ]);
 const notAWidget = (cls) => NOT_A_WIDGET.has(cls) || /(Layout|Item|Gradient|Action|Effect)$/.test(cls);
 

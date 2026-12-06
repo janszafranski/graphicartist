@@ -3,6 +3,8 @@
 #include "Version.h"
 #include "Zip.h"
 
+#include "doc/Gallery.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1090,6 +1092,20 @@ QJsonObject documentJson(const Document &d)
         }
         o.insert(QStringLiteral("brushes"), brushes);
     }
+    // §C's My Designs. A design is a whole object, so its artwork goes through
+    // the same `nodeJson` every object on a page does — which is what makes a
+    // design able to hold anything a drawing can, effects and groups included,
+    // without a second serialiser to keep in step (FORMATS §36.4).
+    if (!d.designs.isEmpty()) {
+        QJsonArray designs;
+        for (const DesignDef &def : d.designs) {
+            designs.append(QJsonObject{{QStringLiteral("name"), def.name},
+                                       {QStringLiteral("folder"), def.folder},
+                                       {QStringLiteral("category"), def.category},
+                                       {QStringLiteral("node"), nodeJson(def.node)}});
+        }
+        o.insert(QStringLiteral("designs"), designs);
+    }
 
     // §I (FORMATS §21.8). The mode is always written — it is what the window
     // opens into — and the rest only when there is something to say.
@@ -1377,6 +1393,22 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         b.bristles = bo.value(QStringLiteral("bristles")).toInt(1);
         b.seed = bo.value(QStringLiteral("seed")).toInt(1);
         d.brushes.push_back(b);
+    }
+    for (const QJsonValue &dv : o.value(QStringLiteral("designs")).toArray()) {
+        const QJsonObject dobj = dv.toObject();
+        DesignDef def;
+        def.name = dobj.value(QStringLiteral("name")).toString();
+        if (def.name.isEmpty())
+            continue;
+        // The folder is forced rather than read: a design in a file is one of
+        // *yours*, and one claiming to be in Clipart would sit beside the
+        // built-ins answering to a name they own (FORMATS §36.3).
+        def.folder = Gallery::myFolder();
+        def.category = dobj.value(QStringLiteral("category"))
+                               .toString(QStringLiteral("Untitled"));
+        if (!nodeFrom(dobj.value(QStringLiteral("node")).toObject(), &def.node, warnings))
+            continue;
+        d.designs.push_back(def);
     }
     if (d.pages.isEmpty())
         d = Document::blank();

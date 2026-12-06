@@ -28,6 +28,7 @@
 #include "StartScreen.h"
 #include "Templates.h"
 #include "io/Jai.h"
+#include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "render/Scene.h"
 #include "io/Recovery.h"
@@ -105,6 +106,7 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QImageReader>
+#include <QMimeData>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -404,6 +406,9 @@ private slots:
     void theBlendGroupOverlayIsASubsetOfTheBlendRow();
     void theStencilsPanelPutsACardOnThePageAndLiftsIt();
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
+    void theGalleryPanelBrowsesByFolderCategoryAndSearch();
+    void aDesignDraggedOntoThePageLandsWhereItWasDropped();
+    void anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut();
     void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
     void theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument();
     void theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn();
@@ -456,6 +461,10 @@ private:
     void reset();
     /** Make an unexpected modal cancel itself rather than block the suite. */
     void declineDialogs();
+    /** What the canvas last offered a drag, instead of running one — see
+     *  declineDialogs(). */
+    QStringList m_lastDragFormats;
+    QPixmap m_lastDragArt;
     QPointF screenFor(QPointF doc) const;
     /** @a screenPx screen pixels, in document units at the current zoom.
      *
@@ -564,6 +573,21 @@ void ShellTest::declineDialogs()
         return QString();
     };
     m_w->openChooser = [](const QString &, const QString &) { return QString(); };
+    m_w->textChooser = [](const QString &, const QString &, const QString &) {
+        return QString();
+    };
+    m_w->panels()->textChooser = [](QString, QString, QString) { return QString(); };
+    // And the same hazard again for g. 53's drag out of the canvas: QDrag::exec
+    // enters the platform's own drag loop, which only a real pointer can end.
+    // Every case gets a runner that records the offer and returns, so a case
+    // that drags past the canvas edge cannot wedge the suite; the one case that
+    // means to drive the gesture reads m_lastDragFormats.
+    m_lastDragFormats.clear();
+    m_w->canvas()->dragRunner = [this](QMimeData *data, QPixmap art) {
+        m_lastDragFormats = data->formats();
+        m_lastDragArt = art;
+        delete data; // QDrag::setMimeData would have taken it
+    };
 }
 
 void ShellTest::windowOpens()
@@ -6761,6 +6785,286 @@ void ShellTest::theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns()
              qPrintable(m_w->hintText()));
     QCOMPARE(grid->count(), Stencils::inCategory(Stencils::builtIn(),
                                                  category->currentText()).size());
+}
+
+// ----------------------------------------------------- the Gallery (§C) ---
+
+namespace {
+
+/** A real drop on @a target at @a at, carrying @a mime. QDrag::exec blocks on
+ *  the platform's own drag loop, so the *start* of a drag cannot be driven from
+ *  a test — but the drop is an ordinary event, and posting one goes through the
+ *  same handler a hand does. The mime data is built by the code under test
+ *  either way, which is the half that could be wrong. */
+void dropOn(QWidget *target, QPointF at, QMimeData *mime)
+{
+    QDragEnterEvent enter(at.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+    qApp->sendEvent(target, &enter);
+    QVERIFY2(enter.isAccepted(),
+             qPrintable(QStringLiteral("%1 refused the drag on the way in; it carried [%2]")
+                                .arg(QString::fromLatin1(target->metaObject()->className()),
+                                     mime->formats().join(QStringLiteral(", ")))));
+    QDropEvent e(at, Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier, QEvent::Drop);
+    qApp->sendEvent(target, &e);
+    QVERIFY2(e.isAccepted(), "the target refused the drop");
+    qApp->processEvents();
+}
+
+} // namespace
+
+void ShellTest::theGalleryPanelBrowsesByFolderCategoryAndSearch()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->studio()->showPanel(QStringLiteral("Gallery")));
+    qApp->processEvents();
+
+    const QString panel = QStringLiteral("Gallery");
+    auto *folder = qobject_cast<QComboBox *>(
+            m_w->studio()->control(panel, QStringLiteral("Folder")));
+    auto *category = qobject_cast<QComboBox *>(
+            m_w->studio()->control(panel, QStringLiteral("Category")));
+    auto *search = qobject_cast<QLineEdit *>(
+            m_w->studio()->control(panel, QStringLiteral("Search")));
+    auto *grid = qobject_cast<DesignGrid *>(m_w->studio()->control(panel, QStringLiteral("Grid")));
+    QVERIFY2(folder && category && search && grid, "§10.3's Gallery controls are not all there");
+
+    // g. 52's folders, My Designs last.
+    QStringList shown;
+    for (int i = 0; i < folder->count(); ++i)
+        shown << folder->itemText(i);
+    QCOMPARE(shown, Gallery::folders());
+    QCOMPARE(folder->currentText(), QStringLiteral("Clipart"));
+    QVERIFY(grid->count() > 0);
+    // 64px thumbnails **with names**, which is what the spec asks of this grid
+    // and of no other.
+    QVERIFY2(!grid->item(0)->text().isEmpty(), "a gallery cell shows no name");
+    QVERIFY2(!grid->item(0)->icon().isNull(), "a gallery cell shows no thumbnail");
+    shot(m_w, QStringLiteral("92-gallery-panel"));
+
+    // Switching folder switches the category list under it, and the grid.
+    const QString firstName = grid->item(0)->text();
+    folder->setCurrentText(QStringLiteral("Office"));
+    qApp->processEvents();
+    QCOMPARE(category->currentText(), QStringLiteral("Business"));
+    QVERIFY(grid->count() > 0);
+    QVERIFY(grid->item(0)->text() != firstName);
+    for (int i = 0; i < grid->count(); ++i)
+        QCOMPARE(grid->designAt(i)->folder, QStringLiteral("Office"));
+
+    // Within the folder, the category narrows further.
+    category->setCurrentText(QStringLiteral("Charts"));
+    qApp->processEvents();
+    for (int i = 0; i < grid->count(); ++i)
+        QCOMPARE(grid->designAt(i)->category, QStringLiteral("Charts"));
+
+    // Search crosses the whole library rather than the open drawer.
+    QTest::keyClicks(search, QStringLiteral("shield"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+    QCOMPARE(grid->designAt(0)->name, QStringLiteral("Shield"));
+    QCOMPARE(grid->designAt(0)->folder, QStringLiteral("ShapeArt"));
+    search->clear();
+    qApp->processEvents();
+
+    // A click is the drag without the aim: the design lands in the middle of
+    // the view, selected.
+    folder->setCurrentText(QStringLiteral("ShapeArt"));
+    qApp->processEvents();
+    grid->setCurrentRow(0);
+    const QString clicked = grid->designAt(0)->name;
+    QTest::mouseClick(grid->viewport(), Qt::LeftButton, {},
+                      grid->visualItemRect(grid->item(0)).center());
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    QCOMPARE(ed->selection().size(), 1);
+    QVERIFY2(m_w->hintText().contains(clicked), qPrintable(m_w->hintText()));
+
+    // Delete and Rename are My Designs only, and say so rather than looking
+    // available on a folder they cannot touch.
+    auto *remove = qobject_cast<QAbstractButton *>(
+            m_w->studio()->control(panel, QStringLiteral("Add / Delete / Rename"),
+                                   QStringLiteral("Delete")));
+    QVERIFY(remove);
+    QVERIFY2(!remove->isEnabled(), "Delete is live on a built-in folder");
+    folder->setCurrentText(Gallery::myFolder());
+    qApp->processEvents();
+    QVERIFY(remove->isEnabled());
+    QCOMPARE(grid->count(), 0); // My Designs starts empty
+}
+
+void ShellTest::aDesignDraggedOntoThePageLandsWhereItWasDropped()
+{
+    // g. 52: "drag any preset design directly onto the page."
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->studio()->showPanel(QStringLiteral("Gallery")));
+    qApp->processEvents();
+
+    auto *grid = qobject_cast<DesignGrid *>(
+            m_w->studio()->control(QStringLiteral("Gallery"), QStringLiteral("Grid")));
+    auto *folder = qobject_cast<QComboBox *>(
+            m_w->studio()->control(QStringLiteral("Gallery"), QStringLiteral("Folder")));
+    QVERIFY(grid && folder);
+    // The panel keeps the folder you left it on, which is not document state —
+    // so the test says which drawer it is dragging out of.
+    folder->setCurrentText(QStringLiteral("Clipart"));
+    qApp->processEvents();
+    QVERIFY(grid->count() > 0);
+    const Doc::DesignDef *def = grid->designAt(0);
+    QVERIFY(def);
+
+    // The payload the grid builds is the design's *name* and nothing else, so
+    // what lands is resolved from the library rather than carried.
+    auto *mime = new QMimeData;
+    mime->setData(QLatin1String(DesignGrid::designMime()), def->name.toUtf8());
+    const QPointF where(420, 360);
+    dropOn(canvas, screenFor(where), mime);
+
+    // One object on the page — a group, if the design has more than one piece,
+    // so the layer's own children are what is counted and not every descendant.
+    QCOMPARE(ed->doc().pages[0].layers[0].children.size(), 1);
+    const int id = ed->doc().pages[0].layers[0].children.first().id;
+    QCOMPARE(ed->selection(), QVector<int>({id}));
+    const QRectF box = Doc::worldBounds(ed->doc(), id);
+    QVERIFY2(qAbs(box.center().x() - where.x()) < tol(4),
+             qPrintable(QStringLiteral("centred at %1, dropped at %2")
+                                .arg(box.center().x())
+                                .arg(where.x())));
+    QVERIFY2(qAbs(box.center().y() - where.y()) < tol(4),
+             qPrintable(QStringLiteral("centred at %1, dropped at %2")
+                                .arg(box.center().y())
+                                .arg(where.y())));
+    QVERIFY2(m_w->hintText().contains(def->name), qPrintable(m_w->hintText()));
+
+    // A name the library has not got says so rather than dropping nothing,
+    // which is what a drop that missed looks like.
+    auto *stale = new QMimeData;
+    stale->setData(QLatin1String(DesignGrid::designMime()),
+                   QByteArrayLiteral("A Design From A Later Build"));
+    QDragEnterEvent enter(screenFor(where).toPoint(), Qt::CopyAction, stale, Qt::LeftButton, {});
+    qApp->sendEvent(canvas, &enter);
+    QDropEvent drop(screenFor(where), Qt::CopyAction, stale, Qt::LeftButton, {}, QEvent::Drop);
+    qApp->sendEvent(canvas, &drop);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().pages[0].layers[0].children.size(), 1);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("not in the Gallery")),
+             qPrintable(m_w->hintText()));
+    delete stale;
+}
+
+void ShellTest::anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut()
+{
+    // g. 53: "drag the object from the page and drop it onto the gallery. ...
+    // You'll be prompted to type a name for the design."
+    reset();
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->studio()->showPanel(QStringLiteral("Gallery")));
+    qApp->processEvents();
+    auto *grid = qobject_cast<DesignGrid *>(
+            m_w->studio()->control(QStringLiteral("Gallery"), QStringLiteral("Grid")));
+    auto *folder = qobject_cast<QComboBox *>(
+            m_w->studio()->control(QStringLiteral("Gallery"), QStringLiteral("Folder")));
+    QVERIFY(grid && folder);
+
+    const int id = drawARectangle(QRectF(160, 180, 220, 140));
+    QVERIFY(id);
+    m_w->selectTool(QStringLiteral("pointer"));
+    ed->setSelection({id});
+    qApp->processEvents();
+    const QRectF before = Doc::worldBounds(ed->doc(), id);
+
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("My Badge");
+    };
+
+    // The whole gesture, driven for real as far as a test can take it: press on
+    // the object, drag past the edge of the canvas, and the canvas hands the
+    // move off to a drag. Only QDrag::exec is stood in for, because it enters
+    // the platform's drag loop; the runner delivers the drop the pointer would
+    // have.
+    CanvasView *canvas = m_w->canvas();
+    m_w->canvas()->dragRunner = [this, grid](QMimeData *data, QPixmap art) {
+        m_lastDragFormats = data->formats();
+        m_lastDragArt = art;
+        dropOn(grid->viewport(), QPointF(20, 20), data);
+        delete data;
+    };
+    const QPoint from = screenFor(before.center()).toPoint();
+    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+    QTest::mouseMove(canvas, from + QPoint(14, 10));
+    // Past the edge: Qt delivers a move outside the widget while a button is
+    // held, which is exactly the gesture g. 53 describes.
+    QTest::mouseMove(canvas, QPoint(canvas->width() + 40, canvas->height() / 2));
+    qApp->processEvents();
+    QTest::mouseRelease(canvas, Qt::LeftButton, {},
+                        QPoint(canvas->width() + 40, canvas->height() / 2));
+    qApp->processEvents();
+
+    QVERIFY2(m_lastDragFormats.contains(QLatin1String(DesignGrid::selectionMime())),
+             qPrintable(m_lastDragFormats.join(QStringLiteral(", "))));
+    QVERIFY2(!m_lastDragArt.isNull(), "the drag carried no picture of the selection");
+
+    QCOMPARE(ed->doc().designs.size(), 1);
+    QCOMPARE(ed->doc().designs.first().name, QStringLiteral("My Badge"));
+    QCOMPARE(ed->doc().designs.first().folder, Gallery::myFolder());
+    // The panel goes to where the design now is, and the grid shows it.
+    QCOMPARE(folder->currentText(), Gallery::myFolder());
+    QCOMPARE(grid->count(), 1);
+    QCOMPARE(grid->item(0)->text(), QStringLiteral("My Badge"));
+
+    // Storing a copy leaves the object exactly where it was. That matters
+    // because the gesture *starts* as a move drag, and the partial move has to
+    // be put back on the way out (FORMATS §36.2).
+    QCOMPARE(Doc::worldBounds(ed->doc(), id), before);
+    QCOMPARE(ed->doc().pages[0].layers[0].children.size(), 1);
+
+    // Cancelling the prompt stores nothing.
+    m_w->panels()->textChooser = [](QString, QString, QString) { return QString(); };
+    auto *again = new QMimeData;
+    again->setData(QLatin1String(DesignGrid::selectionMime()), QByteArray());
+    dropOn(grid->viewport(), QPointF(20, 20), again);
+    QCOMPARE(ed->doc().designs.size(), 1);
+
+    // Rename goes through the same seam, and refuses a name the library owns.
+    grid->setCurrentRow(0);
+    auto *rename = qobject_cast<QAbstractButton *>(
+            m_w->studio()->control(QStringLiteral("Gallery"),
+                                   QStringLiteral("Add / Delete / Rename"),
+                                   QStringLiteral("Rename")));
+    QVERIFY(rename);
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("Shield");
+    };
+    rename->click();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().designs.first().name, QStringLiteral("My Badge"));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("already taken")),
+             qPrintable(m_w->hintText()));
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("My Better Badge");
+    };
+    rename->click();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().designs.first().name, QStringLiteral("My Better Badge"));
+
+    // And it survives the file, artwork and all — a drawing arrives with what
+    // it was made from.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("designs.jai"));
+    QVERIFY(m_w->saveTo(path));
+    m_w->newDocument();
+    qApp->processEvents();
+    QVERIFY(ed->doc().designs.isEmpty());
+    QVERIFY(m_w->openFile(path));
+    qApp->processEvents();
+    QCOMPARE(ed->doc().designs.size(), 1);
+    QCOMPARE(ed->doc().designs.first().name, QStringLiteral("My Better Badge"));
+    // The panel followed the open document rather than showing the last one's.
+    QCOMPARE(folder->currentText(), Gallery::myFolder());
+    QCOMPARE(grid->count(), 1);
 }
 
 // ------------------------------------------------------------- warps (§H) ---

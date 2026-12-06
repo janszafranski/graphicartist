@@ -1,6 +1,7 @@
 #include "Editor.h"
 
 #include "Blend.h"
+#include "Gallery.h"
 #include "Stencils.h"
 #include "Raster.h"
 #include "Styles.h"
@@ -506,6 +507,22 @@ void Editor::booleanSelection(Boolean op)
             const QPainterPath a = paths.at(0);
             const QPainterPath b = paths.at(1);
             results << a.intersected(b) << a.subtracted(b) << b.subtracted(a);
+        } else if (op == Boolean::Exclude) {
+            // Exclude is **not** a fold, and that is a performance decision
+            // with a number behind it (FORMATS §12.5). Written as one, each
+            // step costs three clips of an accumulator that is getting more
+            // fragmented, and fifty overlapping ellipses took 2.5 seconds —
+            // twelve times the budget this operation is held to.
+            //
+            // The symmetric difference of n regions is the set of points
+            // covered an *odd* number of times, which is exactly what an
+            // even-odd fill of all the outlines together means. So say that,
+            // and ask the clipper once for real outlines.
+            QPainterPath odd;
+            odd.setFillRule(Qt::OddEvenFill);
+            for (const QPainterPath &p : paths)
+                odd.addPath(p);
+            results << odd.simplified();
         } else {
             QPainterPath acc = paths.first();
             for (int i = 1; i < paths.size(); ++i) {
@@ -521,8 +538,6 @@ void Editor::booleanSelection(Boolean op)
                     acc = acc.intersected(p);
                     break;
                 case Boolean::Exclude:
-                    acc = acc.subtracted(p).united(p.subtracted(acc));
-                    break;
                 case Boolean::Divide:
                     break;
                 }
@@ -1270,6 +1285,81 @@ void Editor::addBrush(const BrushDef &def)
         }
         d.brushes.push_back(def);
     });
+}
+
+int Editor::placeDesign(const DesignDef &def, QPointF at, qreal width)
+{
+    const Node n = Gallery::nodeFor(def, at, width);
+    if (n.type == NodeType::Group && n.children.isEmpty())
+        return 0;
+    return addNode(n, tr("Place Design"));
+}
+
+bool Editor::addDesignFromSelection(const QString &name, const QString &category)
+{
+    QVector<Node> chosen;
+    for (int id : m_state.selection) {
+        if (const Node *n = find(m_state.doc, id)) {
+            // World space, like the clipboard's: a design made from an object
+            // inside a scaled group has to arrive the size it looked.
+            Node copy = *n;
+            copy.t = worldTransform(m_state.doc, id);
+            chosen.push_back(copy);
+        }
+    }
+    const DesignDef def = Gallery::fromNodes(chosen, name, category);
+    if (def.name.isEmpty())
+        return false;
+    addDesign(def);
+    return true;
+}
+
+void Editor::addDesign(const DesignDef &def)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(tr("Add Design"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.designs.size(); ++i) {
+            if (d.designs.at(i).name == def.name) {
+                d.designs[i] = def;
+                return;
+            }
+        }
+        d.designs.push_back(def);
+    });
+}
+
+void Editor::deleteDesign(const QString &name)
+{
+    apply(tr("Delete Design"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = d.designs.size() - 1; i >= 0; --i) {
+            if (d.designs.at(i).name == name)
+                d.designs.removeAt(i);
+        }
+    });
+}
+
+bool Editor::renameDesign(const QString &from, const QString &to)
+{
+    const QString name = to.trimmed();
+    if (name.isEmpty() || name == from)
+        return false;
+    // Nothing anywhere in the library may already answer to it, built-in
+    // included: a design is addressed by name (FORMATS §36.3), and two of them
+    // sharing one would make a placement a coin toss.
+    if (Gallery::resolve(name, &m_state.doc))
+        return false;
+    if (!Gallery::byName(m_state.doc.designs, from))
+        return false;
+    apply(tr("Rename Design"), QString(), [&](Document &d, QVector<int> &) {
+        for (DesignDef &def : d.designs) {
+            if (def.name == from) {
+                def.name = name;
+                def.node.name = name;
+            }
+        }
+    });
+    return true;
 }
 
 void Editor::deleteBrush(const QString &name)
