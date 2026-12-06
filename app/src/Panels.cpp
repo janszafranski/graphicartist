@@ -10,6 +10,7 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
+#include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Anim.h"
@@ -67,6 +68,24 @@ QPixmap arrowPreview(Arrow a)
     p.setBrush(ink);
     p.translate(32, 7);
     p.drawPath(Arrows::path(a, 1.6));
+    return pm;
+}
+
+/** A row preview for the Pressure Profile drop-downs: the profile's own ink,
+ *  drawn through the same `Pressure::preview` the panel will use, so a row
+ *  shows the shape it names rather than its name alone. */
+QPixmap profilePreview(const QString &name)
+{
+    QPixmap pm(56, 12);
+    pm.fill(Qt::transparent);
+    const Pressure::Def *p = Pressure::resolve(name);
+    if (!p)
+        return pm; // `None`: an empty row, because there is no ink to show
+    QPainter g(&pm);
+    g.setRenderHint(QPainter::Antialiasing);
+    g.setPen(Qt::NoPen);
+    g.setBrush(Tokens::colour(QStringLiteral("text")));
+    g.drawPath(Pressure::preview(*p, pm.width(), pm.height()));
     return pm;
 }
 
@@ -826,10 +845,33 @@ void Panels::wire(const QString &panel, QWidget *body)
             rebuildBrushGallery();
             hint(tr("Brushes — \"%1\" is the current brush").arg(m_canvas->brushName()));
         });
+        // §C's pressure profile. The spec's values are "profiles from the
+        // Pressure panel", and the panel itself is §G's — but the *library* is
+        // a table in Pressure.cpp either way (FORMATS §35.1), so this row has
+        // something real to list now and the panel becomes a second view of it
+        // rather than its source.
         if (auto *pressure = combo("Pressure profile")) {
-            pressure->setToolTip(
-                    tr("Pressure profile — the Pressure panel is not implemented yet "
-                       "(FEATURE-PARITY §G)"));
+            claim(panel, QStringLiteral("Pressure profile"));
+            pressure->clear();
+            for (const QString &name : Pressure::names())
+                pressure->addItem(profilePreview(name), name);
+            pressure->setIconSize(QSize(56, 12));
+            pressure->setFixedWidth(150);
+            pressure->setToolTip(tr("Pressure profile — the width the stroke carries along its "
+                                    "length (g. 59). The Pressure panel's chart and My Profiles "
+                                    "are not implemented yet (FEATURE-PARITY §G)"));
+            connect(pressure, &QComboBox::currentIndexChanged, this, [this, ed](int at) {
+                if (m_syncing)
+                    return;
+                // Row 0 is `None`, which is the empty name: no profile at all
+                // rather than a flat curve that happens to be 1 everywhere.
+                const QString name = at <= 0 ? QString() : Pressure::names().at(at);
+                ed->mutateStroke(tr("Pressure profile"), QString(),
+                                 [name](Stroke &s) { s.profile = name; });
+                Stroke s = m_canvas->strokeStyle();
+                s.profile = name;
+                m_canvas->setStrokeStyle(s);
+            });
         }
     }
 
@@ -1903,6 +1945,13 @@ void Panels::sync()
         if (auto *variations = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Style variations")))) {
             variations->setCurrentIndex(Doc::Dashes::indexOf(stroke.dash));
+        }
+        if (auto *pressure = qobject_cast<QComboBox *>(
+                    control(line, QStringLiteral("Pressure profile")))) {
+            // A profile this build has not got reads as None rather than as a
+            // row that is not there, which is the same fallback the file format
+            // takes for an unknown name (FORMATS §35.4).
+            pressure->setCurrentIndex(qMax(0, int(Pressure::names().indexOf(stroke.profile))));
         }
         const auto check = [&](const char *label, const char *member, bool on) {
             if (auto *b = qobject_cast<QAbstractButton *>(

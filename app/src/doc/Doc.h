@@ -173,6 +173,15 @@ struct Stroke
      *  nothing at all. */
     QString brush;
 
+    /** §C's pressure profile: the name of the curve this stroke's width follows
+     *  along its length, or empty for an even one (FORMATS §35).
+     *
+     *  A *name*, like `brush` and for the same reason — editing a profile has
+     *  to change every stroke pointing at it. The library is a table in
+     *  Pressure.cpp; unlike a brush there is no document half, because a
+     *  profile you saved yourself belongs with the Pressure panel in §G. */
+    QString profile;
+
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
 };

@@ -5,6 +5,7 @@
 #include "doc/Blend.h"
 #include "doc/Brushes.h"
 #include "doc/Effects.h"
+#include "doc/Pressure.h"
 #include "doc/Raster.h"
 #include "doc/TextLayout.h"
 
@@ -348,8 +349,12 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // takes the same paint the pen would have taken, so a gradient or a
     // transparency ramp applies across the whole stroke, and the arrowheads
     // below still go on the ends.
-    const QPainterPath ink = Brushes::outlineFor(
-            n, n.type == NodeType::Line ? n.path() : shape, d);
+    //
+    // §C's pressure profile goes in the same slot, and only one of the two can
+    // be in it: a brush already lays ink down, so a profiled *brush* stroke is
+    // the brush's own stamps scaled by the curve (Brushes::outlineFor reads the
+    // profile) rather than a second ribbon over the top (FORMATS §35.3).
+    const QPainterPath ink = strokeInk(n, n.type == NodeType::Line ? n.path() : shape, d);
     if (!ink.isEmpty()) {
         p->save();
         p->setPen(Qt::NoPen);
@@ -523,6 +528,17 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
 }
 
 } // namespace
+
+QPainterPath strokeInk(const Node &n, const QPainterPath &spine, const Document *d)
+{
+    const QPainterPath brush = Brushes::outlineFor(n, spine, d);
+    return brush.isEmpty() ? Pressure::outlineFor(n, spine) : brush;
+}
+
+QPainterPath strokeInk(const Node &n, const Document *d)
+{
+    return strokeInk(n, n.path(), d);
+}
 
 void setCulling(bool on)
 {

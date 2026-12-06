@@ -6,6 +6,7 @@
 #include "doc/Raster.h"
 #include "geom/Geom.h"
 #include "render/Arrows.h"
+#include "render/Scene.h"
 
 #include <QPainterPath>
 #include <QSaveFile>
@@ -321,8 +322,9 @@ struct Writer
             const QPainterPath local = n.path();
             const QPainterPath world = t.map(local);
             paintFill(n, world, n.localBounds(), t);
-            // §D: ink where the pen would have gone, never both.
-            const QPainterPath ink = Brushes::outlineFor(n, local, doc);
+            // §D's brush or §C's profile: ink where the pen would have gone,
+            // never both (FORMATS §35.5).
+            const QPainterPath ink = Scene::strokeInk(n, local, doc);
             if (ink.isEmpty())
                 paintStroke(n, world, t);
             else

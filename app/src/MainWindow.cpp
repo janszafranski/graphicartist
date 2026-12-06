@@ -29,6 +29,7 @@
 #include "DocWidgets.h"
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
+#include "doc/Pressure.h"
 #include "doc/Editor.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
@@ -4584,6 +4585,34 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
 
+    // --- §C's pressure profile: §7.7 #2 and §7.16 #6, one wiring ---
+    //
+    // The two rows carry the same control and set the same value, exactly as
+    // their Smoothness sliders do (§7.16 #7): both are a statement about the
+    // stroke the next drag will draw, and two that meant the same thing would
+    // be two to keep in step. The Line panel's copy is the *selection's*
+    // profile, which is a different question and is wired there.
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Pressure Profile")))) {
+        box->clear();
+        for (const QString &name : Pressure::names())
+            box->addItem(name);
+        const QString held = canvas->strokeStyle().profile;
+        box->setCurrentIndex(qMax(0, int(Pressure::names().indexOf(held))));
+        box->setToolTip(tr("Pressure Profile — the width the stroke carries along its length "
+                           "(g. 58). The Pressure panel's chart and My Profiles are not "
+                           "implemented yet (FEATURE-PARITY §G)"));
+        connect(box, &QComboBox::currentIndexChanged, this, [this, canvas](int at) {
+            // Row 0 is `None` — the empty name, which is no profile rather
+            // than a flat curve that happens to be 1 everywhere.
+            const QString name = at <= 0 ? QString() : Pressure::names().at(at);
+            Doc::Stroke s = canvas->strokeStyle();
+            s.profile = name;
+            canvas->setStrokeStyle(s);
+            setHint(name.isEmpty() ? tr("Pressure Profile — none; the stroke keeps one width")
+                                   : tr("Pressure Profile — %1").arg(name));
+        });
+    }
+
     // --- §7.16's Brush row ---
 
     wireBrushRow(rowTool);
@@ -4848,16 +4877,11 @@ void MainWindow::wireBrushRow(const QString &rowTool)
         });
     }
 
-    // #6's Pressure Profile reads the Pressure panel, which is §G's work.
-    // Deliberately not wired to the brush's own taper: a taper is a property
-    // of the brush and the same on every stroke drawn with it, so a profile
-    // that silently meant "taper" would be a control that looked like it did
-    // something else (FORMATS §30.9).
-    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Pressure Profile")))) {
-        box->setToolTip(tr("Pressure Profile — the Pressure panel is not implemented yet "
-                           "(FEATURE-PARITY §G). A brush's taper is its own, not a profile "
-                           "(FORMATS §30.9)"));
-    }
+    // #6's Pressure Profile is wired with the Pencil's, because it is the same
+    // control saying the same thing (wireContextRow). Still not the brush's own
+    // taper: a taper is a property of the brush and the same on every stroke
+    // drawn with it, where a profile belongs to the stroke — so the two
+    // multiply rather than one standing in for the other (FORMATS §35.3).
 
     // #8's Repeat maps a brush *bitmap* along the stroke, and every brush here
     // is geometry (FORMATS §30.1). It says so rather than doing something else.

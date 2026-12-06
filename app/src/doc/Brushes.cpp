@@ -1,5 +1,7 @@
 #include "Brushes.h"
 
+#include "Pressure.h"
+
 #include <QtMath>
 
 #include <cmath>
@@ -320,7 +322,8 @@ QVector<BrushDef> forCategory(const Document &d, const QString &category)
     return out;
 }
 
-QPainterPath outline(const QPainterPath &spine, const BrushDef &b, qreal width)
+QPainterPath outline(const QPainterPath &spine, const BrushDef &b, qreal width,
+                     const std::function<qreal(qreal)> &profile)
 {
     QPainterPath out;
     out.setFillRule(Qt::WindingFill);
@@ -339,6 +342,12 @@ QPainterPath outline(const QPainterPath &spine, const BrushDef &b, qreal width)
             continue;
 
         qreal wide = width * taperAt(t, b.taper);
+        // §C's pressure profile, multiplied in beside the brush's own taper
+        // because the two say the same kind of thing about the same stroke: a
+        // Taper Both profile on an already-tapered brush is narrower at the
+        // ends than either, which is what asking for both means.
+        if (profile)
+            wide *= qMax(qreal(0), profile(t));
         if (b.sizeJitter > 0)
             wide *= 1.0 + b.sizeJitter * sym(b.seed, i, 2);
         if (wide <= 1e-4)
@@ -394,12 +403,21 @@ bool isBrushStroke(const Node &n, const Document *d)
     return resolve(n.stroke.brush, d) != nullptr;
 }
 
+QPainterPath outline(const QPainterPath &spine, const BrushDef &b, qreal width)
+{
+    return outline(spine, b, width, nullptr);
+}
+
 QPainterPath outlineFor(const Node &n, const QPainterPath &spine, const Document *d)
 {
     const BrushDef *b = isBrushStroke(n, d) ? resolve(n.stroke.brush, d) : nullptr;
     if (!b)
         return {};
-    return outline(spine, *b, n.stroke.hairline ? 1.0 : n.stroke.width);
+    const Pressure::Def *p = Pressure::resolve(n.stroke.profile);
+    const qreal width = n.stroke.hairline ? 1.0 : n.stroke.width;
+    if (!p)
+        return outline(spine, *b, width);
+    return outline(spine, *b, width, [p](qreal t) { return Pressure::widthAt(*p, t); });
 }
 
 qreal reach(const BrushDef &b)

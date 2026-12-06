@@ -44,6 +44,19 @@ int lastConsidered();
  *  why it is named here rather than being a detail of the walk. */
 QRectF paintedBounds(const Doc::Node &n, const Doc::Document *d = nullptr);
 
+/** The ink @a n's stroke lays down, in @a n's own local space: §D's brush or
+ *  §C's pressure profile, whichever the stroke carries — and never both, since
+ *  a profiled brush stroke is the brush's own stamps scaled by the curve
+ *  (FORMATS §35.3). Empty for a plain pen, which is the signal to draw one.
+ *
+ *  @a spine is the node's outline, which a caller usually already has; the
+ *  one-argument form computes it. Both exist so that the canvas, the SVG, the
+ *  EPS and the printer ask one function rather than each composing the two
+ *  engines itself and one of them getting it wrong. */
+QPainterPath strokeInk(const Doc::Node &n, const QPainterPath &spine,
+                       const Doc::Document *d = nullptr);
+QPainterPath strokeInk(const Doc::Node &n, const Doc::Document *d = nullptr);
+
 /** Artwork only — step 5 of the frame. Layers bottom to top, nodes back to
  *  front, invisible layers and nodes skipped. */
 void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);

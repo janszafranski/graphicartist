@@ -6,6 +6,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 // The brush engine behind UI-SPEC §7.16's Brush tool, §10.3's Brushes panel
 // and the Line panel's Calligraphic, Brush Stroke and Edge Effect line styles
 // — docs/FORMATS.md §30.
@@ -77,6 +79,19 @@ QStringList used(const Doc::Document &d);
  *  its rhythm instead — spacing, scatter, dropout and taper — which costs
  *  nothing in any of those places. */
 QPainterPath outline(const QPainterPath &spine, const Doc::BrushDef &b, qreal width);
+
+/** The same, with every stamp's width scaled by @a profile — §C's pressure
+ *  profile applied to a brush stroke (FORMATS §35.3).
+ *
+ *  Taken as a function of position along the stroke rather than as a
+ *  `Pressure::Def`: the brush's own `taper` is the same kind of thing and
+ *  multiplies in beside it, so what the engine needs is the number and not the
+ *  library. `outlineFor` below does resolve the name, because resolving a
+ *  node's stroke is exactly what it is for — and one place doing it is the
+ *  reason the canvas, the SVG, the EPS and the gallery thumbnail cannot
+ *  disagree about whether a brush stroke is profiled. */
+QPainterPath outline(const QPainterPath &spine, const Doc::BrushDef &b, qreal width,
+                     const std::function<qreal(qreal)> &profile);
 
 /** The ink @a n's stroke lays down, in @a n's own local space, or an empty path
  *  when the stroke is not a brush stroke or names a brush @a d has not got.

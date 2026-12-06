@@ -140,7 +140,28 @@ Taken from the guide's tool references. Each needs its own context toolbar.
       own level rather than a fixed ramp, fill and stroke alike, and the
       outermost step really does reach the extreme — a fudge factor holding it
       short would be a number the guide does not give (FORMATS §19.7)
-- [ ] Hairlines and pressure-profiled strokes — **hairlines are in** (one device pixel at any zoom, FORMATS §13.4) and freehand curve fitting with the Smoothness slider is in; pressure is not
+- [x] Hairlines and pressure-profiled strokes — hairlines (one device pixel at
+      any zoom, FORMATS §13.4) and freehand curve fitting with the Smoothness
+      slider were already in; **the profile is now too** (FORMATS §35). A
+      profile is a width *along* the stroke — seven of them, ours because the
+      guide names none — so a profiled stroke stops being a pen and becomes
+      ink, one filled path in the slot §30's brush engine put a brush stroke's
+      ink in. On a brush stroke the curve scales the brush's **own stamps**
+      rather than laying a second ribbon over them, so there is one ink per
+      stroke everywhere: canvas, SVG, EPS, PDF, print and hit-testing all ask
+      `Scene::strokeInk`. Reachable from all three places UI-SPEC puts it — the
+      Pencil row, the Brush row and the Line panel, where the drop had been
+      inert since the panel was built.
+      Two things are stated rather than implied: a profiled stroke's joins are
+      **round** whatever the Join buttons say, because the ribbon is a winding
+      union of convex pieces and that is what survives a hairpin; and opacity
+      does **not** vary along the stroke, which is not a shortfall of this box
+      but of §D's paint model — no stroke in this application varies alpha
+      along its length, and per-piece alpha is the thing §30.1 turned down for
+      the brush engine because it costs the single filled outline every
+      exporter depends on. The **Pressure panel** — its chart, Save/Delete, My
+      Profiles and the Tablet input and Tilt toggles — is §G's box, and the
+      three drop-downs say so in their tooltip
 - [ ] Gallery of ready-made objects, drag onto page, add your own (p. 52)
 
 ## D. Fills, lines, colour, transparency `P3`
@@ -188,7 +209,18 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 - [ ] Cutout — background removal with keep/remove brushes and edge feather (p. 115) — keep/remove brushes, the mask, undo and the vector-cropped output are in and driven; the Feather slider is built and applied but nothing drives it, so this is not a tick yet
 - [ ] Photo Filters: non-destructive filter stack incl. Vibrance, Split Tone, Tilt Shift, Clarity, vignette with position/size, gradient-mask blending, clone brush (p. 118) — the stack, its non-destructiveness and all the named filters bar one are in; **clone brush** is not, so the box stays open
 - [x] AutoTrace: bitmap to editable vectors, with tracing presets (p. 121)
-- [ ] Pressure panel + graphics-tablet pressure and tilt; simulated pressure profiles (p. 58) — nothing behind this yet; it wants `QTabletEvent`
+- [ ] Pressure panel + graphics-tablet pressure and tilt; simulated pressure
+      profiles (p. 58) — the **simulated profiles are in** with §C, and so is
+      the tablet's pressure: `QTabletEvent` reports it, §25's Tablet preference
+      decides what it does, and it scales the stroke's width while a profile
+      shapes the width along it (FORMATS §35). What is left is this box's own
+      name: the **Pressure panel** — the Profile drop over a draggable chart,
+      Min / Max width, Save and Delete profile, My Profiles, and the Tablet
+      input and Tilt toggles (UI-SPEC §10.3). The panel is in the dock from the
+      spec with every control inert, and the profile *library* is already a
+      table the three tool drop-downs read (FORMATS §35.1), so what the panel
+      owes is the editing and the saving rather than the mechanism. **Tilt** has
+      nothing behind it at all
 
 ## H. Effects `P6`
 

@@ -1812,6 +1812,20 @@ What stays open: whether a tool should be able to hold an *unsaved* curve of
 its own. The answer is no until someone asks for it; one more place to lose an
 edit is not a feature.
 
+**"From the Pressure panel" means from the library the panel edits**, not from
+the panel widget. The library is a table in `app/src/doc/Pressure.cpp`
+(FORMATS §35.1), which is why all three drop-downs list seven real profiles
+today while the panel itself is still inert: the panel owes the *editing* — the
+chart, Min / Max width, Save, Delete and My Profiles — and not the mechanism.
+Its two global toggles, Tablet input and Tilt, describe the hardware and belong
+to it alone.
+
+The Pencil's #2 and the Brush's #6 are **one wiring and one value**, exactly as
+their Smoothness sliders are (§7.16 #7): both say what the next stroke will
+look like, and two that meant the same thing would be two to keep in step. The
+Line panel's copy is a different question — the *selection's* profile — so it
+is a separate control that follows the selection.
+
 ---
 
 ## 17. Generated artifacts

@@ -15,6 +15,7 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
+#include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Raster.h"
@@ -479,6 +480,13 @@ private slots:
     void aBrushsRhythmIsTheThingThatCarriesItsCharacter();
     void oneCallIsTheWholeOfWhatABrushStrokeLooksLike();
     void aBrushIsANameAndAnUnresolvedOneIsThePenAgain();
+
+    // --------------------------------------------- pressure profiles (§C) ---
+    void everyProfileRunsItsOwnShapeAlongTheStroke();
+    void aProfiledStrokeIsInkAndItsWidthFollowsTheCurve();
+    void aProfileSurvivesAHairpinAndACloseAndEveryCap();
+    void aProfiledBrushStrokeIsTheBrushScaledAndNotASecondRibbon();
+    void aProfileIsANameAndAnUnresolvedOneIsThePenAgain();
 
     // -------------------------------------------------------- warps (§H) ---
     void anIdentityWarpOfEitherKindChangesNothing();
@@ -6966,6 +6974,302 @@ void EngineTest::aBrushIsANameAndAnUnresolvedOneIsThePenAgain()
     QVERIFY(error.isEmpty());
     QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"brush\""),
              "an ordinary drawing wrote a brush field");
+}
+
+// ------------------------------------------------------ pressure profiles ---
+// FORMATS §35. A profile is a width along the stroke; the ink it makes is one
+// filled path, in the slot §30 puts a brush stroke's ink in.
+//
+// `spine()` and `inkHeightAt()` above are the measuring tools: across the
+// stroke is y, along it is x, so a profile's shape is a sequence of heights.
+
+void EngineTest::everyProfileRunsItsOwnShapeAlongTheStroke()
+{
+    const QVector<Pressure::Def> all = Pressure::builtIn();
+    QVERIFY2(all.size() >= 5, "the library is too thin to fill a drop-down");
+
+    // `None` is first in the drop-down and is *not* a Def: it is the empty
+    // name, so the list of names is one longer than the library.
+    const QStringList names = Pressure::names();
+    QCOMPARE(names.size(), all.size() + 1);
+    QCOMPARE(names.first(), QStringLiteral("None"));
+    QVERIFY(!Pressure::resolve(QStringLiteral("None")));
+    QVERIFY(!Pressure::resolve(QString()));
+
+    QSet<QString> seen;
+    for (const Pressure::Def &p : all) {
+        QVERIFY2(!p.name.isEmpty(), "a profile with no name cannot be chosen");
+        QVERIFY2(!seen.contains(p.name), qPrintable(p.name));
+        seen.insert(p.name);
+        QVERIFY2(names.contains(p.name), qPrintable(p.name));
+        QVERIFY2(Pressure::resolve(p.name) != nullptr, qPrintable(p.name));
+        QVERIFY2(p.samples.size() >= 2, qPrintable(p.name));
+
+        // Every sample is a real multiplier, and the curve reaches full width
+        // somewhere: a profile that never did would be a width setting wearing
+        // a curve's clothes.
+        qreal top = 0;
+        for (qreal s : p.samples) {
+            QVERIFY2(s >= 0 && s <= 1, qPrintable(p.name));
+            top = qMax(top, s);
+        }
+        QVERIFY2(qFuzzyCompare(top, 1.0), qPrintable(p.name));
+
+        // widthAt is the samples read by interpolation, clamped at both ends
+        // rather than extrapolated.
+        QVERIFY(nearly(Pressure::widthAt(p, 0), p.samples.first(), 1e-9));
+        QVERIFY(nearly(Pressure::widthAt(p, 1), p.samples.last(), 1e-9));
+        QVERIFY(nearly(Pressure::widthAt(p, -5), p.samples.first(), 1e-9));
+        QVERIFY(nearly(Pressure::widthAt(p, 5), p.samples.last(), 1e-9));
+        // Halfway between two samples is halfway between their values.
+        if (p.samples.size() == 2) {
+            QVERIFY(nearly(Pressure::widthAt(p, 0.5),
+                           (p.samples.first() + p.samples.last()) / 2, 1e-9));
+        }
+
+        // And it draws something, of the width it claims, over the whole
+        // stroke rather than in a clump at one end.
+        const QPainterPath ink = Pressure::outline(spine(200), p, 10);
+        QVERIFY2(!ink.isEmpty(), qPrintable(p.name));
+        const QRectF box = ink.boundingRect();
+        QVERIFY2(box.left() < 1 && box.right() > 199, qPrintable(p.name));
+        QVERIFY2(box.height() <= 10.1, qPrintable(QStringLiteral("%1 is %2 tall, asked for 10")
+                                                          .arg(p.name)
+                                                          .arg(box.height())));
+        QVERIFY2(box.height() > 9.5, qPrintable(QStringLiteral("%1 never reaches 10: %2")
+                                                        .arg(p.name)
+                                                        .arg(box.height())));
+    }
+
+    // Min and Max are the ends of the range the samples run between, so a
+    // profile clamped to the top half is never thinner than half.
+    Pressure::Def half = *Pressure::resolve(QStringLiteral("Taper Both"));
+    half.min = 0.5;
+    QCOMPARE(Pressure::widthAt(half, 0), 0.5);
+    QCOMPARE(Pressure::widthAt(half, 0.5), 1.0);
+    half.max = 0.75;
+    QCOMPARE(Pressure::widthAt(half, 0), 0.5);
+    QCOMPARE(Pressure::widthAt(half, 0.5), 0.75);
+}
+
+void EngineTest::aProfiledStrokeIsInkAndItsWidthFollowsTheCurve()
+{
+    // The point of the whole section: the stroke is *narrower in one place than
+    // another*, which is what a pen cannot do.
+    const Pressure::Def &both = *Pressure::resolve(QStringLiteral("Taper Both"));
+    const QPainterPath ink = Pressure::outline(spine(200), both, 16, Qt::RoundCap);
+
+    const qreal middle = inkHeightAt(ink, 100);
+    const qreal quarter = inkHeightAt(ink, 50);
+    const qreal nearEnd = inkHeightAt(ink, 4);
+    QVERIFY2(nearly(middle, 16, 0.3), qPrintable(QStringLiteral("middle is %1").arg(middle)));
+    QVERIFY2(nearly(quarter, 8, 0.4), qPrintable(QStringLiteral("quarter is %1").arg(quarter)));
+    QVERIFY2(nearEnd < 2, qPrintable(QStringLiteral("the end is %1 and should be nearly "
+                                                    "nothing").arg(nearEnd)));
+
+    // Taper Out is the same stroke the other way round, which is the cheapest
+    // possible proof that the curve is being read along the stroke and not
+    // being guessed from its shape.
+    const Pressure::Def &out = *Pressure::resolve(QStringLiteral("Taper Out"));
+    const QPainterPath falling = Pressure::outline(spine(200), out, 16, Qt::RoundCap);
+    QVERIFY(inkHeightAt(falling, 20) > inkHeightAt(falling, 180));
+    const Pressure::Def &in = *Pressure::resolve(QStringLiteral("Taper In"));
+    const QPainterPath rising = Pressure::outline(spine(200), in, 16, Qt::RoundCap);
+    QVERIFY(inkHeightAt(rising, 20) < inkHeightAt(rising, 180));
+    // Mirror images: Taper In at t is Taper Out at 1 − t.
+    QVERIFY(nearly(inkHeightAt(rising, 60), inkHeightAt(falling, 140), 0.3));
+
+    // One filled path, winding — the §30.1 property every consumer depends on.
+    QCOMPARE(ink.fillRule(), Qt::WindingFill);
+    QVERIFY2(ink.contains(QPointF(100, 0)), "the ink does not cover its own spine");
+
+    // Nothing is laid outside the half-width, anywhere: a profile narrows a
+    // stroke and must never widen it past the pen it replaces.
+    QVERIFY2(ink.boundingRect().top() > -8.01 && ink.boundingRect().bottom() < 8.01,
+             qPrintable(QStringLiteral("ink reaches %1..%2, half the width is 8")
+                                .arg(ink.boundingRect().top())
+                                .arg(ink.boundingRect().bottom())));
+}
+
+void EngineTest::aProfileSurvivesAHairpinAndACloseAndEveryCap()
+{
+    // §35.2's two consequences, and the reason the ribbon is built from
+    // overlapping convex pieces rather than by offsetting the spine.
+    const Pressure::Def &swell = *Pressure::resolve(QStringLiteral("Swell"));
+
+    // A hairpin: an analytic offset crosses itself here. A winding union of
+    // quads and discs cannot, so the ink stays one connected body covering the
+    // whole spine — including the fold itself.
+    QPainterPath hairpin;
+    hairpin.moveTo(0, 0);
+    hairpin.lineTo(100, 0);
+    hairpin.lineTo(0, 3);
+    const QPainterPath folded = Pressure::outline(hairpin, swell, 14);
+    QVERIFY(!folded.isEmpty());
+    for (qreal x : {10.0, 50.0, 95.0}) {
+        QVERIFY2(folded.contains(QPointF(x, 0.1)),
+                 qPrintable(QStringLiteral("the fold has a hole at x=%1").arg(x)));
+    }
+
+    // A closed spine: no caps, and the seam is a width step rather than a
+    // smoothed-over join. The step is the point — stated in §35.2 — so it is
+    // checked rather than apologised for.
+    const Pressure::Def &both = *Pressure::resolve(QStringLiteral("Taper Both"));
+    QPainterPath loop;
+    loop.addRect(0, 0, 120, 80);
+    const QPainterPath round = Pressure::outline(loop, both, 12);
+    QVERIFY(!round.isEmpty());
+    // The perimeter is 400 and the curve runs once round it from (0,0). So the
+    // top edge near the start is nearly nothing — a step away from the bottom
+    // edge, which the curve reaches at three quarters and is wide at — and the
+    // right edge, at two fifths, is close to full width.
+    //
+    // Measured by containment rather than by inkHeightAt, which would answer
+    // for the whole column and so for two edges of the rectangle at once.
+    QVERIFY2(!round.contains(QPointF(20, 3)), "the seam end of the loop is not thin");
+    QVERIFY2(round.contains(QPointF(117, 40)), "the far side of the loop is not wide");
+    QVERIFY2(!round.contains(QPointF(114, 40)),
+             "the far side is wider than the width it was given");
+
+    // The three caps differ, and only at the ends.
+    const QRectF flat = Pressure::outline(spine(100), swell, 12, Qt::FlatCap).boundingRect();
+    const QRectF cap = Pressure::outline(spine(100), swell, 12, Qt::RoundCap).boundingRect();
+    const QRectF square =
+            Pressure::outline(spine(100), swell, 12, Qt::SquareCap).boundingRect();
+    QVERIFY2(nearly(flat.left(), 0, 0.01), qPrintable(QString::number(flat.left())));
+    // Swell starts at 0.35 of 12, so half of that is 2.1px of overhang.
+    QVERIFY2(nearly(cap.left(), -2.1, 0.05), qPrintable(QString::number(cap.left())));
+    QVERIFY2(nearly(square.left(), -2.1, 0.05), qPrintable(QString::number(square.left())));
+    // A round cap is a disc and a square one a box, so they are not the same
+    // ink even though they reach the same distance.
+    QVERIFY(Pressure::outline(spine(100), swell, 12, Qt::RoundCap)
+            != Pressure::outline(spine(100), swell, 12, Qt::SquareCap));
+
+    // Degenerate input answers nothing rather than crashing: a zero-length
+    // spine, a zero width, an empty path.
+    QVERIFY(Pressure::outline(QPainterPath(), swell, 12).isEmpty());
+    QVERIFY(Pressure::outline(spine(100), swell, 0).isEmpty());
+    QPainterPath dot;
+    dot.moveTo(5, 5);
+    dot.lineTo(5, 5);
+    QVERIFY(Pressure::outline(dot, swell, 12).isEmpty());
+}
+
+void EngineTest::aProfiledBrushStrokeIsTheBrushScaledAndNotASecondRibbon()
+{
+    // §35.3. A brush already lays ink down, so the profile scales its stamps.
+    // There is one ink per stroke, which is what Scene::strokeInk guarantees.
+    // Ink Pen rather than a spray brush: it has no scatter, so a column
+    // through its ink measures the stroke's width there and not the luck of
+    // where a speck fell.
+    const Doc::BrushDef &pen = *Brushes::resolve(QStringLiteral("Ink Pen"), nullptr);
+    const Pressure::Def &both = *Pressure::resolve(QStringLiteral("Taper Both"));
+    const Pressure::Def &swell = *Pressure::resolve(QStringLiteral("Swell"));
+    const auto reading = [](const Pressure::Def &p) {
+        return [&p](qreal t) { return Pressure::widthAt(p, t); };
+    };
+
+    const QPainterPath plain = Brushes::outline(spine(200), pen, 14);
+    const QPainterPath tapered = Brushes::outline(spine(200), pen, 14, reading(both));
+    QVERIFY(!plain.isEmpty() && !tapered.isEmpty());
+
+    // Narrower a quarter of the way along, where Taper Both is at half; the
+    // same in the middle, where it is at full. A profile that scaled the whole
+    // stroke would have failed the second of those.
+    QVERIFY2(inkHeightAt(tapered, 50) < inkHeightAt(plain, 50) * 0.75,
+             qPrintable(QStringLiteral("a quarter along: %1 profiled, %2 plain")
+                                .arg(inkHeightAt(tapered, 50))
+                                .arg(inkHeightAt(plain, 50))));
+    QVERIFY2(nearly(inkHeightAt(tapered, 100), inkHeightAt(plain, 100), 0.3),
+             qPrintable(QStringLiteral("the middle: %1 profiled, %2 plain")
+                                .arg(inkHeightAt(tapered, 100))
+                                .arg(inkHeightAt(plain, 100))));
+
+    // The stamps are the same stamps, in the same rhythm, scaled — not a
+    // second ribbon laid over them, which would have added subpaths. Swell
+    // rather than Taper Both for the count, because Taper Both reaches zero
+    // and a stamp of no width is dropped rather than drawn empty.
+    QCOMPARE(stampCount(Brushes::outline(spine(200), pen, 14, reading(swell))),
+             stampCount(plain));
+
+    // The brush's own taper and the stroke's profile are different controls
+    // that multiply: asking for both is narrower at the ends than either.
+    Doc::BrushDef hard = pen;
+    hard.taper = 0.5;
+    const QPainterPath brushOnly = Brushes::outline(spine(200), hard, 14);
+    const QPainterPath withBoth = Brushes::outline(spine(200), hard, 14, reading(both));
+    QVERIFY(inkHeightAt(withBoth, 30) < inkHeightAt(brushOnly, 30));
+
+    // And a node says which of the two engines owns its ink: a brush stroke is
+    // never "profiled" in the ribbon sense, however its profile is set, so
+    // Scene::strokeInk hands back one ink and not two.
+    Node n = rect(0, 0, 0, 0);
+    n.name = QStringLiteral("Brushed");
+    n.type = NodeType::Line;
+    n.p1 = QPointF(0, 0);
+    n.p2 = QPointF(200, 0);
+    n.stroke.width = 14;
+    n.stroke.brush = pen.name;
+    const QPainterPath nodePlain = Scene::strokeInk(n, nullptr);
+    QVERIFY(!nodePlain.isEmpty());
+    n.stroke.profile = both.name;
+    QVERIFY2(!Pressure::isProfiled(n), "a brush stroke claimed the ribbon as well");
+    QVERIFY(Pressure::outlineFor(n, n.path()).isEmpty());
+    const QPainterPath nodeTapered = Scene::strokeInk(n, nullptr);
+    QVERIFY2(nodeTapered != nodePlain, "the profile changed nothing about the brush stroke");
+    QVERIFY2(stampCount(nodeTapered) <= stampCount(nodePlain),
+             "the profile added subpaths instead of scaling the brush's own");
+}
+
+void EngineTest::aProfileIsANameAndAnUnresolvedOneIsThePenAgain()
+{
+    // §35.4. The stroke carries a name and the library carries the curve, so
+    // the file carries the name — and a name this build has not got is the
+    // plain pen rather than an error.
+    Editor ed;
+    Node n = rect(0, 0, 120, 60);
+    n.stroke.width = 9;
+    n.stroke.profile = QStringLiteral("Flick");
+    const int id = ed.addNode(n, QStringLiteral("Profiled"));
+    QVERIFY(Pressure::isProfiled(*find(ed.doc(), id)));
+
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.profile, QStringLiteral("Flick"));
+    QVERIFY(Scene::strokeInk(*find(back, id), &back)
+            == Scene::strokeInk(*find(ed.doc(), id), &ed.doc()));
+
+    Node orphan = *find(back, id);
+    orphan.stroke.profile = QStringLiteral("Profile From A Later Build");
+    QVERIFY2(!Pressure::isProfiled(orphan), "an unresolved profile claimed to be one");
+    QVERIFY(Scene::strokeInk(orphan, &back).isEmpty());
+
+    // A stroke with no paint and a stroke with no width have nothing to lay
+    // down, profile or not.
+    Node unpainted = *find(back, id);
+    unpainted.stroke.paint = Paint::none();
+    QVERIFY(!Pressure::isProfiled(unpainted));
+    Node thin = *find(back, id);
+    thin.stroke.width = 0;
+    thin.stroke.hairline = false;
+    QVERIFY(!Pressure::isProfiled(thin));
+    // A hairline *does*, because a hairline is a width (§13.4).
+    Node hair = *find(back, id);
+    hair.stroke.width = 0;
+    hair.stroke.hairline = true;
+    QVERIFY(Pressure::isProfiled(hair));
+
+    // An ordinary stroke writes no profile key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"profile\""),
+             "an ordinary drawing wrote a profile field");
 }
 
 // ------------------------------------------------------------------ warps ---

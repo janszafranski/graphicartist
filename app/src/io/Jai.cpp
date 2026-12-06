@@ -191,6 +191,11 @@ QJsonObject strokeJson(const Stroke &s)
     // this object already describes (FORMATS §30.5).
     if (!s.brush.isEmpty())
         o.insert(QStringLiteral("brush"), s.brush);
+    // §C's pressure profile, by name, on the same terms: a name this build does
+    // not know resolves to nothing and the stroke draws as the plain pen the
+    // rest of this object already describes (FORMATS §35.4).
+    if (!s.profile.isEmpty())
+        o.insert(QStringLiteral("profile"), s.profile);
     return o;
 }
 
@@ -214,6 +219,7 @@ Stroke strokeFrom(const QJsonObject &o)
     arrowFromName(o.value(QStringLiteral("endArrow")).toString(), &s.endArrow);
     strokeAlignFromName(o.value(QStringLiteral("align")).toString(), &s.align);
     s.brush = o.value(QStringLiteral("brush")).toString();
+    s.profile = o.value(QStringLiteral("profile")).toString();
     return s;
 }
 

@@ -7,6 +7,7 @@
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "render/Arrows.h"
+#include "render/Scene.h"
 
 #include <QBuffer>
 #include <QDir>
@@ -608,12 +609,12 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
 
     const QString id = QStringLiteral("n%1").arg(n.id);
 
-    // §D's brush, before the warp and before the switch. A brush stroke's ink
-    // is a *fill*, so it cannot be an attribute on the shape the way a pen is
-    // — it is a path of its own beside it, and the arrowheads go in with it
-    // because SVG draws a marker only on an element that has a stroke
-    // (FORMATS §30.6).
-    if (const QPainterPath ink = Brushes::outlineFor(n, doc);
+    // §D's brush or §C's pressure profile, before the warp and before the
+    // switch. Either one's ink is a *fill*, so it cannot be an attribute on the
+    // shape the way a pen is — it is a path of its own beside it, and the
+    // arrowheads go in with it because SVG draws a marker only on an element
+    // that has a stroke (FORMATS §30.6, §35.5).
+    if (const QPainterPath ink = Scene::strokeInk(n, doc);
         !ink.isEmpty() && n.type != NodeType::Group) {
         w->writeStartElement(QStringLiteral("g"));
         w->writeAttribute(QStringLiteral("id"), id);

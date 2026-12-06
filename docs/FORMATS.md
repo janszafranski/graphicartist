@@ -3667,3 +3667,126 @@ printing nothing.
 same order, because `PrintOptionsForm` indexes one straight into the other —
 `setHasSelection` disables `Current Selection` by its enum value. A value
 inserted in the middle would renumber every range in every saved job.
+
+---
+
+## 35. Pressure profiles
+
+§C's "pressure-profiled strokes", and the Pressure Profile `drop` UI-SPEC gives
+the Pencil (§7.7 #2), the Brush (§7.16 #6) and the Line panel (§10.3).
+
+What the guide asks for is narrow and clear. A pen tablet reports pressure; for
+everyone else "DrawPlus can simulate pressure sensitivity when using your
+mouse", and what that buys is "realistic lines of varying width" (g. 27,
+g. 59). The simulation is a **profile**: a curve picked from a list, which the
+stroke then adopts.
+
+### 35.1 A profile is a curve, and a stroke carries its name
+
+`Pressure::Def` is a list of width multipliers evenly spaced along the stroke,
+read by linear interpolation, plus the `min` and `max` of the range they run
+between — the panel's Min / Max width. Samples rather than a formula, because
+UI-SPEC's chart is draggable and a curve you can pull a point out of has to be
+stored as points.
+
+`Doc::Stroke::profile` is a **name**, exactly as `Doc::Stroke::brush` is and
+for the same reason (§30.1): editing a profile has to change every stroke
+pointing at it, and a stroke holding its own copy of the curve could not be
+told about the edit. The library is a table in `Pressure.cpp`.
+
+**The library is ours.** The guide names no profiles — it shows a drop-down and
+says you can make your own — so there is no list to match, which is the same
+situation the brushes (§30) and the stencils (§28) are in. Seven shapes, each a
+different answer to what a hand does to a pen rather than seven settings of one
+answer: `Taper In` and `Taper Out` for a stroke begun or finished in the air,
+`Taper Both` for the calligrapher's stroke that anybody reaching for this
+feature is reaching for, `Swell` and `Pinch` for the same symmetry without the
+ends vanishing, `Flick` for the asymmetric press-hold-release, and `Ripple`,
+which is the only one whose look depends on how long the stroke is.
+
+There is **no document half**, unlike brushes: a profile you saved yourself is
+the Pressure panel's Save button, and the panel is §G's. Anticipating it with a
+`profiles` field nothing writes would be a field in every file for a feature
+that is not there.
+
+### 35.2 The ink is one filled path
+
+A profiled stroke is not a pen — a pen has one width — so it is ink, in exactly
+the slot §30 puts a brush stroke's ink in and for the same reasons: one filled
+outline is something an SVG, an EPS and a PDF can each say in one object, that
+hit-testing can ask `contains()` of, and that a gradient or a transparency ramp
+applies across as a whole.
+
+`Pressure::outline` builds it from **a quad per flattened segment plus a disc at
+each joint**, unioned by the winding rule, rather than by offsetting the spine
+analytically. An offset curve crosses itself at a hairpin and a tight loop; a
+winding union of overlapping convex pieces cannot. Two consequences, both
+stated rather than discovered:
+
+- **A profiled stroke's joins are round**, whatever `Doc::Stroke::join` says.
+  That is what a nib does, so it is the right answer rather than a tolerated
+  one — but it is an answer, and the Line panel's Join buttons do not reach it.
+- **A closed spine has a width step at its seam.** A profile is a thing with a
+  start and an end; a loop is not. The curve runs once round and the two ends
+  meet, which on `Taper Both` is a visible notch. Smoothing it would mean
+  deciding the profile means something else on a closed path, and a rectangle
+  whose Taper Both looked like Swell would be worse than one with a seam.
+
+Caps are honoured — round, square and flat — because they are the ends of the
+ribbon and the ribbon has ends. A single-point subpath is a dot with a round cap
+and nothing with the other two, which is what a zero-length line already looks
+like.
+
+The half-width never quite reaches zero (0.01px). A quad of width 0 is not a
+point, it is an empty subpath, so a stroke tapering to nothing would stop a
+visible distance short of where it was drawn.
+
+`kMaxSegments` caps the piece count at 4,000 the way §30.3's `kMaxStamps` caps
+the stamps, and for the same reason: a Pencil trace across a 10,000px page must
+not cost tens of thousands of subpaths on every repaint. Past the cap vertices
+are skipped, so the stroke reads very slightly straighter — a sub-pixel claim on
+a path that long.
+
+### 35.3 A brush stroke is profiled, not replaced
+
+A brush already lays ink down. So a profile on a brush stroke scales the
+**brush's own stamps** — `Brushes::outline` takes the profile as a function of
+position along the stroke and multiplies it in beside the brush's own `taper` —
+rather than drawing a second ribbon over the top. There is one ink per stroke,
+always, which is what `Scene::strokeInk` exists to guarantee: the canvas, the
+SVG, the EPS and the printer ask it rather than each composing the two engines
+and one of them getting it wrong.
+
+The brush's `taper` and the stroke's profile are deliberately **not** the same
+control. A taper is a property of the brush and the same on every stroke drawn
+with it; a profile belongs to the stroke. Asking for both gives a stroke
+narrower at the ends than either, which is what asking for both means.
+
+### 35.4 The file, and an unknown name
+
+`profile` is written only when the stroke has one, so every drawing made before
+this section writes exactly the bytes it wrote then. A name this build cannot
+resolve draws as **the plain pen the rest of the stroke already describes** —
+the same fallback an unknown brush name takes (§30.5), and for the same reason:
+a file from a later build should open and show its artwork, not refuse.
+
+### 35.5 What is not in
+
+- **Opacity does not vary along the stroke.** The guide's p. 27 mentions
+  varying width *and* opacity. Width is here; alpha along a path is not
+  something any stroke in this application has, pressure or not — §13.2's paint
+  model puts opacity on the paint and the Transparency panel's Level applies to
+  the whole of it. Doing it for one kind of stroke would mean per-piece alpha,
+  which is the thing §30.1 turned down for the brush engine after weighing it:
+  it would cost the single filled outline that the SVG, the EPS, the PDF and
+  `contains()` all depend on.
+- **The Pressure panel is not in.** Its chart, Save and Delete, My Profiles,
+  and the Tablet input and Tilt toggles are §G's box, which is where the
+  tablet's own `QTabletEvent` tilt belongs too. Until it lands, the three
+  drop-downs list this library and say in their tooltip what the panel would
+  add.
+- **The tablet's pressure and a profile compose.** §25's Tablet preference
+  scales the whole stroke's width by the mean pressure of the drag; a profile
+  shapes the width *along* it. Two different axes, so they multiply rather than
+  compete — and the panel's Tablet input toggle, when it lands, is what will
+  let you ask for one instead of the other.

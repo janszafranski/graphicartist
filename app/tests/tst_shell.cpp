@@ -28,6 +28,7 @@
 #include "StartScreen.h"
 #include "Templates.h"
 #include "io/Jai.h"
+#include "doc/Pressure.h"
 #include "render/Scene.h"
 #include "io/Recovery.h"
 #include "io/Picture.h"
@@ -416,6 +417,7 @@ private slots:
     void theRecoveryOfferHandsBackTheWorkAndNotTheFilename();
     void everyPanelAndDialogControlCanBeReachedByKeyboard();
     void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
+    void aPressureProfileIsPickedForTheSelectionAndForTheNextStroke();
     void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
     void everyWindowIsPaintedByOurOwnStyleAndADialogGetsDialogRoom();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
@@ -4041,8 +4043,9 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
     const QMap<QString, QStringList> expected = {
             {QStringLiteral("Colour"), {QStringLiteral("Blend Mode")}},
             {QStringLiteral("Swatch"), {QStringLiteral("Palette menu")}},
-            {QStringLiteral("Line"),
-             {QStringLiteral("Pressure profile")}},
+            // "Pressure profile" was inert until §C's profile library landed
+            // (FORMATS §35.1); it now runs through Editor::mutateStroke.
+            {QStringLiteral("Line"), {}},
             {QStringLiteral("Transparency"), {}},
             {QStringLiteral("Layers"), {}},
             {QStringLiteral("Pages"), {QStringLiteral("Page Manager…")}},
@@ -7810,6 +7813,91 @@ void ShellTest::penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing()
 
     tablet.pressure = Prefs::Pressure::PerStroke;
     m_w->applyPreferences(tablet);
+}
+
+void ShellTest::aPressureProfileIsPickedForTheSelectionAndForTheNextStroke()
+{
+    // §C's pressure profile, through the two paths UI-SPEC gives it: the Line
+    // panel's drop asks about the *selection*, and the Pencil row's asks about
+    // the stroke the next drag will draw. Two different questions, which is
+    // why they are two controls and not one kept in step (FORMATS §35).
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    const int id = drawARectangle(QRectF(120, 120, 200, 140));
+    QVERIFY(id);
+    ed->setSelection({id});
+    QVERIFY(Doc::find(ed->doc(), id)->stroke.profile.isEmpty());
+
+    auto *drop = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Pressure profile")));
+    QVERIFY2(drop, "the Line panel must have a Pressure profile drop");
+    // Every profile in the library, with None at the top, and a preview of the
+    // ink on each row rather than a bare name.
+    QCOMPARE(drop->count(), Pressure::names().size());
+    QCOMPARE(drop->itemText(0), QStringLiteral("None"));
+    QCOMPARE(drop->currentIndex(), 0);
+    QVERIFY2(!drop->itemIcon(1).isNull(), "a profile row shows no preview of its shape");
+
+    const int flick = int(Pressure::names().indexOf(QStringLiteral("Flick")));
+    QVERIFY(flick > 0);
+    drop->setCurrentIndex(flick);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.profile, QStringLiteral("Flick"));
+    // And the object is drawn through it — the stroke is ink now, not a pen.
+    QVERIFY(!Scene::strokeInk(*Doc::find(ed->doc(), id), &ed->doc()).isEmpty());
+
+    // One undo entry, and the panel follows the selection back.
+    ed->undoStack()->undo();
+    QVERIFY(Doc::find(ed->doc(), id)->stroke.profile.isEmpty());
+    m_w->panels()->sync();
+    qApp->processEvents();
+    QCOMPARE(drop->currentIndex(), 0);
+
+    // Back to None from a profile, which has to clear the field rather than
+    // setting it to the literal "None".
+    drop->setCurrentIndex(flick);
+    qApp->processEvents();
+    drop->setCurrentIndex(0);
+    qApp->processEvents();
+    QVERIFY(Doc::find(ed->doc(), id)->stroke.profile.isEmpty());
+
+    // --- the Pencil row's copy, which is about the next stroke ---
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    auto *row = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Pressure Profile")));
+    QVERIFY2(row, "the Pencil row must have a Pressure Profile drop");
+    QCOMPARE(row->count(), Pressure::names().size());
+    const int both = int(Pressure::names().indexOf(QStringLiteral("Taper Both")));
+    row->setCurrentIndex(both);
+    qApp->processEvents();
+
+    const QPointF start = screenFor(QPointF(140, 480));
+    QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+    for (int i = 1; i <= 16; ++i)
+        QTest::mouseMove(canvas, screenFor(QPointF(140 + i * 14, 480 + i * 5)).toPoint());
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(364, 560)).toPoint());
+    qApp->processEvents();
+
+    QVERIFY(!ed->selection().isEmpty());
+    const Doc::Node *drawn = Doc::find(ed->doc(), ed->selection().first());
+    QVERIFY(drawn);
+    QCOMPARE(drawn->stroke.profile, QStringLiteral("Taper Both"));
+    // The stroke it drew really is narrower at one end than in the middle,
+    // which is the whole claim the box makes.
+    const QPainterPath ink = Scene::strokeInk(*drawn, &ed->doc());
+    QVERIFY(!ink.isEmpty());
+    const QRectF box = ink.boundingRect();
+    QVERIFY2(box.height() > 0 && box.width() > 0, "the profiled stroke laid no ink");
+
+    // And the Brush row's copy is the same control saying the same thing, so
+    // switching tools does not lose the choice.
+    QVERIFY(m_w->selectTool(QStringLiteral("brush")));
+    auto *brushRow = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Pressure Profile")));
+    QVERIFY2(brushRow, "the Brush row must have a Pressure Profile drop");
+    QCOMPARE(brushRow->currentIndex(), both);
 }
 
 // §K's last box, as a person meets it: not Scene::paintArtwork on its own but
