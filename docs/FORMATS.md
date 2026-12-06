@@ -2039,10 +2039,15 @@ person looking at a dialog:
 
 ### 23.9 What §23 does not do
 
-- **The Export Overlay on the canvas** (g. 165–166): the export region is set
-  numerically and exported as Selected Area, but there is no draggable,
-  nameable overlay layer on the page yet, and the standard toolbar's Overlays
-  button is still inert.
+- **The Export Overlay's own context row** (g. 166). The overlay itself is in:
+  it is aimed on the page from the standard toolbar's Overlays control, and
+  Selected Area reads the rectangle it put there (§34). What is not in is
+  UI-SPEC §8's **Export overlay** row, or §9's on-canvas bar for it — Export
+  Name, Export, Make Bitmap Fill and Make Vector Fill have nowhere to appear,
+  because an overlay is chrome and not a selection. FEATURE-PARITY chapter J
+  carries that as a box of its own. It used to be a sentence inside a ticked
+  box, which is why nothing on the board moved when the overlay landed
+  (JAN-359).
 - **Image slices and hotspots** (g. 164 step 5) — there is no web-element model
   to export.
 - **Dynamic Preview** (g. 163's "editing during preview").
