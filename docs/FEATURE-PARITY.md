@@ -113,6 +113,133 @@ Taken from the guide's tool references. Each needs its own context toolbar.
 | Colour Picker | P3 | sample colour from anywhere (p. 101) |
 | Artistic Text / Frame Text | P4 | (p. 60) |
 
+### The two tools in that table that had no checklist `P7`
+
+The table above is a tool census and has no boxes, which left **P7 unmeasured**
+— its own card printed "not measured" rather than a count, because the
+Dimension and Connector rows are rows and not checkboxes (JAN-255, JAN-134).
+These are those two rows opened out into the behaviour they stand for. Drawing
+Scale is deliberately **not** here: it is chapter A's box and already ticked.
+
+- [x] Connection points on every object, and dimensions and connectors that
+      **stay attached to them** `P7` — nine points per object, the four edge
+      midpoints and four corners and the centre, measured off the box the object
+      occupies **on the page** rather than off its own untransformed geometry, so
+      a shape inside a rotated group has its points where it looks like it has
+      them. A dimension or a connector holds a `Doc::Pin` — an object id and a
+      port — and not a pair of coordinates, which is the whole of "stays
+      attached": the geometry is **derived**, rebuilt from whatever the pins now
+      resolve to by `Measure::refresh`, which `Editor::apply` runs after every
+      edit **inside the same undo snapshot**. That placement is load-bearing
+      rather than tidy. In `apply` it is true of every edit there is and not of
+      the handful somebody remembered — a move, a resize, a rotate, a group, a
+      paste, a style change, an undo — and the mutators themselves do not know
+      these types exist; inside the snapshot it keeps one gesture at one undo
+      entry, so undoing a move restores the number that was on the drawing
+      before it rather than leaving a stale label behind. A port of −1 means
+      *whichever face is nearest*, re-chosen every refresh against the other
+      object's **centre** — its centre and not its resolved point, because
+      resolving each end against the other's resolved point is a fixed point two
+      boxes side by side do not always have, and an oscillation in geometry
+      rebuilt after every edit is a connector that flickers. An object that has
+      gone falls back to the point the pin was last at, so cutting a flowchart
+      box leaves its connectors readable while the cut is still undoable instead
+      of collapsing them onto the origin. For that fallback to be worth anything
+      it has to be **live**, so every refresh puts each pin's point back on the
+      port it currently resolves to — the first version did not, and the symptom
+      was exact: a connector built from two object pins has no coordinates of
+      its own, so deleting one of its boxes snapped it to the origin
+- [x] Dimension lines: Auto, Horizontal, Vertical, Slanted and Angular, with
+      live labels that go through the drawing scale `P7` — §7.25's whole row.
+      **Auto is read every refresh and not resolved at creation**, which is what
+      makes it automatic: it follows the axis the span mostly runs along, so
+      rotating the object a dimension measures carries the line from horizontal
+      to vertical (g. 50). Angular is a bearing in degrees and is the one
+      measurement a scale drawing does not change. Everything else goes through
+      `Document::toRuler`'s pair, so at 1:50 a 20mm span reads 1000mm — while
+      the line drawn across it is still half a point wide, because a stroke
+      width measures the paper and not the garden on it (g. 20, FORMATS §1).
+      §7.25 #2–#6 are format and not measurement: precision 0–4, Show units,
+      prefix, suffix, and a unit of the dimension's own that overrides the
+      document's — held as a flag beside the unit rather than as a sentinel in
+      it, so switching the document's units carries an ordinary dimension line
+      along without forgetting a unit that was chosen on purpose. #7's Centre
+      **breaks the line** for its label, by the label's own measured extent
+      rather than by a guessed gap; #9's extension offset is clamped to the line
+      offset, since a gap bigger than the offset would run the extension line
+      backwards away from the line it exists to meet
+- [x] Connectors: straight, right-angled and curved routing, round objects,
+      with jumps, caps and labels `P7` — §7.26's whole row. The elbow leaves and
+      arrives along its ports' own outward normals; **Route around objects**
+      searches two route shapes. The three-leg elbow has exactly one degree of
+      freedom — the corridor its middle leg runs down — so its candidates are
+      the midpoint plus each obstacle's two cleared faces. That is not enough on
+      its own, and the test is what said so: two ports **facing each other**
+      across a wall are usually collinear, the three-leg route degenerates to
+      the straight line between them, and then no choice of corridor does
+      anything at all because the leg being moved has zero length. So there is a
+      five-leg **bypass** over and under each obstacle as well, with its middle
+      leg a whole pixel outside the already-cleared box, because a graze counts
+      as a hit — which is the right answer to "does this pass through", and means
+      a candidate laid exactly on a face would score as badly as the route it
+      replaced. Candidates are tried cheapest shape first and only win on
+      **strictly** fewer collisions, so a tie keeps the simpler route and the
+      same drawing routes the same way twice. What this still does **not**
+      promise is stated rather than discovered: a target walled in on every side
+      it could be approached from comes back as the best of a bad set, because a
+      full planner is the alternative and it is not what a flowchart needs
+      (FORMATS §37.5). A connector is **not** an obstacle — crossing one is
+      §7.26 #3's jump, Arc, Gap or Square, and only the **newer** of any two
+      crossing connectors jumps, since two bumps at one crossing reads as a
+      mistake. Jumps are put into the route's own polyline rather than drawn
+      over it, so they round with #4's corner radius, dash with #8's line style
+      and export with no case of their own anywhere
+- [x] Both types draw, hit-test, print and export through almost exactly the
+      code that was already there `P7` — the decision that got this phase its
+      reuse. A
+      dimension line and a connector are **one filled path**: the lines as
+      ribbons, the arrowheads, and the label's glyphs, unioned. A pen would have
+      needed the renderer and all four exporters to learn that these two types
+      draw three different things at once with one `Stroke` between them; ink is
+      the argument §D's brush already makes (FORMATS §30), and once the geometry
+      carries the width there is nothing left downstream to decide. So `Scene`,
+      hit-testing, the marquee, the PDF, the printer and the EPS writer took both
+      types with **no case of their own**, because each of them asks
+      `Node::path()` what an object looks like; in the model the only change is
+      one `case` in `path()` itself, reading the derived commands with non-zero
+      winding, because a path made of ribbons, heads and glyphs that overlap
+      would have holes punched in it by even-odd. **The SVG writer is the one
+      exception**, and it is the honest half of this claim: it picks an
+      *element* per node type, there is no SVG element for "whatever `path()`
+      says", and a type it has not heard of falls off the end of its switch
+      having written no element and then writes attributes onto nothing. Two
+      `case` labels fix it, and the round-trip case asserts the SVG has paths in
+      it rather than trusting that nothing downstream needed changing — a
+      consumer that switches on the type instead of asking one accessor fails
+      *silently*, which is the only reason this was found. The cost is stated:
+      `Stroke::hairline` cannot be honoured, one device pixel at any zoom not
+      being a length, and a hairline dimension line is drawn half a document
+      pixel wide. The `.jai` carries the **record and not the outline** — a file
+      holding both could disagree with itself, and one opened by a build whose
+      router had changed would show the old route under the new rules for ever
+      (FORMATS §37.4). Evidence is
+      `EngineTest::aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt`,
+      `::everyDimensionSubToolMeasuresTheThingItsNameSays`,
+      `::aTwentyNodeFlowchartStaysJoinedWhileItIsDragged` (twenty drags, every
+      connector's attachment re-checked after each one, with the cost printed),
+      `::aConnectorGoesRoundAShapeRatherThanThroughIt` (both directions of
+      §7.26 #2, so the toggle is measured and not just the good case) and
+      `::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline`
+- [ ] The two tools on the Drawing toolbar, their context rows, and the Measure
+      readout `P7` — §7.25's fourteen controls and §7.26's ten are already
+      specified at `spec/ui-spec.json`, and the Connector flyout with its two
+      members is already on the drawing toolbar. What is not yet wired is the
+      **gestures**: g. 50's three-point drag that places a dimension line, the
+      drag from one connection point to another, the connection-point overlay
+      §7.26 #10 switches on, snapping to a port, and the Measure readout tool.
+      The engine above is reachable from `Measure::dimensionNode` and
+      `Measure::connectorNode` and from nothing a person can click
+
 ## C. Lines, curves and shapes `P2`
 
 - [x] Select one / several / inside groups / by type (p. 24) — click, Shift to

@@ -28,7 +28,21 @@ namespace Doc {
 
 struct Document;
 
-enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group };
+/** §B's two derived types sit at the end deliberately: `Dimension` and
+ *  `Connector` are **paths whose geometry nobody drew**, rebuilt from their
+ *  anchors after every edit (`Measure::refresh`). Everything downstream of the
+ *  model — the renderer, hit-testing, the four exporters, the printer — treats
+ *  them as the filled paths they are and needed no case of its own. */
+enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group, Dimension, Connector };
+
+/** True for the two types whose outline is derived rather than drawn. They
+ *  fill and export like a path, and they refuse every command that would
+ *  reshape them by hand: a dimension line you could drag a node of would stop
+ *  agreeing with the thing it measures. */
+inline bool isDerived(NodeType t)
+{
+    return t == NodeType::Dimension || t == NodeType::Connector;
+}
 
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
@@ -1016,6 +1030,164 @@ struct PressureDef
     bool operator!=(const PressureDef &o) const { return !(*this == o); }
 };
 
+// ------------------------------------------------- §B's technical drawing ---
+
+/** One end of a dimension line or a connector — **not** `Editor::Anchor`,
+ *  which is a corner of a selection's bounding box. Two different things that
+ *  would both be called an anchor, so this one is not.
+ *
+ *  A point on the page, or a
+ *  **connection point on an object**, which is the whole of what "connectors
+ *  that stay attached" means (g. 52).
+ *
+ *  `node` of 0 is a free end and `at` is where it is, in the page's own space.
+ *  Otherwise `at` is ignored and the end is wherever `port` of `node` has got
+ *  to: that is the indirection, and it is the only reason a flowchart survives
+ *  having its boxes dragged around. A node that has gone — deleted, or on
+ *  another page — falls back to `at`, so a connector whose target is cut does
+ *  not collapse to the origin while the delete is still undoable.
+ *
+ *  `port` of -1 means **whichever connection point is nearest the other end**,
+ *  re-chosen every time either object moves. That is the default, and it is
+ *  what makes a connector leave a box's right-hand side when you drag the box
+ *  left of its neighbour instead of looping back around it. A port the user
+ *  picked explicitly is held to. */
+struct Pin
+{
+    int node = 0;
+    int port = -1;
+    QPointF at;
+
+    bool operator==(const Pin &o) const
+    {
+        return node == o.node && port == o.port && at == o.at;
+    }
+    bool operator!=(const Pin &o) const { return !(*this == o); }
+};
+
+/** §7.25 #1's five sub-tools (g. 50–51). Auto measures the whole span between
+ *  the two ends; the other three project it onto an axis, and Angular measures
+ *  the angle at the first end rather than a length. */
+enum class DimKind { Auto, Horizontal, Vertical, Slanted, Angular };
+
+QString dimKindName(DimKind k);
+bool dimKindFromName(const QString &name, DimKind *out);
+QVector<DimKind> allDimKinds();
+
+/** §7.25 #7: where the label sits relative to the dimension line. Centre
+ *  breaks the line to make room for it, which is the convention a technical
+ *  drawing uses and the reason this is not just an offset. */
+enum class DimLabelPos { Above, Centre, Below };
+
+QString dimLabelPosName(DimLabelPos p);
+bool dimLabelPosFromName(const QString &name, DimLabelPos *out);
+
+/** §B's dimension line: a measurement of the drawing, drawn on it (g. 50).
+ *
+ *  **Everything you can see is derived.** The node's `cmds` and the text in
+ *  `label` are rebuilt from these fields and from whatever the two anchors
+ *  currently resolve to, by `Measure::refresh`, which `Editor::apply` runs
+ *  after every edit. So a dimension is not a drawing of a measurement that was
+ *  true once — move the object it measures and the number changes, which is
+ *  this phase's first acceptance test.
+ *
+ *  The lengths here (`extOffset`, `extOvershoot`, `lineOffset`, `labelSize`)
+ *  are **page** measurements in document pixels, not ruler ones: at 1:50 a
+ *  2mm gap between the object and its extension line is still 2mm of paper,
+ *  for exactly the reason a stroke width is (Document::toRuler). The *measured
+ *  value* is the one thing on a dimension line that goes through the drawing
+ *  scale. */
+struct Dimension
+{
+    DimKind kind = DimKind::Auto;
+    Pin a, b;
+
+    /** The unit the label is written in. `useDocUnit` is §7.25 #2's default —
+     *  follow the document — and is a flag rather than a sentinel in `unit` so
+     *  that switching the document's units carries a dimension line with it
+     *  without forgetting a unit that was chosen on purpose. */
+    bool useDocUnit = true;
+    Geom::Unit unit = Geom::Unit::Mm;
+
+    int precision = 2;      // §7.25 #3, 0–4 decimals
+    bool showUnits = true;  // §7.25 #4
+    QString prefix;         // §7.25 #5
+    QString suffix;         // §7.25 #6
+
+    DimLabelPos labelPos = DimLabelPos::Above;
+    qreal labelSize = 8;    // §7.25 #8, points
+
+    /** §7.25 #9 and #10: the gap left between the measured object and the
+     *  start of the extension line, and how far the extension line carries on
+     *  past the dimension line. Defaults are g. 51's 2mm and 1mm, in document
+     *  pixels. */
+    qreal extOffset = 7.559;
+    qreal extOvershoot = 3.78;
+
+    /** How far off the measured span the dimension line itself is drawn,
+     *  positive meaning the side the label is on. Not a spec control: it is
+     *  what the tool's own drag sets, the third point of g. 50's gesture. */
+    qreal lineOffset = 30;
+
+    Arrow arrow = Arrow::Arrow; // §7.25 #11
+
+    /** The measured value as it is written on the drawing — **derived**, and
+     *  stored only so that every consumer of a node (the renderer, the
+     *  exporters, the Layers panel's row, a test) can read it without the
+     *  document in hand. `Measure::refresh` is the one writer. */
+    QString label;
+
+    bool operator==(const Dimension &o) const;
+    bool operator!=(const Dimension &o) const { return !(*this == o); }
+};
+
+/** §7.26 #1's three routings. Straight is the direct line; RightAngle is the
+ *  flowchart elbow; Curved is the same elbow with its corners rounded into one
+ *  continuous Bézier. */
+enum class ConnKind { Straight, RightAngle, Curved };
+
+QString connKindName(ConnKind k);
+bool connKindFromName(const QString &name, ConnKind *out);
+
+/** §7.26 #3: what a connector does where it crosses another one. */
+enum class JumpStyle { None, Arc, Gap, Square };
+
+QString jumpStyleName(JumpStyle j);
+bool jumpStyleFromName(const QString &name, JumpStyle *out);
+
+/** §B's connector: a line between two objects that stays between them (g. 52).
+ *
+ *  Derived in exactly the sense `Dimension` is, and for the same reason — the
+ *  route is recomputed from the two anchors after every edit, so dragging a
+ *  flowchart node drags every connector on it. The second acceptance test of
+ *  this phase is twenty nodes dragged around with nothing detaching.
+ *
+ *  `routeAround` is §7.26 #2 and is the one expensive field: with it on, a
+ *  right-angled route that would pass through an object is pushed out around
+ *  it. See `Measure::route` for what that costs and what it does not promise. */
+struct Connector
+{
+    ConnKind kind = ConnKind::RightAngle;
+    Pin from, to;
+
+    bool routeAround = true;        // §7.26 #2
+    JumpStyle jump = JumpStyle::Arc; // §7.26 #3
+    qreal cornerRadius = 3;          // §7.26 #4, document pixels
+
+    Arrow startCap = Arrow::None;    // §7.26 #5
+    Arrow endCap = Arrow::Arrow;     // §7.26 #6
+
+    /** The connector's own text, riding at the middle of the route. Not a
+     *  measurement, so unlike a dimension's it is typed rather than derived —
+     *  but it is laid out from here for the same reason, so that one filled
+     *  path is the whole of what a connector is. */
+    QString label;
+    qreal labelSize = 8; // points
+
+    bool operator==(const Connector &o) const;
+    bool operator!=(const Connector &o) const { return !(*this == o); }
+};
+
 struct Node
 {
     int id = 0;
@@ -1079,6 +1251,14 @@ struct Node
     /** §H's stencil, when this path is one (g. 136). Ignored on every other
      *  node type. */
     Stencil stencil;
+
+    /** §B's dimension line, when this node is one. Ignored on every other
+     *  type — the same arrangement `blend`, `stencil` and `warp` already use,
+     *  rather than a ninth variant union. */
+    Dimension dim;
+
+    /** §B's connector, when this node is one. */
+    Connector conn;
 
     /** §H's warp: perspective, envelope or Instant 3D, laid over this object's
      *  own outline (FORMATS §29).

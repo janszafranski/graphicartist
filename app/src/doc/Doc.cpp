@@ -37,6 +37,10 @@ QString nodeTypeName(NodeType t)
         return QStringLiteral("picture");
     case NodeType::Group:
         return QStringLiteral("group");
+    case NodeType::Dimension:
+        return QStringLiteral("dimension");
+    case NodeType::Connector:
+        return QStringLiteral("connector");
     }
     return QStringLiteral("rect");
 }
@@ -53,7 +57,9 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
                  {"path", NodeType::Path},
                  {"text", NodeType::Text},
                  {"picture", NodeType::Picture},
-                 {"group", NodeType::Group}};
+                 {"group", NodeType::Group},
+                 {"dimension", NodeType::Dimension},
+                 {"connector", NodeType::Connector}};
     for (const auto &e : table) {
         if (name == QLatin1String(e.name)) {
             *out = e.type;
@@ -77,6 +83,12 @@ bool canHoldShapeText(const Node &n)
     case NodeType::Text:
     case NodeType::Picture:
     case NodeType::Group:
+    // A dimension line and a connector are derived outlines, so there is
+    // nothing stable to pour text into: the container would be rebuilt from
+    // its anchors the next time anything moved and the text would reflow with
+    // no edit behind it. A connector's own label is Connector::label.
+    case NodeType::Dimension:
+    case NodeType::Connector:
         break;
     }
     return false;
@@ -931,6 +943,124 @@ bool PressureDef::operator==(const PressureDef &o) const
     return true;
 }
 
+// ------------------------------------------------- §B's technical drawing ---
+
+namespace {
+
+/** One table serves the name, the lookup and the ordered list for every one of
+ *  §B's four small enumerations, so a spelling cannot drift between the file
+ *  format and the drop-down that writes it. */
+template<typename T, int N>
+QString enumName(const std::pair<const char *, T> (&table)[N], T v, const char *fallback)
+{
+    for (const auto &e : table) {
+        if (e.second == v)
+            return QString::fromLatin1(e.first);
+    }
+    return QString::fromLatin1(fallback);
+}
+
+template<typename T, int N>
+bool enumFrom(const std::pair<const char *, T> (&table)[N], const QString &name, T *out)
+{
+    for (const auto &e : table) {
+        if (name == QLatin1String(e.first)) {
+            *out = e.second;
+            return true;
+        }
+    }
+    return false;
+}
+
+const std::pair<const char *, DimKind> kDimKinds[] = {
+        {"auto", DimKind::Auto},
+        {"horizontal", DimKind::Horizontal},
+        {"vertical", DimKind::Vertical},
+        {"slanted", DimKind::Slanted},
+        {"angular", DimKind::Angular}};
+
+const std::pair<const char *, DimLabelPos> kDimLabelPos[] = {{"above", DimLabelPos::Above},
+                                                             {"centre", DimLabelPos::Centre},
+                                                             {"below", DimLabelPos::Below}};
+
+const std::pair<const char *, ConnKind> kConnKinds[] = {{"straight", ConnKind::Straight},
+                                                        {"right-angle", ConnKind::RightAngle},
+                                                        {"curved", ConnKind::Curved}};
+
+const std::pair<const char *, JumpStyle> kJumpStyles[] = {{"none", JumpStyle::None},
+                                                          {"arc", JumpStyle::Arc},
+                                                          {"gap", JumpStyle::Gap},
+                                                          {"square", JumpStyle::Square}};
+
+} // namespace
+
+QString dimKindName(DimKind k)
+{
+    return enumName(kDimKinds, k, "auto");
+}
+
+bool dimKindFromName(const QString &name, DimKind *out)
+{
+    return enumFrom(kDimKinds, name, out);
+}
+
+QVector<DimKind> allDimKinds()
+{
+    QVector<DimKind> out;
+    for (const auto &e : kDimKinds)
+        out.push_back(e.second);
+    return out;
+}
+
+QString dimLabelPosName(DimLabelPos p)
+{
+    return enumName(kDimLabelPos, p, "above");
+}
+
+bool dimLabelPosFromName(const QString &name, DimLabelPos *out)
+{
+    return enumFrom(kDimLabelPos, name, out);
+}
+
+QString connKindName(ConnKind k)
+{
+    return enumName(kConnKinds, k, "right-angle");
+}
+
+bool connKindFromName(const QString &name, ConnKind *out)
+{
+    return enumFrom(kConnKinds, name, out);
+}
+
+QString jumpStyleName(JumpStyle j)
+{
+    return enumName(kJumpStyles, j, "arc");
+}
+
+bool jumpStyleFromName(const QString &name, JumpStyle *out)
+{
+    return enumFrom(kJumpStyles, name, out);
+}
+
+bool Dimension::operator==(const Dimension &o) const
+{
+    const auto same = [](qreal x, qreal y) { return qFuzzyCompare(x + 1, y + 1); };
+    return kind == o.kind && a == o.a && b == o.b && useDocUnit == o.useDocUnit
+            && unit == o.unit && precision == o.precision && showUnits == o.showUnits
+            && prefix == o.prefix && suffix == o.suffix && labelPos == o.labelPos
+            && same(labelSize, o.labelSize) && same(extOffset, o.extOffset)
+            && same(extOvershoot, o.extOvershoot) && same(lineOffset, o.lineOffset)
+            && arrow == o.arrow && label == o.label;
+}
+
+bool Connector::operator==(const Connector &o) const
+{
+    return kind == o.kind && from == o.from && to == o.to && routeAround == o.routeAround
+            && jump == o.jump && qFuzzyCompare(cornerRadius + 1, o.cornerRadius + 1)
+            && startCap == o.startCap && endCap == o.endCap && label == o.label
+            && qFuzzyCompare(labelSize + 1, o.labelSize + 1);
+}
+
 QString brushNibName(BrushDef::Nib n)
 {
     switch (n) {
@@ -1326,6 +1456,15 @@ bool Node::operator==(const Node &o) const
         return pic == o.pic && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
     case NodeType::Group:
         return children == o.children && blend == o.blend;
+    case NodeType::Dimension:
+        // `cmds` and `dim.label` are derived from the rest of `dim`, so
+        // comparing the record alone would be enough — except that the
+        // comparison is what Editor::apply uses to decide whether an edit
+        // happened at all, and a dimension whose *measured object* moved has
+        // the same record and a different outline. Both, therefore.
+        return dim == o.dim && cmds == o.cmds;
+    case NodeType::Connector:
+        return conn == o.conn && cmds == o.cmds;
     }
     return true;
 }
@@ -1422,6 +1561,14 @@ QPainterPath Node::path() const
         p = TextLayout::outline(*this);
         break;
     case NodeType::Group:
+        break;
+    case NodeType::Dimension:
+    case NodeType::Connector:
+        // The derived outline, which Measure::refresh put in `cmds`. Non-zero
+        // winding rather than even-odd: a dimension line is one filled path
+        // made of ribbons, arrowheads and glyphs that routinely overlap, and
+        // even-odd would punch a hole wherever two of them did.
+        p = pathOfCmds(cmds, false);
         break;
     }
     // §H's warp, last: every consumer of an outline — the renderer, the

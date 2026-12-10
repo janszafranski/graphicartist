@@ -4736,3 +4736,192 @@ mostly about.
 - **No drag onto an existing category to re-file a design.** Rename is the only
   way to change a stored design, and moving one between categories means
   storing it again.
+
+## 37. Dimension lines and connectors
+
+§B's two technical-drawing tools. The guide's tool table (p. 49, g. 50–52) asks
+for scale drawings with live labels and for flowchart connectors that stay
+attached, and both of those are statements about what happens *after* you draw
+the thing — which is why neither of these types stores the geometry you see.
+
+### 37.1 Derived, and what that means here
+
+A `Doc::Dimension` is two pins and a format. A `Doc::Connector` is two pins and
+a routing. Neither holds a line. `Measure::refresh` turns the record into a
+`QPainterPath`, `Curve::fromPainterPath` turns that into the node's `cmds`, and
+everything downstream reads those commands as the filled path they are.
+
+A pin (`Doc::Pin`) is an object id and a **port**, not a coordinate. That
+indirection is the whole of "stays attached": the connector does not remember
+where the box was, it asks where the box is. A port of −1 means *whichever face
+is nearest*, re-chosen on every refresh.
+
+The name is `Pin` and not `Anchor` because `Editor::Anchor` already means a
+corner of a selection's bounding box. Two unrelated things both called an anchor
+is how a reader comes to believe one is the other.
+
+### 37.2 Why the refresh lives in `Editor::apply`
+
+```cpp
+State before = m_state;
+State after = before;
+fn(after.doc, after.selection);
+Measure::refresh(&after.doc);          // <- here
+if (after.doc == before.doc && after.selection == before.selection)
+    return;
+```
+
+Two properties come from that position and from no other.
+
+**Every edit, not the ones somebody remembered.** `apply` is the only mutation
+path in the application (§3), so a move, a resize, a rotate, a group, an
+ungroup, a delete, a paste, a style application, a boolean, a layer change and a
+page change all refresh. The mutators themselves contain no mention of these
+types. A dimension that updated on `nudgeSelection` and not on
+`setPlacementSize` is the defect this placement makes unreachable.
+
+**One gesture, one undo entry, and undo restores the label.** The rebuild is
+inside the snapshot the command pushes, so the `before` state holds the old
+geometry *and* the old label. Refreshing after `apply` instead would leave undo
+restoring an object to where it was with a dimension line still reading the
+number from where it had been.
+
+It also keeps `apply`'s "a no-op edit lands no undo entry" rule intact, which is
+why `refresh` returns a bool and why `Node::operator==` compares `cmds` for
+these types as well as the record: a dimension whose *measured object* moved has
+an unchanged record and a changed outline, and only the outline can see it.
+
+### 37.3 One filled path, not a pen stroke
+
+A dimension line draws three different things at once — thin lines, solid
+arrowheads, and a text label — and a node has one `Stroke` and one `Paint`. With
+a pen, the renderer and all four exporters would each have needed to learn that.
+
+So the geometry carries the width: `Measure::outline` strokes the spines into
+ribbons with `QPainterPathStroker`, places the arrowheads as filled paths, adds
+the label as glyph outlines, and unions the three. This is the argument §30
+already makes for a brush — ink rather than a pen — applied to a second case.
+
+What it bought, measured in
+`EngineTest::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline`:
+`Scene`, hit-testing, the marquee, the PDF, the printer and the EPS writer all
+took both new types with **no case of their own**, because each of them asks
+`Node::path()` what the object looks like. In the model the only change is one
+`case` in `Node::path` itself, and it is there to ask for **non-zero winding**
+rather than even-odd — a path made of ribbons, heads and glyphs that overlap
+would otherwise have holes punched in it wherever two of them did.
+
+**The SVG writer is the exception, and writing that case is what found it.** It
+picks an *element* per node type, and there is no SVG element for "whatever
+`path()` says" — so a type it has never heard of falls off the end of its switch
+having written no element at all, and then writes attributes onto nothing. Two
+`case` labels beside `NodeType::Path` fix it. The lesson is cheap and worth
+writing down: "it needed no change downstream" is true exactly of the consumers
+that go through one accessor, and a consumer that switches on the type instead
+will fail *silently*, which is why the round-trip case asserts the SVG has
+paths in it rather than trusting the claim.
+
+The cost, stated: `Stroke::hairline` cannot be honoured. One device pixel at any
+zoom is not a length, so there is nothing for geometry to be. A hairline
+dimension line is drawn half a document pixel wide, which is the thinnest fixed
+answer that still prints.
+
+A derived node's own `t` is always the identity, and its commands are in the
+space of whatever holds it — the page-space outline mapped back out of
+`parentTransform`. That is what lets a connector be grouped with the boxes it
+joins and still land on them.
+
+### 37.4 The file carries the record and not the outline
+
+`.jai` writes `dimension` / `connector` and no `commands`. `Jai::read` runs
+`refresh` as its last step, so a document that has come out of a file is
+complete and renderable without anything else having to remember to finish it.
+`Editor::reset` refreshes too, and that is not redundant: a document built in
+code — a template, `Document::blank`, a drop out of the gallery — never passes
+through the reader at all.
+
+A file that carried both could disagree with itself, and there would be no way
+to tell which half was right. Worse, a drawing opened by a build whose router had
+changed would show the old route under the new rules for ever — the stored path
+would win, silently, and the only symptom would be a flowchart that looked
+subtly wrong and could not be made right by moving anything.
+
+A pin writes its fallback point `x`/`y` **even when it is on an object**, which
+is deliberate: a drawing whose flowchart box was deleted still has somewhere for
+its connectors to be, and one whose ids cannot be resolved for any other reason
+degrades to lines in roughly the right place rather than to a star at the origin.
+
+For that to be worth anything the fallback has to be *live*, so
+`Measure::rememberWhere` puts each pin's point back on the port it currently
+resolves to on every refresh. The first version did not, and the symptom was
+exact: a connector built from two object pins has no coordinates of its own, so
+deleting one of its boxes snapped it to the origin. Caught by
+`aTwentyNodeFlowchartStaysJoinedWhileItIsDragged`, which deletes a box and then
+asks where the connectors went.
+
+### 37.5 What `Route around objects` does and does not promise
+
+An orthogonal three-leg route has exactly one degree of freedom: the coordinate
+of its middle leg. So §7.26 #2 is a one-dimensional search, not a planner — the
+candidates are the default midpoint plus each obstacle's two cleared faces, and
+the first that clears everything wins.
+
+There is a second shape, and the first version of this did not have it. Two
+ports **facing each other** across an obstacle are usually collinear, so the
+three-leg route degenerates to the straight line between them — and then no
+choice of corridor does anything at all, because the leg being moved has zero
+length. `Measure::bypass` is the five-leg route that goes over or under the
+obstacle instead, and its middle leg sits a whole pixel *outside* the already
+cleared box, because `segmentHitsRect` counts a graze as a hit (which is the
+right answer to "does this pass through") and a candidate laid exactly on a face
+would score as badly as the route it was replacing.
+
+Candidates are tried cheapest shape first and only replace the incumbent on
+**strictly** fewer collisions, so a tie keeps the simpler route and the same
+drawing routes the same way twice.
+
+**It can still fail, and the failure is known.** A target walled in on every
+side it could be approached from has no candidate that clears, and the route
+comes back as the best of a bad set. A full planner (A\* over a visibility grid)
+is the alternative; it was not taken, because a flowchart's connectors are short
+and the search above handles every case one actually draws.
+`EngineTest::aConnectorGoesRoundAShapeRatherThanThroughIt` measures the toggle
+in **both** directions for that reason — off is *expected* to cross, so the case
+cannot pass against a router that always detours.
+
+Two ports facing different axes get a single-corner L, which has no free
+parameter at all, so `routeAround` has nothing to vary there and says so.
+
+A connector is **not** an obstacle. Crossing one is §7.26 #3's jump, and only the
+**newer** of any two crossing connectors jumps — two bumps at one crossing reads
+as a mistake, and "the line you just drew goes over" is what a person expects.
+Jumps go into the route's own polyline rather than being drawn over it, so they
+round with #4's corner radius, dash with #8's line style, and export with no
+special case anywhere.
+
+### 37.6 Cost
+
+`refresh` is O(derived nodes × top-level objects on the page) with `routeAround`
+on, because each connector tests candidate routes against the page's boxes.
+Obstacles are the page's **top-level** objects rather than every descendant: a
+group is one thing on a flowchart, and routing between the members of a group
+would be routing through the thing the group draws.
+
+`EngineTest::aTwentyNodeFlowchartStaysJoinedWhileItIsDragged` drags twenty boxes
+of a twenty-node, twenty-four-connector chart and prints the figure whether it
+passes or not.
+
+### 37.7 What is not in
+
+The two **tools**. §7.25's fourteen controls and §7.26's ten are specified in
+`spec/ui-spec.json` and the Connector flyout is already on the drawing toolbar,
+but the gestures are not wired: g. 50's three-point drag, the port-to-port drag,
+the connection-point overlay §7.26 #10 switches on, snapping to a port, and the
+Measure readout tool. The engine is reachable from `Measure::dimensionNode` and
+`Measure::connectorNode` and from nothing a person can click. That is the one
+unticked box in chapter B's `P7` checklist.
+
+Angular dimensions measure a **bearing** — the angle the span makes with the
+page's +X axis — rather than the angle between three points, because the record
+holds two pins and not three. A three-pin angular dimension is the fuller
+reading of g. 51 and is not here.

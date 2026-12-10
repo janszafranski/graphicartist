@@ -163,6 +163,7 @@ set(APP_SOURCES
     src/doc/Trace.h src/doc/Trace.cpp
     src/doc/TextLayout.h src/doc/TextLayout.cpp
     src/doc/Shapes.h src/doc/Shapes.cpp
+    src/doc/Measure.h src/doc/Measure.cpp
     src/doc/Editor.h src/doc/Editor.cpp
     src/render/Viewport.h src/render/Viewport.cpp
     src/render/Scene.h src/render/Scene.cpp

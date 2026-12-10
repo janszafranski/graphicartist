@@ -110,15 +110,14 @@ const CARDS = [
     phase: 'P7',
     card: 'JAN-134',
     title: 'technical drawing: dimensions and connectors',
-    owns: [],
-    /** No boxes of its own. Its parity target is the dimension and connector
-     *  rows of chapter B's tool table plus drawing scale from chapter A — and
-     *  B is a table, not a checklist, so there is nothing here to count. The
-     *  phase is *unmeasured*, which is not the same as not started, and the
-     *  card has to say so rather than show a 0 that looks like a count. */
-    unmeasured:
-      "chapter B's Dimension Tool and Connector rows, which carry no checkboxes" +
-      " — plus Drawing Scale, which is chapter A's box and already ticked",
+    /** Chapter B used to be a tool census with no boxes in it, so this card
+     *  printed `not measured` — a phase whose progress nothing could count.
+     *  JAN-134 opened its two rows out into a `P7` checklist under the table
+     *  (chapter B has no tag of its own, so every one of those boxes carries
+     *  `P7` itself, the way chapter K's do). Drawing Scale is deliberately not
+     *  among them: it is chapter A's box and was already ticked, and counting
+     *  it here would be counting one tick on two cards. */
+    owns: [{ chapter: 'B', tag: 'P7' }],
   },
   {
     phase: 'P8',
@@ -154,7 +153,7 @@ const ON_THE_BOARD = {
   P4: [14, 14],
   P5: [5, 5],
   P6: [7, 7],
-  P7: [0, 0],
+  P7: [4, 5],
   P8: [1, 4],
   P9: [10, 14],
 };

@@ -26,6 +26,18 @@ drew, where the shape stays an ordinary object and editing it reflows them.
 `node tools/phase-status.mjs` prints where every other chapter stands, counted
 out of `docs/FEATURE-PARITY.md` rather than remembered.
 
+**Chapter B is counted now too**, which it was not: its tool table has no
+checkboxes, so P7 — dimension lines and connectors — printed "not measured"
+rather than a number. Its two rows are a five-box `P7` checklist under the
+table, four of them ticked. The **engine** is in: dimension lines whose labels
+follow the object they measure and the drawing scale they are drawn at, and
+connectors that stay attached to their objects' connection points, route round
+what is in the way, and jump where they cross. Both are *derived* — the record
+is two pins and a format, and the geometry is rebuilt after every edit — which
+is why moving a flowchart box moves every connector on it. The two **tools**
+are the unticked box: the engine is reachable from `Measure::dimensionNode` and
+`Measure::connectorNode` and from nothing a person can click yet.
+
 ## Naming
 
 The app is **just a... GRAPHICartist**, which is how Jan writes it: in JAN-145,

@@ -4,6 +4,7 @@
 #include "Zip.h"
 
 #include "doc/Gallery.h"
+#include "doc/Measure.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -807,6 +808,120 @@ Doc::Easing easingFrom(const QJsonObject &o)
     return e;
 }
 
+/** §B's anchor (FORMATS §37.4): the object and port a dimension or a connector
+ *  is pinned to, and the page point it falls back to.
+ *
+ *  `at` is written even for an anchor that is on an object, and that is the
+ *  point of it: a drawing whose flowchart box was deleted in the build that
+ *  wrote the file still has somewhere for its connectors to be, and one opened
+ *  by a build that cannot find the id for any other reason degrades to a line
+ *  in the right place rather than to a line at the origin. */
+QJsonObject anchorJson(const Doc::Pin &a)
+{
+    QJsonObject o{{QStringLiteral("x"), a.at.x()}, {QStringLiteral("y"), a.at.y()}};
+    if (a.node)
+        o.insert(QStringLiteral("node"), a.node);
+    if (a.port >= 0)
+        o.insert(QStringLiteral("port"), a.port);
+    return o;
+}
+
+Doc::Pin anchorFrom(const QJsonObject &o)
+{
+    Doc::Pin a;
+    a.node = o.value(QStringLiteral("node")).toInt(0);
+    a.port = o.contains(QStringLiteral("port"))
+            ? qBound(-1, o.value(QStringLiteral("port")).toInt(-1), Measure::portCount() - 1)
+            : -1;
+    a.at = QPointF(o.value(QStringLiteral("x")).toDouble(),
+                   o.value(QStringLiteral("y")).toDouble());
+    return a;
+}
+
+/** §B's dimension line. The derived outline is deliberately absent — see the
+ *  writer's own note at `case NodeType::Dimension`. */
+QJsonObject dimensionJson(const Doc::Dimension &m)
+{
+    QJsonObject o{{QStringLiteral("kind"), Doc::dimKindName(m.kind)},
+                  {QStringLiteral("a"), anchorJson(m.a)},
+                  {QStringLiteral("b"), anchorJson(m.b)},
+                  {QStringLiteral("precision"), m.precision},
+                  {QStringLiteral("showUnits"), m.showUnits},
+                  {QStringLiteral("labelPosition"), Doc::dimLabelPosName(m.labelPos)},
+                  {QStringLiteral("labelSize"), m.labelSize},
+                  {QStringLiteral("extensionOffset"), m.extOffset},
+                  {QStringLiteral("extensionOvershoot"), m.extOvershoot},
+                  {QStringLiteral("lineOffset"), m.lineOffset},
+                  {QStringLiteral("arrow"), Doc::arrowName(m.arrow)}};
+    // The unit is written only when it is not the document's, so the usual
+    // dimension line carries no unit at all and follows the document wherever
+    // it goes.
+    if (!m.useDocUnit)
+        o.insert(QStringLiteral("unit"), Geom::unitName(m.unit));
+    if (!m.prefix.isEmpty())
+        o.insert(QStringLiteral("prefix"), m.prefix);
+    if (!m.suffix.isEmpty())
+        o.insert(QStringLiteral("suffix"), m.suffix);
+    return o;
+}
+
+Doc::Dimension dimensionFrom(const QJsonObject &o)
+{
+    Doc::Dimension m;
+    Doc::dimKindFromName(o.value(QStringLiteral("kind")).toString(), &m.kind);
+    m.a = anchorFrom(o.value(QStringLiteral("a")).toObject());
+    m.b = anchorFrom(o.value(QStringLiteral("b")).toObject());
+    if (o.contains(QStringLiteral("unit"))) {
+        m.useDocUnit = false;
+        m.unit = Geom::unitFromName(o.value(QStringLiteral("unit")).toString());
+    }
+    m.precision = qBound(0, o.value(QStringLiteral("precision")).toInt(2), 4);
+    m.showUnits = o.value(QStringLiteral("showUnits")).toBool(true);
+    m.prefix = o.value(QStringLiteral("prefix")).toString();
+    m.suffix = o.value(QStringLiteral("suffix")).toString();
+    Doc::dimLabelPosFromName(o.value(QStringLiteral("labelPosition")).toString(), &m.labelPos);
+    m.labelSize = qBound(4.0, o.value(QStringLiteral("labelSize")).toDouble(8), 96.0);
+    m.extOffset = o.value(QStringLiteral("extensionOffset")).toDouble(7.559);
+    m.extOvershoot = o.value(QStringLiteral("extensionOvershoot")).toDouble(3.78);
+    m.lineOffset = o.value(QStringLiteral("lineOffset")).toDouble(30);
+    Doc::arrowFromName(o.value(QStringLiteral("arrow")).toString(), &m.arrow);
+    return m;
+}
+
+/** §B's connector. */
+QJsonObject connectorJson(const Doc::Connector &c)
+{
+    QJsonObject o{{QStringLiteral("kind"), Doc::connKindName(c.kind)},
+                  {QStringLiteral("from"), anchorJson(c.from)},
+                  {QStringLiteral("to"), anchorJson(c.to)},
+                  {QStringLiteral("routeAround"), c.routeAround},
+                  {QStringLiteral("jump"), Doc::jumpStyleName(c.jump)},
+                  {QStringLiteral("cornerRadius"), c.cornerRadius},
+                  {QStringLiteral("startCap"), Doc::arrowName(c.startCap)},
+                  {QStringLiteral("endCap"), Doc::arrowName(c.endCap)}};
+    if (!c.label.isEmpty()) {
+        o.insert(QStringLiteral("label"), c.label);
+        o.insert(QStringLiteral("labelSize"), c.labelSize);
+    }
+    return o;
+}
+
+Doc::Connector connectorFrom(const QJsonObject &o)
+{
+    Doc::Connector c;
+    Doc::connKindFromName(o.value(QStringLiteral("kind")).toString(), &c.kind);
+    c.from = anchorFrom(o.value(QStringLiteral("from")).toObject());
+    c.to = anchorFrom(o.value(QStringLiteral("to")).toObject());
+    c.routeAround = o.value(QStringLiteral("routeAround")).toBool(true);
+    Doc::jumpStyleFromName(o.value(QStringLiteral("jump")).toString(), &c.jump);
+    c.cornerRadius = qBound(0.0, o.value(QStringLiteral("cornerRadius")).toDouble(3), 20.0);
+    Doc::arrowFromName(o.value(QStringLiteral("startCap")).toString(), &c.startCap);
+    Doc::arrowFromName(o.value(QStringLiteral("endCap")).toString(), &c.endCap);
+    c.label = o.value(QStringLiteral("label")).toString();
+    c.labelSize = qBound(4.0, o.value(QStringLiteral("labelSize")).toDouble(8), 96.0);
+    return c;
+}
+
 /** §H's warp (FORMATS §29.7). Each kind writes only the fields it uses: a
  *  perspective has no angles and a rotation has no point list, so neither
  *  carries the other's defaults around in the file. */
@@ -959,6 +1074,20 @@ QJsonObject nodeJson(const Node &n)
             o.insert(QStringLiteral("blend"), b);
         }
         break;
+    case NodeType::Dimension:
+        // The record, and **not** the outline. `commands` is derived from these
+        // fields by Measure::refresh, which Editor::reset runs on every file it
+        // opens — so writing the path as well would be writing a second,
+        // staler copy of the same thing, and a file whose drawing and whose
+        // measurement disagreed would be a file with no way to tell which was
+        // right (FORMATS §37.4).
+        o.insert(QStringLiteral("dimension"), dimensionJson(n.dim));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    case NodeType::Connector:
+        o.insert(QStringLiteral("connector"), connectorJson(n.conn));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
     }
     if (!n.clip.isEmpty())
         o.insert(QStringLiteral("clip"), cmdsJson(n.clip));
@@ -1096,6 +1225,18 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
                                          .arg(n.children.size()));
             }
         }
+        break;
+    case NodeType::Dimension:
+        n.dim = dimensionFrom(o.value(QStringLiteral("dimension")).toObject());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        n.fill = Paint::solid(n.stroke.paint.colour);
+        n.evenOdd = false;
+        break;
+    case NodeType::Connector:
+        n.conn = connectorFrom(o.value(QStringLiteral("connector")).toObject());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        n.fill = Paint::solid(n.stroke.paint.colour);
+        n.evenOdd = false;
         break;
     }
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
@@ -1744,6 +1885,18 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
 
     // Whatever the file claimed, nextId continues past every id in it.
     reseedNextId(&d);
+
+    // §B's derived geometry, built here because this is where a document enters
+    // the application from a file and the file deliberately does not carry it
+    // (FORMATS §37.4). Last, after the ids are reseeded and after the
+    // shape-text pass above has dropped what does not resolve, because a
+    // dimension pinned to an object this reader has just discarded has to see
+    // the document it is actually going to be part of.
+    //
+    // `Editor::reset` refreshes as well and that is not redundant: a document
+    // built in code — a template, `Document::blank`, a drop out of the gallery
+    // — never passes through this reader at all.
+    Measure::refresh(&d);
 
     if (selection) {
         selection->clear();

@@ -1172,6 +1172,16 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         w->writeAttribute(QStringLiteral("y2"), num(n.p2.y()));
         break;
     case NodeType::Path:
+    // §B's two derived types. By the time this writer sees one it *is* a path —
+    // its commands are the ribbons, arrowheads and glyphs `Measure::refresh`
+    // built (FORMATS §37.3) — so the element and the attribute are the same
+    // ones a path gets. This is the only place outside the document model that
+    // names either type, and it is here because this writer picks an element
+    // per node type and there is no SVG element for "whatever path() says".
+    // The renderer, hit-testing, the printer, the PDF and the EPS all go
+    // through `Node::path()` and needed nothing.
+    case NodeType::Dimension:
+    case NodeType::Connector:
         w->writeStartElement(QStringLiteral("path"));
         w->writeAttribute(QStringLiteral("d"), pathData(n.cmds));
         if (n.evenOdd)

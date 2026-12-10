@@ -16,6 +16,7 @@
 #include "doc/Doc.h"
 #include "doc/Effects.h"
 #include "doc/Gallery.h"
+#include "doc/Measure.h"
 #include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
@@ -606,6 +607,13 @@ private slots:
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
     void cullingChangesWhatIsPaintedAndNotWhatIsDrawn();
+
+    // §B — technical drawing: dimensions and connectors
+    void aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt();
+    void everyDimensionSubToolMeasuresTheThingItsNameSays();
+    void aTwentyNodeFlowchartStaysJoinedWhileItIsDragged();
+    void aConnectorGoesRoundAShapeRatherThanThroughIt();
+    void aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -14284,6 +14292,669 @@ void EngineTest::cullingChangesWhatIsPaintedAndNotWhatIsDrawn()
                             .arg(Scene::lastConsidered() - Scene::lastCulled())
                             .arg(Scene::lastConsidered());
     }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+
+// ------------------------------------------------- §B's technical drawing ---
+
+// The phase's first acceptance test, in the form it was written in: *move a
+// dimensioned object and every dimension label updates to the correct scaled
+// value*.
+//
+// Two things are being pinned, and they are different. One is that the label is
+// **derived** — nothing in this case tells the dimension line that anything
+// moved, and the only reason it changes is that `Editor::apply` rebuilds it.
+// The other is that the value goes through the **drawing scale** and the
+// measurement does, while nothing else on the page does: at 1:50 a 100px span
+// is five metres of garden and the dimension line drawn across it is still half
+// a point wide.
+void EngineTest::aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.units = Geom::Unit::Mm;
+    Node box = rect(100, 100, 200, 100);
+    box.id = d.takeId();
+    d.pages[0].layers[0].children << box;
+
+    // A dimension across the box's own width: pinned to its left and right
+    // connection points, so it measures the object and not a pair of points
+    // that happen to be where the object was.
+    Dimension across;
+    across.kind = DimKind::Horizontal;
+    across.a = Pin{box.id, 3, QPointF()};
+    across.b = Pin{box.id, 1, QPointF()};
+    Node dim = Measure::dimensionNode(d, across, Stroke());
+    dim.id = d.takeId();
+    d.pages[0].layers[0].children << dim;
+
+    Editor ed;
+    ed.reset(d, QString());
+
+    const auto labelNow = [&] {
+        const Node *n = find(ed.doc(), dim.id);
+        return n ? n->dim.label : QStringLiteral("<gone>");
+    };
+    const auto valueNow = [&] {
+        const Node *n = find(ed.doc(), dim.id);
+        return n ? Measure::value(ed.doc(), *n) : -1.0;
+    };
+
+    // 200 document pixels at 96dpi is 52.9166…mm, and that is what the label
+    // says at 1:1 with two decimals.
+    if (!nearly(valueNow(), Geom::toUnit(200, Geom::Unit::Mm), 1e-9))
+        failures << QStringLiteral("a 200px span measured %1mm at 1:1").arg(valueNow());
+    if (labelNow() != QStringLiteral("52.92mm"))
+        failures << QStringLiteral("the label at 1:1 was \"%1\", not \"52.92mm\"").arg(labelNow());
+
+    // Now **widen the box**. Nothing touches the dimension line.
+    const QString before = labelNow();
+    ed.setSelection({box.id});
+    ed.setPlacementSize(400, 100, Editor::Anchor::TopLeft, false, false);
+    if (labelNow() == before) {
+        failures << QStringLiteral("widening the box left the label at \"%1\"").arg(before);
+    } else if (!nearly(valueNow(), Geom::toUnit(400, Geom::Unit::Mm), 1e-6)) {
+        failures << QStringLiteral("after widening to 400px the dimension said %1mm")
+                            .arg(valueNow());
+    }
+
+    // And **move** it. A translation changes where the dimension line is drawn
+    // and not what it says, which is the other half of being pinned to ports.
+    const qreal widened = valueNow();
+    const Node *drawnBefore = find(ed.doc(), dim.id);
+    const QRectF boxBefore = drawnBefore ? drawnBefore->path().boundingRect() : QRectF();
+    ed.setSelection({box.id});
+    ed.nudgeSelection(Geom::translate(250, 60), QStringLiteral("Move"), QString());
+    if (!nearly(valueNow(), widened, 1e-6))
+        failures << QStringLiteral("moving the box changed what the dimension said");
+    const Node *drawnAfter = find(ed.doc(), dim.id);
+    const QRectF boxAfter = drawnAfter ? drawnAfter->path().boundingRect() : QRectF();
+    if (!nearly(boxAfter.left() - boxBefore.left(), 250, 0.5)
+        || !nearly(boxAfter.top() - boxBefore.top(), 60, 0.5)) {
+        failures << QStringLiteral("the dimension line did not travel with the box: it went "
+                                   "(%1, %2) where the box went (250, 60)")
+                            .arg(boxAfter.left() - boxBefore.left())
+                            .arg(boxAfter.top() - boxBefore.top());
+    }
+
+    // **Undo** has to bring the number back with the geometry, which is the
+    // reason refresh() runs inside apply()'s snapshot rather than after it.
+    ed.undoStack()->undo();
+    if (!nearly(valueNow(), widened, 1e-6))
+        failures << QStringLiteral("undoing the move changed the measurement");
+    ed.undoStack()->undo();
+    if (labelNow() != before) {
+        failures << QStringLiteral("undoing the resize left the label at \"%1\" rather than "
+                                   "restoring \"%2\"")
+                            .arg(labelNow(), before);
+    }
+
+    // The **drawing scale**. 1:50 in centimetres: 200 document pixels is
+    // 5.2917cm of paper, so the garden it stands for is 264.58cm.
+    Document scaled = ed.doc();
+    scaled.units = Geom::Unit::Cm;
+    scaled.drawingScale = {true, 1, 50};
+    ed.reset(scaled, QString());
+    const qreal paper = Geom::toUnit(200, Geom::Unit::Cm);
+    if (!nearly(valueNow(), paper * 50, 1e-6)) {
+        failures << QStringLiteral("at 1:50 the dimension said %1cm rather than %2cm")
+                            .arg(valueNow())
+                            .arg(paper * 50);
+    }
+    if (!labelNow().endsWith(QStringLiteral("cm")))
+        failures << QStringLiteral("the label \"%1\" lost its unit suffix").arg(labelNow());
+    // Switching the scale off keeps the ratio and goes back to the paper
+    // measurement — `enabled` is a field for exactly this reason.
+    scaled.drawingScale.enabled = false;
+    ed.reset(scaled, QString());
+    if (!nearly(valueNow(), paper, 1e-6))
+        failures << QStringLiteral("unchecking Scale Drawing left the dimension at %1cm")
+                            .arg(valueNow());
+
+    // The format controls, each on its own. The number is the same number
+    // throughout; §7.25 #3–#6 only decide how it is written down.
+    Document fmt = scaled;
+    fmt.drawingScale.enabled = true;
+    Node *write = find(fmt, dim.id);
+    write->dim.precision = 0;
+    write->dim.prefix = QStringLiteral("W ");
+    write->dim.suffix = QStringLiteral(" ±1");
+    ed.reset(fmt, QString());
+    if (labelNow() != QStringLiteral("W 265cm ±1")) {
+        failures << QStringLiteral("prefix/precision/suffix gave \"%1\", not \"W 265cm ±1\"")
+                            .arg(labelNow());
+    }
+    write = find(fmt, dim.id);
+    write->dim.showUnits = false;
+    write->dim.prefix.clear();
+    write->dim.suffix.clear();
+    ed.reset(fmt, QString());
+    if (labelNow() != QStringLiteral("265"))
+        failures << QStringLiteral("Show units off gave \"%1\", not \"265\"").arg(labelNow());
+    // A unit of its own, overriding the document's — and it is *not* the
+    // document's unit converted twice: 264.58cm is 2645.83mm.
+    write = find(fmt, dim.id);
+    write->dim.showUnits = true;
+    write->dim.useDocUnit = false;
+    write->dim.unit = Geom::Unit::Mm;
+    write->dim.precision = 1;
+    ed.reset(fmt, QString());
+    if (labelNow() != QStringLiteral("2645.8mm"))
+        failures << QStringLiteral("a dimension in its own unit said \"%1\", not \"2645.8mm\"")
+                            .arg(labelNow());
+
+    // Deleting the box must not take the dimension line with it or send it to
+    // the origin: the pin falls back to the point it was last at, so the
+    // drawing still reads while the delete is undoable.
+    ed.reset(d, QString());
+    ed.setSelection({box.id});
+    ed.deleteSelection();
+    const Node *orphan = find(ed.doc(), dim.id);
+    if (!orphan)
+        failures << QStringLiteral("deleting the box deleted its dimension line");
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// §7.25 #1's five sub-tools, each measuring what its name says of one slanted
+// span — which is the only fixture that can tell them apart.
+void EngineTest::everyDimensionSubToolMeasuresTheThingItsNameSays()
+{
+    QStringList failures;
+    Document d = Document::blank();
+    d.units = Geom::Unit::Px; // so the numbers below are the page's own
+    d.pages[0].layers[0].children.clear();
+
+    // A 300 × 400 span, so the slant is exactly 500 and nothing is ambiguous.
+    const QPointF a(100, 100), b(400, 500);
+    const struct
+    {
+        DimKind kind;
+        qreal expect;
+    } cases[] = {{DimKind::Horizontal, 300},
+                 {DimKind::Vertical, 400},
+                 {DimKind::Slanted, 500},
+                 // Auto follows the dominant axis, so a span that is mostly
+                 // vertical measures vertically.
+                 {DimKind::Auto, 400},
+                 // Angular is a bearing, in degrees, anticlockwise from east —
+                 // and the span runs down the page, so it is in the fourth
+                 // quadrant: atan2(-400, 300) is −53.13°, i.e. 306.87°.
+                 {DimKind::Angular, 306.8698976}};
+
+    for (const auto &c : cases) {
+        Dimension dim;
+        dim.kind = c.kind;
+        dim.a = Pin{0, -1, a};
+        dim.b = Pin{0, -1, b};
+        const Node n = Measure::dimensionNode(d, dim, Stroke());
+        const qreal got = Measure::value(d, n);
+        if (!nearly(got, c.expect, 1e-4)) {
+            failures << QStringLiteral("%1 measured %2, not %3")
+                                .arg(Doc::dimKindName(c.kind))
+                                .arg(got)
+                                .arg(c.expect);
+        }
+        if (n.cmds.isEmpty())
+            failures << QStringLiteral("%1 drew nothing").arg(Doc::dimKindName(c.kind));
+    }
+
+    // Auto is read every refresh and not resolved at creation: turn the span
+    // the other way and the same node measures the other axis.
+    Dimension dim;
+    dim.kind = DimKind::Auto;
+    dim.a = Pin{0, -1, a};
+    dim.b = Pin{0, -1, QPointF(600, 150)};
+    Node n = Measure::dimensionNode(d, dim, Stroke());
+    if (!nearly(Measure::value(d, n), 500, 1e-6))
+        failures << QStringLiteral("Auto on a mostly-horizontal span measured %1, not 500")
+                            .arg(Measure::value(d, n));
+
+    // Centre breaks the line for its label; Above does not. The break is what
+    // makes the two visibly different, so it is counted in subpaths rather
+    // than asserted in prose.
+    dim.kind = DimKind::Slanted;
+    dim.b = Pin{0, -1, b};
+    dim.labelPos = DimLabelPos::Above;
+    const int above = Measure::dimensionNode(d, dim, Stroke()).cmds.count();
+    dim.labelPos = DimLabelPos::Centre;
+    const int centre = Measure::dimensionNode(d, dim, Stroke()).cmds.count();
+    if (centre <= above) {
+        failures << QStringLiteral("a Centre label did not break the line: %1 commands against "
+                                   "%2 for Above")
+                            .arg(centre)
+                            .arg(above);
+    }
+
+    // An extension offset larger than the line offset must not make the
+    // extension line run backwards — it is clamped, not trusted.
+    dim.labelPos = DimLabelPos::Above;
+    dim.lineOffset = 10;
+    dim.extOffset = 400;
+    const QRectF clamped = Measure::dimensionNode(d, dim, Stroke()).path().boundingRect();
+    if (clamped.height() > 1000 || clamped.width() > 1000) {
+        failures << QStringLiteral("an over-large extension offset drew a %1 × %2 box")
+                            .arg(clamped.width())
+                            .arg(clamped.height());
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// The phase's second acceptance test: *build a 20-node flowchart, drag nodes
+// around, and no connector detaches*.
+//
+// "Detaches" is the thing worth measuring, and it is measurable: a connector is
+// attached when both ends of its route sit on a connection point of the object
+// it is pinned to. Checked after every one of twenty drags rather than once at
+// the end, because a router that is wrong for one configuration out of twenty
+// is a router that looks right in a screenshot.
+void EngineTest::aTwentyNodeFlowchartStaysJoinedWhileItIsDragged()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.pages[0].width = 2000;
+    d.pages[0].height = 2000;
+    d.pages[0].layers[0].children.clear();
+
+    // Twenty boxes on a 4 × 5 grid, and nineteen connectors in a chain plus
+    // five across, so the chart has both the easy case (facing neighbours) and
+    // the awkward one (a connector that has to get past other boxes).
+    QVector<int> boxes;
+    for (int i = 0; i < 20; ++i) {
+        Node n = rect(120 + (i % 4) * 400, 120 + (i / 4) * 340, 220, 120);
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+        boxes << n.id;
+    }
+    QVector<int> links;
+    const auto join = [&](int from, int to, ConnKind kind) {
+        Connector c;
+        c.kind = kind;
+        c.from = Pin{from, -1, QPointF()};
+        c.to = Pin{to, -1, QPointF()};
+        Node n = Measure::connectorNode(d, c, Stroke());
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+        links << n.id;
+    };
+    for (int i = 0; i + 1 < boxes.size(); ++i)
+        join(boxes.at(i), boxes.at(i + 1), ConnKind::RightAngle);
+    join(boxes.at(0), boxes.at(19), ConnKind::Curved);
+    join(boxes.at(3), boxes.at(16), ConnKind::Straight);
+    join(boxes.at(5), boxes.at(14), ConnKind::RightAngle);
+    join(boxes.at(2), boxes.at(9), ConnKind::Curved);
+    join(boxes.at(11), boxes.at(6), ConnKind::Straight);
+
+    Editor ed;
+    ed.reset(d, QString());
+
+    /** Every connector's two ends, checked against the connection points of
+     *  the objects they are pinned to. */
+    const auto checkAttached = [&](const QString &when) {
+        const Document &doc = ed.doc();
+        for (int id : links) {
+            const Node *c = find(doc, id);
+            if (!c) {
+                failures << QStringLiteral("%1: connector %2 is gone").arg(when).arg(id);
+                continue;
+            }
+            const QVector<QPointF> r = Measure::route(doc, *c);
+            if (r.size() < 2) {
+                failures << QStringLiteral("%1: connector %2 has no route").arg(when).arg(id);
+                continue;
+            }
+            const QVector<QPointF> endFrom = Measure::ports(doc, c->conn.from.node);
+            const QVector<QPointF> endTo = Measure::ports(doc, c->conn.to.node);
+            const auto sits = [](QPointF at, const QVector<QPointF> &on) {
+                for (QPointF p : on) {
+                    if (nearly(p, at, 0.01))
+                        return true;
+                }
+                return false;
+            };
+            if (!sits(r.first(), endFrom) || !sits(r.last(), endTo)) {
+                failures << QStringLiteral("%1: connector %2 came off its boxes").arg(when).arg(id);
+            }
+            // And the drawing agrees with the route: a connector whose outline
+            // was not rebuilt would still route correctly and draw wrongly.
+            const QRectF drawn = c->path().boundingRect();
+            if (drawn.isNull()) {
+                failures << QStringLiteral("%1: connector %2 drew nothing").arg(when).arg(id);
+            } else if (!drawn.adjusted(-6, -6, 6, 6).contains(r.first())
+                       || !drawn.adjusted(-6, -6, 6, 6).contains(r.last())) {
+                failures << QStringLiteral("%1: connector %2's outline is not where its route is")
+                                    .arg(when)
+                                    .arg(id);
+            }
+        }
+    };
+
+    checkAttached(QStringLiteral("as built"));
+
+    // Twenty drags, each a different box and a different direction, every one
+    // of them an ordinary nudge that knows nothing about connectors.
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < boxes.size(); ++i) {
+        const qreal dx = ((i * 7) % 5 - 2) * 90;
+        const qreal dy = ((i * 11) % 5 - 2) * 70;
+        ed.setSelection({boxes.at(i)});
+        ed.nudgeSelection(Geom::translate(dx, dy), QStringLiteral("Move"), QString());
+        checkAttached(QStringLiteral("after drag %1").arg(i + 1));
+    }
+    const qint64 elapsed = clock.elapsed();
+
+    // The cost of being derived, measured rather than assumed. Twenty moves of
+    // a twenty-five-object chart, each rebuilding every connector on the page.
+    // Printed whether it passes or not, which is the only way the figure is any
+    // use to the next person.
+    qInfo("twenty drags of a 20-node flowchart with 24 connectors: %lldms (%.1fms each)",
+          elapsed, elapsed / 20.0);
+    if (elapsed > 2000)
+        failures << QStringLiteral("twenty drags took %1ms, over the 2000ms budget").arg(elapsed);
+
+    // Undo all twenty and the chart is the chart it was built as, connectors
+    // and all.
+    while (ed.undoStack()->canUndo())
+        ed.undoStack()->undo();
+    checkAttached(QStringLiteral("after undoing everything"));
+
+    // Deleting a box leaves its connectors in place rather than dangling at the
+    // origin — the pin's fallback point.
+    ed.setSelection({boxes.at(7)});
+    ed.deleteSelection();
+    for (int id : links) {
+        const Node *c = find(ed.doc(), id);
+        if (!c)
+            continue;
+        if (c->conn.from.node != boxes.at(7) && c->conn.to.node != boxes.at(7))
+            continue;
+        const QVector<QPointF> r = Measure::route(ed.doc(), *c);
+        if (r.size() >= 2 && (nearly(r.first(), QPointF(0, 0), 0.5)
+                              || nearly(r.last(), QPointF(0, 0), 0.5))) {
+            failures << QStringLiteral("connector %1 collapsed to the origin when its box went")
+                                .arg(id);
+        }
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// The other half of the second acceptance test: *no connector routes through a
+// shape it should avoid*.
+//
+// One obstacle, square between two boxes, and §7.26 #2 switched on and off — so
+// what is measured is the control doing something, not a route that happened to
+// miss. The limit `Measure::route` states is measured too: the toggle off is
+// *expected* to cross, and a case that only checked the good direction would
+// pass against a router that always detoured.
+void EngineTest::aConnectorGoesRoundAShapeRatherThanThroughIt()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.pages[0].width = 1400;
+    d.pages[0].height = 900;
+    d.pages[0].layers[0].children.clear();
+
+    Node left = rect(80, 400, 180, 100);
+    left.id = d.takeId();
+    Node right = rect(1100, 400, 180, 100);
+    right.id = d.takeId();
+    Node wall = rect(600, 300, 160, 300);
+    wall.id = d.takeId();
+    d.pages[0].layers[0].children << left << right << wall;
+
+    Connector c;
+    c.kind = ConnKind::RightAngle;
+    c.from = Pin{left.id, 1, QPointF()};
+    c.to = Pin{right.id, 3, QPointF()};
+    c.routeAround = true;
+    Node link = Measure::connectorNode(d, c, Stroke());
+    link.id = d.takeId();
+    d.pages[0].layers[0].children << link;
+
+    Document doc = d;
+    Measure::refresh(&doc);
+
+    const QRectF obstacle = worldBounds(doc, wall.id);
+    const auto crosses = [&](const Node &n) {
+        const QVector<QPointF> r = Measure::route(doc, n);
+        // Sampled off the painted outline rather than off the route, so what is
+        // tested is what is drawn.
+        const QPainterPath drawn = n.path();
+        for (int i = 0; i <= 400; ++i) {
+            if (obstacle.contains(drawn.pointAtPercent(i / 400.0)))
+                return true;
+        }
+        Q_UNUSED(r);
+        return false;
+    };
+
+    const Node *routed = find(doc, link.id);
+    if (!routed) {
+        QFAIL("the connector vanished");
+    } else if (crosses(*routed)) {
+        failures << QStringLiteral("with Route around objects on, the connector still went "
+                                   "through the wall");
+    }
+
+    // Now switch the toggle off. The straight corridor is the midpoint, which
+    // runs into the wall — so this direction has to fail, or the case above
+    // proves nothing.
+    Node *off = find(doc, link.id);
+    off->conn.routeAround = false;
+    Measure::refresh(&doc);
+    if (!crosses(*find(doc, link.id))) {
+        failures << QStringLiteral("with Route around objects off the connector avoided the "
+                                   "wall anyway, so the toggle is not what moved it");
+    }
+
+    // Move the wall out of the way and the detour goes away with it — the route
+    // is recomputed, not remembered.
+    Node *back = find(doc, link.id);
+    back->conn.routeAround = true;
+    Measure::refresh(&doc);
+    const QVector<QPointF> detoured = Measure::route(doc, *find(doc, link.id));
+    Node *moveWall = find(doc, wall.id);
+    moveWall->t = Geom::translate(0, -700);
+    Measure::refresh(&doc);
+    const QVector<QPointF> direct = Measure::route(doc, *find(doc, link.id));
+    if (detoured == direct) {
+        failures << QStringLiteral("moving the wall away left the connector on its detour");
+    }
+
+    // A connector is not a wall: two connectors crossing is a jump, not a
+    // reason to detour. With Arc jumps on, the crossing one carries more
+    // geometry than it would with None — which is the jump, counted.
+    Document jumps = d;
+    Connector down;
+    down.kind = ConnKind::RightAngle;
+    down.from = Pin{0, -1, QPointF(690, 60)};
+    down.to = Pin{0, -1, QPointF(690, 840)};
+    Node crossing = Measure::connectorNode(jumps, down, Stroke());
+    crossing.id = jumps.takeId();
+    jumps.pages[0].layers[0].children << crossing;
+    Node *wallOut = find(jumps, wall.id);
+    wallOut->visible = false; // leave only the two connectors in the way
+    Measure::refresh(&jumps);
+    const int withArc = find(jumps, crossing.id)->cmds.count();
+    Node *noJump = find(jumps, crossing.id);
+    noJump->conn.jump = JumpStyle::None;
+    Measure::refresh(&jumps);
+    const int withNone = find(jumps, crossing.id)->cmds.count();
+    if (withArc <= withNone) {
+        failures << QStringLiteral("an Arc jump added no geometry: %1 commands against %2 for "
+                                   "Jump style None")
+                            .arg(withArc)
+                            .arg(withNone);
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// What a `.jai` carries for these two types, and what it deliberately does not.
+//
+// The record round-trips; the outline does not travel at all. That is the point
+// being pinned: a file that carried both could disagree with itself, and the one
+// opened by a build whose router had changed would show the old route under the
+// new rules for ever. Opening is what builds the drawing.
+void EngineTest::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.units = Geom::Unit::Cm;
+    d.drawingScale = {true, 1, 50};
+    Node box = rect(100, 100, 240, 120);
+    box.id = d.takeId();
+    Node other = rect(600, 420, 240, 120);
+    other.id = d.takeId();
+    d.pages[0].layers[0].children << box << other;
+
+    Dimension dim;
+    dim.kind = DimKind::Slanted;
+    dim.a = Pin{box.id, 1, QPointF(340, 160)};
+    dim.b = Pin{other.id, 3, QPointF(600, 480)};
+    dim.useDocUnit = false;
+    dim.unit = Geom::Unit::In;
+    dim.precision = 3;
+    dim.showUnits = true;
+    dim.prefix = QStringLiteral("≈ ");
+    dim.suffix = QStringLiteral(" (ref)");
+    dim.labelPos = DimLabelPos::Centre;
+    dim.labelSize = 11;
+    dim.extOffset = 9;
+    dim.extOvershoot = 5;
+    dim.lineOffset = -44;
+    dim.arrow = Arrow::Concave;
+    Node dn = Measure::dimensionNode(d, dim, Stroke());
+    dn.id = d.takeId();
+    dn.stroke.width = 1.5;
+    dn.stroke.paint = Paint::solid(QColor(0xc0, 0x30, 0x10));
+    d.pages[0].layers[0].children << dn;
+
+    Connector conn;
+    conn.kind = ConnKind::Curved;
+    conn.from = Pin{box.id, 2, QPointF()};
+    conn.to = Pin{other.id, 0, QPointF()};
+    conn.routeAround = false;
+    conn.jump = JumpStyle::Square;
+    conn.cornerRadius = 7;
+    conn.startCap = Arrow::Circle;
+    conn.endCap = Arrow::Diamond;
+    conn.label = QStringLiteral("yes");
+    conn.labelSize = 9;
+    Node cn = Measure::connectorNode(d, conn, Stroke());
+    cn.id = d.takeId();
+    cn.stroke.dash = {4, 2};
+    d.pages[0].layers[0].children << cn;
+
+    Measure::refresh(&d);
+
+    QStringList warnings;
+    const QByteArray bytes = Jai::write(d, {});
+    QString error;
+    Document out;
+    if (!Jai::read(bytes, &out, nullptr, &error, &warnings))
+        failures << QStringLiteral("reading the file failed: %1").arg(error);
+
+    // Compared against the record **as the document held it**, not against the
+    // literals above: `label` is derived and a pin's fallback point is kept live
+    // by every refresh, so the two fields that differ from the literals are
+    // exactly the two that are supposed to. Whole-record equality rather than
+    // field by field, for the reason the kitchen-sink round trip gives — a
+    // field-by-field assertion drifts out of date the moment the schema grows.
+    const Node *wd = find(d, dn.id);
+    const Node *wc = find(d, cn.id);
+    const Node *rd = find(out, dn.id);
+    const Node *rc = find(out, cn.id);
+    if (!rd || rd->type != NodeType::Dimension)
+        failures << QStringLiteral("the dimension did not come back as a dimension");
+    else if (!(rd->dim == wd->dim))
+        failures << QStringLiteral("the dimension's record did not round-trip");
+    if (!rc || rc->type != NodeType::Connector)
+        failures << QStringLiteral("the connector did not come back as a connector");
+    else if (!(rc->conn == wc->conn))
+        failures << QStringLiteral("the connector's record did not round-trip");
+
+    // And the fixture is a real one: a record that had drifted back to its
+    // defaults would round-trip perfectly and prove nothing.
+    if (wd && (wd->dim == Dimension() || wd->dim.arrow != Arrow::Concave
+               || wd->dim.useDocUnit || wd->dim.labelPos != DimLabelPos::Centre)) {
+        failures << QStringLiteral("the dimension fixture lost the settings it was given");
+    }
+    if (wc && (wc->conn == Connector() || wc->conn.jump != JumpStyle::Square
+               || wc->conn.endCap != Arrow::Diamond || wc->conn.routeAround)) {
+        failures << QStringLiteral("the connector fixture lost the settings it was given");
+    }
+
+    // The outline is **not** in the file, and is rebuilt on the way in. Both
+    // halves are measured: the JSON carries no `commands` for either node, and
+    // the node that comes out of Editor::reset nevertheless has geometry.
+    const QMap<QString, QByteArray> parts = Zip::read(bytes, &error);
+    const QJsonObject root =
+            QJsonDocument::fromJson(parts.value(QStringLiteral("document.json"))).object();
+    const QString json = QString::fromUtf8(
+            QJsonDocument(root).toJson(QJsonDocument::Compact));
+    const auto nodeJson = [&](int id) {
+        const QJsonArray layers = root.value(QStringLiteral("pages"))
+                                          .toArray()
+                                          .at(0)
+                                          .toObject()
+                                          .value(QStringLiteral("layers"))
+                                          .toArray();
+        for (const QJsonValue &l : layers) {
+            for (const QJsonValue &n : l.toObject().value(QStringLiteral("children")).toArray()) {
+                if (n.toObject().value(QStringLiteral("id")).toString()
+                    == QStringLiteral("n%1").arg(id))
+                    return n.toObject();
+            }
+        }
+        return QJsonObject();
+    };
+    for (int id : {dn.id, cn.id}) {
+        const QJsonObject o = nodeJson(id);
+        if (o.isEmpty()) {
+            failures << QStringLiteral("node %1 is not in document.json where this case looked")
+                                .arg(id);
+        } else if (o.contains(QStringLiteral("commands"))) {
+            failures << QStringLiteral("node %1 wrote its derived outline into the file").arg(id);
+        }
+    }
+    Q_UNUSED(json);
+
+    Editor ed;
+    ed.reset(out, QString());
+    for (int id : {dn.id, cn.id}) {
+        const Node *n = find(ed.doc(), id);
+        if (!n || n->cmds.isEmpty())
+            failures << QStringLiteral("node %1 opened with no geometry").arg(id);
+    }
+    const Node *openedDim = find(ed.doc(), dn.id);
+    if (openedDim && openedDim->dim.label.isEmpty())
+        failures << QStringLiteral("the dimension opened with no label");
+
+    // And the two export writers that have their own node switch take them
+    // without a case of their own, because by the time either sees one it is a
+    // filled path. Measured, since "it needed no change" is exactly the kind of
+    // claim that is true until somebody adds a `default:`.
+    const QByteArray svg = Svg::write(ed.doc(), {});
+    if (!svg.contains("<path"))
+        failures << QStringLiteral("the SVG has no paths in it at all");
+    const QByteArray eps = Eps::write(ed.doc(), QRectF(0, 0, 800, 700));
+    if (eps.isEmpty())
+        failures << QStringLiteral("the EPS came out empty");
 
     if (!failures.isEmpty())
         QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));

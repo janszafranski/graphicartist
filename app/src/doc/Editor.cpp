@@ -2,6 +2,7 @@
 
 #include "Blend.h"
 #include "Gallery.h"
+#include "Measure.h"
 #include "Patterns.h"
 #include "Stencils.h"
 #include "Raster.h"
@@ -182,6 +183,11 @@ void Editor::setUndoLimit(int entries)
 void Editor::reset(const Document &d, const QString &path)
 {
     m_state.doc = d;
+    // A file that arrived from a build with a different idea of how a connector
+    // routes, or that was written before `cmds` was cached at all, gets its
+    // derived geometry built from the anchors it does carry. No undo entry and
+    // no dirty flag: nothing about the drawing changed, only our drawing of it.
+    Measure::refresh(&m_state.doc);
     m_state.selection.clear();
     m_baseline.clear();
     m_path = path;
@@ -230,6 +236,18 @@ void Editor::apply(const QString &what, const QString &mergeKey,
     State before = m_state;
     State after = before;
     fn(after.doc, after.selection);
+    // §B's derived geometry, here and nowhere else. A dimension line that
+    // measures a moved object and a connector whose flowchart node was dragged
+    // have to be rebuilt by the *same* edit that moved the thing — in the same
+    // snapshot, so one gesture is still one undo entry and undoing a move
+    // restores the number that was on the drawing before it (FORMATS §37.2).
+    //
+    // Doing it here rather than in each mutator is what makes "every dimension
+    // updates" true of every edit there is and not of the handful somebody
+    // remembered: a move, a resize, a rotate, a group, a delete, an undo, a
+    // style change, a scale change, a paste. The mutators above do not know
+    // this type exists.
+    Measure::refresh(&after.doc);
     if (after.doc == before.doc && after.selection == before.selection)
         return; // a no-op edit should not land an undo entry
     // An EditRun is a statement about the gesture the *user* is making, so it
