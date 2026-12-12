@@ -43,6 +43,8 @@
 #include "PrintUi.h"
 #include "io/AnimExport.h"
 #include "io/DrawPlus.h"
+#include "io/Eps.h"
+#include "io/Pdf.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Jai.h"
@@ -677,6 +679,24 @@ void MainWindow::wireMenus()
              const QString p = openChooser(tr("Import SVG"), QStringLiteral("SVG (*.svg)"));
              if (!p.isEmpty())
                  importSvg(p);
+         }},
+        {"File ▸ Import ▸ PDF",
+         [this] {
+             if (!confirmDiscard())
+                 return;
+             const QString p = openChooser(tr("Import PDF"), QStringLiteral("PDF (*.pdf)"));
+             if (!p.isEmpty())
+                 importPdf(p);
+         }},
+        {"File ▸ Import ▸ EPS",
+         [this] {
+             if (!confirmDiscard())
+                 return;
+             const QString p = openChooser(tr("Import EPS"),
+                                           QStringLiteral("Encapsulated PostScript (*.eps "
+                                                          "*.epsf *.epsi)"));
+             if (!p.isEmpty())
+                 importEps(p);
          }},
         {"File ▸ Export ▸ Picture…", [this] { exportPicture(); }},
         // §14's four modes. New ▸ opens a fresh document in one; Mode ▸ changes
@@ -3240,6 +3260,10 @@ bool MainWindow::openFile(const QString &path)
     QStringList warnings;
     if (path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive))
         return importSvg(path);
+    if (Pdf::isPdf(path))
+        return importPdf(path);
+    if (Eps::isEps(path))
+        return importEps(path);
     if (DrawPlus::isDrawPlus(path))
         return importDrawPlus(path);
     if (!Jai::load(path, &d, &selection, &error, &warnings)) {
@@ -3504,6 +3528,61 @@ bool MainWindow::importSvg(const QString &path)
     QString error;
     QStringList warnings;
     if (!Svg::load(path, &d, &error, &warnings)) {
+        QMessageBox::critical(this, tr("Could not import"), error);
+        return false;
+    }
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+    setHint(warnings.isEmpty()
+                    ? tr("Imported %1").arg(QFileInfo(path).fileName())
+                    : tr("Imported %1 — %2")
+                              .arg(QFileInfo(path).fileName(), warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+// The two formats of FORMATS §39. Both are imports and not opens for the same
+// reason importDrawPlus below is: the document in the window came out of a
+// reader that cannot write the file back, so reset() is called with **no
+// path** and the first Save asks where to put it. Ctrl+S must not write a
+// `.jai` over somebody's PDF.
+bool MainWindow::importPdf(const QString &path)
+{
+    Document d;
+    QString error;
+    QStringList warnings;
+    Pdf::Outcome outcome;
+    // Scanning the objects and rendering a page that has to be placed are both
+    // measured in hundreds of milliseconds on a real file, and a frozen window
+    // with no cursor to explain it reads as a crash.
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = Pdf::load(path, &d, Pdf::Options(), &outcome, &error, &warnings);
+    QGuiApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr("Could not import"), error);
+        return false;
+    }
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+    // Which route each page took comes **first**, ahead of the warnings: it is
+    // the one thing about the import that changes what the document is, and
+    // a placed page and a vector page look identical in the page list.
+    const QString head = outcome.summary().isEmpty()
+            ? tr("Imported %1").arg(QFileInfo(path).fileName())
+            : tr("Imported %1 — %2").arg(QFileInfo(path).fileName(), outcome.summary());
+    setHint(warnings.isEmpty()
+                    ? head
+                    : tr("%1 — %2").arg(head, warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::importEps(const QString &path)
+{
+    Document d;
+    QString error;
+    QStringList warnings;
+    if (!Eps::load(path, &d, &error, &warnings)) {
         QMessageBox::critical(this, tr("Could not import"), error);
         return false;
     }

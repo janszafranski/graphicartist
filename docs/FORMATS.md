@@ -4439,6 +4439,13 @@ it. So `type_default` checks the answer against that entry's own `MimeType=`
 before treating it as a default: SVG still records Firefox, which genuinely
 claims it, and the `.dpp` records nothing.
 
+`application/pdf` and `image/x-eps` joined the same list when §39 landed, and
+they are the clearest case of the rule rather than an exception to it: a
+double-click on a PDF means "show me this", and what this application does to
+one is **convert** it. That is a thing to ask for from a menu. Both are
+recorded and restored the same way, because claiming a type with nothing
+recorded is enough to take it.
+
 
 ---
 
@@ -5268,3 +5275,311 @@ into a text object types a `v` instead of selecting the Pointer tool.
 
 **Importing a keyboard from somewhere else.** There is no shortcut-scheme
 format to import and no second scheme to switch to.
+
+---
+
+## 39. PDF and EPS, coming in
+
+The two formats §J's import line asked for, and they are **one feature with two
+answers** rather than two importers. `File ▸ Import ▸ PDF` and
+`File ▸ Import ▸ EPS` were items in the spec with nothing behind them until
+this landed; both are now wired, and `File ▸ Open` routes a `.pdf`, `.eps`,
+`.epsf` or `.epsi` to the same place, by extension and in the same pass as the
+SVG and the `.dpp` (§32).
+
+Both are **imports and not opens**: `reset()` is called with no path, so the
+first Save asks where to put the document. Ctrl+S must not write a `.jai` over
+somebody's PDF, which is the same rule and the same reason as §32's.
+
+`--export` reads them too, and that is not a bonus — it is §32.3's promise kept.
+`ExportCommand::readDocument` holds the same readers in the same order as
+`openFile`, because a file that opens in the window and cannot be rendered by
+the command line would make that interface a different application from the one
+it reports for. There is one acceptable difference: a PDF's per-page route goes
+in the hint bar, and there is no hint bar in a pipe, so the command line gets
+the warnings and not the summary.
+
+Nothing here writes either format. The PDF *writer* is Qt's, through `Print`
+(§22.7); the EPS writer is ours (§23.6). A reader and a writer of the same
+format in this tree share no code on purpose — see §39.5.
+
+### 39.1 One imaging model, two spellings
+
+A PDF content stream and the page body of an EPS describe the same thing in the
+same way: a postfix stream of numbers and operators over a graphics state,
+building paths and painting them. They differ in **spelling** and in almost
+nothing else.
+
+| | PDF | PostScript |
+| --- | --- | --- |
+| move, line, curve | `m` `l` `c` | `moveto` `lineto` `curveto` |
+| close, rectangle | `h` `re` | `closepath` — (none) |
+| fill, stroke | `f` `f*` `S` `B` | `fill` `eofill` `stroke` — (none) |
+| save, restore | `q` `Q` | `gsave` `grestore` |
+| matrix | `cm` | `concat` `translate` `scale` `rotate` |
+| colour | `g` `rg` `k` (and `G` `RG` `K`) | `setgray` `setrgbcolor` `setcmykcolor` |
+
+So `app/src/io/PageStream.*` is **one** interpreter with two operator tables,
+and `Pdf` and `Eps` are the two front ends that find the bytes and say what
+space they are in. Writing it twice would have produced two readers that drifted
+apart, and the drift would have been invisible: both would still have opened
+their own format's files.
+
+Cairo makes the argument for us. The EPS it writes — which is the EPS Inkscape,
+GTK and most of Linux produce — defines **PDF's** spellings as PostScript
+procedures in its prolog and then writes the whole page in them (§39.4). A
+reader that knew only PostScript's names would find nothing it recognised in a
+file full of `m`, `c`, `re` and `f`.
+
+Three differences between the two spellings are real and are honoured:
+
+- **PostScript has one current colour and PDF has two.** The lower-case/upper-
+  case pair *is* PDF's distinction, so `setrgbcolor` sets the fill and the
+  stroke and `rg` sets only the fill.
+- **PostScript's `clip` takes effect at once; PDF's `W` waits** for the
+  painting operator after it. That is what makes `W n` a clip that draws
+  nothing, and it is modelled as a pending flag rather than two code paths.
+- **PDF has `B`, a fill and a stroke of one path, and PostScript has not.** One
+  `B` is one node here wearing both paints; the same drawing in an EPS arrives
+  as two nodes, because cairo had to write the outline twice.
+
+What comes out either way is `Doc::Node`s with geometry in **document pixels**
+and an identity transform — a painted path is a path, not a transform over a
+unit shape — so everything that lands is editable with the Node tool on
+arrival. The graphics state's clip becomes §7.20's `clip` on the nodes it
+cuts, and on the ones it does not it becomes **nothing**: cairo opens almost
+every page with a `rectclip` of the whole page, and taking that literally
+would give every object on every imported page a clip the reader cannot see,
+cannot have wanted, and would have to Release one at a time. `0 w`, which both formats define as "the thinnest line the device can
+draw", becomes §10.3's **hairline** and not a width of zero, which would
+vanish. Dash lengths are divided by the width once, because ours are multiples
+of it and theirs are lengths (§13.5).
+
+### 39.2 PDF: the objects are found by scanning, not by the xref
+
+A PDF's objects are located by **scanning the whole file** for `N G obj`, not by
+reading the cross-reference table. That is deliberate, and it is the shorter
+and the stronger of the two:
+
+- there is nothing here that needs random access. Every object is read once on
+  the way to the page tree, so an index into the file buys nothing;
+- an xref is three formats — the classic table, the 1.5 xref stream, and a
+  `/Prev` chain of either over an incrementally updated file — and a reader
+  that got any of them wrong would fail on a file that opens everywhere else;
+- a scan reads a file whose xref is **wrong**, which is the commonest defect in
+  PDFs in the wild and is what every other reader's repair path does.
+
+What a scan cannot see is which of two definitions of one object number an
+incremental update meant. Later wins, which is what an update is. The scan also
+resumes past each object's own body rather than past its header, so a
+compressed stream containing the bytes `obj` is never read as a definition.
+
+The one case it can still get wrong is a stream whose `/Length` is an indirect
+reference **and** whose compressed bytes contain `endstream`: the stream is cut
+at that point on the first pass, so the scan resumes inside it. The stated
+length is preferred over the cut once every object is in hand — the second pass
+exists for exactly that — but an object the scan invented in the meantime is
+still in the map. It is named here rather than defended against, because the
+failure is loud: the page tree is not found, and §39.3's error says so and says
+what to do about it.
+
+Three things on top of that are not optional, because without any of them an
+ordinary modern file has **no pages at all** rather than a named shortfall:
+
+- **`/FlateDecode`**, through `qUncompress` — Qt's own zlib, so no new
+  dependency (`docs/THIRD-PARTY.md`). It wants a four-byte big-endian size in
+  front of the stream and a PDF carries no such header, so the size is supplied
+  and grown. The RFC 1950 header is checked first: Qt prints
+  "Input data is corrupted" for a stream that is not one, and a reader that
+  handed it everything would fill a terminal with warnings about streams it was
+  right to refuse.
+- **`/Type /ObjStm`**, object streams. A 1.5-or-later file keeps its catalogue,
+  page tree and page dictionaries inside one.
+- **PNG predictors**, `/Predictor` 10–15, because an object stream is allowed
+  to carry one.
+
+`/ASCIIHexDecode`, `/ASCII85Decode` and `/RunLengthDecode` are in as well.
+`/LZWDecode`, `/DCTDecode`, `/JPXDecode`, `/JBIG2Decode` and `/CCITTFaxDecode`
+are **named and refused**; three of the five only ever carry pixels, which have
+no vector form here anyway.
+
+The page tree is walked from the `/Catalog`, with `/Resources`, `/MediaBox`,
+`/CropBox` and `/Rotate` pushed down to each page as the spec requires, so a
+page dictionary is complete on its own. A file with no catalogue, or one whose
+page tree leads nowhere, falls back to every `/Type /Page` in object-number
+order — the right answer, because object numbers ascend with the pages in every
+writer's output and a file with a broken catalogue is exactly the file somebody
+is trying to rescue.
+
+`/MediaBox` in points becomes the page size in document pixels, the y-axis is
+turned over, and `/Rotate` is folded into the same matrix — a page that says it
+is turned is turned for everything on it, and doing it per object would turn
+each one about its own centre.
+
+Two more PDF-only things are read rather than refused. A `/Form` XObject's
+content stream is **interpreted in place** under its own `/Matrix`, because a
+form is a content stream and that is the whole of what it is (eight levels
+deep, then it stops, for a form that names itself). And an `/ExtGState`'s `/ca`
+and `/CA` land on the fill's and the stroke's `alpha`, because §13.2 made
+transparency a property of the paint and there is nothing else to model.
+
+A colour in an `sc`/`scn` is read by its **operand count** — one number is
+grey, three are RGB, four are CMYK — which is right for the three device spaces
+and right for an `ICCBased` space of that many components without having to
+resolve the dictionary it was declared in. A `/Pattern` space is named and
+refused.
+
+### 39.3 PDF: placed, and who chooses
+
+A page with anything on it that is not a path — text, an image, a shading, a
+pattern, a soft mask, an operator this reader has not got — is **placed**
+instead: rendered once by Qt's own PDF module (`QPdfDocument`) and inserted as
+one embedded picture covering the page it came from, at 150 dpi.
+
+That is a decision and not a fallback, and the reason is worth stating: **a logo
+imported without its wordmark is a worse answer than a picture of the logo.**
+The first looks finished and is wrong; the second is honestly incomplete.
+Embedded and not linked, because the pixels were rendered a moment ago and
+there is no file on disk for a link to point at.
+
+150 and not 96 because a placed page is read on screen and zoomed into, and
+one-to-one pixels look like a mistake the moment they are.
+
+The choice is **per page**, and it is reported per page: `Pdf::Outcome` carries
+a route for each, the hint bar leads with the summary — "3 pages — 2 as shapes,
+1 placed as pictures" — and the warnings name which pages went which way and
+why. A placed page and a vector page are indistinguishable in the page list,
+so if the import does not say, nothing does.
+
+`placeWhatCannotBeRead` turns it off, and that is the option somebody who wants
+geometry and not a photograph of geometry asks for: the same page then comes in
+as the paths it **did** have, with everything else named. Not a second code
+path — the same read, with the last step declined.
+
+A 200-page PDF stops at 64 pages and says so. It is a legitimate thing to point
+at this; an import that takes a minute is not.
+
+### 39.4 EPS: the prolog is read, not assumed
+
+An EPS is a **program**, and that is the whole difference between reading one
+and writing one. There is no PostScript interpreter here and there is not going
+to be: `def`, `exch`, `roll`, `ifelse`, `forall` and the rest are named and
+refused where they are reached, and a file that computes its artwork rather than
+describing it comes in as the part of it that was description.
+
+But the declarative subset is most of what tools actually write, and cairo's
+prolog is the reason it is reachable at all. So a prolog's `/name { … } def`
+definitions are **read**, and each one resolves one of four ways:
+
+1. **a single operator we know** — `/q { gsave } bind def`, `/f { fill }`,
+   `/rg { setrgbcolor }`. The alias is taken.
+2. **an empty body** — `/BT { } bind def`. A name the file says has no effect,
+   which is a statement and not an operator we lack.
+3. **a body in a short table of recognised idioms** — cairo's
+   `/cm { 6 array astore concat }` and its `/re { exch dup neg 3 1 roll 5 3
+   roll moveto 0 rlineto 0 exch rlineto 0 rlineto closepath }`. Matched on the
+   normalised token text of the body, so it is the definition that is
+   recognised and not the name.
+4. **anything else** — the name is **refused where it is used**, and named
+   there. Not where it was defined: a procedure a page never calls has cost
+   that page nothing, and warning about it would be a false alarm on every
+   cairo EPS ever written.
+
+Case 4 has one refinement. A body this reader cannot *run* it can still *read*,
+and what the procedure would have done is written in it — so a definition whose
+body mentions a text, image or shading operator resolves to **that** operator's
+refusal. Cairo's `/Tj { show currentpoint cairo_store_point }` therefore makes a
+page that draws text say it lost text, rather than say it met a procedure.
+
+The definitions are checked **before** the spelling's own table, because a file
+that redefines `m` means its own definition and not ours.
+
+Around the definitions: a DOS EPS's binary wrapper (the `C5 D0 D3 C6` header) is
+unwrapped to get at the PostScript, an `%%BeginPreview` section is cut out
+before a token is read, and the page runs from the last of `%%EndComments`,
+`%%EndProlog`, `%%EndSetup` and `%%EndPageSetup` to `%%Trailer` or `%%EOF`.
+Everything before the page is read for definitions, because a definition is
+allowed to be in the document or page setup and not only in the prolog.
+
+The page is the file's own `%%BoundingBox`, preferring `%%HiResBoundingBox`
+where there is one — a box rounded out to whole points puts the artwork half a
+point off ours. The **last** one in the file wins, which answers a header that
+says `(atend)`.
+
+A file with no `%%BoundingBox` is the one hard failure: it is what makes an EPS
+a thing that can be placed on a page, and without it there is no page to make
+and no size to make it. A multi-page PostScript document is not an EPS and is
+refused by the same rule.
+
+An EPS whose every mark is something this reader refuses is a **successful read
+of an empty page**, and it says so — "nothing in this EPS came in as shapes" —
+rather than leaving an empty window to be interpreted. That is JAN-272's rule
+and it is the same one §32 is built around.
+
+### 39.5 Where the evidence comes from
+
+`app/tests/data/` holds three files **this repository did not write**, and
+that is the whole point of them: a case that read our own EPS writer's output
+back through our own EPS reader would be a case about nothing, because the two
+would agree about a mistake as readily as about the format.
+
+| File | Written by | Reaches |
+| --- | --- | --- |
+| `cairo-shapes.pdf` | cairo's PDF surface, via `rsvg-convert` | Flate streams, an object stream holding the page tree, `re`/`m`/`c`/`B`, an `/ExtGState` with a `/ca` in it |
+| `cairo-shapes.eps` | cairo's PostScript surface, via Inkscape | the prolog of §39.4, and the `Tj`/`image` procedures that stand for refusals |
+| `ghostscript-text.pdf` | Ghostscript's `pdfwrite` | the placed route of §39.3, on glyphs that really are indices into an embedded font |
+
+The two cairo files are the same drawing in the two formats on purpose: it lets
+the two readers be checked against **each other** as well as against the
+drawing, and it is where the honest difference between the formats shows up.
+
+The drawing is three shapes whose numbers are in the assertions, and both
+factors between the file and the page have to be undone to recover them —
+points to document pixels, and the `1 0 0 -1 0 75 cm` cairo writes to turn the
+y-axis over. §2 says getting a matrix composition backwards is silent and
+ruinous; `EngineTest::aPdfFromSomewhereElseComesInAsTheShapesItDraws` is where
+it would be caught, because it asserts the rectangle comes back at exactly
+(10, 10) 80 × 40.
+
+The fixtures are **committed** rather than generated at test time, so the cases
+run on a machine with no Ghostscript, no Inkscape and no librsvg. A case that
+skips is a case that is not evidence. `app/tests/data/README.md` has the command
+that made each one.
+
+### 39.6 What is not in
+
+**Text, in either format.** A glyph in a PDF is an index into the file's own
+embedded font, and turning one into an outline means parsing an embedded CFF or
+TrueType and running its charstrings. That is a font engine, and it is not in
+scope here. A PDF page with text on it is **placed** (§39.3), which is the
+honest answer; an EPS page with text on it loses the text and says which
+procedure did it.
+
+**Images, as pictures.** An image XObject, an inline image and PostScript's
+`image` are all counted and named, and on a PDF they send the page down the
+placed route — so the pixels do arrive, as part of the page. What is not in is
+lifting one *out* as its own `Doc::Picture` node, which would want its colour
+space, its `/Decode` array and its `/SMask` honoured one at a time.
+
+**Shadings and patterns.** §D has a gradient paint and a pattern paint, so
+these could land one day. They do not now: `sh` fills the clip rather than an
+object, so there is no node to put the gradient on, and a tiling pattern is a
+content stream to be turned into a `Doc::Pattern` tile. Both are named; on a
+PDF both place the page.
+
+**Soft masks.** `/SMask` has no field on an object here. Named, and the page is
+placed.
+
+**Rasterising an EPS.** There is no placed route for an EPS, and this is the
+deliberate asymmetry in the feature. Rendering one means running PostScript,
+and the only thing on a typical Linux machine that does is Ghostscript, which
+is **AGPL** — the same licence wall `docs/THIRD-PARTY.md` describes for a CMYK
+ICC profile, and `docs/CLEAN-ROOM.md` allows MIT/BSD/Apache/ISC. Shelling out
+to it the way §32 shells out to DRAWcreator would not create that exposure, but
+it would make the feature depend on a tool most installs have not got and give
+the format a second import path that disagrees with the first. An EPS's own
+embedded preview is the one dependency-free raster there could be, and almost no
+modern EPS carries one — cairo's does not. So: named, and not taken.
+
+**Writing either format from here.** The EPS writer is §23.6's and the PDF
+writer is Qt's. Neither has anything to do with this section.

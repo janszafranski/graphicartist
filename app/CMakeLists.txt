@@ -37,7 +37,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # 6.8 and not 6.5: QPdfWriter's colour model is what writes the CMYK PDF
 # profiles (FORMATS §22.7), and it arrived in 6.8. Nothing else here needs it.
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport Test)
+#
+# Qt6::Pdf is the **placed** half of PDF import (FORMATS §39.3): it renders a
+# page we cannot carry as geometry. Required and not optional, because an
+# importer that is quietly absent on somebody's build is the "shortfall nobody
+# can count" docs/FEATURE-PARITY.md was corrected for — a page that should have
+# been placed would come in short with no way to tell that from a page that had
+# nothing else on it.
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Pdf PrintSupport Test)
 qt_standard_project_setup()
 enable_testing()
 
@@ -189,6 +196,8 @@ set(APP_SOURCES
     src/io/Svg.h src/io/Svg.cpp
     src/io/DrawPlus.h src/io/DrawPlus.cpp
     src/io/Print.h src/io/Print.cpp
+    src/io/PageStream.h src/io/PageStream.cpp
+    src/io/Pdf.h src/io/Pdf.cpp
     src/io/Eps.h src/io/Eps.cpp
     src/io/Picture.h src/io/Picture.cpp
     src/io/ExportCommand.h src/io/ExportCommand.cpp
@@ -257,17 +266,17 @@ endfunction()
 
 qt_add_executable(graphicartist src/main.cpp ${APP_SOURCES})
 graphicartist_add_resources(graphicartist)
-target_link_libraries(graphicartist PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport)
+target_link_libraries(graphicartist PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport)
 
 qt_add_executable(tst_shell tests/tst_shell.cpp ${APP_SOURCES})
 graphicartist_add_resources(tst_shell)
-target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
+target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport Qt6::Test)
 
 # The engine — geometry, the document model, undo, hit-testing and the file
 # formats — with no window involved.
 qt_add_executable(tst_engine tests/tst_engine.cpp ${APP_SOURCES})
 graphicartist_add_resources(tst_engine)
-target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
+target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport Qt6::Test)
 
 # No display on a build machine, so the tests render offscreen.
 add_test(NAME engine COMMAND tst_engine)

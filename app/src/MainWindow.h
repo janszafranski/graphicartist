@@ -77,6 +77,15 @@ public:
     bool exportPng(const QString &path, qreal dpi);
     bool exportSvg(const QString &path);
     bool importSvg(const QString &path);
+    /** A PDF — docs/FORMATS.md §39. One document page per PDF page; a page
+     *  whose marks are all paths comes in as nodes and a page with text, an
+     *  image or a shading on it is **placed** as a picture instead. The hint
+     *  bar says which each page took, per page, because the two are different
+     *  documents and nothing else on screen distinguishes them. */
+    bool importPdf(const QString &path);
+    /** An EPS — docs/FORMATS.md §39. The declarative subset comes in as
+     *  nodes; everything else is named and comes in as nothing. */
+    bool importEps(const QString &path);
     /** A Serif DrawPlus drawing, converted and imported — docs/FORMATS.md §32.
      *  openFile() routes a `.dpp` here; the file itself is never written to. */
     bool importDrawPlus(const QString &path);

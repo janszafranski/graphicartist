@@ -35,6 +35,8 @@
 #include "io/Recovery.h"
 #include "io/Eps.h"
 #include "io/ExportCommand.h"
+#include "io/PageStream.h"
+#include "io/Pdf.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Svg.h"
@@ -599,6 +601,10 @@ private slots:
     void theDpiAndThePixelSizeAreTwoViewsOfOneNumber();
     void transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot();
     void anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry();
+    void aPdfFromSomewhereElseComesInAsTheShapesItDraws();
+    void aPdfPageWithTextOnItIsPlacedAsAPictureAndSaysSo();
+    void anEpsFromSomewhereElseComesInThroughItsOwnPrologAliases();
+    void thePdfAndEpsReadersNameWhatTheyRefuseAndRefuseWhatIsNotTheFormat();
     void theCommandLineExportRendersTheDocumentItWasGiven();
     void theCommandLineExportRefusesWhatItCannotDoAndNamesTheFile();
 
@@ -12679,6 +12685,495 @@ void EngineTest::anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry()
     // And an area writes that area's bounding box, not the page's.
     const QByteArray part = Eps::write(d, QRectF(0, 0, 96, 48), nullptr);
     QVERIFY2(part.contains("%%BoundingBox: 0 0 72 36"), part.left(120).constData());
+}
+
+// =================================== PDF and EPS, coming in (§J, §39) ======
+//
+// The whole of §39 is a claim about **files we did not write**, so a case that
+// round-tripped our own EPS writer through our own EPS reader would be a case
+// about nothing: the two would agree about a mistake as readily as about the
+// format. Every case below therefore reads a fixture in `app/tests/data/`
+// produced by something that shares no line of code with this tree —
+//
+//     cairo-shapes.pdf     rsvg-convert, i.e. cairo's PDF surface
+//     cairo-shapes.eps     Inkscape, i.e. cairo's PostScript surface
+//     ghostscript-text.pdf Ghostscript's pdfwrite, from a PostScript source
+//
+// — and the two cairo files are the same drawing in the two formats, which is
+// what lets the two readers be compared against each other as well as against
+// the drawing.
+//
+// The source of all three is `app/tests/data/README.md`, with the command that
+// made each one: the input is an SVG of three shapes whose numbers are in the
+// assertions below, so what is being checked is "did the geometry survive"
+// and not "did it come back the way it went out".
+
+namespace {
+
+/** A fixture beside this file, or an empty path when the test binary is being
+ *  run away from the source tree. */
+QString fixture(const QString &name)
+{
+    const QString path = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/data/") + name;
+    return QFile::exists(path) ? path : QString();
+}
+
+/** Every node on every page of @a d, flattened, so a case can talk about "the
+ *  red one" without walking layers. */
+QVector<Node> marksOf(const Document &d)
+{
+    QVector<Node> out;
+    for (const Page &p : d.pages) {
+        for (const Layer &l : p.layers)
+            out += l.children;
+    }
+    return out;
+}
+
+/** The first node whose fill is @a want, within @a tolerance per channel —
+ *  because a colour that arrived through a file as three decimal fractions is
+ *  not bit-identical to the one that went in, and a case that demanded it
+ *  would be a case about rounding. */
+const Node *nodeFilled(const QVector<Node> &nodes, const QColor &want, int tolerance = 3)
+{
+    for (const Node &n : nodes) {
+        if (n.fill.kind != Paint::Solid)
+            continue;
+        const QColor got = n.fill.colour;
+        if (qAbs(got.red() - want.red()) <= tolerance
+            && qAbs(got.green() - want.green()) <= tolerance
+            && qAbs(got.blue() - want.blue()) <= tolerance)
+            return &n;
+    }
+    return nullptr;
+}
+
+/** The bounding rectangle of a node's own geometry, in document pixels. The
+ *  readers emit world-space paths with an identity transform (§39.2), so this
+ *  is the rectangle on the page. */
+QRectF boundsOf(const Node &n)
+{
+    return n.path().boundingRect();
+}
+
+} // namespace
+
+// §39.2, measured against the drawing rather than against our own writer: a
+// PDF cairo wrote, read in, and the three shapes it draws found by colour with
+// their geometry, their stroke and their transparency asserted in document
+// pixels.
+//
+// The numbers are not arbitrary. The source SVG is 200 × 100 CSS pixels with a
+// rectangle at (10, 10) 80 × 40, so cairo's page is 150 × 75 **points** and
+// every coordinate in the file is 3/4 of the one that went in. Both factors
+// have to be undone — points to document pixels, and the `1 0 0 -1 0 75 cm`
+// cairo writes to turn the y-axis over — and the assertion is that the
+// rectangle comes back at (10, 10) 80 × 40. Getting either factor wrong, or
+// composing the two in the wrong order, moves it; FORMATS §2 says that error
+// is silent and ruinous, and this is where it would be caught.
+void EngineTest::aPdfFromSomewhereElseComesInAsTheShapesItDraws()
+{
+    const QString path = fixture(QStringLiteral("cairo-shapes.pdf"));
+    if (path.isEmpty())
+        QSKIP("no source tree here, so the fixture PDF is not beside the binary");
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    Pdf::Outcome outcome;
+    QVERIFY2(Pdf::load(path, &d, Pdf::Options(), &outcome, &error, &warnings),
+             qPrintable(error));
+
+    // One page, and it came in as geometry and not as a photograph of
+    // geometry. This is the claim the whole vector route exists to make.
+    QCOMPARE(d.pages.size(), 1);
+    QCOMPARE(outcome.routes, QVector<Pdf::Route>{Pdf::Route::Vector});
+    QCOMPARE(outcome.vectorPages(), 1);
+    QCOMPARE(outcome.placedPages(), 0);
+
+    // 150 × 75pt at 96dpi — the size the drawing was made at.
+    QVERIFY2(qAbs(d.pages.at(0).width - 200.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).width)));
+    QVERIFY2(qAbs(d.pages.at(0).height - 100.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).height)));
+
+    const QVector<Node> nodes = marksOf(d);
+    QCOMPARE(nodes.size(), 3);
+    for (const Node &n : nodes) {
+        QCOMPARE(n.type, NodeType::Path);
+        // The geometry is in the path, which is what makes it editable — not
+        // in a transform over a unit shape, and not in a picture.
+        QVERIFY(!n.cmds.isEmpty());
+        QVERIFY(n.id != 0);
+    }
+
+    // The red rectangle, where it was drawn. `re f` and nothing else.
+    const Node *red = nodeFilled(nodes, QColor(255, 0, 0));
+    QVERIFY2(red, "no red shape came in");
+    const QRectF box = boundsOf(*red);
+    QVERIFY2(qAbs(box.x() - 10.0) < 0.1 && qAbs(box.y() - 10.0) < 0.1
+                     && qAbs(box.width() - 80.0) < 0.1 && qAbs(box.height() - 40.0) < 0.1,
+             qPrintable(QStringLiteral("the rectangle came in at %1,%2 %3×%4 and not at "
+                                       "10,10 80×40")
+                                .arg(box.x())
+                                .arg(box.y())
+                                .arg(box.width())
+                                .arg(box.height())));
+    QCOMPARE(red->stroke.paint.kind, Paint::None);
+
+    // The blue path: a cubic, filled **and** stroked by one `B`, with the
+    // stroke width scaled out of points — 2.25pt is 3 document pixels. One
+    // node and not two, because `B` is one operator over one path.
+    const Node *blue = nodeFilled(nodes, QColor(0, 0, 255));
+    QVERIFY2(blue, "no blue shape came in");
+    QCOMPARE(blue->stroke.paint.kind, Paint::Solid);
+    QCOMPARE(blue->stroke.paint.colour, QColor(0, 255, 0));
+    QVERIFY2(qAbs(blue->stroke.width - 3.0) < 0.01,
+             qPrintable(QString::number(blue->stroke.width)));
+    bool hasCurve = false;
+    for (const PathCmd &c : blue->cmds)
+        hasCurve = hasCurve || c.k == 'C';
+    QVERIFY2(hasCurve, "the curve came in straightened");
+
+    // The grey disc's 50% fill-opacity, which cairo writes as an `/ExtGState`
+    // with a `/ca` in it — so this is the one assertion that says the page's
+    // `/Resources` were resolved and not skipped.
+    const Node *grey = nodeFilled(nodes, QColor(128, 128, 128));
+    QVERIFY2(grey, "no grey shape came in");
+    QVERIFY2(qAbs(grey->fill.alpha - 0.5) < 0.01,
+             qPrintable(QStringLiteral("the disc's fill alpha is %1, not 0.5")
+                                .arg(grey->fill.alpha)));
+
+    // Nothing was lost, so nothing is claimed to have been: a page that comes
+    // in whole has an empty warnings list, which is what makes a non-empty one
+    // worth reading.
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+
+    // And the file is a PDF to something that is not us, which is what makes
+    // the fixture evidence rather than a copy of our own assumptions.
+    QVERIFY(qpdfAccepts(path));
+}
+
+// §39.3, the other route and the decision behind it. Ghostscript's `pdfwrite`
+// turned a PostScript file with a line of Helvetica in it into a PDF, and the
+// glyphs in it are indices into an embedded font — so the vector reader cannot
+// carry them, and a page imported with its wording silently missing is a worse
+// answer than a picture of the page.
+//
+// Both halves are asserted, because the honest part of this feature is not the
+// placing but the **saying**: the outcome names the route and the warnings name
+// the reason.
+void EngineTest::aPdfPageWithTextOnItIsPlacedAsAPictureAndSaysSo()
+{
+    const QString path = fixture(QStringLiteral("ghostscript-text.pdf"));
+    if (path.isEmpty())
+        QSKIP("no source tree here, so the fixture PDF is not beside the binary");
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    Pdf::Outcome outcome;
+    QVERIFY2(Pdf::load(path, &d, Pdf::Options(), &outcome, &error, &warnings),
+             qPrintable(error));
+
+    QCOMPARE(d.pages.size(), 1);
+    QCOMPARE(outcome.routes, QVector<Pdf::Route>{Pdf::Route::Placed});
+    QVERIFY2(outcome.summary().contains(QStringLiteral("placed")),
+             qPrintable(outcome.summary()));
+
+    // One picture, covering the page, with real pixels behind it in the asset
+    // store — a placed page is an embedded asset and not a link to a file the
+    // document would stop opening without (FORMATS §16.2).
+    const QVector<Node> nodes = marksOf(d);
+    QCOMPARE(nodes.size(), 1);
+    QCOMPARE(nodes.at(0).type, NodeType::Picture);
+    QVERIFY(nodes.at(0).id != 0);
+    QVERIFY(!nodes.at(0).pic.linked);
+    QVERIFY2(d.assets.contains(nodes.at(0).pic.asset),
+             "the placed page's pixels are not in the document");
+    QVERIFY2(nodes.at(0).pic.source.isEmpty(),
+             "a placed page has no file on disk to link to, so `source` must be empty");
+    QVERIFY2(qAbs(nodes.at(0).w - d.pages.at(0).width) < 0.5,
+             "the placed page does not cover the page it came from");
+
+    // 150dpi over a 200 × 150pt page, which is the default and the reason the
+    // default is not 96: a placed page is zoomed into.
+    QCOMPARE(nodes.at(0).pic.dpi, 150.0);
+    const QImage pixels = Raster::source(&d, nodes.at(0).pic);
+    QVERIFY(!pixels.isNull());
+    QVERIFY2(pixels.width() > 400, qPrintable(QString::number(pixels.width())));
+    // Ghostscript drew a blue rectangle under the text. Finding it says the
+    // render is the page and not a blank sheet.
+    bool sawBlue = false;
+    for (int y = 0; y < pixels.height() && !sawBlue; ++y) {
+        for (int x = 0; x < pixels.width() && !sawBlue; ++x) {
+            const QColor c(pixels.pixel(x, y));
+            sawBlue = c.blue() > 200 && c.red() < 60 && c.green() < 60;
+        }
+    }
+    QVERIFY2(sawBlue, "the rendered page has none of Ghostscript's blue rectangle in it");
+
+    const QString said = warnings.join(QStringLiteral(" | "));
+    QVERIFY2(said.contains(QStringLiteral("placed as a picture")), qPrintable(said));
+    QVERIFY2(said.contains(QStringLiteral("text")), qPrintable(said));
+
+    // The other way round, which is the option and not a second code path:
+    // asked for geometry and nothing else, the same page comes in as the one
+    // shape it *did* have, with the text named rather than placed over.
+    Pdf::Options vectorOnly;
+    vectorOnly.placeWhatCannotBeRead = false;
+    Document shapes;
+    QStringList shapeWarnings;
+    Pdf::Outcome shapeOutcome;
+    QVERIFY2(Pdf::load(path, &shapes, vectorOnly, &shapeOutcome, &error, &shapeWarnings),
+             qPrintable(error));
+    QCOMPARE(shapeOutcome.routes, QVector<Pdf::Route>{Pdf::Route::Vector});
+    const QVector<Node> shapeNodes = marksOf(shapes);
+    QVERIFY2(!shapeNodes.isEmpty(), "the rectangle under the text did not come in either");
+    for (const Node &n : shapeNodes)
+        QCOMPARE(n.type, NodeType::Path);
+    QVERIFY2(nodeFilled(shapeNodes, QColor(0, 0, 255)), "the blue rectangle is not blue");
+    QVERIFY2(shapeWarnings.join(QStringLiteral(" | ")).contains(QStringLiteral("text")),
+             qPrintable(shapeWarnings.join(QStringLiteral(" | "))));
+}
+
+// §39.4, which is the whole reason the two readers are one interpreter. Cairo's
+// EPS prolog **defines PDF's spellings as PostScript procedures** and then
+// writes the page in them, so a reader that knew only PostScript's names would
+// find nothing it recognised in a file full of `m`, `c`, `re` and `f`.
+//
+// The definitions are therefore read rather than skipped, and a body this
+// reader cannot recognise disables that name instead of being guessed at. Both
+// sides of that are asserted here: the aliases resolve, and `Tj` — which cairo
+// defines in terms of `show` — comes back as the refusal it earns rather than
+// as a rectangle operator somebody hoped it was.
+void EngineTest::anEpsFromSomewhereElseComesInThroughItsOwnPrologAliases()
+{
+    const QString path = fixture(QStringLiteral("cairo-shapes.eps"));
+    if (path.isEmpty())
+        QSKIP("no source tree here, so the fixture EPS is not beside the binary");
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray bytes = file.readAll();
+
+    // The prolog, on its own, before anything is drawn with it.
+    const QMap<QByteArray, QByteArray> defs = PageStream::readDefinitions(bytes);
+    QCOMPARE(defs.value("q"), QByteArray("gsave"));
+    QCOMPARE(defs.value("Q"), QByteArray("grestore"));
+    QCOMPARE(defs.value("f"), QByteArray("fill"));
+    QCOMPARE(defs.value("f*"), QByteArray("eofill"));
+    QCOMPARE(defs.value("S"), QByteArray("stroke"));
+    QCOMPARE(defs.value("m"), QByteArray("moveto"));
+    QCOMPARE(defs.value("c"), QByteArray("curveto"));
+    QCOMPARE(defs.value("h"), QByteArray("closepath"));
+    QCOMPARE(defs.value("w"), QByteArray("setlinewidth"));
+    QCOMPARE(defs.value("rg"), QByteArray("setrgbcolor"));
+    QCOMPARE(defs.value("g"), QByteArray("setgray"));
+    // The two that are not single-token aliases and are recognised anyway,
+    // because the body is in the table of idioms §39.4 names.
+    QCOMPARE(defs.value("cm"), QByteArray("cm"));
+    QCOMPARE(defs.value("re"), QByteArray("re"));
+    // `/BT { } bind def` — defined to do nothing, which is a statement and not
+    // an operator we lack.
+    QVERIFY(defs.contains("BT"));
+    // And the one that would be a guess: cairo's `Tj` is `show` and some
+    // bookkeeping, so it stands for text and nothing is drawn with it.
+    QCOMPARE(defs.value("Tj"), QByteArray("show"));
+    QCOMPARE(defs.value("cairo_image"), QByteArray("image"));
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Eps::read(bytes, &d, &error, &warnings), qPrintable(error));
+
+    // One page, the size of the file's own `%%BoundingBox` — 130 × 61pt.
+    QCOMPARE(d.pages.size(), 1);
+    QVERIFY2(qAbs(d.pages.at(0).width - 130.0 * 96.0 / 72.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).width)));
+    QVERIFY2(qAbs(d.pages.at(0).height - 61.0 * 96.0 / 72.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).height)));
+
+    // Four marks, not three: PostScript has one current colour, so cairo fills
+    // and strokes the same outline as two separate paths where the PDF used
+    // one `B`. The same drawing, honestly described by a format with less in
+    // it — which is the comparison the two fixtures exist to allow.
+    const QVector<Node> nodes = marksOf(d);
+    QCOMPARE(nodes.size(), 4);
+
+    const Node *red = nodeFilled(nodes, QColor(255, 0, 0));
+    QVERIFY2(red, "no red shape came in");
+    const QRectF box = boundsOf(*red);
+    // The bounding box starts at 7 8, half a point inside the rectangle's own
+    // corner, so the rectangle lands at the page's top-left and is 80 × 40 —
+    // the size it was drawn, which is the number that matters here.
+    QVERIFY2(qAbs(box.width() - 80.0) < 0.1 && qAbs(box.height() - 40.0) < 0.1,
+             qPrintable(QStringLiteral("the rectangle came in %1×%2 and not 80×40")
+                                .arg(box.width())
+                                .arg(box.height())));
+    QVERIFY2(box.x() < 2 && box.y() < 2, qPrintable(QStringLiteral("%1,%2").arg(box.x())
+                                                            .arg(box.y())));
+
+    // The fill and the stroke of the blue outline, as two nodes.
+    const Node *blueFill = nodeFilled(nodes, QColor(0, 0, 255));
+    QVERIFY2(blueFill, "no blue fill came in");
+    QCOMPARE(blueFill->stroke.paint.kind, Paint::None);
+    const Node *greenStroke = nullptr;
+    for (const Node &n : nodes) {
+        if (n.stroke.paint.kind == Paint::Solid && n.stroke.paint.colour == QColor(0, 255, 0))
+            greenStroke = &n;
+    }
+    QVERIFY2(greenStroke, "the green stroke did not come in");
+    QVERIFY2(qAbs(greenStroke->stroke.width - 3.0) < 0.01,
+             qPrintable(QString::number(greenStroke->stroke.width)));
+
+    // The disc, which cairo flattened to a 75% grey because PostScript has no
+    // transparency to carry the 50% with. Read as the grey it is, which is the
+    // only honest reading of the file in hand.
+    QVERIFY2(nodeFilled(nodes, QColor(192, 192, 192), 4), "the grey disc did not come in");
+
+    // The page uses none of the text or image procedures, so nothing says it
+    // lost text. A prolog that merely *defines* them has cost the page nothing,
+    // and a warning here would be a false alarm on every cairo EPS ever
+    // written.
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+}
+
+// What the two readers refuse, and that each refusal is **named**. This is the
+// rule every other importer and exporter in this tree follows, and on these two
+// formats it is most of the honesty in the feature: a PDF asked to come in as
+// geometry when it is made of shadings has to say so rather than produce a
+// page that is quietly missing its artwork.
+//
+// The streams here are written by hand rather than generated, because the point
+// is to reach one refusal at a time: a fixture that happened to contain two
+// would not say which message belonged to which.
+void EngineTest::thePdfAndEpsReadersNameWhatTheyRefuseAndRefuseWhatIsNotTheFormat()
+{
+    QStringList failures;
+    const auto refuses = [&failures](const QByteArray &content, const QString &expected) {
+        QStringList warnings;
+        PageStream::Lookup lookup;
+        const PageStream::Result r = PageStream::run(content, PageStream::Spelling::Pdf,
+                                                     QTransform(), lookup, &warnings);
+        const QString said = warnings.join(QStringLiteral(" | "));
+        if (!said.contains(expected)) {
+            failures << QStringLiteral("`%1` should have named %2 and said \"%3\"")
+                                .arg(QString::fromLatin1(content), expected, said);
+        }
+        return r;
+    };
+
+    // Text: the one refusal that is also a decision about the whole page.
+    PageStream::Result r = refuses("BT /F1 12 Tf (hello) Tj ET", QStringLiteral("text"));
+    if (!r.refused.text)
+        failures << QStringLiteral("text was not counted as text");
+    if (!r.nodes.isEmpty())
+        failures << QStringLiteral("text produced geometry it has no way of producing");
+
+    // A shading painted straight at the clip, which has no node to live on.
+    r = refuses("0 0 10 10 re W n /Sh0 sh", QStringLiteral("shading"));
+    if (!r.refused.shading)
+        failures << QStringLiteral("`sh` was not counted as a shading");
+
+    // An inline image, whose binary body must not be lexed — a reader that
+    // tokenised the pixels would find operators in them.
+    r = refuses("BI /W 2 /H 2 /CS /G /BPC 8 ID \x01\x02 re f \x03\x04 EI 0 0 5 5 re f",
+                QStringLiteral("inline image"));
+    if (!r.refused.image)
+        failures << QStringLiteral("an inline image was not counted as an image");
+    if (r.nodes.size() != 1) {
+        failures << QStringLiteral("the `re f` after the image gave %1 nodes, not 1")
+                            .arg(r.nodes.size());
+    }
+
+    // A pattern colour space, which §D has a paint for and this reader has no
+    // way to build one of from a PDF.
+    r = refuses("/Pattern cs /P0 scn 0 0 5 5 re f", QStringLiteral("pattern"));
+    if (!r.refused.pattern)
+        failures << QStringLiteral("a /Pattern space was not counted as a pattern");
+
+    // And an operator that is simply not here, named as itself rather than
+    // swallowed.
+    r = refuses("0 0 5 5 re f /GS0 ri 1 0 0 1 0 0 cm 2 2 nosuchop", QStringLiteral("nosuchop"));
+    if (!r.refused.unknown)
+        failures << QStringLiteral("an unknown operator was not counted");
+
+    // An EPS prolog that defines a name in terms this reader cannot run: the
+    // name draws nothing and is named where it is **used**, not where it was
+    // defined.
+    {
+        const QByteArray eps = "%!PS-Adobe-3.0 EPSF-3.0\n"
+                               "%%BoundingBox: 0 0 72 72\n"
+                               "%%EndComments\n"
+                               "%%BeginProlog\n"
+                               "/wobble { 3 1 roll dup mul exch moveto } bind def\n"
+                               "%%EndProlog\n"
+                               "1 0 0 setrgbcolor\n"
+                               "10 10 moveto 50 10 lineto 50 50 lineto closepath fill\n"
+                               "4 5 6 wobble\n";
+        Document d;
+        QString error;
+        QStringList warnings;
+        if (!Eps::read(eps, &d, &error, &warnings)) {
+            failures << QStringLiteral("an EPS with one unreadable procedure was refused "
+                                       "whole: %1")
+                                .arg(error);
+        } else {
+            // The triangle still came in. One bad procedure is not a bad file.
+            if (marksOf(d).size() != 1)
+                failures << QStringLiteral("the triangle beside the bad procedure was lost");
+            const QString said = warnings.join(QStringLiteral(" | "));
+            if (!said.contains(QStringLiteral("wobble")))
+                failures << QStringLiteral("the unreadable procedure was not named: %1").arg(said);
+        }
+    }
+
+    // The two refusals that are failures and not warnings, because in both
+    // cases there is no page to make.
+    {
+        Document d;
+        QString error;
+        QStringList warnings;
+        if (Eps::read("%!PS-Adobe-3.0\n10 10 moveto fill\n", &d, &error, &warnings))
+            failures << QStringLiteral("an EPS with no %%BoundingBox was accepted");
+        else if (!error.contains(QStringLiteral("BoundingBox")))
+            failures << QStringLiteral("the reason was not the bounding box: %1").arg(error);
+
+        if (Eps::read("not postscript at all", &d, &error, &warnings))
+            failures << QStringLiteral("a file that is not PostScript was read as one");
+
+        Pdf::Outcome outcome;
+        if (Pdf::read("not a pdf at all", &d, Pdf::Options(), &outcome, &error, &warnings))
+            failures << QStringLiteral("a file that is not a PDF was read as one");
+        else if (!error.contains(QStringLiteral("%PDF-")))
+            failures << QStringLiteral("the reason was not the header: %1").arg(error);
+
+        // A PDF header over nothing: well-formed enough to open and with no
+        // page tree in it, which must be a failure and not an empty window.
+        if (Pdf::read("%PDF-1.4\n%%EOF\n", &d, Pdf::Options(), &outcome, &error, &warnings))
+            failures << QStringLiteral("a PDF with no pages came back as a document");
+        else if (!error.contains(QStringLiteral("No pages")))
+            failures << QStringLiteral("the reason was not the missing pages: %1").arg(error);
+    }
+
+    // Our own `inflate` over a stream Qt's own compressor wrote: the four-byte
+    // header `qUncompress` wants is ours to supply, and the size in it is a
+    // guess, so the growth loop is the part worth a case. `qCompress` writes
+    // that header itself, so dropping it is exactly a PDF's `/FlateDecode`.
+    {
+        QByteArray plain;
+        for (int i = 0; i < 40000; ++i)
+            plain += char('a' + (i % 26));
+        const QByteArray zlib = qCompress(plain).mid(4);
+        if (Pdf::inflate(zlib) != plain)
+            failures << QStringLiteral("inflate did not recover a 40KB stream");
+        if (!Pdf::inflate(QByteArray("this is not deflate data")).isEmpty())
+            failures << QStringLiteral("inflate invented bytes out of rubbish");
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
 }
 
 // ------------------------------------- `--export`, the command line (§23.8) ---

@@ -21,9 +21,10 @@ FROM debian:trixie
 ENV DEBIAN_FRONTEND=noninteractive
 
 # qt6-base-dev brings Core, Gui, Widgets, PrintSupport and Test; qt6-svg-dev
-# is the icon renderer. dpkg-dev is here for dpkg-shlibdeps alone — CPack's
-# DEB generator calls it to read this binary's actual dependencies off the ELF
-# instead of being handed a list somebody maintains by hand.
+# is the icon renderer; qt6-pdf-dev is the PDF page renderer (see below).
+# dpkg-dev is here for dpkg-shlibdeps alone — CPack's DEB generator calls it to
+# read this binary's actual dependencies off the ELF instead of being handed a
+# list somebody maintains by hand.
 #
 # The last three are not linked and so are invisible to that reading, and all
 # of them are needed anyway:
@@ -61,11 +62,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         qt6-wayland \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*
-# qt6-pdf-dev is here ahead of the code that needs it: `Qt6::Pdf` is the
-# placed half of PDF import (FORMATS §39.3), which is in flight on JAN-136 and
-# not in 2.612-01. Debian 13 has it at the same 6.8.2 as the rest of Qt, so the
-# build base does not have to move when that lands — which is worth knowing
-# now rather than discovering it on the next release.
+# qt6-pdf-dev was put here ahead of the code that needs it, and that code has
+# now landed: `Qt6::Pdf` is the placed half of PDF import (FORMATS §39.3), and
+# `app/CMakeLists.txt` requires the component as of JAN-492. Debian 13 has it
+# at the same 6.8.2 as the rest of Qt, so the build base did not have to move —
+# which is why it was worth writing down in advance. Nothing else is owed by
+# this change: `Qt6::Pdf` is **linked**, so `dpkg-shlibdeps` reads it off the
+# ELF for the `.deb` and linuxdeploy follows the same ELF into the AppImage.
+# That is the opposite of the three plugin packages below, which are invisible
+# to both and have to be named by hand.
 
 # The AppImage toolchain, which is not packaged anywhere: three AppImages from
 # their own releases. Pinned to a continuous build rather than floating,

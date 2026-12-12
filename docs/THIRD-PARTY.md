@@ -10,6 +10,22 @@ force us to publish or relicense our own source.
 | --- | --- | --- | --- |
 | [Qt 6 Widgets](https://www.qt.io/) (`Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`) | 6.12.0 (minimum 6.8) | LGPL-3.0 | the entire UI: widgets, layout, docking, painting, input |
 | [Qt 6 SVG](https://doc.qt.io/qt-6/qtsvg-index.html) (`Qt6::Svg`) | 6.12.0 | LGPL-3.0 | renders `assets/icons/*.svg` at run time |
+| [Qt 6 PDF](https://doc.qt.io/qt-6/qtpdf-index.html) (`Qt6::Pdf`) | 6.12.0 | LGPL-3.0, over a bundled [PDFium](https://pdfium.googlesource.com/pdfium/) under BSD-3-Clause | renders a PDF page the vector reader cannot carry, so it can be **placed** instead (FORMATS §39.3) |
+
+**Qt PDF, and the PDFium inside it.** `Qt6::Pdf` is a Qt module under the same
+LGPL-3.0 as the rest, and it is a wrapper: the renderer under it is Google's
+**PDFium**, which Qt vendors and which is BSD-3-Clause — a licence
+`docs/CLEAN-ROOM.md` allows outright. So the module adds no obligation the two
+rows above do not already carry, and it is reached only through Qt's own
+`QPdfDocument` API; nothing in this tree touches PDFium directly. It is a
+**required** component and not an optional one, for the reason in
+`app/CMakeLists.txt`: an importer that is quietly absent on somebody's build is
+the "shortfall nobody can count" `docs/FEATURE-PARITY.md` was corrected for.
+
+Note what this is **not** used for. The PDF *reader* in `app/src/io/Pdf.cpp` is
+ours — the object scan, the filters, the page tree and the content-stream
+interpreter — and Qt PDF is asked for one thing only: a `QImage` of a page.
+Reading a PDF *as geometry* is not something `QPdfDocument` offers.
 
 **LGPL-3.0 and dynamic linking.** We link Qt as shared libraries and ship no
 modified Qt source, which is exactly the case LGPL-3.0 §4 permits: our own
