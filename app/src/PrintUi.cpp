@@ -589,6 +589,7 @@ Print::Options PublishPdfDialog::options() const
     const Print::Profile p = profile();
     o.pageMarks = o.pageMarks || p.marks;
     o.flattenTransparency = p.flatten;
+    o.cmyk = p.cmyk;
     o.rasterDpi = p.rasterDpi;
     return o;
 }

@@ -3,12 +3,20 @@
 #include "IconLoader.h"
 #include "Tokens.h"
 #include "doc/Brushes.h"
+#include "doc/Gallery.h"
+#include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "render/Scene.h"
 
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QToolButton>
 
@@ -182,7 +190,21 @@ ObjectTree::ObjectTree(QWidget *parent)
             if (const int id = idOf(item))
                 ids.push_back(id);
         }
-        Q_EMIT selectionRequested(ids);
+        // Read the selection now, emit once the stack has unwound — the same
+        // remedy as itemChanged below, one layer deeper in Qt.
+        //
+        // QTreeWidgetItem::setSelected() writes the row's own selected flag
+        // *after* the selection model has emitted this signal. Acting on it
+        // here changes the selection on the canvas; the panel then syncs, and
+        // setLayer() clear()s every row — including the one setSelected() is
+        // about to write to. That freed the row underneath Qt and killed the
+        // process on the way back out (JAN-496), intermittently, because it
+        // only faults when the allocator hands the block to something other
+        // than the replacement row.
+        m_notifying = true;
+        QMetaObject::invokeMethod(
+                this, [this, ids] { Q_EMIT selectionRequested(ids); }, Qt::QueuedConnection);
+        m_notifying = false;
     });
     connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (m_filling || !item)
@@ -191,6 +213,7 @@ ObjectTree::ObjectTree(QWidget *parent)
         // setLayer() deletes this row while it is still inside its own
         // setData().
         const int id = idOf(item);
+        m_notifying = true;
         const bool visible = item->checkState(0) == Qt::Checked;
         const QString name = item->text(1);
         QMetaObject::invokeMethod(
@@ -202,6 +225,7 @@ ObjectTree::ObjectTree(QWidget *parent)
                         Q_EMIT nameChanged(id, name);
                 },
                 Qt::QueuedConnection);
+        m_notifying = false;
     });
 }
 
@@ -224,6 +248,12 @@ void ObjectTree::setLayer(const Layer &l, const QVector<int> &selection)
     if (signature == m_shown)
         return;
     m_shown = signature;
+    // clear() below deletes every row, so landing here from inside a row's own
+    // notification would free that row underneath Qt. Both handlers above queue
+    // their emission precisely so this cannot happen; the counter is here so a
+    // test can assert it rather than wait for the crash.
+    if (m_notifying)
+        ++m_reentrantRebuilds;
     m_filling = true;
     clear();
     std::function<void(const QVector<Node> &, QTreeWidgetItem *)> fill =
@@ -509,6 +539,152 @@ void StencilGrid::setStencils(const QVector<Doc::StencilDef> &stencils)
     }
 }
 
+// --------------------------------------------------------- design gallery ---
+
+const char *DesignGrid::designMime()
+{
+    return "application/x-graphicartist-design";
+}
+
+const char *DesignGrid::selectionMime()
+{
+    return "application/x-graphicartist-selection";
+}
+
+DesignGrid::DesignGrid(int cell, QWidget *parent)
+    : QListWidget(parent)
+    , m_cell(qBound(32, cell, 96))
+{
+    setViewMode(QListView::IconMode);
+    setFlow(QListView::LeftToRight);
+    setWrapping(true);
+    setResizeMode(QListView::Adjust);
+    setMovement(QListView::Static);
+    setIconSize(QSize(m_cell, m_cell));
+    // Taller than it is wide, and wider than the icon: the cell has to hold
+    // the name under the thumbnail, which the spec asks for by name.
+    setGridSize(QSize(m_cell + 22, m_cell + 26));
+    setSpacing(2);
+    setUniformItemSizes(true);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setMinimumHeight(m_cell + 40);
+    setWordWrap(true);
+    setDragEnabled(true);
+    setAcceptDrops(true);
+    setDropIndicatorShown(false);
+    setDragDropMode(QAbstractItemView::DragDrop);
+    // **And the viewport as well**, which is not the same call and is not
+    // implied by either of the two above. A QAbstractScrollArea copies
+    // `acceptDrops()` onto its viewport when the viewport is *created* — which
+    // is before this constructor body runs — so a view that turns drops on
+    // afterwards has a viewport that still refuses them, and the viewport is
+    // the widget a drag actually lands on. One line, and without it this grid
+    // is a drop target that never hears a drop (FORMATS §36.2).
+    viewport()->setAcceptDrops(true);
+
+    connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (const Doc::DesignDef *def = designAt(row(item)))
+            Q_EMIT designChosen(*def);
+    });
+}
+
+const Doc::DesignDef *DesignGrid::designAt(int index) const
+{
+    if (index < 0 || index >= m_designs.size())
+        return nullptr;
+    return &m_designs.at(index);
+}
+
+const Doc::DesignDef *DesignGrid::chosen() const
+{
+    return designAt(currentRow());
+}
+
+QPixmap DesignGrid::thumbnail(const Doc::DesignDef &def, int cell, qreal dpr)
+{
+    QPixmap pm(QSize(cell, cell) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    // Drawn by the same scene walk as the canvas, so a thumbnail cannot
+    // disagree with the design it puts on the page.
+    const Doc::Node n = Gallery::nodeFor(def, QPointF(cell / 2.0, cell / 2.0), cell - 8);
+    Scene::paintNode(&p, n, QTransform());
+    return pm;
+}
+
+void DesignGrid::setDesigns(const QVector<Doc::DesignDef> &designs)
+{
+    // An unchanged list is left alone, for the reason StencilGrid gives: the
+    // panels sync on every document change and every thumbnail is a scene walk.
+    if (designs == m_shown && count() == designs.size())
+        return;
+    m_shown = designs;
+    m_designs = designs;
+
+    clear();
+    for (const Doc::DesignDef &def : designs) {
+        auto *item = new QListWidgetItem(def.name, this);
+        item->setToolTip(QStringLiteral("%1 — %2 ▸ %3")
+                                 .arg(def.name, def.folder, def.category));
+        item->setData(Qt::UserRole, def.name);
+        item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
+        item->setIcon(QIcon(thumbnail(def, m_cell, devicePixelRatioF())));
+    }
+}
+
+void DesignGrid::startDrag(Qt::DropActions supported)
+{
+    Q_UNUSED(supported);
+    const Doc::DesignDef *def = chosen();
+    if (!def)
+        return;
+    auto *data = new QMimeData;
+    // The name, and nothing else. The canvas resolves it against the library
+    // and the document, which is the same lookup a file's stroke does for its
+    // brush — so a drag cannot carry artwork that disagrees with the gallery.
+    data->setData(QLatin1String(designMime()), def->name.toUtf8());
+    data->setText(def->name);
+
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    const qreal dpr = devicePixelRatioF();
+    drag->setPixmap(thumbnail(*def, m_cell, dpr));
+    drag->setHotSpot(QPoint(m_cell / 2, m_cell / 2));
+    drag->exec(Qt::CopyAction);
+}
+
+void DesignGrid::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasFormat(QLatin1String(selectionMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void DesignGrid::dragMoveEvent(QDragMoveEvent *e)
+{
+    // Overridden as well as dragEnterEvent because QAbstractItemView's own
+    // dragMoveEvent decides whether the drop is on an *item* and would refuse
+    // one that lands in the empty space below the last thumbnail — which, in a
+    // gallery you are adding to, is most of the panel.
+    if (e->mimeData()->hasFormat(QLatin1String(selectionMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void DesignGrid::dropEvent(QDropEvent *e)
+{
+    if (!e->mimeData()->hasFormat(QLatin1String(selectionMime()))) {
+        e->ignore();
+        return;
+    }
+    e->acceptProposedAction();
+    Q_EMIT objectDropped();
+}
+
 // ----------------------------------------------------------- brush gallery ---
 
 BrushGrid::BrushGrid(int cell, QWidget *parent)
@@ -564,9 +740,10 @@ QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr)
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(0x1b, 0x20, 0x26));
-    p.drawPath(Brushes::preview(b, cell, cell));
+    // Painted by the engine rather than filled here, because a photo brush's
+    // preview is not a path: a cell that drew only `preview()`'s outline would
+    // show all six of them as the same grey ribbon (FORMATS §30.10).
+    Brushes::paintPreview(&p, b, cell, cell, QColor(0x1b, 0x20, 0x26), ratio);
     return pm;
 }
 
@@ -592,6 +769,133 @@ void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes)
     }
     if (!was.isEmpty())
         select(was);
+}
+
+// -------------------------------------------------------- pressure chart ---
+
+namespace {
+
+/** The chart's plot area. Padded enough that a sample sitting at 0 or at 1 has
+ *  its whole handle inside the widget — a handle half outside is one you
+ *  cannot grab. */
+QRectF plotBox(const QRect &r)
+{
+    return QRectF(r).adjusted(9, 9, -9, -9);
+}
+
+} // namespace
+
+PressureCurve::PressureCurve(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("pressureCurve"));
+    setMinimumSize(96, 72);
+    setCursor(Qt::CrossCursor);
+}
+
+void PressureCurve::setProfile(const PressureDef &p)
+{
+    m_profile = p;
+    update();
+}
+
+QPointF PressureCurve::widgetAt(int index) const
+{
+    const QRectF box = plotBox(rect());
+    const int n = int(m_profile.samples.size());
+    if (n < 1 || box.isEmpty())
+        return QPointF(-1, -1);
+    const qreal x = n == 1 ? box.center().x()
+                           : box.left() + box.width() * index / (n - 1);
+    return QPointF(x, box.bottom() - box.height() * qBound(0.0, m_profile.samples.at(index), 1.0));
+}
+
+int PressureCurve::sampleNear(QPointF pos) const
+{
+    int best = -1;
+    qreal nearest = 12; // within a finger of the handle, in px
+    for (int i = 0; i < m_profile.samples.size(); ++i) {
+        const qreal d = QLineF(pos, widgetAt(i)).length();
+        if (d < nearest) {
+            nearest = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+void PressureCurve::dragSample(int index, qreal value)
+{
+    if (index < 0 || index >= m_profile.samples.size())
+        return;
+    m_profile.samples[index] = qBound(0.0, value, 1.0);
+    update();
+    Q_EMIT changed(m_profile);
+}
+
+void PressureCurve::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF box = plotBox(rect());
+
+    p.fillRect(rect(), Tokens::colour(QStringLiteral("surface-sunken")));
+    p.setPen(QPen(Tokens::colour(QStringLiteral("border")), 1));
+    p.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5));
+    p.setPen(QPen(Tokens::colour(QStringLiteral("grid")), 1, Qt::DotLine));
+    for (int i = 1; i < 4; ++i) {
+        const qreal y = box.top() + box.height() * i / 4;
+        p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y));
+    }
+
+    if (m_profile.samples.size() < 2)
+        return;
+
+    // The ink the profile makes, drawn through the library's own preview so the
+    // chart and the drop-down's rows cannot disagree about what a curve means.
+    p.setPen(Qt::NoPen);
+    p.setBrush(Tokens::colour(QStringLiteral("text-muted")));
+    p.save();
+    p.translate(box.topLeft());
+    p.drawPath(Pressure::preview(m_profile, box.width(), box.height()));
+    p.restore();
+
+    QPainterPath line(widgetAt(0));
+    for (int i = 1; i < m_profile.samples.size(); ++i)
+        line.lineTo(widgetAt(i));
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(Tokens::colour(QStringLiteral("accent")), 2));
+    p.drawPath(line);
+
+    p.setPen(QPen(Tokens::colour(QStringLiteral("handle-stroke")), 1));
+    p.setBrush(Tokens::colour(QStringLiteral("handle-fill")));
+    for (int i = 0; i < m_profile.samples.size(); ++i)
+        p.drawEllipse(widgetAt(i), 4, 4);
+}
+
+void PressureCurve::mousePressEvent(QMouseEvent *e)
+{
+    m_dragging = sampleNear(e->position());
+    if (m_dragging >= 0)
+        mouseMoveEvent(e);
+}
+
+void PressureCurve::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_dragging < 0)
+        return;
+    const QRectF box = plotBox(rect());
+    if (box.height() <= 0)
+        return;
+    // Only the height moves. A sample's position *along* the stroke is its
+    // index, so dragging one sideways would mean resampling the curve — a
+    // different operation, and not one g. 59's chart offers.
+    dragSample(m_dragging, (box.bottom() - e->position().y()) / box.height());
+}
+
+void PressureCurve::mouseReleaseEvent(QMouseEvent *)
+{
+    m_dragging = -1;
 }
 
 // ------------------------------------------------------------ anchor pad ---

@@ -78,4 +78,18 @@ existing build directory notices on its own.
 | Version | What it was |
 | --- | --- |
 | `0.1.0` | the semver placeholder the Qt application was scaffolded with, never released |
-| `2.611-01` | the scheme's first stamp: November 2026 |
+| `2.611-01` | the scheme's first stamp: November 2026. Source tree only — the one way to install it was `install.sh` from a checkout |
+| `2.612-01` | the first packaged release: a `.deb` and an AppImage (`tools/package.sh`, `CHANGELOG.md`) |
+
+## It maps onto Debian's scheme without being bent
+
+The `.deb` needs a version dpkg can order, and the hyphen already means in
+this scheme what it means there: `2.612-01` is **upstream `2.612`, revision
+`01`**. `app/CMakeLists.txt` splits it on exactly that line and hands the two
+halves to CPack.
+
+Because every field is fixed width, `dpkg --compare-versions` orders our
+releases the same way plain string comparison does — `2.611-01` < `2.612-01` <
+`3.001-01`. So an upgrade is an upgrade and `apt` never offers to install an
+older build over a newer one. No second version number is invented anywhere in
+the packaging.

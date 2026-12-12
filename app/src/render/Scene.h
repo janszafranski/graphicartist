@@ -41,8 +41,26 @@ int lastConsidered();
  *
  *  The effect layer is sized from this and the culling test measures it, so
  *  getting it wrong clips the artwork rather than just the effect — which is
- *  why it is named here rather than being a detail of the walk. */
-QRectF paintedBounds(const Doc::Node &n, const Doc::Document *d = nullptr);
+ *  why it is named here rather than being a detail of the walk.
+ *
+ *  @a chain is §H's warp on the groups above @a n, which moves the ink without
+ *  the node's own geometry knowing it has (FORMATS §29.10). Empty for a
+ *  top-level object, which is why it is the last argument and defaulted. */
+QRectF paintedBounds(const Doc::Node &n, const Doc::Document *d = nullptr,
+                     const Doc::WarpChain &chain = Doc::WarpChain());
+
+/** The ink @a n's stroke lays down, in @a n's own local space: §D's brush or
+ *  §C's pressure profile, whichever the stroke carries — and never both, since
+ *  a profiled brush stroke is the brush's own stamps scaled by the curve
+ *  (FORMATS §35.3). Empty for a plain pen, which is the signal to draw one.
+ *
+ *  @a spine is the node's outline, which a caller usually already has; the
+ *  one-argument form computes it. Both exist so that the canvas, the SVG, the
+ *  EPS and the printer ask one function rather than each composing the two
+ *  engines itself and one of them getting it wrong. */
+QPainterPath strokeInk(const Doc::Node &n, const QPainterPath &spine,
+                       const Doc::Document *d = nullptr);
+QPainterPath strokeInk(const Doc::Node &n, const Doc::Document *d = nullptr);
 
 /** Artwork only — step 5 of the frame. Layers bottom to top, nodes back to
  *  front, invisible layers and nodes skipped. */
@@ -72,7 +90,20 @@ int hitTest(const Doc::Document &d, QPointF docPt, qreal screenTolerance, qreal 
 int hitTestInGroup(const Doc::Document &d, int groupId, QPointF docPt, qreal screenTolerance,
                    qreal zoom);
 
+/** Every node under @a docPt, front-most first, on the same terms as hitTest().
+ *  hitTest() answers this list's first entry.
+ *
+ *  This is what g. 24's "if objects overlap, use the Alt key while clicking
+ *  repeatedly" needs: the whole stack under the pointer, in the order the eye
+ *  sees it, so a click can step to the next one down. */
+QVector<int> hitTestAll(const Doc::Document &d, QPointF docPt, qreal screenTolerance, qreal zoom);
+
 /** Top-level nodes whose world bounds fall inside @a docRect — the marquee. */
 QVector<int> hitTestRect(const Doc::Document &d, const QRectF &docRect);
+
+/** Top-level nodes whose world bounds fall inside @a lasso — g. 26's lasso,
+ *  "for very precise object selection". Enclosure, exactly as the marquee: the
+ *  shape of the region is the only difference between the two gestures. */
+QVector<int> hitTestPath(const Doc::Document &d, const QPainterPath &lasso);
 
 } // namespace Scene

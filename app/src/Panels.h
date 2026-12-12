@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Prefs.h"
+
 #include "doc/Editor.h"
 
 #include <QHash>
@@ -15,6 +17,7 @@ class CanvasView;
 class Editor;
 class PanelHost;
 class StudioDock;
+class QComboBox;
 class QWidget;
 
 // Behaviour for the Studio panels of UI-SPEC §10.3 — Colour, Swatch, Line and
@@ -46,6 +49,14 @@ public:
     /** Show the selection's own values in whichever panels exist. */
     void sync();
 
+    /** Show the *preferences* in whichever panels report one. Separate from
+     *  sync() because that one is about the selection and a preference has
+     *  nothing to do with the selection: the Pressure panel's Tablet input and
+     *  Tilt toggles are §25's own settings, and the Options dialog can change
+     *  them from the other side. The window calls this when it applies
+     *  preferences, so the two cannot disagree. */
+    void syncPreferences();
+
     /** Whether the Colour panel is editing the fill or the line. */
     bool fillActive() const { return m_fillActive; }
 
@@ -70,6 +81,24 @@ public:
     std::function<void()> onPreviewAnimation;
     std::function<void()> onFrameProperties;
     std::function<void()> onSlideProperties;
+    /** §10.3's Style Manager…, from the Styles panel's own menu. The window
+     *  owns it for the same reason it owns the two above: a panel does not open
+     *  a window of its own. */
+    std::function<void()> onStyleManager;
+
+    /** The Pressure panel's two global toggles write §25's preferences, and
+     *  they go out through the window rather than straight to `Prefs` for the
+     *  same reason a panel's commands go through `onMenuCommand`: the window's
+     *  `applyPreferences` saves the file *and* re-applies what a setting
+     *  changes about the running application, and a second copy of that is a
+     *  copy that drifts. */
+    std::function<void(Prefs::Settings)> onApplyPreferences;
+
+    /** g. 53's "you'll be prompted to type a name for the design", and the
+     *  Gallery's Rename. A replaceable seam for the same reason the window's
+     *  file choosers are: a test that drove this for real would stop on a modal
+     *  dialog nobody can answer. Answers an empty string for cancel. */
+    std::function<QString(QString title, QString label, QString initial)> textChooser;
 
 private:
     /** Whichever dock carries @a panel right now, or nullptr. */
@@ -81,9 +110,20 @@ private:
     // The one rule for where a colour goes: the front swatch of the pair, or
     // both when they are linked.
     void applyPaint(const Doc::Paint &p);
+    /** `applyPaint` for a §7.14 bitmap cell, which cannot go through it: the
+     *  pixels have to enter the asset store in the same undo entry as the
+     *  paint (FORMATS §13.13). */
+    void applyBitmapPaint(const Doc::Paint &p);
+    /** The pixels behind a §7.14 bitmap fill, for the swatches that have to
+     *  draw one and no document to resolve it with. Null for every other kind
+     *  of paint, which draws itself. */
+    QImage bitmapPreview(const Doc::Paint &p) const;
     void noteRecent(const QColor &c);
     void rebuildSwatchGrid();
     void rebuildMyPalette();
+    /** Refill the Swatch panel's Palette drop-down for whichever Category
+     *  radio is up: the colour palettes, or §7.14's pattern categories. */
+    void fillSwatchPalettes();
     /** The Styles gallery for the current category and subcategory, built from
      *  the library plus the document's own My Styles. */
     void rebuildStyleGallery();
@@ -93,6 +133,29 @@ private:
     /** The Brushes gallery for the current category and search text — the
      *  built-in library plus the document's own My Brushes. */
     void rebuildBrushGallery();
+    /** The Gallery grid for the current folder, category and search text — the
+     *  built-in library plus the document's own My Designs. */
+    void rebuildDesignGallery();
+    /** Fill a pressure-profile drop-down — `None`, the seven built-ins and the
+     *  document's own My Profiles, each with a preview of its ink. Shared by
+     *  the Line panel's row and the Pressure panel's, and a no-op when the
+     *  list it already shows is the right one, so it can be called from
+     *  sync() without throwing away what the user is looking at. */
+    void fillProfileDrop(QComboBox *box) const;
+    /** Refill the Pressure panel's Profile drop from the library and the
+     *  document's My Profiles, and show @a name's curve on the chart and in
+     *  the Min / Max width spins. */
+    void showProfile(const QString &name);
+    /** The Pressure panel's one way of writing a profile down: into the
+     *  document's My Profiles, under @a def's own name.
+     *
+     *  Which is also how an edit to a *built-in* is kept. A built-in is a row
+     *  in a table in Pressure.cpp and cannot be edited, so dragging its chart
+     *  saves a profile of the same name into the document — and
+     *  `Pressure::resolve` prefers the document's, so the drawing is drawn
+     *  with the edit immediately and Delete profile puts the preset back. One
+     *  undo entry per drag, not one per pixel of it. */
+    void commitProfile(const Doc::PressureDef &def);
     void hint(const QString &text);
     /** Mark a spec label as connected, for inertLabels(). */
     void claim(const QString &panel, const QString &label);
@@ -106,6 +169,14 @@ private:
     bool m_linked = false;
     QString m_swatchCategory = QStringLiteral("Solid");
     QString m_palette = QStringLiteral("Document Palette");
+    /** Which pattern category the Vector swatch gallery is showing. Its own
+     *  field and not `m_palette`, so switching back to Solid returns to the
+     *  palette that was up rather than to a pattern category's name. */
+    QString m_patternCategory = QStringLiteral("Hatch");
+    /** And the same for §7.14's two pixel fills, for the same reason: one
+     *  drop-down, four meanings, each remembering where it was. */
+    QString m_bitmapCategory = QStringLiteral("Paper");
+    QString m_plasmaCategory = QStringLiteral("Cloud");
     QVector<QColor> m_recent;
     QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
     QColor m_picked = QColor(0x3f, 0x8e, 0xf0);
@@ -129,10 +200,20 @@ private:
     // document state.
     QString m_brushCategory = QStringLiteral("Natural Media");
     QString m_brushSearch;
+    QString m_designFolder = QStringLiteral("Clipart");
+    QString m_designCategory;
+    QString m_designSearch;
     int m_rotateStep = 90; // the Arrange panel's Rotate split button
     // The Easing panel's Attribute drop. Panel state: which of the seven
     // attributes the envelope is editing.
     QString m_easingAttribute = QStringLiteral("Position");
+    // The Storyboard panel's Key time. Panel state too: where inside the
+    // current keyframe's segment Key Object plants a key (FORMATS §21.11).
+    int m_keyTime = 0;
+    // Which profile the Pressure panel's chart is editing. Panel state and not
+    // document state: a profile is named by the strokes that use it, and
+    // "the one the panel is showing" is not something the drawing knows.
+    QString m_profileName;
 
     QStringList m_wired;
     QHash<QString, QStringList> m_claimed;

@@ -3,14 +3,17 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Editor.h"
+#include "render/Flood.h"
 #include "render/Handles.h"
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
 #include <QStringList>
+#include <QPixmap>
 #include <QWidget>
 
 class QContextMenuEvent;
+class QMimeData;
 class QMouseEvent;
 class QTabletEvent;
 class QTimer;
@@ -154,6 +157,41 @@ public:
      *  the gesture is live — same reason as setGuidePreview. */
     bool overlayDragActive() const { return m_overlayDrag; }
 
+    /** §8's and §9's **Export overlay** selection: whether an overlay is the
+     *  selected thing, and which one.
+     *
+     *  It is held here and not in the editor's `selection()` because an
+     *  overlay is not a node — it has no id to put in that list, and
+     *  everything that reads it (align, group, delete, style) would then have
+     *  to learn about a member that is not an object. What the two have in
+     *  common is only that one of them is what the context toolbar is about,
+     *  which is why they are **exclusive**: selecting an overlay clears the
+     *  object selection and selecting an object clears the overlay. That is
+     *  what makes the delete key answerable — with both live at once, Delete
+     *  would have had to guess between hiding a region and deleting artwork. */
+    bool overlaySelected() const { return m_overlaySel; }
+    Editor::OverlayKind selectedOverlay() const { return m_overlaySelKind; }
+    /** Select @a kind, which turns it on if it was off: a selection you cannot
+     *  see is the one state this must not get into. Clears the objects. */
+    void selectOverlay(Editor::OverlayKind kind);
+    void clearOverlaySelection();
+
+    /** g. 166's Make Bitmap Fill and Make Vector Fill, over the selected
+     *  overlay's region: the area becomes a fill in the document's own library
+     *  and the active Fill swatch, so the next object drawn wears it.
+     *
+     *  Here rather than in the window because both of §8's and §9's paths into
+     *  it need it, and because the *active* swatch is the canvas's (FORMATS
+     *  §34.3). @returns false when there was nothing to make a fill out of.
+     */
+    bool makeBitmapFillFromOverlay();
+    bool makeVectorFillFromOverlay();
+
+    /** §8's Export and §9's Export button: the window's `Export ▸ Picture…`,
+     *  because a dialog belongs to the window. A seam rather than a signal for
+     *  the same reason `onHint` is one — the test sets it to count the asks. */
+    std::function<void()> onExportOverlay;
+
     /** Where a guide dragged to @a docPt should actually land, on its own axis
      *  only — a vertical guide has no y to catch on. One definition, because
      *  the window asks it for a guide coming off a ruler and the canvas asks
@@ -226,6 +264,20 @@ public:
     /** The mean pressure of the stroke in progress, or -1 when none has been
      *  reported — which is what a mouse looks like. */
     qreal penPressure() const;
+
+    /** Pen tilt for the stroke being drawn, 0 upright and 1 laid right over —
+     *  §G's Pressure panel Tilt toggle, and the one thing in that box that had
+     *  nothing behind it.
+     *
+     *  Accumulated and applied exactly as the pressure is, and for the same
+     *  reason: one width per path means the stroke keeps the *mean* lean over
+     *  its own samples. Set from tabletEvent() for a real pen, and directly by
+     *  the test, which cannot manufacture a tablet device. Whether it does
+     *  anything is `Prefs::Settings::tilt`, which is the panel's toggle. */
+    void setPenTilt(qreal tilt);
+    /** The mean tilt of the stroke in progress, or -1 when none has been
+     *  reported — a mouse, and also a pen that reports no tilt at all. */
+    qreal penTilt() const;
     void setFillPaint(const Doc::Paint &p);
     void setStrokeStyle(const Doc::Stroke &s);
 
@@ -357,6 +409,70 @@ public:
      *  implementation either way. */
     void runObjectBarCommand(const QString &label, Qt::KeyboardModifiers mods = {});
 
+    // --------------------------------------------------------- the flood ---
+
+    /** §7.13's settings, as the Flood tool's own — the same division the shape
+     *  tools draw between the row's fill colour and the selection: these decide
+     *  what the *next* click floods, and the shape it makes is an ordinary
+     *  object from the moment it exists. */
+    void setFloodOptions(const Flood::Options &o) { m_flood = o; }
+    Flood::Options floodOptions() const { return m_flood; }
+
+    /** One flood at @a docPoint with the current settings and the current Fill
+     *  swatch: the new object's id, or 0 when there was nothing to flood there.
+     *
+     *  Public because the row's own Clean Curves and the test both need to
+     *  flood without manufacturing a mouse event, and because a click is the
+     *  only caller that should have to know where the pointer was. */
+    int floodAt(QPointF docPoint);
+
+    // ----------------------------------------- §B's two drawing tools ---
+
+    /** §7.25's and §7.26's settings, held the way the Flood tool's are and for
+     *  the same reason: they decide what the *next* gesture will make, and what
+     *  it makes is an ordinary object from the moment it exists. The two
+     *  records' pins are ignored here — the gesture supplies those. */
+    void setDimensionOptions(const Doc::Dimension &o) { m_dimOptions = o; }
+    Doc::Dimension dimensionOptions() const { return m_dimOptions; }
+    void setConnectorOptions(const Doc::Connector &o) { m_connOptions = o; }
+    Doc::Connector connectorOptions() const { return m_connOptions; }
+
+    /** §7.26 #10: whether the connection-point overlay is drawn. Only ever
+     *  visible under the two tools that can use one — a page of boxes covered
+     *  in dots under the Pointer would be chrome nobody asked for. */
+    void setShowConnectionPoints(bool on);
+    bool showConnectionPoints() const { return m_showPorts; }
+
+    /** The pin a press at @a docPoint means: the connection point within reach
+     *  of it, or a free pin at the point itself.
+     *
+     *  This is the whole of "snapping to connection points" — a port inside the
+     *  snap radius wins over the bare coordinate, and the pin that comes back
+     *  carries the *object*, so the thing it is attached to is decided by the
+     *  same reach that drew the highlight under the pointer. Public so the two
+     *  tools can be driven without manufacturing a mouse event. */
+    Doc::Pin pinAt(QPointF docPoint) const;
+
+    /** The dimension line's second stage, g. 50's third point: after the span
+     *  drag is let go the tool is *armed*, the pointer sets the offset live, and
+     *  the next click commits. True while that is going on. Esc gives up.
+     *
+     *  A stage rather than a drag because the guide's gesture has three points
+     *  and a mouse has two ends — and because the offset is the one part of a
+     *  dimension line a person adjusts by eye against the artwork, which they
+     *  cannot do while holding the button that fixed the span. */
+    bool dimensionArmed() const { return m_dimArmed; }
+
+    /** What a dimension gesture in progress currently measures, written as its
+     *  label would be — §7.25's live readout, and what the scope's "measure
+     *  readout" asks for. Empty when no gesture is in progress. */
+    QString measureReadout() const;
+
+    /** §7.13 #9's Clean Curves. The flood's Feature Size *is* the tolerance, so
+     *  the button has no second dial — and the command underneath it is the
+     *  Node tool's own `nodeClean`, not a second simplifier. */
+    void floodClean();
+
     // --------------------------------------------------------- the blend ---
 
     /** §7.21's settings, as the Blend tool's defaults — what the *next* blend
@@ -404,8 +520,20 @@ public:
     std::function<void()> onResized;
     std::function<void(QString)> onHint;
 
+    /** Runs g. 53's drag out of the canvas. A replaceable seam for the same
+     *  reason the window's file choosers are: `QDrag::exec` enters the
+     *  platform's own drag loop and only a real pointer can end it, so a test
+     *  that drove the gesture for real would stop there and never come back.
+     *  Takes ownership of the data, exactly as `QDrag::setMimeData` does. */
+    std::function<void(QMimeData *, QPixmap)> dragRunner;
+
 Q_SIGNALS:
     void zoomChanged(qreal zoom);
+    /** The §8 row has to swap when an overlay becomes the selected thing, and
+     *  `Editor::selectionChanged` cannot say so — the overlay is not in the
+     *  editor's selection at all. Emitted whenever `overlaySelected()` or
+     *  which overlay it is changes. */
+    void overlaySelectionChanged();
 
 protected:
     /** Only for QEvent::ShortcutOverride — see the implementation. */
@@ -420,6 +548,12 @@ protected:
     void keyReleaseEvent(QKeyEvent *e) override;
     void leaveEvent(QEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
+    /** g. 52's "drag any preset design directly onto the page". The payload is
+     *  a design's *name*, resolved here against the library and the document —
+     *  so what lands is what the gallery is showing (FORMATS §36.2). */
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragMoveEvent(QDragMoveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
     /** Records the pressure and hands the event on: Qt then synthesises the
      *  mouse press/move/release this widget already handles, so there is one
      *  drawing path rather than a second one for pens. */
@@ -428,11 +562,15 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend, Brush
+        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector
     };
     enum class Drag {
         None,
         Marquee,
+        /** g. 26's lasso — Alt held with a selection tool, dragged round the
+         *  objects. The marquee's rule with a drawn region instead of a
+         *  rectangle, "for very precise object selection". */
+        Lasso,
         Move,
         Scale,
         Rotate,
@@ -461,7 +599,15 @@ private:
          *  its eight handles. One undo entry per gesture, for the same reason
          *  and by the same means as GuideMove. */
         OverlayMove,
-        OverlayScale
+        OverlayScale,
+        /** §7.25: g. 50's first stage — the drag that says *what is being
+         *  measured*. The offset the dimension line is drawn at is the second
+         *  stage and is not a drag at all (see `m_dimArmed`). */
+        DimensionSpan,
+        /** §7.26: from the connection point under the press to the one under
+         *  the release. Structurally §7.21's BlendTo, and deliberately so —
+         *  "drag from one object to another" is one gesture with two readings. */
+        ConnectorTo
     };
 
 
@@ -518,6 +664,11 @@ private:
     void moveCaret(int to, bool extend);
     /** A new text object at @a doc, in the current text format. */
     int createTextAt(QPointF docPt, const QRectF &frame);
+    /** The text object already flowing inside @a shapeId, or 0. */
+    int shapeTextIn(int shapeId) const;
+    /** A new shape-text object poured into @a shapeId, which keeps its own
+     *  fill, stroke and nodes (p. 61, FORMATS §15.8). */
+    int createShapeTextIn(int shapeId);
 
     /** Place the next pending picture into @a box, or at its natural size when
      *  the box is a click rather than a drag. Consumes the list's head. */
@@ -527,6 +678,11 @@ private:
     void finishPen(bool close);
     void hint(const QString &text);
     void updateCursorShape(QPointF pos);
+
+    /** m_lasso as a closed region in document space. Closed by the path rather
+     *  than by the user: a lasso you had to finish on the point you started is
+     *  a lasso nobody can draw. */
+    QPainterPath lassoPath() const;
 
     /** Local-space points of a line or path node, for the node tool. */
     QVector<QPointF> editPoints(const Doc::Node &n) const;
@@ -562,7 +718,13 @@ private:
     int m_guideDragged = 0;
     /** §4 item 18's drag, held here until the release for the same reason the
      *  guide's is: one gesture, one undo entry, with the right text on it. */
+    /** What a fill made from the selected overlay is called: its Export Name,
+     *  or a numbered one when nobody has typed one. */
+    QString overlayFillName() const;
+
     bool m_overlayDrag = false;
+    bool m_overlaySel = false;
+    Editor::OverlayKind m_overlaySelKind = Editor::OverlayKind::Export;
     Editor::OverlayKind m_overlayKind = Editor::OverlayKind::Export;
     Handles::Kind m_overlayHandle = Handles::Kind::None;
     QRectF m_overlayLive;   // document pixels, as the drag currently has it
@@ -577,7 +739,22 @@ private:
     Mode m_mode = Mode::Select;
     QString m_shapeId;
 
+    /** g. 53's "drag the object from the page and drop it onto the gallery":
+     *  a Move drag that leaves the canvas hands itself to a QDrag.
+     *
+     *  Carries nothing, because the selection it came from is still the
+     *  selection — an in-process drag of a document's own objects does not need
+     *  a wire format, and inventing one would be a second thing to keep in step
+     *  with the file (FORMATS §36.2). What it does need is to put the objects
+     *  *back*: a drop into the gallery is a copy, so the partial move is undone
+     *  on the way out, which one `undo()` does exactly because a whole gesture
+     *  is one entry (§24.2). */
+    void handOffToDrag();
+
     Drag m_drag = Drag::None;
+    /** The undo stack's depth when the current gesture began, so handing off
+     *  can tell a drag that has moved something from one that has not. */
+    int m_gestureUndoIndex = -1;
     QPointF m_pressPos;
     QPointF m_pressDoc;
     QPointF m_lastPos;
@@ -586,12 +763,26 @@ private:
     Handles::Kind m_handle = Handles::Kind::None;
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
+    /** g. 26's lasso, in **document** space — the same choice m_freehand makes,
+     *  so a lasso drawn while the view is scrolled by the autoscroll still
+     *  encloses what it was drawn round. */
+    QVector<QPointF> m_lasso;
     qreal m_smoothness = 50; // the Pencil's Smoothness slider
     QString m_brush;         // §7.16: the Brush tool's brush, set on first use
     qreal m_brushWidth = 8 * 96.0 / 72.0; // §7.16 #4's default, 8pt in document px
     qreal m_brushOpacity = 1.0;           // §7.16 #5, 0–1
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
+    Flood::Options m_flood;  // the Flood tool's settings; see setFloodOptions
     int m_blendFrom = 0;     // the object a blend drag started on
+
+    // §B. The two records hold everything but the pins; the gesture holds those.
+    Doc::Dimension m_dimOptions;
+    Doc::Connector m_connOptions;
+    bool m_showPorts = true;  // §7.26 #10
+    Doc::Pin m_connFrom;      // the connection point a connector drag started at
+    Doc::Pin m_dimA, m_dimB;  // the span of the dimension being placed
+    bool m_dimArmed = false;  // the offset stage is running — see dimensionArmed()
+    qreal m_dimOffset = 0;    // the offset the pointer is currently proposing
     int m_warpNode = 0;      // §H: the object whose warp is being dragged
     int m_warpIndex = -1;    // which control point, or 0 for the orbit grip
     QPointF m_warpFrom;      // the angles the orbit drag started from
@@ -647,4 +838,7 @@ private:
     // §K's tablet pressure, accumulated over the stroke being drawn.
     qreal m_pressureSum = 0;
     int m_pressureCount = 0;
+    // And §G's tilt, accumulated the same way.
+    qreal m_tiltSum = 0;
+    int m_tiltCount = 0;
 };

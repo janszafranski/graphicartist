@@ -126,33 +126,64 @@ class FilterStudio : public Studio
     Q_OBJECT
 public:
     FilterStudio(const QImage &source, const QVector<Doc::Filter> &stack,
-                 const QVector<QImage> &others, QWidget *parent = nullptr);
+                 const QVector<Doc::CloneDab> &clone, const QVector<QImage> &others,
+                 QWidget *parent = nullptr);
 
     QVector<Doc::Filter> stack() const { return m_stack; }
 
-    /** The retouched pixels, or a null image when no retouch tool was used.
-     *  Retouching *is* destructive — it edits pixels, not a description of an
-     *  edit — so it is answered separately and the caller decides whether to
-     *  replace the source with it. */
-    QImage retouched() const;
+    /** The clone brush's dabs, the ones it was opened with included.
+     *
+     *  Dabs and not pixels, which is what makes the clone brush re-editable
+     *  after a reopen — the reason is on `Doc::CloneDab`. It is why this studio
+     *  still touches nothing destructively despite carrying g. 121's one
+     *  genuinely destructive-looking tool. */
+    QVector<Doc::CloneDab> cloneDabs() const { return m_clone; }
 
     /** Exposed for the test. */
     void addFilter(const QString &id);
     void removeCurrentFilter();
     void setTrialZone(bool on);
     QVector<Doc::Filter> stackForPreview() const { return m_stack; }
+    /** The tool column is the frame's, but which retouch tool is up decides
+     *  what the workspace and the footer do here, so a test has to be able to
+     *  pick one. */
+    using Studio::setCurrentTool;
+
+    /** Where the clone brush lifts from, in source-image pixels. Ctrl+click,
+     *  or a right-click, on the workspace does this. */
+    void setCloneSource(QPointF imagePoint);
+    QPointF cloneSource() const { return m_cloneSource; }
+    /** Lay one dab down at @a imagePoint. The first dab of a stroke fixes the
+     *  offset between the brush and its source, and the rest of the stroke
+     *  keeps it — which is what makes a clone stroke copy a *region* rather
+     *  than smear one disc. Does nothing until a source has been set. */
+    void cloneDabAt(QPointF imagePoint);
+    /** End the stroke, so the next one takes its offset afresh. */
+    void endCloneStroke() { m_strokeFrom = QPointF(-1, -1); }
 
 private:
     class Canvas;
     void refreshStackList();
     void refreshPreview();
     void rebuildFilterList(const QString &group);
+    /** The footer line: the stack, the clone, and which of g. 121's three
+     *  retouch tools actually does something. */
+    void refreshNote();
 
     Canvas *m_canvas = nullptr;
     QListWidget *m_stackList = nullptr;
     QListWidget *m_choices = nullptr;
     QVBoxLayout *m_params = nullptr;
+    QSlider *m_cloneSize = nullptr;
+    QSlider *m_cloneOpacity = nullptr;
     QVector<Doc::Filter> m_stack;
+    QVector<Doc::CloneDab> m_clone;
+    /** Negative until a source is picked — the same "outside the image"
+     *  sentinel the workspace's own `imageAt()` answers, rather than a second
+     *  boolean to keep in step with it. */
+    QPointF m_cloneSource = QPointF(-1, -1);
+    /** The first dab of the stroke in progress, negative between strokes. */
+    QPointF m_strokeFrom = QPointF(-1, -1);
     QVector<QImage> m_others;
     QStringList m_favourites;
 };

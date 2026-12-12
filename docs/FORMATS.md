@@ -275,6 +275,14 @@ transform is unchanged.
 - Ids round-trip, so export → import keeps object identity.
 - `x`/`y` fold into the element's `transform`, keeping local geometry at the
   origin — the same convention the scene graph uses.
+- §H's **warp** has no SVG form: there is neither a projective `transform` nor
+  a patch in SVG 1.1. A warped outline therefore goes out as the polyline the
+  warp produced, which is already the whole of what it is (§29.5); a warped
+  **group** goes out as a `<g>` of children already mapped (§29.10); and a
+  warped **picture** goes out as its warped pixels at 2× document resolution,
+  with the resolution named in the warnings (§29.11). Degradation in one
+  direction only — the file shows what was on screen, and what it cannot carry
+  is the re-editable warp behind it.
 
 ### Import
 
@@ -334,6 +342,39 @@ otherwise.
 
 Pixel hit-testing was the alternative: it needs a second surface, a read-back
 per click, and it has no answer at all for an object parked off-screen.
+
+### 6.1 The five ways to select, and the one list behind three of them
+
+`Scene::hitTest` answers the front-most node under a point; `hitTestAll`
+answers the whole pile under it, front-most first, on the same terms. The
+second exists for g. 24's "if objects overlap, use the Alt key while clicking
+repeatedly until the desired item is selected": the pointer click steps one
+place down the pile and **wraps at the back**, because a click too many should
+be another lap rather than a dead end.
+
+`hitTestRect` is the marquee and `hitTestPath` is g. 26's lasso — Alt held and
+dragged, "for very precise object selection". They share a walk and differ only
+in the shape of the region, and both demand **enclosure rather than contact**:
+a region that grabbed everything it brushed past would be unusable in a dense
+drawing. A lasso closes itself, because one you had to finish on the point you
+started is one nobody can draw. Both start in a gap, since a drag that starts
+on an object moves it — the lasso inherits that restriction from the marquee
+rather than inventing a way round it.
+
+The three menu commands — Edit ▸ Select All, Invert Selection and Select by
+Type ▸ — are three readings of one list, `Editor::selectableIds`: the members
+of the group being edited when there is one, and otherwise the top-level
+objects of every visible, unlocked layer. One list is what makes g. 24's
+"select inside groups" true of all three at once. Inside a group its members
+*are* the page as far as selecting goes, so Ctrl+A cannot become a way of
+leaving a group by accident, and inverting a by-type selection gives exactly
+the rest of what you can reach rather than something adjacent to it.
+
+Select by Type ▸'s rows are generated from `Doc::NodeType` in one table that
+both the menu items and their handlers come off (`selectByTypeRows` in
+`MainWindow.cpp`), which is why UI-SPEC §3 leaves the submenu's members open:
+a list in the spec would be a second place to keep in step with the enum, and
+the day a type was added it would be the stale one.
 
 ---
 
@@ -579,8 +620,7 @@ transformed outlines have no shared local space. Conventions:
 - operands are taken **bottom to top**; the result takes the bottom-most
   one's fill, stroke and opacity, and its place in the stack;
 - Subtract keeps the bottom object and removes everything above it;
-- Exclude is the symmetric difference, composed from two subtractions
-  because Qt has no xor;
+- Exclude is the symmetric difference, and it is **not a fold** — see below;
 - Divide is defined for a pair and yields three objects — the overlap and
   both differences;
 - the result carries **baked** world geometry under the identity transform.
@@ -590,6 +630,25 @@ transformed outlines have no shared local space. Conventions:
 `Arrange ▸ Combine` is the cheap relative: it makes one even-odd path out of
 the operands' subpaths with no clipping computed, so overlaps punch holes.
 `Arrange ▸ Split` is its inverse, one object per subpath.
+
+**Exclude says what it means rather than folding.** Qt has no xor, so the
+obvious shape is `acc = acc - p + (p - acc)` down the list — three clips per
+operand, each on an accumulator that is getting more fragmented as it goes. On
+JAN-129's own acceptance case (fifty overlapping ellipses, budget 200ms) that
+took **2,473ms**, twelve times over.
+
+The symmetric difference of *n* regions is the set of points covered an **odd**
+number of times, which is exactly what an even-odd fill of all the outlines
+together means. So the outlines go into one even-odd path and the clipper is
+asked once, through `QPainterPath::simplified()`, for real outlines. The same
+case now runs in **46ms**, and the two-square areas the engine test pins have
+not moved — it is the same region computed the direct way rather than an
+approximation of it.
+
+`EngineTest::fiftyOverlappingShapesCombineInsideTheBudget` measures all five
+operations and prints every number whether it passes or not, so the next one to
+drift says so with a figure. Add is ~26ms, Subtract, Intersect and Divide are
+single-digit, and Exclude is the expensive one even now.
 
 **Soft spot (§10).** Qt's path clipper flattens curves to line segments, so a
 boolean between two curved shapes returns a polygonal approximation of the
@@ -711,13 +770,42 @@ differs from the default, so an unchanged document's bytes are unchanged.
 
 ```jsonc
 "fill": {
-  "kind": "linear",            // none | solid | linear | radial | elliptical | conical
+  // none | solid | pattern | bitmap | plasma | linear | radial | elliptical | conical
+  "kind": "linear",
   "colour": "#3f8ef0",         // a gradient still writes one: see below
   "alpha": 0.9,
   "stops": [{ "at": 0, "colour": "#3f8ef0" },
             { "at": 1, "colour": "#f09e3f", "alpha": 0.25 }],
   "from": [0.2, 0.3],
-  "to":   [0.85, 0.65]
+  "to":   [0.85, 0.65],
+  // kind "pattern" only — §7.14's Vector fill, §13.11. The tile travels with
+  // the paint, so this is the whole definition and not a reference.
+  "pattern": {
+    "name": "Running Bond", "category": "Brick",
+    "tile": [32, 16],
+    "scale": 1.75, "spacing": 1.25, "rotation": 30,
+    "ink": "#ff204080", "paper": "#fff0e8d0",
+    "elements": [{ "commands": [ ... ], "stroked": true, "width": 1 },
+                 { "commands": [ ... ], "paper": true, "evenOdd": true }]
+  },
+  // kind "bitmap" only — §13.13. A *reference*: the pixels are their own zip
+  // entry in the asset store, exactly as an embedded picture's are. `pixels`
+  // and `dpi` are written as well so the tile's extent is readable without
+  // decoding anything.
+  "bitmap": {
+    "name": "Granite", "category": "Stone",
+    "asset": "a1b2c3d4e5f6.png",
+    "pixels": [128, 128], "dpi": 96,
+    "scale": 1.5, "rotation": -30
+  },
+  // kind "plasma" only — §13.14. The whole field, because a seed and five
+  // numbers *is* the whole field. The colours are not here: they are the
+  // paint's own `stops` above, which is the one decision this type rests on.
+  "plasma": {
+    "name": "Ember", "category": "Fire",
+    "seed": 15814656, "tile": [180, 180],
+    "scale": 1.25, "octaves": 5, "roughness": 0.6, "ridged": true
+  }
 },
 "stroke": {
   "paint": { ... }, "width": 2,
@@ -734,7 +822,10 @@ Two §4 rules carry through:
   fails.
 - An unknown `kind`, arrowhead or alignment reads as the default rather than
   refusing the file. A gradient that arrives with fewer than two stops is not a
-  gradient and degrades to the solid it already carries.
+  gradient and degrades to the solid it already carries; a pattern with no
+  elements is not a pattern; a bitmap with no asset key is not a bitmap; a
+  plasma with fewer than two stops has nothing to colour its field. All four
+  fall back to `colour`, which is why every one of them writes one.
 
 ### 13.9 SVG, coming in
 
@@ -755,10 +846,343 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-Bitmap, plasma and vector pattern fills; the brush engine behind Line Style's
-Double, Calligraphic, Brush Stroke and Edge Effect; blend modes (the document
-model has no blend field, so the Colour panel's drop-down is inert and says
-so); graphic styles; pressure profiles.
+Line Style's **Double**, which is two parallel strokes and not one brushed one,
+and **blend modes** (the document model has no blend field, so the Colour
+panel's drop-down is inert and says so).
+
+Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
+Edge Effect, graphic styles and pressure profiles have all since landed, and so
+now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
+pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
+were the third name on this list and the last of §D's brush box, are in as well:
+they stamp a bitmap, and §30.10 is where that exception lives and why. The
+**Flood tool** has landed too — §13.15, the one thing in this section that works
+on pixels because a crossing of two curves gives it nothing else to work on.
+§7.14's fill-type list is complete apart from Square, Three Colour, Four Colour
+and Mesh, which are gradient *shapes* rather than fill types and are still a
+stated gap on the row.
+
+The **Transparency tool** is still not in, and it is the only tool §D owns that
+is not: a transparency *gradient* is in and is the same object as a colour one
+(§13.2), so what is missing is the on-canvas gesture that aims one, not the
+model behind it.
+
+### 13.11 A pattern fill carries its tile, a brush stroke carries a name
+
+§7.14's Vector fill type is `Paint::Kind::Pattern`, and the tile it paints is
+**in the paint** (`Doc::Pattern`): a tile extent in tile units, a list of
+`Doc::PatternElement` paths, and §7.14 #8–#11's `scale`, `spacing`, `rotation`,
+`ink` and `paper`.
+
+That is the opposite arrangement from §30's brushes, where `Stroke::brush` is a
+name the library resolves — and the reason is the four knobs. A brush
+definition is shared by every stroke drawn with it and wanted one home; a
+pattern is recoloured, scaled, spaced and rotated *per object*, so a shared
+definition would have been copied on the first edit anyway. Carrying it has
+three consequences worth stating:
+
+- `Paint::brush()` can render a pattern with **nothing else in hand**. The
+  canvas, the swatch grid, the PNG export, the printer and the page thumbnails
+  needed no pattern-specific code at all; `Patterns` is where a tile is copied
+  *from*, and nothing in the renderer asks it anything.
+- A drawing opened by a build whose library has moved on still paints exactly
+  as it was saved. There is no unresolved-name fallback because there is no
+  name to resolve — `Pattern::name` is a label for the panel, like
+  `Node::style`.
+- `Document::patterns` (the Swatch panel's My Patterns) is therefore a
+  *convenience* rather than load-bearing, which is the one place it differs
+  from My Brushes: a file that arrived without it would still be correct, you
+  just could not reach for the tile again from the panel.
+
+Four more rules the implementation rests on:
+
+**Two colours, never more.** A pattern element is painted with the fill's `ink`
+or its `paper` and carries no colour of its own. That is what makes #11's
+Recolour a two-swatch control instead of a palette editor, and it is why
+`Patterns::fromNodes` — g. 106's "patterns from drawn shapes" — is a stated
+*reduction*: the shapes' own colours are dropped and their outlines kept.
+
+**The pitch is `scale` then `spacing`.** `scale` grows the ink and the tile
+together; `spacing` grows only the gap, so a dot screen at 400% spacing is the
+same dot further apart. The content is drawn at its scaled size and centred in
+whatever room the pitch leaves it. Both are clamped to 0.01–10 on the way in,
+so no file can ask for a tile the size of the page.
+
+**The tile is drawn with its eight neighbours.** Geometry that crosses an edge
+has to arrive back on the other side or a 45° hatch exports as a row of dashes.
+Both the raster tile (`Pattern::image`) and the SVG `<pattern>` do this, and
+for the same reason — `<pattern>` clips its content to the tile exactly as an
+image tile does.
+
+**The anchor is the object's local origin, not its bounding box.** A
+box-anchored pattern would slide under the artwork every time a node was
+reshaped, and it would have forced one `<pattern>` element per object in the
+SVG. Anchored at the origin, the node's own transform carries the pattern with
+it for free. `Paint::brush`'s `bounds` argument is unused for a pattern for
+that reason.
+
+### 13.12 A texture at any zoom, and in every export
+
+`Paint::brush()` takes a second argument, `pixelsPerUnit`, and **two of the
+three textured fills read it**: a pattern's tile and a plasma's field are
+rendered at the resolution they are about to be drawn at, a gradient is
+resolution-free, and a *bitmap* has a resolution of its own that the painter's
+matrix scales rather than one this application picks. The renderer takes the
+number off the painter's own matrix rather than being told what it is drawing
+for, so the canvas at 800%, the PNG export at 300dpi, the printer and a 60px
+page thumbnail each get the right tile without the scene walk knowing the
+difference. Both rendered tiles are clamped to 4096px a side — past that they
+stop getting crisper and start costing megabytes.
+
+A third argument, `const Document *`, is **only** read by a bitmap fill, whose
+pixels are in the asset store (§13.13). It defaults to `nullptr` and a bitmap
+degrades to its fallback colour without one, which is what every caller holding
+a paint and no drawing gets: an 18px swatch cell, a gallery thumbnail, the
+Line/Fill swatch pair. Those three are handed a *preview image* instead, which
+is why `PaintGrid::setPaints` takes one per cell.
+
+What each format does with each of the three:
+
+| Format | Vector pattern | Bitmap | Plasma |
+| --- | --- | --- | --- |
+| `.jai` | the whole tile and all four knobs — **no loss** | the asset key, the pixel size, the dpi and both knobs; the pixels are their own zip entry — **no loss** | the seed, the tile, the octaves, the roughness, the ridge flag and the ramp — **no loss** |
+| PNG / TIFF / print / PDF | re-rendered at the output resolution — **no loss** | the pixels, scaled by the output matrix — **no loss beyond the source's own** | re-evaluated at the output resolution — **no loss** |
+| SVG | one `<pattern>` of **vector** paths at the origin, rotation as `patternTransform` — **no loss** | one `<pattern>` holding one `<image>` of the pixels as a PNG data URI, plus `data-bitmap-*` — **no loss** | one `<pattern>` holding one `<image>` of the field at **2× document resolution**, plus `data-plasma-*` — **no loss reopening here; a raster to anyone else, and the writer warns** |
+| EPS | the ink colour, with a warning — **the tile** | the fallback colour, with a warning — **the pixels** | the first colour of the ramp, with a warning — **the field** |
+
+The SVG column is the one worth spelling out, because "exports faithfully to
+SVG" was the acceptance test, and the three answers are not the same answer.
+
+A **pattern** is geometry and not a rasterised tile, so it is as crisp as the
+canvas at any size. One def serves every object wearing the same pattern at the
+same settings, which is what the pattern key in `Svg.cpp` collapses, and our
+own `data-pattern-*` note is what lets the reader rebuild the tile exactly,
+inverting the same `placed()` matrix the writer applied. A `<pattern>`
+**another editor wrote** has no tile, scale or two colours to recover, so the
+objects using it are left unfilled and a warning names the element — the same
+answer `gradientUnits="userSpaceOnUse"` gets in §13.9, and for the same reason:
+a wrong-looking fill is worse than a stated gap.
+
+A **bitmap** is pixels in both places, so `<pattern>` + `<image>` loses nothing
+at all. The data URI is a PNG, as it is for a picture node (§16.7), and
+`preserveAspectRatio="none"` is honest rather than a stretch: the tile's extent
+*is* the pixels at their own dpi, so the frame and the image agree by
+construction.
+
+A **plasma** is the one export in this file that is pixels **by nature rather
+than by compromise**, and that distinction is the whole reason it is allowed to
+be a raster at all. A conical gradient written as a linear one is an
+approximation of something SVG could nearly express; a plasma has *no* vector
+form — it is a noise field and not an outline — so there is nothing SVG could
+be handed that would be more faithful than its own pixels. It therefore goes
+out as an `<image>` and **not** as a gradient that would look wrong, and the
+writer says so in the warnings, because a reader of this table should not have
+to infer that "SVG: no loss" means something weaker here than it does one row
+up. For *us* it is lossless: `data-plasma-*` carries the seed and the five
+numbers, so our own reader rebuilds the field and re-renders it at any zoom and
+never looks at the image we wrote for everyone else. The ramp rides in one
+`data-plasma-stops` attribute rather than as `<stop>` children, because a
+`<stop>` is only legal inside a gradient element and a file that fails
+validation to carry something only this reader reads is a bad trade.
+
+EPS is a gap in all three columns rather than a decision in principle:
+PostScript Level 2 has tiling patterns (`PatternType 1`) and image operators
+that could carry the first two, and this writer emits neither. Each kind says
+which of the three it is, because "a pattern fill was written as a colour" and
+"a plasma field was written as a colour" are two different pieces of news.
+
+### 13.13 A bitmap fill references its pixels, and a pattern carries its tile
+
+§7.14's Bitmap fill type is `Paint::Kind::Bitmap`, and it is the **opposite**
+arrangement from §13.11's pattern: `Doc::Bitmap` is a key into
+`Document::assets` plus §7.14 #8's Scale and #10's Rotation, where a pattern
+carries its whole tile in the paint.
+
+That looks like an inconsistency and is the same rule applied twice. §13.11's
+reason for carrying a tile was *the knobs*: a shared pattern definition would
+have been copied on the first edit anyway, because every one of a pattern's
+four knobs rewrites the thing being carried — #11's Recolour literally
+reinterprets the tile's own geometry, element by element. **A Scale knob does
+not rewrite a photograph.** So a bitmap splits where it already wants to:
+
+- The **pixels** are big, shareable and already content-addressed for picture
+  nodes (§16.2), so they go where picture pixels go. A photograph used as a
+  picture *and* as a fill is one asset and one decode. Placing the same texture
+  on twenty objects stores it once.
+- The **knobs** are small and per object, so they go in the paint.
+
+This section has since been asked the same question a third time, by §7.16's
+photo brushes, and the answer did not change: `BrushDef::photo` is a
+`Doc::Bitmap` and a brush references its pixels out of the same store under the
+same content addressing. That is deliberately *not* a second answer — see
+§30.10, which states what the reuse costs.
+
+Three consequences, stated rather than discovered:
+
+- `Paint::brush()` gained a `const Document *`. That is a real cost and it is
+  the one §13.11 was avoiding — but it is the shape `Raster::source(d, pic)`
+  and `Scene::paintedBounds(n, d)` already have, it defaults to `nullptr`, and
+  without it a bitmap paints its fallback colour rather than nothing. No
+  existing caller had to change.
+- A widget cannot resolve one. The swatch cells, the gallery and the Line/Fill
+  pair take a preview image (§13.12), and the **gallery's cells have no asset
+  at all** until one is picked: `Textures::builtIn()` hands out *generators*,
+  and the pixels are encoded and stored at the moment a fill is applied.
+  `Editor::setFillBitmap` does both halves in one undo entry, because a paint
+  naming an asset the document has not got draws grey.
+- `Document::collectAssets()` had to learn about fills, and about fills reached
+  through a **style**: My Styles can set a bitmap fill, and an asset kept alive
+  only by a style nothing is wearing would otherwise be dropped on the next
+  save.
+
+Two more rules the implementation rests on:
+
+**The anchor is the object's local origin**, exactly as for a pattern and for
+the same three reasons (§13.11): the node's transform carries the fill for
+free, reshaping a node does not slide the texture under the artwork, and the
+SVG is one `<pattern>` at the origin rather than one per object. `bounds` is
+unused by all three textured kinds.
+
+**The extent is readable without decoding.** `pixelSize` and `dpi` are stored
+even though the asset holds both, so `Bitmap::pitch()`, the `.jai` writer and
+the SVG writer all work from a paint alone. Scale 100% means the pixels at
+their own dpi — the same thing "insert at 100%" means for a photograph
+(`Raster::naturalSize`), which is the only reading under which a photo used as
+a picture and as a fill are the same size.
+
+**The gallery is generators, not artwork.** Twelve procedural textures in four
+families (Paper, Fabric, Stone, Metal), written in `Textures.cpp`, every one of
+them ours — so `docs/THIRD-PARTY.md` gains nothing, because a generator is code
+and not a bitmap somebody else drew (`docs/CLEAN-ROOM.md`). The fifth category,
+**Document**, is computed from the drawing: every bitmap fill already in it,
+then every embedded picture's pixels. That last one is the design paying for
+itself — a photograph on the page is a fill you can reach for, with no second
+copy of the bytes.
+
+### 13.14 A plasma is a seed, and its colours are stops
+
+§7.14's Plasma fill type is `Paint::Kind::Plasma`, and `Doc::Plasma` is a seed,
+a tile extent, an octave count, a roughness, a ridge flag and §7.14 #8's Scale.
+That is the entire field. Two rules carry it.
+
+**Deterministic from `seed`.** The same rule `Doc::BrushDef::seed` follows
+(§30.3) and for the same reason: a fill that re-rolled on repaint would be a
+flicker and not a texture. `Plasma::at` is value noise summed over octaves on
+2, 4, 8… lattices, each one hashed from the seed and the cell — there is no
+generator state to carry, so the same cell answers the same value whoever asks
+and in whatever order.
+
+**Periodic.** Every lattice wraps, so the field is periodic in both directions
+across the tile and one `QBrush` paints it — exactly as a pattern's tile is
+painted. The alternative, a per-object render, would have needed its own copy
+in the canvas, the printer, the PNG writer and the SVG writer, and would have
+had nothing to anchor to when the object was reshaped.
+
+**The colours are `Paint::stops`, not a list of this type's own.** A plasma
+*is* a ramp that a noise field indexes, so the file format's `stops` array,
+`rampStops()`, the stop machinery and everything that already edits a
+gradient's colours all mean the right thing with nothing to keep in step — the
+same decision §13.2 made about transparency, and the reason `isGradient()` has
+to be "position in the `Kind` list" rather than "has stops". `Paint::Kind` puts
+Pattern, Bitmap and Plasma *below* `Linear` for exactly that: a plasma carries
+stops and is not a ramp.
+
+#8's Scale applies; **#10's Rotation does not**, because the spec's own Notes
+cell says bitmap and vector only — and a field with no preferred direction has
+nothing to turn. `Editor::setFillRotation` therefore skips a plasma rather than
+wiring a control the spec says that fill has not got.
+
+The library is twelve presets in four families (Cloud, Fire, Ice, Spectrum),
+handed out as finished `Doc::Paint`s rather than as fields: a preset is a field
+*and* a ramp, and splitting them would leave the gallery holding half of one.
+Because the whole field rides in the paint, a plasma cell renders itself with
+nothing else in hand — the one place these two pixel fills behave differently
+from each other, and the reason the Plasma gallery needs no preview images.
+
+**One noise function, not two.** The twelve bitmap generators above read
+`Plasma::at` for their grain, veining and speckle. So every texture in this
+application tiles without a seam by construction rather than by being drawn
+carefully, determinism-from-a-seed is implemented once, and the two halves of
+§7.14's pixel story share the thing they both actually needed.
+
+### 13.15 The flood is a trace of one region, and it goes underneath
+
+§7.13's Flood tool is `render/Flood.{h,cpp}`. It is the one thing in section D
+that works on **pixels instead of geometry**, and that is forced rather than
+chosen: the tool exists for the area between curves that merely *cross*, and a
+crossing has no intersection point in the model. The guide says so itself —
+"areas are flooded by pixels and the shapes you create then become editable
+like any other object" (g. 39) — and both halves of that sentence are load
+bearing here.
+
+Four stages, and only the first is new.
+
+**Look.** The page is rendered through `Scene::paintPage` with a different base
+matrix, which is §9's rule: what a flood can find is exactly what the canvas is
+showing, because it is the same scene walk that drew it. On the page's own white
+paper, because paper is part of what the eye sees. The rectangle is the **page**
+and nothing wider — a flood has to be bounded by something, and the page edge is
+the one boundary every drawing has; clicking the paper outside a closed shape
+then floods the paper, which is the honest answer rather than a region running
+to wherever the pasteboard happens to end. §7.13 #4's `Current layer` is the
+same document with the other layers switched off and the same walk run again, so
+the setting cannot produce an answer the canvas disagrees with.
+
+**Fill.** 4-connected, outwards from the click, while a pixel stays within #1's
+Tolerance **of the pixel under the pointer**. Not of its own neighbour: the
+guide's wording is "the difference from the starting pixel", and a
+neighbour-to-neighbour test creeps along a gradient until it has flooded the
+page. The metric is Chebyshev over the three channels, which is the reading
+under which "50" means half a channel rather than half of a diagonal nobody can
+picture.
+
+**Grow or shrink.** #3's Inflate/Deflate is a threshold on a two-pass chamfer
+distance transform of the sample grid — one implementation for both directions,
+and within 4% of Euclidean, which is far closer than the one sample the result
+is quantised to anyway. An erosion treats everything beyond the grid as outside,
+so a flood that reached the page edge can still be pulled away from it.
+
+**Trace.** `Trace::traceRegion` — AutoTrace's own steps 2, 3 and 4 (§17), which
+is why a flood arrives as a closed curve with nodes a human would have drawn and
+not as a mask. That function is the seam this work cut: the boundary-walking,
+simplifying and curve-fitting half of `Trace::regions` now has two callers and
+one body. They reach it through `Trace::Fit` rather than `Trace::Options`
+because the AutoTrace studio's Simplify is a 0–100 slider whose ends that file
+chooses, and a coarse flood asks for a tolerance of twenty pixels.
+
+**Feature Size is a sampling rate, not a smoothing dial.** That is the decision
+worth naming. The grid is sampled once per Feature Size document pixels, which
+makes the guide's "a smaller value ensures an accurately shaped flood" true in
+both of its senses at once: the grid decides how finely the boundary is measured
+*and* the smallest gap that can still stop the flood escaping. With the grid
+carrying the coarseness, the simplifier downstream can be left near-exact on it
+— three quarters of a sample — instead of a second, independent opinion about
+how much detail to keep. The grid is capped at 4,096 samples a side, the same
+ceiling §13.12 puts on a pattern tile and for the same reason.
+
+**A flood goes in at the bottom of its layer**, where every other create goes on
+top. `Editor::addFlood` exists for that one difference, and it is #3's doing
+rather than a preference: Inflate is specified as the way to "ensure there are no
+gaps", which means growing the shape *under* the ink that bounded it. On top, a
+positive Inflate would paint over the very lines that defined the region. For
+the same reason the shape has no outline of its own unless #7 asks for one — a
+flood sits under the ink, it does not add a second edge beside it.
+
+**Nothing in the file format is new, and that is the point.** A flood *is* a
+`Path` node from the moment it exists — identity transform, document
+coordinates, `evenOdd` so a flooded ring keeps its hole — so `.jai`, SVG, EPS,
+PNG, the printer, hit-testing and the Node tool needed no flood-specific code
+at all. #9's **Clean Curves is the Node tool's own command**, `CanvasView::nodeClean`
+over `Curve::simplify`, pointed at the shape the click just selected and run at
+the Feature Size the flood was measured at: one command on two rows rather than
+a second simplifier with its own idea of which node matters.
+
+**What it does not do.** One region per click, so the noughts and the crosses of
+g. 39 are a click each. And the row is the one place in the window where **eight
+of nine labels belong to another row as well** — Fill, Opacity, Sample, Select
+on Create, Clean Curves — each meaning something else over there, which is why
+`MainWindow::wireFloodRow` is scoped by row rather than by label. §13.11's Scale
+collision is what that costs when it is not.
 
 ---
 
@@ -941,12 +1365,13 @@ per frame rather than once.
 Node { type: Text, text: TextBody, w, h, cmds }
 
 TextBody {
-  flow:   Artistic | Frame | OnPath
+  flow:   Artistic | Frame | OnPath | InShape
   paras:  [ { fmt: ParaFmt, runs: [ { text, fmt: CharFmt } ] } ]
   fit:    NoFit | ShrinkText | GrowFrame
   columns, gutter, inset, vAlign, wrap      // Frame
-  next, prev                                 // Frame — the chain
+  next, prev                                 // Frame and InShape — the chain
   pathStart, pathAbove                       // OnPath
+  shape                                      // InShape — the container's id
 }
 ```
 
@@ -958,7 +1383,10 @@ TextBody {
 - **The flow decides what the rest of the node means.** For `Frame`, `w × h` is
   the frame, exactly as for a rect. For `OnPath`, `cmds` is the baseline — so a
   text-on-a-path node *is* a path node that paints glyphs along itself, and
-  needs no second object and no link between two.
+  needs no second object and no link between two. For `InShape` it is the one
+  flow that *does* name another object: `shape` is the container's id, and
+  §15.8 is the argument for reading its outline rather than taking a copy of
+  it.
 - **A linked story's text lives in the head** — the frame whose `prev` is 0. A
   continuation frame holds no paragraphs of its own, which is why the text can
   never get out of step between frames. Resolving a continuation therefore
@@ -1055,12 +1483,94 @@ option we set three calls earlier.
 - **OpenType features** (§7.28 #7) — ligatures, alternates, figures, fractions.
   The control is there and says so.
 - **Wrap around objects** (§7.29 #23). Same.
+- **Pouring an existing text object into a shape.** The door the guide gives
+  for shape text is the tool on the shape (§15.8); converting a frame story
+  into a shape story afterwards is not a command here.
+- **Vertical alignment inside a shape** (§7.29 #22) and **Grow frame** on one —
+  both are frame controls and §15.8 says why neither can mean anything against
+  an outline.
 - **Numbered lists** draw the bullet kinds but no numeral.
 - **Text styles** (Format ▸ Text Style) — there is no named-style mechanism yet;
   it belongs with graphic styles in §H.
 - **Pasting formatted text** from another application. Ctrl+V takes plain text,
   which is said out loud rather than dropping formatting silently.
 - **Text as a clipping shape**, and effects on text, which wait on §H.
+
+### 15.8 Shape text: the container is read, not taken
+
+The guide's third kind of text (p. 61): the words pour into a shape's outline
+instead of a box, "where shape and flow contribute to the overall layout". The
+door is the one it gives — select the shape, take the Artistic Text tool, click
+it and type — and there is no new control, because there was none to copy.
+
+The one decision worth recording is **who owns the geometry**. Text on a path
+*consumes* its curve (§15.4): the curve becomes the text node's own `cmds`, and
+the object you drew is gone, which is right there because a baseline is not
+artwork. A shape-text container is the opposite — it keeps its fill, its stroke
+and its nodes, and it is the thing the reader sees — so consuming it is not
+available, and copying its outline into the text node would be two geometries
+to keep in step. So `TextBody::shape` is **the container's id**, and
+`TextLayout::container()` maps that object's outline into the text's own local
+space through both world transforms, every layout, with nothing cached.
+
+Five things fall out of that and none of them is code:
+
+- **Editing the shape reflows the text**, whether it is a node drag, a resize,
+  a boolean operation or Convert to Curves — they all change the one outline
+  the layout reads.
+- **Moving the shape moves the text.** The outline arrives in the text's space
+  through `inverse(world(text)) · world(shape)`, so where the container goes,
+  its words go. The other direction is the honest cost: moving a shape-text
+  object *on its own* moves nothing you can see, which is why a pointer click
+  that lands on shape text selects the container instead (Alt+click still picks
+  the exact object under the pointer, and the Layers panel still lists both).
+- **Deleting the shape does not delete the text.** With no container to read, a
+  shape-text node lays out in its own `w × h` — the box the container was
+  measured into when the text was poured in — so it degrades to a frame rather
+  than vanishing or dangling. `Jai::read` drops a `shape` that does not resolve
+  and says so, the same treatment a text chain link gets.
+- **Nothing downstream changed.** A text node's outline is still its glyphs
+  (§15.5), so the fill, the gradient, the stroke, the effects, Convert to
+  Curves, SVG's real `<text>`, EPS, PDF, the printer and hit-testing needed no
+  shape-text case at all.
+- **A copy of a pair is a pair.** Duplicate, Paste, Paste in Place and
+  duplicating a layer or a page give the copies fresh ids and then re-point the
+  text references *inside the copied set* at each other (`relinkTextRefs`), so
+  a shape duplicated with its text does not leave the duplicate's words inside
+  the original's outline. A reference out of the set is left pointing where it
+  pointed. The frame chain had the same hole and is fixed by the same pass.
+
+**The line breaking is a scanline.** For each line, `layoutLinear` asks the
+outline what it leaves at that height: the crossings of a horizontal line
+against the flattened subpaths, paired by the path's own fill rule into spans,
+intersected over rows two document pixels apart across the **whole** line's
+band, and the widest run of what survives — inset on both sides — is that
+line's measure. `QTextLine::setLineWidth` then breaks to it, which is why one
+`QTextLayout` can set a paragraph whose every line has a different width.
+
+- The band is measured over a line's full height rather than at its baseline,
+  so an ascender or a descender cannot leave the outline.
+- Its height is the paragraph's **tallest** font, not the line's own, because
+  the measure has to be decided before the line is broken. Conservative in the
+  same direction: a mixed-size paragraph gets slightly narrower lines, never
+  wider ones.
+- **A band too narrow to set a word in is skipped**, and `y` drops by a quarter
+  of a line until one fits. That is what pours text into a triangle instead of
+  stopping at its apex, and it is the whole of "flow".
+- The widest run, not every run: text does not split into two columns either
+  side of a hole. A ring reads as a shape with one measure per height.
+- Vertical alignment (§7.29 #22) is a frame control. Moving a block down inside
+  a shape would move every line into a band of a different width, so the block
+  that was measured is not the block you would get; the same argument makes
+  **Grow frame** a frame control, since growing a container would be an edit to
+  somebody else's object. **Shrink to fit** works, because it is a layout
+  decision like anywhere else.
+
+**Overflow and the chain are the frame's.** A shape that cannot hold the whole
+story reports it and shows the badge of §12.4 at its outline's bottom-right,
+and Link Frames chains a shape to a frame or a frame to a shape — the guide's
+own "overflowed shape text" (p. 62). The chain never needed to know which
+geometry a link has, so it did not learn.
 
 ---
 
@@ -1096,6 +1606,7 @@ works on one — none of them was changed for section G.
 | `crop` | the part of the source that shows, in **image units**: `(0,0)-(1,1)` is all of it. |
 | `feather` | §7.20 #3, in document pixels. The crop edge fades out over this distance. |
 | `mask` | the Cutout studio's result: an alpha mask over the **source**, as an asset key. |
+| `clone` | the clone brush's dabs, over the **source** and before everything else. §16.5's second half. |
 | `filters` | the Photo Filters stack, in application order. |
 
 Two of those are worth their own paragraph.
@@ -1184,12 +1695,41 @@ quality setting:
   smoothing to speak of — this is a cut line, not a drawing) and stores it as
   `Node::clip`. The edge is then editable with the Node tool.
 
+**The clone brush is dabs, not pixels.** g. 121 lists it beside red-eye and
+spot repair as a *retouch* tool, and retouching is the one thing in section G
+that would normally have to break the rule at the top of this chapter: it edits
+pixels rather than a description of an edit. It does not break it here.
+`Doc::CloneDab` is four numbers — a disc of `radius` lifted from `from` and laid
+down at `to`, in the source image's own pixels, at `opacity` — and
+`Picture::clone` is a list of them that `Raster::applyClone` replays over the
+source before the mask and the crop. The photograph is therefore untouched byte
+for byte, Clear Clone genuinely clears, and a clone painted last week is still
+editable after a save and a reopen. Three consequences worth stating:
+
+- **Every dab samples the unretouched source**, not the pixels the dabs before
+  it left behind. Sampling the running result would make the list
+  order-dependent in a way the file cannot express, and cloning over your own
+  clone is not what the tool is for.
+- **A dab has a soft edge** — hard to half the radius, then a smooth ramp out.
+  A hard-edged clone leaves a visible disc outline, which is the one thing a
+  retouch tool must not do.
+- **The stream is thinned where the dabs are made**, at a third of a radius,
+  because the dabs are stored: how often one is laid down is the size of this
+  feature in the file, and a slow drag across a photograph would otherwise
+  write thousands of them.
+
+A dab whose source disc falls outside the image is skipped pixel by pixel
+rather than clamped — clamping would smear the edge row across the dab and look
+like a bug. `Picture::digest()` includes the dabs, so two copies of one
+photograph that differ only in their retouch do not share a cache entry.
+
 ### 16.6 Caching, and what is derived
 
 Three things are **derived, not stored**, for the same reason node types and
 text overflow are (§12.1, §15.1): state that is computed cannot go stale.
 
-- the processed pixels — source, mask, crop, feather and the enabled filters;
+- the processed pixels — source, clone dabs, mask, crop, feather and the
+  enabled filters, in that order;
 - the natural size, from `pixelSize` and `dpi`;
 - a picture's hit-test outline, which is just its frame.
 
@@ -1208,7 +1748,11 @@ back as files. The reader takes assets from the zip entries themselves rather
 than from an index, which means an entry added by hand is picked up and a
 stale index cannot disagree with the archive. Picture state is a `picture`
 object on the node, and every field is omitted at its default: an uncropped,
-unmasked, unfiltered picture writes three keys.
+unmasked, unfiltered, unretouched picture writes three keys. Clone dabs are
+written as **flat arrays of six numbers**, not an object each: a clone stroke is
+hundreds of dabs, and an object per dab would be most of the file for a feature
+that is a list of points. A dab that does not read as six numbers is dropped
+rather than guessed at.
 
 **SVG out.** A picture becomes an `<image>` carrying the **processed** pixels
 as a data URI, not the source. SVG has no way to express our filter stack, and
@@ -1230,16 +1774,13 @@ moment you zoom to 200%.
 
 ### 16.9 What §G still does not do
 
-- **The clone brush and the retouch tools** in the Photo Filters studio.
-  Retouching edits pixels rather than a description of an edit, so it is the
-  one genuinely destructive thing in section G; `FilterStudio::retouched()`
-  exists and answers separately, and nothing calls it yet.
-- **Tilt Shift and Split Tone** are declared and parameterised but blur and
-  tone flat rather than along an axis.
+- **Red-eye and Spot Repair**, the other two retouch tools of g. 121. They are
+  listed in the studio's tool column and inert, and the studio's footer says
+  so when one of them is picked rather than leaving it to be discovered. The
+  clone brush is in (§16.5), and the mechanism it uses — a list of dabs stored
+  over the source — is what either of those would be built on.
 - **Per-layer and per-page picture resolution** on export — everything exports
   at the document's own scale.
-- **Tablet pressure and the Pressure panel** (§G's fifth line) belong to the
-  brush engine, not to pictures, and are not in.
 
 ---
 
@@ -1505,9 +2046,11 @@ Three decisions worth stating:
   wider shape covers a narrower one, so any other order makes steps the user
   paid for invisible. Both directions are one loop in the source; the ordering
   is pinned by a test, having been wrong the first time.
-- **The style travels, the effects do not.** An effect is sized for the object
-  it was authored on, and a 20px bevel copied onto an outline 48px larger is a
-  worse guess than no bevel.
+- **The pen travels, the levels ramp, the effects do not.** Width, dash, caps,
+  join, mitre and arrowheads are copied unchanged; the fill and stroke *colours*
+  run the greyscale ramp below. An effect is sized for the object it was
+  authored on, and a 20px bevel copied onto an outline 48px larger is a worse
+  guess than no bevel.
 - **Difference is relative by default.** Small/Medium/Large are 2%, 6% and 12%
   of the object's smaller side, so they mean the same thing visually on a 40px
   star and a 400px one. The dialog shows the resulting distance in px, because
@@ -1517,11 +2060,30 @@ Text contours come free: a text node's `path()` is its glyph outline (§15.3),
 so the contour follows the letters, counters and all, rather than the layout
 box — checked by subpath count rather than claimed.
 
-**The greyscale ramp is not in.** The guide describes the tiers as running
-through levels of greyscale; here every step takes the original's style
-unchanged, so the result is concentric rather than graduated. None of the
-dialog's five documented settings governs colour, so adding one would be
-invention; it is left out and FEATURE-PARITY §C stays unticked for it.
+**The greyscale ramp is in, and it is not a setting.** The guide says the
+copies "show with decreasing/increasing greyscale levels" (g. 4, g. 78) — that
+is behaviour, not a control, which is why none of the dialog's five documented
+settings governs colour and why adding a sixth would have been invention. Step
+*i* of *n* takes the grey whose level is the inherited paint's own level moved
+`i/n` of the way to white (Outside) or to black (Inside), applied to the fill
+and the stroke alike:
+
+- **The level comes off the object, not off a fixed ramp.** A contour on a dark
+  shape starts dark and one on a pale shape starts pale, so the tier reads as a
+  graduation away from *that* object rather than as the same grey wash on
+  everything.
+- **The outermost step really does reach the extreme** — white outside, black
+  inside. There is no fudge factor holding it short, because any such factor
+  would be a number the guide does not give; a tier that fades into white paper
+  is what "decreasing greyscale levels" describes.
+- **A gradient collapses to a solid** at its first stop's level. A tier of
+  ramps is not a greyscale *level*, and the guide asks for a level.
+- **`None` stays `None`.** A shape with no fill has nothing to grey, and giving
+  it one would make a tier appear out of a selection you could see through.
+
+Recolouring afterwards is the guide's own answer for anything else: its step 7
+says the resulting objects are individually selectable so you can perform
+"standard DrawPlus tasks, such as moving and colouring".
 
 ---
 
@@ -1680,7 +2242,7 @@ the same walk as the screen (§9). Four writers:
 | **Animated GIF** | `io/Gif.cpp` — ours. GIF89a, one global palette of up to 256 colours, LZW, a NETSCAPE loop block |
 | **Image sequence** | `name-0001.png` … , one PNG per frame, zero-padded to the frame count |
 | **Sprite sheet** | one PNG grid plus a JSON sidecar giving each frame's rect and duration |
-| **Video** | not implemented — it needs an encoder we do not have. Says so rather than writing a file that is not a video |
+| **Video** | MP4 (H.264) and WebM (VP9), through ffmpeg — §21.12 |
 
 Three things the GIF encoder has to get right, all of which cost a test:
 
@@ -1710,6 +2272,8 @@ page.duration        ms, omitted when it is the 100ms default
 node.tween           false only
 node.easing          { "Position": { preset, c1:[x,y], c2:[x,y] }, … }
 node.actions         [ { event, action, parameter } ]
+node.keys            [ { ms, transform, opacity, w, h, rx, p1, p2,
+                         commands, fill, stroke, easing } ]   (§21.11)
 ```
 
 SVG carries none of it: one SVG is one frame, and an SVG export of an animation
@@ -1726,17 +2290,99 @@ that has them, and the panel says so.
 
 ### 21.10 What §I still does not do
 
-- **Video export.** Needs an encoder; the menu item says so.
 - **Flash SWF export.** The format is dead and nothing can play it; the menu
   item says so.
 - **Morph between different structures.** Two paths with different command
   counts snap rather than being resampled onto a common structure.
-- **Per-object keyframes.** Keyframes are whole-document, as the Storyboard
-  panel presents them; an object cannot have a key at a time no keyframe sits
-  on.
 - **Progressive reveal inside a group.** Progressive steps top-level objects.
 - **Stopframe onion skinning in colour.** Neighbouring frames are drawn at
   reduced opacity, not tinted red/green.
+- **A per-object key in the last keyframe.** Keys belong to the segment that
+  *leaves* the keyframe they are stored on, and the last keyframe has no
+  segment — the same sentence §21.4 already says about easing, for the same
+  reason.
+- **Editing a key on the canvas.** A key is taken from the object's current
+  pose and removed by the button beside it; there is no mode in which dragging
+  the object edits the key instead of the keyframe. §21.11 says what the
+  workflow is.
+
+### 21.11 Per-object keyframes
+
+A document keyframe is a Page (§21.1) and that does not change. What was
+missing is a key for **one object** at a time no keyframe sits on, and
+`Node::keys` is it:
+
+```
+ObjectKey { ms, t, opacity, w, h, rx, p1, p2, cmds, fill, stroke, easing }
+```
+
+Three decisions carry the whole feature:
+
+- **`ms` is an offset into the segment that starts at the keyframe the node
+  lives on**, not an absolute time on the document's clock. Easing is already
+  framed that way, and it is what keeps a key under the pose it was set for
+  when some *other* keyframe's duration is edited.
+- **A key holds only what tweens** — exactly `Doc::mixNode`'s list, plus an
+  easing map for the sub-segment leaving it. Not a node snapshot. Everything
+  else (the text body, the picture's pixels, the effect stack, the children) is
+  read off the live object, so editing an object after keying it does not
+  resurrect the body it had when the key was taken. The one exception states
+  itself: a key whose `cmds` no longer matches the object's point count is
+  ignored for geometry and the outline snaps, which is what a structure
+  mismatch already means in §21.3.
+- **A key overrides the object's own attributes and nothing else.** The segment
+  is still from keyframe to keyframe: `Anim::keyed` computes the whole-segment
+  blend first — which is the answer for every unkeyed object, byte for byte —
+  and then substitutes the object's own attributes from the sub-segment the time
+  falls in. A group's **children** therefore still travel the whole segment,
+  and a child with keys of its own recurses on the same clock rather than
+  inheriting its parent's sub-segment. Tween off still snaps the object whole;
+  the toggle is above the keys, not beside them.
+
+The implicit keys matter: the keyframe at 0 and the next keyframe at the end of
+the segment are both poses in the list, which is why **one** key is three poses
+and not one, and why `Anim::keyed` with an empty key list is the old `blend`
+unchanged.
+
+`Anim::sampleTimes` is the other half, and it is an export concern: a key at
+180ms with a 40ms sample grid falls between two frames, so the exporter samples
+**the fps grid plus every key in the keyframe**. Without it the pose would be
+in the preview and not in the file, which is the one failure mode a keyframe
+exporter must not have. It costs one extra frame per key.
+
+The workflow, stated plainly because it is the part that is clunky: Key Object
+records the object **as it is now**. To send an object on a detour you move it,
+press Key Object, and move it back to its keyframe pose — the key keeps the
+pose you captured. There is no mode in which a canvas drag edits a key instead
+of the keyframe, and inventing one would mean answering what the Node tool, the
+Layers panel and the delete key do at a time no keyframe sits on.
+
+### 21.12 Video
+
+`AnimExport::video`. The frames are ours and the container is **ffmpeg's**:
+`encoder()` looks at `GRAPHICARTIST_FFMPEG`, then `ffmpeg` beside our own
+binary, then the PATH. No encoder is not an error state to paper over — the
+dialog does not open and says why, because the alternative is a `.mp4` that is
+not an MP4.
+
+Four presets, two containers at two qualities each: H.264 in MP4 and VP9 in
+WebM, both at a CRF rather than a bitrate — the frames here are flat vector
+artwork and a bitrate chosen for one drawing is wrong for the next.
+
+Two things it has to get right:
+
+- **The frame grid.** Our frames have *per-frame durations* and a video has one
+  rate, so `videoGrid` lays them on an fps grid **carrying the rounding error
+  forward**, exactly as the GIF's centisecond delays do (§21.7). A 25ms frame
+  at 25fps is 0.625 of an output frame: rounded on its own, every frame is
+  either a whole one — 60% long — or nothing at all.
+- **Even dimensions.** 4:2:0 wants them and a page is whatever size the drawing
+  is, so an odd frame is **padded**, not cropped, and the result says so in a
+  warning. Cropping would silently lose a row of artwork.
+
+The frames go to a temporary directory as PNGs with a concat list that holds
+each for one output frame; a frame held for two seconds is one file and fifty
+list entries rather than fifty copies of the same picture.
 
 ---
 
@@ -1833,21 +2479,52 @@ charge.
 With tiling off, the part that does not fit is simply not printed, which is what
 every other application does too.
 
-### 22.6 Separations are a proof, not a press-ready plate
+### 22.6 Separations are a proof, and the ink rule they share with the PDF
 
 g. 159's "separations basics". A plate is **one ink's coverage, rasterised**:
 the composite sheet is rendered once and separated, so a plate cannot disagree
-with the proof about what is on the page. Coverage is the textbook conversion —
-`K = 1 − max(r,g,b)`, then `C = (1−r−K)/(1−K)` and so on — and full coverage is
-drawn as black on white, the way ink reads on a plate.
+with the proof about what is on the page. Full coverage is drawn as black on
+white, the way ink reads on a plate.
+
+The conversion is `Print::inkOf`, and it is **the one place in this build where
+RGB becomes ink**: the plates go through it, and so does a CMYK PDF profile
+(§22.7). A plate and a published file that converted a colour differently would
+be two answers to "how much cyan is there", and only one of them would be on
+the paper.
+
+The rule, in full — it is short, and the reason to write it down is that a
+conversion nobody wrote down is one nobody can check:
+
+| | |
+| --- | --- |
+| `K` | `1 − max(r,g,b)` — **maximum black generation** |
+| `C`, `M`, `Y` | `(1−r−K)/(1−K)` and so on; all three are 0 when `K` is 1 |
+| back again | `r = (1−C)(1−K)`, exact for every colour the rule produced |
+
+Maximum black generation is the one decision in it that a press would notice: a
+50% grey is `0/0/0/50` and not `50/50/50/0`, because a colour's black is
+everything its three channels have in common. Alpha is not ink and is ignored —
+transparency is a separate question, answered by flattening.
+
+Qt's own `QColor::toCmyk` happens to compute the same four numbers, and a CMYK
+PDF is written through Qt — so the suite reads the colour operands back out of
+the published file and checks them against `inkOf` rather than assuming the two
+will go on agreeing (`EngineTest::theCmykRuleIsStatedOnceAndTheSeparationsUseIt`
+and `EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX`, which reads the
+file with **qpdf** and skips when there is none).
 
 Said plainly: **there is no colour management anywhere in this.** No ICC
 profile, no dot gain, no total-ink limit, no overprint, no spot colours and no
-trapping. A pure cyan rectangle lands on the cyan plate and not on the other
-three, which makes it a useful proof of *where the ink goes* and not a file to
-send to a press. The document model is RGB throughout; a CMYK primary colour
-space (g. 161) is not implemented, and that is the real reason the PDF/X boxes
-below stay open.
+trapping. The rule is a statement about numbers, not a characterisation of a
+press: it says which C, M, Y and K this build writes for a colour and nothing
+at all about how they will look wet. A pure cyan rectangle lands on the cyan
+plate and on none of the other three, which makes the plates a useful proof of
+*where the ink goes* and not a file to send to a press.
+
+And the document model is still RGB throughout (`Doc::Paint`): a CMYK **primary**
+colour space (g. 161) — CMYK swatches, CMYK fields in the Colour panel, a
+document that remembers it was authored in ink — is not implemented. What is
+implemented is the conversion, at the one place the ink is laid down.
 
 ### 22.7 PDF profiles, and what "PDF/X" honestly means here
 
@@ -1855,20 +2532,85 @@ A `Print::Profile` is a **named set of options and nothing else** — compatibil
 version, raster resolution, marks on, flatten on — so what a profile does is
 readable in one struct instead of spread through the publisher.
 
-| Profile | Compatibility | What it does |
-| --- | --- | --- |
-| Screen-ready | 1.6 | no marks, transparency live |
-| Professional | 1.6 | marks on, transparency live |
-| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | marks on, transparency flattened |
+| Profile | Compatibility | Colour | What else it does |
+| --- | --- | --- | --- |
+| Screen-ready | 1.6 | RGB | no marks, transparency live |
+| Professional | 1.6 | RGB | marks on, transparency live |
+| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | **CMYK** (§22.6) | marks on, transparency flattened |
 
 **The three X profiles are PDF/X-shaped, not certified, and they say so** — in
-the dialog under the drop-down, and again in the warnings after publishing.
-What they do: flatten transparency, turn the marks on, write PDF 1.4. What they
-do not: embed a CMYK output intent with a `DestOutputProfile`, convert colours
-to CMYK, or write the `/TrimBox`, `/BleedBox` and XMP identification a validator
-looks for. Two of those need a redistributable CMYK ICC profile this build does
-not ship; the rest need a PDF writer of our own rather than Qt's. So the parity
-box stays open rather than being ticked on a name.
+the dialog under the drop-down, and again in the warnings after publishing. The
+colour space half of that sentence is now **in**; the output intent is not, and
+this section is the difference between the two.
+
+#### What they do
+
+- **Every colour in the file is an ink.** `QPdfWriter`'s colour model is set to
+  CMYK, so fills, lines, the shadings a gradient becomes, the text and the page
+  marks all go down as `DeviceCMYK` by §22.6's rule. The suite reads the
+  operands back out with qpdf and checks them against `inkOf`.
+- **A flattened page is CMYK pixels**, because Qt converts the colours it is
+  given and leaves an image in the space it arrives in — so `paintSheet`
+  converts the baked page to `Format_CMYK8888` itself. Without that line, the
+  one page a profile rasterised would be the one page left in RGB.
+- Transparency is flattened per page, the marks are on, and the file is PDF 1.4.
+  Qt also writes `/TrimBox` on every page and `/Trapped /False` in the document
+  information, both of which PDF/X wants and neither of which we had to add.
+
+#### What is missing, and it is one thing with two halves
+
+**No output intent.** PDF/X is identified by an `/OutputIntents` entry whose
+`/DestOutputProfile` is an embedded CMYK ICC profile, plus `/GTS_PDFXVersion`
+in the document information and the matching XMP packet. None of that is in the
+file, and `EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX` asserts
+that it is **not** — because the day half an identification appears in here is
+the day the file starts claiming a standard it does not meet. Two things stand
+in the way, and only the second one is a coding job:
+
+1. **There is no profile to embed, and the decision was to keep it that way
+   for now.** `docs/CLEAN-ROOM.md` allows MIT / BSD / Apache-2.0 / ISC and
+   nothing of unknown provenance; `docs/THIRD-PARTY.md` lists what is shipped,
+   and no ICC profile is. The CMYK profile on this build machine is
+   Ghostscript's `default_cmyk.icc`, which is AGPL and may not go in. Two ways
+   out were put: a profile Jan points at and is content to redistribute (ECI's
+   ISOcoated_v2, a FOGRA condition), or **one we generate**, the way the
+   textures, the photo brushes and the icon set are generated — our own bytes,
+   describing §22.6's rule rather than a press. **Deferred, deliberately, and
+   this is the reason** (JAN-491): there is no press and no printer asking for
+   one of these files, so a generated intent would name a printing condition
+   that does not exist, and a printer colour-managing against a condition that
+   does not exist manages against a fiction. A file that says "not certified"
+   is true; a file carrying an invented intent is not, and the second is the
+   worse thing to hand somebody. The deferral is also cheap to reverse: name a
+   printer or a condition and the profile becomes a borrowed one, legitimately
+   embeddable, and all that is left is point 2.
+2. **Qt will not write the intent for these three profiles.** `QPdfWriter`
+   writes an `/OutputIntents` dictionary only in `PdfVersion_X4`, which also
+   writes a PDF 1.6 header and identifies the file as PDF/X-4 in XMP — and
+   X-1, X-1a and X-3 are 1.4-based. So the identification Qt offers is the
+   wrong one, and writing the right one means writing the intent dictionary,
+   the ICC stream, the information key and the XMP packet into a PDF 1.4 file
+   ourselves. That is a PDF *amender* over Qt's output — new objects and an
+   updated catalogue appended as an incremental update — and not the whole
+   writer this section used to say it needed.
+
+**And pixels are not ink.** `usesPixels()` is the question: a placed picture,
+one of §7.14's bitmap, pattern or plasma fills, or a §7.16 photo brush's tone.
+Those are drawn through `QPainter` as images, and Qt converts colours and not
+images, so they land in the file as RGB whatever the colour model says. A CMYK
+profile **names the pages it happened to** in the job's warnings rather than
+letting a prepress check find it. Fixing it properly is a conversion at the one
+seam that does not exist yet — the renderer has no "paint in ink" mode, and
+rasterising a whole page because there is a photograph on it would cost the
+vectors around it their edges.
+
+**And nothing here can say "certified" anyway.** A claim of conformance wants a
+validator that is not us — the rule the GIF, the video and every picture format
+already follow — and veraPDF needs a JRE this machine has not got. Installing
+one was asked and declined for as long as this stays deferred (JAN-491): a
+validator earns its keep against a claim somebody is making, and nobody here is
+making one. qpdf is what there is: it says the file is well formed and it says
+what is in it, and neither of those is a conformance statement.
 
 **Flattening** is per page and only where it is needed: `usesTransparency()`
 asks whether a page uses object opacity, a paint alpha, a transparency gradient,
@@ -1905,10 +2647,14 @@ collation and every sheet go through exactly the code a real printer gets.
 
 ### 22.10 What §J still does not do
 
-- **CMYK colour throughout**, and therefore certified PDF/X — see §22.6, §22.7.
-- **Import of PDF and EPS.** SVG and the raster formats come in; those two do
-  not, and the menu items say so rather than failing quietly. (Export as
-  Picture — the other half of §J — is §23.)
+The rest of the chapter is elsewhere: Export as Picture is §23, and importing
+PDF and EPS — which this list used to say was missing, and is not — is §39.
+
+- **A CMYK document**, and **certified PDF/X**. The conversion and the CMYK PDF
+  are in (§22.6, §22.7); what is not is a colour space the *document* can hold,
+  an embedded output intent — deferred on purpose until there is a real
+  printing condition to name, §22.7 — the pixels §22.7's last gap names, and a
+  validator that is not us.
 - **Print profiles (`.ppr`)** — g. 160's saved dialog settings. The window
   carries the last settings used, but nothing writes them to a file.
 - **Double-sided printing and manual duplex** (g. 159's More Options). The
@@ -1991,7 +2737,10 @@ Level 3, and the decisions worth writing down:
   problem, and the counters are counters because they are subpaths.
 - **Pictures** go in as `/ASCII85Decode` RGB image data in the frame's own
   space, so the crop, the scale and any rotation come out right without a
-  second calculation.
+  second calculation. A **warped** picture is pre-warped into one image at 2×
+  document resolution first, because `concat` is affine and there is no way to
+  say either kind of warp to PostScript — §29.11, and the warning names the
+  resolution.
 - **PostScript has no transparency at all.** An object with opacity, a paint
   alpha, a transparency gradient, a feathered picture or an effect stack is
   written opaque, and every one of those is named in the warnings. This is the
@@ -2903,20 +3652,28 @@ Two costs, stated rather than discovered:
   weight, because the stroke is applied to the warped outline rather than
   warped itself.
 
-### 29.6 What cannot be warped, and why
+### 29.6 What can be warped, and what the two hard cases cost
 
-A warp goes on anything whose appearance *is* one outline: a rectangle, an
-ellipse, a line, a path, a text object. `Doc::warpSupported` is the one place
-that decides.
+A warp goes on **every object type**. For anything whose appearance *is* one
+outline — a rectangle, an ellipse, a line, a path, a text object — that is the
+whole story and `warpPath` is the whole mechanism.
 
-**Not a group and not a picture**, and both for the same reason — their
-appearance is more than one path. A group would need its own box threaded down
-to every child and composed with whatever warp that child already has; a
-picture's *pixels* would need mesh-drawing, cell by cell. Warping a picture's
-frame while the photograph inside it stayed rectangular would be worse than not
-warping it at all, so neither pretends: `Editor::setWarpKind` returns 0 and the
-hint says which, and a warp a hand-edited file carries on one of them is
-**dropped on the way in with a warning** rather than half-applied.
+Two types are not that, and until JAN-133 they were **refused**: a group, whose
+appearance is many outlines, and a picture, whose appearance is pixels. The
+refusal was not arbitrary and the reasoning it was based on still holds —
+warping a picture's frame while the photograph inside it stayed rectangular
+would be worse than not warping it at all, and a group whose outline moved
+while its children stayed where they were would be worse still. What changed is
+that each now has the mechanism the refusal said it would need: §29.10 threads a
+group's warp down to its children, and §29.11 mesh-draws a picture's pixels.
+
+So `Doc::warpSupported` is **gone** rather than relaxed to `true` — a predicate
+every caller answers the same way is a predicate that is not deciding anything,
+and leaving it would have left the next reader looking for the type it excludes.
+`Editor::setWarpKind` now refuses only what every other mutator refuses: a
+locked object, and one with no area to map.
+
+One command still distinguishes the two cases, and §29.12 is it.
 
 ### 29.7 Safety: a warp that cannot be solved maps nothing
 
@@ -2964,6 +3721,108 @@ then, and there is a case that checks an ordinary drawing's JSON contains no
 same way an unknown easing preset reads as Linear: a file from a later build
 should open and show the artwork it has.
 
+The reader has **no type check** on it. It used to drop a warp on a group or a
+picture and say so in the warnings; since §29.10 and §29.11 there is no type
+whose warp it has to protect anyone from, and a warning there would now be a
+warning about a feature that works. Nothing about the old files changes: the
+field the old reader refused is a field the old writer never wrote.
+
+### 29.10 A group's warp is conjugated, not copied
+
+A group has no outline, so there is nothing to lay the mapping over. Its warp
+has to reach every child — and a child sits in its own coordinate space, with
+its own transform, and often with a warp of its own already on it.
+
+`Doc::WarpChain` is how. It is a list of levels, innermost first, each holding
+a warp and the transform `up` that takes the descendant's local space into the
+space that warp is measured in. Mapping one point runs
+
+```
+p ← down·W(up·p)
+```
+
+for each level in turn. The conjugation is the whole decision: **what comes out
+is still in the child's own space.** So the pen width, the gradient's bounding
+box, the clip, the hit test and the arrowheads all carry on working in the units
+they already worked in, and the only thing that moves is the outline. Had the
+warp been applied by flattening each child into the group's space instead, every
+one of those would have needed its own correction, and a child scaled to a tenth
+would have been stroked ten times too thick.
+
+Nesting is **one more level, not a special case**, which is the property worth
+testing rather than asserting: descending from a group `G` to a child `C` pushes
+`{up = C.t, w = G.warp}` on the front and re-measures every level already there
+through `C.t`. A group inside a warped group inside another therefore composes
+to the same mapping the three applied in order would have, and there is a case
+that puts an identity envelope above a warped group and checks the answer does
+not move by 10⁻⁶.
+
+Three consequences are worth naming:
+
+- **A chain of quad kinds is one matrix.** A composition of projective maps and
+  affine conjugations is projective, so `warpChainTransform` solves the whole
+  chain into a single `QTransform` — exact, and the reason a perspective-warped
+  photograph is one `drawImage` rather than 576 (§29.11). An envelope anywhere
+  in the chain has no closed form and falls back to sampling.
+- **Bounds are measured where the children are, by the group.** A child's own
+  `localBounds()` is in the child's own space and knows nothing about the chain;
+  the group is where the box they make goes through the warp, and
+  `Doc::worldBounds` puts a *child's* box through `warpChainFor` so a selection
+  frame on an object inside a warped group lands on the artwork. The group's
+  box is the image of its children's union **outline** — a transformed
+  rectangle is not where a warped one lands.
+- **The drag has an inverse.** The canvas draws a control point through the
+  chain, so it has to drag it back through one. For a quad chain that is the
+  matrix inverse. An envelope has no closed-form inverse, and `WarpChain::unmap`
+  answers with a twelve-pass fixed-point iteration instead of a pretence: on a
+  net that has not folded over itself it lands inside a hundredth of a pixel in
+  three or four passes, and on one that has, the handle stops keeping up with
+  the pointer rather than jumping somewhere arbitrary — the same choice §29.7
+  makes for an unsolvable quad.
+
+### 29.11 A picture's pixels go through the mapping, not just its frame
+
+A picture already warped its *frame* for nothing, because a picture's `path()`
+is its frame and §29.1's one call covers it. That was exactly the failure the
+old refusal named, and `Doc::warpImage` is the other half:
+
+- **A quad chain is one textured quad.** A projective map is what
+  texture-mapping is, `QPainter` takes a projective transform, and so a
+  perspective or an Instant 3D turn is one `drawImage` with no approximation
+  anywhere in it.
+- **An envelope is drawn cell by cell** — 24 × 24 of them, each a quad through
+  its four mapped corners. That is the same bargain §29.5 makes for an outline,
+  at the scale where the straight-edged cell stops being distinguishable from
+  the patch over it at 100%.
+- **The seams are closed by overlap, not by luck.** Each cell's source
+  rectangle is grown by a pixel each way so neighbours overlap instead of
+  meeting, and each cell is clipped to its own quad so the overlap cannot spill
+  past it. Without the first the grid shows as a lattice of hairlines; without
+  the second the bleed shows at the frame's edge.
+- A **missing linked picture's** red cross goes through the mapping too. It
+  would otherwise have been the one thing on the page that ignored the warp.
+
+Neither exporter can say "warp" at all — SVG 1.1 has no projective transform
+and no patch, and PostScript's `concat` is affine — so both write the **result**
+and say so: `Doc::warpedImage` pre-warps the pixels into one image at 2×
+document resolution, and the warning names the resolution. The same answer, for
+the same reason, as §30.10's photo-brush tone: when a thing genuinely is pixels,
+write the pixels and state what you wrote. A warped *outline* needs no such
+note — SVG gets the polyline it always got, which is already the warp's own
+result.
+
+### 29.12 Convert Warp to Curves still skips a group and a picture
+
+The one place the type matters, and it is about **curves** rather than about
+warps: what the command produces is one `cmds` list, and a group's appearance is
+many outlines while a picture's is pixels. There is nothing for either of them
+to become, so `Editor::bakeWarp` skips both and the hint says which. Baking a
+group by rewriting every child would be a different command with a different
+name; flattening a photograph into curves is not a thing.
+
+Nothing is lost by it. Their warps stay **live**, which is what every warp in
+this section is until this one command is used.
+
 ---
 
 ## 30. The brush engine
@@ -2975,9 +3834,11 @@ mechanism is and, more usefully, what it deliberately is not.
 ### 30.1 A brush is a nib and a rhythm, not a bitmap
 
 `Doc::BrushDef` is a nib shape, a stamp pitch, and the amount each stamp may
-differ from the last: thirteen numbers and one of five nib shapes. There is no
-image anywhere in it, and that is the decision the rest of the section follows
-from.
+differ from the last: thirteen numbers and one of five nib shapes. For
+twenty-six of the thirty-two built-ins there is no image anywhere in it, and
+that is the decision the rest of the section follows from. The six in `Photo`
+are the stated exception and §30.10 is where it lives — read this first, because
+that section is only legible as an exception to this one.
 
 A stamped bitmap is what most brush engines are, and it would have had to be
 resampled for the screen at every zoom, resampled again for a 1200dpi print,
@@ -2991,10 +3852,11 @@ twenty-six built-ins cost nothing in the binary.
 Every number in a brush is a **multiple of the stroke width**, so one brush
 looks like itself at 2pt and at 60pt.
 
-What the choice costs is named rather than hidden: there are no photo brushes,
-so the Brushes panel's `Photo` category is empty and says why when you open it,
-and §7.16 #8's `Repeat` — which maps a brush bitmap along a stroke — has
-nothing to map and says so too.
+What the choice costs is named rather than hidden, and it is worth saying what
+it cost *before* §30.10: the `Photo` category was empty and said why, and
+§7.16 #8's `Repeat` — which maps a brush bitmap along a stroke — had nothing to
+map and said so too. Both are now in, and the twenty-six brushes above are
+unchanged by it. Geometry stayed the default; pixels became the exception.
 
 ### 30.2 The ink is one path, not a stack of stamps
 
@@ -3063,7 +3925,9 @@ the renderer sees no ink, and the `QPen` beside it draws. That is also what
 so undoing the delete restores every one of them.
 
 A `BrushDef` writes all fifteen of its fields, including the seed, because the
-seed is what the artwork looks like and not a detail of how it was made.
+seed is what the artwork looks like and not a detail of how it was made. A photo
+brush writes a sixteenth, `photo`, and it is the same `bitmapJson` a bitmap fill
+writes — §30.10 is why.
 
 ### 30.6 Arrowheads became geometry
 
@@ -3129,6 +3993,167 @@ of the brush and the same on every stroke drawn with it — it is not pressure.
 panel it would read from is still §G's work. Said in the tooltip rather than
 wired to the taper: a profile that silently meant "taper" would be a control
 that looked like it did something else.
+
+### 30.10 Photo brushes: the exception is a paint, not a second pipeline
+
+§7.16's `Photo` category stamps an image along the spine (g. 56–59). That is the
+one thing §30.1 said this engine does not do and §30.2 said it could not do, so
+the only question worth answering carefully is **where the exception lives**.
+
+The answer is: **in the paint, and in one compositing step.** It is not in the
+ink. `Brushes::outline()` is byte-for-byte the function it was; a photo brush is
+a tight square-nib ribbon like any other brush, so all four of the things §30.2
+bought are still bought:
+
+| §30.2 bought | Still true under a photo brush |
+| --- | --- |
+| one object in an EPS, a PDF and an SVG | the ink is one `QPainterPath` with a winding rule |
+| something hit-testing can measure | §30.4 is unchanged; the grab region is the spine's reach |
+| a gradient that applies *across* the stroke | the paint goes over the whole path before the tone touches it |
+| one definition every consumer reads | `Brushes::paintInk` is the one, and the plain fill is its null case |
+
+What a photo brush adds is this and nothing else: the stroke's own paint is laid
+over that one path, and then **kept only where the photo has tone** — one
+`CompositionMode_DestinationIn` against a mask, in `Brushes::paintInk`, which
+the canvas, the printer, the PNG export and the gallery cell all go through.
+
+#### The bitmap is the ink's tone, not a picture
+
+This is what makes the shape above available rather than a dodge, and the spec
+is what forces it. §7.16 #3's Notes cell reads **"photo brushes recolour too
+(g. 57)"**. The line colour is the colour. So the pixels cannot *be* the
+picture — the one thing left for them to carry is **how much ink there is**, and
+`Brushes::Tone` is therefore white with an alpha channel and nothing else.
+
+Three things fall out of that, and each of them would have been separate work
+under any other reading:
+
+- **Recolour is free.** There is no Recolour toggle, because the paint was never
+  the photo's.
+- **A gradient still ramps.** It is painted over the whole ink before the mask
+  is applied, so a gradient-filled photo brush stroke is a ramp across the
+  stroke and not a ramp per stamp.
+- **The SVG needs no second encoding.** An SVG `<mask>` is luminance × alpha,
+  and white × alpha *is* alpha, so the image the canvas composites is the image
+  the file carries.
+
+What it means for a *photograph* used as a brush is said plainly rather than
+discovered: a photo brush lays the photograph's **light** down in the line
+colour, so the dark half of a picture is where the stroke has no ink.
+
+#### The pixels are referenced, not carried — and that was answered once
+
+`BrushDef::photo` is a `Doc::Bitmap`: the same type, the same asset store, the
+same content addressing §13.13 settled for bitmap fills. A photograph used as a
+picture, as a fill and as a brush is one asset and one decode. Answering "by id
+or inline" a second time was the mistake available here and it was not taken.
+
+Two of a `Bitmap`'s seven fields mean nothing to a brush, and that is the
+reuse's whole cost, stated: **a brush stroke's `scale` is its width and its
+`rotation` is its tangent**, so the stroke supplies both.
+
+The six built-ins carry no asset at all. Their `name` keys a **generator** in
+`Brushes.cpp` — `Textures`' arrangement for `Textures`' reason, so the library
+stays free of artwork, the binary pays nothing, and `docs/THIRD-PARTY.md` gains
+nothing because a generator is code (`docs/CLEAN-ROOM.md`). One noise function
+again: the generators read `Doc::Plasma::at`, the same periodic, seed-determined
+field the bitmap fills read, which is why each of them tiles along a stroke with
+no seam *by construction*. Two rules make a tile usable as a brush and both are
+asserted: periodic in u, so §7.16 #8's copies meet at the join; soft at v = 0
+and v = 1, so the ribbon beneath never shows a straight cut edge.
+
+A photo brush whose pixels will not resolve — a deleted asset, a generator from
+a later build — paints as a **plain ribbon of the stroke's own paint**. The same
+degradation §13.13 gives a bitmap fill whose asset has gone, for the same
+reason: a stroke that vanished would be worse than one that is flat.
+
+#### §7.16 #8's Repeat is a statement about the stroke
+
+`Stretch`, `Repeat` and `Repeat to fit` map the photo **along the spine**, cut
+into chords — so the photo follows the arc of the stroke instead of being a
+texture pasted across its bounding box. The photo's *height* is the stroke's
+width exactly, so its aspect decides how far one copy spans: one copy of a 4:1
+tile is four stroke widths. Every number in a photo brush is still a multiple of
+the width (§30.1), so one looks like itself at 2pt and at 60pt.
+
+A chord ends at whichever comes first: the point where the spine has turned
+three more degrees, or the next join between copies. Stopping at a join is what
+makes `Repeat` exact rather than smeared, because a chord that straddled one
+would sample across the seam. The turning is what decides the rest, and
+**deliberately not `outline()`'s stamp pitch**: a stamp has to be laid every
+`spacing` because the rhythm *is* the brush, where a chord of the photo only has
+to be short enough that its straight edge still follows the curve. A straight
+stroke is one chord however long it is.
+
+| Mapping | One copy spans |
+| --- | --- |
+| `Stretch` | the whole stroke, however long it is |
+| `Repeat` | the photo's own aspect × the width; the last copy is cut short |
+| `Repeat to fit` | the stroke ÷ a whole number of copies, so no join lands mid-photo |
+
+It rides on **`Doc::Stroke`**, beside `profile`, and not on `BrushDef` beside
+`taper`. That is §35.3's distinction applied a second time, and it decides
+cleanly: how long the stroke is decides how the photo falls along it, so the
+mapping is the stroke's; the photo is the same on every stroke drawn with that
+brush, so the photo is the brush's. §7.16 #8 therefore sets the style the next
+stroke takes, as #4's Width and #6's Profile beside it do, and is **enabled only
+while the tool holds a brush that has a bitmap to map** — with the other case
+said in the tooltip rather than left looking broken.
+
+The mask is capped at four megapixels, for §30.3's reason about the other axis:
+without it, a photo brush stroke across a 10,000px page at 800% would ask for a
+600-megapixel mask on every repaint. Past the cap the tone is built coarser and
+scaled up, which is a photo brush that reads a little softer on a very long
+stroke — the same trade `kMaxStamps` makes about the rhythm.
+
+#### What it costs, measured
+
+A photo brush stroke costs **about what an ordinary brush stroke costs** —
+0.8× a `Chalk` stroke at 100% and 0.6× at 400%, for forty strokes a frame.
+`EngineTest::aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned` is
+that measurement, as a ratio rather than a budget so it measures the design and
+not the machine.
+
+That it comes out *cheaper* at 400% is worth a line, because it is the opposite
+of what the offscreen looks like it should do: the rasterizer fills the ink path
+into a buffer the size of the stroke instead of the size of the page, and at a
+high zoom that is a large cache-locality win against the cost of one extra blit.
+
+Two things had to be true for it, and both were got wrong first:
+
+- **The chords are curvature-driven, not stamp-driven.** A slice per stamp cost
+  249ms a frame for forty strokes and 1.5s at 400%.
+- **The spine is flattened once.** `QPainterPath::pointAtPercent` and
+  `angleAtPercent` each flatten the whole path to answer one question, so asking
+  them per chord is quadratic in the path.
+
+And one measurement was wrong rather than one decision: taken with antialiasing
+**off**, which is not how `CanvasView` paints artwork, the offscreen looked four
+times dearer than it is. The lesson is in the test, which turns antialiasing on
+and says why.
+
+#### What each export does, stated
+
+Every one of the four gets an answer rather than a silent approximation.
+
+| Writer | What it does |
+| --- | --- |
+| **PNG** (and the printer, and the canvas) | exact. All three go through `Scene`, so the mask is built at the resolution it is about to be drawn at — §13.12's rule, for the one thing in a brush that is pixels. A 1200dpi print renders the tone at 1200dpi. |
+| **PDF** | exact, and needed nothing, for §30.6's reason: it goes through `Scene` too. It warns about nothing. |
+| **SVG** | the tone is a `<mask>` holding one `<image>` at 2× document resolution, and the ink path **keeps its real `fill`** — so a gradient-filled photo brush stroke is still a vector gradient in the file and only the tone is pixels. 2× is the number `writePlasmaPattern` picks and it is stated for the same reason: a generated image has no source resolution to be faithful to, so the file has to choose one. One mask per stroke and never shared, because a tone is the photo mapped along *this* spine. It is in the warnings. |
+| **EPS** | the flat ribbon in the stroke's own colour, **named in the warnings**. PostScript fills a path with a colour; an image mask would be Level 3, and a writer that emitted one for a brush while writing a photograph as opaque RGB (§23) would be two writers. This is the same answer EPS already gives a bitmap and a plasma fill. |
+
+#### What a photo brush still does not do
+
+- There is no **brush editor**, so you cannot point a built-in at your own
+  photograph from the UI. §30.8 is unchanged: Add copies the brush in hand into
+  My Brushes with a fresh seed. The *format* carries an arbitrary asset key, and
+  `Document::collectAssets` keeps a My Brushes photo's pixels on the terms a
+  style's bitmap fill is kept on — so the mechanism is complete and only the
+  door into it is missing.
+- A photo brush's **tone is not re-read from a `.dpp`** and never will be:
+  §30's rule about not importing Serif's format is `docs/CLEAN-ROOM.md`'s, not
+  this section's.
 
 ---
 
@@ -3421,12 +4446,19 @@ it. So `type_default` checks the answer against that entry's own `MimeType=`
 before treating it as a default: SVG still records Firefox, which genuinely
 claims it, and the `.dpp` records nothing.
 
+`application/pdf` and `image/x-eps` joined the same list when §39 landed, and
+they are the clearest case of the rule rather than an exception to it: a
+double-click on a PDF means "show me this", and what this application does to
+one is **convert** it. That is a thing to ask for from a menu. Both are
+recorded and restored the same way, because claiming a type with nothing
+recorded is enough to take it.
+
 
 ---
 
 ## 33. The session, the templates, and the file that is not the recent list
 
-`AppConfigLocation` holds four files, and the whole reason this section exists
+`AppConfigLocation` holds five files, and the whole reason this section exists
 is that two of them are easy to confuse with each other. They answer different
 questions, and what tells them apart is not what they keep but what **removes**
 something from them:
@@ -3437,9 +4469,10 @@ something from them:
 | `session.json` | what was open when I stopped? | File ▸ Close |
 | `workspaces.json` | what did the window look like? | View ▸ Workspace ▸ Manage… |
 | `preferences.json` | what did I decide? | nothing; every key has a default |
+| `shortcuts.json` | which keys did I move? (§38) | Reset, and Reset All |
 
-All four take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
-side-by-side build never write the real ones. So does the fifth thing in here,
+All five take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
+side-by-side build never write the real ones. So does the sixth thing in here,
 which is not a file at all: the `templates` directory of §33.3.
 
 ### 33.1 Restore Last Session is about documents, and is written as you work
@@ -3630,3 +4663,1032 @@ printing nothing.
 same order, because `PrintOptionsForm` indexes one straight into the other —
 `setHasSelection` disables `Current Selection` by its enum value. A value
 inserted in the middle would renumber every range in every saved job.
+
+### 34.3 A region has a name, and the name is also a file name and a fill
+
+g. 166 puts four controls on a selected Export Overlay — Export Name, Export,
+Make Bitmap Fill, Make Vector Fill — and the first of them is a third field on
+the record:
+
+```json
+"exportOverlay": { "visible": true, "rect": [120, 80, 400, 300], "name": "front cover" }
+```
+
+Absent when nobody has typed one, so a file written before the field existed
+and a file whose field is empty are the same file. It is a **label**, with no
+directory and no suffix: the format is chosen in the export dialog, and a name
+carrying `.png` would be fighting it. The Print Overlay carries the field for
+the same reason it carries `rect` — they are one record — and nothing reads it.
+
+The name is in `rect`'s row of §24.1's table and not `visible`'s: it is
+content somebody wrote, so Ctrl+Z has to take it back. It is **merged** under
+one key (§24.2), because a name is typed and a stack with one entry per letter
+is a stack nobody can get out of.
+
+Two places read it. `Export ▸ Picture…` opens its file chooser on it, through
+`Templates::stemFor` — the same rule a template's name becomes a file name by,
+so `front/back` is offered as `front back.png` rather than refused at the
+prompt — and only when the area being exported **is** the region, since a name
+aimed at one rectangle has nothing to say about the whole page. And the two
+Make … Fill commands name what they make after it.
+
+Those two are the same command in two media, and they land in two different
+places for the reason §§13.11–13.13 already give:
+
+| Command | Makes | Lands in |
+| --- | --- | --- |
+| Make Vector Fill | a `Doc::Pattern` of every object the region touches | `Document::patterns` — My Patterns |
+| Make Bitmap Fill | the region rendered at 96 dpi, transparent | `Document::bitmaps` — and `assets` |
+
+`Document::bitmaps` is new and is the one load-bearing part of this. A bitmap
+fill holds a *key* into `assets` (§13.13) and `collectAssets()` drops a key
+nothing points at, so a fill made from the page and not yet painted on anything
+is a fill the next Ctrl+S throws away — invisibly, because the Fill swatch goes
+on showing it until the file is reopened. An entry in My Bitmaps is the
+reference that keeps the pixels, on exactly the terms a bitmap fill in My
+Styles and a photo brush in My Brushes are kept on (§30.10). There is no new
+gallery category for it: `Textures::inDocument` already answers "the images
+this drawing can fill with", and a fill made from the page belongs in that
+answer beside the photographs on it.
+
+Three decisions inside the pair:
+
+- The **region is the tile**, not the ink inside it. Two shapes in the corner
+  of a wide rectangle tile wide, with the paper they were given, because the
+  rectangle is the thing somebody aimed and the empty paper in it is part of
+  the rhythm they aimed at. Geometry that leaves the region is kept rather than
+  clipped — `Doc::Pattern::image` draws the eight neighbouring tiles anyway, so
+  what goes out of one edge arrives back through the other.
+- The bitmap is rendered **transparent**. The page is the one thing a region
+  always covers, so a fill carrying the paper would put a white block behind
+  every shape it was painted on.
+- Both land on the **active Fill swatch** as well as in the library, so the
+  next object drawn wears what you just made. Neither touches the drawing: the
+  overlay selection is exclusive, so there is nothing selected to apply a fill
+  to, and a command that silently repainted the artwork it was made from would
+  be unforgivable.
+
+### 34.4 Selecting a region, and what Delete does to it
+
+An overlay is painted as chrome and was deliberately not selectable, which is
+what §8's **Export overlay** row and §9's bar for the same selection had to
+answer first: a row swaps on a selection type, and there was no selection to
+swap on.
+
+It is held on the canvas (`CanvasView::overlaySelected`) and **not** in
+`Editor::selection()`. An overlay is not a node: it has no id to put in that
+list, and everything that reads it — align, group, delete, every styling edit —
+would have to learn about a member that is not an object. What the two have in
+common is only that one of them is what the context toolbar is about.
+
+So they are **exclusive**. Selecting a region lets the objects go and selecting
+an object lets the region go, which is what makes the delete key answerable at
+all:
+
+| Key | With a region selected |
+| --- | --- |
+| `Delete` | the overlay comes **off the page**; the rectangle is kept |
+| `Esc` | the region is deselected and stays on the page |
+
+Delete cannot mean "delete the artwork inside it" — nothing was selected, and a
+key that threw away a drawing because a chrome rectangle was over it is the
+worst bug this feature could have. It cannot mean "forget the region" either:
+that is the aiming, and the aiming is the only work the feature asks of
+anybody. What is left is the same thing the menu item's tick does, and
+`visible` and `rect` being two fields (§34.1) is what makes it expressible.
+
+Two states are closed off rather than left to be discovered. Selecting an
+overlay turns it **on**, because a selection nobody can see is the one state
+this must not reach; and an overlay turned off from anywhere — the toolbar, the
+Pointer row, the arrow menu, an undo — stops being selected, so the row cannot
+stay up over a region that is not on the page. Only the Export Overlay has a
+row: §8 and §9 name one and not two, and the Print Overlay's commands are the
+Print dialog's. It is still selectable, and Delete and Esc still mean what they
+mean; it just has no bar.
+
+---
+
+## 35. Pressure profiles
+
+§C's "pressure-profiled strokes", and the Pressure Profile `drop` UI-SPEC gives
+the Pencil (§7.7 #2), the Brush (§7.16 #6) and the Line panel (§10.3).
+
+What the guide asks for is narrow and clear. A pen tablet reports pressure; for
+everyone else "DrawPlus can simulate pressure sensitivity when using your
+mouse", and what that buys is "realistic lines of varying width" (g. 27,
+g. 59). The simulation is a **profile**: a curve picked from a list, which the
+stroke then adopts.
+
+### 35.1 A profile is a curve, and a stroke carries its name
+
+`Pressure::Def` is a list of width multipliers evenly spaced along the stroke,
+read by linear interpolation, plus the `min` and `max` of the range they run
+between — the panel's Min / Max width. Samples rather than a formula, because
+UI-SPEC's chart is draggable and a curve you can pull a point out of has to be
+stored as points.
+
+`Doc::Stroke::profile` is a **name**, exactly as `Doc::Stroke::brush` is and
+for the same reason (§30.1): editing a profile has to change every stroke
+pointing at it, and a stroke holding its own copy of the curve could not be
+told about the edit. The built-in library is a table in `Pressure.cpp`.
+
+**The library is ours.** The guide names no profiles — it shows a drop-down and
+says you can make your own — so there is no list to match, which is the same
+situation the brushes (§30) and the stencils (§28) are in. Seven shapes, each a
+different answer to what a hand does to a pen rather than seven settings of one
+answer: `Taper In` and `Taper Out` for a stroke begun or finished in the air,
+`Taper Both` for the calligrapher's stroke that anybody reaching for this
+feature is reaching for, `Swell` and `Pinch` for the same symmetry without the
+ends vanishing, `Flick` for the asymmetric press-hold-release, and `Ripple`,
+which is the only one whose look depends on how long the stroke is.
+
+**There is a document half, and §G's Pressure panel is what put it there.**
+`Document::profiles` is My Profiles, beside My Brushes (§30.1) and for the same
+load-bearing reason rather than for tidiness: `Stroke::profile` is a name, so a
+drawing that travelled without the profiles it was drawn with would arrive
+drawn with an even pen. The field is omitted when the list is empty, so a
+drawing that uses only presets writes nothing for it. `PressureDef` therefore
+lives in `Doc.h` with `BrushDef`, and `Pressure::Def` is an alias for it, so the
+library's own vocabulary did not have to change.
+
+`Pressure::resolve(name, d)` looks in the **document first**, and that ordering
+is the whole mechanism behind the panel's draggable chart. A built-in cannot be
+edited — it is a row in a static table — so dragging a preset's chart saves a
+profile of the preset's own name into the document, which overrides it: every
+stroke naming it follows the drag immediately, the Profile drop still shows one
+row of that name, and Delete profile takes the override away and puts the preset
+back. `Pressure::available(d)` is that merge, and is the list the drop-downs
+show. One undo entry per drag, through `Editor::EditRun`, rather than one per
+pixel of it.
+
+### 35.2 The ink is one filled path
+
+A profiled stroke is not a pen — a pen has one width — so it is ink, in exactly
+the slot §30 puts a brush stroke's ink in and for the same reasons: one filled
+outline is something an SVG, an EPS and a PDF can each say in one object, that
+hit-testing can ask `contains()` of, and that a gradient or a transparency ramp
+applies across as a whole.
+
+`Pressure::outline` builds it from **a quad per flattened segment plus a disc at
+each joint**, unioned by the winding rule, rather than by offsetting the spine
+analytically. An offset curve crosses itself at a hairpin and a tight loop; a
+winding union of overlapping convex pieces cannot. Two consequences, both
+stated rather than discovered:
+
+- **A profiled stroke's joins are round**, whatever `Doc::Stroke::join` says.
+  That is what a nib does, so it is the right answer rather than a tolerated
+  one — but it is an answer, and the Line panel's Join buttons do not reach it.
+- **A closed spine has a width step at its seam.** A profile is a thing with a
+  start and an end; a loop is not. The curve runs once round and the two ends
+  meet, which on `Taper Both` is a visible notch. Smoothing it would mean
+  deciding the profile means something else on a closed path, and a rectangle
+  whose Taper Both looked like Swell would be worse than one with a seam.
+
+Caps are honoured — round, square and flat — because they are the ends of the
+ribbon and the ribbon has ends. A single-point subpath is a dot with a round cap
+and nothing with the other two, which is what a zero-length line already looks
+like.
+
+The half-width never quite reaches zero (0.01px). A quad of width 0 is not a
+point, it is an empty subpath, so a stroke tapering to nothing would stop a
+visible distance short of where it was drawn.
+
+`kMaxSegments` caps the piece count at 4,000 the way §30.3's `kMaxStamps` caps
+the stamps, and for the same reason: a Pencil trace across a 10,000px page must
+not cost tens of thousands of subpaths on every repaint. Past the cap vertices
+are skipped, so the stroke reads very slightly straighter — a sub-pixel claim on
+a path that long.
+
+### 35.3 A brush stroke is profiled, not replaced
+
+A brush already lays ink down. So a profile on a brush stroke scales the
+**brush's own stamps** — `Brushes::outline` takes the profile as a function of
+position along the stroke and multiplies it in beside the brush's own `taper` —
+rather than drawing a second ribbon over the top. There is one ink per stroke,
+always, which is what `Scene::strokeInk` exists to guarantee: the canvas, the
+SVG, the EPS and the printer ask it rather than each composing the two engines
+and one of them getting it wrong.
+
+The brush's `taper` and the stroke's profile are deliberately **not** the same
+control. A taper is a property of the brush and the same on every stroke drawn
+with it; a profile belongs to the stroke. Asking for both gives a stroke
+narrower at the ends than either, which is what asking for both means.
+
+### 35.4 The file, and an unknown name
+
+`profile` is written only when the stroke has one, so every drawing made before
+this section writes exactly the bytes it wrote then. A name this build cannot
+resolve draws as **the plain pen the rest of the stroke already describes** —
+the same fallback an unknown brush name takes (§30.5), and for the same reason:
+a file from a later build should open and show its artwork, not refuse.
+
+### 35.5 What is not in
+
+- **Opacity does not vary along the stroke.** The guide's p. 27 mentions
+  varying width *and* opacity. Width is here; alpha along a path is not
+  something any stroke in this application has, pressure or not — §13.2's paint
+  model puts opacity on the paint and the Transparency panel's Level applies to
+  the whole of it. Doing it for one kind of stroke would mean per-piece alpha,
+  which is the thing §30.1 turned down for the brush engine after weighing it:
+  it would cost the single filled outline that the SVG, the EPS, the PDF and
+  `contains()` all depend on.
+- **A profile's samples cannot be moved sideways.** The chart drags a sample's
+  height and only its height: where a sample sits *along* the stroke is its
+  index, so dragging one sideways would mean resampling the curve. That is a
+  different operation and not one g. 59's chart offers.
+- **Pressure, tilt and a profile all compose**, which is not a gap but is the
+  thing to know. §25's Tablet preference scales the whole stroke's width by the
+  mean pressure of the drag; the Tilt toggle widens it by the mean lean, up to
+  half again at full tilt; a profile shapes the width *along* it. Three
+  different things a hand does, so they multiply rather than compete, and the
+  panel's two toggles are how you ask for fewer of them. Tilt is **off by
+  default**: several styluses report a constant tilt, and an always-on input
+  would then scale every stroke by a factor nobody asked for.
+
+---
+
+## 36. The Gallery
+
+§C's "gallery of ready-made objects, drag onto page, add your own" (g. 52) and
+UI-SPEC §10.3's Gallery panel: a Folder over a Category over a grid of named
+thumbnails, with Add, Delete and Rename on the designs that are yours.
+
+### 36.1 A design is artwork in a unit box
+
+`Doc::DesignDef` is a name, a folder, a category and a **`Node`** — not a path.
+That is the difference between this and the `StencilDef` next door (§28), and
+it is the point: a stencil is an outline cut out of a card, where a design is a
+whole object with fills, strokes and, when it has more than one shape, a group.
+A drop has to give you the coloured thing the thumbnail showed.
+
+The artwork is held in a **unit box** — it fits (0,0)–(1,1) — so
+`Gallery::nodeFor` is the one place a design becomes a size on the page. Three
+things fall out of that and none of them needs a second mechanism: dropping a
+design at 25% zoom gives the same object as dropping it at 400%; every design
+in the grid is the same size as its neighbours; and a design made from
+something you had scaled up on the page comes back at the gallery's own size,
+because `Gallery::fromNodes` normalises on the way in. The fit is uniform, so
+nothing gets squashed by being stored.
+
+**The library is ours.** The guide names the six folders — Clipart, Home,
+Office, School, ShapeArt, Web — and exactly one category inside one of them
+("Clipart (like Animals)"). It names no design and shows none large enough to
+copy. So the folders and that one category are the guide's; the other fourteen
+categories and all the artwork are not. Each design is built from a small
+vocabulary of shapes in `Gallery.cpp` against one shared nine-colour palette,
+for the reasons §30 gives for the brushes and §28 for the stencils: one
+definition that the canvas, both vector exporters, the printer and the
+thumbnail all read, resolution-independent, and a library that costs nothing in
+the binary. A page with four designs from four folders on it should not look
+like four clip-art packs.
+
+### 36.2 Two drags, and neither carries artwork
+
+The Gallery is the only grid in the window you can drag out of *and* drop onto.
+Both mime types are **identifiers**:
+
+- **Gallery → page** (`application/x-graphicartist-design`) carries the
+  design's *name*. The canvas resolves it against the library and the document,
+  which is the same lookup a stroke's brush name takes — so a drag cannot place
+  artwork that disagrees with what the gallery is showing, and a name nothing
+  resolves says so rather than dropping nothing, which is what a drop that
+  missed looks like.
+- **Page → Gallery** (`application/x-graphicartist-selection`) carries
+  *nothing at all*, because the selection it came from is still the selection.
+  An in-process drag of a document's own objects does not need a wire format,
+  and inventing one would be a second thing to keep in step with the file.
+
+A Move drag that leaves the canvas becomes the second of those
+(`CanvasView::handOffToDrag`). A drop into the gallery is a **copy**, so the
+partial move has to be put back — and one `undo()` does it exactly, because a
+whole gesture is one undo entry (§24.2). Only when something actually moved: a
+press at the very edge that leaves on its first frame has pushed no entry, and
+undoing then would undo whatever the user did before.
+
+Both ends have a second, aimless path, which is UI-SPEC §9's standing rule that
+a gesture is a shortcut and never the only way in: a **click** on a thumbnail
+places the design in the middle of the view, and the panel's **Add** button
+stores the selection. The guide's own gesture is the drag; the click and the
+button are for the times a drag is awkward, and they run the same commands.
+
+**Two Qt traps, both paid for here** (the fourth and fifth of §18's kind):
+
+- `QAbstractScrollArea` copies `acceptDrops()` onto its viewport when the
+  viewport is *created*, which is before a subclass constructor body runs. A
+  view that turns drops on afterwards therefore has a viewport that still
+  refuses them — and the viewport is the widget a drag lands on. `DesignGrid`
+  calls `viewport()->setAcceptDrops(true)` explicitly; without it the grid is a
+  drop target that never hears a drop.
+- `QAbstractItemView::dragMoveEvent` decides whether the drop is on an *item*,
+  and refuses one that lands in the empty space below the last thumbnail —
+  which, in a gallery you are adding to, is most of the panel. It is overridden
+  as well as `dragEnterEvent` for that reason alone.
+
+`QDrag::exec` enters the platform's own drag loop and only a real pointer can
+end it, so `CanvasView::dragRunner` is a replaceable seam, like the window's
+file choosers and `Panels::textChooser`. Every case in the GUI suite installs
+one, so a case that happens to drag past the canvas edge cannot wedge the run;
+the case that drives the gesture on purpose uses it to deliver the drop.
+
+### 36.3 A design is addressed by name
+
+Built-ins resolve before the document's own, so a drawing cannot shadow one by
+reusing its name: two thumbnails in the same drawing saying "Oak" and placing
+different artwork is a worse outcome than a design of yours that has to be
+renamed. Rename therefore refuses any name anything already answers to, the
+built-ins included, and Delete refuses a built-in by name rather than appearing
+to work.
+
+A design read out of a file is forced into **My Designs** whatever its `folder`
+field says, for the same reason: one claiming to be in Clipart would sit beside
+the built-ins answering to a name they own.
+
+### 36.4 The file, and where My Designs lives
+
+`designs` is written only when the document has some, so every drawing made
+before this section writes exactly the bytes it wrote then. A design's artwork
+goes through the same `nodeJson` every object on a page does — which is what
+lets a design hold anything a drawing can, effects and groups included, without
+a second serialiser to keep in step.
+
+Here the guide and this application **disagree, deliberately**. g. 53 says a
+design of yours is "made available in any DrawPlus drawing": per-machine state.
+These ride in the *document*, like My Styles (§20), My Stencils (§28.4) and My
+Brushes (§30.5), for the reason that line gives every time — a drawing you send
+someone arrives with what it was made from, and there is no hidden per-machine
+store for a design to vanish into. The cost is stated rather than hidden: a
+design you make in one drawing is not in the next one you start. The Gallery's
+built-in library is in every drawing, which is what the guide's sentence is
+mostly about.
+
+### 36.5 What is not in
+
+- **No sub-categories inside My Designs** beyond the one a design is filed
+  under when it is stored. g. 53 mentions "My Designs (or sub-category of
+  that)"; a design here takes the category the panel was browsing, and there is
+  no way to make an empty one.
+- **No drag onto an existing category to re-file a design.** Rename is the only
+  way to change a stored design, and moving one between categories means
+  storing it again.
+
+## 37. Dimension lines and connectors
+
+§B's two technical-drawing tools. The guide's tool table (p. 49, g. 50–52) asks
+for scale drawings with live labels and for flowchart connectors that stay
+attached, and both of those are statements about what happens *after* you draw
+the thing — which is why neither of these types stores the geometry you see.
+
+### 37.1 Derived, and what that means here
+
+A `Doc::Dimension` is two pins and a format. A `Doc::Connector` is two pins and
+a routing. Neither holds a line. `Measure::refresh` turns the record into a
+`QPainterPath`, `Curve::fromPainterPath` turns that into the node's `cmds`, and
+everything downstream reads those commands as the filled path they are.
+
+A pin (`Doc::Pin`) is an object id and a **port**, not a coordinate. That
+indirection is the whole of "stays attached": the connector does not remember
+where the box was, it asks where the box is. A port of −1 means *whichever face
+is nearest*, re-chosen on every refresh.
+
+The name is `Pin` and not `Anchor` because `Editor::Anchor` already means a
+corner of a selection's bounding box. Two unrelated things both called an anchor
+is how a reader comes to believe one is the other.
+
+### 37.2 Why the refresh lives in `Editor::apply`
+
+```cpp
+State before = m_state;
+State after = before;
+fn(after.doc, after.selection);
+Measure::refresh(&after.doc);          // <- here
+if (after.doc == before.doc && after.selection == before.selection)
+    return;
+```
+
+Two properties come from that position and from no other.
+
+**Every edit, not the ones somebody remembered.** `apply` is the only mutation
+path in the application (§3), so a move, a resize, a rotate, a group, an
+ungroup, a delete, a paste, a style application, a boolean, a layer change and a
+page change all refresh. The mutators themselves contain no mention of these
+types. A dimension that updated on `nudgeSelection` and not on
+`setPlacementSize` is the defect this placement makes unreachable.
+
+**One gesture, one undo entry, and undo restores the label.** The rebuild is
+inside the snapshot the command pushes, so the `before` state holds the old
+geometry *and* the old label. Refreshing after `apply` instead would leave undo
+restoring an object to where it was with a dimension line still reading the
+number from where it had been.
+
+It also keeps `apply`'s "a no-op edit lands no undo entry" rule intact, which is
+why `refresh` returns a bool and why `Node::operator==` compares `cmds` for
+these types as well as the record: a dimension whose *measured object* moved has
+an unchanged record and a changed outline, and only the outline can see it.
+
+### 37.3 One filled path, not a pen stroke
+
+A dimension line draws three different things at once — thin lines, solid
+arrowheads, and a text label — and a node has one `Stroke` and one `Paint`. With
+a pen, the renderer and all four exporters would each have needed to learn that.
+
+So the geometry carries the width: `Measure::outline` strokes the spines into
+ribbons with `QPainterPathStroker`, places the arrowheads as filled paths, adds
+the label as glyph outlines, and unions the three. This is the argument §30
+already makes for a brush — ink rather than a pen — applied to a second case.
+
+What it bought, measured in
+`EngineTest::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline`:
+`Scene`, hit-testing, the marquee, the PDF, the printer and the EPS writer all
+took both new types with **no case of their own**, because each of them asks
+`Node::path()` what the object looks like. In the model the only change is one
+`case` in `Node::path` itself, and it is there to ask for **non-zero winding**
+rather than even-odd — a path made of ribbons, heads and glyphs that overlap
+would otherwise have holes punched in it wherever two of them did.
+
+**The SVG writer is the exception, and writing that case is what found it.** It
+picks an *element* per node type, and there is no SVG element for "whatever
+`path()` says" — so a type it has never heard of falls off the end of its switch
+having written no element at all, and then writes attributes onto nothing. Two
+`case` labels beside `NodeType::Path` fix it. The lesson is cheap and worth
+writing down: "it needed no change downstream" is true exactly of the consumers
+that go through one accessor, and a consumer that switches on the type instead
+will fail *silently*, which is why the round-trip case asserts the SVG has
+paths in it rather than trusting the claim.
+
+The cost, stated: `Stroke::hairline` cannot be honoured. One device pixel at any
+zoom is not a length, so there is nothing for geometry to be. A hairline
+dimension line is drawn half a document pixel wide, which is the thinnest fixed
+answer that still prints.
+
+A derived node's own `t` is always the identity, and its commands are in the
+space of whatever holds it — the page-space outline mapped back out of
+`parentTransform`. That is what lets a connector be grouped with the boxes it
+joins and still land on them.
+
+### 37.4 The file carries the record and not the outline
+
+`.jai` writes `dimension` / `connector` and no `commands`. `Jai::read` runs
+`refresh` as its last step, so a document that has come out of a file is
+complete and renderable without anything else having to remember to finish it.
+`Editor::reset` refreshes too, and that is not redundant: a document built in
+code — a template, `Document::blank`, a drop out of the gallery — never passes
+through the reader at all.
+
+A file that carried both could disagree with itself, and there would be no way
+to tell which half was right. Worse, a drawing opened by a build whose router had
+changed would show the old route under the new rules for ever — the stored path
+would win, silently, and the only symptom would be a flowchart that looked
+subtly wrong and could not be made right by moving anything.
+
+A pin writes its fallback point `x`/`y` **even when it is on an object**, which
+is deliberate: a drawing whose flowchart box was deleted still has somewhere for
+its connectors to be, and one whose ids cannot be resolved for any other reason
+degrades to lines in roughly the right place rather than to a star at the origin.
+
+For that to be worth anything the fallback has to be *live*, so
+`Measure::rememberWhere` puts each pin's point back on the port it currently
+resolves to on every refresh. The first version did not, and the symptom was
+exact: a connector built from two object pins has no coordinates of its own, so
+deleting one of its boxes snapped it to the origin. Caught by
+`aTwentyNodeFlowchartStaysJoinedWhileItIsDragged`, which deletes a box and then
+asks where the connectors went.
+
+### 37.5 What `Route around objects` does and does not promise
+
+An orthogonal three-leg route has exactly one degree of freedom: the coordinate
+of its middle leg. So §7.26 #2 is a one-dimensional search, not a planner — the
+candidates are the default midpoint plus each obstacle's two cleared faces, and
+the first that clears everything wins.
+
+There is a second shape, and the first version of this did not have it. Two
+ports **facing each other** across an obstacle are usually collinear, so the
+three-leg route degenerates to the straight line between them — and then no
+choice of corridor does anything at all, because the leg being moved has zero
+length. `Measure::bypass` is the five-leg route that goes over or under the
+obstacle instead, and its middle leg sits a whole pixel *outside* the already
+cleared box, because `segmentHitsRect` counts a graze as a hit (which is the
+right answer to "does this pass through") and a candidate laid exactly on a face
+would score as badly as the route it was replacing.
+
+Candidates are tried cheapest shape first and only replace the incumbent on
+**strictly** fewer collisions, so a tie keeps the simpler route and the same
+drawing routes the same way twice.
+
+**It can still fail, and the failure is known.** A target walled in on every
+side it could be approached from has no candidate that clears, and the route
+comes back as the best of a bad set. A full planner (A\* over a visibility grid)
+is the alternative; it was not taken, because a flowchart's connectors are short
+and the search above handles every case one actually draws.
+`EngineTest::aConnectorGoesRoundAShapeRatherThanThroughIt` measures the toggle
+in **both** directions for that reason — off is *expected* to cross, so the case
+cannot pass against a router that always detours.
+
+Two ports facing different axes get a single-corner L, which has no free
+parameter at all, so `routeAround` has nothing to vary there and says so.
+
+A connector is **not** an obstacle. Crossing one is §7.26 #3's jump, and only the
+**newer** of any two crossing connectors jumps — two bumps at one crossing reads
+as a mistake, and "the line you just drew goes over" is what a person expects.
+Jumps go into the route's own polyline rather than being drawn over it, so they
+round with #4's corner radius, dash with #8's line style, and export with no
+special case anywhere.
+
+### 37.6 Cost
+
+`refresh` is O(derived nodes × top-level objects on the page) with `routeAround`
+on, because each connector tests candidate routes against the page's boxes.
+Obstacles are the page's **top-level** objects rather than every descendant: a
+group is one thing on a flowchart, and routing between the members of a group
+would be routing through the thing the group draws.
+
+`EngineTest::aTwentyNodeFlowchartStaysJoinedWhileItIsDragged` drags twenty boxes
+of a twenty-node, twenty-four-connector chart and prints the figure whether it
+passes or not.
+
+### 37.7 Two stages, because the gesture has three points
+
+A mouse drag has two ends and g. 50's gesture has three points, so the dimension
+tool is not one drag. The drag fixes **what is being measured**; then the tool is
+*armed* — no button down, `mouseMoveEvent` setting `lineOffset` from the signed
+perpendicular distance to the pointer, the next click placing it.
+
+A stage rather than a second drag because the offset is the one part of a
+dimension line a person judges **by eye against the artwork**, and they cannot do
+that while holding the button that fixed the span. The armed state is also the
+only gesture in the application that is in progress with nothing held, which has
+two consequences worth writing down: `Esc` is the only way out of it, and
+`setTool` has to clear it, because a dimension line left waiting would be
+committed by the next click under whatever tool came after.
+
+Snapping to a connection point **is** the attachment, and one function does both
+halves: `CanvasView::pinAt` answers "which port is the highlight under the
+pointer on" and "which object will this press attach to", so those two cannot
+disagree about what you are about to catch. Its reach is in screen pixels like
+every other snap in the application.
+
+The readout (`CanvasView::measureReadout`) is built from the node the gesture
+*would* make rather than formatted independently, so the number in the hint bar
+and the label that lands on the page are one string computed one way. A readout
+with its own formatting is a readout that eventually disagrees with the drawing.
+
+### 37.8 What is not in
+
+An **angular dimension measures a bearing** — the angle the span makes with the
+page's +X axis — and not the angle between three points, because the record holds
+two pins. A three-pin angular dimension is the fuller reading of g. 51 and is not
+here.
+
+A connector from an object **to itself** is refused rather than drawn: there is
+no route the search can improve, and the thing it looks like you meant is a
+dimension line.
+
+A **curved** connector carries no jumps. Jumps are legs of the route's polyline
+(§37.5) and a curve is one cubic laid over the same two ends, so there is no leg
+to put one in.
+
+There is no way to **re-pin** an existing dimension or connector by dragging its
+end: the geometry is derived, so there is nothing on it to grab, and the Node
+tool is refused on both types for the same reason. Changing what one measures
+means drawing another.
+
+The way **out** is `Convert to Curves`, which is the only command either type
+answers: it hands back the drawing of a measurement instead of the measurement,
+exactly as Release does to a blend. Nothing is converted — the commands already
+are the outline — what changes is that nothing will rebuild them again. Both
+records are cleared on the way, which is not housekeeping: a stale `Dimension`
+left on a path is a measurement that would come back to life if the type were
+ever set back.
+
+---
+
+## 38. The shortcut map
+
+`shortcuts.json` is the fifth file in `AppConfigLocation` and takes the
+`GRAPHICARTIST_CONFIG_DIR` override like the other four (§33), so the suite and
+a side-by-side build never write the real one. It is the keyboard, and it is
+**not a `QSettings`** for the same reason none of the others is: nothing in this
+tree persists through one, and a key somebody rebound is exactly the kind of
+decision that has to survive a restart in a file a person can read.
+
+The defaults are UI-SPEC §3.1's table and §5.1's `Key` column, written out in
+`Shortcuts::defaults()` — in **code**, the way `Workspace::builtIns()` is. A
+default that had to be read back out of a file is a default that breaks when
+the schema moves, and these are what the window falls back to when the file is
+missing, unreadable or refused.
+
+### 38.1 A command id, and three kinds of them
+
+| Kind | Id | What it addresses |
+| --- | --- | --- |
+| menu | `File ▸ Open…` | the `QAction` of that path — the same id `MainWindow::m_actions` holds |
+| tool | `Tool: Pointer` | a §5.1 Drawing-toolbar slot, by its label |
+| window | `Window: Collapse Studio` | a key with no menu item behind it; §11.3's F4 is the only one |
+
+The id is the menu path and not an opaque slug because the path is already the
+window's own name for the command — one lookup table, not two — and because a
+path that stops existing is then reported by name instead of binding nothing.
+`node tools/check-shortcut-parity.mjs` resolves every menu id against §3's own
+tables and fails on one that is not there.
+
+### 38.2 The file holds the difference, not the keyboard
+
+```json
+{ "schema": 1, "bindings": { "Arrange ▸ Group": "Ctrl+Shift+J", "Tool: Brush": "" } }
+```
+
+Only the commands whose key is **not** the default are written. A full copy of
+the keyboard would freeze it: a default corrected in a later version — and two
+of them were corrected the week this file was added — would never reach anybody
+who had opened the dialog once, because their file would go on asserting the old
+answer for all fifty-three.
+
+An empty string is a command deliberately bound to **nothing**, which is a
+different statement from absent: absent means "whatever the default is", empty
+means "I took this key away". `Clear` in the dialog writes the second.
+
+A sequence is stored as `QKeySequence::PortableText` — `Ctrl+Shift+J`, not a
+keycode — because the file is meant to be read, and because a keycode is a
+promise about a keyboard layout that the file cannot keep.
+
+### 38.3 A conflict is refused at the point of binding
+
+`Shortcuts::Map::bind` returns `Refusal::Taken` and names the holder, and
+changes nothing. It does not accept the binding and sort it out later, and it
+does not quietly drop the other command's key.
+
+That is not tidiness. Two `QAction`s on one sequence is Qt's
+`Qt::AmbiguousShortcut`: **neither** of them fires, the key appears to be dead,
+and nothing on screen says why — so a map that allowed a conflict would let
+somebody take away a working key by assigning it, and the only symptom would be
+two commands that stopped answering. The dialog therefore shows the holder's
+name in the refusal, because "that key is taken" without saying by what leaves
+the person to find it by pressing things.
+
+The universe a conflict is checked against is the **whole** map — menu
+accelerators, tool keys and the window keys together — because one keyboard is
+one namespace. `V` is the Pointer tool, so `V` is not available to a menu item,
+and the dialog says the Pointer tool is why.
+
+### 38.4 What a hand-edited file may not do
+
+The file is readable, so it is editable, so it can say things the dialog would
+have refused. Read order:
+
+1. Start from `defaults()`.
+2. Apply every binding whose command exists and whose key parses. An id that is
+   no longer a command is **dropped** rather than kept — the same rule as a
+   session's missing document, for the opposite reason: there is nothing it
+   could ever bind to again.
+3. Then look for a sequence held twice. The first holder in `defaults()` order
+   keeps it and the rest are **cleared**, not reset to their defaults — a reset
+   could collide a second time, and a cleared command is visible in the dialog
+   as a row with no key, where a silently shadowed one is visible nowhere.
+
+Applying all the overrides before resolving collisions is what makes the result
+independent of the order the file happens to list them in. A reader that applied
+them one at a time and refused as it went would give two different keyboards for
+two orderings of the same file.
+
+### 38.5 Qt's standard keys are a list, and `setShortcut` takes the first
+
+`QKeySequence::StandardKey` is not a key. It is a per-platform *list*, and
+`QAction::setShortcut` binds `list.first()` and discards the rest — so a window
+built out of standard keys has a keyboard that is nowhere written down and that
+nobody has read. Measuring it on Qt 6.12/Linux found two shipped defects:
+`QKeySequence::Close` is `Ctrl+F4, Ctrl+W`, so `File ▸ Close` answered to
+`Ctrl+F4` and not to the key everybody presses; and `QKeySequence::Quit` is
+**empty**, because Qt leaves Quit to the platform theme and the X11 theme offers
+none, so `File ▸ Exit` had no shortcut at all while the source said it had the
+standard one.
+
+So the map holds text. §3.1's third column still names the standard key where
+there is one, and `ShellTest::everyShortcutIsBoundWhereTheSpecSaysAndFires`
+compares our text against `QKeySequence(standardKey)`'s own first answer for
+each of those rows — so a platform that disagrees fails a case rather than
+moving a key quietly. The two rows above are named there as deliberate
+departures, with the measurement as the reason.
+
+### 38.6 What is not in
+
+**Alternates.** One command holds one sequence. A row that could hold a list has
+no answer to "which of these am I taking" when a conflict is refused, and the
+dialog's key field is one field. `Ctrl+Y` for Redo is Qt's own first answer here
+and the only one bound; `Ctrl+Shift+Z` is not a second way in.
+
+**A context.** Every binding is a window shortcut. A per-tool or per-panel
+keyboard — the same key meaning two things depending on focus — is how a
+shortcut becomes untestable, and nothing in §3.1 asks for one. The text caret
+is the exception that already exists and is not in this map: `CanvasView`
+answers `QEvent::ShortcutOverride` while text is being edited, so typing `v`
+into a text object types a `v` instead of selecting the Pointer tool.
+
+**Importing a keyboard from somewhere else.** There is no shortcut-scheme
+format to import and no second scheme to switch to.
+
+---
+
+## 39. PDF and EPS, coming in
+
+The two formats §J's import line asked for, and they are **one feature with two
+answers** rather than two importers. `File ▸ Import ▸ PDF` and
+`File ▸ Import ▸ EPS` were items in the spec with nothing behind them until
+this landed; both are now wired, and `File ▸ Open` routes a `.pdf`, `.eps`,
+`.epsf` or `.epsi` to the same place, by extension and in the same pass as the
+SVG and the `.dpp` (§32).
+
+Both are **imports and not opens**: `reset()` is called with no path, so the
+first Save asks where to put the document. Ctrl+S must not write a `.jai` over
+somebody's PDF, which is the same rule and the same reason as §32's.
+
+`--export` reads them too, and that is not a bonus — it is §32.3's promise kept.
+`ExportCommand::readDocument` holds the same readers in the same order as
+`openFile`, because a file that opens in the window and cannot be rendered by
+the command line would make that interface a different application from the one
+it reports for. There is one acceptable difference: a PDF's per-page route goes
+in the hint bar, and there is no hint bar in a pipe, so the command line gets
+the warnings and not the summary.
+
+Nothing here writes either format. The PDF *writer* is Qt's, through `Print`
+(§22.7); the EPS writer is ours (§23.6). A reader and a writer of the same
+format in this tree share no code on purpose — see §39.5.
+
+### 39.1 One imaging model, two spellings
+
+A PDF content stream and the page body of an EPS describe the same thing in the
+same way: a postfix stream of numbers and operators over a graphics state,
+building paths and painting them. They differ in **spelling** and in almost
+nothing else.
+
+| | PDF | PostScript |
+| --- | --- | --- |
+| move, line, curve | `m` `l` `c` | `moveto` `lineto` `curveto` |
+| close, rectangle | `h` `re` | `closepath` — (none) |
+| fill, stroke | `f` `f*` `S` `B` | `fill` `eofill` `stroke` — (none) |
+| save, restore | `q` `Q` | `gsave` `grestore` |
+| matrix | `cm` | `concat` `translate` `scale` `rotate` |
+| colour | `g` `rg` `k` (and `G` `RG` `K`) | `setgray` `setrgbcolor` `setcmykcolor` |
+
+So `app/src/io/PageStream.*` is **one** interpreter with two operator tables,
+and `Pdf` and `Eps` are the two front ends that find the bytes and say what
+space they are in. Writing it twice would have produced two readers that drifted
+apart, and the drift would have been invisible: both would still have opened
+their own format's files.
+
+Cairo makes the argument for us. The EPS it writes — which is the EPS Inkscape,
+GTK and most of Linux produce — defines **PDF's** spellings as PostScript
+procedures in its prolog and then writes the whole page in them (§39.4). A
+reader that knew only PostScript's names would find nothing it recognised in a
+file full of `m`, `c`, `re` and `f`.
+
+Three differences between the two spellings are real and are honoured:
+
+- **PostScript has one current colour and PDF has two.** The lower-case/upper-
+  case pair *is* PDF's distinction, so `setrgbcolor` sets the fill and the
+  stroke and `rg` sets only the fill.
+- **PostScript's `clip` takes effect at once; PDF's `W` waits** for the
+  painting operator after it. That is what makes `W n` a clip that draws
+  nothing, and it is modelled as a pending flag rather than two code paths.
+- **PDF has `B`, a fill and a stroke of one path, and PostScript has not.** One
+  `B` is one node here wearing both paints; the same drawing in an EPS arrives
+  as two nodes, because cairo had to write the outline twice.
+
+What comes out either way is `Doc::Node`s with geometry in **document pixels**
+and an identity transform — a painted path is a path, not a transform over a
+unit shape — so everything that lands is editable with the Node tool on
+arrival. The graphics state's clip becomes §7.20's `clip` on the nodes it
+cuts, and on the ones it does not it becomes **nothing**: cairo opens almost
+every page with a `rectclip` of the whole page, and taking that literally
+would give every object on every imported page a clip the reader cannot see,
+cannot have wanted, and would have to Release one at a time. `0 w`, which both formats define as "the thinnest line the device can
+draw", becomes §10.3's **hairline** and not a width of zero, which would
+vanish. Dash lengths are divided by the width once, because ours are multiples
+of it and theirs are lengths (§13.5).
+
+### 39.2 PDF: the objects are found by scanning, not by the xref
+
+A PDF's objects are located by **scanning the whole file** for `N G obj`, not by
+reading the cross-reference table. That is deliberate, and it is the shorter
+and the stronger of the two:
+
+- there is nothing here that needs random access. Every object is read once on
+  the way to the page tree, so an index into the file buys nothing;
+- an xref is three formats — the classic table, the 1.5 xref stream, and a
+  `/Prev` chain of either over an incrementally updated file — and a reader
+  that got any of them wrong would fail on a file that opens everywhere else;
+- a scan reads a file whose xref is **wrong**, which is the commonest defect in
+  PDFs in the wild and is what every other reader's repair path does.
+
+What a scan cannot see is which of two definitions of one object number an
+incremental update meant. Later wins, which is what an update is. The scan also
+resumes past each object's own body rather than past its header, so a
+compressed stream containing the bytes `obj` is never read as a definition.
+
+The one case it can still get wrong is a stream whose `/Length` is an indirect
+reference **and** whose compressed bytes contain `endstream`: the stream is cut
+at that point on the first pass, so the scan resumes inside it. The stated
+length is preferred over the cut once every object is in hand — the second pass
+exists for exactly that — but an object the scan invented in the meantime is
+still in the map. It is named here rather than defended against, because the
+failure is loud: the page tree is not found, and §39.3's error says so and says
+what to do about it.
+
+Three things on top of that are not optional, because without any of them an
+ordinary modern file has **no pages at all** rather than a named shortfall:
+
+- **`/FlateDecode`**, through `qUncompress` — Qt's own zlib, so no new
+  dependency (`docs/THIRD-PARTY.md`). It wants a four-byte big-endian size in
+  front of the stream and a PDF carries no such header, so the size is supplied
+  and grown. The RFC 1950 header is checked first: Qt prints
+  "Input data is corrupted" for a stream that is not one, and a reader that
+  handed it everything would fill a terminal with warnings about streams it was
+  right to refuse.
+- **`/Type /ObjStm`**, object streams. A 1.5-or-later file keeps its catalogue,
+  page tree and page dictionaries inside one.
+- **PNG predictors**, `/Predictor` 10–15, because an object stream is allowed
+  to carry one.
+
+`/ASCIIHexDecode`, `/ASCII85Decode` and `/RunLengthDecode` are in as well.
+`/LZWDecode`, `/DCTDecode`, `/JPXDecode`, `/JBIG2Decode` and `/CCITTFaxDecode`
+are **named and refused**; three of the five only ever carry pixels, which have
+no vector form here anyway.
+
+The page tree is walked from the `/Catalog`, with `/Resources`, `/MediaBox`,
+`/CropBox` and `/Rotate` pushed down to each page as the spec requires, so a
+page dictionary is complete on its own. A file with no catalogue, or one whose
+page tree leads nowhere, falls back to every `/Type /Page` in object-number
+order — the right answer, because object numbers ascend with the pages in every
+writer's output and a file with a broken catalogue is exactly the file somebody
+is trying to rescue.
+
+`/MediaBox` in points becomes the page size in document pixels, the y-axis is
+turned over, and `/Rotate` is folded into the same matrix — a page that says it
+is turned is turned for everything on it, and doing it per object would turn
+each one about its own centre.
+
+Two more PDF-only things are read rather than refused. A `/Form` XObject's
+content stream is **interpreted in place** under its own `/Matrix`, because a
+form is a content stream and that is the whole of what it is (eight levels
+deep, then it stops, for a form that names itself). And an `/ExtGState`'s `/ca`
+and `/CA` land on the fill's and the stroke's `alpha`, because §13.2 made
+transparency a property of the paint and there is nothing else to model.
+
+A colour in an `sc`/`scn` is read by its **operand count** — one number is
+grey, three are RGB, four are CMYK — which is right for the three device spaces
+and right for an `ICCBased` space of that many components without having to
+resolve the dictionary it was declared in. A `/Pattern` space is named and
+refused.
+
+### 39.3 PDF: placed, and who chooses
+
+A page with anything on it that is not a path — text, an image, a shading, a
+pattern, a soft mask, an operator this reader has not got — is **placed**
+instead: rendered once by Qt's own PDF module (`QPdfDocument`) and inserted as
+one embedded picture covering the page it came from, at 150 dpi.
+
+That is a decision and not a fallback, and the reason is worth stating: **a logo
+imported without its wordmark is a worse answer than a picture of the logo.**
+The first looks finished and is wrong; the second is honestly incomplete.
+Embedded and not linked, because the pixels were rendered a moment ago and
+there is no file on disk for a link to point at.
+
+150 and not 96 because a placed page is read on screen and zoomed into, and
+one-to-one pixels look like a mistake the moment they are.
+
+The choice is **per page**, and it is reported per page: `Pdf::Outcome` carries
+a route for each, the hint bar leads with the summary — "3 pages — 2 as shapes,
+1 placed as pictures" — and the warnings name which pages went which way and
+why. A placed page and a vector page are indistinguishable in the page list,
+so if the import does not say, nothing does.
+
+`placeWhatCannotBeRead` turns it off, and that is the option somebody who wants
+geometry and not a photograph of geometry asks for: the same page then comes in
+as the paths it **did** have, with everything else named. Not a second code
+path — the same read, with the last step declined.
+
+A 200-page PDF stops at 64 pages and says so. It is a legitimate thing to point
+at this; an import that takes a minute is not.
+
+### 39.4 EPS: the prolog is read, not assumed
+
+An EPS is a **program**, and that is the whole difference between reading one
+and writing one. There is no PostScript interpreter here and there is not going
+to be: `def`, `exch`, `roll`, `ifelse`, `forall` and the rest are named and
+refused where they are reached, and a file that computes its artwork rather than
+describing it comes in as the part of it that was description.
+
+But the declarative subset is most of what tools actually write, and cairo's
+prolog is the reason it is reachable at all. So a prolog's `/name { … } def`
+definitions are **read**, and each one resolves one of four ways:
+
+1. **a single operator we know** — `/q { gsave } bind def`, `/f { fill }`,
+   `/rg { setrgbcolor }`. The alias is taken.
+2. **an empty body** — `/BT { } bind def`. A name the file says has no effect,
+   which is a statement and not an operator we lack.
+3. **a body in a short table of recognised idioms** — cairo's
+   `/cm { 6 array astore concat }` and its `/re { exch dup neg 3 1 roll 5 3
+   roll moveto 0 rlineto 0 exch rlineto 0 rlineto closepath }`. Matched on the
+   normalised token text of the body, so it is the definition that is
+   recognised and not the name.
+4. **anything else** — the name is **refused where it is used**, and named
+   there. Not where it was defined: a procedure a page never calls has cost
+   that page nothing, and warning about it would be a false alarm on every
+   cairo EPS ever written.
+
+Case 4 has one refinement. A body this reader cannot *run* it can still *read*,
+and what the procedure would have done is written in it — so a definition whose
+body mentions a text, image or shading operator resolves to **that** operator's
+refusal. Cairo's `/Tj { show currentpoint cairo_store_point }` therefore makes a
+page that draws text say it lost text, rather than say it met a procedure.
+
+The definitions are checked **before** the spelling's own table, because a file
+that redefines `m` means its own definition and not ours.
+
+Around the definitions: a DOS EPS's binary wrapper (the `C5 D0 D3 C6` header) is
+unwrapped to get at the PostScript, an `%%BeginPreview` section is cut out
+before a token is read, and the page runs from the last of `%%EndComments`,
+`%%EndProlog`, `%%EndSetup` and `%%EndPageSetup` to `%%Trailer` or `%%EOF`.
+Everything before the page is read for definitions, because a definition is
+allowed to be in the document or page setup and not only in the prolog.
+
+The page is the file's own `%%BoundingBox`, preferring `%%HiResBoundingBox`
+where there is one — a box rounded out to whole points puts the artwork half a
+point off ours. The **last** one in the file wins, which answers a header that
+says `(atend)`.
+
+A file with no `%%BoundingBox` is the one hard failure: it is what makes an EPS
+a thing that can be placed on a page, and without it there is no page to make
+and no size to make it. A multi-page PostScript document is not an EPS and is
+refused by the same rule.
+
+An EPS whose every mark is something this reader refuses is a **successful read
+of an empty page**, and it says so — "nothing in this EPS came in as shapes" —
+rather than leaving an empty window to be interpreted. That is JAN-272's rule
+and it is the same one §32 is built around.
+
+### 39.5 Where the evidence comes from
+
+`app/tests/data/` holds three files **this repository did not write**, and
+that is the whole point of them: a case that read our own EPS writer's output
+back through our own EPS reader would be a case about nothing, because the two
+would agree about a mistake as readily as about the format.
+
+| File | Written by | Reaches |
+| --- | --- | --- |
+| `cairo-shapes.pdf` | cairo's PDF surface, via `rsvg-convert` | Flate streams, an object stream holding the page tree, `re`/`m`/`c`/`B`, an `/ExtGState` with a `/ca` in it |
+| `cairo-shapes.eps` | cairo's PostScript surface, via Inkscape | the prolog of §39.4, and the `Tj`/`image` procedures that stand for refusals |
+| `ghostscript-text.pdf` | Ghostscript's `pdfwrite` | the placed route of §39.3, on glyphs that really are indices into an embedded font |
+
+The two cairo files are the same drawing in the two formats on purpose: it lets
+the two readers be checked against **each other** as well as against the
+drawing, and it is where the honest difference between the formats shows up.
+
+The drawing is three shapes whose numbers are in the assertions, and both
+factors between the file and the page have to be undone to recover them —
+points to document pixels, and the `1 0 0 -1 0 75 cm` cairo writes to turn the
+y-axis over. §2 says getting a matrix composition backwards is silent and
+ruinous; `EngineTest::aPdfFromSomewhereElseComesInAsTheShapesItDraws` is where
+it would be caught, because it asserts the rectangle comes back at exactly
+(10, 10) 80 × 40.
+
+The fixtures are **committed** rather than generated at test time, so the cases
+run on a machine with no Ghostscript, no Inkscape and no librsvg. A case that
+skips is a case that is not evidence. `app/tests/data/README.md` has the command
+that made each one.
+
+### 39.6 What is not in
+
+**Text, in either format.** A glyph in a PDF is an index into the file's own
+embedded font, and turning one into an outline means parsing an embedded CFF or
+TrueType and running its charstrings. That is a font engine, and it is not in
+scope here. A PDF page with text on it is **placed** (§39.3), which is the
+honest answer; an EPS page with text on it loses the text and says which
+procedure did it.
+
+**Images, as pictures.** An image XObject, an inline image and PostScript's
+`image` are all counted and named, and on a PDF they send the page down the
+placed route — so the pixels do arrive, as part of the page. What is not in is
+lifting one *out* as its own `Doc::Picture` node, which would want its colour
+space, its `/Decode` array and its `/SMask` honoured one at a time.
+
+**Shadings and patterns.** §D has a gradient paint and a pattern paint, so
+these could land one day. They do not now: `sh` fills the clip rather than an
+object, so there is no node to put the gradient on, and a tiling pattern is a
+content stream to be turned into a `Doc::Pattern` tile. Both are named; on a
+PDF both place the page.
+
+**Soft masks.** `/SMask` has no field on an object here. Named, and the page is
+placed.
+
+**Rasterising an EPS.** There is no placed route for an EPS, and this is the
+deliberate asymmetry in the feature. Rendering one means running PostScript,
+and the only thing on a typical Linux machine that does is Ghostscript, which
+is **AGPL** — the same licence wall `docs/THIRD-PARTY.md` describes for a CMYK
+ICC profile, and `docs/CLEAN-ROOM.md` allows MIT/BSD/Apache/ISC. Shelling out
+to it the way §32 shells out to DRAWcreator would not create that exposure, but
+it would make the feature depend on a tool most installs have not got and give
+the format a second import path that disagrees with the first. An EPS's own
+embedded preview is the one dependency-free raster there could be, and almost no
+modern EPS carries one — cairo's does not. So: named, and not taken.
+
+**Writing either format from here.** The EPS writer is §23.6's and the PDF
+writer is Qt's. Neither has anything to do with this section.

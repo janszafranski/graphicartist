@@ -1,6 +1,9 @@
 #include "Editor.h"
 
 #include "Blend.h"
+#include "Gallery.h"
+#include "Measure.h"
+#include "Patterns.h"
 #include "Stencils.h"
 #include "Raster.h"
 #include "Styles.h"
@@ -36,6 +39,29 @@ QVector<Node> *parentList(Document &d, int id, int *indexOut)
     return level;
 }
 
+/** g. 4 and g. 78: a contour's copies "show with decreasing/increasing
+ *  greyscale levels". @a t is 0 at the original and 1 at the outermost step,
+ *  and @a inside picks which end of the ramp the tier runs towards — outside
+ *  grows and lightens towards white, inside shrinks and darkens towards black.
+ *
+ *  The *level* comes off the paint the step inherited, so a contour on a dark
+ *  object starts dark and one on a pale object starts pale rather than both
+ *  running the same fixed ramp. A gradient answers its first stop (`effective`)
+ *  and collapses to a solid: a tier of ramps is not a greyscale level, and the
+ *  guide asks for a level.
+ *
+ *  `None` stays `None`. A shape with no fill has nothing to grey, and giving it
+ *  one would make the tier appear out of a selection the user can see through. */
+Paint greyed(const Paint &p, qreal t, bool inside)
+{
+    if (p.kind == Paint::None)
+        return p;
+    const int from = qGray(p.effective().rgb());
+    const int to = inside ? 0 : 255;
+    const int g = qRound(from + (to - from) * t);
+    return Paint::solid(QColor(g, g, g), p.alpha);
+}
+
 bool sameParent(const NodeRef &a, const NodeRef &b)
 {
     return a.page == b.page && a.layer == b.layer && a.master == b.master
@@ -62,11 +88,34 @@ QVector<Node> *parentListAt(Document &d, const NodeRef &r)
     return level;
 }
 
-void reassignIds(Node *n, Document *d)
+/** Fresh ids for @a n and everything inside it, recorded in @a map so that
+ *  references *between* the copies can be re-pointed afterwards. */
+void reassignIds(Node *n, Document *d, QHash<int, int> *map = nullptr)
 {
+    const int was = n->id;
     n->id = d->takeId();
+    if (map)
+        map->insert(was, n->id);
     for (Node &c : n->children)
-        reassignIds(&c, d);
+        reassignIds(&c, d, map);
+}
+
+/** Point a copy's text references at the other copies rather than at the
+ *  originals: the shape-text container (FORMATS §15.8) and the frame chain.
+ *
+ *  A reference between two copied objects is part of what was copied — a
+ *  duplicated shape and its text must come out as a pair, or the duplicate's
+ *  words land inside the original's shape. A reference *out* of the copied set
+ *  is left pointing where it pointed. */
+void relinkTextRefs(Node *n, const QHash<int, int> &map)
+{
+    if (n->type == NodeType::Text) {
+        n->text.shape = map.value(n->text.shape, n->text.shape);
+        n->text.next = map.value(n->text.next, n->text.next);
+        n->text.prev = map.value(n->text.prev, n->text.prev);
+    }
+    for (Node &c : n->children)
+        relinkTextRefs(&c, map);
 }
 
 } // namespace
@@ -134,6 +183,11 @@ void Editor::setUndoLimit(int entries)
 void Editor::reset(const Document &d, const QString &path)
 {
     m_state.doc = d;
+    // A file that arrived from a build with a different idea of how a connector
+    // routes, or that was written before `cmds` was cached at all, gets its
+    // derived geometry built from the anchors it does carry. No undo entry and
+    // no dirty flag: nothing about the drawing changed, only our drawing of it.
+    Measure::refresh(&m_state.doc);
     m_state.selection.clear();
     m_baseline.clear();
     m_path = path;
@@ -182,6 +236,18 @@ void Editor::apply(const QString &what, const QString &mergeKey,
     State before = m_state;
     State after = before;
     fn(after.doc, after.selection);
+    // §B's derived geometry, here and nowhere else. A dimension line that
+    // measures a moved object and a connector whose flowchart node was dragged
+    // have to be rebuilt by the *same* edit that moved the thing — in the same
+    // snapshot, so one gesture is still one undo entry and undoing a move
+    // restores the number that was on the drawing before it (FORMATS §37.2).
+    //
+    // Doing it here rather than in each mutator is what makes "every dimension
+    // updates" true of every edit there is and not of the handful somebody
+    // remembered: a move, a resize, a rotate, a group, a delete, an undo, a
+    // style change, a scale change, a paste. The mutators above do not know
+    // this type exists.
+    Measure::refresh(&after.doc);
     if (after.doc == before.doc && after.selection == before.selection)
         return; // a no-op edit should not land an undo entry
     // An EditRun is a statement about the gesture the *user* is making, so it
@@ -220,9 +286,19 @@ void Editor::select(int id, bool additive)
     setSelection(next);
 }
 
-void Editor::selectAll()
+QVector<int> Editor::selectableIds() const
 {
     QVector<int> ids;
+    // Inside a group, the group's members *are* the page as far as selecting
+    // goes — that is what entering one means, and a Ctrl+A that jumped back out
+    // to the whole page would be a way of leaving the group by accident.
+    if (const int group = groupContext()) {
+        if (const Node *g = Doc::find(m_state.doc, group)) {
+            for (const Node &n : g->children)
+                ids.push_back(n.id);
+        }
+        return ids;
+    }
     const Page *p = m_state.doc.page();
     if (p) {
         for (const Layer &l : p->layers) {
@@ -232,7 +308,32 @@ void Editor::selectAll()
                 ids.push_back(n.id);
         }
     }
-    setSelection(ids);
+    return ids;
+}
+
+void Editor::selectAll()
+{
+    setSelection(selectableIds());
+}
+
+void Editor::invertSelection()
+{
+    QVector<int> next;
+    for (int id : selectableIds()) {
+        if (!isSelected(id))
+            next.push_back(id);
+    }
+    setSelection(next);
+}
+
+void Editor::selectByType(NodeType type)
+{
+    QVector<int> next;
+    for (int id : selectableIds()) {
+        if (const Node *n = Doc::find(m_state.doc, id); n && n->type == type)
+            next.push_back(id);
+    }
+    setSelection(next);
 }
 
 void Editor::clearSelection()
@@ -284,17 +385,28 @@ void Editor::duplicateSelection()
     const QVector<int> ids = m_state.selection;
     apply(QStringLiteral("Duplicate"), QString(), [&](Document &d, QVector<int> &sel) {
         QVector<int> made;
+        QHash<int, int> map;
+        QVector<QPair<int, Node>> pending; // the source id, and its copy
         for (int id : ids) {
             const Node *src = find(d, id);
             int idx = -1;
-            QVector<Node> *list = parentList(d, id, &idx);
-            if (!src || !list)
+            if (!src || !parentList(d, id, &idx))
                 continue;
             Node copy = *src;
-            reassignIds(&copy, &d);
+            reassignIds(&copy, &d, &map);
             copy.t = Geom::mul(Geom::translate(10, 10), copy.t);
-            list->push_back(copy);
+            pending.push_back({id, copy});
             made.push_back(copy.id);
+        }
+        // Every new id is known before anything is linked, so a pair
+        // duplicated together comes out as a pair. The parent list is resolved
+        // again per copy rather than held across the loop: pushing into one
+        // level can move the vector another level is nested inside.
+        for (auto &p : pending) {
+            relinkTextRefs(&p.second, map);
+            int idx = -1;
+            if (QVector<Node> *list = parentList(d, p.first, &idx))
+                list->push_back(p.second);
         }
         sel = made;
     });
@@ -414,6 +526,27 @@ int Editor::convertSelectionToCurves()
     return changed;
 }
 
+int Editor::addFlood(const Node &n, bool select)
+{
+    if (n.cmds.isEmpty())
+        return 0;
+    int newId = 0;
+    apply(tr("Flood"), QString(), [&](Document &d, QVector<int> &sel) {
+        Layer *l = d.layer();
+        if (!l || l->locked)
+            return;
+        Node copy = n;
+        copy.id = d.takeId();
+        // The bottom of the layer, not the top — see Editor.h for why that is
+        // Inflate's doing and not a preference.
+        l->children.prepend(copy);
+        newId = copy.id;
+        if (select)
+            sel = {copy.id};
+    });
+    return newId;
+}
+
 void Editor::booleanSelection(Boolean op)
 {
     if (m_state.selection.size() < 2)
@@ -448,6 +581,22 @@ void Editor::booleanSelection(Boolean op)
             const QPainterPath a = paths.at(0);
             const QPainterPath b = paths.at(1);
             results << a.intersected(b) << a.subtracted(b) << b.subtracted(a);
+        } else if (op == Boolean::Exclude) {
+            // Exclude is **not** a fold, and that is a performance decision
+            // with a number behind it (FORMATS §12.5). Written as one, each
+            // step costs three clips of an accumulator that is getting more
+            // fragmented, and fifty overlapping ellipses took 2.5 seconds —
+            // twelve times the budget this operation is held to.
+            //
+            // The symmetric difference of n regions is the set of points
+            // covered an *odd* number of times, which is exactly what an
+            // even-odd fill of all the outlines together means. So say that,
+            // and ask the clipper once for real outlines.
+            QPainterPath odd;
+            odd.setFillRule(Qt::OddEvenFill);
+            for (const QPainterPath &p : paths)
+                odd.addPath(p);
+            results << odd.simplified();
         } else {
             QPainterPath acc = paths.first();
             for (int i = 1; i < paths.size(); ++i) {
@@ -463,8 +612,6 @@ void Editor::booleanSelection(Boolean op)
                     acc = acc.intersected(p);
                     break;
                 case Boolean::Exclude:
-                    acc = acc.subtracted(p).united(p.subtracted(acc));
-                    break;
                 case Boolean::Divide:
                     break;
                 }
@@ -667,6 +814,12 @@ int Editor::createContour(const Contour &c)
                 // it onto a larger outline is a worse guess than not copying it.
                 n.effects.clear();
                 n.style.clear();
+                // g. 78's greyscale ramp. Everything else about the paint
+                // travels — width, dash, caps, join, arrowheads — because the
+                // guide tiers the *levels* and not the pen.
+                const qreal t = qreal(i) / steps;
+                n.fill = greyed(base.fill, t, c.inside);
+                n.stroke.paint = greyed(base.stroke.paint, t, c.inside);
                 n.id = d.takeId();
                 tier.push_back(n);
             }
@@ -958,23 +1111,22 @@ int Editor::releaseBlend()
 
 const Node *Editor::selectedWarpable() const
 {
-    for (int id : m_state.selection) {
-        const Node *n = find(m_state.doc, id);
-        if (n && warpSupported(n->type))
-            return n;
-    }
-    return nullptr;
+    return m_state.selection.isEmpty() ? nullptr : find(m_state.doc, m_state.selection.first());
 }
 
 namespace {
 
-/** Every warped object in the selection, with the one rule that keeps the rest
- *  of this honest: a warp only goes where it means something. */
+/** Every object in the selection a warp can go on, which since FORMATS §29.10
+ *  and §29.11 is every object there is: a group threads its warp down to its
+ *  children and a picture's pixels go through the mapping with its frame, so
+ *  there is no type left whose appearance a warp cannot reach. The one rule
+ *  still here is the one every other mutator has — a locked object is not
+ *  edited. */
 void eachWarpable(Document &d, const QVector<int> &ids, const std::function<void(Node &)> &fn)
 {
     for (int id : ids) {
         Node *n = find(d, id);
-        if (n && !n->locked && warpSupported(n->type))
+        if (n && !n->locked)
             fn(*n);
     }
 }
@@ -1120,6 +1272,15 @@ int Editor::bakeWarp()
         eachWarpable(d, ids, [&](Node &n) {
             if (!warpActive(n.warp))
                 return;
+            // A group and a picture are skipped, and this is the only place
+            // left where the type matters — for a reason about *curves* rather
+            // than about warps. What this command produces is one `cmds` list,
+            // and a group's appearance is many outlines while a picture's is
+            // pixels: there is nothing for either of them to become. Their
+            // warps stay live, which is what every warp is until this command
+            // is used anyway (FORMATS §29.12).
+            if (n.type == NodeType::Group || n.type == NodeType::Picture)
+                return;
             // Text is the one type whose outline needs the document: a
             // continuation frame cannot shape its own text without the frames
             // before it, and `path()` cannot see them (§15.2).
@@ -1206,6 +1367,109 @@ void Editor::addBrush(const BrushDef &def)
         }
         d.brushes.push_back(def);
     });
+}
+
+void Editor::addProfile(const PressureDef &def)
+{
+    if (def.name.isEmpty() || def.samples.size() < 2)
+        return;
+    apply(tr("Save Profile"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.profiles.size(); ++i) {
+            if (d.profiles.at(i).name == def.name) {
+                d.profiles[i] = def;
+                return;
+            }
+        }
+        d.profiles.push_back(def);
+    });
+}
+
+void Editor::deleteProfile(const QString &name)
+{
+    // The strokes keep the name, exactly as they do when a brush is deleted
+    // and for the same reason: the profile comes back by name, so undoing the
+    // delete restores every stroke it shaped.
+    apply(tr("Delete Profile"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = d.profiles.size() - 1; i >= 0; --i) {
+            if (d.profiles.at(i).name == name)
+                d.profiles.removeAt(i);
+        }
+    });
+}
+
+int Editor::placeDesign(const DesignDef &def, QPointF at, qreal width)
+{
+    const Node n = Gallery::nodeFor(def, at, width);
+    if (n.type == NodeType::Group && n.children.isEmpty())
+        return 0;
+    return addNode(n, tr("Place Design"));
+}
+
+bool Editor::addDesignFromSelection(const QString &name, const QString &category)
+{
+    QVector<Node> chosen;
+    for (int id : m_state.selection) {
+        if (const Node *n = find(m_state.doc, id)) {
+            // World space, like the clipboard's: a design made from an object
+            // inside a scaled group has to arrive the size it looked.
+            Node copy = *n;
+            copy.t = worldTransform(m_state.doc, id);
+            chosen.push_back(copy);
+        }
+    }
+    const DesignDef def = Gallery::fromNodes(chosen, name, category);
+    if (def.name.isEmpty())
+        return false;
+    addDesign(def);
+    return true;
+}
+
+void Editor::addDesign(const DesignDef &def)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(tr("Add Design"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.designs.size(); ++i) {
+            if (d.designs.at(i).name == def.name) {
+                d.designs[i] = def;
+                return;
+            }
+        }
+        d.designs.push_back(def);
+    });
+}
+
+void Editor::deleteDesign(const QString &name)
+{
+    apply(tr("Delete Design"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = d.designs.size() - 1; i >= 0; --i) {
+            if (d.designs.at(i).name == name)
+                d.designs.removeAt(i);
+        }
+    });
+}
+
+bool Editor::renameDesign(const QString &from, const QString &to)
+{
+    const QString name = to.trimmed();
+    if (name.isEmpty() || name == from)
+        return false;
+    // Nothing anywhere in the library may already answer to it, built-in
+    // included: a design is addressed by name (FORMATS §36.3), and two of them
+    // sharing one would make a placement a coin toss.
+    if (Gallery::resolve(name, &m_state.doc))
+        return false;
+    if (!Gallery::byName(m_state.doc.designs, from))
+        return false;
+    apply(tr("Rename Design"), QString(), [&](Document &d, QVector<int> &) {
+        for (DesignDef &def : d.designs) {
+            if (def.name == from) {
+                def.name = name;
+                def.node.name = name;
+            }
+        }
+    });
+    return true;
 }
 
 void Editor::deleteBrush(const QString &name)
@@ -1448,7 +1712,11 @@ bool Editor::linkTextFrames()
     QVector<int> frames;
     for (int id : m_state.selection) {
         const Node *n = find(m_state.doc, id);
-        if (n && n->type == NodeType::Text && n->text.flow == TextBody::Frame)
+        // A shape links like a frame: both wrap, both overflow, and the guide
+        // calls what runs out of one "overflowed shape text" (p. 62). The
+        // chain does not care which geometry each link has.
+        if (n && n->type == NodeType::Text
+            && (n->text.flow == TextBody::Frame || n->text.flow == TextBody::InShape))
             frames.push_back(id);
     }
     if (frames.size() < 2)
@@ -2120,6 +2388,208 @@ void Editor::setFillGradientAxis(QPointF from, QPointF to)
                    });
 }
 
+void Editor::setFillPattern(const Doc::Pattern &tile)
+{
+    if (tile.elements.isEmpty())
+        return;
+    styleSelection(tr("Pattern fill"), QString(),
+                   [&tile](Node &n) { n.fill = n.fill.asPattern(tile); });
+}
+
+namespace {
+/** The pattern-only knobs share this: only a paint that is already a pattern
+ *  has one to turn, and the merge key gives a spin box's whole drag one undo
+ *  entry. */
+void tweakPattern(Node &n, const std::function<void(Doc::Pattern &)> &fn)
+{
+    if (!n.fill.isPattern())
+        return;
+    fn(n.fill.pat);
+    n.fill.colour = n.fill.pat.ink;
+}
+} // namespace
+
+void Editor::setFillScale(qreal scale)
+{
+    const qreal v = qBound(0.01, scale, 10.0);
+    styleSelection(tr("Fill scale"), QStringLiteral("fill-scale"), [v](Node &n) {
+        // One control, three kinds. Written out rather than pushed behind a
+        // pointer-to-member, because the three fields are on three different
+        // structs and a shared accessor would be a fourth thing to keep in step.
+        switch (n.fill.kind) {
+        case Paint::Pattern:
+            n.fill.pat.scale = v;
+            break;
+        case Paint::Bitmap:
+            n.fill.bmp.scale = v;
+            break;
+        case Paint::Plasma:
+            n.fill.plas.scale = v;
+            break;
+        default:
+            break;
+        }
+    });
+}
+
+void Editor::setFillRotation(qreal degrees)
+{
+    const qreal v = qBound(-180.0, degrees, 180.0);
+    styleSelection(tr("Fill rotation"), QStringLiteral("fill-rotation"), [v](Node &n) {
+        // Not a plasma: §7.14 #10's Notes cell says bitmap and vector only,
+        // and a field with no preferred direction has nothing to turn.
+        if (n.fill.isPattern())
+            n.fill.pat.rotation = v;
+        else if (n.fill.isBitmap())
+            n.fill.bmp.rotation = v;
+    });
+}
+
+/** The shared half of the two bitmap setters: store the pixels if they are not
+ *  in the document already, then write the paint @a assign makes.
+ *
+ *  Both halves are in **one** `apply()` and so in one undo entry, because they
+ *  are not separable: a paint naming an asset the document has not got draws
+ *  grey, and an asset nothing references is dropped by `collectAssets()` on the
+ *  next save (FORMATS §13.13). */
+void Editor::applyBitmap(const QString &what, const Doc::Bitmap &image, const QImage &pixels,
+                         const std::function<void(Node &, const Doc::Bitmap &)> &assign)
+{
+    Doc::Bitmap bmp = image;
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    std::function<void(Node &)> walk = [&](Node &n) {
+        // A group carries no paint of its own, the same as every other styling
+        // edit (`styleSelection`). Not written through that one because the
+        // pixels have to be stored inside the *same* entry as the paint, and it
+        // hands out a node and not the document.
+        if (n.type == NodeType::Group) {
+            for (Node &c : n.children)
+                walk(c);
+            return;
+        }
+        assign(n, bmp);
+    };
+    apply(what, QString(), [&](Document &d, QVector<int> &) {
+        if (bmp.asset.isEmpty() || !d.assets.contains(bmp.asset)) {
+            if (pixels.isNull())
+                return; // nothing to store and nothing to point at
+            // Content-addressed, so the same texture on twenty objects is one
+            // asset and reapplying it is free (§16.2).
+            bmp.asset = Raster::storeImage(&d, pixels);
+            bmp.pixelSize = pixels.size();
+            bmp.dpi = 96;
+        }
+        for (int id : ids) {
+            if (Node *n = find(d, id))
+                walk(*n);
+        }
+    });
+}
+
+void Editor::setFillBitmap(const Doc::Bitmap &image, const QImage &pixels)
+{
+    applyBitmap(tr("Bitmap fill"), image, pixels,
+                [](Node &n, const Doc::Bitmap &bmp) { n.fill = n.fill.asBitmap(bmp); });
+}
+
+void Editor::setStrokeBitmap(const Doc::Bitmap &image, const QImage &pixels)
+{
+    applyBitmap(tr("Bitmap line"), image, pixels, [](Node &n, const Doc::Bitmap &bmp) {
+        n.stroke.paint = n.stroke.paint.asBitmap(bmp);
+    });
+}
+
+void Editor::setFillPlasma(const Doc::Paint &plasma)
+{
+    if (!plasma.isPlasma())
+        return;
+    styleSelection(tr("Plasma fill"), QString(), [&plasma](Node &n) {
+        Paint out = n.fill.asPlasma(plasma.plas);
+        // The preset's ramp wins over the object's: picking "Ember" out of the
+        // gallery and getting the object's old blue would make the gallery a
+        // list of twelve identical cells.
+        out.stops = plasma.stops;
+        out.colour = plasma.colour;
+        n.fill = out;
+    });
+}
+
+void Editor::setFillPatternSpacing(qreal spacing)
+{
+    const qreal v = qBound(0.01, spacing, 10.0);
+    styleSelection(tr("Pattern spacing"), QStringLiteral("pattern-spacing"), [v](Node &n) {
+        tweakPattern(n, [v](Doc::Pattern &p) { p.spacing = v; });
+    });
+}
+
+void Editor::setFillPatternInk(const QColor &c)
+{
+    if (!c.isValid())
+        return;
+    styleSelection(tr("Pattern ink"), QString(), [c](Node &n) {
+        tweakPattern(n, [c](Doc::Pattern &p) { p.ink = c; });
+    });
+}
+
+void Editor::setFillPatternPaper(const QColor &c)
+{
+    if (!c.isValid())
+        return;
+    styleSelection(tr("Pattern paper"), QString(), [c](Node &n) {
+        tweakPattern(n, [c](Doc::Pattern &p) { p.paper = c; });
+    });
+}
+
+bool Editor::addPatternFromSelection(const QString &name)
+{
+    if (name.isEmpty())
+        return false;
+    QVector<Node> chosen;
+    for (int id : m_state.selection) {
+        if (const Node *n = find(m_state.doc, id)) {
+            // World space, like a design's: a pattern made from objects inside
+            // a scaled group has to tile at the proportions it looked.
+            Node copy = *n;
+            copy.t = worldTransform(m_state.doc, id);
+            chosen.push_back(copy);
+        }
+    }
+    const Doc::Pattern def = Patterns::fromNodes(chosen, name);
+    if (def.name != name || def.elements.isEmpty())
+        return false;
+    addPattern(def);
+    return true;
+}
+
+void Editor::addPattern(const Doc::Pattern &def)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(tr("Add Pattern"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.patterns.size(); ++i) {
+            if (d.patterns.at(i).name == def.name) {
+                d.patterns[i] = def;
+                return;
+            }
+        }
+        d.patterns.push_back(def);
+    });
+}
+
+void Editor::deletePattern(const QString &name)
+{
+    apply(tr("Delete Pattern"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.patterns.size(); ++i) {
+            if (d.patterns.at(i).name == name) {
+                d.patterns.remove(i);
+                return;
+            }
+        }
+    });
+}
+
 void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAlpha)
 {
     const qreal a0 = qBound(0.0, fromAlpha, 1.0);
@@ -2304,6 +2774,57 @@ bool Editor::addStyleFromSelection(const QString &name)
             node->style = name;
     });
     return true;
+}
+
+void Editor::applyStyleLibrary(const QVector<Style> &styles,
+                               const QHash<QString, QString> &renames,
+                               const QStringList &reapply)
+{
+    apply(QStringLiteral("Style Manager"), QString(), [&](Document &d, QVector<int> &) {
+        d.styles = styles;
+        // A document cannot invent a ninth category (FORMATS §20.1), and the
+        // Manager has no control for one, so the category is set here rather
+        // than trusted from a row or from an imported file.
+        for (Style &s : d.styles)
+            s.category = QStringLiteral("My Styles");
+
+        // One walk for both halves. The rename pass has to come before the
+        // re-apply pass — re-apply is named by the *new* name, and an object
+        // whose label has just been rewritten is one of the objects wearing it.
+        const std::function<void(QVector<Node> &)> relabel = [&](QVector<Node> &nodes) {
+            for (Node &n : nodes) {
+                const auto it = renames.constFind(n.style);
+                if (it != renames.constEnd())
+                    n.style = *it;
+                relabel(n.children);
+            }
+        };
+        const std::function<void(QVector<Node> &, const Style &)> rewrite =
+                [&](QVector<Node> &nodes, const Style &s) {
+                    for (Node &n : nodes) {
+                        if (n.style == s.name)
+                            Styles::applyTo(n, s);
+                        rewrite(n.children, s);
+                    }
+                };
+        const auto everyLevel = [&d](const std::function<void(QVector<Node> &)> &fn) {
+            for (QVector<Page> *list : {&d.pages, &d.masters}) {
+                for (Page &p : *list) {
+                    for (Layer &l : p.layers)
+                        fn(l.children);
+                }
+            }
+        };
+
+        if (!renames.isEmpty())
+            everyLevel(relabel);
+        for (const QString &name : reapply) {
+            const Style *s = Styles::byName(d.styles, name);
+            if (!s)
+                continue; // a row that was deleted in the same pass
+            everyLevel([&](QVector<Node> &nodes) { rewrite(nodes, *s); });
+        }
+    });
 }
 
 void Editor::setBevelAmount(qreal amount)
@@ -2812,12 +3333,18 @@ void Editor::paste()
         if (!l)
             return;
         QVector<int> made;
+        QHash<int, int> map;
+        QVector<Node> copies;
         for (const Node &n : clip) {
             Node copy = n;
-            reassignIds(&copy, &d);
+            reassignIds(&copy, &d, &map);
             copy.t = Geom::mul(Geom::translate(10, 10), copy.t);
-            l->children.push_back(copy);
+            copies.push_back(copy);
             made.push_back(copy.id);
+        }
+        for (Node &copy : copies) {
+            relinkTextRefs(&copy, map);
+            l->children.push_back(copy);
         }
         sel = made;
     });
@@ -2833,11 +3360,17 @@ void Editor::pasteInPlace()
         if (!l)
             return;
         QVector<int> made;
+        QHash<int, int> map;
+        QVector<Node> copies;
         for (const Node &n : clip) {
             Node copy = n;
-            reassignIds(&copy, &d);
-            l->children.push_back(copy); // no offset: that is the whole point
+            reassignIds(&copy, &d, &map);
+            copies.push_back(copy);
             made.push_back(copy.id);
+        }
+        for (Node &copy : copies) {
+            relinkTextRefs(&copy, map);
+            l->children.push_back(copy); // no offset: that is the whole point
         }
         sel = made;
     });
@@ -2952,8 +3485,11 @@ void Editor::duplicateLayer(int layerId)
         Layer copy = p->layers.at(i);
         copy.id = d.takeId();
         copy.name = tr("%1 copy").arg(copy.name);
+        QHash<int, int> map;
         for (Node &n : copy.children)
-            reassignIds(&n, &d);
+            reassignIds(&n, &d, &map);
+        for (Node &n : copy.children)
+            relinkTextRefs(&n, map);
         p->layers.insert(i + 1, copy);
         p->activeLayer = i + 1;
     });
@@ -3169,10 +3705,17 @@ int Editor::duplicatePage(int pageId)
         Page copy = list.at(i);
         copy.id = d.takeId();
         copy.name = tr("%1 copy").arg(copy.name);
+        QHash<int, int> map;
         for (Layer &l : copy.layers) {
             l.id = d.takeId();
             for (Node &n : l.children)
-                reassignIds(&n, &d);
+                reassignIds(&n, &d, &map);
+        }
+        // The whole page's ids first, then the links: a chain or a shape-text
+        // container that was on the page is on the copy of the page.
+        for (Layer &l : copy.layers) {
+            for (Node &n : l.children)
+                relinkTextRefs(&n, map);
         }
         for (Guide &g : copy.guides)
             g.id = d.takeId();
@@ -3443,6 +3986,66 @@ Doc::Easing Editor::selectionEasing(const QString &attribute) const
     return n->easing.value(attribute, Doc::Easing());
 }
 
+int Editor::keySelection(int ms)
+{
+    const Page *page = m_state.doc.page();
+    if (!page)
+        return 0;
+    // 0 is the keyframe and the end of the segment is the next keyframe. A key
+    // at either is the keyframe disagreeing with itself, so it is refused here
+    // rather than silently clamped onto a pose that already exists.
+    const int span = qBound(10, page->duration, 60000);
+    if (ms <= 0 || ms >= span)
+        return 0;
+
+    int keyed = 0;
+    mutateSelectedTop(QStringLiteral("Key Object"), QString(), [ms, &keyed](Node &n) {
+        for (int i = 0; i < n.keys.size(); ++i) {
+            if (n.keys.at(i).ms != ms)
+                continue;
+            n.keys[i] = n.keyAt(ms);
+            ++keyed;
+            return;
+        }
+        n.keys.push_back(n.keyAt(ms));
+        std::sort(n.keys.begin(), n.keys.end(),
+                  [](const Doc::ObjectKey &a, const Doc::ObjectKey &b) { return a.ms < b.ms; });
+        ++keyed;
+    });
+    return keyed;
+}
+
+int Editor::unkeySelection(int ms)
+{
+    int gone = 0;
+    mutateSelectedTop(QStringLiteral("Remove Key"), QString(), [ms, &gone](Node &n) {
+        if (ms < 0) {
+            gone += n.keys.size();
+            n.keys.clear();
+            return;
+        }
+        for (int i = n.keys.size() - 1; i >= 0; --i) {
+            if (n.keys.at(i).ms == ms) {
+                n.keys.remove(i);
+                ++gone;
+            }
+        }
+    });
+    return gone;
+}
+
+QVector<int> Editor::selectionKeyTimes() const
+{
+    QVector<int> out;
+    const Node *n = firstSelected();
+    if (!n)
+        return out;
+    for (const Doc::ObjectKey &k : n->keys)
+        out.push_back(k.ms);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 QVector<Doc::Action> Editor::selectionActions() const
 {
     const Node *n = firstSelected();
@@ -3711,6 +4314,103 @@ void Editor::setOverlayVisible(OverlayKind kind, bool on)
     ov.visible = on;
     touch();
     Q_EMIT changed();
+}
+
+void Editor::setOverlayName(OverlayKind kind, const QString &name)
+{
+    // Merged under one key: a name is typed, and an undo stack with one entry
+    // per letter is a stack you cannot get out of (§24.2). The *rect*'s row of
+    // §24.1 and not `visible`'s, because this is content somebody wrote rather
+    // than an aid they switched on.
+    apply(kind == OverlayKind::Export ? QStringLiteral("Export Name")
+                                      : QStringLiteral("Print Overlay Name"),
+          kind == OverlayKind::Export ? QStringLiteral("overlay-name-export")
+                                      : QStringLiteral("overlay-name-print"),
+          [&](Document &d, QVector<int> &) {
+              Overlay &ov = kind == OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+              ov.name = name.trimmed();
+          });
+}
+
+bool Editor::addBitmapFill(const QString &name, const QImage &pixels)
+{
+    if (name.isEmpty() || pixels.isNull())
+        return false;
+    Doc::Bitmap def;
+    def.name = name;
+    def.category = QStringLiteral("Document");
+    def.pixelSize = pixels.size();
+    def.dpi = 96;
+    apply(tr("Make Bitmap Fill"), QString(), [&](Document &d, QVector<int> &) {
+        // Content-addressed, exactly as a bitmap fill applied to an object is
+        // (§16.2): making the same fill from the same region twice stores one
+        // asset, and the second entry replaces the first by name below.
+        def.asset = Raster::storeImage(&d, pixels);
+        for (int i = 0; i < d.bitmaps.size(); ++i) {
+            if (d.bitmaps.at(i).name == def.name) {
+                d.bitmaps[i] = def;
+                return;
+            }
+        }
+        d.bitmaps.push_back(def);
+    });
+    return true;
+}
+
+void Editor::addBitmap(const Doc::Bitmap &def)
+{
+    if (def.name.isEmpty() || def.asset.isEmpty())
+        return;
+    apply(tr("Add Bitmap Fill"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.bitmaps.size(); ++i) {
+            if (d.bitmaps.at(i).name == def.name) {
+                d.bitmaps[i] = def;
+                return;
+            }
+        }
+        d.bitmaps.push_back(def);
+    });
+}
+
+void Editor::deleteBitmap(const QString &name)
+{
+    apply(tr("Delete Bitmap Fill"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.bitmaps.size(); ++i) {
+            if (d.bitmaps.at(i).name == name) {
+                d.bitmaps.remove(i);
+                return;
+            }
+        }
+    });
+}
+
+bool Editor::addPatternFromRegion(const QString &name, const QRectF &region)
+{
+    const QRectF box = region.normalized();
+    if (name.isEmpty() || box.width() <= 0 || box.height() <= 0)
+        return false;
+    QVector<Node> chosen;
+    for (int id : selectableIds()) {
+        // Touching is enough, and `hitTestRect`'s containment is not what this
+        // wants: an object the region cuts through is part of what is inside
+        // it, which is the whole point of aiming a window at a drawing.
+        if (!worldBounds(m_state.doc, id).intersects(box))
+            continue;
+        if (const Node *n = find(m_state.doc, id)) {
+            // World space, as `addPatternFromSelection` takes it and for the
+            // same reason: the tile has to look like what the region looked.
+            Node copy = *n;
+            copy.t = worldTransform(m_state.doc, id);
+            chosen.push_back(copy);
+        }
+    }
+    if (chosen.isEmpty())
+        return false;
+    const Doc::Pattern def = Patterns::fromNodes(chosen, name, box);
+    if (def.name != name || def.elements.isEmpty())
+        return false;
+    addPattern(def);
+    return true;
 }
 
 void Editor::setGridVisible(bool on)

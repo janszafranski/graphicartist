@@ -5,11 +5,16 @@
 #include "CanvasView.h"
 #include "ColourWidgets.h"
 #include "DocWidgets.h"
+#include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
+#include "doc/Patterns.h"
+#include "doc/Textures.h"
+#include "doc/Gallery.h"
+#include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Anim.h"
@@ -26,6 +31,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
 
@@ -67,6 +73,24 @@ QPixmap arrowPreview(Arrow a)
     p.setBrush(ink);
     p.translate(32, 7);
     p.drawPath(Arrows::path(a, 1.6));
+    return pm;
+}
+
+/** A row preview for the Pressure Profile drop-downs: the profile's own ink,
+ *  drawn through the same `Pressure::preview` the panel will use, so a row
+ *  shows the shape it names rather than its name alone. */
+QPixmap profilePreview(const QString &name, const Doc::Document *d = nullptr)
+{
+    QPixmap pm(56, 12);
+    pm.fill(Qt::transparent);
+    const Pressure::Def *p = Pressure::resolve(name, d);
+    if (!p)
+        return pm; // `None`: an empty row, because there is no ink to show
+    QPainter g(&pm);
+    g.setRenderHint(QPainter::Antialiasing);
+    g.setPen(Qt::NoPen);
+    g.setBrush(Tokens::colour(QStringLiteral("text")));
+    g.drawPath(Pressure::preview(*p, pm.width(), pm.height()));
     return pm;
 }
 
@@ -173,6 +197,12 @@ Panels::Panels(Editor *editor, CanvasView *canvas, StudioDock *dock, QObject *pa
     , m_canvas(canvas)
     , m_dock(dock)
 {
+    textChooser = [this](const QString &title, const QString &label, const QString &initial) {
+        bool ok = false;
+        const QString text = QInputDialog::getText(m_dock, title, label, QLineEdit::Normal,
+                                                   initial, &ok);
+        return ok ? text.trimmed() : QString();
+    };
 }
 
 void Panels::setBottomDock(BottomDock *bottom)
@@ -223,6 +253,51 @@ QStringList Panels::inertLabels(const QString &panel) const
             out << c.label;
     }
     return out;
+}
+
+void Panels::applyBitmapPaint(const Paint &p)
+{
+    // The one gallery cell that is not simply a paint to hand over. Its pixels
+    // have to enter the asset store in the *same* undo entry as the paint, so
+    // this goes through the Editor's own pair of setters rather than through
+    // applyPaint (FORMATS §13.13) — but it follows applyPaint's rule about
+    // where a pick lands, because a cell in this grid means the same thing
+    // whichever category is up. A cell from the Document category already has
+    // its asset and brings no pixels, which is the point of a key.
+    const QImage pixels = Textures::pixels(p.bmp.name);
+    const bool toFill = m_fillActive || m_linked;
+    const bool toLine = !m_fillActive || m_linked;
+    if (toFill) {
+        m_editor->setFillBitmap(p.bmp, pixels);
+        // The canvas's own default style follows a pick, so the next shape
+        // drawn wears what was just chosen — but only once the asset is really
+        // in the document. A default pointing at an asset nothing holds would
+        // draw the fallback grey, which is worse than leaving the default be.
+        if (const Doc::Node *n = m_editor->firstSelected(); n && n->fill.isBitmap())
+            m_canvas->setFillPaint(n->fill);
+    }
+    if (toLine) {
+        m_editor->setStrokeBitmap(p.bmp, pixels);
+        if (const Doc::Node *n = m_editor->firstSelected(); n && n->stroke.paint.isBitmap()) {
+            Stroke s = m_canvas->strokeStyle();
+            s.paint = n->stroke.paint;
+            m_canvas->setStrokeStyle(s);
+        }
+    }
+    sync();
+    if (m_editor->selection().isEmpty()) {
+        hint(tr("Bitmap fill — select an object first; the pixels enter the drawing with "
+                "the fill"));
+        return;
+    }
+    hint(tr("Bitmap fill — \"%1\"; Scale and Rotation are on the Fill row").arg(p.bmp.name));
+}
+
+QImage Panels::bitmapPreview(const Paint &p) const
+{
+    if (!p.isBitmap())
+        return QImage();
+    return Textures::pixelsFor(m_editor->doc(), p.bmp);
 }
 
 void Panels::applyPaint(const Paint &p)
@@ -277,11 +352,62 @@ void Panels::rebuildSwatchGrid()
         grid->setPaints(cells);
         return;
     }
+    if (m_swatchCategory == QLatin1String("Vector")) {
+        // §7.14's vector patterns. The Palette drop-down above the grid carries
+        // the pattern category while this one is up — one second axis, used for
+        // whichever library the Category radio has chosen, rather than a second
+        // drop-down that is empty five sixths of the time.
+        QVector<Paint> cells;
+        for (const Doc::Pattern &p :
+             Patterns::forCategory(m_editor->doc(), m_patternCategory)) {
+            cells.push_back(Patterns::swatch(p, 18));
+        }
+        grid->setPaints(cells);
+        if (cells.isEmpty()) {
+            hint(m_patternCategory == QLatin1String("My Patterns")
+                         ? tr("Swatch — My Patterns is empty; Add makes a pattern from the "
+                              "selected shapes")
+                         : tr("Swatch — no %1 patterns in this drawing yet")
+                                   .arg(m_patternCategory));
+        }
+        return;
+    }
+    if (m_swatchCategory == QLatin1String("Bitmap")) {
+        // §7.14's bitmap textures. The cells carry a *preview image* as well as
+        // a paint, because a bitmap fill's pixels live in the document and a
+        // built-in has not entered one yet (FORMATS §13.13) — picking the cell
+        // is what puts them there.
+        QVector<Paint> cells;
+        QVector<QImage> previews;
+        for (const Doc::Bitmap &b :
+             Textures::forCategory(m_editor->doc(), m_bitmapCategory)) {
+            cells.push_back(Textures::paintFor(b));
+            previews.push_back(Textures::pixelsFor(m_editor->doc(), b));
+        }
+        grid->setPaints(cells, previews);
+        if (cells.isEmpty()) {
+            hint(tr("Swatch — no bitmap fills or pictures in this drawing yet; the four "
+                    "texture categories are beside Document"));
+        }
+        return;
+    }
+    if (m_swatchCategory == QLatin1String("Plasma")) {
+        // A plasma carries its whole field in the paint, so unlike the bitmaps
+        // above these cells render themselves with nothing else in hand — the
+        // same way a pattern's do.
+        QVector<Paint> cells;
+        for (const Paint &p :
+             Textures::plasmasForCategory(m_editor->doc(), m_plasmaCategory)) {
+            cells.push_back(Textures::plasmaSwatch(p, 18));
+        }
+        grid->setPaints(cells);
+        if (cells.isEmpty())
+            hint(tr("Swatch — no plasma fills in this drawing yet"));
+        return;
+    }
     if (m_swatchCategory != QLatin1String("Solid")) {
-        // Bitmap, Plasma and Vector fills are not implemented, so the category
-        // shows nothing rather than showing solids under a false label.
         grid->setPaints({});
-        hint(tr("Swatch — %1 fills are not implemented yet (FEATURE-PARITY §D)")
+        hint(tr("Swatch — \"%1\" is not a fill category this build has")
                      .arg(m_swatchCategory));
         return;
     }
@@ -293,6 +419,38 @@ void Panels::rebuildSwatchGrid()
         return;
     }
     grid->setPaints(Palettes::paints(m_palette, documentColours(m_editor->doc())));
+}
+
+void Panels::fillSwatchPalettes()
+{
+    auto *box = qobject_cast<QComboBox *>(
+            control(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    if (!box)
+        return;
+    // One drop-down, four meanings — whichever the Category radio is on. The
+    // three texture categories each bring their own library's categories;
+    // Solid and Gradient share the colour palettes.
+    QStringList items;
+    QString current;
+    if (m_swatchCategory == QLatin1String("Vector")) {
+        items = Patterns::panelCategories();
+        current = m_patternCategory;
+    } else if (m_swatchCategory == QLatin1String("Bitmap")) {
+        items = Textures::categories();
+        current = m_bitmapCategory;
+    } else if (m_swatchCategory == QLatin1String("Plasma")) {
+        items = Textures::plasmaCategories();
+        current = m_plasmaCategory;
+    } else {
+        items = Palettes::names() << QStringLiteral("My Palette");
+        current = m_palette;
+    }
+    // Blocked, because clear() emits currentTextChanged and would otherwise
+    // write the first item back over the selection being restored.
+    const QSignalBlocker quiet(box);
+    box->clear();
+    box->addItems(items);
+    box->setCurrentText(current);
 }
 
 void Panels::rebuildMyPalette()
@@ -378,6 +536,162 @@ void Panels::rebuildStencilGallery()
 
     if (auto *grid = qobject_cast<StencilGrid *>(control(panel, QStringLiteral("Grid"))))
         grid->setStencils(Stencils::inCategory(all, m_stencilCategory));
+}
+
+void Panels::rebuildDesignGallery()
+{
+    const QString panel = QStringLiteral("Gallery");
+    if (!m_wired.contains(panel))
+        return;
+    const QVector<Doc::DesignDef> all = Gallery::available(m_editor->doc());
+    const QStringList folders = Gallery::folders();
+    if (!folders.contains(m_designFolder))
+        m_designFolder = folders.value(0);
+    const QStringList categories = Gallery::categories(all, m_designFolder);
+    if (!categories.contains(m_designCategory))
+        m_designCategory = categories.value(0);
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    const auto fill = [this](const QString &panel, const char *label,
+                             const QStringList &items, const QString &current) {
+        auto *box = qobject_cast<QComboBox *>(control(panel, QString::fromUtf8(label)));
+        if (!box)
+            return;
+        QStringList shown;
+        for (int i = 0; i < box->count(); ++i)
+            shown << box->itemText(i);
+        if (shown != items) {
+            box->clear();
+            box->addItems(items);
+        }
+        box->setCurrentText(current);
+        // My Designs starts empty, so its Category drop has nothing in it until
+        // you put something there. Disabled rather than left looking broken.
+        box->setEnabled(!items.isEmpty());
+    };
+    fill(panel, "Folder", folders, m_designFolder);
+    fill(panel, "Category", categories, m_designCategory);
+    m_syncing = wasSyncing;
+
+    if (auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid"))))
+        grid->setDesigns(Gallery::shown(all, m_designFolder, m_designCategory, m_designSearch));
+
+    // Add, Delete and Rename are "My Designs only" (UI-SPEC §10.3) — the
+    // built-in library is not the document's to edit. Add is the exception: it
+    // stores the *selection*, so it is live wherever you are browsing and takes
+    // you to My Designs rather than refusing from the wrong folder.
+    const bool mine = m_designFolder == Gallery::myFolder();
+    for (const char *member : {"Delete", "Rename"}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    control(panel, QStringLiteral("Add / Delete / Rename"),
+                            QString::fromUtf8(member))))
+            b->setEnabled(mine);
+    }
+}
+
+void Panels::fillProfileDrop(QComboBox *box) const
+{
+    if (!box)
+        return;
+    const QStringList want = Pressure::names(&m_editor->doc());
+    QStringList shown;
+    for (int i = 0; i < box->count(); ++i)
+        shown << box->itemText(i);
+    if (shown == want)
+        return;
+    const QSignalBlocker block(box);
+    const QString was = box->currentText();
+    box->clear();
+    for (const QString &one : want)
+        box->addItem(profilePreview(one, &m_editor->doc()), one);
+    box->setCurrentIndex(qMax(0, int(want.indexOf(was))));
+}
+
+void Panels::showProfile(const QString &name)
+{
+    const QString panel = QStringLiteral("Pressure");
+    if (!m_wired.contains(panel))
+        return;
+    const QStringList available = Pressure::names(&m_editor->doc());
+    m_profileName = available.contains(name) ? name : QString();
+
+    const bool wasSyncing = m_syncing;
+    m_syncing = true;
+    if (auto *box = qobject_cast<QComboBox *>(control(panel, QStringLiteral("Profile")))) {
+        fillProfileDrop(box);
+        box->setCurrentIndex(qMax(0, int(available.indexOf(m_profileName))));
+    }
+
+    const Pressure::Def *p = Pressure::resolve(m_profileName, &m_editor->doc());
+    if (auto *curve = qobject_cast<PressureCurve *>(control(panel, QStringLiteral("Chart")))) {
+        // None has no curve of its own, and a flat one at full width is the
+        // honest picture of "the stroke keeps its nominal width". It is not
+        // editable — there is no profile to edit, and a drag would have to
+        // invent a name mid-gesture — so dragging it says so in the hint
+        // rather than silently doing nothing. Min / Max width are disabled
+        // below for the same reason, which is the visible half of it.
+        Doc::PressureDef shown;
+        if (p) {
+            shown = *p;
+        } else {
+            shown.name = tr("None");
+            shown.samples = {1.0, 1.0};
+        }
+        curve->setProfile(shown);
+    }
+    for (const char *member : {"Min", "Max"}) {
+        if (auto *box = qobject_cast<QSpinBox *>(
+                    control(panel, QStringLiteral("Min / Max width"),
+                            QString::fromUtf8(member)))) {
+            const qreal v = !p ? (QLatin1String(member) == QLatin1String("Min") ? 0.0 : 1.0)
+                               : (QLatin1String(member) == QLatin1String("Min") ? p->min
+                                                                               : p->max);
+            box->setValue(qRound(v * 100));
+            box->setEnabled(p != nullptr);
+        }
+    }
+    m_syncing = wasSyncing;
+    syncPreferences();
+}
+
+void Panels::syncPreferences()
+{
+    const QString panel = QStringLiteral("Pressure");
+    if (!m_wired.contains(panel))
+        return;
+    // Both toggles report a preference rather than the document, which is why
+    // they are read here and not in sync(). Blocked, so reflecting a setting
+    // does not write it back.
+    if (auto *b = qobject_cast<QAbstractButton *>(
+                control(panel, QStringLiteral("Tablet input")))) {
+        const QSignalBlocker block(b);
+        b->setChecked(Prefs::current().pressure != Prefs::Pressure::Ignore);
+    }
+    if (auto *b = qobject_cast<QAbstractButton *>(control(panel, QStringLiteral("Tilt")))) {
+        const QSignalBlocker block(b);
+        b->setChecked(Prefs::current().tilt);
+    }
+}
+
+void Panels::commitProfile(const Doc::PressureDef &def)
+{
+    if (def.samples.size() < 2)
+        return;
+    Doc::PressureDef saved = def;
+    // A built-in's own name, so the document's copy *overrides* the preset
+    // (Pressure::resolve prefers the document's) and every stroke naming it
+    // follows the drag. m_profileName and not def.name, because the chart was
+    // handed the resolved curve and a resolved built-in's name is the preset's.
+    saved.name = m_profileName;
+    if (saved.name.isEmpty()) {
+        hint(tr("Pressure — pick a profile before reshaping one"));
+        return;
+    }
+    // One undo entry for the whole drag, the same way a slider's popup sweep
+    // is one entry (Editor::EditRun).
+    const Editor::EditRun one(m_editor, QStringLiteral("profile/") + saved.name);
+    m_editor->addProfile(saved);
 }
 
 void Panels::rebuildBrushGallery()
@@ -495,6 +809,21 @@ void Panels::wire(const QString &panel, QWidget *body)
         });
     };
 
+    // A preference written from a panel goes out through the window, which
+    // saves it and re-applies whatever it changes about the running
+    // application (Panels::onApplyPreferences). Falling back to Prefs directly
+    // keeps a Panels built without a window — a test's — working rather than
+    // silently dropping the setting.
+    const auto applyPrefs = [this](const Prefs::Settings &s) {
+        if (onApplyPreferences) {
+            onApplyPreferences(s);
+        } else {
+            Prefs::setCurrent(s);
+            Prefs::save(s, Prefs::path());
+        }
+        syncPreferences();
+    };
+
     const auto wirePair = [this, &panel, ed] {
         auto *pair = qobject_cast<SwatchPair *>(
                 control(panel, QStringLiteral("Line / Fill swatch pair")));
@@ -585,12 +914,22 @@ void Panels::wire(const QString &panel, QWidget *body)
         wirePair();
         if (auto *palette = combo("Palette")) {
             claim(panel, QStringLiteral("Palette"));
-            palette->clear();
-            palette->addItems(Palettes::names() << QStringLiteral("My Palette"));
-            palette->setCurrentText(m_palette);
             palette->setFixedWidth(150);
+            fillSwatchPalettes();
             connect(palette, &QComboBox::currentTextChanged, this, [this](const QString &name) {
-                m_palette = name;
+                if (name.isEmpty())
+                    return;
+                // One drop-down, two meanings — whichever the Category radio is
+                // on. Kept in two fields so switching categories back and forth
+                // returns to what each was showing.
+                if (m_swatchCategory == QLatin1String("Vector"))
+                    m_patternCategory = name;
+                else if (m_swatchCategory == QLatin1String("Bitmap"))
+                    m_bitmapCategory = name;
+                else if (m_swatchCategory == QLatin1String("Plasma"))
+                    m_plasmaCategory = name;
+                else
+                    m_palette = name;
                 rebuildSwatchGrid();
             });
         }
@@ -604,15 +943,68 @@ void Panels::wire(const QString &panel, QWidget *body)
             claim(panel, QStringLiteral("Category"));
             connect(b, &QAbstractButton::clicked, this, [this, category] {
                 m_swatchCategory = category;
+                fillSwatchPalettes();
                 rebuildSwatchGrid();
             });
         }
         if (auto *grid = qobject_cast<PaintGrid *>(
                     control(panel, QStringLiteral("Swatch grid")))) {
             claim(panel, QStringLiteral("Swatch grid"));
-            connect(grid, &PaintGrid::picked, this, [this](const Paint &p) { applyPaint(p); });
+            connect(grid, &PaintGrid::picked, this, [this](const Paint &p) {
+                if (p.isBitmap()) {
+                    applyBitmapPaint(p);
+                    return;
+                }
+                if (p.isPlasma()) {
+                    // The gallery cell's scale is the *cell's* (one repeat to
+                    // 18px) and has no business on the page, so the preset goes
+                    // on at document scale. Past that a plasma is an ordinary
+                    // paint — it carries its whole field — so it goes through
+                    // the one place that knows about the Line/Fill pair.
+                    Paint field = p;
+                    field.plas.scale = 1.0;
+                    applyPaint(field);
+                    hint(tr("Plasma fill — \"%1\"; Scale is on the Fill row")
+                                 .arg(p.plas.name));
+                    return;
+                }
+                applyPaint(p);
+            });
         }
         onPick("Add / Delete / Rename", "Add", [this] {
+            if (m_swatchCategory == QLatin1String("Vector")) {
+                // g. 106's own words: a pattern of yours is made from drawn
+                // shapes, so Add here means "tile the selection".
+                const QString name = tr("My Pattern %1").arg(m_editor->doc().patterns.size() + 1);
+                if (!m_editor->addPatternFromSelection(name)) {
+                    hint(tr("Add Pattern — select one or more shapes to tile first"));
+                    return;
+                }
+                m_patternCategory = QStringLiteral("My Patterns");
+                fillSwatchPalettes();
+                rebuildSwatchGrid();
+                hint(tr("My Patterns — \"%1\" added from the selection").arg(name));
+                return;
+            }
+            if (m_swatchCategory == QLatin1String("Bitmap")) {
+                // Nothing to add *here*, and adding the fallback *colour* of a
+                // bitmap fill to My Palette — which is what falling through
+                // would do — is a grey swatch nobody asked for. An image of
+                // your own becomes a fill one of two ways, and both put it in
+                // the Document category this panel already shows: place it
+                // (`Insert ▸ Picture…`), or aim the Export Overlay and press
+                // Make Bitmap Fill, which is the one that makes a fill out of
+                // the drawing itself (FORMATS §13.13, §34.3).
+                hint(tr("Add Bitmap — place a picture on the page, or aim the Export Overlay "
+                        "and use Make Bitmap Fill; both appear in the Document category"));
+                return;
+            }
+            if (m_swatchCategory == QLatin1String("Plasma")) {
+                hint(tr("Add Plasma — the twelve presets are the library; a plasma of your "
+                        "own is one of them with the Fill row's Scale and the Colour "
+                        "panel's stops moved"));
+                return;
+            }
             const Paint active = m_fillActive ? m_canvas->fillPaint()
                                               : m_canvas->strokeStyle().paint;
             if (active.kind == Paint::None)
@@ -626,6 +1018,26 @@ void Panels::wire(const QString &panel, QWidget *body)
             hint(tr("My Palette — %1 swatch(es)").arg(m_mine.size()));
         });
         onPick("Add / Delete / Rename", "Delete", [this] {
+            if (m_swatchCategory == QLatin1String("Vector")) {
+                const QVector<Doc::Pattern> &mine = m_editor->doc().patterns;
+                if (mine.isEmpty()) {
+                    hint(tr("Delete Pattern — My Patterns is empty"));
+                    return;
+                }
+                const QString name = mine.last().name;
+                m_editor->deletePattern(name);
+                rebuildSwatchGrid();
+                hint(tr("My Patterns — \"%1\" deleted").arg(name));
+                return;
+            }
+            if (m_swatchCategory == QLatin1String("Bitmap")
+                || m_swatchCategory == QLatin1String("Plasma")) {
+                // Nothing of yours to delete, and deleting a *built-in* is not
+                // what this button means anywhere else in the application.
+                hint(tr("Delete — the %1 categories are a library, not a list of yours")
+                             .arg(m_swatchCategory));
+                return;
+            }
             if (m_mine.isEmpty())
                 return;
             m_mine.removeLast();
@@ -826,11 +1238,167 @@ void Panels::wire(const QString &panel, QWidget *body)
             rebuildBrushGallery();
             hint(tr("Brushes — \"%1\" is the current brush").arg(m_canvas->brushName()));
         });
+        // §C's pressure profile, which asks about the *selection*. The spec's
+        // values are "profiles from the Pressure panel", and what that means is
+        // the library that panel edits rather than the panel widget: the
+        // built-ins are a table in Pressure.cpp and My Profiles is in the
+        // document (FORMATS §35.1), so this row lists the merge of the two and
+        // sync() keeps it in step when the panel saves one.
         if (auto *pressure = combo("Pressure profile")) {
-            pressure->setToolTip(
-                    tr("Pressure profile — the Pressure panel is not implemented yet "
-                       "(FEATURE-PARITY §G)"));
+            claim(panel, QStringLiteral("Pressure profile"));
+            fillProfileDrop(pressure);
+            pressure->setIconSize(QSize(56, 12));
+            pressure->setFixedWidth(150);
+            pressure->setToolTip(tr("Pressure profile — the width the stroke carries along its "
+                                    "length (g. 59). The Pressure panel edits these and saves "
+                                    "your own into the document"));
+            connect(pressure, &QComboBox::currentIndexChanged, this, [this, ed](int at) {
+                if (m_syncing)
+                    return;
+                // Row 0 is `None`, which is the empty name: no profile at all
+                // rather than a flat curve that happens to be 1 everywhere.
+                const QString name = at <= 0 ? QString()
+                                             : Pressure::names(&ed->doc()).value(at);
+                ed->mutateStroke(tr("Pressure profile"), QString(),
+                                 [name](Stroke &s) { s.profile = name; });
+                Stroke s = m_canvas->strokeStyle();
+                s.profile = name;
+                m_canvas->setStrokeStyle(s);
+            });
         }
+    }
+
+    if (panel == QLatin1String("Gallery")) {
+        if (auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid")))) {
+            claim(panel, QStringLiteral("Grid"));
+            // g. 52 drags a design onto the page, and the canvas's own drop
+            // handler is what answers that. A click is the same gesture
+            // without the aim — it lands the design in the middle of what you
+            // are looking at, which is the §9 rule the spec states: a shortcut,
+            // never the only path.
+            connect(grid, &DesignGrid::designChosen, this, [this, ed](const Doc::DesignDef &def) {
+                const QPointF at = m_canvas ? m_canvas->viewCentreDoc() : QPointF(300, 400);
+                const int id = ed->placeDesign(def, at);
+                if (!id) {
+                    hint(tr("\"%1\" has no artwork to place").arg(def.name));
+                    return;
+                }
+                ed->setSelection({id});
+                hint(tr("\"%1\" placed — or drag a thumbnail to aim it").arg(def.name));
+            });
+            // g. 53's other direction: an object dragged off the page and
+            // dropped here. The drag carries no artwork, because the selection
+            // it came from is still the selection (FORMATS §36.2).
+            connect(grid, &DesignGrid::objectDropped, this, [this, ed] {
+                // g. 53: "you'll be prompted to type a name for the design.
+                // ... By default, designs are labelled as Untitled."
+                const QString name = textChooser
+                        ? textChooser(tr("Add to My Designs"), tr("Design name"),
+                                      tr("Untitled %1").arg(ed->doc().designs.size() + 1))
+                        : QString();
+                if (name.trimmed().isEmpty())
+                    return;
+                if (!ed->addDesignFromSelection(name.trimmed(), m_designCategory)) {
+                    hint(tr("Add — nothing in the selection to store"));
+                    return;
+                }
+                m_designFolder = Gallery::myFolder();
+                m_designCategory = m_designCategory.isEmpty() ? QStringLiteral("Untitled")
+                                                              : m_designCategory;
+                m_designSearch.clear();
+                hint(tr("\"%1\" is in My Designs, and travels with the document")
+                             .arg(name.trimmed()));
+                rebuildDesignGallery();
+            });
+        }
+        if (auto *box = combo("Folder")) {
+            claim(panel, QStringLiteral("Folder"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_designFolder = text;
+                m_designCategory.clear(); // the first category of the new folder
+                rebuildDesignGallery();
+            });
+        }
+        if (auto *box = combo("Category")) {
+            claim(panel, QStringLiteral("Category"));
+            connect(box, &QComboBox::currentTextChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_designCategory = text;
+                rebuildDesignGallery();
+            });
+        }
+        if (auto *search = field("Search")) {
+            claim(panel, QStringLiteral("Search"));
+            connect(search, &QLineEdit::textChanged, this, [this](const QString &text) {
+                if (m_syncing)
+                    return;
+                m_designSearch = text.trimmed();
+                rebuildDesignGallery();
+            });
+        }
+        onPick("Add / Delete / Rename", "Add", [this, ed] {
+            if (ed->selection().isEmpty()) {
+                hint(tr("Add — select the artwork on the page first, or drag it here"));
+                return;
+            }
+            const QString name = tr("Untitled %1").arg(ed->doc().designs.size() + 1);
+            if (!ed->addDesignFromSelection(name, m_designCategory)) {
+                hint(tr("Add — nothing in the selection to store"));
+                return;
+            }
+            m_designFolder = Gallery::myFolder();
+            m_designSearch.clear();
+            // g. 53: "by default, designs are labelled as Untitled", and
+            // Rename is the item next to this one.
+            hint(tr("\"%1\" is in My Designs — Rename gives it a better name").arg(name));
+            rebuildDesignGallery();
+        });
+        onPick("Add / Delete / Rename", "Delete", [this, ed, panel] {
+            auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid")));
+            const Doc::DesignDef *chosen = grid ? grid->chosen() : nullptr;
+            if (!chosen) {
+                hint(tr("Delete — choose a design in the gallery first"));
+                return;
+            }
+            const QString name = chosen->name;
+            if (!Gallery::byName(ed->doc().designs, name)) {
+                hint(tr("Delete — \"%1\" is a built-in design; only your own can go")
+                             .arg(name));
+                return;
+            }
+            ed->deleteDesign(name);
+            hint(tr("Deleted \"%1\"").arg(name));
+            rebuildDesignGallery();
+        });
+        onPick("Add / Delete / Rename", "Rename", [this, ed, panel] {
+            auto *grid = qobject_cast<DesignGrid *>(control(panel, QStringLiteral("Grid")));
+            const Doc::DesignDef *chosen = grid ? grid->chosen() : nullptr;
+            if (!chosen) {
+                hint(tr("Rename — choose a design in the gallery first"));
+                return;
+            }
+            const QString from = chosen->name;
+            if (!Gallery::byName(ed->doc().designs, from)) {
+                hint(tr("Rename — \"%1\" is a built-in design; only your own can be renamed")
+                             .arg(from));
+                return;
+            }
+            const QString to = textChooser
+                    ? textChooser(tr("Rename Design"), tr("Design name"), from)
+                    : QString();
+            if (to.trimmed().isEmpty() || to == from)
+                return;
+            if (!ed->renameDesign(from, to.trimmed())) {
+                hint(tr("Rename — \"%1\" is already taken").arg(to.trimmed()));
+                return;
+            }
+            hint(tr("\"%1\" is now \"%2\"").arg(from, to.trimmed()));
+            rebuildDesignGallery();
+        });
+        rebuildDesignGallery();
     }
 
     if (panel == QLatin1String("Brushes")) {
@@ -944,9 +1512,13 @@ void Panels::wire(const QString &panel, QWidget *body)
         for (const char *member : {"Gradient", "Bitmap"}) {
             const QString name = QString::fromUtf8(member);
             onPick("Category", member, [this, name] {
-                if (name == QLatin1String("Bitmap"))
+                if (name == QLatin1String("Bitmap")) {
+                    // Not the same thing as §7.14's bitmap *fill*, which is in:
+                    // this is an alpha field over the object, and the fill
+                    // supplies nothing towards it (FORMATS §13.2).
                     hint(tr("Transparency — bitmap transparency is not implemented yet "
-                            "(FEATURE-PARITY §D)"));
+                            "(FORMATS §13.2); §7.14's bitmap fill is a different thing"));
+                }
             });
         }
     }
@@ -1353,8 +1925,12 @@ void Panels::wire(const QString &panel, QWidget *body)
                         sync();
                     });
             QAction *manager = menu->addAction(tr("Style Manager…"));
-            manager->setEnabled(false);
-            manager->setToolTip(tr("Style Manager — specified, not implemented yet"));
+            manager->setToolTip(tr("Rename, delete, duplicate, re-order and re-apply "
+                                   "your own styles"));
+            connect(manager, &QAction::triggered, this, [this] {
+                if (onStyleManager)
+                    onStyleManager();
+            });
             b->setMenu(menu);
             b->setPopupMode(QToolButton::InstantPopup);
         }
@@ -1672,6 +2248,42 @@ void Panels::wire(const QString &panel, QWidget *body)
             hint(on ? tr("Tween on — this object interpolates to the next keyframe")
                     : tr("Tween off — this object snaps"));
         });
+
+        // §I's per-object keys (FORMATS §21.11). The spin says *when* inside
+        // this keyframe's own segment, so changing another keyframe's duration
+        // never moves a key out from under the pose it was set for.
+        if (auto *box = spin("Key time")) {
+            claim(panel, QStringLiteral("Key time"));
+            connect(box, &QSpinBox::valueChanged, this, [this](int ms) {
+                if (m_syncing)
+                    return;
+                m_keyTime = ms;
+                sync();
+            });
+        }
+        onPick("Key Object / Remove Key", "Key Object", [this, ed] {
+            if (ed->selection().isEmpty()) {
+                hint(tr("Key Object — select the object to key"));
+                return;
+            }
+            const int n = ed->keySelection(m_keyTime);
+            if (n == 0) {
+                const int span = ed->doc().page() ? ed->doc().page()->duration : 0;
+                hint(tr("Key Object — a key goes between 1 and %1 ms, which is this "
+                        "keyframe's own segment; 0 and %1 are the keyframes")
+                             .arg(qMax(0, span - 1)));
+                return;
+            }
+            hint(tr("Key Object — %n object(s) keyed at %1 ms; move the object back to its "
+                    "keyframe pose to keep the key as a detour",
+                    nullptr, n)
+                         .arg(m_keyTime));
+        });
+        onPick("Key Object / Remove Key", "Remove Key", [this, ed] {
+            const int n = ed->unkeySelection(m_keyTime);
+            hint(n ? tr("Remove Key — %n key(s) at %1 ms gone", nullptr, n).arg(m_keyTime)
+                   : tr("Remove Key — nothing is keyed at %1 ms").arg(m_keyTime));
+        });
     }
 
     if (panel == QLatin1String("Easing")) {
@@ -1702,6 +2314,133 @@ void Panels::wire(const QString &panel, QWidget *body)
                 sync();
             });
         }
+    }
+
+    if (panel == QLatin1String("Pressure")) {
+        if (auto *box = combo("Profile")) {
+            claim(panel, QStringLiteral("Profile"));
+            connect(box, &QComboBox::activated, this, [this, ed, box](int index) {
+                const QString name = index <= 0 ? QString() : box->itemText(index);
+                m_profileName = name;
+                // Both, and both are what picking a profile here means: the
+                // chart starts editing it, and anything selected is drawn
+                // with it. The Line panel's own drop does only the second —
+                // it is a property of the selection, not a library (§35).
+                if (!ed->selection().isEmpty()) {
+                    ed->mutateStroke(tr("Pressure profile"), QString(),
+                                     [name](Stroke &s) { s.profile = name; });
+                }
+                showProfile(name);
+                hint(name.isEmpty()
+                             ? tr("Pressure — None; the stroke keeps one even width")
+                             : tr("\"%1\" — drag the chart to reshape it").arg(name));
+            });
+        }
+        if (auto *curve = qobject_cast<PressureCurve *>(
+                    control(panel, QStringLiteral("Chart")))) {
+            claim(panel, QStringLiteral("Chart"));
+            connect(curve, &PressureCurve::changed, this, [this](const Doc::PressureDef &p) {
+                if (m_syncing)
+                    return;
+                commitProfile(p);
+            });
+        }
+        for (const char *member : {"Min", "Max"}) {
+            auto *box = qobject_cast<QSpinBox *>(
+                    control(panel, QStringLiteral("Min / Max width"),
+                            QString::fromUtf8(member)));
+            if (!box)
+                continue;
+            claim(panel, QStringLiteral("Min / Max width"));
+            const bool isMin = QLatin1String(member) == QLatin1String("Min");
+            connect(box, &QSpinBox::valueChanged, this, [this, ed, isMin](int percent) {
+                if (m_syncing)
+                    return;
+                const Pressure::Def *p = Pressure::resolve(m_profileName, &ed->doc());
+                if (!p)
+                    return;
+                Doc::PressureDef edited = *p;
+                // The two ends of the range the samples run between. Min above
+                // Max is a profile that reads backwards rather than an error,
+                // and is allowed. A zero-width range is a stroke that
+                // vanishes, and is refused below — the spin box keeps the
+                // number it was typed and the curve keeps the range it had,
+                // because clamping it would move the *other* end under a
+                // number the user is still typing their way past.
+                if (isMin)
+                    edited.min = qBound(0.0, percent / 100.0, 1.0);
+                else
+                    edited.max = qBound(0.0, percent / 100.0, 1.0);
+                if (qFuzzyCompare(edited.min + 1, edited.max + 1))
+                    return;
+                commitProfile(edited);
+            });
+        }
+        onPick("Save / Delete profile", "Save", [this, ed] {
+            const Pressure::Def *p = Pressure::resolve(m_profileName, &ed->doc());
+            if (!p) {
+                hint(tr("Save profile — pick a profile to start from first"));
+                return;
+            }
+            const QString name = textChooser
+                    ? textChooser(tr("Save Profile"), tr("Profile name"),
+                                  tr("My Profile %1").arg(ed->doc().profiles.size() + 1))
+                    : QString();
+            if (name.trimmed().isEmpty())
+                return;
+            Doc::PressureDef saved = *p;
+            saved.name = name.trimmed();
+            ed->addProfile(saved);
+            m_profileName = saved.name;
+            // Saving under a new name moves the selection onto it, because
+            // otherwise the thing you just shaped is drawn with the old curve.
+            if (!ed->selection().isEmpty()) {
+                const QString pick = saved.name;
+                ed->mutateStroke(tr("Pressure profile"), QString(),
+                                 [pick](Stroke &s) { s.profile = pick; });
+            }
+            showProfile(saved.name);
+            hint(tr("\"%1\" is in My Profiles, and travels with the document")
+                         .arg(saved.name));
+        });
+        onPick("Save / Delete profile", "Delete", [this, ed] {
+            // The document's own only. A built-in is not the document's to
+            // delete, and on one the document has overridden this is what
+            // puts the preset back — which is the honest meaning of Delete
+            // here and is said rather than left to be discovered.
+            bool mine = false;
+            for (const Doc::PressureDef &p : ed->doc().profiles)
+                mine = mine || p.name == m_profileName;
+            if (!mine) {
+                hint(tr("Delete profile — \"%1\" is built in; only a profile you saved "
+                        "can be deleted")
+                             .arg(m_profileName.isEmpty() ? tr("None") : m_profileName));
+                return;
+            }
+            const QString name = m_profileName;
+            ed->deleteProfile(name);
+            showProfile(name); // the built-in of that name, or None
+            hint(tr("\"%1\" deleted from My Profiles").arg(name));
+        });
+        onToggle("Tablet input", [this, applyPrefs](bool on) {
+            // §25's own Tablet preference, written through the window so it
+            // goes the same way the Options dialog's does. One setting and not
+            // two: a toggle here and a drop-down in Options that disagreed
+            // would be unexplainable.
+            Prefs::Settings s = Prefs::current();
+            s.pressure = on ? Prefs::Pressure::PerStroke : Prefs::Pressure::Ignore;
+            applyPrefs(s);
+            hint(on ? tr("Tablet input on — a pen's pressure scales the stroke's width")
+                    : tr("Tablet input off — every stroke takes the nominal width"));
+        });
+        onToggle("Tilt", [this, applyPrefs](bool on) {
+            Prefs::Settings s = Prefs::current();
+            s.tilt = on;
+            applyPrefs(s);
+            hint(on ? tr("Tilt on — leaning the pen over widens the stroke as well")
+                    : tr("Tilt off — only pressure scales the width"));
+        });
+        showProfile(m_profileName);
     }
 
     if (panel == QLatin1String("Actions")) {
@@ -1837,7 +2576,11 @@ void Panels::sync()
             continue;
         if (auto *pair = qobject_cast<SwatchPair *>(
                     control(panel, QStringLiteral("Line / Fill swatch pair")))) {
-            pair->setPaints(fill, stroke.paint);
+            // A bitmap fill cannot draw itself in a widget — its pixels are in
+            // the document (FORMATS §13.13) — so the panel, which has the
+            // document, resolves them on its behalf.
+            pair->setPaints(fill, stroke.paint, bitmapPreview(fill),
+                            bitmapPreview(stroke.paint));
             pair->setFillActive(m_fillActive);
         }
     }
@@ -1850,9 +2593,20 @@ void Panels::sync()
     // of the palette that claims to list what the drawing uses, until you
     // switched palettes and back. A fixed palette ("Greys") owes the document
     // nothing and is deliberately left alone.
+    // The same goes for the three texture libraries' own `Document` category,
+    // which is computed from the drawing for the same reason and would
+    // otherwise go on claiming the drawing has no bitmap fills in it until the
+    // category was switched away and back.
+    const QString textureCategory = m_swatchCategory == QLatin1String("Vector")
+            ? m_patternCategory
+            : (m_swatchCategory == QLatin1String("Bitmap")
+                       ? m_bitmapCategory
+                       : (m_swatchCategory == QLatin1String("Plasma") ? m_plasmaCategory
+                                                                     : QString()));
+    const bool computedTexture = textureCategory == QLatin1String("Document");
     if (m_wired.contains(QStringLiteral("Swatch"))
         && (m_palette == QLatin1String("Document Palette")
-            || m_swatchCategory == QLatin1String("Gradient")))
+            || m_swatchCategory == QLatin1String("Gradient") || computedTexture))
         rebuildSwatchGrid();
 
     if (m_wired.contains(QStringLiteral("Colour"))) {
@@ -1903,6 +2657,18 @@ void Panels::sync()
         if (auto *variations = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Style variations")))) {
             variations->setCurrentIndex(Doc::Dashes::indexOf(stroke.dash));
+        }
+        if (auto *pressure = qobject_cast<QComboBox *>(
+                    control(line, QStringLiteral("Pressure profile")))) {
+            // Refilled here and not only in wire(), because My Profiles is
+            // document state: a profile saved in the Pressure panel has to
+            // become pickable here without the panel being rebuilt.
+            fillProfileDrop(pressure);
+            // A profile this build has not got reads as None rather than as a
+            // row that is not there, which is the same fallback the file format
+            // takes for an unknown name (FORMATS §35.4).
+            pressure->setCurrentIndex(
+                    qMax(0, int(Pressure::names(&m_editor->doc()).indexOf(stroke.profile))));
         }
         const auto check = [&](const char *label, const char *member, bool on) {
             if (auto *b = qobject_cast<QAbstractButton *>(
@@ -2032,6 +2798,11 @@ void Panels::sync()
         rebuildStyleGallery();
     }
 
+    // My Designs is the document's, so opening a file changes what the Gallery
+    // holds. Cheap to ask: the grid keeps its thumbnails when the list has not
+    // moved, and a scene walk per cell is exactly what that guard is for.
+    rebuildDesignGallery();
+
     // ------------------------------------------------------- animation (§I) ---
 
     const Doc::Document &anim = m_editor->doc();
@@ -2055,6 +2826,27 @@ void Panels::sync()
         if (auto *b = qobject_cast<QAbstractButton *>(control(panel, QStringLiteral("Tween")))) {
             b->setChecked(m_editor->selectionTweens());
             b->setEnabled(!m_editor->selection().isEmpty());
+        }
+        // The key time's ceiling is this keyframe's own duration, and Remove
+        // Key only offers itself where there is a key to remove — the strip
+        // shows the keyframes and nothing else would say where the keys are.
+        if (auto *box = qobject_cast<QSpinBox *>(control(panel, QStringLiteral("Key time")))) {
+            const int span = anim.page() ? qBound(10, anim.page()->duration, 60000) : 0;
+            box->setMaximum(qMax(0, span - 1));
+            if (box->value() != m_keyTime)
+                box->setValue(m_keyTime);
+            m_keyTime = box->value();
+            const QVector<int> keys = m_editor->selectionKeyTimes();
+            QStringList at;
+            for (int ms : keys)
+                at << tr("%1 ms").arg(ms);
+            box->setToolTip(keys.isEmpty()
+                                    ? tr("Key time — this object has no keys of its own")
+                                    : tr("Key time — keyed at %1").arg(at.join(", ")));
+            if (auto *b = qobject_cast<QAbstractButton *>(
+                        control(panel, QStringLiteral("Key Object / Remove Key"),
+                                QStringLiteral("Remove Key"))))
+                b->setEnabled(keys.contains(m_keyTime));
         }
         // §10.3: the total is shown on the strip rather than being a number
         // nobody can see — it is a `label`, so it is the one control here that

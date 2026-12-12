@@ -503,7 +503,61 @@ public:
         update();
     }
 
+    /** Image pixel under a widget point, or (-1,-1) outside the picture — the
+     *  same mapping the Cutout workspace uses, for the same reason. */
+    QPointF imageAt(QPointF pos) const
+    {
+        const QRect box = fitRect(m_owner->source().size(), rect());
+        if (box.isEmpty() || !box.contains(pos.toPoint()))
+            return QPointF(-1, -1);
+        return QPointF((pos.x() - box.x()) / box.width() * m_owner->source().width(),
+                       (pos.y() - box.y()) / box.height() * m_owner->source().height());
+    }
+
+    QPointF widgetAt(QPointF imagePoint) const
+    {
+        const QRect box = fitRect(m_owner->source().size(), rect());
+        const QSize size = m_owner->source().size();
+        if (box.isEmpty() || size.isEmpty())
+            return QPointF(-1, -1);
+        return QPointF(box.x() + imagePoint.x() / size.width() * box.width(),
+                       box.y() + imagePoint.y() / size.height() * box.height());
+    }
+
 protected:
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (m_owner->currentTool() != QStringLiteral("Clone"))
+            return;
+        const QPointF at = imageAt(e->position());
+        if (at.x() < 0)
+            return;
+        // Ctrl+click and right-click both set the source. Two ways in because
+        // the modifier is the convention and the right button is the one a
+        // tablet user has to hand.
+        if (e->button() == Qt::RightButton || (e->modifiers() & Qt::ControlModifier)) {
+            m_owner->setCloneSource(at);
+            return;
+        }
+        m_painting = true;
+        m_owner->cloneDabAt(at);
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (!m_painting)
+            return;
+        const QPointF at = imageAt(e->position());
+        if (at.x() >= 0)
+            m_owner->cloneDabAt(at); // which thins the stream itself
+    }
+
+    void mouseReleaseEvent(QMouseEvent *) override
+    {
+        m_painting = false;
+        m_owner->endCloneStroke();
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
@@ -530,6 +584,21 @@ protected:
             p.setPen(QPen(Tokens::colour(QStringLiteral("accent")), 1));
             p.drawLine(right.topLeft(), right.bottomLeft());
         }
+        // Where the clone brush is lifting from. Drawn over the picture rather
+        // than only implied by the result, because an offset you cannot see is
+        // one you cannot aim.
+        if (m_owner->currentTool() == QStringLiteral("Clone")
+            && m_owner->cloneSource().x() >= 0) {
+            const QPointF at = widgetAt(m_owner->cloneSource());
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(Qt::white, 2));
+            p.drawEllipse(at, 6, 6);
+            p.setPen(QPen(Qt::black, 1));
+            p.drawEllipse(at, 6, 6);
+            p.drawLine(at - QPointF(9, 0), at + QPointF(9, 0));
+            p.drawLine(at - QPointF(0, 9), at + QPointF(0, 9));
+        }
+
         p.setPen(QPen(Tokens::colour(QStringLiteral("border-strong")), 1));
         p.setBrush(Qt::NoBrush);
         p.drawRect(box.adjusted(0, 0, -1, -1));
@@ -539,21 +608,33 @@ private:
     FilterStudio *m_owner;
     QImage m_processed;
     bool m_trial = false;
+    bool m_painting = false;
 };
 
 FilterStudio::FilterStudio(const QImage &src, const QVector<Filter> &stack,
-                           const QVector<QImage> &others, QWidget *parent)
+                           const QVector<CloneDab> &clone, const QVector<QImage> &others,
+                           QWidget *parent)
     : Studio(tr("Photo Filters"), parent)
     , m_stack(stack)
+    , m_clone(clone)
     , m_others(others)
 {
     setSource(src.convertToFormat(QImage::Format_ARGB32));
 
-    // The three retouch tools of g. 121. Specified and listed, with nothing
-    // behind them yet — said in the footer rather than left to be discovered.
-    addTool(Icons::firstExisting({QStringLiteral("tool-colour-picker")}), tr("Red-eye"));
-    addTool(Icons::firstExisting({QStringLiteral("tool-freeform-paint")}), tr("Spot Repair"));
-    addTool(Icons::firstExisting({QStringLiteral("tool-clone-selection")}), tr("Clone"));
+    // The three retouch tools of g. 121. Clone works; the other two are listed
+    // and inert, which the footer says rather than leaving it to be discovered.
+    for (QToolButton *tool :
+         {addTool(Icons::firstExisting({QStringLiteral("tool-colour-picker")}), tr("Red-eye")),
+          addTool(Icons::firstExisting({QStringLiteral("tool-freeform-paint")}),
+                  tr("Spot Repair")),
+          addTool(Icons::firstExisting({QStringLiteral("tool-clone-selection")}),
+                  tr("Clone"))}) {
+        connect(tool, &QToolButton::clicked, this, [this] {
+            refreshNote();
+            if (m_canvas)
+                m_canvas->update();
+        });
+    }
     setCurrentTool(QString());
 
     auto *centre = new QWidget;
@@ -587,6 +668,24 @@ FilterStudio::FilterStudio(const QImage &src, const QVector<Filter> &stack,
     images->setCheckable(true);
     images->setEnabled(!m_others.isEmpty());
     connect(images, &QToolButton::toggled, strip, &QWidget::setVisible);
+
+    // The clone brush's own two numbers, and the two ways out of a dab you did
+    // not mean. No OK/Cancel of its own: the studio's Cancel already discards
+    // the dabs, because they are a value this window answers with rather than
+    // an edit it made.
+    QBoxLayout *retouch = addGroup(tr("Retouch"));
+    m_cloneSize = addSlider(retouch, tr("Brush Size"), 2, 120, 16);
+    m_cloneOpacity = addSlider(retouch, tr("Opacity"), 10, 100, 100);
+    connect(addAction(retouch, tr("Undo Dab")), &QToolButton::clicked, this, [this] {
+        if (!m_clone.isEmpty())
+            m_clone.removeLast();
+        refreshPreview();
+    });
+    connect(addAction(retouch, tr("Clear Clone")), &QToolButton::clicked, this, [this] {
+        m_clone.clear();
+        m_cloneSource = QPointF(-1, -1);
+        refreshPreview();
+    });
 
     // The filter tabs of g. 118, and the thumbnails under them.
     auto *tabs = new QTabBar;
@@ -787,30 +886,81 @@ void FilterStudio::refreshStackList()
     });
 }
 
+void FilterStudio::setCloneSource(QPointF imagePoint)
+{
+    m_cloneSource = imagePoint;
+    m_strokeFrom = QPointF(-1, -1); // a new source starts a new stroke
+    refreshNote();
+    if (m_canvas)
+        m_canvas->update();
+}
+
+void FilterStudio::cloneDabAt(QPointF imagePoint)
+{
+    if (m_cloneSource.x() < 0) {
+        refreshNote();
+        return;
+    }
+    const qreal radius = m_cloneSize ? m_cloneSize->value() / 2.0 : 8.0;
+
+    // The first dab of a stroke fixes the offset; every later one keeps it, so
+    // a stroke lifts a region and does not smear one disc.
+    if (m_strokeFrom.x() < 0) {
+        m_strokeFrom = imagePoint;
+    } else if (QLineF(m_clone.isEmpty() ? m_strokeFrom : m_clone.last().to, imagePoint).length()
+               < qMax(1.0, radius / 3.0)) {
+        // Thinned here rather than in the workspace: the dabs are *stored*, so
+        // how often one is laid down is the size of this feature in the file,
+        // and a slow drag across a photograph would otherwise write thousands.
+        return;
+    }
+
+    Doc::CloneDab dab;
+    dab.to = imagePoint;
+    dab.from = m_cloneSource + (imagePoint - m_strokeFrom);
+    dab.radius = radius;
+    dab.opacity = m_cloneOpacity ? m_cloneOpacity->value() / 100.0 : 1.0;
+    m_clone.push_back(dab);
+    refreshPreview();
+}
+
 void FilterStudio::refreshPreview()
 {
     QImage out = source();
+    Raster::applyClone(&out, m_clone);
     for (const Filter &f : m_stack)
         Raster::apply(&out, f);
     m_canvas->setProcessed(out);
+    refreshNote();
+}
+
+void FilterStudio::refreshNote()
+{
     int enabled = 0;
     for (const Filter &f : m_stack) {
         if (f.enabled)
             ++enabled;
     }
-    footerNote()->setText(
-            tr("%1 filter(s), %2 enabled — the stack is stored, never the pixels, so "
-               "deleting one gets the original back. Retouch tools: not implemented yet.")
-                    .arg(m_stack.size())
-                    .arg(enabled));
-}
-
-QImage FilterStudio::retouched() const
-{
-    // Nothing yet: the three retouch tools are declared and inert. Answering a
-    // null image rather than the source is the difference between "no change"
-    // and "replace the source with itself", and the caller relies on it.
-    return QImage();
+    QString line = tr("%1 filter(s), %2 enabled — the stack is stored, never the pixels, so "
+                      "deleting one gets the original back.")
+                           .arg(m_stack.size())
+                           .arg(enabled);
+    if (currentTool() == QStringLiteral("Clone")) {
+        line += QLatin1Char(' ');
+        line += m_cloneSource.x() < 0
+                ? tr("Clone — Ctrl+click or right-click to pick what to copy from, "
+                     "then drag.")
+                : tr("Clone — %n dab(s); the dabs are stored, so this is undoable after "
+                     "a reopen too.",
+                     nullptr, int(m_clone.size()));
+    } else if (!currentTool().isEmpty()) {
+        line += QLatin1Char(' ');
+        line += tr("%1 is specified but not implemented; Clone is.").arg(currentTool());
+    } else if (!m_clone.isEmpty()) {
+        line += QLatin1Char(' ');
+        line += tr("%n clone dab(s).", nullptr, int(m_clone.size()));
+    }
+    footerNote()->setText(line);
 }
 
 // --------------------------------------------------------------- autotrace ---

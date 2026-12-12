@@ -1405,6 +1405,22 @@ const ICONS = {
     "Interpolate this object between keyframes",
     [c("b", 3, 8, 2), c("b", 13, 8, 2), p("a", "M5.5 8q2.5-4 5 0t0 0", "stroke-dasharray=\"2 1.5\"")],
   ],
+  /* §I's per-object keys. The diamond on the timeline is the animation
+   * convention for "there is a key here"; the accent is what the button does
+   * to it, which is why one adds a stroke across the line and the other takes
+   * the diamond off it. */
+  "act-key-object": [
+    "act",
+    "Key Object",
+    "Give this object its own key at the chosen time",
+    [l("b", 1.5, 11.5, 14.5, 11.5), pg("af", "8,2 12,6 8,10 4,6"), l("a", 8, 10.5, 8, 13)],
+  ],
+  "act-key-remove": [
+    "act",
+    "Remove Key",
+    "Take this object's own key off the timeline",
+    [l("b", 1.5, 11.5, 14.5, 11.5), pg("b", "8,2 12,6 8,10 4,6"), l("a", 5.5, 6, 10.5, 6)],
+  ],
   "act-properties": [
     "act",
     "Properties",

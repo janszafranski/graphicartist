@@ -5,6 +5,7 @@
 #include "doc/Blend.h"
 #include "doc/Brushes.h"
 #include "doc/Effects.h"
+#include "doc/Pressure.h"
 #include "doc/Raster.h"
 #include "doc/TextLayout.h"
 
@@ -13,6 +14,7 @@
 #include <QtMath>
 
 #include <cmath>
+#include <functional>
 
 using namespace Doc;
 
@@ -56,11 +58,27 @@ QRectF paintedExtent(QPainter *p)
     return extent.isEmpty() ? QRectF() : extent.adjusted(-1, -1, 1, 1);
 }
 
-QPen penFor(const Node &n, const QRectF &bounds)
+/** How many device pixels one of @a p's current logical units is about to
+ *  become — what a vector pattern's tile and a plasma's field have to be
+ *  rendered at (`Doc::Pattern::image`, `Doc::Plasma::image`).
+ *
+ *  Read off the painter's own matrix rather than passed down from the
+ *  viewport, so the canvas at 800%, the PNG export at 300dpi, the printer and
+ *  a 60px page thumbnail each get the right answer without the renderer being
+ *  told what it is drawing for. A gradient is resolution-free and ignores it,
+ *  and so does a bitmap fill — that one has a resolution of its own, and the
+ *  painter's matrix is what scales it (FORMATS §13.12). */
+qreal pixelsPerUnit(const QPainter *p)
+{
+    const QTransform m = p->combinedTransform();
+    return qMax(0.05, std::hypot(m.m11(), m.m12()));
+}
+
+QPen penFor(const Node &n, const QRectF &bounds, qreal ppu, const Document *d)
 {
     if (n.stroke.paint.kind == Paint::None || (n.stroke.width <= 0 && !n.stroke.hairline))
         return QPen(Qt::NoPen);
-    QPen pen(n.stroke.paint.brush(bounds), n.stroke.width);
+    QPen pen(n.stroke.paint.brush(bounds, ppu, d), n.stroke.width);
     // A hairline is one device pixel whatever the zoom, which is Qt's cosmetic
     // pen — not a very thin scaled one, and not the same as width 0 either way.
     pen.setWidthF(n.stroke.hairline ? 0 : n.stroke.width);
@@ -91,7 +109,7 @@ bool clipForAlign(QPainter *p, const Node &n, const QPainterPath &shape)
     return true;
 }
 
-void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
+void paintArrows(QPainter *p, const Node &n, const QRectF &bounds, const Document *d)
 {
     // The heads are geometry, built once in Arrows and drawn here, in the SVG,
     // in the EPS and in the PDF from the same call.
@@ -100,41 +118,56 @@ void paintArrows(QPainter *p, const Node &n, const QRectF &bounds)
         return;
     p->save();
     p->setPen(Qt::NoPen);
-    p->setBrush(n.stroke.paint.brush(bounds));
+    p->setBrush(n.stroke.paint.brush(bounds, pixelsPerUnit(p), d));
     p->drawPath(heads);
     p->restore();
 }
 
 /** A picture's pixels, into its frame. The image is already cropped, cut out,
  *  filtered and feathered by the time it gets here — Raster owns all of that —
- *  so this is the one place the raster pipeline touches the renderer. */
-void paintPicture(QPainter *p, const Node &n, const Document *d)
+ *  so this is the one place the raster pipeline touches the renderer.
+ *
+ *  §H's warp goes on the pixels and not just on the frame (FORMATS §29.11):
+ *  `Doc::warpImage` is one call because the frame it is given and the mapping
+ *  it is given are the same two the outline above went through. @a mapping is
+ *  the *whole* of it — the picture's own warp as well as any inherited from a
+ *  group — because there is no `path()` here to have applied the first half. */
+void paintPicture(QPainter *p, const Node &n, const Document *d,
+                  const Doc::WarpChain &mapping)
 {
     const QRectF frame(0, 0, n.w, n.h);
     const QImage img = Raster::processed(d, n.pic, frame.size());
     if (img.isNull()) {
         // A linked picture whose file has gone. Drawn rather than skipped: a
-        // silently empty frame is indistinguishable from a bug.
+        // silently empty frame is indistinguishable from a bug. Warped with
+        // everything else, or the marker would be the one thing on the page
+        // ignoring the warp.
+        QPainterPath box;
+        box.addRect(frame);
         p->setPen(QPen(QColor(0xc0, 0x39, 0x2b), 0));
         p->setBrush(QColor(0xc0, 0x39, 0x2b, 24));
-        p->drawRect(frame);
-        p->drawLine(frame.topLeft(), frame.bottomRight());
-        p->drawLine(frame.topRight(), frame.bottomLeft());
+        p->drawPath(mapping.map(box));
+        p->drawLine(mapping.map(frame.topLeft()), mapping.map(frame.bottomRight()));
+        p->drawLine(mapping.map(frame.topRight()), mapping.map(frame.bottomLeft()));
         return;
     }
-    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
-    p->drawImage(frame, img);
+    Doc::warpImage(p, img, frame, mapping);
 }
 
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
-              const Document *d, const QRectF *cull = nullptr);
+              const Document *d, const QRectF *cull = nullptr,
+              const Doc::WarpChain &chain = Doc::WarpChain());
 
 } // namespace
 
-QRectF paintedBounds(const Node &n, const Document *d)
+QRectF paintedBounds(const Node &n, const Document *d, const Doc::WarpChain &chain)
 {
     QRectF r = n.type == NodeType::Text && !Doc::warpActive(n.warp) ? TextLayout::bounds(n, d)
                                                                    : n.localBounds();
+    // A group above this one can be warped, and then the ink is not where the
+    // node's own geometry says. The padding below is still in the node's own
+    // units, which is the same approximation §29.5 already makes for a stroke.
+    r = chain.mapRect(r);
     const qreal sw = n.stroke.paint.kind == Paint::None
             ? 0.0
             : (n.stroke.hairline ? 1.0 : qMax(0.0, n.stroke.width));
@@ -164,10 +197,10 @@ namespace {
  *    an effect is appearance, and a glow you cannot see the edge of would
  *    otherwise be a 20px dead zone around everything. */
 void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
-                  const Document *d)
+                  const Document *d, const Doc::WarpChain &chain)
 {
     const QTransform world = Geom::mul(base, n.t);
-    const QRectF local = paintedBounds(n, d);
+    const QRectF local = paintedBounds(n, d, chain);
     if (local.isEmpty())
         return;
 
@@ -195,7 +228,7 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     if (qint64(pixels.width()) * pixels.height() > kMaxPixels) {
         Node bare = n;
         bare.effects.clear();
-        paintOne(p, bare, base, opacity, d);
+        paintOne(p, bare, base, opacity, d, nullptr, chain);
         return;
     }
 
@@ -203,7 +236,7 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     if (layer.isNull()) {
         Node bare = n;
         bare.effects.clear();
-        paintOne(p, bare, base, opacity, d);
+        paintOne(p, bare, base, opacity, d, nullptr, chain);
         return;
     }
     layer.setDevicePixelRatio(dpr);
@@ -221,7 +254,7 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
         bare.opacity = 1.0;
         const QTransform into = Geom::mul(Geom::scale(dpr, dpr),
                                           Geom::mul(Geom::translate(-box.x(), -box.y()), base));
-        paintOne(&lp, bare, into, 1.0, d);
+        paintOne(&lp, bare, into, 1.0, d, nullptr, chain);
     }
 
     const QRectF artInLayer((art.x() - box.x()) * dpr, (art.y() - box.y()) * dpr,
@@ -242,9 +275,9 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
  *  its children's. A clip can only ever shrink what is drawn, so ignoring it
  *  here is safe too. */
 bool mightBeVisible(const Node &n, const QTransform &base, const Document *d,
-                    const QRectF &cull)
+                    const QRectF &cull, const Doc::WarpChain &chain)
 {
-    const QRectF local = paintedBounds(n, d);
+    const QRectF local = paintedBounds(n, d, chain);
     if (local.isNull())
         return true; // nothing to measure; draw it and find out
     const QTransform world = Geom::mul(base, n.t);
@@ -260,19 +293,19 @@ bool mightBeVisible(const Node &n, const QTransform &base, const Document *d,
 }
 
 void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
-              const Document *d, const QRectF *cull)
+              const Document *d, const QRectF *cull, const Doc::WarpChain &chain)
 {
     if (!n.visible || n.opacity <= 0)
         return;
     if (cull && !cull->isEmpty()) {
         ++g_considered;
-        if (!mightBeVisible(n, base, d, *cull)) {
+        if (!mightBeVisible(n, base, d, *cull, chain)) {
             ++g_culled;
             return;
         }
     }
     if (Fx::active(n.effects)) {
-        paintEffects(p, n, base, opacity, d);
+        paintEffects(p, n, base, opacity, d, chain);
         return;
     }
     const QTransform world = Geom::mul(base, n.t);
@@ -282,26 +315,37 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
         // A group's clip is in the group's own local space, so it has to be set
         // under `world` and before the children — which is also why the clip
         // lives on the node rather than being a property of the picture.
-        const QPainterPath clip = n.clipPath();
+        const QPainterPath clip = chain.map(n.clipPath());
         if (!clip.isEmpty()) {
             p->save();
             p->setWorldTransform(world, false);
             p->setClipPath(clip, Qt::IntersectClip);
         }
+        // §H's warp on a group, threaded down (FORMATS §29.10). This is the
+        // whole of it: a group has no outline to warp, so its warp goes onto
+        // the chain each child is drawn through, conjugated by that child's own
+        // transform so the child carries on working in its own space.
+        const auto into = [&](const Node &c) {
+            paintOne(p, c, world, alpha, d, cull, chain.with(n.warp, c.t));
+        };
         if (n.isBlend()) {
             // §H's blend. The two objects you blended are real children; what
             // goes between them is generated and nowhere stored, which is what
             // makes the step count an edit to one integer.
             for (const Node &c : blendPaintList(n))
-                paintOne(p, c, world, alpha, d, cull);
+                into(c);
         } else {
             for (const Node &c : n.children)
-                paintOne(p, c, world, alpha, d, cull);
+                into(c);
         }
         if (!clip.isEmpty())
             p->restore();
         return;
     }
+
+    // Whether anything stands between this node's geometry and where it is
+    // drawn: its own warp, or one inherited from a group above it.
+    const bool mapped = Doc::warpActive(n.warp) || !chain.isEmpty();
 
     // Text is the one type whose outline depends on more than the node: a
     // continuation frame cannot know where its text starts without the frames
@@ -310,28 +354,35 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // would have done that, and this is the one place that does not call it.
     const QPainterPath shape = n.type == NodeType::Line
             ? QPainterPath()
-            : (n.type == NodeType::Text ? n.warped(TextLayout::outline(n, d)) : n.path());
+            : chain.map(n.type == NodeType::Text ? n.warped(TextLayout::outline(n, d))
+                                                 : n.path());
     // Gradients are in bounding-box units, so every paint needs the node's own
     // local bounds — which is also why this is read once and passed down. A
     // warped text frame measures the warped glyphs: a gradient anchored to the
     // frame the text was typed in would start somewhere the object no longer is.
     const QRectF bounds = n.type == NodeType::Text
-            ? (Doc::warpActive(n.warp) ? shape.boundingRect() : TextLayout::bounds(n, d))
-            : n.localBounds();
+            ? (mapped ? shape.boundingRect() : TextLayout::bounds(n, d))
+            : chain.mapRect(n.localBounds());
 
     p->save();
     p->setOpacity(alpha);
     p->setWorldTransform(world, false);
 
-    if (const QPainterPath clip = n.clipPath(); !clip.isEmpty())
+    if (const QPainterPath clip = chain.map(n.clipPath()); !clip.isEmpty())
         p->setClipPath(clip, Qt::IntersectClip);
 
     // The fill goes down first and unclipped: an inside-aligned stroke must not
     // take the fill with it. Glyphs are filled by exactly this code, which is
     // what gets text a gradient fill for free.
+    // A pattern tile and a plasma field are the paints whose rendering depends
+    // on the zoom, so the scale the painter is about to apply is measured once
+    // here and handed to every paint below it. The document goes down with it,
+    // for the one paint that keeps its pixels in the asset store (§13.13).
+    const qreal ppu = pixelsPerUnit(p);
+
     if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
         p->setPen(Qt::NoPen);
-        p->setBrush(n.fill.brush(bounds));
+        p->setBrush(n.fill.brush(bounds, ppu, d));
         p->drawPath(shape);
     }
 
@@ -339,7 +390,7 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // cut-out or a transparent PNG as a backdrop, and the outline the Line
     // panel gives a photograph is drawn on top of it rather than under it.
     if (n.type == NodeType::Picture)
-        paintPicture(p, n, d);
+        paintPicture(p, n, d, chain.with(n.warp));
 
     // §D's brush, where the pen would have gone. A brush stroke is *ink*, not
     // a pen: a filled outline whose width varies along the stroke and whose
@@ -347,17 +398,25 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     // takes the same paint the pen would have taken, so a gradient or a
     // transparency ramp applies across the whole stroke, and the arrowheads
     // below still go on the ends.
-    const QPainterPath ink = Brushes::outlineFor(
-            n, n.type == NodeType::Line ? n.path() : shape, d);
+    //
+    // §C's pressure profile goes in the same slot, and only one of the two can
+    // be in it: a brush already lays ink down, so a profiled *brush* stroke is
+    // the brush's own stamps scaled by the curve (Brushes::outlineFor reads the
+    // profile) rather than a second ribbon over the top (FORMATS §35.3).
+    //
+    // §7.16's Photo category is the one brush whose ink carries pixels, and
+    // this is still one line: the ink is the same single filled path, and the
+    // tone beside it is what the paint gets cut down to (FORMATS §30.10).
+    // `toneFor` answers null for the other thirty-one brushes and for a
+    // pressure ribbon, so `Brushes::paintInk` is the plain fill for all of them.
+    const QPainterPath spine = n.type == NodeType::Line ? chain.map(n.path()) : shape;
+    const QPainterPath ink = strokeInk(n, spine, d);
     if (!ink.isEmpty()) {
-        p->save();
-        p->setPen(Qt::NoPen);
-        p->setBrush(n.stroke.paint.brush(bounds));
-        p->drawPath(ink);
-        p->restore();
+        Brushes::paintInk(p, ink, n.stroke.paint.brush(bounds, ppu, d),
+                          Brushes::toneFor(n, spine, d, ppu));
     }
 
-    const QPen pen = ink.isEmpty() ? penFor(n, bounds) : QPen(Qt::NoPen);
+    const QPen pen = ink.isEmpty() ? penFor(n, bounds, ppu, d) : QPen(Qt::NoPen);
     if (pen.style() != Qt::NoPen) {
         p->save();
         const bool clipped = clipForAlign(p, n, shape);
@@ -370,14 +429,19 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
             wide.setWidthF(pen.widthF() * 2);
             p->setPen(wide);
         }
-        if (n.type == NodeType::Line)
-            p->drawLine(n.p1, n.p2);
-        else
+        // A warped line is drawn where the mapping put it: `spine` has been
+        // through it and `drawLine` would not have been. Unwarped, the two are
+        // the same two points and the direct call is the cheaper one.
+        if (n.type != NodeType::Line)
             p->drawPath(shape);
+        else if (mapped)
+            p->drawPath(spine);
+        else
+            p->drawLine(n.p1, n.p2);
         p->restore();
     }
 
-    paintArrows(p, n, bounds);
+    paintArrows(p, n, bounds, d);
     p->restore();
 }
 
@@ -391,7 +455,8 @@ qreal nodeScale(const QTransform &world)
     return s > 1e-9 ? s : 1e-9;
 }
 
-bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
+bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d,
+                  const Doc::WarpChain &chain)
 {
     const bool filled = n.fill.kind != Paint::None;
     // §D's brush widens the grab region to the brush's whole reach, rather
@@ -411,17 +476,23 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
     // be grabbable in the empty space its box used to fill and not grabbable
     // where it is now drawn. Its outline is the only honest answer, and it is
     // the one the renderer put on screen.
-    if (Doc::warpActive(n.warp) && n.type != NodeType::Group) {
-        QPainterPath path = n.path();
+    if ((Doc::warpActive(n.warp) || !chain.isEmpty()) && n.type != NodeType::Group) {
+        QPainterPath path = chain.map(n.path());
         if (n.type == NodeType::Text) {
             // A text frame is hit anywhere inside it, which is the only way an
             // empty one can be picked up at all — so the warped frame goes in
             // alongside the warped glyphs.
             QPainterPath frame;
-            frame.addRect(TextLayout::bounds(n));
-            path.addPath(n.warped(frame));
+            frame.addRect(TextLayout::bounds(n, d));
+            path.addPath(chain.map(n.warped(frame)));
         }
-        if (filled && path.contains(local))
+        // A frame is grabbable anywhere inside it whether or not it is filled,
+        // and both types that work that way reach this branch: an empty text
+        // frame could not be picked up at all otherwise, and a picture's is
+        // §16.5's deliberate decision — a cut-out photograph is still
+        // grabbable by the empty corner it used to fill.
+        const bool inside = filled || n.type == NodeType::Text || n.type == NodeType::Picture;
+        if (inside && path.contains(local))
             return true;
         QPainterPathStroker stroker;
         stroker.setWidth(qMax(0.01, 2 * edge));
@@ -467,8 +538,10 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
     case NodeType::Text:
         // A frame is hit anywhere inside it, which is the only way an empty
         // frame can be picked up at all. Artistic text and text on a path are
-        // hit by their inked box, for the same reason.
-        return TextLayout::bounds(n).adjusted(-edge, -edge, edge, edge).contains(local);
+        // hit by their inked box, for the same reason — and so is shape text,
+        // whose box is where the glyphs landed inside its container, so the
+        // container is still grabbable everywhere the text is not.
+        return TextLayout::bounds(n, d).adjusted(-edge, -edge, edge, edge).contains(local);
     case NodeType::Picture:
         // The frame, not the opaque pixels. A cut-out photograph is still
         // grabbable by the empty corner it used to fill, which is deliberate:
@@ -482,7 +555,7 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d)
 }
 
 int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal tolDoc,
-            const Document *d)
+            const Document *d, const Doc::WarpChain &chain = Doc::WarpChain())
 {
     if (!n.visible)
         return 0;
@@ -492,8 +565,13 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
         // A group hits if any descendant does, and selects as a unit.
         // FORMATS §10: this is O(n) in the group's size on every pointer move,
         // and wants a cached bounds check in front of it when that matters.
+        //
+        // Its warp goes down the same way it does in the paint, and from the
+        // same expression: a warped group has to be grabbable where it is drawn
+        // and not where its children's own geometry says (§29.10).
         for (int i = n.children.size() - 1; i >= 0; --i) {
-            if (hitNode(n.children.at(i), world, docPt, tolDoc, d))
+            const Node &c = n.children.at(i);
+            if (hitNode(c, world, docPt, tolDoc, d, chain.with(n.warp, c.t)))
                 return n.id;
         }
         // A blend's generated steps are the artwork between its two objects,
@@ -506,7 +584,7 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
                 // asked under the blend's own id, which is what it answers for.
                 Node probe = step;
                 probe.id = n.id;
-                if (hitNode(probe, world, docPt, tolDoc, d))
+                if (hitNode(probe, world, docPt, tolDoc, d, chain.with(n.warp, probe.t)))
                     return n.id;
             }
         }
@@ -518,10 +596,21 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
     if (!invertible)
         return 0;
     const qreal tolLocal = tolDoc / nodeScale(world);
-    return hitsGeometry(n, inv.map(docPt), tolLocal, d) ? n.id : 0;
+    return hitsGeometry(n, inv.map(docPt), tolLocal, d, chain) ? n.id : 0;
 }
 
 } // namespace
+
+QPainterPath strokeInk(const Node &n, const QPainterPath &spine, const Document *d)
+{
+    const QPainterPath brush = Brushes::outlineFor(n, spine, d);
+    return brush.isEmpty() ? Pressure::outlineFor(n, spine, d) : brush;
+}
+
+QPainterPath strokeInk(const Node &n, const Document *d)
+{
+    return strokeInk(n, n.path(), d);
+}
 
 void setCulling(bool on)
 {
@@ -611,20 +700,52 @@ int hitTestInGroup(const Document &d, int groupId, QPointF docPt, qreal screenTo
         return 0;
     const qreal tolDoc = screenTolerance / qMax(1e-6, zoom);
     const QTransform world = worldTransform(d, groupId);
+    // Everything warped above this group, and then the group's own warp as the
+    // child is entered: resolving one level in must not lose the mapping the
+    // artwork was drawn through.
+    const Doc::WarpChain above = Doc::warpChainFor(d, groupId);
     for (int i = g->children.size() - 1; i >= 0; --i) {
-        if (const int id = hitNode(g->children.at(i), world, docPt, tolDoc, &d))
+        const Node &c = g->children.at(i);
+        if (const int id = hitNode(c, world, docPt, tolDoc, &d, above.with(g->warp, c.t)))
             return id;
     }
     return 0;
 }
 
-QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
+QVector<int> hitTestAll(const Document &d, QPointF docPt, qreal screenTolerance, qreal zoom)
 {
     QVector<int> out;
     const Page *page = d.page();
     if (!page)
         return out;
-    const QRectF r = docRect.normalized();
+    const qreal tolDoc = screenTolerance / qMax(1e-6, zoom);
+    for (int li = page->layers.size() - 1; li >= 0; --li) {
+        const Layer &l = page->layers.at(li);
+        if (!l.visible || l.locked)
+            continue;
+        if (!d.editAllLayers && li != page->activeLayer)
+            continue;
+        for (int i = l.children.size() - 1; i >= 0; --i) {
+            if (const int id = hitNode(l.children.at(i), QTransform(), docPt, tolDoc, &d))
+                out.push_back(id);
+        }
+    }
+    return out;
+}
+
+namespace {
+
+/** The marquee and the lasso differ only in the shape of the region, so they
+ *  share the walk and take the enclosure test as an argument.
+ *
+ *  Fully enclosed, not merely touched: a region that grabbed everything it
+ *  brushed past would be unusable in a dense drawing. */
+QVector<int> enclosed(const Document &d, const std::function<bool(const QRectF &)> &contains)
+{
+    QVector<int> out;
+    const Page *page = d.page();
+    if (!page)
+        return out;
     for (int li = 0; li < page->layers.size(); ++li) {
         const Layer &l = page->layers.at(li);
         if (!l.visible || l.locked)
@@ -634,14 +755,25 @@ QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
         for (const Node &n : l.children) {
             if (!n.visible)
                 continue;
-            // Fully enclosed, not merely touched: a marquee that grabbed
-            // everything it brushed past would be unusable in a dense drawing.
             const QRectF b = n.t.mapRect(n.localBounds());
-            if (!b.isNull() && r.contains(b))
+            if (!b.isNull() && contains(b))
                 out.push_back(n.id);
         }
     }
     return out;
+}
+
+} // namespace
+
+QVector<int> hitTestRect(const Document &d, const QRectF &docRect)
+{
+    const QRectF r = docRect.normalized();
+    return enclosed(d, [&](const QRectF &b) { return r.contains(b); });
+}
+
+QVector<int> hitTestPath(const Document &d, const QPainterPath &lasso)
+{
+    return enclosed(d, [&](const QRectF &b) { return lasso.contains(b); });
 }
 
 } // namespace Scene

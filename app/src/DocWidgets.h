@@ -66,6 +66,12 @@ public:
 
     void setLayer(const Doc::Layer &l, const QVector<int> &selection);
 
+    /** The same tripwire as LayerTree::reentrantRebuilds(), for the same
+     *  reason: how many times setLayer() has been entered while one of our own
+     *  rows was still inside the call that is notifying us. Must stay 0; see
+     *  setLayer(). */
+    int reentrantRebuilds() const { return m_reentrantRebuilds; }
+
 Q_SIGNALS:
     void selectionRequested(const QVector<int> &ids);
     void visibilityChanged(int nodeId, bool visible);
@@ -73,6 +79,11 @@ Q_SIGNALS:
 
 private:
     bool m_filling = false;
+    // Whether a row's own notification is being read right now, and a count of
+    // the rebuilds that landed while one was. Same pair, same purpose, as
+    // LayerTree's.
+    bool m_notifying = false;
+    int m_reentrantRebuilds = 0;
     QString m_shown;
 };
 
@@ -172,6 +183,57 @@ private:
     QVector<Doc::StencilDef> m_shown;
 };
 
+/** §10.3's Gallery panel grid: 64px thumbnails **with names**, which is the one
+ *  thing that makes it different from the three galleries beside it — a design
+ *  is a thing you went looking for by name, not a style you recognise.
+ *
+ *  It is also the only grid in the window you can drag out of and drop onto
+ *  (g. 52–53, FORMATS §36.2). Two mime types, both of them *identifiers* and
+ *  not payloads: a design leaves carrying its name, and an object arrives
+ *  carrying nothing at all, because the selection it came from is still the
+ *  selection. An in-process drag of a document's own objects does not need a
+ *  wire format, and inventing one would be a second thing to keep in step with
+ *  the file. */
+class DesignGrid : public QListWidget
+{
+    Q_OBJECT
+public:
+    explicit DesignGrid(int cell, QWidget *parent = nullptr);
+
+    /** What a design being dragged onto the page carries: its name. */
+    static const char *designMime();
+    /** What an object being dragged off the page carries: nothing. The canvas
+     *  sets this on its own drags so that the grid can tell one from a file. */
+    static const char *selectionMime();
+
+    void setDesigns(const QVector<Doc::DesignDef> &designs);
+    const Doc::DesignDef *designAt(int index) const;
+    /** The one selected, or nullptr — what Delete and Rename act on. */
+    const Doc::DesignDef *chosen() const;
+
+    /** One design's thumbnail at @a cell pixels square. Static, because the
+     *  drag's own cursor wants the same picture and has no item to ask. */
+    static QPixmap thumbnail(const Doc::DesignDef &def, int cell, qreal dpr = 1.0);
+
+Q_SIGNALS:
+    /** A click: the same gesture as the drag without the aim (UI-SPEC §9's
+     *  rule — a shortcut, never the only path). */
+    void designChosen(const Doc::DesignDef &def);
+    /** An object was dropped on the grid. The handler stores the selection. */
+    void objectDropped();
+
+protected:
+    void startDrag(Qt::DropActions supported) override;
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragMoveEvent(QDragMoveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
+
+private:
+    int m_cell;
+    QVector<Doc::DesignDef> m_designs;
+    QVector<Doc::DesignDef> m_shown;
+};
+
 /** §10.3's Brushes panel gallery: a grid of stroke previews.
  *
  *  A stencil's thumbnail is the stencil; a brush's cannot be, because a brush
@@ -203,6 +265,54 @@ Q_SIGNALS:
 private:
     int m_cell;
     QVector<Doc::BrushDef> m_brushes;
+};
+
+/** §10.3's Pressure panel chart: the profile's width along the stroke, with
+ *  every sample draggable (g. 59, "pressure along the stroke; drag points to
+ *  edit").
+ *
+ *  Not `EasingCurve`, although both are a curve in a unit box, and the
+ *  difference is the whole reason this exists: an easing curve is a *cubic*
+ *  with two control points off the curve, and a profile is a **list of
+ *  samples** with every one of them on it (FORMATS §35). So this drags points
+ *  that are the data rather than handles that shape it, and it draws the ink
+ *  the profile makes underneath — which is the only honest preview, because
+ *  what the user is editing is a shape of ink and not a graph.
+ *
+ *  The chart emits on every drag. That is deliberate and is what the panel
+ *  relies on: an edit to a saved profile has to reach every stroke that names
+ *  it while the mouse is still down, or the chart is a form to fill in rather
+ *  than a control. */
+class PressureCurve : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit PressureCurve(QWidget *parent = nullptr);
+
+    void setProfile(const Doc::PressureDef &p);
+    Doc::PressureDef profile() const { return m_profile; }
+
+    /** Drag sample @a index to @a value, 0–1, as a drag on the chart does.
+     *  Exposed so a test drives the real edit path rather than a setter. */
+    void dragSample(int index, qreal value);
+    int sampleCount() const { return int(m_profile.samples.size()); }
+
+Q_SIGNALS:
+    void changed(const Doc::PressureDef &p);
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+
+private:
+    QPointF widgetAt(int index) const;
+    /** The sample nearest @a pos, or -1 when nothing is near enough. */
+    int sampleNear(QPointF pos) const;
+
+    Doc::PressureDef m_profile;
+    int m_dragging = -1;
 };
 
 /** §10.3's Transform panel anchor pad: the nine points a numeric resize or

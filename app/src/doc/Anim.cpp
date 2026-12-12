@@ -7,6 +7,9 @@
 #include <QHash>
 #include <QtMath>
 
+#include <algorithm>
+#include <functional>
+
 namespace Anim {
 namespace {
 
@@ -50,6 +53,46 @@ void collect(const QVector<Node> &nodes, QHash<int, const Node *> *out)
         if (n.type == NodeType::Group)
             collect(n.children, out);
     }
+}
+
+/** @a live's own keys, in order, clamped strictly inside a segment of @a span
+ *  and with one key per time. The ends are the two keyframes and are never a
+ *  key: a key at 0 would be the keyframe disagreeing with itself. */
+QVector<ObjectKey> keysIn(const Node &live, int span)
+{
+    QVector<ObjectKey> out;
+    for (const ObjectKey &k : live.keys) {
+        if (k.ms <= 0 || k.ms >= span)
+            continue;
+        out.push_back(k);
+    }
+    std::sort(out.begin(), out.end(),
+              [](const ObjectKey &a, const ObjectKey &b) { return a.ms < b.ms; });
+    for (int i = out.size() - 1; i > 0; --i) {
+        if (out.at(i).ms == out.at(i - 1).ms)
+            out.remove(i - 1);
+    }
+    return out;
+}
+
+/** @a src's own tweened attributes onto @a dst, leaving everything a key does
+ *  not hold — the children, the text, the pixels, the effects — as @a dst has
+ *  them. The list is `mixNode`'s, which is what makes a sub-segment and a whole
+ *  segment interpolate the same things. */
+void wearOwn(Node *dst, const Node &src)
+{
+    dst->t = src.t;
+    dst->opacity = src.opacity;
+    dst->w = src.w;
+    dst->h = src.h;
+    dst->rx = src.rx;
+    dst->p1 = src.p1;
+    dst->p2 = src.p2;
+    if (dst->cmds.size() == src.cmds.size())
+        dst->cmds = src.cmds;
+    dst->fill = src.fill;
+    dst->stroke.paint = src.stroke.paint;
+    dst->stroke.width = src.stroke.width;
 }
 
 } // namespace
@@ -123,6 +166,56 @@ Node blend(const Node &a, const Node &b, qreal u)
     return out;
 }
 
+bool hasKeys(const Node &n)
+{
+    if (!n.keys.isEmpty())
+        return true;
+    for (const Node &c : n.children) {
+        if (hasKeys(c))
+            return true;
+    }
+    return false;
+}
+
+Node keyed(const Node &live, const Node &next, int t, int span)
+{
+    const qreal whole = span > 0 ? qBound(0.0, qreal(t) / span, 1.0) : 0.0;
+    // The whole-segment answer first, and it is the answer for every object
+    // that is not keyed. A key is an *override on the object's own
+    // attributes*: its children, which a key does not hold, still travel the
+    // segment end to end, and its text and its pixels still snap at the end.
+    Node out = blend(live, next, whole);
+
+    const QVector<ObjectKey> keys = keysIn(live, span);
+    if (live.tween && !keys.isEmpty()) {
+        // Which sub-segment t is in. -1 is the keyframe itself and keys.size()
+        // is the next keyframe: the two implicit keys every segment has, and
+        // the reason a keyed object with one key is three poses and not one.
+        int i = -1;
+        while (i + 1 < keys.size() && keys.at(i + 1).ms <= t)
+            ++i;
+        const int t0 = i < 0 ? 0 : keys.at(i).ms;
+        const int t1 = i + 1 < keys.size() ? keys.at(i + 1).ms : span;
+        const Node a = i < 0 ? live : live.wearing(keys.at(i));
+        const Node b = i + 1 < keys.size() ? live.wearing(keys.at(i + 1)) : next;
+        const qreal u = t1 > t0 ? qreal(t - t0) / (t1 - t0) : 1.0;
+        wearOwn(&out, blend(a, b, u));
+    }
+
+    if (live.type == NodeType::Group && out.children.size() == live.children.size()) {
+        QHash<int, const Node *> ahead;
+        collect(next.children, &ahead);
+        for (int c = 0; c < out.children.size(); ++c) {
+            const Node &child = live.children.at(c);
+            if (!hasKeys(child))
+                continue; // blend has already done it, on the segment's own clock
+            const auto match = ahead.constFind(child.id);
+            out.children[c] = keyed(child, match != ahead.cend() ? *match.value() : child, t, span);
+        }
+    }
+    return out;
+}
+
 Page tween(const Document &d, int index, qreal u)
 {
     if (index < 0 || index >= d.pages.size())
@@ -135,13 +228,50 @@ Page tween(const Document &d, int index, qreal u)
     for (const Layer &l : d.pages.at(index + 1).layers)
         collect(l.children, &next);
 
+    const int span = qBound(10, out.duration, 60000);
+    const int t = qRound(qBound(0.0, u, 1.0) * span);
     for (Layer &l : out.layers) {
         for (Node &n : l.children) {
             const auto match = next.constFind(n.id);
             if (match != next.cend())
-                n = blend(n, *match.value(), u);
+                n = keyed(n, *match.value(), t, span);
+            else if (hasKeys(n))
+                // An object the next keyframe does not have still animates
+                // through its own keys and ends where it started, because there
+                // is no pose ahead of it to travel towards.
+                n = keyed(n, n, t, span);
         }
     }
+    return out;
+}
+
+QVector<int> sampleTimes(const Document &d, int index, int fps)
+{
+    QVector<int> out;
+    if (index < 0 || index >= d.pages.size())
+        return out;
+    const int span = qBound(10, d.pages.at(index).duration, 60000);
+    const int step = qMax(10, 1000 / qMax(1, fps));
+    for (int at = 0; at < span; at += step)
+        out.push_back(at);
+
+    // A key at 180ms with a 40ms grid lands between two samples, and the pose
+    // it was set for would never be rendered. Sampling the keys as well as the
+    // grid is what keeps the file honest about the keys in it; it costs one
+    // extra frame per key and no accuracy anywhere else.
+    std::function<void(const Node &)> keysOf = [&](const Node &n) {
+        for (const ObjectKey &k : keysIn(n, span))
+            out.push_back(k.ms);
+        for (const Node &c : n.children)
+            keysOf(c);
+    };
+    for (const Layer &l : d.pages.at(index).layers) {
+        for (const Node &n : l.children)
+            keysOf(n);
+    }
+
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 

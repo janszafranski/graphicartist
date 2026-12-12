@@ -747,6 +747,50 @@ void apply(QImage *img, const Filter &f)
     blendMasked(img, over, f);
 }
 
+void applyClone(QImage *img, const QVector<CloneDab> &dabs)
+{
+    if (!img || img->isNull() || dabs.isEmpty())
+        return;
+    toWorking(img);
+    const QImage from = *img; // the unretouched pixels every dab samples
+    const int w = img->width(), h = img->height();
+
+    for (const CloneDab &dab : dabs) {
+        const qreal r = qMax(0.5, dab.radius);
+        const qreal alpha = qBound(0.0, dab.opacity, 1.0);
+        if (alpha <= 0)
+            continue;
+        const QPoint shift = (dab.from - dab.to).toPoint();
+        const int x0 = qMax(0, int(std::floor(dab.to.x() - r)));
+        const int x1 = qMin(w - 1, int(std::ceil(dab.to.x() + r)));
+        const int y0 = qMax(0, int(std::floor(dab.to.y() - r)));
+        const int y1 = qMin(h - 1, int(std::ceil(dab.to.y() + r)));
+        for (int y = y0; y <= y1; ++y) {
+            QRgb *row = reinterpret_cast<QRgb *>(img->scanLine(y));
+            for (int x = x0; x <= x1; ++x) {
+                const qreal t = std::hypot(x - dab.to.x(), y - dab.to.y()) / r;
+                if (t > 1)
+                    continue;
+                // Hard to half the radius, then a smooth ramp out.
+                const qreal edge = t <= 0.5 ? 1.0 : 1.0 - (t - 0.5) / 0.5;
+                const qreal k = alpha * edge * edge * (3 - 2 * edge);
+                const int sx = x + shift.x(), sy = y + shift.y();
+                if (sx < 0 || sy < 0 || sx >= w || sy >= h)
+                    continue;
+                const QRgb lifted = reinterpret_cast<const QRgb *>(from.constScanLine(sy))[sx];
+                const QRgb under = row[x];
+                const auto mix = [k](int a, int b) {
+                    return int(qRound(a * (1 - k) + b * k));
+                };
+                row[x] = qRgba(mix(qRed(under), qRed(lifted)),
+                               mix(qGreen(under), qGreen(lifted)),
+                               mix(qBlue(under), qBlue(lifted)),
+                               mix(qAlpha(under), qAlpha(lifted)));
+            }
+        }
+    }
+}
+
 QImage processed(const Document *d, const Picture &pic, const QSizeF &frame)
 {
     const QImage src = source(d, pic);
@@ -768,6 +812,11 @@ QImage processed(const Document *d, const Picture &pic, const QSizeF &frame)
         return hit;
 
     QImage out = src;
+
+    // The clone dabs are over the source and go on first, so a cutout, a crop
+    // and the filter stack all see the retouched pixels — which is the order
+    // the studio's own preview shows and the order a reader would assume.
+    applyClone(&out, pic.clone);
 
     // The cutout mask is over the source, so it goes on before the crop.
     if (!pic.mask.isEmpty() && d) {

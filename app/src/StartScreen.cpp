@@ -139,9 +139,27 @@ StartScreen::StartScreen(const QStringList &recent, const QVector<Templates::Ent
         m_templates = new QListWidget(this);
         m_templates->setObjectName(QStringLiteral("start-templates"));
         m_templates->setTextElideMode(Qt::ElideRight);
-        for (const Templates::Entry &e : m_entries) {
+        // g. 169's sub-categories. One list with headings rather than a second
+        // list beside it: the presentation layouts are templates like any
+        // other, and the heading is where they stop being ungrouped samples.
+        // The row a template sits on therefore is **not** its index in
+        // m_entries any more, so the index travels on the item.
+        QString group;
+        for (int i = 0; i < m_entries.size(); ++i) {
+            const Templates::Entry &e = m_entries.at(i);
+            if (e.category != group) {
+                group = e.category;
+                if (!group.isEmpty()) {
+                    auto *head = new QListWidgetItem(group, m_templates);
+                    head->setFlags(Qt::NoItemFlags);
+                    QFont bold = head->font();
+                    bold.setBold(true);
+                    head->setFont(bold);
+                }
+            }
             auto *item = new QListWidgetItem(tr("%1 — %2").arg(e.name, e.note), m_templates);
             item->setToolTip(e.file.isEmpty() ? e.note : e.file);
+            item->setData(Qt::UserRole, i);
         }
         if (m_templates->count() > 0)
             m_templates->setCurrentRow(0);
@@ -260,7 +278,12 @@ void StartScreen::chooseNew()
 
 void StartScreen::chooseTemplate()
 {
-    const int row = m_templates->currentRow();
+    // The entry's own index, off the item — a sub-category heading sits on a
+    // row of its own, so the row is no longer the index (g. 169).
+    const QListWidgetItem *item = m_templates->currentItem();
+    if (!item)
+        return;
+    const int row = item->data(Qt::UserRole).toInt();
     if (row < 0 || row >= m_entries.size())
         return;
     // The entry travels, not the document: reading a template file is the

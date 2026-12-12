@@ -4,6 +4,7 @@
 #include "TextLayout.h"
 
 #include <QCryptographicHash>
+#include <QPainter>
 #include <QSet>
 #include <QStringList>
 #include <QtMath>
@@ -11,6 +12,13 @@
 #include <algorithm>
 
 namespace Doc {
+
+namespace {
+/** Declared here and defined with the rest of the geometry below: a vector
+ *  pattern's tile is a command list too, and a paint is painted long before a
+ *  node is. */
+QPainterPath pathOfCmds(const QVector<PathCmd> &cmds, bool evenOdd);
+} // namespace
 
 QString nodeTypeName(NodeType t)
 {
@@ -29,6 +37,10 @@ QString nodeTypeName(NodeType t)
         return QStringLiteral("picture");
     case NodeType::Group:
         return QStringLiteral("group");
+    case NodeType::Dimension:
+        return QStringLiteral("dimension");
+    case NodeType::Connector:
+        return QStringLiteral("connector");
     }
     return QStringLiteral("rect");
 }
@@ -45,7 +57,9 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
                  {"path", NodeType::Path},
                  {"text", NodeType::Text},
                  {"picture", NodeType::Picture},
-                 {"group", NodeType::Group}};
+                 {"group", NodeType::Group},
+                 {"dimension", NodeType::Dimension},
+                 {"connector", NodeType::Connector}};
     for (const auto &e : table) {
         if (name == QLatin1String(e.name)) {
             *out = e.type;
@@ -55,10 +69,29 @@ bool nodeTypeFromName(const QString &name, NodeType *out)
     return false; // an unknown type is dropped, not fatal (§4)
 }
 
-bool warpSupported(NodeType t)
+bool canHoldShapeText(const Node &n)
 {
-    return t == NodeType::Rect || t == NodeType::Ellipse || t == NodeType::Line
-            || t == NodeType::Path || t == NodeType::Text;
+    switch (n.type) {
+    case NodeType::Rect:
+    case NodeType::Ellipse:
+        return n.w > 0 && n.h > 0;
+    case NodeType::Path:
+        // Open or closed: an open curve still encloses the region its own
+        // fill rule says it does, and that is the region being poured into.
+        return n.cmds.size() > 1;
+    case NodeType::Line:
+    case NodeType::Text:
+    case NodeType::Picture:
+    case NodeType::Group:
+    // A dimension line and a connector are derived outlines, so there is
+    // nothing stable to pour text into: the container would be rebuilt from
+    // its anchors the next time anything moved and the text would reflow with
+    // no edit behind it. A connector's own label is Connector::label.
+    case NodeType::Dimension:
+    case NodeType::Connector:
+        break;
+    }
+    return false;
 }
 
 // ------------------------------------------------------------------ paint ---
@@ -76,10 +109,329 @@ QColor Stop::effective() const
     return c;
 }
 
+// ---------------------------------------------------------------- pattern ---
+
+bool PatternElement::operator==(const PatternElement &o) const
+{
+    return cmds == o.cmds && stroked == o.stroked && qFuzzyCompare(width + 1, o.width + 1)
+            && paper == o.paper && evenOdd == o.evenOdd;
+}
+
+bool Pattern::operator==(const Pattern &o) const
+{
+    return name == o.name && category == o.category && tile == o.tile && elements == o.elements
+            && qFuzzyCompare(scale + 1, o.scale + 1)
+            && qFuzzyCompare(spacing + 1, o.spacing + 1)
+            && qFuzzyCompare(rotation + 1, o.rotation + 1) && ink.rgba() == o.ink.rgba()
+            && paper.rgba() == o.paper.rgba();
+}
+
+namespace {
+
+// The spec's 1–1000% on §7.14 #8 and #9, as the multipliers they are. Clamped
+// here rather than at the spin boxes so a file cannot arrive with a scale that
+// asks for a tile the size of the page.
+constexpr qreal kPatternMin = 0.01;
+constexpr qreal kPatternMax = 10.0;
+
+QColor withAlpha(QColor c, qreal alpha)
+{
+    c.setAlphaF(qBound(0.0, c.alphaF() * qBound(0.0, alpha, 1.0), 1.0));
+    return c;
+}
+
+} // namespace
+
+QSizeF Pattern::pitch() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    const qreal g = qBound(kPatternMin, spacing, kPatternMax);
+    return QSizeF(qMax(0.01, tile.width() * s * g), qMax(0.01, tile.height() * s * g));
+}
+
+QVector<PatternElement> Pattern::placed() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    const QSizeF step = pitch();
+    // `scale` grows the ink, `spacing` only grows the gap — which is the whole
+    // difference between the spec's two spin boxes. So the content is drawn at
+    // its scaled size and centred in whatever room the pitch leaves it, and a
+    // dot screen at 400% spacing is the same dot further apart.
+    const QTransform m = QTransform::fromScale(s, s)
+            * QTransform::fromTranslate((step.width() - tile.width() * s) / 2.0,
+                                        (step.height() - tile.height() * s) / 2.0);
+
+    QVector<PatternElement> out;
+    out.reserve(elements.size());
+    for (const PatternElement &e : elements) {
+        PatternElement c = e;
+        c.width = e.width * s;
+        for (PathCmd &cmd : c.cmds) {
+            cmd.c1 = m.map(cmd.c1);
+            cmd.c2 = m.map(cmd.c2);
+            cmd.p = m.map(cmd.p);
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+QImage Pattern::image(qreal pixelsPerUnit, qreal alpha) const
+{
+    const QSizeF step = pitch();
+    // 4096 is the ceiling a 1000%-scaled tile at 800% zoom would otherwise go
+    // past; beyond it the tile stops getting crisper and starts costing
+    // megabytes, so it clamps rather than refusing to paint.
+    const qreal ppu = qBound(0.05, pixelsPerUnit, 256.0);
+    const int w = qBound(1, qRound(step.width() * ppu), 4096);
+    const int h = qBound(1, qRound(step.height() * ppu), 4096);
+
+    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor ground = withAlpha(paper, alpha);
+    if (ground.alpha() > 0)
+        p.fillRect(QRect(0, 0, w, h), ground);
+
+    // Tile units to the image's own pixels, taken from the rounded size rather
+    // than from `ppu`: the brush below undoes exactly this matrix, so a tile
+    // that rounded up by half a pixel still repeats seamlessly.
+    p.scale(w / step.width(), h / step.height());
+
+    const QVector<PatternElement> items = placed();
+    const QColor inkc = withAlpha(ink, alpha);
+    const QColor paperc = ground;
+    // The eight neighbours as well as this tile, so geometry that crosses an
+    // edge arrives back on the other side. That is what makes a 45° hatch a
+    // continuous line across the fill instead of a row of dashes.
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            p.save();
+            p.translate(dx * step.width(), dy * step.height());
+            for (const PatternElement &e : items) {
+                const QColor c = e.paper ? paperc : inkc;
+                if (c.alpha() == 0)
+                    continue;
+                const QPainterPath path = pathOfCmds(e.cmds, e.evenOdd);
+                if (path.isEmpty())
+                    continue;
+                if (e.stroked) {
+                    p.setPen(QPen(c, qMax(0.01, e.width), Qt::SolidLine, Qt::RoundCap,
+                                  Qt::RoundJoin));
+                    p.setBrush(Qt::NoBrush);
+                    p.drawPath(path);
+                } else {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(c);
+                    p.drawPath(path);
+                }
+            }
+            p.restore();
+        }
+    }
+    p.end();
+    return img;
+}
+
+// ----------------------------------------------------------------- bitmap ---
+
+bool Bitmap::operator==(const Bitmap &o) const
+{
+    return name == o.name && category == o.category && asset == o.asset
+            && pixelSize == o.pixelSize && qFuzzyCompare(dpi + 1, o.dpi + 1)
+            && qFuzzyCompare(scale + 1, o.scale + 1)
+            && qFuzzyCompare(rotation + 1, o.rotation + 1);
+}
+
+QSizeF Bitmap::pitch() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    // The pixels at their own dpi, which is what "insert at 100%" means for a
+    // photograph (`Raster::naturalSize`) and so what Scale 100% has to mean
+    // for one used as a fill.
+    const qreal unit = 96.0 / qMax(1.0, dpi);
+    return QSizeF(qMax(0.01, pixelSize.width() * unit * s),
+                  qMax(0.01, pixelSize.height() * unit * s));
+}
+
+QImage Bitmap::image(const Document *d, qreal alpha) const
+{
+    if (!d || asset.isEmpty())
+        return QImage();
+    const QByteArray bytes = d->assets.value(asset);
+    if (bytes.isEmpty())
+        return QImage();
+    // Decoded here rather than through `Raster::source`, which answers a
+    // *picture* — a crop, a cutout mask and a filter stack are a picture node's
+    // instructions over its bytes and mean nothing to a fill (§16.1).
+    QImage img = QImage::fromData(bytes);
+    if (img.isNull())
+        return QImage();
+    const qreal a = qBound(0.0, alpha, 1.0);
+    if (qFuzzyCompare(a + 1, 2.0))
+        return img;
+    // One pass over the pixels, which is the only thing `alpha` can honestly
+    // mean on an image: the brush below has no opacity of its own.
+    QImage faded(img.size(), QImage::Format_ARGB32_Premultiplied);
+    faded.fill(Qt::transparent);
+    QPainter p(&faded);
+    p.setOpacity(a);
+    p.drawImage(0, 0, img);
+    p.end();
+    return faded;
+}
+
+// ----------------------------------------------------------------- plasma ---
+
+namespace {
+
+// A plasma is deterministic from its seed and periodic across its tile, and
+// both of those are properties of this hash rather than of a random generator:
+// there is no state to carry, so the same cell answers the same value whoever
+// asks and in whatever order. The constants are the usual odd 32-bit mixers.
+quint32 noiseHash(quint32 x, quint32 y, quint32 seed)
+{
+    quint32 h = seed * 0x9e3779b9u;
+    h ^= x * 0x85ebca6bu;
+    h = (h << 13) | (h >> 19);
+    h ^= y * 0xc2b2ae35u;
+    h = (h << 11) | (h >> 21);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    return h;
+}
+
+/** Value noise on a @a period × @a period lattice, wrapping at the edge so the
+ *  field is periodic in both directions — which is the whole of why a plasma
+ *  tile has no seam. Smoothstep interpolation: a plasma wants round blobs, and
+ *  linear interpolation puts a visible diamond grid through them. */
+qreal valueNoise(qreal u, qreal v, int period, quint32 seed)
+{
+    const auto lattice = [period, seed](int x, int y) {
+        const quint32 wx = quint32(((x % period) + period) % period);
+        const quint32 wy = quint32(((y % period) + period) % period);
+        return noiseHash(wx, wy, seed) / qreal(0xffffffffu);
+    };
+    const qreal fx = u * period;
+    const qreal fy = v * period;
+    const int x0 = int(std::floor(fx));
+    const int y0 = int(std::floor(fy));
+    const qreal tx = fx - x0;
+    const qreal ty = fy - y0;
+    const qreal sx = tx * tx * (3.0 - 2.0 * tx);
+    const qreal sy = ty * ty * (3.0 - 2.0 * ty);
+    const qreal a = lattice(x0, y0) + (lattice(x0 + 1, y0) - lattice(x0, y0)) * sx;
+    const qreal b = lattice(x0, y0 + 1) + (lattice(x0 + 1, y0 + 1) - lattice(x0, y0 + 1)) * sx;
+    return a + (b - a) * sy;
+}
+
+} // namespace
+
+bool Plasma::operator==(const Plasma &o) const
+{
+    return name == o.name && category == o.category && seed == o.seed
+            && qFuzzyCompare(scale + 1, o.scale + 1) && tile == o.tile && octaves == o.octaves
+            && qFuzzyCompare(roughness + 1, o.roughness + 1) && ridged == o.ridged;
+}
+
+QSizeF Plasma::pitch() const
+{
+    const qreal s = qBound(kPatternMin, scale, kPatternMax);
+    return QSizeF(qMax(0.01, tile.width() * s), qMax(0.01, tile.height() * s));
+}
+
+qreal Plasma::at(qreal u, qreal v) const
+{
+    // Octaves on 2, 4, 8, … lattices. Each period divides the tile exactly, so
+    // every octave is periodic and the sum of them is too.
+    const int n = qBound(1, octaves, 8);
+    const qreal gain = qBound(0.05, roughness, 0.95);
+    qreal sum = 0;
+    qreal weight = 0;
+    qreal amp = 1.0;
+    int period = 2;
+    for (int i = 0; i < n; ++i) {
+        sum += amp * valueNoise(u, v, period, seed + quint32(i) * 0x1000193u);
+        weight += amp;
+        amp *= gain;
+        period *= 2;
+    }
+    qreal f = weight > 0 ? sum / weight : 0.5;
+    if (ridged) {
+        // Folded about the middle: the ramp is then walked out and back, which
+        // reads as veining rather than as cloud.
+        f = 1.0 - qAbs(f * 2.0 - 1.0);
+    }
+    return qBound(0.0, f, 1.0);
+}
+
+QImage Plasma::image(qreal pixelsPerUnit, const QVector<Stop> &ramp, qreal alpha) const
+{
+    const QSizeF step = pitch();
+    // The same clamp a pattern tile takes, and for the same two reasons: past
+    // 4096 it stops getting smoother and starts costing megabytes, and below
+    // 1px there is nothing to paint.
+    const qreal ppu = qBound(0.05, pixelsPerUnit, 256.0);
+    const int w = qBound(1, qRound(step.width() * ppu), 4096);
+    const int h = qBound(1, qRound(step.height() * ppu), 4096);
+    const qreal a = qBound(0.0, alpha, 1.0);
+
+    // The ramp as 256 premultiplied entries, so colouring the field is a table
+    // lookup per pixel rather than two stop searches and an interpolation.
+    QVector<Stop> stops = ramp;
+    std::sort(stops.begin(), stops.end(),
+              [](const Stop &x, const Stop &y) { return x.at < y.at; });
+    if (stops.isEmpty())
+        stops = {Stop{0.0, Qt::black, 1.0}, Stop{1.0, Qt::white, 1.0}};
+    if (stops.size() == 1)
+        stops.push_back(Stop{1.0, stops.first().colour.lighter(185), stops.first().alpha});
+    QVector<QRgb> lut(256);
+    for (int i = 0; i < 256; ++i) {
+        const qreal t = i / 255.0;
+        int hi = 0;
+        while (hi < stops.size() && stops.at(hi).at < t)
+            ++hi;
+        const Stop &after = stops.at(qMin(hi, stops.size() - 1));
+        const Stop &before = stops.at(qMax(0, hi - 1));
+        const qreal span = after.at - before.at;
+        const qreal f = span > 1e-9 ? qBound(0.0, (t - before.at) / span, 1.0) : 0.0;
+        const QColor c0 = before.effective();
+        const QColor c1 = after.effective();
+        QColor c = QColor::fromRgbF(c0.redF() + (c1.redF() - c0.redF()) * f,
+                                    c0.greenF() + (c1.greenF() - c0.greenF()) * f,
+                                    c0.blueF() + (c1.blueF() - c0.blueF()) * f,
+                                    qBound(0.0, (c0.alphaF() + (c1.alphaF() - c0.alphaF()) * f) * a,
+                                           1.0));
+        lut[i] = c.rgba();
+    }
+
+    QImage img(w, h, QImage::Format_ARGB32);
+    for (int y = 0; y < h; ++y) {
+        auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        // The pixel *centre*, so the field is sampled symmetrically and the
+        // first and last rows of the tile are not the same lattice row twice.
+        const qreal v = (y + 0.5) / h;
+        for (int x = 0; x < w; ++x)
+            line[x] = lut.at(int(qBound(0.0, at((x + 0.5) / w, v), 1.0) * 255.0 + 0.5));
+    }
+    return img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+}
+
+// ------------------------------------------------------------------ paint ---
+
 bool Paint::operator==(const Paint &o) const
 {
     if (kind != o.kind || !qFuzzyCompare(alpha + 1, o.alpha + 1))
         return false;
+    if (isPattern())
+        return pat == o.pat;
+    if (isBitmap())
+        return bmp == o.bmp && colour.rgb() == o.colour.rgb();
+    if (isPlasma())
+        return plas == o.plas && stops == o.stops;
     if (!isGradient())
         return colour.rgb() == o.colour.rgb();
     return stops == o.stops && from == o.from && to == o.to;
@@ -87,7 +439,17 @@ bool Paint::operator==(const Paint &o) const
 
 QColor Paint::effective() const
 {
-    if (isGradient() && !stops.isEmpty()) {
+    // A pattern's one colour is its ink: it is what the Colour panel shows, what
+    // the colour picker lifts, and what a `.jai` or an SVG reader that does not
+    // understand patterns degrades to.
+    if (isPattern())
+        return withAlpha(pat.ink, alpha);
+    // A bitmap's one colour is its fallback and nothing cleverer: averaging the
+    // pixels would need the document, which is the one thing every caller of
+    // this is asking *because* it has not got.
+    if (isBitmap())
+        return withAlpha(colour, alpha);
+    if ((isPlasma() || isGradient()) && !stops.isEmpty()) {
         QColor c = rampStops().first().effective();
         c.setAlphaF(qBound(0.0, c.alphaF() * alpha, 1.0));
         return c;
@@ -110,6 +472,39 @@ Paint Paint::solid(const QColor &c, qreal a)
     p.kind = Solid;
     p.colour = c;
     p.alpha = a;
+    return p;
+}
+
+Paint Paint::pattern(const Doc::Pattern &tile)
+{
+    Paint p;
+    p.kind = Pattern;
+    p.pat = tile;
+    // The swatch a reader that does not understand patterns falls back to —
+    // §4's "degrade rather than fail", the same rule a gradient follows.
+    p.colour = tile.ink;
+    return p;
+}
+
+Paint Paint::bitmap(const Doc::Bitmap &image, const QColor &fallback)
+{
+    Paint p;
+    p.kind = Bitmap;
+    p.bmp = image;
+    // §4's "degrade rather than fail" again, and it carries more weight here
+    // than for a pattern: a bitmap fill can fail to resolve *in this build*
+    // too, when the asset is not in the document the brush was handed.
+    p.colour = fallback.isValid() ? fallback : QColor(Qt::lightGray);
+    return p;
+}
+
+Paint Paint::plasma(const Doc::Plasma &field, const QColor &a, const QColor &b)
+{
+    Paint p;
+    p.kind = Plasma;
+    p.plas = field;
+    p.colour = a;
+    p.stops = {Stop{0.0, a, a.alphaF()}, Stop{1.0, b, b.alphaF()}};
     return p;
 }
 
@@ -138,10 +533,30 @@ Paint Paint::gradient(Kind kind, const QColor &a, const QColor &b)
     return p;
 }
 
+namespace {
+
+/** The one colour a paint is showing — what §10.3's "automatic gradients track
+ *  the object's current colour" and g. 106's same rule for patterns both need.
+ *
+ *  Not `effective()`: that folds `alpha` in, and every caller here is building
+ *  a paint that carries `alpha` itself, so folding it twice would darken the
+ *  object on every change of fill type. */
+QColor showing(const Paint &p)
+{
+    if (p.isPattern())
+        return p.pat.ink;
+    if ((p.isPlasma() || p.isGradient()) && !p.stops.isEmpty())
+        return p.rampStops().first().colour;
+    return p.colour;
+}
+
+} // namespace
+
 Paint Paint::asGradient(Kind kind) const
 {
-    const QColor base = isGradient() && !stops.isEmpty() ? rampStops().first().colour
-                                                         : (kind == None ? Qt::black : colour);
+    const QColor base = (isGradient() || isPlasma()) && !stops.isEmpty()
+            ? rampStops().first().colour
+            : (kind == None ? Qt::black : colour);
     // Tracking the object's current colour means the first stop is that colour;
     // the second is the same hue taken to white, which reads as a highlight
     // rather than as an arbitrary second colour.
@@ -162,6 +577,73 @@ Paint Paint::asGradient(Kind kind) const
     return out;
 }
 
+Paint Paint::asPattern(const Doc::Pattern &tile) const
+{
+    Paint out = pattern(tile);
+    out.alpha = alpha;
+    if (isPattern()) {
+        out.pat.scale = pat.scale;
+        out.pat.spacing = pat.spacing;
+        out.pat.rotation = pat.rotation;
+        out.pat.ink = pat.ink;
+        out.pat.paper = pat.paper;
+    } else {
+        QColor base = showing(*this);
+        if (!base.isValid())
+            base = Qt::black;
+        out.pat.ink = base;
+    }
+    out.colour = out.pat.ink;
+    return out;
+}
+
+Paint Paint::asBitmap(const Doc::Bitmap &image) const
+{
+    QColor base = showing(*this);
+    if (!base.isValid())
+        base = Qt::lightGray;
+    Paint out = bitmap(image, base);
+    out.alpha = alpha;
+    // Scale and Rotation are statements about the object and not about the
+    // picture, so swapping one bitmap for another keeps them — the same rule
+    // `asPattern` follows for its four knobs. A *bitmap's* own two come from
+    // whichever of the three textured kinds was there before, because the Fill
+    // row's spins are one pair of controls over all three (§7.14 #8, #10).
+    if (isBitmap()) {
+        out.bmp.scale = bmp.scale;
+        out.bmp.rotation = bmp.rotation;
+    } else if (isPattern()) {
+        out.bmp.scale = pat.scale;
+        out.bmp.rotation = pat.rotation;
+    } else if (isPlasma()) {
+        out.bmp.scale = plas.scale;
+    }
+    return out;
+}
+
+Paint Paint::asPlasma(const Doc::Plasma &field) const
+{
+    QColor base = showing(*this);
+    if (!base.isValid())
+        base = Qt::black;
+    Paint out = plasma(field, base, base.lighter(185));
+    out.alpha = alpha;
+    // A ramp already in hand is kept, so what this returns is always a plasma
+    // with something to colour it. Not the last word on the colours: a preset
+    // overwrites them in `Editor::setFillPlasma`, because Cloud, Fire, Ice and
+    // Spectrum are palettes and a gallery of twelve cells that all came out
+    // the object's own blue would be a gallery of one.
+    if ((isPlasma() || isGradient()) && stops.size() >= 2)
+        out.stops = stops;
+    if (isPlasma())
+        out.plas.scale = plas.scale;
+    else if (isPattern())
+        out.plas.scale = pat.scale;
+    else if (isBitmap())
+        out.plas.scale = bmp.scale;
+    return out;
+}
+
 QVector<Stop> Paint::rampStops() const
 {
     QVector<Stop> out = stops;
@@ -174,12 +656,71 @@ QVector<Stop> Paint::rampStops() const
     return out;
 }
 
-QBrush Paint::brush(const QRectF &bounds) const
+QBrush Paint::brush(const QRectF &bounds, qreal pixelsPerUnit, const Document *d) const
 {
     if (kind == None)
         return QBrush(Qt::NoBrush);
     if (kind == Solid)
         return QBrush(effective());
+
+    // A bitmap and a plasma are anchored at the object's **local origin** for
+    // the same reason a pattern is (§13.11): the node's own transform then
+    // carries the fill with it, reshaping a node does not slide the texture
+    // under the artwork, and the SVG writer can say it in one `<pattern>` at
+    // the origin rather than one per object. `bounds` is unused by all three.
+    if (kind == Bitmap) {
+        const QImage img = bmp.image(d, alpha);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        const QSizeF step = bmp.pitch();
+        QBrush out(img);
+        // The image at its own resolution, scaled by the matrix the painter is
+        // about to apply — which is why a bitmap fill does not read
+        // `pixelsPerUnit`. There is no re-rendering to do: the pixels are the
+        // pixels, and asking for more of them would be inventing some.
+        QTransform m;
+        m.rotate(bmp.rotation);
+        m.scale(step.width() / img.width(), step.height() / img.height());
+        out.setTransform(m);
+        return out;
+    }
+
+    if (kind == Plasma) {
+        const QImage img = plas.image(pixelsPerUnit, rampStops(), alpha);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        const QSizeF step = plas.pitch();
+        QBrush out(img);
+        // Taken from the rounded size rather than from `pixelsPerUnit`, so a
+        // field that rounded up by half a pixel still repeats seamlessly — the
+        // same arithmetic `Pattern::image` relies on. No rotation: §7.14 #10 is
+        // bitmap and vector only.
+        QTransform m;
+        m.scale(step.width() / img.width(), step.height() / img.height());
+        out.setTransform(m);
+        return out;
+    }
+
+    if (kind == Pattern) {
+        if (pat.elements.isEmpty())
+            return QBrush(effective());
+        const QImage img = pat.image(pixelsPerUnit, alpha);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        const QSizeF step = pat.pitch();
+        QBrush out(img);
+        // Anchored at the object's **local origin**, not at its bounding box:
+        // the tiling then moves, scales and rotates with the object (which is
+        // what a gradient's bounding-box axis buys it) *and* stays put when a
+        // node is reshaped, which a box-anchored pattern would not. It is also
+        // what lets the SVG writer say this in one `<pattern>` at x=0,y=0
+        // instead of one per object. `bounds` is unused here for that reason.
+        QTransform m;
+        m.rotate(pat.rotation);
+        m.scale(step.width() / img.width(), step.height() / img.height());
+        out.setTransform(m);
+        return out;
+    }
 
     // Bounding-box units to local coordinates. A zero-extent box (a flat line,
     // a degenerate shape) has no bounding box to be relative to, so the paint
@@ -242,6 +783,12 @@ QString paintKindName(Paint::Kind k)
         return QStringLiteral("none");
     case Paint::Solid:
         return QStringLiteral("solid");
+    case Paint::Pattern:
+        return QStringLiteral("pattern");
+    case Paint::Bitmap:
+        return QStringLiteral("bitmap");
+    case Paint::Plasma:
+        return QStringLiteral("plasma");
     case Paint::Linear:
         return QStringLiteral("linear");
     case Paint::Radial:
@@ -262,6 +809,9 @@ bool paintKindFromName(const QString &name, Paint::Kind *out)
         Paint::Kind kind;
     } table[] = {{"none", Paint::None},
                  {"solid", Paint::Solid},
+                 {"pattern", Paint::Pattern},
+                 {"bitmap", Paint::Bitmap},
+                 {"plasma", Paint::Plasma},
                  {"linear", Paint::Linear},
                  {"radial", Paint::Radial},
                  {"elliptical", Paint::Elliptical},
@@ -365,7 +915,8 @@ bool Stroke::operator==(const Stroke &o) const
     return paint == o.paint && qFuzzyCompare(width + 1, o.width + 1) && hairline == o.hairline
             && cap == o.cap && join == o.join && qFuzzyCompare(mitre + 1, o.mitre + 1)
             && dash == o.dash && startArrow == o.startArrow && endArrow == o.endArrow
-            && align == o.align && brush == o.brush;
+            && align == o.align && brush == o.brush && profile == o.profile
+            && brushRepeat == o.brushRepeat;
 }
 
 bool BrushDef::operator==(const BrushDef &o) const
@@ -376,7 +927,138 @@ bool BrushDef::operator==(const BrushDef &o) const
             && same(scatter, o.scatter) && same(sizeJitter, o.sizeJitter)
             && same(angleJitter, o.angleJitter) && same(dropout, o.dropout)
             && same(taper, o.taper) && same(wave, o.wave) && same(wavePitch, o.wavePitch)
-            && bristles == o.bristles && seed == o.seed;
+            && bristles == o.bristles && seed == o.seed && photo == o.photo;
+}
+
+bool PressureDef::operator==(const PressureDef &o) const
+{
+    const auto same = [](qreal a, qreal b) { return qFuzzyCompare(a + 1, b + 1); };
+    if (name != o.name || samples.size() != o.samples.size() || !same(min, o.min)
+        || !same(max, o.max))
+        return false;
+    for (int i = 0; i < samples.size(); ++i) {
+        if (!same(samples.at(i), o.samples.at(i)))
+            return false;
+    }
+    return true;
+}
+
+// ------------------------------------------------- §B's technical drawing ---
+
+namespace {
+
+/** One table serves the name, the lookup and the ordered list for every one of
+ *  §B's four small enumerations, so a spelling cannot drift between the file
+ *  format and the drop-down that writes it. */
+template<typename T, int N>
+QString enumName(const std::pair<const char *, T> (&table)[N], T v, const char *fallback)
+{
+    for (const auto &e : table) {
+        if (e.second == v)
+            return QString::fromLatin1(e.first);
+    }
+    return QString::fromLatin1(fallback);
+}
+
+template<typename T, int N>
+bool enumFrom(const std::pair<const char *, T> (&table)[N], const QString &name, T *out)
+{
+    for (const auto &e : table) {
+        if (name == QLatin1String(e.first)) {
+            *out = e.second;
+            return true;
+        }
+    }
+    return false;
+}
+
+const std::pair<const char *, DimKind> kDimKinds[] = {
+        {"auto", DimKind::Auto},
+        {"horizontal", DimKind::Horizontal},
+        {"vertical", DimKind::Vertical},
+        {"slanted", DimKind::Slanted},
+        {"angular", DimKind::Angular}};
+
+const std::pair<const char *, DimLabelPos> kDimLabelPos[] = {{"above", DimLabelPos::Above},
+                                                             {"centre", DimLabelPos::Centre},
+                                                             {"below", DimLabelPos::Below}};
+
+const std::pair<const char *, ConnKind> kConnKinds[] = {{"straight", ConnKind::Straight},
+                                                        {"right-angle", ConnKind::RightAngle},
+                                                        {"curved", ConnKind::Curved}};
+
+const std::pair<const char *, JumpStyle> kJumpStyles[] = {{"none", JumpStyle::None},
+                                                          {"arc", JumpStyle::Arc},
+                                                          {"gap", JumpStyle::Gap},
+                                                          {"square", JumpStyle::Square}};
+
+} // namespace
+
+QString dimKindName(DimKind k)
+{
+    return enumName(kDimKinds, k, "auto");
+}
+
+bool dimKindFromName(const QString &name, DimKind *out)
+{
+    return enumFrom(kDimKinds, name, out);
+}
+
+QVector<DimKind> allDimKinds()
+{
+    QVector<DimKind> out;
+    for (const auto &e : kDimKinds)
+        out.push_back(e.second);
+    return out;
+}
+
+QString dimLabelPosName(DimLabelPos p)
+{
+    return enumName(kDimLabelPos, p, "above");
+}
+
+bool dimLabelPosFromName(const QString &name, DimLabelPos *out)
+{
+    return enumFrom(kDimLabelPos, name, out);
+}
+
+QString connKindName(ConnKind k)
+{
+    return enumName(kConnKinds, k, "right-angle");
+}
+
+bool connKindFromName(const QString &name, ConnKind *out)
+{
+    return enumFrom(kConnKinds, name, out);
+}
+
+QString jumpStyleName(JumpStyle j)
+{
+    return enumName(kJumpStyles, j, "arc");
+}
+
+bool jumpStyleFromName(const QString &name, JumpStyle *out)
+{
+    return enumFrom(kJumpStyles, name, out);
+}
+
+bool Dimension::operator==(const Dimension &o) const
+{
+    const auto same = [](qreal x, qreal y) { return qFuzzyCompare(x + 1, y + 1); };
+    return kind == o.kind && a == o.a && b == o.b && useDocUnit == o.useDocUnit
+            && unit == o.unit && precision == o.precision && showUnits == o.showUnits
+            && prefix == o.prefix && suffix == o.suffix && labelPos == o.labelPos
+            && same(labelSize, o.labelSize) && same(extOffset, o.extOffset)
+            && same(extOvershoot, o.extOvershoot) && same(lineOffset, o.lineOffset)
+            && arrow == o.arrow && label == o.label;
+}
+
+bool Connector::operator==(const Connector &o) const
+{
+    return kind == o.kind && from == o.from && to == o.to && routeAround == o.routeAround
+            && jump == o.jump && qFuzzyCompare(cornerRadius + 1, o.cornerRadius + 1)
+            && startCap == o.startCap && endCap == o.endCap && label == o.label
+            && qFuzzyCompare(labelSize + 1, o.labelSize + 1);
 }
 
 QString brushNibName(BrushDef::Nib n)
@@ -409,6 +1091,49 @@ bool brushNibFromName(const QString &name, BrushDef::Nib *out)
         }
     }
     return false;
+}
+
+QString brushRepeatName(BrushRepeat r)
+{
+    switch (r) {
+    case BrushRepeat::Stretch:
+        return QStringLiteral("stretch");
+    case BrushRepeat::Repeat:
+        return QStringLiteral("repeat");
+    case BrushRepeat::RepeatToFit:
+        return QStringLiteral("repeat-to-fit");
+    }
+    return QStringLiteral("stretch");
+}
+
+bool brushRepeatFromName(const QString &name, BrushRepeat *out)
+{
+    for (BrushRepeat r : allBrushRepeats()) {
+        if (brushRepeatName(r) == name) {
+            if (out)
+                *out = r;
+            return true;
+        }
+    }
+    return false;
+}
+
+QVector<BrushRepeat> allBrushRepeats()
+{
+    return {BrushRepeat::Stretch, BrushRepeat::Repeat, BrushRepeat::RepeatToFit};
+}
+
+QString brushRepeatLabel(BrushRepeat r)
+{
+    switch (r) {
+    case BrushRepeat::Stretch:
+        return QStringLiteral("Stretch");
+    case BrushRepeat::Repeat:
+        return QStringLiteral("Repeat");
+    case BrushRepeat::RepeatToFit:
+        return QStringLiteral("Repeat to fit");
+    }
+    return QStringLiteral("Stretch");
 }
 
 namespace Dashes {
@@ -477,7 +1202,8 @@ bool valueOf(const Named<T> (&table)[N], const QString &name, T *out)
 
 const Named<TextBody::Flow> kFlows[] = {{"artistic", TextBody::Artistic},
                                         {"frame", TextBody::Frame},
-                                        {"path", TextBody::OnPath}};
+                                        {"path", TextBody::OnPath},
+                                        {"shape", TextBody::InShape}};
 const Named<TextBody::Fit> kFits[] = {{"none", TextBody::NoFit},
                                       {"shrink", TextBody::ShrinkText},
                                       {"grow", TextBody::GrowFrame}};
@@ -560,6 +1286,7 @@ bool TextBody::operator==(const TextBody &o) const
     return flow == o.flow && paras == o.paras && fit == o.fit && columns == o.columns
             && qFuzzyCompare(gutter + 1, o.gutter + 1) && qFuzzyCompare(inset + 1, o.inset + 1)
             && vAlign == o.vAlign && wrap == o.wrap && next == o.next && prev == o.prev
+            && shape == o.shape
             && qFuzzyCompare(pathStart + 1, o.pathStart + 1) && pathAbove == o.pathAbove;
 }
 
@@ -637,12 +1364,18 @@ bool filterMaskFromName(const QString &name, Filter::Mask *out)
     return false;
 }
 
+bool CloneDab::operator==(const CloneDab &o) const
+{
+    return from == o.from && to == o.to && qFuzzyCompare(radius + 1, o.radius + 1)
+            && qFuzzyCompare(opacity + 1, o.opacity + 1);
+}
+
 bool Picture::operator==(const Picture &o) const
 {
     return linked == o.linked && source == o.source && asset == o.asset
             && pixelSize == o.pixelSize && qFuzzyCompare(dpi + 1, o.dpi + 1) && crop == o.crop
             && qFuzzyCompare(feather + 1, o.feather + 1) && mask == o.mask
-            && filters == o.filters;
+            && clone == o.clone && filters == o.filters;
 }
 
 QByteArray Picture::digest() const
@@ -664,6 +1397,14 @@ QByteArray Picture::digest() const
     num(crop.y());
     num(crop.width());
     num(crop.height());
+    for (const CloneDab &c : clone) {
+        num(c.from.x());
+        num(c.from.y());
+        num(c.to.x());
+        num(c.to.y());
+        num(c.radius);
+        num(c.opacity);
+    }
     for (const Filter &f : filters) {
         if (!f.enabled)
             continue;
@@ -682,7 +1423,58 @@ QByteArray Picture::digest() const
     return h.result();
 }
 
+// ------------------------------------------------------------- object key ---
+
+bool ObjectKey::operator==(const ObjectKey &o) const
+{
+    return ms == o.ms && t == o.t && qFuzzyCompare(opacity + 1, o.opacity + 1)
+            && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1)
+            && qFuzzyCompare(rx + 1, o.rx + 1) && p1 == o.p1 && p2 == o.p2 && cmds == o.cmds
+            && fill == o.fill && stroke == o.stroke && easing == o.easing;
+}
+
 // ------------------------------------------------------------------- node ---
+
+ObjectKey Node::keyAt(int ms) const
+{
+    ObjectKey k;
+    k.ms = ms;
+    k.t = t;
+    k.opacity = opacity;
+    k.w = w;
+    k.h = h;
+    k.rx = rx;
+    k.p1 = p1;
+    k.p2 = p2;
+    k.cmds = cmds;
+    k.fill = fill;
+    k.stroke = stroke;
+    k.easing = easing;
+    return k;
+}
+
+Node Node::wearing(const ObjectKey &k) const
+{
+    Node n = *this;
+    n.t = k.t;
+    n.opacity = k.opacity;
+    n.w = k.w;
+    n.h = k.h;
+    n.rx = k.rx;
+    n.p1 = k.p1;
+    n.p2 = k.p2;
+    // A key taken before the outline was reshaped holds a different number of
+    // points. Substituting it would redraw the object as the shape it has
+    // stopped being; the live outline is the honest answer, and the morph
+    // weight then has nothing to interpolate, which is what "it snaps" already
+    // means everywhere else in §I.
+    if (k.cmds.size() == cmds.size())
+        n.cmds = k.cmds;
+    n.fill = k.fill;
+    n.stroke = k.stroke;
+    n.easing = k.easing;
+    return n;
+}
 
 bool Node::operator==(const Node &o) const
 {
@@ -693,7 +1485,7 @@ bool Node::operator==(const Node &o) const
         return false;
     if (effects != o.effects || style != o.style || warp != o.warp)
         return false;
-    if (tween != o.tween || easing != o.easing || actions != o.actions)
+    if (tween != o.tween || easing != o.easing || actions != o.actions || keys != o.keys)
         return false;
     switch (type) {
     case NodeType::Rect:
@@ -715,6 +1507,15 @@ bool Node::operator==(const Node &o) const
         return pic == o.pic && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
     case NodeType::Group:
         return children == o.children && blend == o.blend;
+    case NodeType::Dimension:
+        // `cmds` and `dim.label` are derived from the rest of `dim`, so
+        // comparing the record alone would be enough — except that the
+        // comparison is what Editor::apply uses to decide whether an edit
+        // happened at all, and a dimension whose *measured object* moved has
+        // the same record and a different outline. Both, therefore.
+        return dim == o.dim && cmds == o.cmds;
+    case NodeType::Connector:
+        return conn == o.conn && cmds == o.cmds;
     }
     return true;
 }
@@ -812,6 +1613,14 @@ QPainterPath Node::path() const
         break;
     case NodeType::Group:
         break;
+    case NodeType::Dimension:
+    case NodeType::Connector:
+        // The derived outline, which Measure::refresh put in `cmds`. Non-zero
+        // winding rather than even-odd: a dimension line is one filled path
+        // made of ribbons, arrowheads and glyphs that routinely overlap, and
+        // even-odd would punch a hole wherever two of them did.
+        p = pathOfCmds(cmds, false);
+        break;
     }
     // §H's warp, last: every consumer of an outline — the renderer, the
     // exporters, hit-testing, the marquee, Create Contour, a blend's morph —
@@ -893,6 +1702,16 @@ QRectF Node::localBounds() const
         // marquee the wrong box.
         for (const Node &s : blendSteps(*this))
             add(s);
+        // §H's warp on a group (FORMATS §29.10). The children do not know
+        // about it — their own bounds are measured in their own space, which is
+        // the whole point of conjugating the mapping — so the group is where
+        // the box they make goes through it. The *outline* of that box, not the
+        // box: a transformed rectangle is not where a warped one lands.
+        if (warpActive(warp) && !box.isNull()) {
+            QPainterPath outline;
+            outline.addRect(box);
+            return warpPath(outline, warp).boundingRect();
+        }
         return box;
     }
     // A warped object's bounds are its warped outline's, whatever its type: the
@@ -1135,7 +1954,9 @@ bool Document::operator==(const Document &o) const
             && nextId == o.nextId
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
-            && brushes == o.brushes && mode == o.mode && anim == o.anim
+            && brushes == o.brushes && profiles == o.profiles && patterns == o.patterns
+            && bitmaps == o.bitmaps && designs == o.designs
+            && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
 
@@ -1163,7 +1984,15 @@ bool Style::operator==(const Style &o) const
 void Document::collectAssets()
 {
     QSet<QString> live;
-    const auto walk = [&live](const QVector<Node> &nodes, const auto &self) -> void {
+    // A §7.14 bitmap fill references the asset store too, which is the whole
+    // of its design (FORMATS §13.13) — and a fill is reached from a *style* as
+    // well as from a node, so a style in My Styles that sets a bitmap fill
+    // keeps its pixels even when nothing in the drawing is wearing it.
+    const auto note = [&live](const Paint &p) {
+        if (p.isBitmap() && !p.bmp.asset.isEmpty())
+            live.insert(p.bmp.asset);
+    };
+    const auto walk = [&live, &note](const QVector<Node> &nodes, const auto &self) -> void {
         for (const Node &n : nodes) {
             if (n.type == NodeType::Picture) {
                 if (!n.pic.asset.isEmpty())
@@ -1171,6 +2000,8 @@ void Document::collectAssets()
                 if (!n.pic.mask.isEmpty())
                     live.insert(n.pic.mask);
             }
+            note(n.fill);
+            note(n.stroke.paint);
             self(n.children, self);
         }
     };
@@ -1179,6 +2010,28 @@ void Document::collectAssets()
             for (const Layer &l : p.layers)
                 walk(l.children, walk);
         }
+    }
+    for (const Style &s : styles) {
+        if (s.setsFill)
+            note(s.fill);
+        if (s.setsStroke)
+            note(s.stroke.paint);
+    }
+    // And a photo brush in My Brushes, on exactly the terms a style's bitmap
+    // fill is kept on (§30.10): the brush is the reference, so its pixels stay
+    // while it is in the library and not while something is drawn with it —
+    // otherwise a brush you made would survive a save with nothing to stamp.
+    for (const BrushDef &b : brushes) {
+        if (!b.photo.asset.isEmpty())
+            live.insert(b.photo.asset);
+    }
+    // And My Bitmaps, on exactly those terms: an entry in the library is the
+    // reference that keeps its pixels, so a fill made from the Export Overlay
+    // survives the save that happens before it has been painted on anything
+    // (§34.3).
+    for (const Bitmap &b : bitmaps) {
+        if (!b.asset.isEmpty())
+            live.insert(b.asset);
     }
     for (const QString &key : assets.keys()) {
         if (!live.contains(key))
@@ -1373,12 +2226,34 @@ QTransform worldTransform(const Document &d, int id)
     return Geom::mul(parentTransform(d, id), n->t);
 }
 
+WarpChain warpChainFor(const Document &d, int id)
+{
+    const NodeRef r = locate(d, id);
+    if (!r.isValid())
+        return WarpChain();
+
+    WarpChain chain;
+    const QVector<Node> *level =
+            &(r.master ? d.masters : d.pages).at(r.page).layers.at(r.layer).children;
+    for (int i = 0; i < r.path.size() - 1; ++i) {
+        const Node &n = level->at(r.path.at(i));
+        // The child's own transform is what the level above it is conjugated
+        // through, which is why this walks pairs rather than nodes.
+        chain = chain.with(n.warp, n.children.at(r.path.at(i + 1)).t);
+        level = &n.children;
+    }
+    return chain;
+}
+
 QRectF worldBounds(const Document &d, int id)
 {
     const Node *n = find(d, id);
     if (!n)
         return QRectF();
-    return worldTransform(d, id).mapRect(n->localBounds());
+    // Through the ancestors' warps first: a child of a warped group is drawn
+    // where the mapping puts it, and a selection frame or a marquee measured
+    // from the unwarped box would sit clear of the artwork (§29.10).
+    return worldTransform(d, id).mapRect(warpChainFor(d, id).mapRect(n->localBounds()));
 }
 
 QRectF worldBounds(const Document &d, const QVector<int> &ids)

@@ -295,6 +295,12 @@ node tools/check-brand.mjs >/dev/null
 # offscreen, an unrouted one wedges the whole suite instead of failing a case.
 node tools/check-undo-coverage.mjs >/dev/null
 node tools/check-dialog-seams.mjs >/dev/null
+# Chapter A's keyboard box: a key specified in docs/UI-SPEC.md §3.1 or §5.1 and
+# bound by nothing fails here, and so does one bound in app/src/Shortcuts.cpp
+# that no table in the spec asks for. It also compares §4's toolbar tips
+# against the keys the menu items behind them carry, which is where two claims
+# about one key had already drifted apart.
+node tools/check-shortcut-parity.mjs >/dev/null
 # A widget class with no rule is drawn by the platform style, and a rule for a
 # glyph with no image draws nothing at all.
 node tools/check-qss-coverage.mjs >/dev/null
