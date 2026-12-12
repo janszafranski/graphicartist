@@ -509,6 +509,12 @@ private:
 
     MainWindow *m_w = nullptr;
     QStringList m_strayModals;
+    /** A case that *means* to raise one of the seamless modals names its
+     *  window title here, before the click that raises it. The watchdog below
+     *  still closes it, and cleanup() does not then report the case for a box
+     *  it was supposed to get. Cleared after every case, so an expectation is
+     *  never inherited by the next one. */
+    QStringList m_expectedModals;
     /** The preferences file and the recovery directory, pointed somewhere
      *  temporary. Without this the suite would read — and, the moment a case
      *  accepts the Options dialog, *write* — the settings of whoever is
@@ -561,9 +567,13 @@ void ShellTest::initTestCase()
     auto *watch = new QTimer(this);
     connect(watch, &QTimer::timeout, this, [this] {
         if (QWidget *modal = QApplication::activeModalWidget()) {
-            m_strayModals << (modal->windowTitle().isEmpty()
-                                      ? QString::fromLatin1(modal->metaObject()->className())
-                                      : modal->windowTitle());
+            const QString name = modal->windowTitle().isEmpty()
+                    ? QString::fromLatin1(modal->metaObject()->className())
+                    : modal->windowTitle();
+            // Closed either way — the point of the watchdog is that nothing
+            // sits in a nested exec() forever. Only the reporting differs.
+            if (!m_expectedModals.contains(name))
+                m_strayModals << name;
             modal->close();
         }
     });
@@ -574,6 +584,7 @@ void ShellTest::cleanup()
 {
     const QStringList stray = m_strayModals;
     m_strayModals.clear();
+    m_expectedModals.clear();
     QVERIFY2(stray.isEmpty(),
              qPrintable(QStringLiteral("this case opened a modal nothing was waiting to "
                                        "close: [%1]")
@@ -1117,11 +1128,53 @@ void ShellTest::flyoutOpensOnPressAndHold()
     QVERIFY(!menu->isVisible());
 
     // §5.2: press and hold, not click. A plain click picks the current member.
+    //
+    // The hold is served by QToolButton's popup timer, and before Qt 6.12 that
+    // timer's handler shows the flyout with QMenu's exec() — a nested event
+    // loop that does not return until the flyout closes. The timer fires
+    // SH_ToolButton_PopupDelay after the press, so it fires inside whatever
+    // processEvents() is running by then; a qWaitFor() written after the press
+    // is that caller, and it never gets back out to evaluate its predicate a
+    // second time or to notice its own deadline. The case would not fail, it
+    // would stop, until QtTest's 300-second ceiling took the process down and
+    // every case after this one with it — which is how this was found (JAN-495:
+    // the whole suite looked like a crash eight cases in). Qt 6.12 shows the
+    // menu with popup() and returns, which is the only reason this ever passed
+    // on the development machine.
+    //
+    // So look for the flyout from a timer, which runs in whichever event loop
+    // is current — the nested one if there is one — and close it from there.
+    // That ends the nested loop, and is a plain close if there was none.
+    bool opened = false;
+    QElapsedTimer since;
+    QTimer watch;
+    watch.setInterval(10);
+    connect(&watch, &QTimer::timeout, &watch, [&] {
+        if (menu->isVisible()) {
+            opened = true;
+            shot(m_w, QStringLiteral("03-flyout-held-open"), menu);
+            menu->close();
+            watch.stop();
+            return;
+        }
+        // Still nothing after the deadline. If the press did enter a nested
+        // loop and what it put up is not the flyout being watched — a lazily
+        // rebuilt menu, say — then closing *that* popup is the only way back
+        // out, and without it this would hang again instead of failing. The
+        // deadline has to be enforced from in here, because the qWaitFor()
+        // below cannot enforce its own from outside a loop it never re-enters.
+        if (since.elapsed() < 5000)
+            return;
+        if (QWidget *popup = QApplication::activePopupWidget())
+            popup->close();
+        watch.stop();
+    });
+    since.start();
+    watch.start();
     QTest::mousePress(b, Qt::LeftButton);
-    QVERIFY2(QTest::qWaitFor([menu] { return menu->isVisible(); }, 2000),
-             "holding a flyout slot did not open its flyout");
-    shot(m_w, QStringLiteral("03-flyout-held-open"), menu);
-    menu->close();
+    const bool held = QTest::qWaitFor([&opened] { return opened; }, 6000);
+    watch.stop();
+    QVERIFY2(held, "holding a flyout slot did not open its flyout");
     QTest::mouseRelease(b, Qt::LeftButton);
 }
 
@@ -7657,6 +7710,16 @@ void ShellTest::exportingAnAnimationWritesTheFourFormats()
     m_w->saveChooser = [mp4](const QString &, const QString &, const QString &) {
         return mp4;
     };
+    // Said before the click, because that is when the box appears. With no
+    // encoder on the machine, openVideoExport() opens no dialog at all and
+    // says why in a QMessageBox — a static with its own modal loop and no
+    // seam, so the stray-modal watchdog is the only thing that can close it.
+    // Unexpected, it would be reported against this case for a box the case
+    // asked for. This is the branch a development machine with ffmpeg
+    // installed never takes, which is why it was the Debian container that
+    // found it (JAN-495) and not anybody's desk.
+    if (AnimExport::encoder().isEmpty())
+        m_expectedModals << QStringLiteral("Export Video");
     QAction *video = m_w->menuAction(QStringLiteral("File ▸ Export ▸ Video…"));
     QVERIFY(video);
     video->trigger();
