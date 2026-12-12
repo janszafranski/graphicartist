@@ -66,6 +66,12 @@ public:
 
     void setLayer(const Doc::Layer &l, const QVector<int> &selection);
 
+    /** The same tripwire as LayerTree::reentrantRebuilds(), for the same
+     *  reason: how many times setLayer() has been entered while one of our own
+     *  rows was still inside the call that is notifying us. Must stay 0; see
+     *  setLayer(). */
+    int reentrantRebuilds() const { return m_reentrantRebuilds; }
+
 Q_SIGNALS:
     void selectionRequested(const QVector<int> &ids);
     void visibilityChanged(int nodeId, bool visible);
@@ -73,6 +79,11 @@ Q_SIGNALS:
 
 private:
     bool m_filling = false;
+    // Whether a row's own notification is being read right now, and a count of
+    // the rebuilds that landed while one was. Same pair, same purpose, as
+    // LayerTree's.
+    bool m_notifying = false;
+    int m_reentrantRebuilds = 0;
     QString m_shown;
 };
 
