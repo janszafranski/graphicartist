@@ -80,9 +80,9 @@ qreal scale();
  *  already *is* the answer. UI-SPEC §15's `scalePx()`. */
 int scalePx(qreal authored);
 
-/** Numeric token, e.g. px("region-toolcol") -> 34, scaled by scale().
+/** Numeric token, e.g. px("region-toolcol") -> 36, scaled by scale().
  *
- *  Three behaviours, all of them §2's:
+ *  Four behaviours, all of them §2's:
  *
  *   · `region-*` — §2.2's region metrics — go through scalePx(), so the
  *     lengths the layout is measured off are even at every scale.
@@ -90,8 +90,17 @@ int scalePx(qreal authored);
  *     above it, which is the whole of "never scale a border": a 1px border
  *     multiplied by 1.5 is the single most common source of blurry chrome,
  *     and every border in `app.qss` reads `%{hairline}px` for that reason.
+ *   · `win-min-w` and `win-min-h` are **not scaled either**, and for a
+ *     different reason: they are the only two metrics measured against the
+ *     *screen* rather than against the window. 1024 × 700 at 150% is
+ *     1536 × 1050 and Jan's display is 1440 wide, so a scaled minimum is a
+ *     window that cannot be put down (JAN-480).
  *   · everything else scales continuously. A 7px handle is 7px because it
- *     centres on a pixel, not because 7 approximates something. */
+ *     centres on a pixel, not because 7 approximates something.
+ *
+ *  `menubar-item-pad-v` is answered here too and is not in the token file at
+ *  all: it is derived from the resolved platform face. See the comment on
+ *  `derivedMetric` in Tokens.cpp for why it has to be. */
 int px(const QString &name);
 
 /** Colour token, e.g. colour("surface-chrome"). */

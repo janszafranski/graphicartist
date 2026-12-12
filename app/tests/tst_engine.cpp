@@ -46,6 +46,7 @@
 #include "Session.h"
 #include "SuiteTheme.h"
 #include "Templates.h"
+
 #include "Tokens.h"
 #include "Version.h"
 
@@ -55,6 +56,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QImage>
@@ -533,6 +535,7 @@ private slots:
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
     void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
+    void theMenuBarsPaddingIsComputedFromTheFaceAndNotWrittenDown();
     void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
     void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
     void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
@@ -9779,17 +9782,22 @@ void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
                                     .arg(hairline)
                                     .arg(factor * 100)));
 
-        // §15: the minimum window scales too, and 1024 × 700 at 100% is
-        // 1280 × 875 at 125% — odd on purpose, which is why the minimum is
-        // *not* in the even-rounding set above.
-        QCOMPARE(Tokens::px(QStringLiteral("win-min-w")), qRound(1024 * factor));
-        QCOMPARE(Tokens::px(QStringLiteral("win-min-h")), qRound(700 * factor));
+        // §2's last rule, and the one assertion in this case that is about the
+        // *screen* rather than about the window: the minimum window does not
+        // scale at all. It did until JAN-480 — UI-SPEC §15 asked for it and
+        // this line asserted it — and at 150% that makes the minimum
+        // 1536 × 1050 on a 1440-wide display, which is a window with no way to
+        // put it down. Raising the interface scale to read the menu bar must
+        // not be able to cost somebody the window, so the two are excluded by
+        // name in px() and asserted here at every scale, unmoved.
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-w")), 1024);
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-h")), 700);
 
-        // §2's icon raster column: 16 / 20 / 24 / 28 / 32. Icons are SVG and
-        // re-rendered at the target size, so this is the size asked for and
-        // not a bitmap stretched to it.
+        // §2's icon raster column: 20 / 25 / 30 / 35 / 40 since JAN-480 took
+        // --icon from 16 to 20. Icons are SVG and re-rendered at the target
+        // size, so this is the size asked for and not a bitmap stretched to it.
         const int icon = Tokens::px(QStringLiteral("icon"));
-        QCOMPARE(icon, qRound(16 * factor));
+        QCOMPARE(icon, qRound(20 * factor));
         const QPixmap glyph = Icons::pixmap(QStringLiteral("std-new"), icon);
         QVERIFY2(!glyph.isNull(), "std-new did not render");
         QCOMPARE(glyph.deviceIndependentSize().toSize(), QSize(icon, icon));
@@ -9797,6 +9805,64 @@ void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("hairline")), 1);
+}
+
+// `menubar-item-pad-v`, the one length in app.qss that is computed rather than
+// looked up. JAN-480 doubled `--region-menubar` to 48px, which makes it the
+// only region in §5.3 that is not the size of what it holds — so its items do
+// not fill it and the stylesheet has to centre them. What centring costs
+// depends on the platform face `--font-ui` resolved to on this machine, so it
+// cannot be a number in docs/DESIGN-TOKENS.md; `theMenuBarsItemsAreCentredInIt`
+// in tst_shell measures the result on a real window and this case holds the
+// arithmetic behind it.
+void EngineTest::theMenuBarsPaddingIsComputedFromTheFaceAndNotWrittenDown()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+    Tokens::setScale(1.0);
+
+    const int bar = Tokens::px(QStringLiteral("region-menubar"));
+    const int seam = Tokens::px(QStringLiteral("hairline"));
+    const int lettering = QFontMetrics(Tokens::uiFont()).height();
+    const int expected = qMax(0, (bar - lettering - seam) / 2);
+
+    // Both spellings answer, because app.qss asks through value() and anything
+    // in C++ would ask through px(), and a derived metric that only one of them
+    // knew about would be a silent 0 in the other.
+    QCOMPARE(Tokens::px(QStringLiteral("menubar-item-pad-v")), expected);
+    QCOMPARE(Tokens::value(QStringLiteral("menubar-item-pad-v")), QString::number(expected));
+
+    // There is actually room to centre in: the whole point of 48 is that the
+    // lettering does not fill it. A padding of 0 would mean the bar is no
+    // taller than its own text and the doubling bought nothing.
+    QVERIFY2(expected >= 4,
+             qPrintable(QStringLiteral("a %1px bar has only %2px to spare round %3px of "
+                                       "lettering")
+                                .arg(bar)
+                                .arg(expected * 2)
+                                .arg(lettering)));
+
+    // And it reaches the stylesheet, substituted, at every scale. The bar grows
+    // with the scale and so does the type, so the padding is recomputed rather
+    // than multiplied — which is the difference between this and a token.
+    for (const qreal factor : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        Tokens::setScale(factor);
+        const QString qss = Tokens::styleSheet();
+        QVERIFY2(!qss.contains(QStringLiteral("%{menubar-item-pad-v}")),
+                 "the derived metric was left unsubstituted in the stylesheet");
+        QVERIFY2(qss.contains(QStringLiteral("padding: %1px")
+                                      .arg(Tokens::px(QStringLiteral("menubar-item-pad-v")))),
+                 qPrintable(QStringLiteral("no menu-bar item padding came out at %1%")
+                                    .arg(factor * 100)));
+    }
+    Tokens::setScale(1.0);
+
+    // A derived metric is not a missing one. unknownTokens() is what the window
+    // reports a typo'd token through, and a name answered outside the token
+    // file must not show up in it — see cleanupTestCase in tst_shell, which
+    // fails the suite on a non-empty list.
+    QVERIFY2(!Tokens::unknownTokens().contains(QStringLiteral("menubar-item-pad-v")),
+             "the derived metric was reported as a token that does not exist");
 }
 
 // Session.h's store, which is the half of Restore Last Session that has no UI

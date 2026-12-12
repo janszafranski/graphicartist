@@ -84,6 +84,7 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetrics>
+#include <QHash>
 #include <QImage>
 #include <QPainter>
 #include <QPushButton>
@@ -132,6 +133,31 @@ int tk(const char *name)
 QWidget *regionNamed(QWidget *root, const QString &objectName)
 {
     return root->findChild<QWidget *>(objectName);
+}
+
+/** The first and last row of @a band in @a shot that has anything on it other
+ *  than @a background, or {-1,-1} for a band with nothing drawn in it.
+ *
+ *  24 per channel is the threshold: a glyph against the chrome is a whole tone
+ *  step away from it, and the edge pixels of an antialiased stem are not — so
+ *  this finds the lettering and not its halo. */
+QPair<int, int> inkRows(const QImage &shot, const QRect &band, const QColor &background)
+{
+    int first = -1, last = -1;
+    for (int y = band.top(); y <= band.bottom(); ++y) {
+        for (int x = band.left(); x <= band.right(); ++x) {
+            const QColor c = shot.pixelColor(x, y);
+            if (qAbs(c.red() - background.red()) > 24
+                || qAbs(c.green() - background.green()) > 24
+                || qAbs(c.blue() - background.blue()) > 24) {
+                if (first < 0)
+                    first = y;
+                last = y;
+                break;
+            }
+        }
+    }
+    return {first, last};
 }
 
 /** The one-minute load average divided by the core count, or 0 where it cannot
@@ -264,6 +290,8 @@ private slots:
 
     void windowOpens();
     void regionsMatchTheSpec();
+    void theMenuBarsItemsAreCentredInIt();
+    void theChromeTextIsTheSpecsSizeAndNotTheDesktops();
     void everyToolIsReachableByClick();
     void everyShortcutSelectsItsTool();
     void flyoutOpensOnPressAndHold();
@@ -596,6 +624,222 @@ void ShellTest::regionsMatchTheSpec()
     QCOMPARE(regionNamed(m_w, QStringLiteral("statusBar"))->height(), tk("region-statusbar"));
     QCOMPARE(regionNamed(m_w, QStringLiteral("hintBar"))->height(), tk("region-hintbar"));
     QCOMPARE(regionNamed(m_w, QStringLiteral("ruler"))->height(), tk("region-ruler"));
+}
+
+void ShellTest::theMenuBarsItemsAreCentredInIt()
+{
+    // JAN-480. `--region-menubar` is 48px — double, because Jan could not read
+    // the bar at 24 (JAN-456, of the whole suite) — and it is the one region in
+    // §5.3 that is not the size of what it holds. So its items do not fill it
+    // and something has to centre them, which `app.qss` does with a computed
+    // `%{menubar-item-pad-v}`.
+    //
+    // `regionsMatchTheSpec` above already holds the height, and the height was
+    // never the part that broke: it has come from the token since the bar was
+    // built. What broke is that the 4px padding written into `app.qss` *was*
+    // the bar's whole height less its text at 24px, and at 48px it left the
+    // menu titles pinned to the top of the bar with half a bar of nothing
+    // under them.
+    QMenuBar *bar = m_w->menuBar();
+    QCOMPARE(bar->height(), tk("region-menubar"));
+
+    const QList<QAction *> items = bar->actions();
+    QVERIFY2(!items.isEmpty(), "the menu bar has no menus on it");
+
+    // `actionGeometry` is deliberately not the measurement. Qt gives a menu-bar
+    // item the full height of the bar and the stylesheet's vertical padding
+    // centres the *label* inside that rect, so the rects are flush top and
+    // bottom whether the labels are centred or pinned — which is exactly the
+    // state this case exists to catch. So it reads the lettering itself, off
+    // the grabbed window.
+    const QImage frame = m_w->grab().toImage();
+    const QPoint origin = bar->mapTo(m_w, QPoint(0, 0));
+    const QPoint clear(origin.x() + bar->width() - 8, origin.y() + bar->height() / 2);
+    QVERIFY2(frame.rect().contains(clear), "the menu bar is not inside the grabbed window");
+    const QColor fill = frame.pixelColor(clear);
+
+    // The bar draws a hairline along its own bottom edge and that line is
+    // inside the region, so the room the labels are centred in is the bar less
+    // the hairline — the same arithmetic `derivedMetric` does.
+    const int seam = tk("hairline");
+    const QFontMetrics fm = bar->fontMetrics();
+    const int room = bar->height() - seam;
+
+    // There is room to centre in at all: the whole point of 48 is that the
+    // lettering does not fill it.
+    QVERIFY2(room - fm.height() >= 8,
+             qPrintable(QStringLiteral("a %1px bar has only %2px to spare round %3px of "
+                                       "lettering — the doubling bought nothing")
+                                .arg(bar->height())
+                                .arg(room - fm.height())
+                                .arg(fm.height())));
+
+    // Two things that look like the measurement and are not, both tried first:
+    //
+    //  · **The air above the lettering against the air below it.** The ink of a
+    //    word is not centred inside its own line box, so this is asymmetric
+    //    even when the layout is perfect — "&Arrange" measured 19px above and
+    //    14px below in a correctly centred 48px bar, because its cap height
+    //    starts 5px below the top of the box while its `g` reaches the bottom.
+    //    No tolerance that forgives 5px is tight enough to be worth having.
+    //  · **The metrics.** `fm.boundingRect(label)` is documented as covering at
+    //    least the pixels the text would cover, which is not the same as being
+    //    the ink: measured here it puts "File" — no descender at all — 3px
+    //    below its own baseline. Reasoning from `ascent()` had the expected
+    //    rows 4px out on every label.
+    //
+    // So the expectation is *rendered* rather than reasoned about. Qt draws the
+    // same label, in the bar's own font, centred in a box the size of the room
+    // the bar has, and the ink of that is read with the same `inkRows`. No
+    // assumption about the face survives: whatever Qt thinks centring this
+    // word in this many pixels looks like is exactly what the bar has to match.
+    int measured = 0;
+    for (QAction *item : items) {
+        const QRect r = bar->actionGeometry(item);
+        if (r.isEmpty() || item->text().isEmpty())
+            continue; // a hidden menu has no rect, and a separator no label
+
+        const QRect band(origin.x() + r.left(), origin.y(), r.width(), room);
+        if (!frame.rect().contains(band))
+            continue;
+        const QPair<int, int> ink = inkRows(frame, band, fill);
+        if (ink.first < 0)
+            continue; // nothing drawn here to measure
+
+        // This label, centred by Qt in this much room, on the bar's own fill so
+        // that `inkRows` thresholds against the same background either side.
+        //
+        // `TextShowMnemonic` rather than stripping the `&` by hand, and that is
+        // the whole of the second thing this case got wrong: a plain `drawText`
+        // of "File" put the ink on rows 18–28 while the bar had it on 18–31.
+        // The top matched exactly — the bar was centred, and had been all
+        // along — and the three extra rows underneath were the **underline
+        // under the mnemonic**, which the bar draws and the reference did not.
+        // Measuring ink means measuring all of it.
+        const QString label = item->text();
+        QImage reference(r.width(), room, QImage::Format_RGB32);
+        reference.fill(fill);
+        {
+            QPainter p(&reference);
+            p.setFont(bar->font());
+            p.setPen(bar->palette().color(QPalette::WindowText));
+            p.drawText(reference.rect(), Qt::AlignCenter | Qt::TextShowMnemonic, label);
+        }
+        const QPair<int, int> want = inkRows(reference, reference.rect(), fill);
+        QVERIFY2(want.first >= 0,
+                 qPrintable(QStringLiteral("the reference render of \"%1\" drew nothing")
+                                    .arg(label)));
+
+        const int gotTop = ink.first - band.top();
+        const int gotBottom = ink.second - band.top();
+
+        // 1px, because both sides are the same word in the same face through
+        // the same measurement — the only honest slack is a single row of
+        // antialiasing landing either side of `inkRows`' threshold. The fault
+        // this exists for, a label pinned to the top of the bar by the 4px
+        // padding `app.qss` used to carry, misses by about 15.
+        QVERIFY2(qAbs(gotTop - want.first) <= 1 && qAbs(gotBottom - want.second) <= 1,
+                 qPrintable(QStringLiteral("\"%1\" has its lettering on rows %2–%3 of a %4px "
+                                           "bar; centred in %5px of room it belongs on %6–%7")
+                                    .arg(label)
+                                    .arg(gotTop)
+                                    .arg(gotBottom)
+                                    .arg(bar->height())
+                                    .arg(room)
+                                    .arg(want.first)
+                                    .arg(want.second)));
+        ++measured;
+    }
+    QVERIFY2(measured > 0, "no menu-bar label had any ink on it to measure");
+    shot(m_w, QStringLiteral("01b-menu-bar-centred"));
+}
+
+void ShellTest::theChromeTextIsTheSpecsSizeAndNotTheDesktops()
+{
+    // The other half of JAN-480, and the half PAGEdesigner's JAN-456 found the
+    // hard way: Qt keeps a **second, per-class font table** which a platform
+    // theme fills from the desktop's own settings and which beats
+    // `QApplication::setFont`. On Jan's session — `QT_QPA_PLATFORMTHEME=kde` —
+    // that is how PAGEdesigner's menu bar came to wear his desktop's 10pt and
+    // not move when its own token did.
+    //
+    // This application is not exposed the same way, because its chrome size
+    // reaches the window through `app.qss`'s `QWidget { font-size }` as well as
+    // through `ModernStyle`'s `setFont`, and a stylesheet `font-size` outranks
+    // the class table. That is a claim about Qt, though, not a fact about this
+    // code, so it is measured rather than asserted — and measured by *putting
+    // the fault in*, because this executable's own process never gets a
+    // platform theme and a test that waits for one would pass with the
+    // stylesheet rule deleted.
+    // **The order matters and is the whole reason this case is written the way
+    // it is.** A platform theme fills that table while the application is
+    // starting, which is *before* any window exists, so a widget of a claimed
+    // class is born wearing the desktop's size. Installing the entry against
+    // the already-built `m_w` is a different situation entirely: Qt does not
+    // retroactively re-font a live widget from the class table, so the first
+    // version of this case measured `m_w`, passed, and — checked by deleting
+    // the `QWidget { font-size }` rule from `app.qss` — **passed with the fix
+    // removed too**. That is no test at all. So the entry goes in first and the
+    // window is built afterwards, in Jan's order.
+    const int spec = tk("type-body-size");
+    const char *const claimed[] = {"QMenuBar", "QMenu", "QStatusBar", "QLabel", "QToolButton"};
+    QHash<QString, QFont> restore;
+    for (const char *cls : claimed)
+        restore.insert(QString::fromLatin1(cls), QApplication::font(cls));
+
+    // Deliberately not the spec's size, which is precisely what a platform
+    // theme leaves behind. Built fresh rather than copied from the current
+    // entry, because a QFont already carrying a pixel size will not take a
+    // point size — the two are one field with a flag.
+    for (const char *cls : claimed) {
+        QFont desktops(QApplication::font(cls).family());
+        desktops.setPointSize(10); // what the kde theme hands over on his session
+        QApplication::setFont(desktops, cls);
+    }
+    QVERIFY2(QApplication::font("QMenuBar").pixelSize() != spec,
+             "the class-font entry this case depends on did not take");
+
+    {
+        MainWindow fresh;
+        // Off-screen, the way `shotDialog` above does it, and not merely to be
+        // tidy: a second *shown* window takes the application's activation, and
+        // `m_w` does not get it back when this one is destroyed. Measured —
+        // with `fresh` shown normally, `everyShortcutSelectsItsTool` failed
+        // four hundred lines later with `"N" did not select tool "node"`,
+        // because the keystroke was going to a window that no longer existed.
+        // A case that quietly breaks another case is worse than no case.
+        //
+        // Showing it is still necessary: the stylesheet's `font-size` is
+        // applied when the widget is polished, and polish happens on show. It
+        // just does not need a compositor to happen.
+        fresh.setAttribute(Qt::WA_DontShowOnScreen, true);
+        fresh.resize(1440, 900);
+        fresh.show();
+        qApp->processEvents();
+
+        QMenuBar *bar = fresh.menuBar();
+        QVERIFY2(!bar->actions().isEmpty(), "the menu bar has no menus on it");
+        QVERIFY2(bar->font().pixelSize() == spec,
+                 qPrintable(QStringLiteral("the menu bar is set in %1px (point size %2) and the "
+                                           "spec says %3px — the platform theme still owns it")
+                                    .arg(bar->font().pixelSize())
+                                    .arg(bar->font().pointSize())
+                                    .arg(spec)));
+        // And the lettering really is that size, not merely the QFont on the
+        // widget: a font that reaches `bar->font()` and not the painter is the
+        // same defect one layer down.
+        QVERIFY2(bar->fontMetrics().height() >= spec,
+                 qPrintable(QStringLiteral("the bar's own metrics say %1px for a %2px face")
+                                    .arg(bar->fontMetrics().height())
+                                    .arg(spec)));
+    }
+
+    for (auto it = restore.cbegin(); it != restore.cend(); ++it)
+        QApplication::setFont(it.value(), qPrintable(it.key()));
+    // Re-setting the sheet is what rebuilds the table in production — Jan's
+    // wallpaper does it on its own — so the case leaves by that door too.
+    ModernStyle::reapply();
+    qApp->processEvents();
 }
 
 void ShellTest::everyToolIsReachableByClick()

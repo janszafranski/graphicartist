@@ -1718,7 +1718,15 @@ Covered by `docs/DESIGN-TOKENS.md` §2. The shell-specific consequences:
   chrome at 150% over a 2× canvas is fine.
 - Chrome scale changes (moving the window to a different-DPI monitor) relayout
   immediately; they never require a restart.
-- The minimum window size scales too: 1024×700 at 100% is 1280×875 at 125%.
+- **The minimum window size does not scale.** `--win-min-w` and `--win-min-h`
+  stay 1024 × 700 at every interface scale, and they are the only two metrics
+  excluded by name in `Tokens::px`. This asked for the opposite until JAN-480
+  — "1024×700 at 100% is 1280×875 at 125%" — and that was wrong in a way the
+  spec could not see, because it is the only metric here measured against the
+  *screen* rather than against the window: at 150% it makes the minimum
+  1536 × 1050, and Jan's display is 1440 wide. A window with a minimum size
+  larger than the display cannot be moved, resized or put away. Raising the
+  interface scale must never be able to cost somebody the window.
 
 ---
 

@@ -27,14 +27,19 @@
   --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", "DejaVu Sans Mono",
     ui-monospace, monospace;
 
-  --type-micro-size: 9px;
-  --type-micro-line: 12px;
-  --type-small-size: 10px;
-  --type-small-line: 14px;
-  --type-body-size: 11px;
-  --type-body-line: 16px;
-  --type-title-size: 12px;
-  --type-title-line: 18px;
+  /* JAN-480. Four sizes, and they are PAGEdesigner's own four: that
+     application's JAN-461 settled this scale against Jan's complaint that the
+     chrome was unreadable, and two sibling applications on one desktop cannot
+     disagree about how big a menu is by a point. Role for role, these are its
+     --type-xs / --type-sm / --type-md / --type-lg. See DESIGN-TOKENS §4. */
+  --type-micro-size: 12px;
+  --type-micro-line: 14px;
+  --type-small-size: 13px;
+  --type-small-line: 16px;
+  --type-body-size: 14px;
+  --type-body-line: 18px;
+  --type-title-size: 16px;
+  --type-title-line: 20px;
 
   /* --- spacing --------------------------------------------------------- */
   --sp-0: 0px;
@@ -48,8 +53,13 @@
   /* The vertical rhythm *between* rows in a panel, as opposed to the gap
      between two controls on one row. Its own token because the two are read
      at different distances: a row's own parts should read as one thing and a
-     4px gap says so, while a column of twenty of them at 11px needs air or it
-     reads as a block of text. JAN-337. */
+     4px gap says so, while a column of twenty of them at 14px needs air or it
+     reads as a block of text. JAN-337.
+
+     Not moved by JAN-480, and that is the point of it: the type went up and the
+     *rows* went up with it, so the air between two rows is the air it always
+     was. Scaling the gaps as well would have made the window bigger without
+     making it any easier to read — see DESIGN-TOKENS §4's last rule. */
   --sp-panel-row: var(--sp-4);
   /* The same rhythm for a list, where the rows are an item view's and the gap
      between two of them is padding on each rather than spacing between. Half
@@ -60,13 +70,19 @@
   --sp-row-pad: var(--sp-2);
 
   /* --- controls -------------------------------------------------------- */
-  --ctl-h: 22px;
-  --ctl-h-sm: 18px;
-  --btn: 26px;
-  --btn-sm: 20px;
+  /* The row metrics moved with the type in JAN-480, which is what keeps the
+     density where it was: a 22px row holding 14px text is not dense, it is
+     cramped. Each is its old value plus the four points the body text gained,
+     and the three that have a PAGEdesigner counterpart land on its number. */
+  --ctl-h: 26px;
+  --ctl-h-sm: 22px;
+  --btn: 28px;
+  --btn-sm: 24px;
+  /* Not moved: the arrow half of a split button is as wide as the chevron in
+     it, and --glyph did not move either. */
   --btn-split: 11px;
-  --icon: 16px;
-  --icon-sm: 12px;
+  --icon: 20px;
+  --icon-sm: 16px;
   /* Corner radii. Three steps and no more: a chip or an indicator, a control,
    * a surface that floats (dialog, menu, popup). A fourth value is a fourth
    * thing for someone to pick wrongly. */
@@ -75,11 +91,16 @@
   --radius-lg: 8px;
   --hairline: 1px;
   --focus-ring: 2px;
-  --swatch: 18px;
+  --swatch: 20px;
+  /* A thumbnail is a picture, not a row of text, so neither of these followed
+     the type up. They are already PAGEdesigner's --gallery-cell and
+     --page-thumb-w, which it did not move in JAN-461 either. */
   --thumb-sm: 44px;
   --thumb-lg: 64px;
-  --slider-track: 3px;
-  --slider-thumb: 11px;
+  --slider-track: 4px;
+  --slider-thumb: 12px;
+  /* And a scroll bar is a line, by Jan's own ask (JAN-351): --scrollbar is the
+     room reserved and has nothing to do with the type size. */
   --scrollbar: 10px;
   /* The room a scroll bar takes is --scrollbar at every moment; what is painted
    * in it is not. The inset is the strip left either side of the thumb while
@@ -94,10 +115,14 @@
    * the only metrics that differ between the two, and nothing in §§4–9 uses
    * them — a dialog that borrowed the toolbar's 2px gaps is what "old" looks
    * like more than any single widget does. */
-  --indicator: 15px;
+  --indicator: 16px;
+  /* 10 and not 12: the chevrons in assets/chrome are authored on a 10x10 grid
+     with the arrow filling it (tools/build-chrome-glyphs.mjs), and a glyph is
+     not lettering — it does not have to grow with the text to stay legible the
+     way a word does. */
   --glyph: 10px;
-  --btn-dialog: 28px;
-  --btn-min-w: 84px;
+  --btn-dialog: 32px;
+  --btn-min-w: 96px;
   --dialog-pad: 16px;
   --dialog-gap: 10px;
 
@@ -113,37 +138,67 @@
    * shortest preset's own label. 840 keeps a column 258px wide — what one was
    * — and still opens inside §15's 1024 × 700 minimum window with the banner
    * above it. */
+  /* All four kept their value through JAN-480's type pass, and deliberately.
+     These are *window* sizes, bounded above by --win-min-w: the Assistant has
+     to open inside the smallest window §15 allows, so there is no room to
+     scale it by the 14/11 the text grew by — 840 + three columns' worth would
+     be 1050, wider than the 1024 it has to fit in. It does not need to: the
+     number that made 560 too narrow was a column of 165px being narrower than
+     the shortest preset's own label, which at 11px text is 210px at 14px, and
+     840 still leaves a column 258px wide. */
   --start-w: 840px;
   --start-h: 420px;
   --help-w: 920px;
   --help-h: 840px;
 
-  --field-pct: 52px;
-  --field-angle: 60px;
-  --field-len: 76px;
-  --field-count: 44px;
-  --field-pt: 60px;
+  /* Minimum widths for numeric fields, so a toolbar never reflows mid-drag.
+     Each is its old value times the 14/11 the body text gained, rounded to an
+     even pixel: the string in the field is the whole reason the token exists,
+     and the string got a quarter wider. Generous by construction — a field may
+     be wider than its minimum, and the cost of one being too narrow is the
+     reflow these exist to prevent. */
+  --field-pct: 66px;
+  --field-angle: 76px;
+  --field-len: 96px;
+  --field-count: 56px;
+  --field-pt: 76px;
 
   /* --- regions --------------------------------------------------------- */
-  --region-titlebar: 30px;
-  --region-menubar: 24px;
-  --region-toolbar: 32px;
-  --region-context: 32px;
-  --region-toolcol: 34px;
-  --region-ruler: 20px;
-  --region-dock: 272px;
-  --region-dock-min: 220px;
+  --region-titlebar: 34px;
+  /* 48, double, and the one region here that is not the size of what it holds.
+     JAN-456: Jan, of the suite, "the menu bar of the apps is way too small".
+     PAGEdesigner's JAN-461 answered it at 48 and this is the same bar on the
+     same desktop. A bar this tall does not centre its own items — see
+     DESIGN-TOKENS §5.3 and `menubar-item-pad-v` in app/src/Tokens.cpp. */
+  --region-menubar: 48px;
+  --region-toolbar: 34px;
+  --region-context: 34px;
+  --region-toolcol: 36px;
+  --region-ruler: 22px;
+  /* 320 and 260, from PAGEdesigner's JAN-461, and arithmetic rather than
+     taste: a panel group's tab strip holds three or four tabs of icon plus
+     label, the labels are 14px now, and at 272 the third one was clipped. A
+     tab strip that overflows is a panel you have to go looking for. */
+  --region-dock: 320px;
+  --region-dock-min: 260px;
   --region-dock-max: 480px;
-  --region-dock-collapsed: 26px;
-  --region-botdock: 140px;
-  --region-botdock-min: 96px;
+  --region-dock-collapsed: 30px;
+  --region-botdock: 144px;
+  --region-botdock-min: 100px;
+  /* A grip is a grip: there is no text in it. */
   --region-botdock-grip: 12px;
-  --region-objectbar: 24px;   /* UI-SPEC §9's on-canvas object bar */
-  --region-statusbar: 24px;
-  --region-hintbar: 22px;
-  --region-tabstrip: 24px;
-  --region-panelhdr: 22px;
-  --region-doctab: 26px;
+  --region-objectbar: 28px;   /* UI-SPEC §9's on-canvas object bar */
+  --region-statusbar: 28px;
+  --region-hintbar: 26px;
+  --region-tabstrip: 28px;
+  --region-panelhdr: 26px;
+  --region-doctab: 30px;
+  /* The two measured against the *screen* rather than against the window, and
+     so the two that do not follow the interface scale at all — px() excludes
+     them by name. 1024 at 150% is 1536px, wider than the 1440 Jan works on: a
+     window whose minimum size is larger than the display is a window with no
+     way to put it down. JAN-480; the same exclusion PAGEdesigner made in
+     JAN-456, and see DESIGN-TOKENS §2. */
   --win-min-w: 1024px;
   --win-min-h: 700px;
 

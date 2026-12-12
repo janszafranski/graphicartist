@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHash>
 #include <QJsonDocument>
@@ -211,6 +212,38 @@ QJsonValue lookup(const QString &name)
     return {};
 }
 
+/** The metrics the spec cannot state, because they depend on the platform face
+ *  `--font-ui` actually resolved to on this machine.
+ *
+ *  There is one, and adding a second should take an argument: a number in here
+ *  is a number not in docs/DESIGN-TOKENS.md, and the whole point of that file
+ *  is that the window has no other source of sizes.
+ *
+ *  `menubar-item-pad-v` is the air above and below the lettering in the menu
+ *  bar. `--region-menubar` is 48px — double, §5.3, because Jan could not read
+ *  the bar at 24 — and it is the one region that is *not* the size of what it
+ *  holds, so its items do not fill it and something has to centre them. What
+ *  centring costs is `(48 − the lettering's own height − the seam) / 2`, and
+ *  the lettering's height is Inter's, or Noto Sans's, or DejaVu Sans's,
+ *  depending on which of `--font-ui`'s families is installed. Writing a
+ *  padding down instead would centre the bar on exactly one machine.
+ *
+ *  Clamped at zero because a face taller than the region would otherwise
+ *  produce `padding: -3px`, which Qt parses, discards, and reports nowhere —
+ *  the items would silently go back to being flush with the top. */
+bool derivedMetric(const QString &name, int *out)
+{
+    if (name != QLatin1String("menubar-item-pad-v"))
+        return false;
+    // The bar draws a hairline along its own bottom edge (app.qss's QMenuBar),
+    // and that line is inside the region. Centring in the whole 48 would push
+    // the lettering half a pixel low once the border is at 2px.
+    const int seam = Tokens::px(QStringLiteral("hairline"));
+    const int lettering = QFontMetrics(Tokens::uiFont()).height();
+    *out = qMax(0, (Tokens::px(QStringLiteral("region-menubar")) - lettering - seam) / 2);
+    return true;
+}
+
 QString readAll(const QString &path, QString *error)
 {
     QFile f(path);
@@ -351,6 +384,9 @@ int scalePx(qreal authored)
 
 int px(const QString &name)
 {
+    if (int derived = 0; derivedMetric(name, &derived))
+        return derived;
+
     const QJsonValue v = lookup(name);
     if (!v.isDouble())
         return 0; // "flex", "220–480" and the like are prose, not a length
@@ -358,15 +394,27 @@ int px(const QString &name)
     // they are the lengths the whole layout is measured off, and an odd one
     // puts every hairline inside it on a half pixel. Everything else scales
     // continuously — a 7px handle is 7px because it centres on a pixel, not
-    // because 7 is an approximation of something, and the minimum window is
-    // quoted *beside* §2.2's table rather than in it: UI-SPEC §15 says 1024 ×
-    // 700 becomes 1280 × 875 at 125%, and 875 is odd on purpose.
+    // because 7 is an approximation of something.
     if (name.startsWith(QLatin1String("region-")))
         return scalePx(v.toDouble());
     // A border is never scaled at all (§2). lookup() has already chosen
     // between 1 and 2 for the scale in force; multiplying that by the scale
     // again is the blurry chrome the rule exists to prevent.
     if (name == QLatin1String("hairline"))
+        return qRound(v.toDouble());
+    // And the minimum window is not scaled either, which is §2 rather than an
+    // exception to it: every other metric here is measured against the window,
+    // and these two are measured against the **screen**. 1024 × 700 at 150% is
+    // 1536 × 1050, and Jan's display is 1440 wide — a window with a minimum
+    // size larger than the display is one there is no way to put down. So
+    // asking for larger text must not be able to cost somebody the window.
+    //
+    // UI-SPEC §15 used to ask for the opposite ("1024 × 700 at 100% is
+    // 1280 × 875 at 125%") and JAN-480 changed it, on PAGEdesigner's JAN-456
+    // finding and for the same display. Spelled out rather than keyed off a
+    // prefix because there are two of them and a third would be a decision,
+    // not a rename.
+    if (name == QLatin1String("win-min-w") || name == QLatin1String("win-min-h"))
         return qRound(v.toDouble());
     return qRound(v.toDouble() * g_scale);
 }
@@ -386,6 +434,12 @@ QColor colour(const QString &name)
 
 QString value(const QString &name)
 {
+    // Before lookup(), or the stylesheet's one derived metric would be
+    // reported as a token that does not exist — which is what
+    // unknownTokens() is for and would be a false positive there.
+    if (int derived = 0; derivedMetric(name, &derived))
+        return QString::number(derived);
+
     const QJsonValue v = lookup(name);
     // Through px(), not a second copy of its arithmetic: the stylesheet
     // substitutes these straight into QSS lengths, so a region metric that

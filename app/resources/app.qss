@@ -84,8 +84,16 @@ QMenuBar {
   border-bottom: %{hairline}px solid %{border-subtle};
 }
 
+/* The vertical padding is the one length in this file that is computed rather
+ * than looked up, and `%{menubar-item-pad-v}` is where that happens
+ * (app/src/Tokens.cpp). --region-menubar is 48px and is not the size of what it
+ * holds, so the items have to be centred in it, and what centring costs is half
+ * of whatever the lettering leaves over — which depends on the platform face
+ * --font-ui resolved to. The 4px that used to be here was the bar's whole
+ * height less its text back when the bar was 24px; at 48 it left the menu
+ * titles pinned to the top with half a bar of nothing underneath them. */
 QMenuBar::item {
-  padding: 4px %{sp-4}px;
+  padding: %{menubar-item-pad-v}px %{sp-4}px;
   background: transparent;
 }
 
