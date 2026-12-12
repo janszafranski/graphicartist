@@ -30,9 +30,22 @@
 #                recorded as one.
 #   the stamp    the commit installed is written beside the payload, as
 #                `.installed-from`, so "what is actually on this machine" stops
-#                being unanswerable.
+#                being unanswerable — and, beneath it, the SHA-256 of every
+#                file that install wrote, so "has anything happened to it
+#                since" stops being unanswerable too (JAN-472).
 #   the report   `--check` reads that stamp back and says how it stands against
 #                the current checkout.
+#
+# The commit alone was not enough, and the way it was not enough is worth
+# writing down. Both of the guard's questions below are questions about
+# commits, and a file somebody edited in the install directory belongs to no
+# commit at all: against every commit test here it looks like a routine
+# upgrade, so the guard returned 0 and the edit was copied over in silence.
+# Measured on JAN-472: four edits made in the installed launcher on 11 December
+# between 14:03 and 14:33 survived only because someone happened to notice them
+# before the next install ran — and when the next install did run, at 00:21 on
+# 12 December, what saved them was a `.bak-` copy made by hand. The manifest is
+# what lets a content question be asked at all.
 #
 # The landing path the guard points at is the one JAN-351 used to get out of
 # this by hand: merge `main` into the branch, move `main` to the merge, install
@@ -114,6 +127,90 @@ EOF
     return 0
 }
 
+#: Echo `  <sha256>  <relative path>` for every file under a payload, sorted by
+#: path and indented by two spaces so that the stamp's `field: value` header
+#: stays unambiguous no matter what a payload file is called.
+#:
+#: Three things are left out, and each of them would otherwise make an
+#: untouched install report itself as edited on the very next run:
+#:
+#:   the stamp   written after the files it describes, so it cannot describe
+#:               itself.
+#:   bytecode    Python rewrites a .pyc under the install directory the first
+#:               time the app imports anything bundled beside it, so those
+#:               bytes change with no edit anywhere. --check already skips it
+#:               for the same reason: comparing it reported "2 problem(s)"
+#:               against an install that was byte-for-byte correct (JAN-246),
+#:               and a guard that cries wolf gets switched off.
+#:   venv/       the private PySide6 environment an installer builds inside the
+#:               payload when the machine has no system PySide6. ~150 MB of
+#:               pip's output, generated rather than installed, and hashing it
+#:               would cost more than the rest of every payload here together.
+#:
+#: One `sha256sum` over the whole list rather than one per file: the largest
+#: payload in this fleet is 1,502 files, and 1,502 processes to answer one
+#: question is how a check ends up too slow to leave switched on.
+_isg_payload_manifest() { # _isg_payload_manifest <payload dir>
+    ( cd "$1" 2>/dev/null || exit 0
+      find . -type f \
+          ! -name "$ISG_STAMP_NAME" \
+          ! -name '*.pyc' \
+          ! -path '*/__pycache__/*' \
+          ! -path './venv/*' \
+          -print0 2>/dev/null \
+        | xargs -0 -r sha256sum 2>/dev/null \
+        | sed -E 's|^([0-9a-f]{64})  \./|  \1  |' \
+        | LC_ALL=C sort -k2 )
+}
+
+#: Echo `<sha256>  <relative path>` for every file the stamp beside a payload
+#: recorded, unindented. Nothing at all for a stamp written before this
+#: existed — which every install on this machine carried when it was written,
+#: and which callers have to tell apart from "recorded, and nothing changed".
+install_source_stamp_manifest() { # install_source_stamp_manifest <payload dir>
+    local file="$1/$ISG_STAMP_NAME"
+    [ -f "$file" ] || return 0
+    sed -n 's/^  \([0-9a-f]\{64\}\)  /\1  /p' "$file"
+}
+
+#: Echo the relative path of every payload file whose bytes are no longer the
+#: bytes that install wrote there. One line per file; nothing when the payload
+#: is untouched, when it carries no stamp, or when its stamp predates the
+#: manifest.
+#:
+#: Only files the manifest recorded AND that are still present are compared,
+#: which is `--ignore-missing` doing the second half. Deliberately not a
+#: complete audit of the directory:
+#:
+#:   a file that has gone      an uninstall, or a half-finished install. Real,
+#:                             but not this question, and reporting it would
+#:                             fire on the `rm -rf` half of every reinstall.
+#:   a file that is new        the hand-made `.bak-before-<thing>-<stamp>`
+#:                             copies this convention already produces — nine
+#:                             of them in one payload directory here. Calling
+#:                             those a problem would make the guard complain
+#:                             about the very habit that has been saving the
+#:                             edits it is trying to protect.
+#:
+#: What is left is exactly the question an installer is about to act on: I am
+#: about to overwrite this file; does it still hold what I put there?
+#:
+#: `|| true` on the subshell, and it is load-bearing rather than tidy.
+#: `sha256sum --check` exits 1 when a checksum does not match — which here is
+#: the ANSWER, not an error — and every installer in this fleet runs under
+#: `set -e`, where letting that status out of the function kills the caller at
+#: the assignment. Measured on the first run of this against an edited payload:
+#: `install.sh` exited 1 having printed not one character, stdout or stderr.
+install_source_edited_files() { # install_source_edited_files <payload dir>
+    local manifest
+    manifest="$(install_source_stamp_manifest "$1")"
+    [ -n "$manifest" ] || return 0
+    ( cd "$1" 2>/dev/null || exit 0
+      printf '%s\n' "$manifest" \
+        | sha256sum --check --quiet --ignore-missing 2>/dev/null \
+        | sed -n 's/: FAILED$//p' ) || true
+}
+
 #: Echo the worktree's root, or nothing. A second git call, so it is asked for
 #: only by the stamp, which is the one thing that wants it: nine worktrees of
 #: three repositories were live on this machine when JAN-368 was written, and
@@ -183,6 +280,15 @@ _isg_guard_against_installed() { # _isg_guard_against_installed <source dir> <pa
         return 0
     fi
 
+    # Content first, and before either of the two `return 0`s below. Both of
+    # those are commit tests, and an edit made in the install directory is in
+    # no commit — so reinstalling the very commit that is installed, which is
+    # the most routine thing anyone does here, took the short circuit on the
+    # next line and overwrote the edit without a word. That is JAN-472, and it
+    # is the one case in this file that the stamp made WORSE: an unstamped
+    # payload at least got the content comparison in _isg_unstamped_report.
+    _isg_report_edited_payload "$payload"
+
     [ "$installed" = "$ISG_COMMIT" ] && return 0
     git -C "$src" merge-base --is-ancestor "$installed" "$ISG_COMMIT" 2>/dev/null && return 0
 
@@ -228,6 +334,49 @@ EOF
     _isg_warn "Or install this tree deliberately, and have the stamp say so:"
     _isg_warn "  install.sh --force   — or INSTALL_SOURCE_GUARD_FORCE=1 for \`cmake --install\`"
     _isg_die  "refusing to install ${ISG_BRANCH:-this tree} over a build this tree does not carry."
+}
+
+#: Say that the install directory holds changes made after it was installed,
+#: and name the files. Nothing when it does not, or when the stamp predates the
+#: manifest. Never exits.
+#:
+#: Reports rather than refuses, for now, and that is a decision pending rather
+#: than a judgement: whether this becomes a refusal with `--force` as the
+#: escape, or a copy to `<name>.bak-before-install-<stamp>` before the
+#: overwrite, is JAN-472's open question for Jan. Both need this detection and
+#: neither is satisfied by it alone, so the honest interim is to say the thing
+#: the installer used to say nothing about — the install still proceeds, and
+#: these lines still scroll past.
+#:
+#: `--check` is the one that can afford to be thorough about this, because it
+#: has a reference build of this checkout to diff against and no install to get
+#: on with. This is the version for the three seconds before an overwrite.
+_isg_report_edited_payload() { # _isg_report_edited_payload <payload dir>
+    local payload="$1" edited count rel shown=0
+    edited="$(install_source_edited_files "$payload")"
+    [ -n "$edited" ] || return 0
+    count="$(printf '%s\n' "$edited" | grep -c . || true)"
+
+    _isg_warn "What is installed has been EDITED since it was installed."
+    _isg_warn ""
+    _isg_warn "  $count file(s) under $payload no longer hold what was put there:"
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        if [ "$shown" -ge 10 ]; then
+            _isg_warn "      ...and $((count - 10)) more"
+            break
+        fi
+        _isg_warn "      $rel"
+        shown=$((shown + 1))
+    done <<EOF
+$edited
+EOF
+    _isg_warn ""
+    _isg_warn "Those changes are in no commit — they were made in the install directory, not"
+    _isg_warn "in a checkout — so this install is about to copy over the only copy of them."
+    _isg_warn "Read them before you let it: \`install.sh --check\` diffs each one against what"
+    _isg_warn "this checkout would install, and says nothing about the files that are fine."
+    _isg_warn ""
 }
 
 #: Say what can be said about a payload with no stamp: when it was installed,
@@ -282,7 +431,16 @@ EOF
     elif [ "$same" -gt 0 ]; then
         _isg_warn "By content: all $same comparable file(s) match what this tree would install."
     fi
-    _isg_warn "This install records the stamp, so the next one is checked properly."
+    # What the stamp this install writes will actually buy, said specifically.
+    # It used to say "so the next one is checked properly", which for the case
+    # above was false and pointing the wrong way: a stamp used to record only
+    # the commit, and recording it was what took this content comparison off
+    # the next run — so the one install this report appeared on was the last
+    # one that would ever check the content (JAN-472). The stamp records the
+    # files too now, so the reassurance is true; it is spelled out rather than
+    # asserted, because the previous wording was believed.
+    _isg_warn "This install records the stamp — the commit AND the SHA-256 of every file it"
+    _isg_warn "writes — so an edit made here afterwards is reported next time, not copied over."
 }
 
 #: Refuse to install a tree that `main` has commits beyond, or that does not
@@ -390,6 +548,13 @@ install_source_record() { # install_source_record <source dir> <payload dir>
         printf 'installed: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         printf 'source: %s\n' "$root"
         printf 'guard: %s\n'  "$([ -n "$INSTALL_SOURCE_GUARD_FORCE" ] && echo 'forced past main (--force)' || echo 'carries main')"
+        # And what the files were, under a header so that a human reading the
+        # stamp knows where the prose stops. The commit above says where the
+        # payload came from; these lines are the only record of what it
+        # actually consisted of, and the only thing a later run can hold an
+        # edited install directory up against (JAN-472).
+        printf 'files:\n'
+        _isg_payload_manifest "$payload"
     } > "$payload/$ISG_STAMP_NAME"
     chmod 644 "$payload/$ISG_STAMP_NAME"
 }
