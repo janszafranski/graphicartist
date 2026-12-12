@@ -190,7 +190,21 @@ ObjectTree::ObjectTree(QWidget *parent)
             if (const int id = idOf(item))
                 ids.push_back(id);
         }
-        Q_EMIT selectionRequested(ids);
+        // Read the selection now, emit once the stack has unwound — the same
+        // remedy as itemChanged below, one layer deeper in Qt.
+        //
+        // QTreeWidgetItem::setSelected() writes the row's own selected flag
+        // *after* the selection model has emitted this signal. Acting on it
+        // here changes the selection on the canvas; the panel then syncs, and
+        // setLayer() clear()s every row — including the one setSelected() is
+        // about to write to. That freed the row underneath Qt and killed the
+        // process on the way back out (JAN-496), intermittently, because it
+        // only faults when the allocator hands the block to something other
+        // than the replacement row.
+        m_notifying = true;
+        QMetaObject::invokeMethod(
+                this, [this, ids] { Q_EMIT selectionRequested(ids); }, Qt::QueuedConnection);
+        m_notifying = false;
     });
     connect(this, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (m_filling || !item)
@@ -199,6 +213,7 @@ ObjectTree::ObjectTree(QWidget *parent)
         // setLayer() deletes this row while it is still inside its own
         // setData().
         const int id = idOf(item);
+        m_notifying = true;
         const bool visible = item->checkState(0) == Qt::Checked;
         const QString name = item->text(1);
         QMetaObject::invokeMethod(
@@ -210,6 +225,7 @@ ObjectTree::ObjectTree(QWidget *parent)
                         Q_EMIT nameChanged(id, name);
                 },
                 Qt::QueuedConnection);
+        m_notifying = false;
     });
 }
 
@@ -232,6 +248,12 @@ void ObjectTree::setLayer(const Layer &l, const QVector<int> &selection)
     if (signature == m_shown)
         return;
     m_shown = signature;
+    // clear() below deletes every row, so landing here from inside a row's own
+    // notification would free that row underneath Qt. Both handlers above queue
+    // their emission precisely so this cannot happen; the counter is here so a
+    // test can assert it rather than wait for the crash.
+    if (m_notifying)
+        ++m_reentrantRebuilds;
     m_filling = true;
     clear();
     std::function<void(const QVector<Node> &, QTreeWidgetItem *)> fill =

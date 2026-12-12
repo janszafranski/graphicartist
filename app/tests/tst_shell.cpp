@@ -12230,15 +12230,47 @@ void ShellTest::theObjectTreeSelectsOnTheCanvas()
     // Front-most first, so the top row is the object drawn last.
     QCOMPARE(tree->topLevelItem(0)->data(0, Qt::UserRole + 1).toInt(), second);
 
+    // Each row is re-fetched, and checked, because acting on a selection or a
+    // tick rebuilds the tree: a pointer held across either is not safe to
+    // reuse. Selecting a row used to segfault this case at Qt 6.8 whenever it
+    // ran on its own — QTreeWidgetItem::setSelected() writes the row's own
+    // selected flag after the selection model has emitted, and the sync that
+    // emission drove had already freed the row (JAN-496). It passed in a full
+    // suite run only because the allocator happened to hand the block back to
+    // the replacement row, which is why it looked like isolation mattered.
+    const auto row = [tree](int n) -> QTreeWidgetItem * {
+        QTreeWidgetItem *item = tree->topLevelItem(n);
+        if (!item) {
+            qWarning("the object tree shows %d row(s); row %d was asked for",
+                     tree->topLevelItemCount(), n);
+        }
+        return item;
+    };
+
     tree->clearSelection();
-    tree->topLevelItem(1)->setSelected(true);
+    QTreeWidgetItem *back = row(1);
+    QVERIFY(back);
+    back->setSelected(true);
     qApp->processEvents();
     QCOMPARE(m_w->editor()->selection(), QVector<int>{first});
 
     // Unchecking a row hides that object, and the canvas stops drawing it.
-    tree->topLevelItem(1)->setCheckState(0, Qt::Unchecked);
+    back = row(1);
+    QVERIFY(back);
+    back->setCheckState(0, Qt::Unchecked);
     qApp->processEvents();
-    QVERIFY(!Doc::find(m_w->editor()->doc(), first)->visible);
+    const Doc::Node *hidden = Doc::find(m_w->editor()->doc(), first);
+    QVERIFY(hidden);
+    QVERIFY(!hidden->visible);
+
+    // A select and a tick, and neither of them rebuilt the tree from inside the
+    // row that drove it. This is the assertion that replaces the segfault.
+    QVERIFY2(tree->reentrantRebuilds() == 0,
+             qPrintable(QStringLiteral("the object tree rebuilt itself %1 time(s) while a row "
+                                       "was inside its own notification, freeing that row — the "
+                                       "itemSelectionChanged and itemChanged handlers must queue "
+                                       "their emissions")
+                                .arg(tree->reentrantRebuilds())));
 }
 
 void ShellTest::thePagesPanelAddsAndSwitchesPages()
