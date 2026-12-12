@@ -592,6 +592,8 @@ private slots:
     void publishingWritesOneSheetPerSheetAndSaysWhatItDid();
     void printingToAFileRunsEverySheetAndEveryCopy();
     void flatteningAPageKeepsThePictureAndNamesThePage();
+    void theCmykRuleIsStatedOnceAndTheSeparationsUseIt();
+    void aCmykProfilePublishesCmykAndDoesNotClaimPdfX();
     void everyPictureFormatWritesAFileSomethingElseCanRead();
     void theExportAreaIsTheRectangleItNames();
     void theDpiAndThePixelSizeAreTwoViewsOfOneNumber();
@@ -12158,6 +12160,286 @@ void EngineTest::flatteningAPageKeepsThePictureAndNamesThePage()
     QVERIFY(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("Page 1")));
     // And it does not claim to be certified PDF/X, because it is not.
     QVERIFY(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("not certified")));
+}
+
+// FORMATS §22.6's conversion, which is the load-bearing half of a CMYK PDF:
+// the document model is RGB throughout, so publishing in CMYK *is* a
+// conversion, and a conversion nobody wrote down is one that comes out
+// differently on the separation plate than it does in the file.
+void EngineTest::theCmykRuleIsStatedOnceAndTheSeparationsUseIt()
+{
+    QStringList failures;
+    const auto ink = [&](const char *what, const QColor &c, qreal cc, qreal mm, qreal yy,
+                         qreal kk) {
+        const Print::Ink i = Print::inkOf(c);
+        if (qAbs(i.c - cc) > 1e-6 || qAbs(i.m - mm) > 1e-6 || qAbs(i.y - yy) > 1e-6
+            || qAbs(i.k - kk) > 1e-6) {
+            failures << QStringLiteral("%1 came to %2/%3/%4/%5, not %6/%7/%8/%9")
+                                .arg(QLatin1String(what))
+                                .arg(i.c, 0, 'f', 4)
+                                .arg(i.m, 0, 'f', 4)
+                                .arg(i.y, 0, 'f', 4)
+                                .arg(i.k, 0, 'f', 4)
+                                .arg(cc, 0, 'f', 4)
+                                .arg(mm, 0, 'f', 4)
+                                .arg(yy, 0, 'f', 4)
+                                .arg(kk, 0, 'f', 4);
+        }
+    };
+    ink("white", Qt::white, 0, 0, 0, 0);
+    ink("black", Qt::black, 0, 0, 0, 1);
+    ink("pure cyan", QColor(0, 255, 255), 1, 0, 0, 0);
+    ink("pure red", QColor(255, 0, 0), 0, 1, 1, 0);
+    // The one decision in the rule a press would notice: maximum black
+    // generation, so a grey is K alone and not three inks on top of each other.
+    ink("mid grey", QColor(128, 128, 128), 0, 0, 0, 1.0 - 128.0 / 255.0);
+    ink("the fixture's blue", QColor(0, 160, 220), 1, 1.0 - (160.0 / 255.0) / (220.0 / 255.0), 0,
+        1.0 - 220.0 / 255.0);
+
+    // Invertible, exactly: the flattened page of a CMYK profile is converted
+    // and then drawn, so a rule that drifted on the way back would show up as
+    // a page that changed colour on being published.
+    for (const QColor &c : {QColor(0, 0, 0), QColor(255, 255, 255), QColor(0, 160, 220),
+                            QColor(128, 128, 128), QColor(240, 200, 0), QColor(7, 11, 250)}) {
+        const QColor back = Print::colourOf(Print::inkOf(c));
+        if (qAbs(back.red() - c.red()) > 1 || qAbs(back.green() - c.green()) > 1
+            || qAbs(back.blue() - c.blue()) > 1)
+            failures << QStringLiteral("%1 came back as %2").arg(c.name(), back.name());
+    }
+
+    // And the separations are that rule and not a second one. A plate shows
+    // ink as it is laid down — full coverage is black on white — so the grey
+    // the plate puts where the fill was is 255 × (1 - that ink).
+    Document d = printablePages(1);
+    const QColor fill(0, 160, 220);
+    d.pages[0].layers[0].children[0].fill = Paint::solid(fill);
+    const Print::Ink expected = Print::inkOf(fill);
+    Print::Options o;
+    o.range = Print::Range::CurrentPage;
+    o.plates = {Print::Plate::Cyan, Print::Plate::Magenta, Print::Plate::Yellow,
+                Print::Plate::Black};
+    const QVector<Print::Sheet> sheets = Print::sheetsForRange(d, o);
+    QCOMPARE(sheets.size(), 4);
+    for (const Print::Sheet &s : sheets) {
+        const QImage img = Print::renderSheet(d, s, o, 24);
+        const int grey = qGray(img.pixel(img.width() / 2, img.height() / 2));
+        const int want = qRound(255.0 * (1.0 - expected.of(s.plate)));
+        if (qAbs(grey - want) > 2)
+            failures << QStringLiteral("the %1 plate is %2 where the rule says %3")
+                                .arg(Print::plateName(s.plate))
+                                .arg(grey)
+                                .arg(want);
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+namespace {
+
+// ------------------------------------- reading a published PDF back, again ---
+//
+// The §22.7 cases below ask what is *in* the file rather than what the
+// publisher said about it, and the one tool on a build machine that can answer
+// that without sharing a line of code with us is qpdf. Absent, the cases skip:
+// the same bargain the video cases strike with ffprobe.
+
+/** @a path in qpdf's QDF form — every stream uncompressed, every object laid
+ *  out in order. Empty when there is no qpdf here. */
+QByteArray qdfOf(const QString &path)
+{
+    const QString tool = QStandardPaths::findExecutable(QStringLiteral("qpdf"));
+    if (tool.isEmpty())
+        return QByteArray();
+    QProcess p;
+    p.start(tool,
+            {QStringLiteral("--qdf"), QStringLiteral("--object-streams=disable"), path,
+             QStringLiteral("-")});
+    if (!p.waitForFinished(60000))
+        return QByteArray();
+    return p.readAllStandardOutput();
+}
+
+/** Whether qpdf is satisfied the file is a well-formed PDF. Our own reader
+ *  cannot answer that about a file we have just changed the contents of. */
+bool qpdfAccepts(const QString &path)
+{
+    const QString tool = QStandardPaths::findExecutable(QStringLiteral("qpdf"));
+    if (tool.isEmpty())
+        return true;
+    QProcess p;
+    p.start(tool, {QStringLiteral("--check"), path});
+    return p.waitForFinished(60000) && p.exitStatus() == QProcess::NormalExit
+            && p.exitCode() == 0;
+}
+
+/** Every colour-setting operator in @a pdf, as the operands it was given:
+ *  `scn`/`SCN` with four numbers is a CMYK colour and with three is an RGB
+ *  one, which is the whole question a CMYK profile has to answer about its own
+ *  output. The content streams are already uncompressed in a QDF. */
+QVector<QVector<qreal>> colourOperands(const QByteArray &pdf)
+{
+    QVector<QVector<qreal>> out;
+    QVector<qreal> numbers;
+    for (const QByteArray &token : pdf.simplified().split(' ')) {
+        bool isNumber = false;
+        const qreal v = token.toDouble(&isNumber);
+        if (isNumber) {
+            numbers.push_back(v);
+            continue;
+        }
+        if (token == "scn" || token == "SCN" || token == "rg" || token == "RG" || token == "k"
+            || token == "K")
+            out.push_back(numbers);
+        numbers.clear();
+    }
+    return out;
+}
+
+} // namespace
+
+// §22.7's first half, landed: the three X profiles write **CMYK**, by the rule
+// above, and the suite reads the operands out of the published file rather
+// than trusting that Qt's own conversion will go on agreeing with ours.
+//
+// And its second half, not landed: the file still carries **no output intent**
+// and therefore does not say which printing condition the ink is for, so it is
+// not PDF/X and must not claim to be. That is asserted here — no
+// `/OutputIntents`, no `GTS_PDFX` — because the day somebody writes half of an
+// identification into this file is the day it starts claiming a standard it
+// does not meet. When the intent lands, this case is rewritten the other way
+// round and the parity box is ticked.
+void EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("qpdf")).isEmpty())
+        QSKIP("no qpdf on this machine; nothing here can read the file back but us");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(1);
+    const QColor fill(0, 160, 220);
+    d.pages[0].layers[0].children[0].fill = Paint::solid(fill);
+
+    Print::Options o;
+    o.range = Print::Range::CurrentPage;
+
+    const Print::Profile screen = *Print::profileByName(QStringLiteral("Screen-ready"));
+    QVERIFY(!screen.cmyk);
+    const QString rgbPath = dir.filePath(QStringLiteral("screen.pdf"));
+    QVERIFY2(Print::publishPdf(rgbPath, d, o, screen).ok, "the screen-ready profile did not write");
+    const QByteArray rgb = qdfOf(rgbPath);
+    QVERIFY(!rgb.isEmpty());
+
+    // The control: Screen-ready is RGB, so its colours come with three
+    // operands. Without this the case below could pass on a build where
+    // nothing sets a colour at all.
+    int threes = 0;
+    for (const QVector<qreal> &c : colourOperands(rgb)) {
+        if (c.size() == 3)
+            ++threes;
+    }
+    QVERIFY2(threes > 0, "the Screen-ready profile wrote no RGB colour at all");
+
+    for (const QString &name :
+         {QStringLiteral("PDF/X-1a"), QStringLiteral("PDF/X-1"), QStringLiteral("PDF/X-3")}) {
+        const Print::Profile x = *Print::profileByName(name);
+        QVERIFY2(x.cmyk, qPrintable(name));
+        const QString path = dir.filePath(QStringLiteral("x.pdf"));
+        const Print::Result r = Print::publishPdf(path, d, o, x);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY2(qpdfAccepts(path), qPrintable(QStringLiteral("%1 wrote a file qpdf refuses")
+                                                       .arg(name)));
+        const QByteArray qdf = qdfOf(path);
+        QVERIFY(!qdf.isEmpty());
+
+        // Every colour in the file is an ink, and the fill is the ink the rule
+        // says it is. A three-operand colour anywhere would be an RGB one.
+        const Print::Ink want = Print::inkOf(fill);
+        bool foundFill = false;
+        for (const QVector<qreal> &c : colourOperands(qdf)) {
+            QVERIFY2(c.size() == 4,
+                     qPrintable(QStringLiteral("%1 set a colour with %2 operands, not 4")
+                                        .arg(name)
+                                        .arg(c.size())));
+            if (qAbs(c.at(0) - want.c) < 1e-3 && qAbs(c.at(1) - want.m) < 1e-3
+                && qAbs(c.at(2) - want.y) < 1e-3 && qAbs(c.at(3) - want.k) < 1e-3)
+                foundFill = true;
+        }
+        QVERIFY2(foundFill,
+                 qPrintable(QStringLiteral("%1 has no %2/%3/%4/%5 in it — the rule and the file "
+                                           "disagree about the fixture's blue")
+                                    .arg(name)
+                                    .arg(want.c, 0, 'f', 4)
+                                    .arg(want.m, 0, 'f', 4)
+                                    .arg(want.y, 0, 'f', 4)
+                                    .arg(want.k, 0, 'f', 4)));
+        QVERIFY2(qdf.contains("/DeviceCMYK"), qPrintable(name));
+
+        // The deferral, pinned: nothing in here identifies the file as PDF/X.
+        QVERIFY2(!qdf.contains("/OutputIntents"),
+                 qPrintable(QStringLiteral("%1 wrote an output intent — if that is real, tick "
+                                           "the parity box and rewrite this case")
+                                    .arg(name)));
+        QVERIFY2(!qdf.contains("GTS_PDFX"),
+                 qPrintable(QStringLiteral("%1 claims PDF/X identification it cannot back")
+                                    .arg(name)));
+        QVERIFY2(!qdf.contains("/DestOutputProfile"), qPrintable(name));
+        QVERIFY2(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("not certified")),
+                 qPrintable(r.warnings.join(QStringLiteral(" | "))));
+    }
+
+    // A page the profile had to flatten is CMYK pixels, not RGB ones: the
+    // conversion has to happen before the image reaches the writer, so the one
+    // page a profile rasterised is not the one page left in RGB.
+    Document opaque = printablePages(1);
+    opaque.pages[0].layers[0].children[0].fill = Paint::solid(fill);
+    opaque.pages[0].layers[0].children[0].opacity = 0.5;
+    QVERIFY(Print::usesTransparency(opaque, opaque.pages.at(0)));
+    const Print::Profile x1a = *Print::profileByName(QStringLiteral("PDF/X-1a"));
+    const QString flat = dir.filePath(QStringLiteral("flat.pdf"));
+    const Print::Result fr = Print::publishPdf(flat, opaque, o, x1a);
+    QVERIFY2(fr.ok, qPrintable(fr.error));
+    QCOMPARE(fr.flattened, QVector<int>({0}));
+    const QByteArray flatQdf = qdfOf(flat);
+    QVERIFY(flatQdf.contains("/Subtype /Image"));
+    QVERIFY2(flatQdf.contains("/ColorSpace /DeviceCMYK"), "the flattened page went in as an image "
+                                                          "in some other colour space");
+    QVERIFY2(!flatQdf.contains("/ColorSpace /DeviceRGB"), "the flattened page went in as RGB");
+
+    // A separation plate is a grey image, and Qt writes a grey image into a
+    // CMYK file as RGB — so the plate is converted too. Plates are not what
+    // these profiles turn on, but the dialog can ask for them with one.
+    Print::Options plates = o;
+    plates.plates = {Print::Plate::Cyan, Print::Plate::Black};
+    const QString sep = dir.filePath(QStringLiteral("plates.pdf"));
+    QVERIFY(Print::publishPdf(sep, d, plates, x1a).ok);
+    const QByteArray sepQdf = qdfOf(sep);
+    QVERIFY(sepQdf.contains("/Subtype /Image"));
+    QVERIFY2(!sepQdf.contains("/ColorSpace /DeviceRGB"), "a plate went in as RGB");
+
+    // Pixels that came from the drawing are the part a CMYK profile cannot
+    // reach, and it says so rather than letting prepress find it. The picture
+    // here is three pixels; what matters is that the page is seen.
+    Document photo = printablePages(1);
+    QImage pixels(4, 4, QImage::Format_RGB32);
+    pixels.fill(Qt::red);
+    Node pic;
+    pic.id = photo.takeId();
+    pic.type = NodeType::Picture;
+    pic.w = 40;
+    pic.h = 40;
+    pic.pic.pixelSize = pixels.size();
+    pic.pic.asset = Raster::storeImage(&photo, pixels);
+    pic.fill = Paint::none();
+    pic.stroke.paint = Paint::none();
+    photo.pages[0].layers[0].children << pic;
+    QVERIFY(Print::usesPixels(photo, photo.pages.at(0)));
+    QVERIFY(!Print::usesPixels(d, d.pages.at(0)));
+    const Print::Result pr =
+            Print::publishPdf(dir.filePath(QStringLiteral("photo.pdf")), photo, o, x1a);
+    QVERIFY2(pr.ok, qPrintable(pr.error));
+    QVERIFY2(pr.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("went in as RGB")),
+             qPrintable(pr.warnings.join(QStringLiteral(" | "))));
 }
 
 // -------------------------------------------------- export as picture (§J) ---

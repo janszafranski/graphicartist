@@ -29,7 +29,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport Test)
+# 6.8 and not 6.5: QPdfWriter's colour model is what writes the CMYK PDF
+# profiles (FORMATS §22.7), and it arrived in 6.8. Nothing else here needs it.
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport Test)
 qt_standard_project_setup()
 enable_testing()
 

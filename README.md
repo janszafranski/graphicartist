@@ -205,7 +205,9 @@ pictures of the chrome, not the application.
 
 ## Building and running the application
 
-Needs CMake, Ninja and Qt 6.5 or newer (Widgets, Svg and Test).
+Needs CMake, Ninja and Qt 6.8 or newer (Widgets, Svg and Test). 6.8 is the
+floor because the CMYK PDF profiles are written through `QPdfWriter`'s colour
+model, which arrived in it (FORMATS §22.7).
 
 ```
 tools/run-app.sh                    # build the spec, build the app, open the window

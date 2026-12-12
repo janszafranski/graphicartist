@@ -2479,21 +2479,52 @@ charge.
 With tiling off, the part that does not fit is simply not printed, which is what
 every other application does too.
 
-### 22.6 Separations are a proof, not a press-ready plate
+### 22.6 Separations are a proof, and the ink rule they share with the PDF
 
 g. 159's "separations basics". A plate is **one ink's coverage, rasterised**:
 the composite sheet is rendered once and separated, so a plate cannot disagree
-with the proof about what is on the page. Coverage is the textbook conversion —
-`K = 1 − max(r,g,b)`, then `C = (1−r−K)/(1−K)` and so on — and full coverage is
-drawn as black on white, the way ink reads on a plate.
+with the proof about what is on the page. Full coverage is drawn as black on
+white, the way ink reads on a plate.
+
+The conversion is `Print::inkOf`, and it is **the one place in this build where
+RGB becomes ink**: the plates go through it, and so does a CMYK PDF profile
+(§22.7). A plate and a published file that converted a colour differently would
+be two answers to "how much cyan is there", and only one of them would be on
+the paper.
+
+The rule, in full — it is short, and the reason to write it down is that a
+conversion nobody wrote down is one nobody can check:
+
+| | |
+| --- | --- |
+| `K` | `1 − max(r,g,b)` — **maximum black generation** |
+| `C`, `M`, `Y` | `(1−r−K)/(1−K)` and so on; all three are 0 when `K` is 1 |
+| back again | `r = (1−C)(1−K)`, exact for every colour the rule produced |
+
+Maximum black generation is the one decision in it that a press would notice: a
+50% grey is `0/0/0/50` and not `50/50/50/0`, because a colour's black is
+everything its three channels have in common. Alpha is not ink and is ignored —
+transparency is a separate question, answered by flattening.
+
+Qt's own `QColor::toCmyk` happens to compute the same four numbers, and a CMYK
+PDF is written through Qt — so the suite reads the colour operands back out of
+the published file and checks them against `inkOf` rather than assuming the two
+will go on agreeing (`EngineTest::theCmykRuleIsStatedOnceAndTheSeparationsUseIt`
+and `EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX`, which reads the
+file with **qpdf** and skips when there is none).
 
 Said plainly: **there is no colour management anywhere in this.** No ICC
 profile, no dot gain, no total-ink limit, no overprint, no spot colours and no
-trapping. A pure cyan rectangle lands on the cyan plate and not on the other
-three, which makes it a useful proof of *where the ink goes* and not a file to
-send to a press. The document model is RGB throughout; a CMYK primary colour
-space (g. 161) is not implemented, and that is the real reason the PDF/X boxes
-below stay open.
+trapping. The rule is a statement about numbers, not a characterisation of a
+press: it says which C, M, Y and K this build writes for a colour and nothing
+at all about how they will look wet. A pure cyan rectangle lands on the cyan
+plate and on none of the other three, which makes the plates a useful proof of
+*where the ink goes* and not a file to send to a press.
+
+And the document model is still RGB throughout (`Doc::Paint`): a CMYK **primary**
+colour space (g. 161) — CMYK swatches, CMYK fields in the Colour panel, a
+document that remembers it was authored in ink — is not implemented. What is
+implemented is the conversion, at the one place the ink is laid down.
 
 ### 22.7 PDF profiles, and what "PDF/X" honestly means here
 
@@ -2501,20 +2532,79 @@ A `Print::Profile` is a **named set of options and nothing else** — compatibil
 version, raster resolution, marks on, flatten on — so what a profile does is
 readable in one struct instead of spread through the publisher.
 
-| Profile | Compatibility | What it does |
-| --- | --- | --- |
-| Screen-ready | 1.6 | no marks, transparency live |
-| Professional | 1.6 | marks on, transparency live |
-| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | marks on, transparency flattened |
+| Profile | Compatibility | Colour | What else it does |
+| --- | --- | --- | --- |
+| Screen-ready | 1.6 | RGB | no marks, transparency live |
+| Professional | 1.6 | RGB | marks on, transparency live |
+| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | **CMYK** (§22.6) | marks on, transparency flattened |
 
 **The three X profiles are PDF/X-shaped, not certified, and they say so** — in
-the dialog under the drop-down, and again in the warnings after publishing.
-What they do: flatten transparency, turn the marks on, write PDF 1.4. What they
-do not: embed a CMYK output intent with a `DestOutputProfile`, convert colours
-to CMYK, or write the `/TrimBox`, `/BleedBox` and XMP identification a validator
-looks for. Two of those need a redistributable CMYK ICC profile this build does
-not ship; the rest need a PDF writer of our own rather than Qt's. So the parity
-box stays open rather than being ticked on a name.
+the dialog under the drop-down, and again in the warnings after publishing. The
+colour space half of that sentence is now **in**; the output intent is not, and
+this section is the difference between the two.
+
+#### What they do
+
+- **Every colour in the file is an ink.** `QPdfWriter`'s colour model is set to
+  CMYK, so fills, lines, the shadings a gradient becomes, the text and the page
+  marks all go down as `DeviceCMYK` by §22.6's rule. The suite reads the
+  operands back out with qpdf and checks them against `inkOf`.
+- **A flattened page is CMYK pixels**, because Qt converts the colours it is
+  given and leaves an image in the space it arrives in — so `paintSheet`
+  converts the baked page to `Format_CMYK8888` itself. Without that line, the
+  one page a profile rasterised would be the one page left in RGB.
+- Transparency is flattened per page, the marks are on, and the file is PDF 1.4.
+  Qt also writes `/TrimBox` on every page and `/Trapped /False` in the document
+  information, both of which PDF/X wants and neither of which we had to add.
+
+#### What is missing, and it is one thing with two halves
+
+**No output intent.** PDF/X is identified by an `/OutputIntents` entry whose
+`/DestOutputProfile` is an embedded CMYK ICC profile, plus `/GTS_PDFXVersion`
+in the document information and the matching XMP packet. None of that is in the
+file, and `EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX` asserts
+that it is **not** — because the day half an identification appears in here is
+the day the file starts claiming a standard it does not meet. Two things stand
+in the way, and only the second one is a coding job:
+
+1. **There is no profile to embed, and which one it should be is not ours to
+   pick.** `docs/CLEAN-ROOM.md` allows MIT / BSD / Apache-2.0 / ISC and nothing
+   of unknown provenance; `docs/THIRD-PARTY.md` lists what is shipped, and no
+   ICC profile is. The CMYK profile on this build machine is Ghostscript's
+   `default_cmyk.icc`, which is AGPL and may not go in. Two ways out, both
+   open: a profile Jan points at and is content to redistribute (ECI's
+   ISOcoated_v2, a FOGRA condition), or **one we generate**, the way the
+   textures, the photo brushes and the icon set are generated — our own bytes,
+   describing §22.6's rule rather than a press. The second has a property worth
+   noticing: an intent generated from our own conversion would be *true of the
+   file*, where a borrowed one describes a press nobody here ran. It is a
+   decision about what the file should promise, which is why it is Jan's
+   (JAN-491).
+2. **Qt will not write the intent for these three profiles.** `QPdfWriter`
+   writes an `/OutputIntents` dictionary only in `PdfVersion_X4`, which also
+   writes a PDF 1.6 header and identifies the file as PDF/X-4 in XMP — and
+   X-1, X-1a and X-3 are 1.4-based. So the identification Qt offers is the
+   wrong one, and writing the right one means writing the intent dictionary,
+   the ICC stream, the information key and the XMP packet into a PDF 1.4 file
+   ourselves. That is a PDF *amender* over Qt's output — new objects and an
+   updated catalogue appended as an incremental update — and not the whole
+   writer this section used to say it needed.
+
+**And pixels are not ink.** `usesPixels()` is the question: a placed picture,
+one of §7.14's bitmap, pattern or plasma fills, or a §7.16 photo brush's tone.
+Those are drawn through `QPainter` as images, and Qt converts colours and not
+images, so they land in the file as RGB whatever the colour model says. A CMYK
+profile **names the pages it happened to** in the job's warnings rather than
+letting a prepress check find it. Fixing it properly is a conversion at the one
+seam that does not exist yet — the renderer has no "paint in ink" mode, and
+rasterising a whole page because there is a photograph on it would cost the
+vectors around it their edges.
+
+**And nothing here can say "certified" anyway.** A claim of conformance wants a
+validator that is not us — the rule the GIF, the video and every picture format
+already follow — and veraPDF needs a JRE this machine has not got. qpdf is what
+there is: it says the file is well formed and it says what is in it, and
+neither of those is a conformance statement.
 
 **Flattening** is per page and only where it is needed: `usesTransparency()`
 asks whether a page uses object opacity, a paint alpha, a transparency gradient,
@@ -2551,7 +2641,10 @@ collation and every sheet go through exactly the code a real printer gets.
 
 ### 22.10 What §J still does not do
 
-- **CMYK colour throughout**, and therefore certified PDF/X — see §22.6, §22.7.
+- **A CMYK document**, and **certified PDF/X**. The conversion and the CMYK PDF
+  are in (§22.6, §22.7); what is not is a colour space the *document* can hold,
+  an embedded output intent — which waits on a profile that may be shipped —
+  the pixels §22.7's last gap names, and a validator that is not us.
 - **Import of PDF and EPS.** SVG and the raster formats come in; those two do
   not, and the menu items say so rather than failing quietly. (Export as
   Picture — the other half of §J — is §23.)

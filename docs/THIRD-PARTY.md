@@ -8,7 +8,7 @@ force us to publish or relicense our own source.
 
 | Component | Version here | Licence | What it is for |
 | --- | --- | --- | --- |
-| [Qt 6 Widgets](https://www.qt.io/) (`Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`) | 6.12.0 (minimum 6.5) | LGPL-3.0 | the entire UI: widgets, layout, docking, painting, input |
+| [Qt 6 Widgets](https://www.qt.io/) (`Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`) | 6.12.0 (minimum 6.8) | LGPL-3.0 | the entire UI: widgets, layout, docking, painting, input |
 | [Qt 6 SVG](https://doc.qt.io/qt-6/qtsvg-index.html) (`Qt6::Svg`) | 6.12.0 | LGPL-3.0 | renders `assets/icons/*.svg` at run time |
 
 **LGPL-3.0 and dynamic linking.** We link Qt as shared libraries and ship no
@@ -59,6 +59,20 @@ build, and a build step should not need a package manager.
   do — white with an alpha channel, computed, nothing on disk. The guide shows
   the gallery (g. 56–59) and names almost none of them, so again there was a
   feature to match and no artwork to copy.
+
+## Not here, and the reason is this file
+
+- **A CMYK ICC profile.** The PDF/X profiles convert colours to CMYK by a rule
+  of our own (FORMATS §22.6) and embed **no output intent**, because an output
+  intent is an ICC profile inside the file and there is no ICC profile in this
+  repository that may be shipped. The CMYK profile on a typical Linux build
+  machine is Ghostscript's `default_cmyk.icc`, which is AGPL; Adobe's and most
+  press profiles come with licences of their own. The two ways out are a
+  profile Jan points at and is content to redistribute, or one **generated**
+  from our own conversion — the answer the textures, the photo brushes and the
+  icons already gave (above). Until one of those is chosen the three X profiles
+  say in the dialog that they are not certified, which is FORMATS §22.7 and
+  JAN-491.
 
 No artwork, string, metric or line of code here comes from Serif or from any
 other product. See `docs/CLEAN-ROOM.md`.
