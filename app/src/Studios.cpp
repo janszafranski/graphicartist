@@ -61,7 +61,12 @@ QToolButton *toolButton(const QString &iconId, const QString &label, bool checka
     b->setFixedSize(side + 2, side + 2);
     if (!iconId.isEmpty() && Icons::exists(iconId)) {
         b->setIcon(Icons::icon(iconId));
-        b->setIconSize(QSize(16, 16));
+        // --icon, not 16: this was the last icon box in the application still
+        // written as a literal, and 16 was the token's value until JAN-480
+        // moved it to 20. A literal that happens to agree with the spec is a
+        // literal that stops agreeing the next time the spec moves.
+        const int box = Tokens::px(QStringLiteral("icon"));
+        b->setIconSize(QSize(box, box));
     } else {
         // The same rule the generated controls follow: initials rather than a
         // borrowed glyph, so a gap in the icon set stays visible.
