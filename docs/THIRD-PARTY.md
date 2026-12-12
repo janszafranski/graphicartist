@@ -126,9 +126,12 @@ is the only outstanding item on this page that is not a third party's.
   press profiles come with licences of their own. The two ways out are a
   profile Jan points at and is content to redistribute, or one **generated**
   from our own conversion — the answer the textures, the photo brushes and the
-  icons already gave (above). Until one of those is chosen the three X profiles
-  say in the dialog that they are not certified, which is FORMATS §22.7 and
-  JAN-491.
+  icons already gave (above). Generating one was **declined here**, which is
+  where this entry differs from the ones above it: a texture we generate is a
+  texture, but an output intent we generate is a claim about a press, and there
+  is no press. So the three X profiles embed nothing and say in the dialog that
+  they are not certified, until a printing condition is named and the first way
+  out applies. FORMATS §22.7, JAN-491.
 
 No artwork, string, metric or line of code here comes from Serif or from any
 other product. See `docs/CLEAN-ROOM.md`.

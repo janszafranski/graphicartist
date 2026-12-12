@@ -2567,19 +2567,23 @@ that it is **not** — because the day half an identification appears in here is
 the day the file starts claiming a standard it does not meet. Two things stand
 in the way, and only the second one is a coding job:
 
-1. **There is no profile to embed, and which one it should be is not ours to
-   pick.** `docs/CLEAN-ROOM.md` allows MIT / BSD / Apache-2.0 / ISC and nothing
-   of unknown provenance; `docs/THIRD-PARTY.md` lists what is shipped, and no
-   ICC profile is. The CMYK profile on this build machine is Ghostscript's
-   `default_cmyk.icc`, which is AGPL and may not go in. Two ways out, both
-   open: a profile Jan points at and is content to redistribute (ECI's
+1. **There is no profile to embed, and the decision was to keep it that way
+   for now.** `docs/CLEAN-ROOM.md` allows MIT / BSD / Apache-2.0 / ISC and
+   nothing of unknown provenance; `docs/THIRD-PARTY.md` lists what is shipped,
+   and no ICC profile is. The CMYK profile on this build machine is
+   Ghostscript's `default_cmyk.icc`, which is AGPL and may not go in. Two ways
+   out were put: a profile Jan points at and is content to redistribute (ECI's
    ISOcoated_v2, a FOGRA condition), or **one we generate**, the way the
    textures, the photo brushes and the icon set are generated — our own bytes,
-   describing §22.6's rule rather than a press. The second has a property worth
-   noticing: an intent generated from our own conversion would be *true of the
-   file*, where a borrowed one describes a press nobody here ran. It is a
-   decision about what the file should promise, which is why it is Jan's
-   (JAN-491).
+   describing §22.6's rule rather than a press. **Deferred, deliberately, and
+   this is the reason** (JAN-491): there is no press and no printer asking for
+   one of these files, so a generated intent would name a printing condition
+   that does not exist, and a printer colour-managing against a condition that
+   does not exist manages against a fiction. A file that says "not certified"
+   is true; a file carrying an invented intent is not, and the second is the
+   worse thing to hand somebody. The deferral is also cheap to reverse: name a
+   printer or a condition and the profile becomes a borrowed one, legitimately
+   embeddable, and all that is left is point 2.
 2. **Qt will not write the intent for these three profiles.** `QPdfWriter`
    writes an `/OutputIntents` dictionary only in `PdfVersion_X4`, which also
    writes a PDF 1.6 header and identifies the file as PDF/X-4 in XMP — and
@@ -2602,9 +2606,11 @@ vectors around it their edges.
 
 **And nothing here can say "certified" anyway.** A claim of conformance wants a
 validator that is not us — the rule the GIF, the video and every picture format
-already follow — and veraPDF needs a JRE this machine has not got. qpdf is what
-there is: it says the file is well formed and it says what is in it, and
-neither of those is a conformance statement.
+already follow — and veraPDF needs a JRE this machine has not got. Installing
+one was asked and declined for as long as this stays deferred (JAN-491): a
+validator earns its keep against a claim somebody is making, and nobody here is
+making one. qpdf is what there is: it says the file is well formed and it says
+what is in it, and neither of those is a conformance statement.
 
 **Flattening** is per page and only where it is needed: `usesTransparency()`
 asks whether a page uses object opacity, a paint alpha, a transparency gradient,
@@ -2641,13 +2647,14 @@ collation and every sheet go through exactly the code a real printer gets.
 
 ### 22.10 What §J still does not do
 
+The rest of the chapter is elsewhere: Export as Picture is §23, and importing
+PDF and EPS — which this list used to say was missing, and is not — is §39.
+
 - **A CMYK document**, and **certified PDF/X**. The conversion and the CMYK PDF
   are in (§22.6, §22.7); what is not is a colour space the *document* can hold,
-  an embedded output intent — which waits on a profile that may be shipped —
-  the pixels §22.7's last gap names, and a validator that is not us.
-- **Import of PDF and EPS.** SVG and the raster formats come in; those two do
-  not, and the menu items say so rather than failing quietly. (Export as
-  Picture — the other half of §J — is §23.)
+  an embedded output intent — deferred on purpose until there is a real
+  printing condition to name, §22.7 — the pixels §22.7's last gap names, and a
+  validator that is not us.
 - **Print profiles (`.ppr`)** — g. 160's saved dialog settings. The window
   carries the last settings used, but nothing writes them to a file.
 - **Double-sided printing and manual duplex** (g. 159's More Options). The
