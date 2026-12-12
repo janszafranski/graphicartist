@@ -620,6 +620,7 @@ private slots:
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
     void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
+    void aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt();
     void theMenuBarsPaddingIsComputedFromTheFaceAndNotWrittenDown();
     void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
     void theShortcutMapWritesTheDifferenceAndRefusesAKeyTwice();
@@ -14780,6 +14781,9 @@ void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
         // §2's icon raster column: 20 / 25 / 30 / 35 / 40 since JAN-480 took
         // --icon from 16 to 20. Icons are SVG and re-rendered at the target
         // size, so this is the size asked for and not a bitmap stretched to it.
+        // Which of those land on the 16px authoring grid is a separate question
+        // and a sharper one than it looks — see
+        // aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt below.
         const int icon = Tokens::px(QStringLiteral("icon"));
         QCOMPARE(icon, qRound(20 * factor));
         const QPixmap glyph = Icons::pixmap(QStringLiteral("std-new"), icon);
@@ -14789,6 +14793,88 @@ void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("hairline")), 1);
+}
+
+// Which icon rasters are actually crisp, measured rather than reasoned about.
+//
+// JAN-500 was raised to round the rendered size to the nearest multiple of 4 —
+// 20 / 24 / 28 / 32 / 40 — on the understanding that those are 16 × {1.25, 1.5,
+// 1.75, 2.0, 2.5} and all clean. They are not, and the arithmetic says why. A
+// stroke-width-1 path centred on x.5 in a 16px viewBox, drawn at size S, has
+// k = S/16 and covers [k·x, k·(x+1)] device pixels. Both of those edges are
+// whole pixels only when **k is an integer** — S a whole multiple of 16. At a
+// half-integer k one edge lands and one does not; anywhere else neither does.
+// Multiples of 4 have nothing to do with it: 20 is a multiple of 4 and is the
+// softest raster in the range.
+//
+// So this case holds what is true, against the real assets through the real
+// renderer, so that the appealing-but-wrong rounding cannot be added later in
+// the belief that it buys crispness. The margins it asserts are wide — a
+// 2-to-10× difference in solid ink — and not a tuned threshold.
+void EngineTest::aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+    Tokens::setScale(1.0);
+
+    // The share of an icon's ink that comes out fully opaque. A 1px stroke on a
+    // pixel boundary is one solid pixel; the same stroke half a pixel over is
+    // two translucent ones, which is what "soft" means a pixel at a time.
+    const auto solidShare = [](const QString &id, int size) {
+        const QImage img = Icons::pixmap(id, size).toImage();
+        int ink = 0, solid = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const int a = qAlpha(img.pixel(x, y));
+                if (a < 8)
+                    continue;
+                ++ink;
+                if (a >= 250)
+                    ++solid;
+            }
+        }
+        return ink ? 100.0 * solid / ink : 0.0;
+    };
+
+    // `std-save` is mostly axis-aligned strokes, so the grid shows in it
+    // plainly. A curve-heavy icon antialiases at every size and would say
+    // nothing either way, which is why this case names an icon rather than
+    // averaging the set.
+    const QString id = QStringLiteral("std-save");
+    QVERIFY2(Icons::exists(id), "std-save is not in the set any more");
+
+    // 32 is 16 × 2 and its two neighbours are not multiples of 16 at all.
+    const double onGrid = solidShare(id, 32);
+    const double below = solidShare(id, 30);
+    const double above = solidShare(id, 35);
+    QVERIFY2(onGrid > 80.0,
+             qPrintable(QStringLiteral("a 32px raster is 16×2 and should be almost all solid "
+                                       "ink, but only %1% of it is")
+                                .arg(onGrid, 0, 'f', 1)));
+    QVERIFY2(below < 60.0 && above < 60.0,
+             qPrintable(QStringLiteral("30px and 35px came out %1% and %2% solid — if a "
+                                       "raster off the grid is as crisp as one on it, this "
+                                       "whole rule is measuring nothing")
+                                .arg(below, 0, 'f', 1)
+                                .arg(above, 0, 'f', 1)));
+
+    // And the one that matters for the window as it ships: --icon was 16 before
+    // JAN-480 and is 20 now, so 100% — the default, and the scale Jan actually
+    // runs — moved *off* the grid rather than onto it. 20 is a multiple of 4,
+    // and that is exactly why rounding to a multiple of 4 cannot be the fix.
+    const double wholeGrid = solidShare(id, 16);
+    const double iconToday = solidShare(id, Tokens::px(QStringLiteral("icon")));
+    QCOMPARE(Tokens::px(QStringLiteral("icon")), 20);
+    QVERIFY2(wholeGrid > 60.0,
+             qPrintable(QStringLiteral("16px is the grid itself and should be solid, got %1%")
+                                .arg(wholeGrid, 0, 'f', 1)));
+    QVERIFY2(iconToday < wholeGrid / 2,
+             qPrintable(QStringLiteral("docs/DESIGN-TOKENS.md §2 records that the 20px raster "
+                                       "is softer than the 16px one it replaced; it now "
+                                       "measures %1% against %2%, so §2 needs rewriting "
+                                       "rather than this assertion relaxing")
+                                .arg(iconToday, 0, 'f', 1)
+                                .arg(wholeGrid, 0, 'f', 1)));
 }
 
 // `menubar-item-pad-v`, the one length in app.qss that is computed rather than
