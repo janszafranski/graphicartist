@@ -42,9 +42,28 @@ QScrollArea > QWidget > QWidget {
   background: %{surface-panel};
 }
 
+/* The rule between two chrome surfaces — under each icon bar, down the right of
+ * the tool column, between the bottom dock and the status bar, and between the
+ * groups inside the status bar itself.
+ *
+ * JAN-536, applying JAN-509's item 3: *"remove the lines on the icon bars"*.
+ * It was `%{border}` and measured `#575757` across a `#727272` field — a drawn
+ * line, and the thing spec R1 rejects. Every black row Jan marked up this week
+ * was the same mistake: an edge drawn in the one colour the surface beside it
+ * is not.
+ *
+ * The bars' own grey and not `0`, because the width is load-bearing: these are
+ * real `QFrame`s in the layout at `%{hairline}` across, and taking them out
+ * would move every widget below them. What separates a bar from the window and
+ * from the work is the tone ladder (DESIGN-TOKENS §3.9), which is what the
+ * ladder is for.
+ *
+ * The menu bar's underside is **not** this rule and keeps its hairline: that is
+ * a seam between the chrome and something that is not chrome, which is the one
+ * kind JAN-509 left standing. */
 QFrame#sep {
-  color: %{border};
-  background: %{border};
+  color: %{surface-chrome};
+  background: %{surface-chrome};
   border: none;
 }
 
@@ -79,8 +98,27 @@ QFrame#sep {
 
 /* ------------------------------------------------------------- menu bar --- */
 
+/* The menu bar is the **window's own field**, and the icon bars under it are
+ * not. That is JAN-536 taking it off `surface-chrome`, and it is the half of
+ * JAN-509's item 1 that is easy to miss: if the menu bar moves a rung with the
+ * bars then nothing has been told apart from anything, and the top of the
+ * window is the single near-black field with three rows of icons floating in it
+ * that PAGEdesigner's JAN-361 was raised to correct. Jan's words there were
+ * *"make the icon bars darker grey"* and *"the menu left black"* — two
+ * surfaces, not one.
+ *
+ * `surface-sunken` is the name L0 carries in this build; PAGEdesigner spells
+ * the same rung `--surface-chrome`, because there the bars have a token of
+ * their own and here they have this one. The rung is the same rung.
+ *
+ * **And so this border stays**, alone among the chrome edges. Item 3 takes out
+ * the seam between two chrome surfaces and keeps the one between chrome and
+ * what is not chrome, naming the menu bar's underside as the example — and the
+ * example is only true while the menu bar is a different surface from the bar
+ * below it. Measured before this card: menu bar, seam and icon bar came back
+ * one grey, a darker hairline and the same grey. */
 QMenuBar {
-  background: %{surface-chrome};
+  background: %{surface-sunken};
   border-bottom: %{hairline}px solid %{border-subtle};
 }
 
@@ -376,9 +414,18 @@ QFrame#slidePopup {
    his own screenshot, twice, and that supersedes JAN-204's R3/R8 "never a
    border" for this one widget — see JAN-270's `dock-section-edges` revision.
    A hairline in `border-subtle`: not a bevel, not a frame, not a shadow. The
-   1px layout margin inside #dockGroup is the frame; this paints it. */
+   1px layout margin inside #dockGroup is the frame; this paints it.
+
+   JAN-536, applying JAN-509's item 2: the band takes `surface-chrome` — the
+   icon bars' own token, not a `--border*` one and not a second value that
+   happens to match. Jan asked for the bars darker and the borders in the tab
+   darker in one sentence, and they are one token here precisely so that they
+   cannot drift apart. It was `border-subtle`, and measured on the installed
+   build it came back a rung darker than the dock behind it: a drawn line,
+   which is what item 3 removes everywhere else. The band still reads, because
+   what it is seen against is `surface-panel`, one rung below it. */
 #dockGroup {
-  border: %{hairline}px solid %{border-subtle};
+  border: %{hairline}px solid %{surface-chrome};
 }
 
 QTabBar#panelTabs {
@@ -410,8 +457,21 @@ QLabel#panelTitle {
   font-size: %{type-title-size}px;
 }
 
+/* The block heading — the *Colour*, *Brushes*, *Layers* row at the top of each
+ * Studio group. It is `surface-chrome` with the bars (the list at the top of
+ * this file), which is JAN-509's item 5: Jan, *"the block headings: Assets,
+ * Pages, Character, colour etc should also be the same grey"*. Before JAN-536
+ * it got the window's own `#727272` out of that token and so did the dock
+ * behind it — a heading in the dock's own background colour is not a heading,
+ * it is a gap with words in it. The ladder is what fixed that; this rule did
+ * not have to move.
+ *
+ * Its underside did. A `border-subtle` line between the heading and the panel
+ * body is a seam between two chrome surfaces, so it goes to the heading's own
+ * grey (item 3). The heading still separates from the body, which is
+ * `surface-panel`, one rung below. */
 #panelHeader {
-  border-bottom: %{hairline}px solid %{border-subtle};
+  border-bottom: %{hairline}px solid %{surface-chrome};
 }
 
 /* §11.1's floating panel and §11.3's rail overlay are the same thing seen
@@ -423,9 +483,13 @@ QLabel#panelTitle {
   border: %{hairline}px solid %{border};
 }
 
+/* A float's own title bar is the same heading seen outside the dock, so it
+ * takes the same two colours (JAN-509 items 3 and 5). The float's *outer*
+ * border is `#floatingPanel`'s above and keeps `border`: that one is seen
+ * against the canvas, which is not chrome. */
 #floatTitle {
   background: %{surface-chrome};
-  border-bottom: %{hairline}px solid %{border-subtle};
+  border-bottom: %{hairline}px solid %{surface-chrome};
 }
 
 /* §11.2's drop indicator: a 2px accent outline with a 20% accent wash over
@@ -442,10 +506,15 @@ QLabel#panelTitle {
   background: %{accent};
 }
 
-/* §11.3's 26px rail, and §11.3's chevron on the canvas/dock splitter. */
+/* §11.3's 26px rail, and §11.3's chevron on the canvas/dock splitter.
+ *
+ * The rail's canvas-facing edge is JAN-509's item 3 by name — *the rail's
+ * border* — and goes to the rail's own grey. The rail is a bar and what is
+ * beside it is either the dock (one rung below) or the canvas (nowhere near
+ * the ladder); neither needed a drawn line, and the line was a darker row. */
 #dockRail {
   background: %{surface-chrome};
-  border-left: %{hairline}px solid %{border-subtle};
+  border-left: %{hairline}px solid %{surface-chrome};
 }
 
 QToolButton#railButton,
@@ -530,8 +599,22 @@ QScrollBar::sub-page {
 
 /* ------------------------------------------------- status and hint bars --- */
 
+/* The two rows at the foot of the window, and JAN-509's item 6 is which of them
+ * is which. Jan: *"there are 2 rows at the base of the screen... make the first
+ * line match the grey borders"*.
+ *
+ * Here the **first** row is the status bar and the second is the hint bar —
+ * the other way round from PAGEdesigner, where the hint bar is on top. So the
+ * status bar is the one that takes the bars' grey, and it already did: it is in
+ * the `surface-chrome` list at the top of this file. What it had on top of that
+ * was a `border-subtle` seam, and above that a `QFrame#sep` — two darker rows
+ * stacked, measured `#646464` over `#575757`. Both go to the bars' own grey.
+ *
+ * The hint bar below stays on the window tone, because two rows in one grey is
+ * one row again — which is the half of item 6 that is easiest to get wrong by
+ * finishing the job. */
 #statusBar {
-  border-top: %{hairline}px solid %{border-subtle};
+  border-top: %{hairline}px solid %{surface-chrome};
 }
 
 #statusBar QLabel {
@@ -539,9 +622,13 @@ QScrollBar::sub-page {
   font-size: %{type-small-size}px;
 }
 
+/* The second row. `surface-sunken` is the window's own field exactly (L0 since
+ * JAN-536), so this is the window tone item 6 leaves the second row on, and the
+ * two rungs between it and the status bar above are what tell them apart. The
+ * seam that used to do that job was a `#646464` line across both of them. */
 #hintBar {
   background: %{surface-sunken};
-  border-top: %{hairline}px solid %{border-subtle};
+  border-top: %{hairline}px solid %{surface-chrome};
 }
 
 QLabel#hint {
@@ -762,6 +849,39 @@ QAbstractItemView::item:selected {
   color: %{text};
 }
 
+/* A view that lives **in an icon bar** is chrome, not a field — JAN-509's item
+ * 7. The rule it states is that a token names a *kind of surface*, and the kind
+ * is decided by what the thing sits in and not by what class it is:
+ * `surface-field` is right for a field on a panel, where a sunken well says
+ * "type here", and in a bar there is nothing to sink into because the surface
+ * it is cut out of is the bar.
+ *
+ * In PAGEdesigner this was 855x24 of near-black at the end of the third icon
+ * bar — an empty, horizontally greedy Colour Scheme gallery that had built as a
+ * list and taken the field tone with it. **This build has no such view today**,
+ * and I looked rather than assumed: `Controls::makeContext` builds every
+ * context control, and a `gallery` there is a fixed 74px `QToolButton` with an
+ * instant popup, not a list. So this rule paints nothing at the moment. It is
+ * here because the bars are generated from `spec/ui-spec.json` and the next
+ * control type that resolves to a view would land in one silently, wearing the
+ * one colour the bar is not.
+ *
+ * `>` and not a descendant selector, which is the correction PAGEdesigner had
+ * to make: Qt parents a combo box's popup container **on the combo**, so an
+ * ancestor walk from an open drop-down reaches the bar and the rule would take
+ * the Ruler Units and Overlays popups off `surface-field` too. A control is a
+ * direct child of its bar; a popup is not.
+ *
+ * `border: 0` for the same reason the bars' own seams went: a hairline round a
+ * view that is the colour of the bar is a drawn line on a bar. */
+#standardToolbar > QAbstractItemView,
+#contextToolbar > QAbstractItemView,
+#toolColumn > QAbstractItemView,
+#statusBar > QAbstractItemView {
+  background: %{surface-chrome};
+  border: 0;
+}
+
 QHeaderView {
   background: transparent;
   border: none;
@@ -792,11 +912,19 @@ QSplitter::handle:hover {
 
 /* The two splitters inside the Studio dock get a rest state as well as a hover
    one (JAN-270): an invisible gap between two bordered sections reads as part
-   of one of them. A trough, so the section edges stay the lines. The hover is
-   repeated because an id selector outranks `QSplitter::handle:hover`. */
+   of one of them. The hover is repeated because an id selector outranks
+   `QSplitter::handle:hover`.
+
+   JAN-536: the rest state is the bars' grey rather than `surface-sunken`. This
+   is the band between two chrome surfaces — two Studio groups, or the dock and
+   the canvas — and it is the same thing PAGEdesigner draws its
+   `QMainWindow::separator` in, for the same reason: a trough on the *window's*
+   rung is a darker row between two bars on Jan's polarity, which is exactly
+   what item 3 removes everywhere else. The band still reads against the group
+   it separates, which is `surface-panel`, one rung below. */
 #dockSplitter::handle,
 #canvasDockSplitter::handle {
-  background: %{surface-sunken};
+  background: %{surface-chrome};
 }
 
 #dockSplitter::handle:hover,

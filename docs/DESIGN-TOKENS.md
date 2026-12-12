@@ -232,11 +232,11 @@ in a diff, so they are held as a check rather than as a memory.
 
 | Token | QPalette role | How |
 | --- | --- | --- |
-| `--surface-chrome` | `Window` | as it comes |
-| `--surface-panel` | `Window` | the palette has one chrome background; the panel's own border is what separates it from the toolbar above |
+| `--surface-chrome` | `Window` | **L2** on the tone ladder below — the icon bars, the ruler, a block heading, and every border drawn inside a dock or a tab strip |
+| `--surface-panel` | `Window` | **L1** — panels and dock bodies, one rung under the bars |
 | `--surface-field` | `Base` | as it comes |
 | `--surface-raised` | `Base` | a popup is not a field, but `Base` is the one surface the desktop puts *on top of* `Window`; the flyout's 1px border does the lifting |
-| `--surface-sunken` | `Window` | one step away from the surface (×1.06) |
+| `--surface-sunken` | `Window` | **L0** — the window's own field, exactly |
 | `--surface-hover` | `Window` | 12% of `Highlight` mixed in |
 | `--surface-active` | `Window` | 22% of `Highlight` mixed in |
 | `--accent-wash` | `Window` | 22% of `Highlight` mixed in |
@@ -264,6 +264,51 @@ in a diff, so they are held as a check rather than as a memory.
 on a dark one. The baked sets already work that way — light's `--accent-press`
 is darker than its `--accent` and dark's is lighter — so this is that rule with
 the desktop's colours in it rather than two hand-picked hexes.
+
+#### The chrome tone ladder (JAN-536, applying JAN-509)
+
+`Ln` is **n steps of 6% from `Window` toward `WindowText`**. Three of the
+surfaces above are rungs on that one ladder:
+
+| rung | what wears it |
+| --- | --- |
+| L0 | the window's own field (`--surface-sunken`) — the **menu bar**, and the **second** of the two rows under the canvas |
+| L1 | panels and dock bodies (`--surface-panel`) |
+| L2 | **the icon bars** (`--surface-chrome`) — and the ruler, a block heading, the status bar, and every border drawn inside a dock or a tab strip |
+
+Three things about it, each of which is the reason it is a ladder and not three
+colours.
+
+- **Toward the ink, not "darker".** The two are the same direction only on a
+  light scheme. On Jan's — dark, matugen off the wallpaper — a step toward the
+  ink is a step *lighter*, and one ladder then answers for both polarities. It
+  is the same function and the same 6% as PAGEdesigner's `Flat::step`, on
+  purpose: JAN-509's decisions transfer between the two builds as rungs, so a
+  rung has to mean one thing in both.
+- **It is what tells one chrome surface from the next**, because spec R1 says
+  surfaces are told apart by tone and not by a drawn line. Before JAN-536 there
+  was no ladder at all: `--surface-chrome` and `--surface-panel` both took
+  `Window` verbatim, so an icon bar, the dock under it, a block heading, the
+  status bar and the window itself painted one value — measured `#727272` for
+  all five on the installed build, with hairlines in `--border`/`--border-subtle`
+  doing the separating instead. Those hairlines are gone; the rungs replace them.
+- **L2 and not L3.** JAN-509 put PAGEdesigner's bars at L3, Jan looked at the
+  result and asked for them a rung back, and L2 is where it settled.
+
+A border drawn *inside* a dock or a tab strip takes `--surface-chrome` itself
+rather than a `--border*` token — it is the same token as the bars, so the two
+cannot drift apart. That is JAN-509's items 1 and 2 being one edit and not two.
+
+**The menu bar is L0 and not L2**, and that is load-bearing rather than a
+detail. A menu bar that moves a rung with the icon bars leaves nothing told
+apart from anything and the top of the window is one field with three rows of
+icons floating in it — which is the state PAGEdesigner's JAN-361 was raised to
+correct, and Jan's instruction there was two surfaces and not one: *"make the
+icon bars darker grey"*, *"the menu left black"*. It is also what lets the menu
+bar keep its hairline underside while every other chrome seam loses one: the
+seam JAN-509 leaves standing is the one between chrome and what is **not** the
+same chrome, and that is only what this edge is while the two sides are
+different rungs.
 
 **`--text` is one token doing two jobs.** The set has a single text colour, used
 both for a label on the chrome and for what you type into a field; the palette

@@ -121,7 +121,10 @@
 #include <QThread>
 #include <QToolButton>
 #include <QProxyStyle>
+#include <QRegularExpression>
 #include <QStyle>
+
+#include <cmath>
 #include <QCheckBox>
 #include <QVBoxLayout>
 #include <QUndoStack>
@@ -485,6 +488,8 @@ private slots:
     void aScrollBarIsALineUntilItIsPointedAt();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
     void theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow();
+    void theIconBarsAreTheirOwnSurfaceAndNothingDarkerIsDrawnOnThem();
+    void theWelcomeSurfaceIsAChildOfTheWindowAndOpensInItsMiddle();
     void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
@@ -495,7 +500,7 @@ private slots:
     void aClosedPanelIsStillInTheViewMenuToBringBack();
     void aGroupCollapsesToItsTabStripAndAClickOpensIt();
     void theSectionChevronShrinksAndExpandsFromTheSamePlace();
-    void eachDockSectionHasADrawnEdgeInBothSchemes();
+    void eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes();
     void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
     void theSplitterResizesTheDockOnlyWithinItsClamp();
     void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
@@ -10951,7 +10956,14 @@ void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
     next.setColor(QPalette::Highlight, QColor(QStringLiteral("#4b6723")));
     QApplication::setPalette(next);
 
-    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#123456"));
+    // `--surface-sunken` is the window's own rung — L0, the palette's `Window`
+    // and nothing done to it — so it is the token that reads back the new
+    // wallpaper verbatim. It was `--surface-chrome` that did, until JAN-536
+    // moved the bars two rungs off the window; asserting the literal there
+    // would now be asserting that the ladder is not there.
+    QCOMPARE(tone("surface-sunken").name(), QStringLiteral("#123456"));
+    QVERIFY2(tone("surface-chrome") != tone("surface-sunken"),
+             "the icon bars are painting the window's own colour again");
     QCOMPARE(tone("accent").name(), QStringLiteral("#4b6723"));
     QTRY_VERIFY(qApp->styleSheet().contains(QStringLiteral("#123456")));
     QVERIFY(qApp->styleSheet().contains(QStringLiteral("#4b6723")));
@@ -11063,12 +11075,20 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     // window is painted in rather than waiting to be told.
     QCOMPARE(ticked().size(), 1);
 
-    // The menu bar's own background is `--surface-chrome` (app.qss), and it has
-    // empty space at its right-hand end. Read off the pixels and not off the
-    // stylesheet: a stylesheet that was *set* is not yet a window that was
-    // re-polished, and that difference is the whole of "repaints live".
+    // The Standard icon bar's own background is `--surface-chrome` (app.qss),
+    // and it has empty space at its right-hand end. Read off the pixels and not
+    // off the stylesheet: a stylesheet that was *set* is not yet a window that
+    // was re-polished, and that difference is the whole of "repaints live".
+    //
+    // It was the **menu bar** that was read here, and that stopped being the
+    // right widget on JAN-536: the menu bar is the window's own field now and
+    // the icon bars are a rung off it, which is the whole of JAN-509's item 1.
+    // A case left on the menu bar would have gone green while measuring the one
+    // surface the card deliberately did not move.
     const auto chromeInk = [this] {
-        const QImage bar = m_w->menuBar()->grab().toImage();
+        QWidget *standard = regionNamed(m_w, QStringLiteral("standardToolbar"));
+        Q_ASSERT(standard);
+        const QImage bar = standard->grab().toImage();
         const int inset = qRound(10 * bar.devicePixelRatio());
         return bar.pixelColor(bar.width() - inset, bar.height() / 2);
     };
@@ -11081,10 +11101,15 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     };
     // Follow desktop last, so the frame below is the window on Jan's scheme —
     // and so the case ends on the default rather than on a fixed theme.
+    // Follow desktop was `#0d0d0d` — mocha's surfaceContainer, the palette's
+    // `Window` verbatim. JAN-536 puts the bars two rungs off it: 12% of the way
+    // from `#0d0d0d` to mocha's `onSurface` `#e5e1e7`, which is the value
+    // below. The baked two do not move; they already had a rung between the
+    // bars and the panels (§3.3, §3.4) and only "Follow desktop" did not.
     const Mode order[] = {
         {"Light", "light", "#f2f4f6"},
         {"Dark", "dark", "#272d33"},
-        {"Follow desktop", "", "#0d0d0d"}, // mocha's surfaceContainer
+        {"Follow desktop", "", "#272627"},
     };
 
     for (const Mode &m : order) {
@@ -11136,6 +11161,270 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     Tokens::setTheme(themeWas);
     ModernStyle::reapply();
     QTest::qWait(20);
+}
+
+namespace {
+
+/** CIE L* of a colour: 0 for black, 100 for white.
+ *
+ *  Every separation below is stated in L* rather than in sRGB channels, because
+ *  sRGB is not linear in lightness and the ends of the range are where that
+ *  stops being a detail: 13/255 off black is dL* 3.6 and the same 13/255 off
+ *  white is dL* 0.5. "One rung darker" is otherwise a step you can see at one
+ *  end of the range and cannot at the other, which is the whole reason the
+ *  ladder is a mix and not a `darker()`. */
+double lstar(const QColor &c)
+{
+    const auto linear = [](int channel) {
+        const double v = channel / 255.0;
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    const double y = 0.2126 * linear(c.red()) + 0.7152 * linear(c.green())
+            + 0.0722 * linear(c.blue());
+    return y > 0.008856 ? 116.0 * std::cbrt(y) - 16.0 : 903.3 * y;
+}
+
+double dl(const QColor &a, const QColor &b)
+{
+    return std::fabs(lstar(a) - lstar(b));
+}
+
+/** Where a step across a large flat chrome field stops being visible.
+ *  PAGEdesigner's `Flat::ToneMinDL`, and the same number for the same reason —
+ *  JAN-509's rungs transfer between the two builds, so the floor has to. */
+constexpr double kToneMinDL = 2.0;
+
+/** Everything the stylesheet declares for @a selector: the bodies of **every**
+ *  rule whose selector list names it, joined.
+ *
+ *  Every one and not the first, because the sheet deliberately splits a
+ *  widget's surface from its edge — `#dockGroup` takes its background in the
+ *  list at the top of the file and its band in a rule of its own — and a lookup
+ *  that stopped at the first match would read the surface and report nothing
+ *  about the edge, which is the half this case is about.
+ *
+ *  Read off the **template** in the resource rather than off the substituted
+ *  sheet, because the claim is about which *token* a rule names and a
+ *  substituted sheet has no tokens left in it. Comments are stripped first:
+ *  `#dockGroup` is named in the prose above its own rule, and a search that
+ *  found the comment would be a search that proves nothing. */
+QString qssRule(const QString &selector)
+{
+    QFile f(QStringLiteral(":/app/app.qss"));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    static const QRegularExpression comment(QStringLiteral("/\\*.*?\\*/"),
+                                            QRegularExpression::DotMatchesEverythingOption);
+    QString bare = QString::fromUtf8(f.readAll()).remove(comment);
+    // A `%{token}` reference ends in the same `}` a rule does, so the blocks
+    // cannot be found by splitting until the token braces are out of the way.
+    // Parked on two characters that cannot occur in a stylesheet and put back
+    // below, which keeps the token spellings this case is asserting on intact.
+    static const QRegularExpression token(QStringLiteral("%\\{([\\w-]+)\\}"));
+    bare.replace(token, QStringLiteral("\x01\\1\x02"));
+    QStringList found;
+    for (const QString &block : bare.split(QLatin1Char('}'))) {
+        const int brace = block.indexOf(QLatin1Char('{'));
+        if (brace < 0)
+            continue;
+        for (const QString &one : block.left(brace).split(QLatin1Char(','))) {
+            if (one.trimmed() == selector) {
+                found << block.mid(brace + 1).simplified();
+                break;
+            }
+        }
+    }
+    return found.join(QLatin1Char(' '))
+            .replace(QLatin1Char('\x01'), QStringLiteral("%{"))
+            .replace(QLatin1Char('\x02'), QStringLiteral("}"));
+}
+
+} // namespace
+
+// JAN-536, installing JAN-509's chrome decisions. Jan, on the installed
+// PAGEdesigner window and then across the rest: *"make the icon bars darker
+// grey. Make the borders in the tab darker grey. Remove the lines on the icon
+// bars. Change the black bits on the ruler to the same colour grey."*
+//
+// The card's acceptance test is stated in pixels and it is two claims: the icon
+// bar, a dock/tab border and a block heading come back the **same value**, and
+// there is **no darker row** between a bar and what is under it. This case is
+// those two claims where they can be held — in the token the three places name,
+// and in the rules that used to draw the rows.
+//
+// It is worth being precise about what was wrong before, because a green suite
+// missed it: nothing was *inconsistent*. `--surface-chrome` and
+// `--surface-panel` both resolved to `QPalette::Window` verbatim, so the bars,
+// the dock, the headings and the window were one value — measured `#727272` for
+// all four on the installed build — and the separation was being done by
+// hairlines a rung darker. That is the exact inversion of what the look asks
+// for (spec R1: surfaces are told apart by tone, not by a drawn line).
+void ShellTest::theIconBarsAreTheirOwnSurfaceAndNothingDarkerIsDrawnOnThem()
+{
+    const QPalette desktopWas = QApplication::palette();
+    const Tokens::Theme themeWas = Tokens::theme();
+    QApplication::setPalette(catppuccinMocha());
+    Tokens::setTheme(Tokens::Theme::Desktop);
+
+    // --- the three places, and that they are one token ---------------------
+    //
+    // The bars take `--surface-chrome` as a background (the selector list at
+    // the top of app.qss). A dock border and a block heading's underside are
+    // drawn in the *same token* rather than in a `--border*` one that happens
+    // to match, which is what makes items 1 and 2 one edit: darkening the bars
+    // darkens the borders in the tab with them, and nothing can drift.
+    const QString bar = qssRule(QStringLiteral("#standardToolbar"));
+    const QString group = qssRule(QStringLiteral("#dockGroup"));
+    const QString heading = qssRule(QStringLiteral("#panelHeader"));
+    QVERIFY2(bar.contains(QStringLiteral("background: %{surface-chrome}")),
+             qPrintable(QStringLiteral("the icon bars are not on --surface-chrome: %1").arg(bar)));
+    QVERIFY2(group.contains(QStringLiteral("border: %{hairline}px solid %{surface-chrome}")),
+             qPrintable(QStringLiteral("a dock border is not the bars' own token: %1").arg(group)));
+    QVERIFY2(heading.contains(QStringLiteral("background: %{surface-chrome}"))
+                     && heading.contains(
+                             QStringLiteral("border-bottom: %{hairline}px solid %{surface-chrome}")),
+             qPrintable(QStringLiteral("a block heading is not the bars' own token: %1")
+                                .arg(heading)));
+
+    // --- no darker row between a bar and what is under it ------------------
+    //
+    // Each of these was a `--border`/`--border-subtle` hairline cut across a
+    // chrome field, and each was measured as a darker row on the installed
+    // build: under each icon bar, down the tool column's right-hand edge,
+    // between the bottom dock and the status bar, under the status bar, inside
+    // a dock group, under a block heading, down the Studio rail, and in the
+    // trough between two dock sections.
+    const QStringList seams = {
+        QStringLiteral("QFrame#sep"),    QStringLiteral("#statusBar"),
+        QStringLiteral("#hintBar"),      QStringLiteral("#dockRail"),
+        QStringLiteral("#floatTitle"),   QStringLiteral("#dockGroup"),
+        QStringLiteral("#panelHeader"),  QStringLiteral("#dockSplitter::handle"),
+    };
+    for (const QString &selector : seams) {
+        const QString body = qssRule(selector);
+        QVERIFY2(!body.isEmpty(), qPrintable(QStringLiteral("no rule for %1").arg(selector)));
+        QVERIFY2(!body.contains(QStringLiteral("%{border")),
+                 qPrintable(QStringLiteral("%1 draws an edge token across a chrome surface: %2")
+                                    .arg(selector, body)));
+    }
+
+    // The menu bar's underside is the one seam JAN-509 left standing — chrome
+    // against something that is not chrome — and a later tidy-up that took it
+    // away would be removing the thing this card deliberately kept.
+    const QString menu = qssRule(QStringLiteral("QMenuBar"));
+    QVERIFY2(menu.contains(QStringLiteral("border-bottom: %{hairline}px solid %{border-subtle}")),
+             "the menu bar's underside has gone with the chrome seams; it was meant to stay");
+    // …and it is only allowed to stay because the menu bar is a different
+    // surface from the bar below it. On `--surface-chrome` it would be a darker
+    // row between one grey and the same grey, which is the thing item 3
+    // removes — so these two assertions are one claim and have to stay paired.
+    QVERIFY2(menu.contains(QStringLiteral("background: %{surface-sunken}")),
+             qPrintable(QStringLiteral("the menu bar is wearing the icon bars' own grey: %1")
+                                .arg(menu)));
+    QVERIFY2(dl(tone("surface-chrome"), tone("surface-sunken")) >= kToneMinDL,
+             "the menu bar and the icon bars under it are the same colour");
+
+    // --- the ladder is what separates them now -----------------------------
+    const QColor bars = tone("surface-chrome");
+    const QColor panels = tone("surface-panel");
+    const QColor window = tone("surface-sunken");
+
+    QCOMPARE(window.name(), QStringLiteral("#0d0d0d")); // mocha's surfaceContainer, L0
+    QVERIFY2(dl(bars, panels) >= kToneMinDL,
+             qPrintable(QStringLiteral("the bars and the panels are dL* %1 apart")
+                                .arg(dl(bars, panels))));
+    QVERIFY2(dl(panels, window) >= kToneMinDL,
+             qPrintable(QStringLiteral("the panels and the window are dL* %1 apart")
+                                .arg(dl(panels, window))));
+    // Ordered, and away from the window rather than either side of it: on a
+    // dark scheme that is lighter, on a light one darker, which is the one
+    // thing a `darker()` ladder could not have got right in both.
+    QVERIFY2(lstar(window) < lstar(panels) && lstar(panels) < lstar(bars),
+             qPrintable(QStringLiteral("the rungs are out of order: %1 %2 %3")
+                                .arg(window.name(), panels.name(), bars.name())));
+
+    QApplication::setPalette(desktopWas);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+}
+
+// JAN-536, JAN-509's item 8: *"I noticed the welcome popup isnt centred any
+// more. Don't like it. Put it back in the centre."*
+//
+// Two halves, and the second is what makes the first a promise rather than a
+// request. A Wayland client cannot position its own toplevels — `move()` is
+// accepted, the position silently dropped, success reported (JAN-269, and
+// `FloatingPanel` in StudioDock.h tells it in full) — so a welcome *dialog* is
+// centred, or not, at the compositor's discretion. Measured on the installed
+// build Hyprland happened to be centring it, which is a thing that is true
+// until it is not. So the surface is a child of the window's central widget,
+// where the arithmetic is Qt's.
+void ShellTest::theWelcomeSurfaceIsAChildOfTheWindowAndOpensInItsMiddle()
+{
+    // --- the arithmetic, which is the part that needs no compositor ---------
+    const QSize host(1600, 1000);
+    const QSize want(800, 600);
+    // Measured as the two margins rather than as a centre point, which is the
+    // form Jan is actually looking at — and the form that cannot be satisfied
+    // by a rectangle that is merely near the middle. (`QRect::center()` halves
+    // an inclusive right edge, so a centre comparison is off by a pixel on an
+    // even span and proves nothing about symmetry.)
+    const auto margins = [](const QRect &r, const QSize &in) {
+        return QPoint(r.left() - (in.width() - r.right() - 1),
+                      r.top() - (in.height() - r.bottom() - 1));
+    };
+    const QRect at = StartScreen::placeCentred(host, want, QSize(400, 300));
+    QCOMPARE(at.size(), want);
+    QCOMPARE(margins(at, host), QPoint(0, 0));
+
+    // A surface cannot be laid out below its own minimum, so a `want` under
+    // `least` is arithmetic about a size that can never exist — and a rectangle
+    // centred on a height it will not have is centred on nothing.
+    const QRect floored = StartScreen::placeCentred(host, QSize(800, 100), QSize(400, 700));
+    QCOMPARE(floored.height(), 700);
+    QCOMPARE(margins(floored, host), QPoint(0, 0));
+
+    // A window too small for the Assistant gets the top-left corner, not a
+    // negative coordinate — the surface stays inside the host.
+    const QRect squeezed = StartScreen::placeCentred(QSize(200, 120), want, want);
+    QVERIFY(squeezed.left() >= 0 && squeezed.top() >= 0);
+
+    // --- and the surface the window actually opens --------------------------
+    reset();
+    const auto old = m_w->studioRunner;
+    QWidget *host2 = m_w->centralWidget();
+    QVERIFY(host2);
+
+    bool isWindow = true;
+    QWidget *parent = nullptr;
+    QRect placed;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        isWindow = dlg->isWindow();
+        parent = dlg->parentWidget();
+        placed = dlg->geometry();
+        return false;
+    };
+    Prefs::Settings s = Prefs::current();
+    s.showStartScreen = true;
+    m_w->applyPreferences(s);
+    m_w->showStartScreen();
+    m_w->studioRunner = old;
+
+    QVERIFY2(!isWindow, "the welcome surface is still a toplevel, so its place is not ours");
+    QCOMPARE(parent, host2);
+    // Equal margins on both axes, to the pixel. Measured against the *host*,
+    // which is the window — item 8 says "the middle of the window" and that is
+    // what is being claimed.
+    const QPoint off = margins(placed, host2->size());
+    QVERIFY2(qAbs(off.x()) <= 1 && qAbs(off.y()) <= 1,
+             qPrintable(QStringLiteral("the welcome surface is at %1,%2 %3x%4 in a %5x%6 host")
+                                .arg(placed.x())
+                                .arg(placed.y())
+                                .arg(placed.width())
+                                .arg(placed.height())
+                                .arg(host2->width())
+                                .arg(host2->height())));
 }
 
 // JAN-256, and the half of JAN-253 that was left as a decision. Jan sets the
@@ -11729,7 +12018,18 @@ void ShellTest::theSectionChevronShrinksAndExpandsFromTheSamePlace()
 // 272px column had no drawn boundary anywhere. Measured off the pixels in both
 // schemes — a hairline that resolves to its own background at the light end is
 // JAN-217 over again.
-void ShellTest::eachDockSectionHasADrawnEdgeInBothSchemes()
+//
+// **JAN-536 changes what the boundary is made of, not whether there is one.**
+// JAN-509's item 2 puts the band on `--surface-chrome`, the icon bars' own
+// token, so the dock's borders and the bars cannot drift — and its item 3 takes
+// out the `--border-subtle` hairline that used to be drawn across it. So the
+// two assertions this case used to make ("not the panel", "is the border-subtle
+// hairline") become "not the panel" and "**is** the bars' grey", and the first
+// is restated in L* rather than in sRGB channels: the band is a tone step now
+// and a step of 8/255 is dL* 2.2 at the light end of the range and dL* 3 at the
+// dark one, which the old 8-per-channel threshold would have called nothing.
+// `Flat::ToneMinDL` is the floor PAGEdesigner holds the same rung to.
+void ShellTest::eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes()
 {
     const Tokens::Theme themeWas = Tokens::theme();
     m_w->applyWorkspace(QStringLiteral("Default"));
@@ -11766,34 +12066,49 @@ void ShellTest::eachDockSectionHasADrawnEdgeInBothSchemes()
                 {"right", img.pixelColor(img.width() - 1, midY)},
             };
             for (const auto &side : sides) {
-                QVERIFY2(!near(side.ink, inside, 8),
-                         qPrintable(QStringLiteral("%1: group %2's %3 edge is %4, the same as "
-                                                   "the %5 it encloses — no edge is drawn")
+                QVERIFY2(dl(side.ink, inside) >= kToneMinDL,
+                         qPrintable(QStringLiteral("%1: group %2's %3 band is %4 and the %5 it "
+                                                   "encloses is dL* %6 away — nothing separates "
+                                                   "them")
                                             .arg(QLatin1String(s.label))
                                             .arg(group)
                                             .arg(QLatin1String(side.side), side.ink.name(),
-                                                 inside.name())));
-                QVERIFY2(near(side.ink, tone("border-subtle"), 24),
-                         qPrintable(QStringLiteral("%1: group %2's %3 edge is %4, not the "
-                                                   "border-subtle hairline %5")
+                                                 inside.name())
+                                            .arg(dl(side.ink, inside))));
+                QVERIFY2(near(side.ink, tone("surface-chrome"), 4),
+                         qPrintable(QStringLiteral("%1: group %2's %3 band is %4, not the icon "
+                                                   "bars' own %5")
                                             .arg(QLatin1String(s.label))
                                             .arg(group)
                                             .arg(QLatin1String(side.side), side.ink.name(),
-                                                 tone("border-subtle").name())));
+                                                 tone("surface-chrome").name())));
             }
         }
         // And the gap between two sections, at rest. `QSplitter::handle` was
         // transparent until hovered, which on a chrome-coloured dock is the
         // same as nothing: the 5px gutter read as part of whichever section
         // the eye had hold of.
+        //
+        // JAN-536 makes it the band rather than a trough. It was
+        // `--surface-sunken`, which is the *window's* rung and so on a dark
+        // scheme is a darker row between two chrome surfaces — the thing
+        // JAN-509's item 3 takes out everywhere else in the window. What has
+        // to be true is unchanged and is asserted below: the gutter is not the
+        // panel body, so two sections do not read as one scrolling field.
         const QImage column = dock->grab().toImage();
         QWidget *first = dockGroupWidget(dock, 0);
         const int gutter = first->mapTo(dock, QPoint(0, first->height())).y() + 2;
         const QColor trough = column.pixelColor(column.width() / 2, gutter);
-        QVERIFY2(!near(trough, tone("surface-chrome"), 5),
-                 qPrintable(QStringLiteral("%1: the splitter between two sections is %2, the "
-                                           "dock's own background — it paints nothing at rest")
-                                    .arg(QLatin1String(s.label), trough.name())));
+        QVERIFY2(near(trough, tone("surface-chrome"), 4),
+                 qPrintable(QStringLiteral("%1: the gutter between two sections is %2, not the "
+                                           "band's own %3")
+                                    .arg(QLatin1String(s.label), trough.name(),
+                                         tone("surface-chrome").name())));
+        QVERIFY2(dl(trough, tone("surface-panel")) >= kToneMinDL,
+                 qPrintable(QStringLiteral("%1: the gutter is dL* %2 off the panel body — the "
+                                           "sections read as one scrolling field")
+                                    .arg(QLatin1String(s.label))
+                                    .arg(dl(trough, tone("surface-panel")))));
 
         shot(m_w, QStringLiteral("81c-section-edges-%1").arg(QLatin1String(s.label)));
     }

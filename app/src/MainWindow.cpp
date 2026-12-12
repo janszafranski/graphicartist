@@ -63,6 +63,8 @@
 #include <QListView>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QEvent>
+#include <QPointer>
 #include <QActionGroup>
 #include <QFileDialog>
 #include <QFontDatabase>
@@ -4696,6 +4698,109 @@ QString MainWindow::saveAsTemplate(const QString &name)
     return path;
 }
 
+namespace {
+
+/** Modality for a surface that is not a window.
+ *
+ *  `QWidget::setWindowModality()` is for windows, and since JAN-536 the welcome
+ *  surface is deliberately not one — `showStartScreen()` says why. So the input
+ *  it ought to be swallowing is swallowed here: anything pointed or typed at
+ *  the window it sits in, unless it is aimed at the surface itself.
+ *
+ *  Scoped to that one window on purpose. The Assistant's own Open… file dialog,
+ *  a combo popup inside it and a message box are each a window of their own and
+ *  have to keep working — a modality that stops Browse answering is not
+ *  modality, it is a hang. */
+class SurfaceModality : public QObject
+{
+public:
+    explicit SurfaceModality(QWidget *surface)
+        : m_surface(surface)
+    {
+        qApp->installEventFilter(this);
+    }
+    ~SurfaceModality() override { qApp->removeEventFilter(this); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::Wheel:
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+        case QEvent::ContextMenu:
+        // Qt blocks a window-manager close on a window a modal dialog is over,
+        // and this has to keep doing that: a window shut from under a nested
+        // event loop leaves the loop running over nothing.
+        case QEvent::Close:
+            break;
+        default:
+            return QObject::eventFilter(watched, event);
+        }
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (!widget || !m_surface)
+            return QObject::eventFilter(watched, event);
+        if (widget->window() != m_surface->window())
+            return QObject::eventFilter(watched, event);
+        if (widget == m_surface || m_surface->isAncestorOf(widget))
+            return QObject::eventFilter(watched, event);
+        return true;
+    }
+
+private:
+    QPointer<QWidget> m_surface;
+};
+
+/** Holds the welcome surface in the middle of its host, and keeps it there
+ *  while the window settles into the size the compositor gives it.
+ *
+ *  The recomputation is the half of "centred" that is easy to leave out. A
+ *  centre worked out once, in `showStartScreen()`, is worked out before the
+ *  toplevel has been configured — the window is at its minimum or at whatever
+ *  Qt laid out first, and the centre of that is not the centre of what Jan ends
+ *  up looking at. A surface placed once would sit up and to the left of the
+ *  middle, which is exactly as off-centre as the thing JAN-509's item 8
+ *  complains about. */
+class WelcomePlacement : public QObject
+{
+public:
+    WelcomePlacement(QWidget *host, QWidget *surface)
+        : m_host(host)
+        , m_surface(surface)
+        , m_want(surface->size())
+    {
+        if (m_host)
+            m_host->installEventFilter(this);
+        place();
+    }
+
+    void place()
+    {
+        if (!m_host || !m_surface)
+            return;
+        m_surface->setGeometry(StartScreen::placeCentred(m_host->size(), m_want,
+                                                         m_surface->minimumSizeHint()));
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_host && event->type() == QEvent::Resize)
+            place();
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QPointer<QWidget> m_host;
+    QPointer<QWidget> m_surface;
+    QSize m_want;
+};
+
+} // namespace
+
 bool MainWindow::showStartScreen()
 {
     const QString filter = QStringLiteral("%1 (*.jai)").arg(QString::fromUtf8(App::kName));
@@ -4704,7 +4809,51 @@ bool MainWindow::showStartScreen()
             [this, filter] { return openChooser ? openChooser(tr("Open"), filter) : QString(); },
             Prefs::current().showStartScreen, this);
 
+    // JAN-536, applying JAN-509's item 8: *"I noticed the welcome popup isnt
+    // centred any more. Don't like it. Put it back in the centre."*
+    //
+    // Centring it is not a matter of calling `move()`. A Wayland client cannot
+    // position its own toplevels — Qt accepts `move()` on one, applies the size,
+    // silently drops the position and reports success — which is the whole of
+    // JAN-269 and is written out at length on `FloatingPanel` in StudioDock.h.
+    // So a dialog's position is the compositor's to grant, and measured on the
+    // installed build Hyprland was granting it: the surface came back dead
+    // centre of the window, by luck rather than by anything this code did. The
+    // ask is for a surface that is centred *because we centred it*, so the
+    // welcome screen stops being a toplevel and becomes a child of the window's
+    // own central widget, where `setGeometry()` is Qt's arithmetic and owes the
+    // compositor nothing.
+    //
+    // The host is the central widget and so the centre is the **window's**,
+    // which is what item 8 asks for in those words. PAGEdesigner centres its
+    // Assistant on the canvas area instead, and for a reason of its own —
+    // JAN-452 had put the surface there to keep it clear of the page. There is
+    // no such history here and no reason to move what Jan is already looking at
+    // off the middle of the window.
+    //
+    // `studioRunner` still runs it, unchanged: the default is `exec()`, which
+    // on a `Qt::Widget` dialog shows it inside its parent and spins the same
+    // nested loop, and every test that stands in for the runner keeps working.
+    QWidget *host = centralWidget();
+    if (host) {
+        dlg.setWindowFlags(Qt::Widget);
+        dlg.setParent(host);
+        dlg.raise();
+    }
+    // Declared after the flag change, so the size it remembers is the one the
+    // dialog's own constructor chose rather than a child widget's default.
+    WelcomePlacement placement(host, &dlg);
+    // `setWindowModality()` does nothing for a widget that is not a window, and
+    // a welcome screen you can click straight past into the page behind is a
+    // nested event loop waiting to be re-entered.
+    SurfaceModality modal(&dlg);
+
     const bool accepted = studioRunner(&dlg);
+
+    // Out of the host before this stack-allocated dialog goes out of scope, so
+    // the order of destruction is ours rather than the parent's.
+    dlg.hide();
+    dlg.setParent(nullptr);
 
     // Written on both outcomes, and before anything is acted on. Ticking the
     // box and then pressing "Start with a blank page" is the clearest way
