@@ -476,6 +476,8 @@ private slots:
 
     void aRightDragPansAndARightClickStillDoesWhatItDid();
     void aRightPressUnderTheThresholdIsStillAClick();
+    void aChordedLeftClickIsNotARightClick();
+    void aChordedLeftDragIsNotHijackedByTheArmedRightPan();
     void middleDragAndSpaceDragStillPan();
 
     void theTitleBarNamesTheApplication();
@@ -10219,6 +10221,132 @@ void ShellTest::aRightPressUnderTheThresholdIsStillAClick()
     QVERIFY2(qFuzzyCompare(canvas->zoom(), 1.0),
              qPrintable(QStringLiteral("a right-drag of %1px still zoomed out, to %2")
                                 .arg(over * 2).arg(canvas->zoom())));
+}
+
+// JAN-485: the one sequence JAN-417's state machine did not cover — a second
+// button pressed while the right one is still held.
+//
+// Both cases are written as two measurements of the same gesture rather than
+// as absolute numbers: the left gesture is driven once on its own to see what
+// it does, and then driven again identically with the right button held down
+// throughout. The claim is that the chord changes nothing, so the two readings
+// have to agree — which says it without either case having to know what the
+// Zoom tool zooms to.
+// =============================================================================
+
+// The chord that does not travel. Its symptom is a replayed right-click: the
+// left release settled the still-armed candidate pan and fired the right-click
+// the canvas was holding in reserve.
+void ShellTest::aChordedLeftClickIsNotARightClick()
+{
+    CanvasView *canvas = m_w->canvas();
+
+    // A left-click on its own, for the reading to match. In the Zoom tool it
+    // zooms *in*, where the right-click the bug replays zooms out, so the two
+    // are never within rounding of each other.
+    reset();
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    const QPoint at(430, 310);
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, at);
+    qApp->processEvents();
+    const qreal leftClick = canvas->zoom();
+    QVERIFY2(leftClick > 1.0, "a left-click in the Zoom tool no longer zooms in");
+
+    // The same click, with the right button down for the whole of it.
+    reset();
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    QTest::mousePress(canvas, Qt::RightButton, {}, at);
+    QTest::mousePress(canvas, Qt::LeftButton, {}, at);
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, at);
+    qApp->processEvents();
+    QVERIFY2(canvas->zoom() >= 1.0,
+             qPrintable(QStringLiteral("a left-click with the right button held zoomed *out*, "
+                                       "to %1 -- the armed right-pan was settled by the left "
+                                       "release and replayed a right-click nobody made")
+                                .arg(canvas->zoom())));
+    QVERIFY2(qFuzzyCompare(canvas->zoom(), leftClick),
+             qPrintable(QStringLiteral("a left-click with the right button held zoomed to %1, "
+                                       "where the same click alone zooms to %2")
+                                .arg(canvas->zoom()).arg(leftClick)));
+
+    // And the right button coming up afterwards is not a second click: the
+    // left press disarmed the candidate, so there is nothing left to settle.
+    QTest::mouseRelease(canvas, Qt::RightButton, {}, at);
+    qApp->processEvents();
+    QVERIFY2(qFuzzyCompare(canvas->zoom(), leftClick),
+             qPrintable(QStringLiteral("letting the chorded right button go zoomed again, to %1 "
+                                       "from %2").arg(canvas->zoom()).arg(leftClick)));
+}
+
+// The chord that travels. Two symptoms here: the move handler answered the
+// still-armed candidate and panned instead of drawing the marquee, and the
+// left release took the right-pan branch, which returns ahead of the switch
+// and so left `m_drag` on ZoomMarquee with no button down.
+void ShellTest::aChordedLeftDragIsNotHijackedByTheArmedRightPan()
+{
+    CanvasView *canvas = m_w->canvas();
+
+    // A left-drag in the Zoom tool is a marquee, driven alone first.
+    const QPoint from(400, 280);
+    const QPoint to = from + QPoint(120, 80);
+    const QPoint after = to + QPoint(80, 50);
+
+    reset();
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+    for (int i = 1; i <= 6; ++i)
+        QTest::mouseMove(canvas, from + (to - from) * i / 6);
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+    qApp->processEvents();
+    const qreal marquee = canvas->zoom();
+    const QPointF marqueeOrigin = canvas->viewport().origin;
+    QVERIFY2(!qFuzzyCompare(marquee, 1.0), "a left-drag in the Zoom tool no longer zooms to the "
+                                           "marquee -- this case cannot measure anything");
+
+    // The same drag, with the right button held for the whole of it.
+    reset();
+    QVERIFY(m_w->selectTool(QStringLiteral("zoom")));
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    QTest::mousePress(canvas, Qt::RightButton, {}, from);
+    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+    for (int i = 1; i <= 6; ++i)
+        QTest::mouseMove(canvas, from + (to - from) * i / 6);
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+    qApp->processEvents();
+    QVERIFY2(qFuzzyCompare(canvas->zoom(), marquee),
+             qPrintable(QStringLiteral("a left-drag with the right button held zoomed to %1, "
+                                       "where the same drag alone zooms to %2")
+                                .arg(canvas->zoom()).arg(marquee)));
+    QVERIFY2(QLineF(canvas->viewport().origin, marqueeOrigin).length() < 1.0,
+             qPrintable(QStringLiteral("a left-drag with the right button held left the origin "
+                                       "at %1,%2 where the same drag alone leaves it at %3,%4 "
+                                       "-- the armed right-pan panned the view out from under "
+                                       "the marquee")
+                                .arg(canvas->viewport().origin.x())
+                                .arg(canvas->viewport().origin.y())
+                                .arg(marqueeOrigin.x()).arg(marqueeOrigin.y())));
+
+    // The pointer carries on before the right button comes up, which is what
+    // a stranded `m_drag` is visible through: a marquee still live here goes
+    // on growing, and zooms to a rectangle nobody drew when the right button
+    // finally goes up.
+    QTest::mouseMove(canvas, after);
+    QTest::mouseRelease(canvas, Qt::RightButton, {}, after);
+    qApp->processEvents();
+    QVERIFY2(qFuzzyCompare(canvas->zoom(), marquee),
+             qPrintable(QStringLiteral("moving on and letting the chorded right button go zoomed "
+                                       "to %1 from %2 -- the left release left a marquee drag in "
+                                       "flight with no button down")
+                                .arg(canvas->zoom()).arg(marquee)));
+    QVERIFY2(QLineF(canvas->viewport().origin, marqueeOrigin).length() < 1.0,
+             "moving on with no button down still moved the view");
 }
 
 void ShellTest::middleDragAndSpaceDragStillPan()
