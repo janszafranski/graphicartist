@@ -1537,6 +1537,28 @@ void CanvasView::paintToolOverlay(QPainter *p)
 
 void CanvasView::mousePressEvent(QMouseEvent *e)
 {
+    // JAN-485: another button goes down while the right one is still held.
+    // JAN-417's arm below answers `Qt::RightButton` only, so without this the
+    // candidate pan stays armed underneath somebody else's gesture: the
+    // release settles it and replays a right-click the user never made, and if
+    // the chord travels at all the move handler pans the view out from under
+    // the gesture and strands `m_drag` on the way out.
+    //
+    // Ahead of everything, because a press that lands on the object bar or on
+    // a guide returns long before the arm is reached, and that press has to
+    // disarm as much as any other.
+    if (e->button() != Qt::RightButton && m_rightPan != RightPan::None) {
+        // A pan already under way keeps the pointer; the press is dropped
+        // rather than cancelling it. The move handler returns ahead of
+        // `m_drag` while a pan is live, so a tool gesture started here would
+        // never see a move event and would settle on a stale rectangle at its
+        // own release — dropping the press is both the smaller change and the
+        // only one that leaves nothing half-begun.
+        if (m_rightPan == RightPan::Panning)
+            return;
+        m_rightPan = RightPan::None;
+    }
+
     setFocus();
     const QPointF pos = e->position();
     const QPointF doc = docAt(pos);
@@ -2310,7 +2332,13 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
     // the press-and-release pair the canvas would have had, so whatever the
     // right button meant in the current tool — zoom out, pick a colour, place a
     // gradient handle — is reached by the code that always reached it.
-    if (m_rightPan != RightPan::None) {
+    //
+    // JAN-485: the right button, and not merely *a* button. The press handler
+    // disarms a candidate pan when another button goes down, so what reaches
+    // here with a pan still live is the release of a button chorded onto a
+    // right-drag — which must not end the drag while the right button is
+    // still held, and must not be mistaken for a right-click.
+    if (e->button() == Qt::RightButton && m_rightPan != RightPan::None) {
         const bool panned = m_rightPan == RightPan::Panning;
         m_rightPan = RightPan::None;
         if (panned) {
