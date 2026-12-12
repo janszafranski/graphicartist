@@ -15406,8 +15406,32 @@ void EngineTest::aRegionIsNamedAndBecomesAFillThatSurvivesTheSave()
              qPrintable(QStringLiteral("the tile came out %1 x %2 from a 2:1 region")
                                 .arg(tile.tile.width())
                                 .arg(tile.tile.height())));
-    // One element, from the one shape in reach: the far one is not in the tile.
-    QCOMPARE(tile.elements.size(), 1);
+    // Elements are per *paint* and not per node: `Patterns::fromNodes` emits a
+    // filled element and a stroked one, and this shape has the fill set above
+    // plus `Stroke`'s default solid 1px. So two elements is the *one* shape in
+    // reach, and a count of one here would have meant a shape that lost its
+    // outline on the way into the tile.
+    QCOMPARE(tile.elements.size(), 2);
+    // The far shape contributing nothing is the property this case is really
+    // for, and a count cannot say that — both of the elements above belong to
+    // the near shape, and a count only says how many there are. So ask the
+    // geometry instead. `fromNodes` maps the region onto a 16-unit tile, which
+    // puts the near shape well inside it and would put ink from (600, 900)
+    // tens of units outside.
+    const QRectF tileBox(QPointF(0, 0), tile.tile);
+    for (const Doc::PatternElement &el : tile.elements) {
+        const QRectF b = Curve::toPainterPath(Curve::fromCmds(el.cmds)).boundingRect();
+        QVERIFY2(tileBox.adjusted(-0.01, -0.01, 0.01, 0.01).contains(b),
+                 qPrintable(QStringLiteral("an element at %1,%2 %3 x %4 is outside the "
+                                           "%5 x %6 tile, so the region took in ink it "
+                                           "should not reach")
+                                    .arg(b.x())
+                                    .arg(b.y())
+                                    .arg(b.width())
+                                    .arg(b.height())
+                                    .arg(tile.tile.width())
+                                    .arg(tile.tile.height())));
+    }
 
     // A region with nothing in it makes nothing, and says so by returning
     // false rather than putting an empty tile in the library.
