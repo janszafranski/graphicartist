@@ -4911,17 +4911,56 @@ would be routing through the thing the group draws.
 of a twenty-node, twenty-four-connector chart and prints the figure whether it
 passes or not.
 
-### 37.7 What is not in
+### 37.7 Two stages, because the gesture has three points
 
-The two **tools**. §7.25's fourteen controls and §7.26's ten are specified in
-`spec/ui-spec.json` and the Connector flyout is already on the drawing toolbar,
-but the gestures are not wired: g. 50's three-point drag, the port-to-port drag,
-the connection-point overlay §7.26 #10 switches on, snapping to a port, and the
-Measure readout tool. The engine is reachable from `Measure::dimensionNode` and
-`Measure::connectorNode` and from nothing a person can click. That is the one
-unticked box in chapter B's `P7` checklist.
+A mouse drag has two ends and g. 50's gesture has three points, so the dimension
+tool is not one drag. The drag fixes **what is being measured**; then the tool is
+*armed* — no button down, `mouseMoveEvent` setting `lineOffset` from the signed
+perpendicular distance to the pointer, the next click placing it.
 
-Angular dimensions measure a **bearing** — the angle the span makes with the
-page's +X axis — rather than the angle between three points, because the record
-holds two pins and not three. A three-pin angular dimension is the fuller
-reading of g. 51 and is not here.
+A stage rather than a second drag because the offset is the one part of a
+dimension line a person judges **by eye against the artwork**, and they cannot do
+that while holding the button that fixed the span. The armed state is also the
+only gesture in the application that is in progress with nothing held, which has
+two consequences worth writing down: `Esc` is the only way out of it, and
+`setTool` has to clear it, because a dimension line left waiting would be
+committed by the next click under whatever tool came after.
+
+Snapping to a connection point **is** the attachment, and one function does both
+halves: `CanvasView::pinAt` answers "which port is the highlight under the
+pointer on" and "which object will this press attach to", so those two cannot
+disagree about what you are about to catch. Its reach is in screen pixels like
+every other snap in the application.
+
+The readout (`CanvasView::measureReadout`) is built from the node the gesture
+*would* make rather than formatted independently, so the number in the hint bar
+and the label that lands on the page are one string computed one way. A readout
+with its own formatting is a readout that eventually disagrees with the drawing.
+
+### 37.8 What is not in
+
+An **angular dimension measures a bearing** — the angle the span makes with the
+page's +X axis — and not the angle between three points, because the record holds
+two pins. A three-pin angular dimension is the fuller reading of g. 51 and is not
+here.
+
+A connector from an object **to itself** is refused rather than drawn: there is
+no route the search can improve, and the thing it looks like you meant is a
+dimension line.
+
+A **curved** connector carries no jumps. Jumps are legs of the route's polyline
+(§37.5) and a curve is one cubic laid over the same two ends, so there is no leg
+to put one in.
+
+There is no way to **re-pin** an existing dimension or connector by dragging its
+end: the geometry is derived, so there is nothing on it to grab, and the Node
+tool is refused on both types for the same reason. Changing what one measures
+means drawing another.
+
+The way **out** is `Convert to Curves`, which is the only command either type
+answers: it hands back the drawing of a measurement instead of the measurement,
+exactly as Release does to a blend. Nothing is converted — the commands already
+are the outline — what changes is that nothing will rebuild them again. Both
+records are cleared on the way, which is not housekeeping: a stale `Dimension`
+left on a path is a measurement that would come back to life if the type were
+ever set back.

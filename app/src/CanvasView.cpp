@@ -5,6 +5,7 @@
 #include "UiSpec.h"
 #include "doc/Brushes.h"
 #include "doc/Gallery.h"
+#include "doc/Measure.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "doc/Anim.h"
@@ -32,6 +33,10 @@
 using namespace Doc;
 
 namespace {
+
+/** Declared here and defined with §B's two tools below: the connection-point
+ *  overlay is painted long before the tools that read it are implemented. */
+QVector<int> portableIds(const Document &d);
 
 int tk(const char *name)
 {
@@ -369,6 +374,9 @@ void CanvasView::setTool(const QString &toolId)
     m_toolId = toolId;
     m_shapeId.clear();
     m_drag = Drag::None;
+    // A dimension line waiting for its third point belongs to the tool that
+    // armed it. Left behind, the next click under another tool would commit it.
+    m_dimArmed = false;
     m_nodeSel.clear(); // node selection belongs to the node tool, not to the object
 
     static const QHash<QString, Mode> direct = {
@@ -391,6 +399,8 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("crop"), Mode::Crop},
         {QStringLiteral("presentation-camera"), Mode::Camera},
         {QStringLiteral("blend"), Mode::Blend},
+        {QStringLiteral("dimension"), Mode::Dimension},
+        {QStringLiteral("connector"), Mode::Connector},
     };
 
     if (direct.contains(toolId)) {
@@ -423,6 +433,8 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Crop:
     case Mode::Camera:
     case Mode::Blend:
+    case Mode::Dimension:
+    case Mode::Connector:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Text:
@@ -1450,6 +1462,59 @@ void CanvasView::paintToolOverlay(QPainter *p)
         return;
     }
 
+    // §7.26 #10's connection points, and the live preview of both §B gestures.
+    // Chrome, so it is drawn in screen space over the artwork and never goes
+    // anywhere near the document.
+    if (m_mode == Mode::Dimension || m_mode == Mode::Connector) {
+        p->setRenderHint(QPainter::Antialiasing, true);
+        if (m_showPorts) {
+            const QPointF under = docAt(m_lastPos);
+            const Doc::Pin caught = pinAt(under);
+            for (int id : portableIds(m_editor->doc())) {
+                const QVector<QPointF> ports = Measure::ports(m_editor->doc(), id);
+                for (int i = 0; i < ports.size(); ++i) {
+                    const QPointF at = m_vp.docToScreen(ports.at(i));
+                    // The one under the pointer is drawn larger and filled,
+                    // because the overlay's job is not to list the ports but to
+                    // say which one a press would take (`pinAt`).
+                    const bool hot = caught.node == id && caught.port == i;
+                    p->setPen(QPen(Qt::white, hot ? 2.0 : 1.0));
+                    p->setBrush(hot ? QBrush(accent) : QBrush(QColor(255, 255, 255, 190)));
+                    const qreal r = hot ? 4.5 : 2.5;
+                    p->drawEllipse(at, r, r);
+                }
+            }
+        }
+        if (m_drag == Drag::DimensionSpan || m_drag == Drag::ConnectorTo) {
+            const QPointF a = m_vp.docToScreen(m_pressDoc);
+            const QPointF b = m_vp.docToScreen(m_dragDoc);
+            p->setBrush(Qt::NoBrush);
+            p->setPen(QPen(Qt::white, 3));
+            p->drawLine(a, b);
+            p->setPen(QPen(accent, 1.5, Qt::DashLine));
+            p->drawLine(a, b);
+        }
+        if (m_dimArmed) {
+            // The dimension line itself, as it would land. The real geometry
+            // rather than a sketch of it: the offset is the thing being chosen,
+            // and a preview that did not show the extension lines and the label
+            // would not show what is being decided.
+            Doc::Dimension probe = m_dimOptions;
+            probe.a = m_dimA;
+            probe.b = m_dimB;
+            probe.lineOffset = m_dimOffset;
+            const Node preview =
+                    Measure::dimensionNode(m_editor->doc(), probe, strokeStyle());
+            p->setPen(Qt::NoPen);
+            p->setBrush(accent);
+            p->setOpacity(0.75);
+            p->drawPath(m_vp.matrix().map(preview.path()));
+            p->setOpacity(1.0);
+        }
+        p->restore();
+        return;
+    }
+
     if (m_drag == Drag::Create && m_mode == Mode::Camera) {
         // Snapped to the ratio as it is dragged, because a camera that jumps to
         // a different shape when you let go is a camera you cannot aim.
@@ -1780,6 +1845,47 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
+    if (m_mode == Mode::Dimension) {
+        // g. 50's gesture has three points and a mouse drag has two, so this is
+        // two stages. The *second* press is the one that commits, which is why
+        // the armed case is tested first — otherwise the click that finishes a
+        // dimension line would start the next one.
+        if (m_dimArmed) {
+            Doc::Dimension dim = m_dimOptions;
+            dim.a = m_dimA;
+            dim.b = m_dimB;
+            dim.lineOffset = m_dimOffset;
+            m_dimArmed = false;
+            const Node made = Measure::dimensionNode(m_editor->doc(), dim, strokeStyle());
+            if (m_editor->addNode(made, QStringLiteral("Dimension")))
+                hint(QStringLiteral("Dimension — %1").arg(made.dim.label));
+            else
+                hint(QStringLiteral("Dimension — the layer is locked"));
+            update();
+            return;
+        }
+        m_dimA = pinAt(doc);
+        m_pressDoc = m_dimA.at;
+        m_dragDoc = m_dimA.at;
+        m_drag = Drag::DimensionSpan;
+        hint(QStringLiteral("Dimension — drag across what is being measured"));
+        return;
+    }
+
+    if (m_mode == Mode::Connector) {
+        // §7.26: a connector may start on blank paper, unlike a blend — a free
+        // end is a legal pin and g. 52's connectors are routinely drawn before
+        // the box at one end exists. So there is nothing to refuse here.
+        m_connFrom = pinAt(doc);
+        m_pressDoc = m_connFrom.at;
+        m_dragDoc = m_connFrom.at;
+        m_drag = Drag::ConnectorTo;
+        hint(m_connFrom.node
+                     ? QStringLiteral("Connector — drag to the object to join it to")
+                     : QStringLiteral("Connector — starting on blank paper; drag to an object"));
+        return;
+    }
+
     if (m_mode == Mode::Blend) {
         // g. 134 step 5: the drag starts on an object and ends on one. A press
         // on empty paper is not the start of a blend, so it says so rather
@@ -2065,6 +2171,33 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     if (onPointerMoved)
         onPointerMoved(pos.toPoint());
 
+    // g. 50's third point. No button is down — the span was fixed by the drag
+    // that has already been let go — so this is deliberately ahead of the drag
+    // switch rather than a case in it. The offset is the signed perpendicular
+    // distance from the span to the pointer, which is what makes dragging the
+    // pointer to the other side of the object put the dimension line there.
+    if (m_dimArmed && m_drag == Drag::None) {
+        Doc::Dimension probe = m_dimOptions;
+        probe.a = m_dimA;
+        probe.b = m_dimB;
+        QPointF from, to;
+        Node measured;
+        measured.type = NodeType::Dimension;
+        measured.dim = probe;
+        Measure::span(m_editor->doc(), measured, &from, &to);
+        const QPointF along = to - from;
+        const qreal len = std::hypot(along.x(), along.y());
+        if (len > 1e-6) {
+            const QPointF unit = along / len;
+            const QPointF normal(-unit.y(), unit.x());
+            m_dimOffset = QPointF::dotProduct(doc - from, normal);
+        }
+        hint(QStringLiteral("Dimension — %1; click to place, Esc to give up")
+                     .arg(measureReadout()));
+        update();
+        return;
+    }
+
     switch (m_drag) {
     case Drag::Panning: {
         m_autoFit = AutoFit::None;
@@ -2115,6 +2248,17 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     case Drag::Marquee:
     case Drag::ZoomMarquee:
     case Drag::BlendTo:
+        update();
+        return;
+
+    case Drag::DimensionSpan:
+    case Drag::ConnectorTo:
+        // The end of the gesture snaps to a connection point the same way the
+        // start did, so what the highlight under the pointer says is what the
+        // release will attach to.
+        m_dragDoc = pinAt(doc).at;
+        if (m_mode == Mode::Dimension)
+            hint(QStringLiteral("Dimension — %1").arg(measureReadout()));
         update();
         return;
 
@@ -2501,6 +2645,56 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         if (onResized)
             onResized();
         break;
+
+    case Drag::DimensionSpan: {
+        m_dimB = pinAt(docAt(pos));
+        const QPointF a = m_dimA.at;
+        const QPointF b = m_dimB.at;
+        if (std::hypot(b.x() - a.x(), b.y() - a.y()) < 2) {
+            // A click rather than a drag. Nothing is being measured, and
+            // arming the offset stage on a zero-length span would leave the
+            // tool waiting for a click that cannot produce anything.
+            hint(QStringLiteral("Dimension — drag across what is being measured"));
+            break;
+        }
+        m_dimArmed = true;
+        m_dimOffset = m_dimOptions.lineOffset;
+        hint(QStringLiteral("Dimension — %1; move to set the offset, click to place, Esc to "
+                            "give up")
+                     .arg(measureReadout()));
+        break;
+    }
+
+    case Drag::ConnectorTo: {
+        Doc::Connector conn = m_connOptions;
+        conn.from = m_connFrom;
+        conn.to = pinAt(docAt(pos));
+        m_connFrom = Doc::Pin();
+        const QPointF a = conn.from.at;
+        const QPointF b = conn.to.at;
+        if (std::hypot(b.x() - a.x(), b.y() - a.y()) < 2) {
+            hint(QStringLiteral("Connector — drag from one connection point to another"));
+            break;
+        }
+        if (conn.from.node && conn.from.node == conn.to.node) {
+            // Both ends on one object. Refused rather than drawn: a connector
+            // from a box to itself has no route the search can improve, and the
+            // thing it looks like you meant is a dimension line.
+            hint(QStringLiteral("Connector — the two ends have to be on different objects"));
+            break;
+        }
+        const Node made = Measure::connectorNode(m_editor->doc(), conn, strokeStyle());
+        if (m_editor->addNode(made, QStringLiteral("Connector"))) {
+            hint(conn.from.node && conn.to.node
+                         ? QStringLiteral("Connector — %1, attached at both ends")
+                                   .arg(Doc::connKindName(conn.kind))
+                         : QStringLiteral("Connector — %1, with a free end")
+                                   .arg(Doc::connKindName(conn.kind)));
+        } else {
+            hint(QStringLiteral("Connector — the layer is locked"));
+        }
+        break;
+    }
 
     case Drag::BlendTo: {
         const int to = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
@@ -2893,6 +3087,15 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         setCursor(Qt::OpenHandCursor);
         return;
     case Qt::Key_Escape:
+        // A dimension line waiting for its third point, first: it is the only
+        // gesture in the application that is in progress with no button down,
+        // so Esc is the only way out of it.
+        if (m_dimArmed) {
+            m_dimArmed = false;
+            hint(QStringLiteral("Dimension — gave up on that one"));
+            update();
+            return;
+        }
         if (m_penActive) {
             m_pen = Curve::Sub();
             m_penActive = false;
@@ -3000,6 +3203,13 @@ void CanvasView::resizeEvent(QResizeEvent *e)
 
 void CanvasView::updateCursorShape(QPointF pos)
 {
+    if (m_mode == Mode::Dimension || m_mode == Mode::Connector) {
+        // The cursor is what says a press will *attach* rather than land on
+        // bare paper — the same job the Blend cursor does below, and the only
+        // thing on screen that distinguishes the two outcomes before you press.
+        setCursor(pinAt(docAt(pos)).node ? Qt::DragLinkCursor : Qt::CrossCursor);
+        return;
+    }
     if (m_mode == Mode::Blend) {
         // g. 134 step 4: "hover over the object to display the Blend cursor".
         // The change of cursor is the only thing that says the tool needs an
@@ -3269,6 +3479,89 @@ void CanvasView::nodeClean(qreal percent)
     });
     m_nodeSel.clear();
     hint(QStringLiteral("Clean Curves — %1 nodes to %2").arg(before).arg(nodeCount()));
+}
+
+// ------------------------------------------- §B's two drawing tools ---
+
+void CanvasView::setShowConnectionPoints(bool on)
+{
+    if (m_showPorts == on)
+        return;
+    m_showPorts = on;
+    update();
+}
+
+namespace {
+
+/** Every object a connection point could belong to, on the page being edited:
+ *  the top-level, visible, unlocked ones.
+ *
+ *  Top-level, because that is the level a flowchart is drawn at and the level
+ *  hit-testing answers at — offering the members of a group as separate targets
+ *  would let a connector attach to something you cannot select. Derived objects
+ *  are left out because they are not legal targets (FORMATS §37.1). */
+QVector<int> portableIds(const Document &d)
+{
+    QVector<int> out;
+    const Page *page = d.page();
+    if (!page)
+        return out;
+    for (const Layer &l : page->layers) {
+        if (!l.visible)
+            continue;
+        for (const Node &n : l.children) {
+            if (n.visible && !n.locked && !Doc::isDerived(n.type))
+                out.push_back(n.id);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+Doc::Pin CanvasView::pinAt(QPointF docPoint) const
+{
+    Doc::Pin pin;
+    pin.at = docPoint;
+    const Document &d = m_editor->doc();
+    // The snap radius is in *screen* pixels, like every other snap in the
+    // application, so a connection point is as easy to catch at 25% as at 400%.
+    const qreal reach = qMax(4.0, d.snap.radius) / qMax(0.01, m_vp.zoom);
+    qreal best = reach;
+    for (int id : portableIds(d)) {
+        const QVector<QPointF> ports = Measure::ports(d, id);
+        for (int i = 0; i < ports.size(); ++i) {
+            const QPointF v = ports.at(i) - docPoint;
+            const qreal dist = std::hypot(v.x(), v.y());
+            if (dist > best)
+                continue;
+            best = dist;
+            pin.node = id;
+            pin.port = i;
+            pin.at = ports.at(i);
+        }
+    }
+    return pin;
+}
+
+QString CanvasView::measureReadout() const
+{
+    if (m_mode != Mode::Dimension)
+        return QString();
+    if (m_drag != Drag::DimensionSpan && !m_dimArmed)
+        return QString();
+    // Built from the node the gesture would make, so the readout and the label
+    // that lands on the page are the same string computed the same way. A
+    // readout with its own formatting is a readout that disagrees.
+    // The first point is the same in both stages — the press fixed it. Only the
+    // second end and the offset differ: while the span is being dragged the far
+    // end is wherever the pointer is, and the offset is not being chosen yet.
+    Doc::Dimension dim = m_dimOptions;
+    dim.a = m_dimA;
+    dim.b = m_dimArmed ? m_dimB : Doc::Pin{0, -1, m_dragDoc};
+    dim.lineOffset = m_dimArmed ? m_dimOffset : m_dimOptions.lineOffset;
+    Node n = Measure::dimensionNode(m_editor->doc(), dim, strokeStyle());
+    return n.dim.label;
 }
 
 int CanvasView::floodAt(QPointF docPoint)

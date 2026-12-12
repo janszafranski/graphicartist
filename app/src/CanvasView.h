@@ -391,6 +391,48 @@ public:
      *  only caller that should have to know where the pointer was. */
     int floodAt(QPointF docPoint);
 
+    // ----------------------------------------- §B's two drawing tools ---
+
+    /** §7.25's and §7.26's settings, held the way the Flood tool's are and for
+     *  the same reason: they decide what the *next* gesture will make, and what
+     *  it makes is an ordinary object from the moment it exists. The two
+     *  records' pins are ignored here — the gesture supplies those. */
+    void setDimensionOptions(const Doc::Dimension &o) { m_dimOptions = o; }
+    Doc::Dimension dimensionOptions() const { return m_dimOptions; }
+    void setConnectorOptions(const Doc::Connector &o) { m_connOptions = o; }
+    Doc::Connector connectorOptions() const { return m_connOptions; }
+
+    /** §7.26 #10: whether the connection-point overlay is drawn. Only ever
+     *  visible under the two tools that can use one — a page of boxes covered
+     *  in dots under the Pointer would be chrome nobody asked for. */
+    void setShowConnectionPoints(bool on);
+    bool showConnectionPoints() const { return m_showPorts; }
+
+    /** The pin a press at @a docPoint means: the connection point within reach
+     *  of it, or a free pin at the point itself.
+     *
+     *  This is the whole of "snapping to connection points" — a port inside the
+     *  snap radius wins over the bare coordinate, and the pin that comes back
+     *  carries the *object*, so the thing it is attached to is decided by the
+     *  same reach that drew the highlight under the pointer. Public so the two
+     *  tools can be driven without manufacturing a mouse event. */
+    Doc::Pin pinAt(QPointF docPoint) const;
+
+    /** The dimension line's second stage, g. 50's third point: after the span
+     *  drag is let go the tool is *armed*, the pointer sets the offset live, and
+     *  the next click commits. True while that is going on. Esc gives up.
+     *
+     *  A stage rather than a drag because the guide's gesture has three points
+     *  and a mouse has two ends — and because the offset is the one part of a
+     *  dimension line a person adjusts by eye against the artwork, which they
+     *  cannot do while holding the button that fixed the span. */
+    bool dimensionArmed() const { return m_dimArmed; }
+
+    /** What a dimension gesture in progress currently measures, written as its
+     *  label would be — §7.25's live readout, and what the scope's "measure
+     *  readout" asks for. Empty when no gesture is in progress. */
+    QString measureReadout() const;
+
     /** §7.13 #9's Clean Curves. The flood's Feature Size *is* the tolerance, so
      *  the button has no second dial — and the command underneath it is the
      *  Node tool's own `nodeClean`, not a second simplifier. */
@@ -480,7 +522,7 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend, Brush, Flood
+        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector
     };
     enum class Drag {
         None,
@@ -517,7 +559,15 @@ private:
          *  its eight handles. One undo entry per gesture, for the same reason
          *  and by the same means as GuideMove. */
         OverlayMove,
-        OverlayScale
+        OverlayScale,
+        /** §7.25: g. 50's first stage — the drag that says *what is being
+         *  measured*. The offset the dimension line is drawn at is the second
+         *  stage and is not a drag at all (see `m_dimArmed`). */
+        DimensionSpan,
+        /** §7.26: from the connection point under the press to the one under
+         *  the release. Structurally §7.21's BlendTo, and deliberately so —
+         *  "drag from one object to another" is one gesture with two readings. */
+        ConnectorTo
     };
 
 
@@ -678,6 +728,15 @@ private:
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
     Flood::Options m_flood;  // the Flood tool's settings; see setFloodOptions
     int m_blendFrom = 0;     // the object a blend drag started on
+
+    // §B. The two records hold everything but the pins; the gesture holds those.
+    Doc::Dimension m_dimOptions;
+    Doc::Connector m_connOptions;
+    bool m_showPorts = true;  // §7.26 #10
+    Doc::Pin m_connFrom;      // the connection point a connector drag started at
+    Doc::Pin m_dimA, m_dimB;  // the span of the dimension being placed
+    bool m_dimArmed = false;  // the offset stage is running — see dimensionArmed()
+    qreal m_dimOffset = 0;    // the offset the pointer is currently proposing
     int m_warpNode = 0;      // §H: the object whose warp is being dragged
     int m_warpIndex = -1;    // which control point, or 0 for the orbit grip
     QPointF m_warpFrom;      // the angles the orbit drag started from

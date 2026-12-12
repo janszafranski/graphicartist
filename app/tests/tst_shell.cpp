@@ -59,6 +59,7 @@
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Styles.h"
+#include "doc/Measure.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
 #include "io/AnimExport.h"
@@ -369,6 +370,9 @@ private slots:
     void aTextSelectionIsFormattedOnItsOwn();
     void textRidesAPresetPathFromTheRow();
     void theCharacterDialogAndEditTextWindowAreWired();
+    void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
+    void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
+    void everyControlOnTheDimensionAndConnectorRowsIsWired();
     void theFrameRowsColumnsAndInsetReachTheFrame();
 
     // Pictures and raster — §G.
@@ -12413,6 +12417,263 @@ void ShellTest::theExportDialogMeasuresWhatItThenWrites()
     raster.format = PictureExport::Format::Png;
     QVERIFY(m_w->exportPictureTo(twin, raster));
     keep(twin, QStringLiteral("72-page.png"));
+}
+
+// ------------------------------------------- §B's two drawing tools (§7.25) ---
+
+// g. 50's gesture, end to end, through real mouse events: the three points a
+// dimension line is placed with, the connection point the first of them
+// snapped to, and the number that lands on the page.
+//
+// Real events rather than `Measure::dimensionNode`, because the engine's own
+// case already covers the arithmetic. What this asks is whether the tool
+// *exists* — whether there is a way in from the window — and that is exactly
+// the question the engine case cannot answer and the one the unticked parity
+// box was about.
+void ShellTest::theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    // A box to measure. 200 × 120 document pixels at 1:1 in millimetres, so
+    // its width is 52.92mm and the label is arithmetic anybody can check.
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(200, 300)), screenFor(QPointF(400, 420)));
+    const int boxId = Doc::allIds(ed->doc()).value(0);
+    QVERIFY(boxId);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("dimension")));
+    qApp->processEvents();
+
+    // Step one and two: drag across the box. Deliberately started and finished
+    // a few pixels *off* the two edge midpoints, so that what is measured is
+    // the snap to the connection points and not a pair of coordinates that
+    // happened to be right.
+    drag(canvas, screenFor(QPointF(196, 357)), screenFor(QPointF(404, 363)));
+    qApp->processEvents();
+
+    // The span is fixed and nothing is on the page yet: the tool is waiting for
+    // its third point, which is the stage g. 50 describes and the one stage
+    // that is not a drag.
+    QVERIFY2(canvas->dimensionArmed(), "the drag should arm the offset stage");
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    QVERIFY2(!canvas->measureReadout().isEmpty(), "the readout should be live while armed");
+
+    // Step three: move to set the offset, then click to place.
+    QTest::mouseMove(canvas, screenFor(QPointF(300, 250)).toPoint());
+    qApp->processEvents();
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(300, 250)).toPoint());
+    qApp->processEvents();
+    QVERIFY2(!canvas->dimensionArmed(), "the click should have placed it");
+
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 2);
+    const int dimId = ids.value(1);
+    const Doc::Node *dim = Doc::find(ed->doc(), dimId);
+    QVERIFY(dim);
+    QCOMPARE(dim->type, Doc::NodeType::Dimension);
+    QVERIFY2(!dim->cmds.isEmpty(), "a placed dimension line has to have been drawn");
+
+    // Both ends caught the box, and caught its *edge midpoints* — ports 3 and
+    // 1 — which is what the snap is for.
+    QCOMPARE(dim->dim.a.node, boxId);
+    QCOMPARE(dim->dim.b.node, boxId);
+    const QSet<int> ports = {dim->dim.a.port, dim->dim.b.port};
+    QVERIFY2(ports == QSet<int>({1, 3}),
+             qPrintable(QStringLiteral("caught ports %1 and %2, expected the left and right "
+                                       "edge midpoints")
+                                .arg(dim->dim.a.port)
+                                .arg(dim->dim.b.port)));
+    // The label says what the box measures. Computed from the box rather than
+    // written down: `screenFor` rounds to whole screen pixels, so a 200px drag
+    // draws something very close to 200px and not exactly it — the neighbouring
+    // shape cases allow for the same thing with `tol()`. A hard-coded string
+    // here would be asserting the rounding and not the measurement.
+    const qreal width = Doc::worldBounds(ed->doc(), boxId).width();
+    const QString want = QStringLiteral("%1mm").arg(Geom::toUnit(width, Geom::Unit::Mm), 0, 'f', 2);
+    QCOMPARE(dim->dim.label, want);
+    QVERIFY2(qAbs(width - 200) < 1,
+             qPrintable(QStringLiteral("the drag drew a %1px box, so the fixture is wrong")
+                                .arg(width)));
+
+    // The offset put the line above the box, where the pointer was.
+    QVERIFY2(dim->path().boundingRect().center().y() < 300,
+             "the third point should have put the line above the box");
+
+    // And now the acceptance criterion, through the window: drag the box with
+    // the Pointer and the label follows it. Nothing in this sequence tells the
+    // dimension line anything.
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({boxId});
+    qApp->processEvents();
+    drag(canvas, screenFor(QPointF(300, 360)), screenFor(QPointF(500, 360)));
+    qApp->processEvents();
+    const Doc::Node *moved = Doc::find(ed->doc(), dimId);
+    QVERIFY(moved);
+    QCOMPARE(moved->dim.label, want); // a move does not resize, so the number holds
+    QVERIFY2(moved->path().boundingRect().center().x() > dim->path().boundingRect().center().x(),
+             "the dimension line should have travelled with the box");
+
+    // Widen the box and the number changes, with no second gesture.
+    ed->setSelection({boxId});
+    ed->setPlacementSize(400, 120, Editor::Anchor::TopLeft, false, false);
+    qApp->processEvents();
+    const Doc::Node *wider = Doc::find(ed->doc(), dimId);
+    QVERIFY(wider);
+    QVERIFY2(wider->dim.label == QStringLiteral("105.83mm"),
+             qPrintable(QStringLiteral("after doubling the box the label said \"%1\", expected "
+                                       "\"105.83mm\"")
+                                .arg(wider->dim.label)));
+
+    // Esc gives up a half-placed one rather than leaving the tool waiting. What
+    // the count has to say is that the abandoned gesture left *nothing* behind,
+    // so it is taken before the drag and compared against itself — a literal
+    // here is a number that has to be re-derived every time the fixture above
+    // gains a shape, and gets it wrong when nobody does.
+    const int onThePage = Doc::allIds(ed->doc()).size();
+    QVERIFY(m_w->selectTool(QStringLiteral("dimension")));
+    drag(canvas, screenFor(QPointF(150, 600)), screenFor(QPointF(450, 600)));
+    QVERIFY(canvas->dimensionArmed());
+    QTest::keyClick(canvas, Qt::Key_Escape);
+    qApp->processEvents();
+    QVERIFY2(!canvas->dimensionArmed(), "Esc should give up the offset stage");
+    QCOMPARE(Doc::allIds(ed->doc()).size(), onThePage);
+
+    shot(m_w, QStringLiteral("50-dimension-line"));
+}
+
+// §7.26's gesture: a connector dragged from one object's connection point to
+// another's, and then the boxes moved out from under it.
+void ShellTest::theConnectorToolJoinsTwoObjectsAndTheyStayJoined()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(80, 200)), screenFor(QPointF(240, 290)));
+    drag(canvas, screenFor(QPointF(480, 200)), screenFor(QPointF(640, 290)));
+    const QVector<int> boxes = Doc::allIds(ed->doc());
+    QCOMPARE(boxes.size(), 2);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("connector")));
+    qApp->processEvents();
+    // Off the two facing edge midpoints by a few pixels again, so the snap is
+    // what attaches it.
+    drag(canvas, screenFor(QPointF(243, 248)), screenFor(QPointF(477, 243)));
+    qApp->processEvents();
+
+    const QVector<int> all = Doc::allIds(ed->doc());
+    QCOMPARE(all.size(), 3);
+    const int linkId = all.value(2);
+    const Doc::Node *link = Doc::find(ed->doc(), linkId);
+    QVERIFY(link);
+    QCOMPARE(link->type, Doc::NodeType::Connector);
+    QCOMPARE(link->conn.from.node, boxes.value(0));
+    QCOMPARE(link->conn.to.node, boxes.value(1));
+    QVERIFY2(!link->cmds.isEmpty(), "a connector has to have been drawn");
+
+    /** Both ends of the route, checked against the two boxes' own connection
+     *  points — the same definition of "attached" the engine case uses. */
+    const auto attached = [&] {
+        const Doc::Node *c = Doc::find(ed->doc(), linkId);
+        if (!c)
+            return false;
+        const QVector<QPointF> r = Measure::route(ed->doc(), *c);
+        if (r.size() < 2)
+            return false;
+        const auto sits = [](QPointF at, const QVector<QPointF> &on) {
+            for (QPointF p : on) {
+                if (QLineF(p, at).length() < 0.01)
+                    return true;
+            }
+            return false;
+        };
+        return sits(r.first(), Measure::ports(ed->doc(), c->conn.from.node))
+                && sits(r.last(), Measure::ports(ed->doc(), c->conn.to.node));
+    };
+    QVERIFY2(attached(), "the connector should start out attached at both ends");
+
+    // Drag the right-hand box up and left, past the other one, through the
+    // window. The connector has to still be on both of them — and the route
+    // has to have *changed*, since the faces that now point at each other are
+    // not the ones that did.
+    const QVector<QPointF> before = Measure::route(ed->doc(), *Doc::find(ed->doc(), linkId));
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({boxes.value(1)});
+    qApp->processEvents();
+    drag(canvas, screenFor(QPointF(560, 245)), screenFor(QPointF(160, 560)));
+    qApp->processEvents();
+    QVERIFY2(attached(), "the connector came off its boxes when one was dragged");
+    const QVector<QPointF> after = Measure::route(ed->doc(), *Doc::find(ed->doc(), linkId));
+    QVERIFY2(before != after, "the route should have been recomputed, not remembered");
+
+    // Undo puts it back, route and all.
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY2(attached(), "undoing the move should leave it attached");
+
+    shot(m_w, QStringLiteral("52-connector"));
+}
+
+// Every control on §7.25's and §7.26's rows is either connected to something or
+// named here. The same measurement the two text rows get, and for the same
+// reason: a control nobody wired is a widget that quietly does nothing, and a
+// hand-kept list of wired labels cannot tell one of those from a lookup that
+// failed on a character.
+void ShellTest::everyControlOnTheDimensionAndConnectorRowsIsWired()
+{
+    reset();
+    const auto inertUnder = [this](const QString &tool) {
+        m_w->selectTool(tool);
+        qApp->processEvents();
+        QStringList inert = m_w->contextToolbar()->controlLabels();
+        for (const QString &claimed : m_w->contextToolbar()->claimedLabels())
+            inert.removeAll(claimed);
+        inert.sort();
+        return inert;
+    };
+
+    QCOMPARE(inertUnder(QStringLiteral("dimension")), QStringList());
+    QCOMPARE(inertUnder(QStringLiteral("connector")), QStringList());
+
+    // And the rows actually drive the records, rather than being connected to
+    // something that is not the tool. One control from each row, chosen because
+    // both change what the *next* gesture makes rather than the selection.
+    CanvasView *canvas = m_w->canvas();
+    m_w->selectTool(QStringLiteral("dimension"));
+    qApp->processEvents();
+    auto *vertical = qobject_cast<QAbstractButton *>(m_w->contextToolbar()->control(
+            QStringLiteral("Sub-tool"), QStringLiteral("vertical")));
+    QVERIFY2(vertical, "the Sub-tool radio should have a Vertical member");
+    vertical->click();
+    qApp->processEvents();
+    QCOMPARE(int(canvas->dimensionOptions().kind), int(Doc::DimKind::Vertical));
+
+    m_w->selectTool(QStringLiteral("connector"));
+    qApp->processEvents();
+    auto *straight = qobject_cast<QAbstractButton *>(m_w->contextToolbar()->control(
+            QStringLiteral("Connector Type"), QStringLiteral("straight")));
+    QVERIFY2(straight, "the Connector Type radio should have a Straight member");
+    straight->click();
+    qApp->processEvents();
+    QCOMPARE(int(canvas->connectorOptions().kind), int(Doc::ConnKind::Straight));
+
+    // §7.26 #10's overlay is the one control on either row that is about what
+    // is on screen rather than what the next connector will be.
+    auto *show = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Show connection points")));
+    QVERIFY(show);
+    QVERIFY2(canvas->showConnectionPoints(), "the spec's default for #10 is on");
+    show->setChecked(false);
+    qApp->processEvents();
+    QVERIFY2(!canvas->showConnectionPoints(), "the toggle should reach the canvas");
+    show->setChecked(true);
+
+    shot(m_w, QStringLiteral("51-dimension-row"));
 }
 
 QTEST_MAIN(ShellTest)

@@ -14945,6 +14945,29 @@ void EngineTest::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline
     if (openedDim && openedDim->dim.label.isEmpty())
         failures << QStringLiteral("the dimension opened with no label");
 
+    // `Convert to Curves` is the way out, and the only command either type
+    // answers: the outline stays exactly as it was and stops being rebuilt.
+    Document baked = ed.doc();
+    Node *toBake = find(baked, dn.id);
+    const QVector<PathCmd> was = toBake->cmds;
+    if (!Curve::toCurves(toBake)) {
+        failures << QStringLiteral("Convert to Curves refused a dimension line");
+    } else {
+        if (toBake->type != NodeType::Path)
+            failures << QStringLiteral("a baked dimension is not a path");
+        if (toBake->cmds != was)
+            failures << QStringLiteral("baking changed the artwork it was handing back");
+        if (!(toBake->dim == Dimension()))
+            failures << QStringLiteral("a baked dimension kept its record");
+        // And nothing rebuilds it: the measurement is over, so moving the
+        // object it used to measure leaves the drawing alone.
+        Node *box = find(baked, other.id);
+        box->t = Geom::translate(0, 250);
+        Measure::refresh(&baked);
+        if (find(baked, dn.id)->cmds != was)
+            failures << QStringLiteral("a baked dimension was still being refreshed");
+    }
+
     // And the two export writers that have their own node switch take them
     // without a case of their own, because by the time either sees one it is a
     // filled path. Measured, since "it needed no change" is exactly the kind of

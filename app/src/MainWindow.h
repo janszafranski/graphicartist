@@ -608,6 +608,16 @@ private:
     void wireFloodRow(const QString &rowTool);
     void syncFloodRow();
 
+    /** §7.25's and §7.26's rows. Both edit the *tool's* settings and nothing in
+     *  the document, like the Flood row and for the same reason: a dimension
+     *  line and a connector are made by a gesture, and these decide what that
+     *  gesture will make. The exception is Drawing Scale, §7.25 #14, which is a
+     *  document property and opens the same dialog the Tools menu does. */
+    void wireDimensionRow(const QString &rowTool);
+    void syncDimensionRow();
+    void wireConnectorRow(const QString &rowTool);
+    void syncConnectorRow();
+
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen
      *  whenever a blend is selected, whatever tool that is. */

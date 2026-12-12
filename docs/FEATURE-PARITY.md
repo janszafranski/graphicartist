@@ -230,15 +230,50 @@ Scale is deliberately **not** here: it is chapter A's box and already ticked.
       `::aConnectorGoesRoundAShapeRatherThanThroughIt` (both directions of
       §7.26 #2, so the toggle is measured and not just the good case) and
       `::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline`
-- [ ] The two tools on the Drawing toolbar, their context rows, and the Measure
-      readout `P7` — §7.25's fourteen controls and §7.26's ten are already
-      specified at `spec/ui-spec.json`, and the Connector flyout with its two
-      members is already on the drawing toolbar. What is not yet wired is the
-      **gestures**: g. 50's three-point drag that places a dimension line, the
-      drag from one connection point to another, the connection-point overlay
-      §7.26 #10 switches on, snapping to a port, and the Measure readout tool.
-      The engine above is reachable from `Measure::dimensionNode` and
-      `Measure::connectorNode` and from nothing a person can click
+- [x] The two tools on the Drawing toolbar, their context rows, snapping to a
+      connection point, and the measure readout `P7` — the Connector flyout's
+      two members are live, and §7.25's fourteen controls and §7.26's ten are
+      all connected, which is **measured** rather than asserted:
+      `ShellTest::everyControlOnTheDimensionAndConnectorRowsIsWired` subtracts
+      the labels the wiring actually looked up from the labels the rows actually
+      built and requires nothing left over, the same way the two text rows are
+      held (JAN-131). A hand-kept list of wired controls cannot tell a control
+      nobody connected from one whose lookup failed on a character, which is how
+      a UTF-8 label asked for as Latin-1 once hid.
+      **g. 50's gesture has three points and a mouse drag has two**, so the
+      dimension tool is two stages: the drag fixes what is being measured, and
+      then the tool is *armed* — no button down, the pointer setting the offset
+      against the artwork, the next click placing it, `Esc` giving up. A stage
+      rather than a second drag because the offset is the one part of a
+      dimension line a person judges by eye, which they cannot do while holding
+      the button that fixed the span. That armed state is also the only gesture
+      in the application that is in progress with nothing held, so `Esc` is the
+      only way out and changing tool abandons it — a dimension line left waiting
+      would be committed by the next click under another tool.
+      **Snapping to a connection point is the attachment**: one function,
+      `CanvasView::pinAt`, answers both "what does the highlight under the
+      pointer say" and "what will the press attach to", so those two cannot
+      disagree. Its radius is in screen pixels like every other snap, so a port
+      is as easy to catch at 25% as at 400%, and the pin it returns carries the
+      *object* — which is why the shell cases start and finish their drags a few
+      pixels **off** the edge midpoints rather than on them. The cursor is the
+      only thing on screen that distinguishes attaching from landing on bare
+      paper before you press, so it changes, as §7.21's does.
+      The **measure readout** is `CanvasView::measureReadout`, and it is built
+      from the node the gesture would make rather than formatted on its own: the
+      readout in the hint bar and the label that lands on the page are the same
+      string computed the same way, because a readout with its own formatting is
+      a readout that eventually disagrees with the drawing. It is live through
+      both stages. §7.25 #14's Drawing Scale needed no wiring at all — it is the
+      same action §7.1 #2 already carries, and one lookup serves both rows.
+      Evidence is
+      `ShellTest::theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight`
+      (all three steps through real `QMouseEvent`s, the ports the snap caught,
+      `Esc`, and then the acceptance criterion *through the window* — the box
+      dragged with the Pointer and the label following it) and
+      `::theConnectorToolJoinsTwoObjectsAndTheyStayJoined` (a box dragged past
+      its neighbour, with the route required to have **changed**, since the
+      faces that now point at each other are not the ones that did)
 
 ## C. Lines, curves and shapes `P2`
 

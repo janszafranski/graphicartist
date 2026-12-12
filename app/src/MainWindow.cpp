@@ -5011,6 +5011,12 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     wireFloodRow(rowTool);
     syncFloodRow(); // the row opens showing what the next click will do
 
+    // --- §B's two rows (§7.25, §7.26) ---
+    wireDimensionRow(rowTool);
+    syncDimensionRow();
+    wireConnectorRow(rowTool);
+    syncConnectorRow();
+
     // --- §7.21's Blend row, and §8's Blend group overlay ---
     wireBlendRow();
 
@@ -5510,6 +5516,345 @@ void MainWindow::syncFloodRow()
     if (auto *select = qobject_cast<QAbstractButton *>(
                 bar->control(QStringLiteral("Select on Create"))))
         select->setChecked(o.selectOnCreate);
+    m_syncingRow = false;
+}
+
+// ------------------------------------------- §B's two rows (§7.25, §7.26) ---
+
+namespace {
+
+/** A `spin` the spec may have built as either box. The Values cell decides
+ *  which — "0–20 px" is whole pixels and "length" is not — and a row that
+ *  guessed would silently fail to wire half its own controls. */
+void onSpin(QObject *ctx, ContextBar *bar, const char *label,
+            const std::function<void(qreal)> &run)
+{
+    QWidget *w = bar->control(QString::fromUtf8(label));
+    if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+        QObject::connect(d, &QDoubleSpinBox::valueChanged, ctx, [run](double v) { run(v); });
+        return;
+    }
+    if (auto *i = qobject_cast<QSpinBox *>(w))
+        QObject::connect(i, &QSpinBox::valueChanged, ctx, [run](int v) { run(v); });
+}
+
+void setSpin(ContextBar *bar, const char *label, qreal value, const QString &suffix = QString())
+{
+    QWidget *w = bar->control(QString::fromUtf8(label));
+    if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+        if (!suffix.isEmpty())
+            d->setSuffix(QStringLiteral(" ") + suffix);
+        d->setValue(qBound(d->minimum(), value, d->maximum()));
+        return;
+    }
+    if (auto *i = qobject_cast<QSpinBox *>(w)) {
+        if (!suffix.isEmpty())
+            i->setSuffix(QStringLiteral(" ") + suffix);
+        i->setValue(qBound(i->minimum(), qRound(value), i->maximum()));
+    }
+}
+
+/** Fill @a drop with @a items, keeping @a at selected, without the change
+ *  signals the refill would otherwise fire as its own edits. */
+void refill(QComboBox *drop, const QStringList &items, int at)
+{
+    const QSignalBlocker quiet(drop);
+    drop->clear();
+    drop->addItems(items);
+    drop->setCurrentIndex(qBound(0, at, items.size() - 1));
+}
+
+/** The nine arrowheads §7.25 #11 offers and the thirteen §7.26 #5 and #6 do:
+ *  one list, built from `Doc::allArrows` so the row cannot name a head the
+ *  engine does not have. */
+QStringList arrowNames()
+{
+    QStringList out;
+    for (Doc::Arrow a : Doc::allArrows())
+        out << Doc::arrowName(a);
+    return out;
+}
+
+} // namespace
+
+void MainWindow::wireDimensionRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("dimension"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    // Like the Flood row: every control edits the *tool's* record and nothing
+    // in the document, because a dimension line is made by a gesture and these
+    // decide what the next one will say. §7.25 #12–#14 are not here — Line
+    // Colour, Line Width and Drawing Scale are wired once for every row that
+    // declares them (wireContextToolbar).
+    const auto edit = [this, canvas](const std::function<void(Doc::Dimension &)> &fn) {
+        if (m_syncingRow)
+            return;
+        Doc::Dimension next = canvas->dimensionOptions();
+        fn(next);
+        canvas->setDimensionOptions(next);
+    };
+
+    // #1 Sub-tool. One toggle per kind, matched by the spec member against the
+    // engine's own name for it, so the five buttons cannot drift from the five
+    // values `Doc::allDimKinds` has.
+    for (Doc::DimKind kind : Doc::allDimKinds()) {
+        const QString name = Doc::dimKindName(kind);
+        auto *b = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Sub-tool"), name));
+        if (!b)
+            continue;
+        connect(b, &QAbstractButton::clicked, this, [edit, kind, this, name] {
+            edit([kind](Doc::Dimension &o) { o.kind = kind; });
+            setHint(tr("Dimension — %1").arg(name));
+        });
+    }
+
+    // #2 Units. The document's own unit first, as the default the spec states,
+    // then the five. Row 0 is "follow the document" and is a flag rather than a
+    // unit, which is why it is an entry and not a sentinel value.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Units")))) {
+        connect(drop, &QComboBox::currentIndexChanged, this, [edit](int at) {
+            edit([at](Doc::Dimension &o) {
+                o.useDocUnit = at <= 0;
+                if (at > 0)
+                    o.unit = Geom::Unit(at - 1);
+            });
+        });
+    }
+
+    onSpin(this, bar, "Precision",
+           [edit](qreal v) { edit([v](Doc::Dimension &o) { o.precision = qRound(v); }); });
+    if (auto *tgl = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Show units")))) {
+        connect(tgl, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Doc::Dimension &o) { o.showUnits = on; });
+        });
+    }
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Prefix")))) {
+        connect(field, &QLineEdit::textChanged, this, [edit](const QString &t) {
+            edit([t](Doc::Dimension &o) { o.prefix = t; });
+        });
+    }
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Suffix")))) {
+        connect(field, &QLineEdit::textChanged, this, [edit](const QString &t) {
+            edit([t](Doc::Dimension &o) { o.suffix = t; });
+        });
+    }
+
+    // #7 Label position. Matched on the spec's own first word, so "Centre
+    // (break the line)" reads as Centre without the parenthesis having to be
+    // repeated here.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Label position")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            Doc::DimLabelPos pos = Doc::DimLabelPos::Above;
+            if (name.startsWith(QStringLiteral("Centre"), Qt::CaseInsensitive))
+                pos = Doc::DimLabelPos::Centre;
+            else if (name.startsWith(QStringLiteral("Below"), Qt::CaseInsensitive))
+                pos = Doc::DimLabelPos::Below;
+            edit([pos](Doc::Dimension &o) { o.labelPos = pos; });
+        });
+    }
+    onSpin(this, bar, "Label size",
+           [edit](qreal v) { edit([v](Doc::Dimension &o) { o.labelSize = v; }); });
+
+    // #9 and #10 are lengths, so the field is in the document's unit and the
+    // record is in document pixels — a conversion, like Line Width's points.
+    const auto lengthIn = [this](qreal shown) {
+        return Geom::fromUnit(shown, m_editor->doc().units);
+    };
+    onSpin(this, bar, "Extension offset", [edit, lengthIn](qreal v) {
+        edit([v, lengthIn](Doc::Dimension &o) { o.extOffset = lengthIn(v); });
+    });
+    onSpin(this, bar, "Extension overshoot", [edit, lengthIn](qreal v) {
+        edit([v, lengthIn](Doc::Dimension &o) { o.extOvershoot = lengthIn(v); });
+    });
+
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Arrowheads")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            Doc::Arrow a = Doc::Arrow::Arrow;
+            Doc::arrowFromName(name, &a);
+            edit([a](Doc::Dimension &o) { o.arrow = a; });
+        });
+    }
+}
+
+void MainWindow::syncDimensionRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("dimension"))
+        return;
+    const Doc::Dimension o = m_canvas->dimensionOptions();
+    const Geom::Unit unit = m_editor->doc().units;
+    m_syncingRow = true;
+
+    for (Doc::DimKind kind : Doc::allDimKinds()) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Sub-tool"), Doc::dimKindName(kind))))
+            b->setChecked(kind == o.kind);
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Units")))) {
+        QStringList items{tr("Document (%1)").arg(Geom::unitSuffix(unit))};
+        for (int i = 0; i <= int(Geom::Unit::Pc); ++i)
+            items << Geom::unitName(Geom::Unit(i));
+        refill(drop, items, o.useDocUnit ? 0 : int(o.unit) + 1);
+    }
+    setSpin(bar, "Precision", o.precision);
+    if (auto *tgl = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Show units"))))
+        tgl->setChecked(o.showUnits);
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Prefix"))))
+        field->setText(o.prefix);
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Suffix"))))
+        field->setText(o.suffix);
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Label position")))) {
+        refill(drop, {tr("Above"), tr("Centre (break the line)"), tr("Below")}, int(o.labelPos));
+    }
+    setSpin(bar, "Label size", o.labelSize, QStringLiteral("pt"));
+    // The suffix comes from the document, which is what a "length" cell in the
+    // spec means — it states no unit because the unit is not the spec's to say.
+    setSpin(bar, "Extension offset", Geom::toUnit(o.extOffset, unit), Geom::unitSuffix(unit));
+    setSpin(bar, "Extension overshoot", Geom::toUnit(o.extOvershoot, unit),
+            Geom::unitSuffix(unit));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Arrowheads"))))
+        refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.arrow)));
+    m_syncingRow = false;
+}
+
+void MainWindow::wireConnectorRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("connector"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    const auto edit = [this, canvas](const std::function<void(Doc::Connector &)> &fn) {
+        if (m_syncingRow)
+            return;
+        Doc::Connector next = canvas->connectorOptions();
+        fn(next);
+        canvas->setConnectorOptions(next);
+    };
+
+    // #1 Connector Type. The spec's three members are "Straight, Right-angle,
+    // Curved" and so are the engine's three names, which is why this matches on
+    // the name rather than on the position in the group.
+    for (Doc::ConnKind kind : {Doc::ConnKind::Straight, Doc::ConnKind::RightAngle,
+                               Doc::ConnKind::Curved}) {
+        const QString name = Doc::connKindName(kind);
+        auto *b = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Connector Type"), name));
+        if (!b)
+            continue;
+        connect(b, &QAbstractButton::clicked, this, [edit, kind, this, name] {
+            edit([kind](Doc::Connector &o) { o.kind = kind; });
+            setHint(tr("Connector — %1").arg(name));
+        });
+    }
+
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Route around objects")))) {
+        connect(tgl, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Doc::Connector &o) { o.routeAround = on; });
+        });
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Jump style")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            Doc::JumpStyle j = Doc::JumpStyle::Arc;
+            Doc::jumpStyleFromName(name, &j);
+            edit([j](Doc::Connector &o) { o.jump = j; });
+        });
+    }
+    onSpin(this, bar, "Corner radius",
+           [edit](qreal v) { edit([v](Doc::Connector &o) { o.cornerRadius = v; }); });
+
+    const auto cap = [this, bar, edit](const char *label, bool start) {
+        auto *drop = qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)));
+        if (!drop)
+            return;
+        connect(drop, &QComboBox::currentTextChanged, this, [edit, start](const QString &name) {
+            Doc::Arrow a = Doc::Arrow::None;
+            Doc::arrowFromName(name, &a);
+            edit([a, start](Doc::Connector &o) {
+                if (start)
+                    o.startCap = a;
+                else
+                    o.endCap = a;
+            });
+        });
+    };
+    cap("Start cap", true);
+    cap("End cap", false);
+
+    // #8 Line Style. Solid, Dash and Double, and all three are the *stroke's*
+    // dash pattern rather than a field of their own: a derived node has no pen
+    // for Qt to dash, so `Measure::ribbon` hands the pattern to the stroker and
+    // the dashes become geometry like everything else (FORMATS §37.3).
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [this, canvas](const QString &name) {
+            if (m_syncingRow)
+                return;
+            Doc::Stroke s = canvas->strokeStyle();
+            if (name.startsWith(QStringLiteral("Dash"), Qt::CaseInsensitive))
+                s.dash = {4, 2};
+            else if (name.startsWith(QStringLiteral("Double"), Qt::CaseInsensitive))
+                s.dash = {1, 1};
+            else
+                s.dash.clear();
+            canvas->setStrokeStyle(s);
+        });
+    }
+
+    // #10 Show connection points. The overlay is the one control here that is
+    // about what you can *see* rather than what the next connector will be, so
+    // it goes to the canvas directly.
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Show connection points")))) {
+        connect(tgl, &QAbstractButton::toggled, this,
+                [canvas](bool on) { canvas->setShowConnectionPoints(on); });
+    }
+}
+
+void MainWindow::syncConnectorRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("connector"))
+        return;
+    const Doc::Connector o = m_canvas->connectorOptions();
+    m_syncingRow = true;
+    for (Doc::ConnKind kind : {Doc::ConnKind::Straight, Doc::ConnKind::RightAngle,
+                               Doc::ConnKind::Curved}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Connector Type"), Doc::connKindName(kind))))
+            b->setChecked(kind == o.kind);
+    }
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Route around objects"))))
+        tgl->setChecked(o.routeAround);
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Jump style")))) {
+        refill(drop,
+               {Doc::jumpStyleName(Doc::JumpStyle::None), Doc::jumpStyleName(Doc::JumpStyle::Arc),
+                Doc::jumpStyleName(Doc::JumpStyle::Gap),
+                Doc::jumpStyleName(Doc::JumpStyle::Square)},
+               int(o.jump));
+    }
+    setSpin(bar, "Corner radius", o.cornerRadius, QStringLiteral("px"));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Start cap"))))
+        refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.startCap)));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("End cap"))))
+        refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.endCap)));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
+        const QVector<qreal> dash = m_canvas->strokeStyle().dash;
+        const int at = dash.isEmpty() ? 0 : (dash.value(0) > 2 ? 1 : 2);
+        refill(drop, {tr("Solid"), tr("Dash"), tr("Double")}, at);
+    }
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Show connection points"))))
+        tgl->setChecked(m_canvas->showConnectionPoints());
     m_syncingRow = false;
 }
 
