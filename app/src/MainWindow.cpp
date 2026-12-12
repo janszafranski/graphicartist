@@ -707,14 +707,9 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportSpriteSheet(p);
          }},
-        // The two that are not implemented say so rather than writing a file
-        // that is not what it claims to be (FORMATS §21.10).
-        {"File ▸ Export ▸ Video…", {},
-         [this] {
-             setHint(tr("Video export is not implemented — it needs an encoder this build does "
-                        "not ship. Export an Image Sequence and encode it, or export an "
-                        "Animated GIF."));
-         }},
+        {"File ▸ Export ▸ Video…", {}, [this] { openVideoExport(); }},
+        // SWF is not implemented and says so rather than writing a file that is
+        // not what it claims to be (FORMATS §21.10).
         {"File ▸ Export ▸ Flash SWF…", {},
          [this] {
              setHint(tr("Flash SWF export is not implemented: nothing can play SWF any more. "
@@ -6412,6 +6407,80 @@ bool MainWindow::exportSpriteSheet(const QString &path, qreal scale, int columns
                     .arg(r.frameSize.height())
                     .arg(QFileInfo(r.files.last()).fileName()));
     return true;
+}
+
+bool MainWindow::exportVideo(const QString &path, const QString &preset, qreal scale, int fps)
+{
+    AnimExport::Options o;
+    o.scale = scale;
+    o.fps = fps;
+    o.preset = preset;
+    const AnimExport::Result r = AnimExport::video(path, m_editor->doc(), o);
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not export"), r.error);
+        setHint(tr("Video — %1").arg(r.error));
+        return false;
+    }
+    setHint(tr("Exported %1 — %2 frames at %3 fps, %4 × %5%6")
+                    .arg(QFileInfo(path).fileName())
+                    .arg(r.frames)
+                    .arg(fps)
+                    .arg(r.frameSize.width())
+                    .arg(r.frameSize.height())
+                    .arg(r.warnings.isEmpty()
+                                 ? QString()
+                                 : QStringLiteral(" — ") + r.warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::openVideoExport()
+{
+    // Asked before the dialog opens: a preset list and a frame rate are not
+    // worth choosing when there is nothing to encode with, and the honest
+    // answer is one message rather than a dialog that fails on OK.
+    if (AnimExport::encoder().isEmpty()) {
+        const QString why = tr("Video export needs ffmpeg, and this build cannot find one. "
+                               "Install ffmpeg, or set GRAPHICARTIST_FFMPEG to it, or export "
+                               "an Image Sequence and encode that.");
+        QMessageBox::information(this, tr("Export Video"), why);
+        setHint(tr("Video — %1").arg(why));
+        return false;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Export Video"));
+    auto *form = new QFormLayout(&dlg);
+    auto *preset = new QComboBox(&dlg);
+    for (const AnimExport::VideoPreset &p : AnimExport::videoPresets())
+        preset->addItem(p.name);
+    auto *fps = new QSpinBox(&dlg);
+    fps->setRange(1, 60);
+    fps->setValue(25);
+    fps->setSuffix(tr(" fps"));
+    auto *scale = new QSpinBox(&dlg);
+    scale->setRange(10, 400);
+    scale->setValue(100);
+    scale->setSuffix(tr(" %"));
+    form->addRow(tr("Preset"), preset);
+    form->addRow(tr("Frame rate"), fps);
+    form->addRow(tr("Scale"), scale);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+
+    if (!studioRunner || !studioRunner(&dlg))
+        return false;
+
+    const AnimExport::VideoPreset &chosen = AnimExport::videoPreset(preset->currentText());
+    // The chooser's filter and its suggested name both come from the preset, so
+    // picking WebM and being handed "animation.mp4" cannot happen.
+    const QString path = saveChooser(
+            tr("Export Video"), QStringLiteral("animation.") + chosen.suffix,
+            QStringLiteral("%1 (*.%2)").arg(chosen.suffix.toUpper(), chosen.suffix));
+    if (path.isEmpty())
+        return false;
+    return exportVideo(path, chosen.name, scale->value() / 100.0, fps->value());
 }
 
 void MainWindow::wireCameraRow(const QString &rowTool)

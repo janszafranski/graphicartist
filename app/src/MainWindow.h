@@ -155,6 +155,17 @@ public:
     bool exportSequence(const QString &path, qreal scale = 1.0);
     bool exportSpriteSheet(const QString &path, qreal scale = 1.0, int columns = 0);
 
+    /** File ▸ Export ▸ Video… (g. 151). @a preset is one of
+     *  `AnimExport::videoPresets()`; empty is the first. Needs an encoder, and
+     *  says so when there is none rather than writing a file that is not a
+     *  video (FORMATS §21.12). */
+    bool exportVideo(const QString &path, const QString &preset = QString(), qreal scale = 1.0,
+                     int fps = 25);
+
+    /** The Video… dialog — preset, scale and frame rate — then the export.
+     *  Runs through studioRunner, so a test can drive it. */
+    bool openVideoExport();
+
     // ------------------------------------------------------------ pictures ---
     // UI-SPEC §7.30, §8's Picture overlay and §13's three raster studios.
 

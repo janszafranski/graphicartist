@@ -62,6 +62,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QJsonArray>
 #include <QImage>
 #include <QJsonDocument>
@@ -558,6 +560,9 @@ private slots:
     void tweeningMatchesObjectsByIdAndEasesPerAttribute();
     void aMorphNeedsTheSameCommandStructure();
     void tweenOffSnapsTheWholeObject();
+    void anObjectKeyedMidSegmentDetoursThroughItsOwnPose();
+    void anObjectKeyIsOneUndoEntryAndRefusesTheKeyframesOwnTimes();
+    void aKeyedObjectsPoseIsSampledIntoTheExport();
     void theClockWalksTheFramesOwnDurations();
     void onionSkinningOnlyLooksAtTheNeighbours();
     void runForwardCopiesObjectsKeepingTheirIds();
@@ -567,8 +572,13 @@ private slots:
     void anImageSequenceIsOnePngPerFrameZeroPadded();
     void aSpriteSheetCarriesItsOwnTimings();
     void aKeyframeExportHasTheTweeningInIt();
+    void aVideoFrameGridCarriesTheRoundingErrorForward();
+    void aSixtyFrameStopframeAnimationEncodesToTheLengthItClaims();
+    void aTenSecondKeyframeAnimationEncodesToMp4AndWebm();
     void slideCamerasSnapToTheRatioAndRevealInSteps();
     void aCutIsInstantAndAPanAndZoomInterpolates();
+    void aPresetLayoutIsAPresentationWithItsSlidesAlreadyAimed();
+    void aFiveSlidePresentationPlaysAndExportsToVideo();
     void animationRoundTripsThroughJai();
 
     // ----------------------------------------- print, publish, share (§J) ---
@@ -610,6 +620,7 @@ private slots:
 
     // §B — technical drawing: dimensions and connectors
     void aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt();
+    void anExportedPdfDrawsTheDimensionAtPaperSizeAndNotAtTheScaleItReads();
     void everyDimensionSubToolMeasuresTheThingItsNameSays();
     void aTwentyNodeFlowchartStaysJoinedWhileItIsDragged();
     void aConnectorGoesRoundAShapeRatherThanThroughIt();
@@ -10829,6 +10840,178 @@ void EngineTest::tweenOffSnapsTheWholeObject()
     QCOMPARE(mid.opacity, a.opacity);
 }
 
+void EngineTest::anObjectKeyedMidSegmentDetoursThroughItsOwnPose()
+{
+    // The gap §I stayed open for: a key at a time no keyframe sits on
+    // (FORMATS §21.11). Two keyframes 400ms apart carry one object from x=0 to
+    // x=400; a key at 100ms sends it up and out of the way on the way there.
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].duration = 400;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    Node plain = rect(0, 0, 20, 20); // the control: no keys, same segment
+    plain.id = d.takeId();
+    d.pages[0].layers[0].children << ball << plain;
+
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.layers[0].children[0].t = Geom::translate(400, 0);
+    second.layers[0].children[1].t = Geom::translate(400, 0);
+    d.pages << second;
+
+    // Without the key, both objects are a quarter of the way along at 100ms.
+    const auto at = [&](int ms, int which) {
+        return Geom::decompose(Anim::frameAt(d, ms).layers[0].children[which].t).translate;
+    };
+    QVERIFY(nearly(at(100, 0), QPointF(100, 0)));
+    QVERIFY(nearly(at(100, 1), QPointF(100, 0)));
+
+    Doc::ObjectKey k = ball.keyAt(100);
+    k.t = Geom::translate(50, -200);
+    d.pages[0].layers[0].children[0].keys << k;
+
+    // On the key, exactly the keyed pose — not the straight line's answer.
+    QVERIFY(nearly(at(100, 0), QPointF(50, -200)));
+    // Before it, on the way *to* the key: a quarter of the first sub-segment
+    // is 25ms of 100, so a linear ramp is a quarter of the way to the key.
+    QVERIFY(nearly(at(25, 0), QPointF(12.5, -50)));
+    // After it, on the way from the key to the next keyframe — above the line
+    // the unkeyed object is still travelling along.
+    const QPointF keyed = at(250, 0);
+    QVERIFY2(keyed.y() < -50, qPrintable(QString::number(keyed.y())));
+    QVERIFY(nearly(at(250, 1), QPointF(250, 0)));
+    // And both land on the next keyframe's pose.
+    QVERIFY(nearly(at(399, 0).x(), 400, 2));
+    QVERIFY(nearly(at(399, 0).y(), 0, 2));
+
+    // The key holds the sub-segment's easing, not the keyframe's: easing
+    // belongs to the segment that leaves the pose it is stored on (§21.4).
+    d.pages[0].layers[0].children[0].keys[0].easing.insert(
+            QStringLiteral("Position"), Easing::fromPreset(QStringLiteral("Ease In")));
+    const qreal eased = at(250, 0).x();
+    d.pages[0].layers[0].children[0].keys[0].easing.clear();
+    const qreal linear = at(250, 0).x();
+    QVERIFY2(eased < linear, qPrintable(QStringLiteral("%1 vs %2").arg(eased).arg(linear)));
+
+    // Tween off still snaps the whole object, keys and all: the per-object
+    // toggle is above the per-object keys, not beside them.
+    d.pages[0].layers[0].children[0].tween = false;
+    QVERIFY(nearly(at(100, 0), QPointF(0, 0)));
+}
+
+void EngineTest::anObjectKeyIsOneUndoEntryAndRefusesTheKeyframesOwnTimes()
+{
+    Editor ed;
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].duration = 400;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    d.pages[0].layers[0].children << ball;
+    ed.reset(d, QString());
+    ed.setSelection({ball.id});
+
+    // 0 is the keyframe and 400 is the next one. A key at either would be the
+    // keyframe disagreeing with itself, so both are refused rather than
+    // clamped onto a pose that already exists.
+    QCOMPARE(ed.keySelection(0), 0);
+    QCOMPARE(ed.keySelection(400), 0);
+    QCOMPARE(ed.keySelection(4000), 0);
+    QVERIFY(ed.selectionKeyTimes().isEmpty());
+
+    QCOMPARE(ed.keySelection(100), 1);
+    QCOMPARE(ed.selectionKeyTimes(), QVector<int>{100});
+    // Keying the same time again replaces rather than stacking two poses at
+    // one moment.
+    QCOMPARE(ed.keySelection(100), 1);
+    QCOMPARE(ed.selectionKeyTimes().size(), 1);
+
+    ed.undoStack()->undo();
+    ed.undoStack()->undo();
+    QVERIFY(ed.selectionKeyTimes().isEmpty());
+    ed.undoStack()->redo();
+    QCOMPARE(ed.selectionKeyTimes(), QVector<int>{100});
+
+    QCOMPARE(ed.unkeySelection(300), 0); // nothing there
+    QCOMPARE(ed.unkeySelection(100), 1);
+    QVERIFY(ed.selectionKeyTimes().isEmpty());
+
+    // The pose a key records is the object's own, so a key taken after a move
+    // holds where the object went.
+    ed.nudgeSelection(Geom::translate(0, -90), QStringLiteral("Move"));
+    QCOMPARE(ed.keySelection(200), 1);
+    const Node *n = ed.doc().pages.at(0).layers.at(0).children.constFirst().id == ball.id
+            ? &ed.doc().pages.at(0).layers.at(0).children.constFirst()
+            : nullptr;
+    QVERIFY(n);
+    QCOMPARE(n->keys.size(), 1);
+    QVERIFY(nearly(Geom::decompose(n->keys.at(0).t).translate, QPointF(0, -90)));
+}
+
+void EngineTest::aKeyedObjectsPoseIsSampledIntoTheExport()
+{
+    // A key at 180ms with a 40ms sample grid falls between two frames. The
+    // export samples the keys as well as the grid, or the pose that was keyed
+    // is in the preview and not in the file.
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].width = 100;
+    d.pages[0].height = 100;
+    d.pages[0].duration = 400;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    ball.fill = Paint::solid(Qt::black);
+    ball.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << ball;
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.duration = 40;
+    second.layers[0].children[0].t = Geom::translate(80, 0);
+    d.pages << second;
+
+    const QVector<int> plain = Anim::sampleTimes(d, 0, 25);
+    QCOMPARE(plain.size(), 10); // 400ms at 40ms a sample
+    QVERIFY(!plain.contains(180));
+
+    Doc::ObjectKey k = ball.keyAt(180);
+    k.t = Geom::translate(0, 60);
+    d.pages[0].layers[0].children[0].keys << k;
+    const QVector<int> keyed = Anim::sampleTimes(d, 0, 25);
+    QCOMPARE(keyed.size(), 11);
+    QVERIFY(keyed.contains(180));
+
+    AnimExport::Options o;
+    o.fps = 25;
+    const AnimExport::Rendered r = AnimExport::render(d, o);
+    QCOMPARE(r.images.size(), 12); // 11 samples of the segment + the last key
+    int total = 0;
+    for (int ms : r.ms)
+        total += ms;
+    QCOMPARE(total, 440); // the frame durations still add up to the animation
+
+    // The keyed frame is the one with the object low on the canvas, which no
+    // frame of the straight line between the two keyframes would be.
+    const auto inkCentreY = [](const QImage &img) {
+        qreal sum = 0;
+        int n = 0;
+        for (int x = 0; x < img.width(); ++x) {
+            for (int y = 0; y < img.height(); ++y) {
+                if (qGray(img.pixel(x, y)) < 128) {
+                    sum += y;
+                    ++n;
+                }
+            }
+        }
+        return n ? sum / n : -1.0;
+    };
+    const int which = keyed.indexOf(180);
+    QVERIFY(which > 0);
+    QVERIFY2(inkCentreY(r.images.at(which)) > 60,
+             "the keyed pose is not in the exported frames");
+    QVERIFY(inkCentreY(r.images.at(0)) < 20);
+}
+
 void EngineTest::theClockWalksTheFramesOwnDurations()
 {
     Document d = Document::blank();
@@ -11124,6 +11307,191 @@ void EngineTest::aKeyframeExportHasTheTweeningInIt()
     QVERIFY(inkCentre(r.images.last()) > inkCentre(r.images.at(2)));
 }
 
+void EngineTest::aVideoFrameGridCarriesTheRoundingErrorForward()
+{
+    // 25ms frames at 25fps: 0.625 of an output frame each. Rounded on their
+    // own every one is either a whole frame — 60% long — or nothing at all,
+    // which is a video of no length. The error carries, exactly as the GIF's
+    // centisecond delays do.
+    QVector<int> ms;
+    for (int i = 0; i < 8; ++i)
+        ms.push_back(25);
+    const QVector<int> grid = AnimExport::videoGrid(ms, 25);
+    QCOMPARE(grid.size(), 5); // 200ms at 25fps
+    // Five slots cannot show eight frames, so three are skipped — and which
+    // three is the carry's answer rather than a rounding of each in isolation.
+    QCOMPARE(grid, QVector<int>({0, 2, 3, 5, 7}));
+
+    // A frame held for a while is several output frames of the same picture.
+    QCOMPARE(AnimExport::videoGrid({1000}, 25).size(), 25);
+    QCOMPARE(AnimExport::videoGrid({1000}, 25).first(), 0);
+    QCOMPARE(AnimExport::videoGrid({1000}, 25).last(), 0);
+
+    // A whole animation shorter than one output frame is still one frame of
+    // video rather than an empty file.
+    QCOMPARE(AnimExport::videoGrid({10}, 25).size(), 1);
+    QVERIFY(AnimExport::videoGrid({}, 25).isEmpty());
+
+    // The length is right whatever the frame rate: 60 frames of 40ms is 2.4s.
+    QVector<int> sixty;
+    for (int i = 0; i < 60; ++i)
+        sixty.push_back(40);
+    QCOMPARE(AnimExport::videoGrid(sixty, 25).size(), 60);
+    QCOMPARE(AnimExport::videoGrid(sixty, 30).size(), 72);
+    QCOMPARE(AnimExport::videoGrid(sixty, 50).size(), 120);
+}
+
+namespace {
+
+/** What ffprobe says @a path's duration is, in ms, or -1. The point of asking
+ *  something that is not us is the same as reading our own GIF back with Qt's
+ *  decoder: a file we both wrote and measured proves nothing. */
+int probedDurationMs(const QString &path)
+{
+    const QString probe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    if (probe.isEmpty())
+        return -1;
+    QProcess p;
+    p.start(probe,
+            {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-show_entries"),
+             QStringLiteral("format=duration"), QStringLiteral("-of"),
+             QStringLiteral("default=nw=1:nk=1"), path});
+    if (!p.waitForFinished(30000))
+        return -1;
+    bool ok = false;
+    const qreal seconds = QString::fromLocal8Bit(p.readAllStandardOutput()).trimmed().toDouble(&ok);
+    return ok ? qRound(seconds * 1000) : -1;
+}
+
+/** The codec of @a path's only video stream, or an empty string. */
+QString probedCodec(const QString &path)
+{
+    const QString probe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    if (probe.isEmpty())
+        return QString();
+    QProcess p;
+    p.start(probe,
+            {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-select_streams"),
+             QStringLiteral("v:0"), QStringLiteral("-show_entries"),
+             QStringLiteral("stream=codec_name"), QStringLiteral("-of"),
+             QStringLiteral("default=nw=1:nk=1"), path});
+    if (!p.waitForFinished(30000))
+        return QString();
+    return QString::fromLocal8Bit(p.readAllStandardOutput()).trimmed();
+}
+
+} // namespace
+
+void EngineTest::aSixtyFrameStopframeAnimationEncodesToTheLengthItClaims()
+{
+    // §I's acceptance: a 60-frame stopframe animation exports to GIF and to
+    // MP4, and both come out the length the frames add up to.
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    d.pages[0].width = 64;
+    d.pages[0].height = 48;
+    d.pages[0].duration = 40;
+    Node dot = rect(0, 0, 8, 8);
+    dot.id = d.takeId();
+    dot.fill = Paint::solid(Qt::black);
+    dot.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << dot;
+    for (int i = 1; i < 60; ++i) {
+        Page p = d.pages[0];
+        p.id = d.takeId();
+        // One object per frame, walking across the canvas: a stopframe
+        // animation is 60 drawings and not one tween.
+        p.layers[0].children[0].t = Geom::translate(i * 0.9, 0);
+        d.pages << p;
+    }
+    QCOMPARE(Anim::frameCount(d), 60);
+    QCOMPARE(Anim::totalDuration(d), 2400);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AnimExport::Options o;
+    o.fps = 25;
+
+    const AnimExport::Result gif = AnimExport::gif(dir.filePath(QStringLiteral("walk.gif")), d, o);
+    QVERIFY2(gif.ok, qPrintable(gif.error));
+    QCOMPARE(gif.frames, 60);
+    QImageReader reader(dir.filePath(QStringLiteral("walk.gif")));
+    QCOMPARE(reader.imageCount(), 60);
+    int gifMs = 0;
+    for (int i = 0; i < 60; ++i) {
+        QVERIFY(!reader.read().isNull());
+        gifMs += reader.nextImageDelay();
+    }
+    QCOMPARE(gifMs, 2400); // the delays Qt reads back add up to the animation
+
+    if (AnimExport::encoder().isEmpty())
+        QSKIP("no ffmpeg on this machine; the frame grid above is what the video is made of");
+    const QString mp4 = dir.filePath(QStringLiteral("walk.mp4"));
+    const AnimExport::Result video = AnimExport::video(mp4, d, o);
+    QVERIFY2(video.ok, qPrintable(video.error));
+    QCOMPARE(video.frames, 60); // 2400ms at 25fps
+    QCOMPARE(probedCodec(mp4), QStringLiteral("h264"));
+    const int probed = probedDurationMs(mp4);
+    QVERIFY2(probed > 0, "ffprobe could not measure the file we wrote");
+    // Within one output frame of the 2400ms the frames add up to.
+    QVERIFY2(qAbs(probed - 2400) <= 40,
+             qPrintable(QStringLiteral("%1 ms, wanted 2400").arg(probed)));
+}
+
+void EngineTest::aTenSecondKeyframeAnimationEncodesToMp4AndWebm()
+{
+    // The other half of §I's acceptance: ten seconds of keyframe animation,
+    // tweened, to both containers. The page is even-sized so neither codec has
+    // to be padded, which the odd-size case warns about separately.
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].width = 80;
+    d.pages[0].height = 60;
+    d.pages[0].duration = 5000;
+    Node ball = rect(0, 0, 16, 16);
+    ball.id = d.takeId();
+    ball.fill = Paint::solid(Qt::black);
+    ball.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << ball;
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.duration = 5000;
+    second.layers[0].children[0].t = Geom::translate(60, 40);
+    d.pages << second;
+    QCOMPARE(Anim::totalDuration(d), 10000);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AnimExport::Options o;
+    o.fps = 25;
+
+    if (AnimExport::encoder().isEmpty())
+        QSKIP("no ffmpeg on this machine");
+    for (const char *suffix : {"mp4", "webm"}) {
+        const AnimExport::VideoPreset &preset =
+                AnimExport::videoPresets().at(QLatin1String(suffix) == QLatin1String("mp4") ? 0 : 2);
+        QCOMPARE(preset.suffix, QString::fromLatin1(suffix));
+        o.preset = preset.name;
+        const QString path = dir.filePath(QStringLiteral("ball.%1").arg(suffix));
+        const AnimExport::Result r = AnimExport::video(path, d, o);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(r.warnings.isEmpty());
+        QCOMPARE(r.frameSize, QSize(80, 60));
+        QCOMPARE(probedCodec(path), QLatin1String(suffix) == QLatin1String("mp4")
+                                            ? QStringLiteral("h264")
+                                            : QStringLiteral("vp9"));
+        const int probed = probedDurationMs(path);
+        QVERIFY2(probed > 0, "ffprobe could not measure the file we wrote");
+        QVERIFY2(qAbs(probed - 10000) <= 80,
+                 qPrintable(QStringLiteral("%1: %2 ms, wanted 10000").arg(suffix).arg(probed)));
+    }
+
+    // An unknown preset is the first one rather than an error — the same rule
+    // the easing presets follow.
+    QCOMPARE(AnimExport::videoPreset(QStringLiteral("Betamax")).name,
+             AnimExport::videoPresets().first().name);
+}
+
 void EngineTest::slideCamerasSnapToTheRatioAndRevealInSteps()
 {
     // A camera grows its short side, so nothing the user framed falls outside.
@@ -11191,6 +11559,142 @@ void EngineTest::aCutIsInstantAndAPanAndZoomInterpolates()
     QCOMPARE(sum, Anim::presentationDuration(d));
 }
 
+void EngineTest::aPresetLayoutIsAPresentationWithItsSlidesAlreadyAimed()
+{
+    // g. 169's first way to start a presentation: a preset page layout, which
+    // is "a page array of already created but empty slides". Both aspect ratios
+    // and all three array shapes, because the entries are generated from one
+    // table and a layout that came out at the wrong ratio would be silent.
+    int layouts = 0;
+    for (const Templates::Entry &e : Templates::builtIns()) {
+        if (!e.category.startsWith(QStringLiteral("Presentations")))
+            continue;
+        ++layouts;
+        const QString ratio = e.category.endsWith(QStringLiteral("16:9"))
+                ? QStringLiteral("16:9")
+                : QStringLiteral("4:3");
+        Document d;
+        QString error;
+        QVERIFY2(Templates::document(e, &d, &error), qPrintable(error));
+        QCOMPARE(d.mode, Mode::Presentation);
+        QCOMPARE(d.slideRatio, ratio);
+        QVERIFY2(d.slides.size() >= 3, qPrintable(e.name));
+        QCOMPARE(d.pages.size(), 1);
+
+        const Page &p = d.pages.at(0);
+        for (const Slide &s : d.slides) {
+            // Every camera is at the document's ratio, is over the one page the
+            // whole mode is about, and is inside it — a slide aimed off the
+            // page is a slide with nothing to film.
+            QCOMPARE(s.page, p.id);
+            QVERIFY2(nearly(s.camera.width() / s.camera.height(), Anim::ratioValue(ratio), 1e-6),
+                     qPrintable(QStringLiteral("%1: %2").arg(e.name).arg(s.camera.width()
+                                                                        / s.camera.height())));
+            QVERIFY2(p.rect().contains(s.camera), qPrintable(e.name));
+            QVERIFY(!s.name.isEmpty());
+        }
+        // No two slides overlap, which is what makes the array an array rather
+        // than five cameras on the same spot.
+        for (int i = 0; i < d.slides.size(); ++i) {
+            for (int j = i + 1; j < d.slides.size(); ++j) {
+                QVERIFY2(!d.slides.at(i).camera.intersects(d.slides.at(j).camera),
+                         qPrintable(e.name));
+            }
+        }
+        // And there is nothing to delete: the slides are empty, which is the
+        // point — you design inside them (g. 170).
+        QCOMPARE(p.layers.size(), 1);
+        QVERIFY(p.layers.at(0).children.isEmpty());
+    }
+    QCOMPARE(layouts, 6); // three shapes at each of the two ratios
+}
+
+void EngineTest::aFiveSlidePresentationPlaysAndExportsToVideo()
+{
+    // §I's third acceptance: five slides, transitions, a layer-by-layer reveal,
+    // and out to video.
+    Document d = Document::blank();
+    d.mode = Mode::Presentation;
+    d.pages[0].width = 1000;
+    d.pages[0].height = 240;
+    // Two layers, so the layer-by-layer reveal has something to reveal.
+    Layer second;
+    second.id = d.takeId();
+    second.name = QStringLiteral("Over");
+    d.pages[0].layers << second;
+    for (int i = 0; i < 5; ++i) {
+        for (int l = 0; l < 2; ++l) {
+            Node n = rect(0, 0, 40, 40);
+            n.id = d.takeId();
+            n.t = Geom::translate(i * 200 + 40 + l * 50, 60 + l * 40);
+            n.fill = Paint::solid(l == 0 ? Qt::black : Qt::darkGray);
+            n.stroke.paint = Paint::none();
+            d.pages[0].layers[l].children << n;
+        }
+    }
+    const int page = d.pages[0].id;
+    const char *transitions[5] = {"Cut", "Pan", "Pan + Zoom", "Fade", "Pan + Zoom"};
+    for (int i = 0; i < 5; ++i) {
+        Slide s;
+        s.id = d.takeId();
+        s.name = QStringLiteral("Slide %1").arg(i + 1);
+        s.page = page;
+        s.camera = Anim::snapToRatio(QRectF(i * 200, 20, 200, 200), d.slideRatio);
+        s.transition = QString::fromLatin1(transitions[i]);
+        s.transitionMs = 400;
+        s.holdMs = 600;
+        // The middle slide reveals its two layers one at a time.
+        s.reveal = i == 2 ? QStringLiteral("Layer by layer") : QStringLiteral("All at once");
+        d.slides << s;
+    }
+
+    // The clock: four transitions played — the first slide's Cut is the one
+    // nothing transitions *into*, so its 400ms is never spent — five holds, and
+    // the revealing slide held once per step, which makes six.
+    QCOMPARE(Anim::revealSteps(d, d.slides.at(2)), 2);
+    QCOMPARE(Anim::revealSteps(d, d.slides.at(0)), 1);
+    QCOMPARE(Anim::presentationDuration(d), 4 * 400 + 6 * 600);
+
+    // Playback: every slide is reached, the reveal holds back the upper layer
+    // on its first step, and a transition moves the camera between the two it
+    // is between.
+    QSet<int> seen;
+    for (int ms = 0; ms < Anim::presentationDuration(d); ms += 10)
+        seen.insert(Anim::shotAt(d, ms).slide);
+    QCOMPARE(seen.size(), 5);
+    const Anim::Shot revealing = Anim::shotAt(d, 2100); // slide 3's first step
+    QCOMPARE(revealing.slide, 2);
+    QCOMPARE(revealing.revealStep, 0);
+    QCOMPARE(Anim::revealHidden(d, d.slides.at(2), 0).size(), 5); // the upper layer
+    QVERIFY(Anim::revealHidden(d, d.slides.at(2), 1).isEmpty());
+    const Anim::Shot fading = Anim::shotAt(d, 3400); // midway through slide 4's Fade
+    QCOMPARE(fading.slide, 3);
+    QVERIFY2(fading.fade > 0 && fading.fade < 1, qPrintable(QString::number(fading.fade)));
+
+    int sum = 0;
+    for (const Anim::Still &still : Anim::presentationStills(d, 25))
+        sum += still.ms;
+    QCOMPARE(sum, Anim::presentationDuration(d));
+
+    if (AnimExport::encoder().isEmpty())
+        QSKIP("no ffmpeg on this machine; the playback above is what the video is made of");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AnimExport::Options o;
+    o.fps = 25;
+    o.scale = 0.5; // 160 × 90 a frame: even in both directions, so no padding
+    const QString path = dir.filePath(QStringLiteral("deck.mp4"));
+    const AnimExport::Result r = AnimExport::video(path, d, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(r.warnings.isEmpty());
+    const int probed = probedDurationMs(path);
+    QVERIFY2(probed > 0, "ffprobe could not measure the file we wrote");
+    QVERIFY2(qAbs(probed - Anim::presentationDuration(d)) <= 80,
+             qPrintable(QStringLiteral("%1 ms, wanted %2")
+                                .arg(probed)
+                                .arg(Anim::presentationDuration(d))));
+}
+
 void EngineTest::animationRoundTripsThroughJai()
 {
     Document d = Document::blank();
@@ -11215,6 +11719,20 @@ void EngineTest::animationRoundTripsThroughJai()
     n.easing.insert(QStringLiteral("Colour"), custom);
     n.actions.push_back(Action{QStringLiteral("Click"), QStringLiteral("Go to URL"),
                                QStringLiteral("https://example.invalid")});
+    // §I's per-object keys. Two of them, one with an easing map of its own, so
+    // the file carries the sub-segment's envelope and not only the keyframe's.
+    Doc::ObjectKey k1 = n.keyAt(90);
+    k1.t = Geom::translate(12, -34);
+    k1.opacity = 0.4;
+    k1.w = 25;
+    k1.h = 9;
+    k1.rx = 2;
+    k1.fill = Paint::solid(Qt::magenta);
+    k1.stroke.width = 3.5;
+    k1.easing.insert(QStringLiteral("Position"), custom);
+    Doc::ObjectKey k2 = n.keyAt(220);
+    k2.t = Geom::rotate(30);
+    n.keys << k1 << k2;
     d.pages[0].layers[0].children << n;
 
     Slide s;
@@ -11247,6 +11765,7 @@ void EngineTest::animationRoundTripsThroughJai()
     QCOMPARE(r.easing.value(QStringLiteral("Position")).preset, QStringLiteral("Ease Both"));
     QCOMPARE(r.easing.value(QStringLiteral("Colour")).c1, QPointF(0.1, 0.9));
     QCOMPARE(r.actions, n.actions);
+    QCOMPARE(r.keys, n.keys);
 
     // A file written before §I opens as what it was: a drawing.
     Document old = Document::blank();
@@ -12854,6 +13373,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          }},
         {"runObjects", Undoable, [](Editor &e) { QVERIFY(e.runObjects(true) > 0); }},
         {"setSelectionTween", Undoable, [](Editor &e) { e.setSelectionTween(false); }},
+        // A per-object key is an edit to the object, so it is undoable like
+        // any other — and the key is inside the bench page's own duration,
+        // because a key outside the segment is refused rather than clamped.
+        {"keySelection", Undoable, [](Editor &e) { QCOMPARE(e.keySelection(40), 1); }},
+        {"unkeySelection", Undoable, [](Editor &e) { QCOMPARE(e.unkeySelection(40), 1); },
+         [](Editor &e) { e.keySelection(40); }},
         {"setSelectionEasing", Undoable,
          [](Editor &e) {
              Easing ease;
@@ -13547,13 +14072,24 @@ void EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips()
         // between the columns and the one between the rows.
         {"Storyboard — six frames", 297, 210, Geom::Unit::Mm, 3},
     };
-    QCOMPARE(Templates::builtIns().size(), 4);
-    QCOMPARE(int(sizeof(wanted) / sizeof(wanted[0])), Templates::builtIns().size());
-    for (int i = 0; i < Templates::builtIns().size(); ++i) {
+    // Four ungrouped samples, then g. 169's six preset presentation layouts —
+    // which are templates like any other but are a page array of cameras
+    // rather than a page of artwork, so their own case checks them
+    // (aPresetLayoutIsAPresentationWithItsSlidesAlreadyAimed).
+    QCOMPARE(Templates::builtIns().size(), 10);
+    const int samples = int(sizeof(wanted) / sizeof(wanted[0]));
+    QCOMPARE(samples, 4);
+    for (int i = samples; i < Templates::builtIns().size(); ++i) {
+        QVERIFY2(Templates::builtIns().at(i).category.startsWith(
+                         QStringLiteral("Presentations")),
+                 qPrintable(Templates::builtIns().at(i).name));
+    }
+    for (int i = 0; i < samples; ++i) {
         const Templates::Entry &e = Templates::builtIns().at(i);
         const Wanted &w = wanted[i];
         QCOMPARE(e.name, QString::fromUtf8(w.name));
         QVERIFY2(e.isBuiltIn(), qPrintable(e.name));
+        QVERIFY2(e.category.isEmpty(), qPrintable(e.name));
         QVERIFY2(!e.note.isEmpty(), qPrintable(e.name));
 
         Doc::Document d;
@@ -14456,6 +14992,420 @@ void EngineTest::aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt
     const Node *orphan = find(ed.doc(), dim.id);
     if (!orphan)
         failures << QStringLiteral("deleting the box deleted its dimension line");
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+namespace {
+
+// --------------------------------------------- reading an exported PDF back ---
+//
+// The case below has to measure a *printed* length, which means measuring the
+// file rather than the document: `--export out.pdf` is the last thing that
+// happens to a drawing before a printer gets it, and a regression in the
+// document-pixel to paper-unit mapping is invisible to every other case in this
+// file. The three helpers here are the smallest reader that can state that
+// claim — a content stream interpreter that keeps `cm` and the `q`/`Q` stack,
+// because Qt emits each object's path in its own coordinates and the mapping
+// being tested is exactly the one in those matrices.
+
+/** Flate, undone. QPdfWriter compresses every stream and has no switch to turn
+ *  that off, so this is the only way to the geometry. `qUncompress` wants zlib
+ *  data behind a four-byte big-endian length that a PDF stream does not carry;
+ *  it grows its own buffer when the length is short, so the number only has to
+ *  be a number. */
+QByteArray inflated(const QByteArray &deflated)
+{
+    // Not every stream in a PDF is deflated, and handing one that is not to
+    // qUncompress puts "Input data is corrupted" in the test's output for a
+    // file that is perfectly good. 0x78 is the zlib header this writes.
+    if (deflated.isEmpty() || quint8(deflated.at(0)) != 0x78)
+        return QByteArray();
+    const quint32 hint = quint32(deflated.size()) * 8 + 4096;
+    QByteArray framed;
+    framed.append(char((hint >> 24) & 0xff));
+    framed.append(char((hint >> 16) & 0xff));
+    framed.append(char((hint >> 8) & 0xff));
+    framed.append(char(hint & 0xff));
+    return qUncompress(framed + deflated);
+}
+
+/** The page's content stream, inflated: of the streams in @a pdf, the one that
+ *  draws the most. Picked by how many line segments it has in it rather than by
+ *  walking the object graph to the page's /Contents — a font and an ICC profile
+ *  inflate just as well, and neither of them has an `l` operator in it. */
+QByteArray contentStream(const QByteArray &pdf)
+{
+    QByteArray best;
+    int bestLines = 0;
+    for (int at = 0; (at = pdf.indexOf("stream", at)) >= 0;) {
+        // "endstream" contains "stream", and a stream's own body can too.
+        const bool isEnd = at >= 3 && pdf.mid(at - 3, 3) == "end";
+        int from = at + 6;
+        at = from;
+        if (isEnd)
+            continue;
+        if (from < pdf.size() && pdf.at(from) == '\r')
+            ++from;
+        if (from < pdf.size() && pdf.at(from) == '\n')
+            ++from;
+        const int end = pdf.indexOf("endstream", from);
+        if (end < 0)
+            break;
+        at = end;
+        const QByteArray body = inflated(pdf.mid(from, end - from));
+        const int lines = body.count(" l\n");
+        if (lines > bestLines) {
+            bestLines = lines;
+            best = body;
+        }
+    }
+    return best;
+}
+
+/** Every contour @a content paints, each as one path, in **PDF user units** —
+ *  1/72", origin at the bottom left of the page. A path that is only clipped
+ *  with is left out: it is not ink. */
+QVector<QPainterPath> paintedContours(const QByteArray &content)
+{
+    QVector<QPainterPath> painted;
+    QVector<QPainterPath> pending;
+    QPainterPath current;
+    QVector<qreal> num;
+    QTransform ctm;
+    QVector<QTransform> stack;
+
+    // Operands are read from the end, which is what makes a stray number
+    // ahead of an operator harmless.
+    const auto n = [&](int back) { return num.at(num.size() - back); };
+    const auto point = [&](int back) { return ctm.map(QPointF(n(back), n(back - 1))); };
+    const auto flush = [&] {
+        if (current.elementCount() > 1)
+            pending.push_back(current);
+        current = QPainterPath();
+    };
+
+    const QList<QByteArray> tokens = content.simplified().split(' ');
+    for (const QByteArray &token : tokens) {
+        bool isNumber = false;
+        const qreal value = token.toDouble(&isNumber);
+        if (isNumber) {
+            num.push_back(value);
+            continue;
+        }
+        if (token == "q") {
+            stack.push_back(ctm);
+        } else if (token == "Q") {
+            if (!stack.isEmpty())
+                ctm = stack.takeLast();
+        } else if (token == "cm" && num.size() >= 6) {
+            // PDF and QTransform both multiply a row vector on the left, so
+            // "the new matrix, then what was there" is this way round.
+            ctm = QTransform(n(6), n(5), n(4), n(3), n(2), n(1)) * ctm;
+        } else if (token == "m" && num.size() >= 2) {
+            flush();
+            current.moveTo(point(2));
+        } else if (token == "l" && num.size() >= 2 && current.elementCount() > 0) {
+            current.lineTo(point(2));
+        } else if (token == "c" && num.size() >= 6 && current.elementCount() > 0) {
+            current.cubicTo(point(6), point(4), point(2));
+        } else if (token == "re" && num.size() >= 4) {
+            flush();
+            current.addPolygon(ctm.map(QPolygonF(QRectF(n(4), n(3), n(2), n(1)))));
+            flush();
+        } else if (token == "h" && current.elementCount() > 0) {
+            current.closeSubpath();
+        } else if (token == "f" || token == "f*" || token == "F" || token == "S"
+                   || token == "s" || token == "B" || token == "B*" || token == "b"
+                   || token == "b*") {
+            flush();
+            painted += pending;
+            pending.clear();
+        } else if (token == "n") {
+            flush();
+            pending.clear();
+        }
+        num.clear();
+    }
+    return painted;
+}
+
+/** The first page's box in user units, read out of the file as text: Qt writes
+ *  the page dictionary uncompressed. */
+QRectF mediaBox(const QByteArray &pdf)
+{
+    const QRegularExpression re(QStringLiteral(
+            "/MediaBox\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)"));
+    const QRegularExpressionMatch m = re.match(QString::fromLatin1(pdf));
+    if (!m.hasMatch())
+        return QRectF();
+    return QRectF(QPointF(m.captured(1).toDouble(), m.captured(2).toDouble()),
+                  QPointF(m.captured(3).toDouble(), m.captured(4).toDouble()));
+}
+
+/** The x of every straight vertical edge of @a contour whose length is between
+ *  @a shortest and @a longest. The dimension line's two extension lines are
+ *  found with this: a length window separates them from the measured object's
+ *  own sides, which are vertical too and much longer. */
+QVector<qreal> verticalEdges(const QPainterPath &contour, qreal shortest, qreal longest)
+{
+    QVector<qreal> out;
+    for (int i = 1; i < contour.elementCount(); ++i) {
+        const QPainterPath::Element e = contour.elementAt(i);
+        if (e.type != QPainterPath::LineToElement)
+            continue;
+        const QPainterPath::Element from = contour.elementAt(i - 1);
+        if (qAbs(e.x - from.x) > 0.01)
+            continue;
+        const qreal length = qAbs(e.y - from.y);
+        if (length >= shortest && length <= longest)
+            out.push_back(e.x);
+    }
+    return out;
+}
+
+} // namespace
+
+// The acceptance criterion the case above cannot reach: *print a 1:50 scale
+// drawing and verify measured output against a ruler on paper*.
+//
+// Two different claims hide in that sentence, and the case above only checks
+// one of them. That the **label** reads 50× the paper length is arithmetic on
+// the document. That the **paper** carries the length it is supposed to is a
+// property of the file a printer is handed, and nothing above goes anywhere
+// near it: every number up there is in document pixels.
+//
+// So this exports the same drawing with `--export out.pdf` — the interface
+// FORMATS §23.8 gives someone who is not this application, and the one a print
+// goes through — and measures the dimension line in the file, in PDF user
+// units, which are 1/72" and therefore the ruler's own units. 200 document
+// pixels at 96dpi is 150pt, which is 52.92mm of paper, and the label over it
+// says 264.58cm because the drawing is 1:50. A regression in the document-pixel
+// to paper-unit mapping then fails here rather than on Jan's desk.
+//
+// What is still not checked, and cannot be from in here: a printer driver that
+// quietly scales to 98% (JAN-487). This measures the file, and the file is
+// everything except the printer.
+void EngineTest::anExportedPdfDrawsTheDimensionAtPaperSizeAndNotAtTheScaleItReads()
+{
+    QStringList failures;
+
+    // One document pixel, on paper. 96dpi in, 72 user units to the inch out.
+    const qreal pt = 72.0 / 96.0;
+
+    // The drawing the case above ends on: a 200-pixel box, 1:50 in
+    // centimetres, one Horizontal dimension pinned to the box's left and right
+    // connection points. The scale is set before the dimension is built,
+    // because the label is derived at that moment.
+    Document d = Document::blank();
+    d.units = Geom::Unit::Cm;
+    d.drawingScale = {true, 1, 50};
+    Node box = rect(100, 100, 200, 100);
+    box.id = d.takeId();
+    d.pages[0].layers[0].children << box;
+
+    Dimension across;
+    across.kind = DimKind::Horizontal;
+    across.a = Pin{box.id, 3, QPointF()};
+    across.b = Pin{box.id, 1, QPointF()};
+    Node dim = Measure::dimensionNode(d, across, Stroke());
+    dim.id = d.takeId();
+    d.pages[0].layers[0].children << dim;
+
+    // 200 document pixels is 5.2917cm of paper; at 1:50 the label says what
+    // the garden measures, which is fifty times that.
+    const qreal paperCm = Geom::toUnit(200, Geom::Unit::Cm);
+    const QString expectLabel = QStringLiteral("264.58cm");
+    if (dim.dim.label != expectLabel) {
+        failures << QStringLiteral("the drawing to be exported is labelled \"%1\", not \"%2\"")
+                            .arg(dim.dim.label, expectLabel);
+    }
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("garden.jai"));
+    QFile file(source);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(Jai::write(d, {}));
+    file.close();
+
+    // Through the file, not around it: the exporter reads what was saved, and a
+    // dimension is stored as its record and rebuilt on load, so the label the
+    // PDF carries is the one the reader derived rather than the one this test
+    // put in a struct.
+    Document reread;
+    QVector<int> selection;
+    QString why;
+    QVERIFY2(Jai::load(source, &reread, &selection, &why, nullptr), qPrintable(why));
+    const Node *saved = find(reread, dim.id);
+    QVERIFY2(saved, "the dimension did not survive the save");
+    if (saved->dim.label != expectLabel) {
+        failures << QStringLiteral("the saved drawing reads \"%1\", not \"%2\"")
+                            .arg(saved->dim.label, expectLabel);
+    }
+
+    ExportCommand::Request req;
+    req.input = source;
+    req.output = dir.filePath(QStringLiteral("garden.pdf"));
+    const ExportCommand::Outcome done = ExportCommand::run(req);
+    QVERIFY2(done.ok(), qPrintable(done.error));
+    QVERIFY(done.vector);
+
+    QFile written(req.output);
+    QVERIFY(written.open(QIODevice::ReadOnly));
+    const QByteArray pdf = written.readAll();
+    written.close();
+
+    // The page first: A4 in document pixels has to come out as A4 in points,
+    // or nothing measured inside it means anything.
+    const QRectF page = reread.page()->rect();
+    const QRectF media = mediaBox(pdf);
+    if (!nearly(media.width(), page.width() * pt, 0.5)
+        || !nearly(media.height(), page.height() * pt, 0.5)) {
+        failures << QStringLiteral("the page is %1 × %2pt, not the %3 × %4pt that %5 × %6 "
+                                   "document pixels are")
+                            .arg(media.width())
+                            .arg(media.height())
+                            .arg(page.width() * pt)
+                            .arg(page.height() * pt)
+                            .arg(page.width())
+                            .arg(page.height());
+    }
+
+    const QVector<QPainterPath> contours = paintedContours(contentStream(pdf));
+    QVERIFY2(!contours.isEmpty(), "nothing was painted in the exported PDF");
+
+    // **The measurement.** The two extension lines stand at the ends of the
+    // measured span, so the distance between them is what a ruler laid on the
+    // paper would read. They are found by length: 26.2 document pixels of
+    // extension line is 19.7pt, where the box's own sides are 75pt, so a window
+    // either side of the first catches the extension lines and nothing else.
+    //
+    // Distinct positions rather than segments: a derived node is filled *and*
+    // stroked, so its outline reaches the file twice, and the union that built
+    // the outline breaks the edge where the dimension line crosses it.
+    QVector<qreal> edges;
+    for (const QPainterPath &contour : contours) {
+        for (qreal x : verticalEdges(contour, 12, 30)) {
+            bool seen = false;
+            for (qreal had : edges)
+                seen = seen || nearly(had, x, 0.01);
+            if (!seen)
+                edges.push_back(x);
+        }
+    }
+
+    if (edges.size() != 4) {
+        QStringList shapes;
+        for (const QPainterPath &contour : contours) {
+            const QRectF b = contour.boundingRect();
+            shapes << QStringLiteral("%1×%2 at (%3, %4)")
+                              .arg(b.width())
+                              .arg(b.height())
+                              .arg(b.x())
+                              .arg(b.y());
+        }
+        failures << QStringLiteral("found %1 extension-line edges, not the 4 two lines have; "
+                                   "the %2 contour(s) painted were %3")
+                            .arg(edges.size())
+                            .arg(contours.size())
+                            .arg(shapes.join(QStringLiteral("; ")));
+    } else {
+        // Each extension line is a filled ribbon, so it stands on two edges,
+        // and the line it draws runs down the middle of them.
+        qreal lo = edges.first();
+        qreal hi = edges.first();
+        for (qreal x : edges) {
+            lo = qMin(lo, x);
+            hi = qMax(hi, x);
+        }
+        const qreal split = (lo + hi) / 2;
+        qreal leftLo = hi, leftHi = lo, rightLo = hi, rightHi = lo;
+        int onTheLeft = 0;
+        for (qreal x : edges) {
+            if (x < split) {
+                leftLo = qMin(leftLo, x);
+                leftHi = qMax(leftHi, x);
+                ++onTheLeft;
+            } else {
+                rightLo = qMin(rightLo, x);
+                rightHi = qMax(rightHi, x);
+            }
+        }
+        const qreal printed = (rightLo + rightHi) / 2 - (leftLo + leftHi) / 2;
+
+        if (onTheLeft != 2) {
+            failures << QStringLiteral("the four edges did not fall into two lines of two: %1 "
+                                       "of them are left of %2pt")
+                                .arg(onTheLeft)
+                                .arg(split);
+        }
+        if (!nearly(printed, 200 * pt, 0.05)) {
+            failures << QStringLiteral("the dimension line printed %1pt long, not the %2pt "
+                                       "that 200 document pixels are")
+                                .arg(printed)
+                                .arg(200 * pt);
+        }
+        // And the two claims put together, which is the whole of what the
+        // ruler check is for: the number on the label is fifty times the
+        // length a ruler finds between those two lines on the paper.
+        const qreal printedCm = printed / 72.0 * 2.54;
+        const QString measured = QStringLiteral("%1cm").arg(printedCm * 50, 0, 'f', 2);
+        if (!nearly(printedCm, paperCm, 1e-3) || measured != expectLabel) {
+            failures << QStringLiteral("a ruler on the paper reads %1cm between the extension "
+                                       "lines, which at 1:50 is \"%2\" and not the \"%3\" "
+                                       "printed on it")
+                                .arg(printedCm)
+                                .arg(measured, expectLabel);
+        }
+        // The line is still one document pixel wide — `Stroke::width`'s
+        // default, which is what `Measure` builds the ribbon at. The drawing
+        // scale multiplies the measurement and nothing else on the page, which
+        // is the other half of §B's bargain: at 1:50 this line stands for
+        // 50mm of fence and is still a hair of ink on the paper.
+        const qreal width = ((leftHi - leftLo) + (rightHi - rightLo)) / 2;
+        if (!nearly(width, 1.0 * pt, 0.02)) {
+            failures << QStringLiteral("the extension lines printed %1pt wide, not the %2pt "
+                                       "one document pixel is")
+                                .arg(width)
+                                .arg(1.0 * pt);
+        }
+    }
+
+    // **The label**, as ink. A dimension's label reaches a PDF as glyph
+    // outlines rather than as text (Measure.h: the whole node is one filled
+    // path), so there is no string in the file to compare — but the outlines of
+    // "264.58cm" at 8pt are a particular size, and no other string is that
+    // size. They are the small contours: the glyphs are the only thing on this
+    // page under 15pt across.
+    QRectF ink;
+    int glyphs = 0;
+    for (const QPainterPath &contour : contours) {
+        const QRectF b = contour.boundingRect();
+        if (b.width() > 15 || b.width() < 0.2)
+            continue;
+        ink = ink.isNull() ? b : ink.united(b);
+        ++glyphs;
+    }
+    const QRectF expectInk = Measure::textOutline(expectLabel, dim.dim.labelSize).boundingRect();
+    if (glyphs < expectLabel.size()) {
+        failures << QStringLiteral("the label's %1 characters left %2 glyph contour(s) on the "
+                                   "page")
+                            .arg(expectLabel.size())
+                            .arg(glyphs);
+    } else if (!nearly(ink.width(), expectInk.width() * pt, 0.2)
+               || !nearly(ink.height(), expectInk.height() * pt, 0.2)) {
+        failures << QStringLiteral("the label printed %1 × %2pt of ink where \"%3\" at %4pt is "
+                                   "%5 × %6pt — a label drawn at the scale it reads rather "
+                                   "than at the size it is set in would look like this")
+                            .arg(ink.width())
+                            .arg(ink.height())
+                            .arg(expectLabel)
+                            .arg(dim.dim.labelSize)
+                            .arg(expectInk.width() * pt)
+                            .arg(expectInk.height() * pt);
+    }
 
     if (!failures.isEmpty())
         QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));

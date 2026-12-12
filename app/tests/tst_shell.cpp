@@ -409,7 +409,7 @@ private slots:
     void theCameraToolAimsASlideAndTheCanvasShowsIt();
     void theSlidesPanelDrivesTheActiveSlide();
     void thePreviewPlaysExactlyWhatTheExportWrites();
-    void exportingAnAnimationWritesTheThreeFormats();
+    void exportingAnAnimationWritesTheFourFormats();
     void theInsertMenuAnimationItemsRespectTheMode();
     void theInertAnimationControlsAreTheOnesWeSaidTheyAre();
 
@@ -1753,10 +1753,11 @@ void ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheD
     const QString dir = Templates::directory();
     const QStringList recentBefore = m_w->recentFiles();
 
-    // Four built-ins, in code rather than shipped as .jai assets, so a schema
-    // move cannot take the samples with it.
-    QCOMPARE(Templates::builtIns().size(), 4);
-    QCOMPARE(m_w->templates().size(), 4);
+    // Ten built-ins, in code rather than shipped as .jai assets, so a schema
+    // move cannot take the samples with it: four ungrouped samples and g. 169's
+    // six preset presentation layouts, three per aspect ratio.
+    QCOMPARE(Templates::builtIns().size(), 10);
+    QCOMPARE(m_w->templates().size(), 10);
 
     // ------------------------------------------- a built-in, from the Assistant ---
     const auto old = m_w->studioRunner;
@@ -1782,7 +1783,8 @@ void ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheD
     qApp->processEvents();
     m_w->studioRunner = old;
 
-    QCOMPARE(rows, 4);
+    // Four samples, two sub-category headings and six layouts under them.
+    QCOMPARE(rows, 12);
     QVERIFY2(firstRow.startsWith(QStringLiteral("Business card")),
              qPrintable(QStringLiteral("the first template row reads \"%1\"").arg(firstRow)));
 
@@ -1844,11 +1846,11 @@ void ShellTest::aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheD
 
     // --------------------------------- and the saved one is offered back, and works ---
     const QVector<Templates::Entry> now = m_w->templates();
-    QCOMPARE(now.size(), 5);
-    QVERIFY2(!now.at(4).isBuiltIn(), "the user's own template was listed as a built-in");
+    QCOMPARE(now.size(), 11);
+    QVERIFY2(!now.last().isBuiltIn(), "the user's own template was listed as a built-in");
 
     reset(); // clean, so using a template asks nothing
-    QVERIFY(m_w->newFromTemplate(now.at(4)));
+    QVERIFY(m_w->newFromTemplate(now.last()));
     const Doc::Page *back = m_w->editor()->doc().page();
     QVERIFY(back);
     QCOMPARE(back->layers.first().children.size(), 1);
@@ -7239,7 +7241,7 @@ void ShellTest::thePreviewPlaysExactlyWhatTheExportWrites()
              qPrintable(m_w->hintText()));
 }
 
-void ShellTest::exportingAnAnimationWritesTheThreeFormats()
+void ShellTest::exportingAnAnimationWritesTheFourFormats()
 {
     reset();
     m_w->loadAnimationSample(Doc::Mode::Stopframe);
@@ -7261,11 +7263,49 @@ void ShellTest::exportingAnAnimationWritesTheThreeFormats()
     QVERIFY(QFile::exists(dir.filePath(QStringLiteral("sheet.json"))));
     keep(dir.filePath(QStringLiteral("sheet.png")), QStringLiteral("68-sprite-sheet.png"));
 
-    // The two that are not implemented say so instead of writing a file that
-    // is not what it claims (FORMATS §21.10).
+    // Video, through the dialog the menu item opens — preset, frame rate and
+    // scale, then the chooser (FORMATS §21.12). On a machine with no encoder
+    // the dialog never opens and the message says why, which is the one
+    // outcome that must not look like a written file.
+    const QString mp4 = dir.filePath(QStringLiteral("bounce.mp4"));
+    const auto old = m_w->studioRunner;
+    const auto oldSave = m_w->saveChooser;
+    bool sawDialog = false;
+    m_w->studioRunner = [&sawDialog](QDialog *dlg) {
+        auto *preset = dlg->findChildren<QComboBox *>().value(0);
+        if (!preset || preset->count() != AnimExport::videoPresets().size())
+            return false;
+        sawDialog = true;
+        shotDialog(dlg, QStringLiteral("69-export-video"));
+        return true;
+    };
+    m_w->saveChooser = [mp4](const QString &, const QString &, const QString &) {
+        return mp4;
+    };
     QAction *video = m_w->menuAction(QStringLiteral("File ▸ Export ▸ Video…"));
     QVERIFY(video);
     video->trigger();
+    qApp->processEvents();
+    m_w->studioRunner = old;
+    m_w->saveChooser = oldSave;
+
+    if (AnimExport::encoder().isEmpty()) {
+        QVERIFY(!sawDialog);
+        QVERIFY2(m_w->hintText().contains(QStringLiteral("needs ffmpeg")),
+                 qPrintable(m_w->hintText()));
+    } else {
+        QVERIFY(sawDialog);
+        QVERIFY2(QFile::exists(mp4), qPrintable(m_w->hintText()));
+        QVERIFY(QFileInfo(mp4).size() > 500);
+        QVERIFY2(m_w->hintText().contains(QStringLiteral("25 fps")),
+                 qPrintable(m_w->hintText()));
+    }
+
+    // SWF is not implemented and says so instead of writing a file that is not
+    // what it claims (FORMATS §21.10).
+    QAction *swf = m_w->menuAction(QStringLiteral("File ▸ Export ▸ Flash SWF…"));
+    QVERIFY(swf);
+    swf->trigger();
     QVERIFY2(m_w->hintText().contains(QStringLiteral("not implemented")),
              qPrintable(m_w->hintText()));
 }

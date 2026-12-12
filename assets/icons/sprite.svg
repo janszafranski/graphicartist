@@ -180,6 +180,8 @@
 <symbol id="ic-act-add-page" viewBox="0 0 16 16"><title>Add page</title><rect class="b" x="3.5" y="1.5" width="9" height="13"/><path class="a" d="M8 5v6M5 8h6"/></symbol>
 <symbol id="ic-act-insert-frame" viewBox="0 0 16 16"><title>Insert frame</title><rect class="b" x="1.5" y="3.5" width="6" height="9"/><rect class="b" x="9.5" y="3.5" width="5" height="9" stroke-dasharray="2 1.6"/><path class="a" d="M12 6v4M10 8h4"/></symbol>
 <symbol id="ic-act-tween" viewBox="0 0 16 16"><title>Tween</title><circle class="b" cx="3" cy="8" r="2"/><circle class="b" cx="13" cy="8" r="2"/><path class="a" d="M5.5 8q2.5-4 5 0t0 0" stroke-dasharray="2 1.5"/></symbol>
+<symbol id="ic-act-key-object" viewBox="0 0 16 16"><title>Key Object</title><path class="b" d="M1.5 11.5L14.5 11.5"/><polygon class="af" points="8,2 12,6 8,10 4,6"/><path class="a" d="M8 10.5L8 13"/></symbol>
+<symbol id="ic-act-key-remove" viewBox="0 0 16 16"><title>Remove Key</title><path class="b" d="M1.5 11.5L14.5 11.5"/><polygon class="b" points="8,2 12,6 8,10 4,6"/><path class="a" d="M5.5 6L10.5 6"/></symbol>
 <symbol id="ic-act-properties" viewBox="0 0 16 16"><title>Properties</title><rect class="b" x="2.5" y="2.5" width="11" height="11" rx="1"/><path class="a" d="M5 6L11 6"/><path class="a" d="M5 8.5L11 8.5"/><path class="a" d="M5 11L8.5 11"/></symbol>
 <symbol id="ic-act-clone-frame" viewBox="0 0 16 16"><title>Clone frame</title><rect class="b" x="1.5" y="2.5" width="7" height="10"/><rect class="a" x="7.5" y="4.5" width="7" height="10"/></symbol>
 <symbol id="ic-act-snap" viewBox="0 0 16 16"><title>Snapping</title><path class="b" d="M3.5 2.5v5a4.5 4.5 0 0 0 9 0v-5"/><path class="a" d="M8 9.5L8 14.5"/><path class="a" d="M1.5 2.5L5.5 2.5"/><path class="a" d="M10.5 2.5L14.5 2.5"/></symbol>

@@ -2242,7 +2242,7 @@ the same walk as the screen (§9). Four writers:
 | **Animated GIF** | `io/Gif.cpp` — ours. GIF89a, one global palette of up to 256 colours, LZW, a NETSCAPE loop block |
 | **Image sequence** | `name-0001.png` … , one PNG per frame, zero-padded to the frame count |
 | **Sprite sheet** | one PNG grid plus a JSON sidecar giving each frame's rect and duration |
-| **Video** | not implemented — it needs an encoder we do not have. Says so rather than writing a file that is not a video |
+| **Video** | MP4 (H.264) and WebM (VP9), through ffmpeg — §21.12 |
 
 Three things the GIF encoder has to get right, all of which cost a test:
 
@@ -2272,6 +2272,8 @@ page.duration        ms, omitted when it is the 100ms default
 node.tween           false only
 node.easing          { "Position": { preset, c1:[x,y], c2:[x,y] }, … }
 node.actions         [ { event, action, parameter } ]
+node.keys            [ { ms, transform, opacity, w, h, rx, p1, p2,
+                         commands, fill, stroke, easing } ]   (§21.11)
 ```
 
 SVG carries none of it: one SVG is one frame, and an SVG export of an animation
@@ -2288,17 +2290,99 @@ that has them, and the panel says so.
 
 ### 21.10 What §I still does not do
 
-- **Video export.** Needs an encoder; the menu item says so.
 - **Flash SWF export.** The format is dead and nothing can play it; the menu
   item says so.
 - **Morph between different structures.** Two paths with different command
   counts snap rather than being resampled onto a common structure.
-- **Per-object keyframes.** Keyframes are whole-document, as the Storyboard
-  panel presents them; an object cannot have a key at a time no keyframe sits
-  on.
 - **Progressive reveal inside a group.** Progressive steps top-level objects.
 - **Stopframe onion skinning in colour.** Neighbouring frames are drawn at
   reduced opacity, not tinted red/green.
+- **A per-object key in the last keyframe.** Keys belong to the segment that
+  *leaves* the keyframe they are stored on, and the last keyframe has no
+  segment — the same sentence §21.4 already says about easing, for the same
+  reason.
+- **Editing a key on the canvas.** A key is taken from the object's current
+  pose and removed by the button beside it; there is no mode in which dragging
+  the object edits the key instead of the keyframe. §21.11 says what the
+  workflow is.
+
+### 21.11 Per-object keyframes
+
+A document keyframe is a Page (§21.1) and that does not change. What was
+missing is a key for **one object** at a time no keyframe sits on, and
+`Node::keys` is it:
+
+```
+ObjectKey { ms, t, opacity, w, h, rx, p1, p2, cmds, fill, stroke, easing }
+```
+
+Three decisions carry the whole feature:
+
+- **`ms` is an offset into the segment that starts at the keyframe the node
+  lives on**, not an absolute time on the document's clock. Easing is already
+  framed that way, and it is what keeps a key under the pose it was set for
+  when some *other* keyframe's duration is edited.
+- **A key holds only what tweens** — exactly `Doc::mixNode`'s list, plus an
+  easing map for the sub-segment leaving it. Not a node snapshot. Everything
+  else (the text body, the picture's pixels, the effect stack, the children) is
+  read off the live object, so editing an object after keying it does not
+  resurrect the body it had when the key was taken. The one exception states
+  itself: a key whose `cmds` no longer matches the object's point count is
+  ignored for geometry and the outline snaps, which is what a structure
+  mismatch already means in §21.3.
+- **A key overrides the object's own attributes and nothing else.** The segment
+  is still from keyframe to keyframe: `Anim::keyed` computes the whole-segment
+  blend first — which is the answer for every unkeyed object, byte for byte —
+  and then substitutes the object's own attributes from the sub-segment the time
+  falls in. A group's **children** therefore still travel the whole segment,
+  and a child with keys of its own recurses on the same clock rather than
+  inheriting its parent's sub-segment. Tween off still snaps the object whole;
+  the toggle is above the keys, not beside them.
+
+The implicit keys matter: the keyframe at 0 and the next keyframe at the end of
+the segment are both poses in the list, which is why **one** key is three poses
+and not one, and why `Anim::keyed` with an empty key list is the old `blend`
+unchanged.
+
+`Anim::sampleTimes` is the other half, and it is an export concern: a key at
+180ms with a 40ms sample grid falls between two frames, so the exporter samples
+**the fps grid plus every key in the keyframe**. Without it the pose would be
+in the preview and not in the file, which is the one failure mode a keyframe
+exporter must not have. It costs one extra frame per key.
+
+The workflow, stated plainly because it is the part that is clunky: Key Object
+records the object **as it is now**. To send an object on a detour you move it,
+press Key Object, and move it back to its keyframe pose — the key keeps the
+pose you captured. There is no mode in which a canvas drag edits a key instead
+of the keyframe, and inventing one would mean answering what the Node tool, the
+Layers panel and the delete key do at a time no keyframe sits on.
+
+### 21.12 Video
+
+`AnimExport::video`. The frames are ours and the container is **ffmpeg's**:
+`encoder()` looks at `GRAPHICARTIST_FFMPEG`, then `ffmpeg` beside our own
+binary, then the PATH. No encoder is not an error state to paper over — the
+dialog does not open and says why, because the alternative is a `.mp4` that is
+not an MP4.
+
+Four presets, two containers at two qualities each: H.264 in MP4 and VP9 in
+WebM, both at a CRF rather than a bitrate — the frames here are flat vector
+artwork and a bitrate chosen for one drawing is wrong for the next.
+
+Two things it has to get right:
+
+- **The frame grid.** Our frames have *per-frame durations* and a video has one
+  rate, so `videoGrid` lays them on an fps grid **carrying the rounding error
+  forward**, exactly as the GIF's centisecond delays do (§21.7). A 25ms frame
+  at 25fps is 0.625 of an output frame: rounded on its own, every frame is
+  either a whole one — 60% long — or nothing at all.
+- **Even dimensions.** 4:2:0 wants them and a page is whatever size the drawing
+  is, so an odd frame is **padded**, not cropped, and the result says so in a
+  warning. Cropping would silently lose a row of artwork.
+
+The frames go to a temporary directory as PNGs with a concat list that holds
+each for one output frame; a frame held for two seconds is one file and fifty
+list entries rather than fifty copies of the same picture.
 
 ---
 

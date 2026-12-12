@@ -1124,6 +1124,39 @@ QJsonObject nodeJson(const Node &n)
         }
         o.insert(QStringLiteral("actions"), actions);
     }
+    // §I's per-object keys. A key writes what a key holds and nothing else:
+    // the object's body is on the node above and would be a second, staler
+    // copy of it here (FORMATS §21.11).
+    if (!n.keys.isEmpty()) {
+        QJsonArray keys;
+        for (const Doc::ObjectKey &k : n.keys) {
+            QJsonObject ko{{QStringLiteral("ms"), k.ms},
+                           {QStringLiteral("transform"), transformJson(k.t)},
+                           {QStringLiteral("opacity"), k.opacity},
+                           {QStringLiteral("fill"), paintJson(k.fill)},
+                           {QStringLiteral("stroke"), strokeJson(k.stroke)}};
+            if (!qFuzzyIsNull(k.w) || !qFuzzyIsNull(k.h)) {
+                ko.insert(QStringLiteral("w"), k.w);
+                ko.insert(QStringLiteral("h"), k.h);
+            }
+            if (!qFuzzyIsNull(k.rx))
+                ko.insert(QStringLiteral("rx"), k.rx);
+            if (!k.p1.isNull() || !k.p2.isNull()) {
+                ko.insert(QStringLiteral("p1"), QJsonArray{k.p1.x(), k.p1.y()});
+                ko.insert(QStringLiteral("p2"), QJsonArray{k.p2.x(), k.p2.y()});
+            }
+            if (!k.cmds.isEmpty())
+                ko.insert(QStringLiteral("commands"), cmdsJson(k.cmds));
+            if (!k.easing.isEmpty()) {
+                QJsonObject easings;
+                for (auto it = k.easing.cbegin(); it != k.easing.cend(); ++it)
+                    easings.insert(it.key(), easingJson(it.value()));
+                ko.insert(QStringLiteral("easing"), easings);
+            }
+            keys.append(ko);
+        }
+        o.insert(QStringLiteral("keys"), keys);
+    }
     return o;
 }
 
@@ -1273,6 +1306,36 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         a.action = ao.value(QStringLiteral("action")).toString();
         a.parameter = ao.value(QStringLiteral("parameter")).toString();
         n.actions.push_back(a);
+    }
+    for (const QJsonValue &kv : o.value(QStringLiteral("keys")).toArray()) {
+        const QJsonObject ko = kv.toObject();
+        // The pose a key does not name is the object's own, which is what
+        // keyAt() hands back for the attributes a type does not use — so a key
+        // starts from the node and takes what the file has.
+        Doc::ObjectKey k = n.keyAt(ko.value(QStringLiteral("ms")).toInt());
+        if (ko.contains(QStringLiteral("transform")))
+            k.t = transformFrom(ko.value(QStringLiteral("transform")));
+        k.opacity = ko.value(QStringLiteral("opacity")).toDouble(n.opacity);
+        k.w = ko.value(QStringLiteral("w")).toDouble(n.w);
+        k.h = ko.value(QStringLiteral("h")).toDouble(n.h);
+        k.rx = ko.value(QStringLiteral("rx")).toDouble(n.rx);
+        const QJsonArray p1 = ko.value(QStringLiteral("p1")).toArray();
+        const QJsonArray p2 = ko.value(QStringLiteral("p2")).toArray();
+        if (p1.size() == 2)
+            k.p1 = QPointF(p1.at(0).toDouble(), p1.at(1).toDouble());
+        if (p2.size() == 2)
+            k.p2 = QPointF(p2.at(0).toDouble(), p2.at(1).toDouble());
+        if (ko.contains(QStringLiteral("commands")))
+            k.cmds = cmdsFrom(ko.value(QStringLiteral("commands")).toArray());
+        if (ko.contains(QStringLiteral("fill")))
+            k.fill = paintFrom(ko.value(QStringLiteral("fill")).toObject(), n.fill);
+        if (ko.contains(QStringLiteral("stroke")))
+            k.stroke = strokeFrom(ko.value(QStringLiteral("stroke")).toObject());
+        k.easing.clear();
+        const QJsonObject keyEasings = ko.value(QStringLiteral("easing")).toObject();
+        for (auto it = keyEasings.constBegin(); it != keyEasings.constEnd(); ++it)
+            k.easing.insert(it.key(), easingFrom(it->toObject()));
+        n.keys.push_back(k);
     }
     *out = n;
     return true;

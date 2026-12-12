@@ -1375,6 +1375,8 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Total duration | `label` | shown on the last keyframe |
 | Run Forward / Backward | `btn` ×2 | propagate objects through keyframes |
 | Tween | `tgl` | per object |
+| Key time | `spin` | 0–60000 ms into the selected keyframe's own segment |
+| Key Object / Remove Key | `btn` ×2 | the selected object's own key at that time |
 | Preview | `split` | browser / player |
 
 #### Easing — bottom dock, Keyframe mode

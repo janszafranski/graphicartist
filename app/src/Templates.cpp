@@ -1,5 +1,6 @@
 #include "Templates.h"
 
+#include "doc/Anim.h"
 #include "doc/Doc.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
@@ -10,6 +11,8 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
+
+#include <functional>
 
 using namespace Doc;
 
@@ -177,6 +180,82 @@ Document storyboardSix()
     return d;
 }
 
+// ------------------------------------------------- presentation layouts ---
+// g. 169's "preset page layout": a page array of already created but empty
+// slides, offered per aspect ratio. A slide is a camera over the drawing
+// (FORMATS §21.6), so a layout is **a page big enough and a list of cameras**
+// — there is no slide artwork to ship, and the greyed-out rectangles the guide
+// tells you to design inside are the camera chrome the canvas already draws.
+
+/** @a across × @a down cameras of @a ratio, laid out with a gutter between
+ *  them, numbered in reading order. The page is sized to hold the array with
+ *  one gutter all round, so the whole presentation is visible when the
+ *  document opens. */
+Document slideArray(const QString &name, const QString &ratio, int across, int down)
+{
+    // 960 across a slide at 96dpi: a 16:9 slide is then 960 × 540, which is a
+    // round number of pixels in both directions at both ratios we offer.
+    const qreal slideW = 960;
+    const qreal slideH = qRound(slideW / Anim::ratioValue(ratio));
+    const qreal gutter = qRound(slideW / 12.0);
+
+    Document d = Document::blank();
+    d.units = Geom::Unit::Px;
+    d.mode = Mode::Presentation;
+    d.slideRatio = ratio;
+    d.title = name;
+    Page &p = d.pages[0];
+    p.width = across * slideW + (across + 1) * gutter;
+    p.height = down * slideH + (down + 1) * gutter;
+    p.margins = {gutter, gutter, gutter, gutter};
+
+    for (int row = 0; row < down; ++row) {
+        for (int col = 0; col < across; ++col) {
+            Slide s;
+            s.id = d.takeId();
+            s.name = QStringLiteral("Slide %1").arg(row * across + col + 1);
+            s.page = p.id;
+            s.camera = QRectF(gutter + col * (slideW + gutter), gutter + row * (slideH + gutter),
+                              slideW, slideH);
+            // Pan + Zoom between slides of one size is a pan, and it is the
+            // transition the mode exists for; the first slide's own transition
+            // is never played, so it costs nothing to set it the same.
+            s.transition = QStringLiteral("Pan + Zoom");
+            s.transitionMs = 1000;
+            s.holdMs = 3000;
+            s.reveal = QStringLiteral("All at once");
+            d.slides.push_back(s);
+        }
+    }
+    // The gutters as guides: a slide's own edge is drawn by the camera chrome,
+    // and what you cannot see without a guide is where the next one begins.
+    for (int col = 1; col < across; ++col)
+        guide(&d, true, gutter + col * (slideW + gutter) - gutter / 2);
+    for (int row = 1; row < down; ++row)
+        guide(&d, false, gutter + row * (slideH + gutter) - gutter / 2);
+    return d;
+}
+
+/** The three array shapes, at one ratio. Named for what the camera does rather
+ *  than for the grid — "pans across" is what the audience sees. */
+struct Layout
+{
+    const char *shape; // what the entry is called, after the ratio
+    const char *note;
+    int across;
+    int down;
+};
+
+const QVector<Layout> &layouts()
+{
+    static const QVector<Layout> kLayouts = {
+            {"three across", "three slides, the camera pans left to right", 3, 1},
+            {"four down", "four slides, the camera pans down the page", 1, 4},
+            {"six in a grid", "six slides, three across and two down", 3, 2},
+    };
+    return kLayouts;
+}
+
 } // namespace
 
 QString directory()
@@ -190,12 +269,29 @@ QString directory()
 
 const QVector<Entry> &builtIns()
 {
-    static const QVector<Entry> kBuiltIns = {
-        {QStringLiteral("Business card"), QStringLiteral("85 × 55 mm, safe area guided"), {}},
-        {QStringLiteral("A4 poster"), QStringLiteral("210 × 297 mm, headline third"), {}},
-        {QStringLiteral("Social square"), QStringLiteral("1080 × 1080 px, centred"), {}},
-        {QStringLiteral("Storyboard — six frames"), QStringLiteral("A4 landscape, 16:9 cells"), {}},
-    };
+    static const QVector<Entry> kBuiltIns = [] {
+        QVector<Entry> out = {
+            {QStringLiteral("Business card"), QStringLiteral("85 × 55 mm, safe area guided"),
+             {}, {}},
+            {QStringLiteral("A4 poster"), QStringLiteral("210 × 297 mm, headline third"), {}, {}},
+            {QStringLiteral("Social square"), QStringLiteral("1080 × 1080 px, centred"), {}, {}},
+            {QStringLiteral("Storyboard — six frames"),
+             QStringLiteral("A4 landscape, 16:9 cells"), {}, {}},
+        };
+        // g. 169's layouts, per ratio. Generated from one table rather than
+        // written out six times: the only difference between a 16:9 layout and
+        // its 4:3 twin is the camera's shape, and two hand-written lists is how
+        // they come to disagree about everything else.
+        for (const QString &ratio : {QStringLiteral("16:9"), QStringLiteral("4:3")}) {
+            for (const Layout &l : layouts()) {
+                out.push_back({QStringLiteral("Presentation %1 — %2")
+                                       .arg(ratio, QString::fromUtf8(l.shape)),
+                               QString::fromUtf8(l.note), {},
+                               QStringLiteral("Presentations · %1").arg(ratio)});
+            }
+        }
+        return out;
+    }();
     return kBuiltIns;
 }
 
@@ -204,8 +300,10 @@ QVector<Entry> all(const QString &dir)
     QVector<Entry> out = builtIns();
     const QFileInfoList files = QDir(dir).entryInfoList(
             {QStringLiteral("*.jai")}, QDir::Files | QDir::Readable, QDir::Name);
-    for (const QFileInfo &f : files)
-        out.push_back({f.completeBaseName(), QStringLiteral("Your own template"), f.absoluteFilePath()});
+    for (const QFileInfo &f : files) {
+        out.push_back({f.completeBaseName(), QStringLiteral("Your own template"),
+                       f.absoluteFilePath(), QStringLiteral("Your templates")});
+    }
     return out;
 }
 
@@ -217,8 +315,22 @@ bool document(const Entry &e, Document *out, QString *error)
         // Matched on the name the Assistant showed, so a built-in that is
         // renamed in one place and not the other fails here rather than
         // silently handing back a blank page.
-        static const QVector<Document (*)()> kMakers = {&businessCard, &posterA4, &socialSquare,
-                                                        &storyboardSix};
+        static const QVector<std::function<Document()>> kMakers = [] {
+            QVector<std::function<Document()>> made = {&businessCard, &posterA4, &socialSquare,
+                                                       &storyboardSix};
+            // In the same order builtIns() lists them, and from the same table,
+            // so the two cannot drift apart.
+            for (const QString &ratio : {QStringLiteral("16:9"), QStringLiteral("4:3")}) {
+                for (const Layout &l : layouts()) {
+                    const QString name = QStringLiteral("Presentation %1 — %2")
+                                                 .arg(ratio, QString::fromUtf8(l.shape));
+                    made.push_back([name, ratio, l] {
+                        return slideArray(name, ratio, l.across, l.down);
+                    });
+                }
+            }
+            return made;
+        }();
         for (int i = 0; i < builtIns().size(); ++i) {
             if (builtIns().at(i).name == e.name) {
                 *out = kMakers.at(i)();

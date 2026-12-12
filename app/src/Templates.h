@@ -43,6 +43,13 @@ struct Entry
     /** Empty for a built-in; the `.jai` path for one of the user's own. */
     QString file;
 
+    /** The sub-category the Assistant files this under, or empty for the
+     *  ungrouped samples at the top of the list. g. 169's preset presentation
+     *  layouts are offered "in sub-categories for either 16:9 or 4:3 aspect
+     *  ratio slides", and this is that grouping — one list with headings
+     *  rather than a second list beside it. */
+    QString category;
+
     bool isBuiltIn() const { return file.isEmpty(); }
 };
 

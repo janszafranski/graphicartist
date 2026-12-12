@@ -7704,6 +7704,20 @@
             "values": "per object"
           },
           {
+            "label": "Key time",
+            "type": "spin",
+            "count": 1,
+            "extra": [],
+            "values": "0–60000 ms into the selected keyframe's own segment"
+          },
+          {
+            "label": "Key Object / Remove Key",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "the selected object's own key at that time"
+          },
+          {
             "label": "Preview",
             "type": "split",
             "count": 1,
@@ -7877,7 +7891,7 @@
     "drawingToolbarSlots": 19,
     "flyoutMembers": 32,
     "panels": 20,
-    "panelControls": 117,
+    "panelControls": 119,
     "overlays": 11,
     "icons": 266
   }

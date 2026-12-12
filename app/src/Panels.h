@@ -207,6 +207,9 @@ private:
     // The Easing panel's Attribute drop. Panel state: which of the seven
     // attributes the envelope is editing.
     QString m_easingAttribute = QStringLiteral("Position");
+    // The Storyboard panel's Key time. Panel state too: where inside the
+    // current keyframe's segment Key Object plants a key (FORMATS §21.11).
+    int m_keyTime = 0;
     // Which profile the Pressure panel's chart is editing. Panel state and not
     // document state: a profile is named by the strokes that use it, and
     // "the one the panel is showing" is not something the drawing knows.

@@ -3986,6 +3986,66 @@ Doc::Easing Editor::selectionEasing(const QString &attribute) const
     return n->easing.value(attribute, Doc::Easing());
 }
 
+int Editor::keySelection(int ms)
+{
+    const Page *page = m_state.doc.page();
+    if (!page)
+        return 0;
+    // 0 is the keyframe and the end of the segment is the next keyframe. A key
+    // at either is the keyframe disagreeing with itself, so it is refused here
+    // rather than silently clamped onto a pose that already exists.
+    const int span = qBound(10, page->duration, 60000);
+    if (ms <= 0 || ms >= span)
+        return 0;
+
+    int keyed = 0;
+    mutateSelectedTop(QStringLiteral("Key Object"), QString(), [ms, &keyed](Node &n) {
+        for (int i = 0; i < n.keys.size(); ++i) {
+            if (n.keys.at(i).ms != ms)
+                continue;
+            n.keys[i] = n.keyAt(ms);
+            ++keyed;
+            return;
+        }
+        n.keys.push_back(n.keyAt(ms));
+        std::sort(n.keys.begin(), n.keys.end(),
+                  [](const Doc::ObjectKey &a, const Doc::ObjectKey &b) { return a.ms < b.ms; });
+        ++keyed;
+    });
+    return keyed;
+}
+
+int Editor::unkeySelection(int ms)
+{
+    int gone = 0;
+    mutateSelectedTop(QStringLiteral("Remove Key"), QString(), [ms, &gone](Node &n) {
+        if (ms < 0) {
+            gone += n.keys.size();
+            n.keys.clear();
+            return;
+        }
+        for (int i = n.keys.size() - 1; i >= 0; --i) {
+            if (n.keys.at(i).ms == ms) {
+                n.keys.remove(i);
+                ++gone;
+            }
+        }
+    });
+    return gone;
+}
+
+QVector<int> Editor::selectionKeyTimes() const
+{
+    QVector<int> out;
+    const Node *n = firstSelected();
+    if (!n)
+        return out;
+    for (const Doc::ObjectKey &k : n->keys)
+        out.push_back(k.ms);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 QVector<Doc::Action> Editor::selectionActions() const
 {
     const Node *n = firstSelected();

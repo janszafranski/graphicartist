@@ -883,6 +883,21 @@ public:
     void setSelectionEasing(const QString &attribute, const Doc::Easing &e);
     Doc::Easing selectionEasing(const QString &attribute) const;
 
+    /** The Storyboard panel's Key Object: record the selection's current pose
+     *  as its own key @a ms into the current keyframe's segment — a key at a
+     *  time no keyframe sits on (FORMATS §21.11). A key already at that time is
+     *  replaced, and a time outside the segment is refused. @returns how many
+     *  objects were keyed. */
+    int keySelection(int ms);
+
+    /** Remove the selection's key at @a ms, or every one of its keys when
+     *  @a ms is negative. @returns how many keys went. */
+    int unkeySelection(int ms);
+
+    /** The times the first selected object's keys sit at, ascending — the
+     *  panel's readout and what Remove Key is offered against. */
+    QVector<int> selectionKeyTimes() const;
+
     /** The Actions panel. Stored, never fired (FORMATS §21.9). */
     QVector<Doc::Action> selectionActions() const;
     void addAction(const Doc::Action &a);

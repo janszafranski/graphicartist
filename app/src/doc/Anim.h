@@ -39,9 +39,28 @@ Position positionAt(const Doc::Document &d, int ms);
  *  what "it snaps" means. */
 Doc::Node blend(const Doc::Node &a, const Doc::Node &b, qreal u);
 
+/** @a live on its way to @a next, @a t ms into a segment @a span ms long, with
+ *  the object's **own** keys honoured (FORMATS §21.11).
+ *
+ *  With no keys this is `blend(live, next, t/span)` exactly. With keys the
+ *  object's own attributes come from the sub-segment @a t falls in — the
+ *  keyframe, each key, then the next keyframe — while anything a key does not
+ *  hold still crosses the whole segment. Children with keys of their own
+ *  recurse on the same clock. */
+Doc::Node keyed(const Doc::Node &live, const Doc::Node &next, int t, int span);
+
+/** True when @a n or anything inside it carries a per-object key. */
+bool hasKeys(const Doc::Node &n);
+
 /** Keyframe @a index blended u of the way towards the next one. Objects are
  *  matched by id; one that the next keyframe does not have is left alone. */
 Doc::Page tween(const Doc::Document &d, int index, qreal u);
+
+/** The times, in ms into the segment, that the frames of keyframe @a index
+ *  have to be sampled at for nothing to be missed: the fps grid, plus every
+ *  per-object key in the keyframe so a key never lands between two samples.
+ *  Ascending, starting at 0 and inside the segment. */
+QVector<int> sampleTimes(const Doc::Document &d, int index, int fps);
 
 /** The page to draw at @a ms — the tween in Keyframe mode, the frame itself
  *  everywhere else. */

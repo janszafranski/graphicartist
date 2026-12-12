@@ -1423,7 +1423,58 @@ QByteArray Picture::digest() const
     return h.result();
 }
 
+// ------------------------------------------------------------- object key ---
+
+bool ObjectKey::operator==(const ObjectKey &o) const
+{
+    return ms == o.ms && t == o.t && qFuzzyCompare(opacity + 1, o.opacity + 1)
+            && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1)
+            && qFuzzyCompare(rx + 1, o.rx + 1) && p1 == o.p1 && p2 == o.p2 && cmds == o.cmds
+            && fill == o.fill && stroke == o.stroke && easing == o.easing;
+}
+
 // ------------------------------------------------------------------- node ---
+
+ObjectKey Node::keyAt(int ms) const
+{
+    ObjectKey k;
+    k.ms = ms;
+    k.t = t;
+    k.opacity = opacity;
+    k.w = w;
+    k.h = h;
+    k.rx = rx;
+    k.p1 = p1;
+    k.p2 = p2;
+    k.cmds = cmds;
+    k.fill = fill;
+    k.stroke = stroke;
+    k.easing = easing;
+    return k;
+}
+
+Node Node::wearing(const ObjectKey &k) const
+{
+    Node n = *this;
+    n.t = k.t;
+    n.opacity = k.opacity;
+    n.w = k.w;
+    n.h = k.h;
+    n.rx = k.rx;
+    n.p1 = k.p1;
+    n.p2 = k.p2;
+    // A key taken before the outline was reshaped holds a different number of
+    // points. Substituting it would redraw the object as the shape it has
+    // stopped being; the live outline is the honest answer, and the morph
+    // weight then has nothing to interpolate, which is what "it snaps" already
+    // means everywhere else in §I.
+    if (k.cmds.size() == cmds.size())
+        n.cmds = k.cmds;
+    n.fill = k.fill;
+    n.stroke = k.stroke;
+    n.easing = k.easing;
+    return n;
+}
 
 bool Node::operator==(const Node &o) const
 {
@@ -1434,7 +1485,7 @@ bool Node::operator==(const Node &o) const
         return false;
     if (effects != o.effects || style != o.style || warp != o.warp)
         return false;
-    if (tween != o.tween || easing != o.easing || actions != o.actions)
+    if (tween != o.tween || easing != o.easing || actions != o.actions || keys != o.keys)
         return false;
     switch (type) {
     case NodeType::Rect:

@@ -1188,6 +1188,36 @@ struct Connector
     bool operator!=(const Connector &o) const { return !(*this == o); }
 };
 
+/** §I's **per-object keyframe**: one object's own key at a time no document
+ *  keyframe sits on (FORMATS §21.11).
+ *
+ *  `ms` is an offset into the segment that *starts* at the keyframe the node
+ *  lives on — the same framing easing already uses — so editing another
+ *  keyframe's duration never drags a key out from under the pose it was set
+ *  for.
+ *
+ *  A key holds **only what tweens**: the transform, the geometry, the opacity
+ *  and the two paints, which is exactly `Doc::mixNode`'s list, plus an easing
+ *  map for the sub-segment that leaves it. Everything else — the text body,
+ *  the pixels, the effect stack, the children — is read off the live object, so
+ *  editing an object after keying it does not resurrect the body it had when
+ *  the key was taken. */
+struct ObjectKey
+{
+    int ms = 0;
+    QTransform t;
+    qreal opacity = 1.0;
+    qreal w = 0, h = 0, rx = 0;
+    QPointF p1, p2;
+    QVector<PathCmd> cmds;
+    Paint fill;
+    Stroke stroke;
+    QMap<QString, Easing> easing;
+
+    bool operator==(const ObjectKey &o) const;
+    bool operator!=(const ObjectKey &o) const { return !(*this == o); }
+};
+
 struct Node
 {
     int id = 0;
@@ -1241,6 +1271,13 @@ struct Node
      *  keyed by easingAttributes(). An attribute with no entry is linear. */
     QMap<QString, Easing> easing;
 
+    /** §I's per-object keys inside this keyframe's segment, ascending by time
+     *  and never at 0 or at the segment's end — those two are the keyframes
+     *  themselves (FORMATS §21.11). Empty for all but a keyed object, which is
+     *  why an animation with no per-object keys tweens through exactly the code
+     *  it did before they existed. */
+    QVector<ObjectKey> keys;
+
     /** The Actions panel's rows. Stored, never fired (FORMATS §21.9). */
     QVector<Action> actions;
 
@@ -1277,6 +1314,14 @@ struct Node
 
     /** The outline in local space, through the warp. Empty for a group. */
     QPainterPath path() const;
+
+    /** A key at @a ms holding this object's current pose and easing — what the
+     *  Storyboard panel's Key Object records (FORMATS §21.11). */
+    ObjectKey keyAt(int ms) const;
+
+    /** This object wearing @a k: a copy with the key's attributes substituted
+     *  and everything a key does not hold left exactly as it is. */
+    Node wearing(const ObjectKey &k) const;
 
     /** The clip outline in local space, or an empty path for no clip. Through
      *  the warp as well: a clip is measured against the artwork, so a clip

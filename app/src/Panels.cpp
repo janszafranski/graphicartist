@@ -2247,6 +2247,42 @@ void Panels::wire(const QString &panel, QWidget *body)
             hint(on ? tr("Tween on — this object interpolates to the next keyframe")
                     : tr("Tween off — this object snaps"));
         });
+
+        // §I's per-object keys (FORMATS §21.11). The spin says *when* inside
+        // this keyframe's own segment, so changing another keyframe's duration
+        // never moves a key out from under the pose it was set for.
+        if (auto *box = spin("Key time")) {
+            claim(panel, QStringLiteral("Key time"));
+            connect(box, &QSpinBox::valueChanged, this, [this](int ms) {
+                if (m_syncing)
+                    return;
+                m_keyTime = ms;
+                sync();
+            });
+        }
+        onPick("Key Object / Remove Key", "Key Object", [this, ed] {
+            if (ed->selection().isEmpty()) {
+                hint(tr("Key Object — select the object to key"));
+                return;
+            }
+            const int n = ed->keySelection(m_keyTime);
+            if (n == 0) {
+                const int span = ed->doc().page() ? ed->doc().page()->duration : 0;
+                hint(tr("Key Object — a key goes between 1 and %1 ms, which is this "
+                        "keyframe's own segment; 0 and %1 are the keyframes")
+                             .arg(qMax(0, span - 1)));
+                return;
+            }
+            hint(tr("Key Object — %n object(s) keyed at %1 ms; move the object back to its "
+                    "keyframe pose to keep the key as a detour",
+                    nullptr, n)
+                         .arg(m_keyTime));
+        });
+        onPick("Key Object / Remove Key", "Remove Key", [this, ed] {
+            const int n = ed->unkeySelection(m_keyTime);
+            hint(n ? tr("Remove Key — %n key(s) at %1 ms gone", nullptr, n).arg(m_keyTime)
+                   : tr("Remove Key — nothing is keyed at %1 ms").arg(m_keyTime));
+        });
     }
 
     if (panel == QLatin1String("Easing")) {
@@ -2789,6 +2825,27 @@ void Panels::sync()
         if (auto *b = qobject_cast<QAbstractButton *>(control(panel, QStringLiteral("Tween")))) {
             b->setChecked(m_editor->selectionTweens());
             b->setEnabled(!m_editor->selection().isEmpty());
+        }
+        // The key time's ceiling is this keyframe's own duration, and Remove
+        // Key only offers itself where there is a key to remove — the strip
+        // shows the keyframes and nothing else would say where the keys are.
+        if (auto *box = qobject_cast<QSpinBox *>(control(panel, QStringLiteral("Key time")))) {
+            const int span = anim.page() ? qBound(10, anim.page()->duration, 60000) : 0;
+            box->setMaximum(qMax(0, span - 1));
+            if (box->value() != m_keyTime)
+                box->setValue(m_keyTime);
+            m_keyTime = box->value();
+            const QVector<int> keys = m_editor->selectionKeyTimes();
+            QStringList at;
+            for (int ms : keys)
+                at << tr("%1 ms").arg(ms);
+            box->setToolTip(keys.isEmpty()
+                                    ? tr("Key time — this object has no keys of its own")
+                                    : tr("Key time — keyed at %1").arg(at.join(", ")));
+            if (auto *b = qobject_cast<QAbstractButton *>(
+                        control(panel, QStringLiteral("Key Object / Remove Key"),
+                                QStringLiteral("Remove Key"))))
+                b->setEnabled(keys.contains(m_keyTime));
         }
         // §10.3: the total is shown on the strip rather than being a number
         // nobody can see — it is a `label`, so it is the one control here that

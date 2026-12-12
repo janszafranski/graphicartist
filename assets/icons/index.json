@@ -1068,6 +1068,18 @@
     "hint": "Interpolate this object between keyframes"
   },
   {
+    "name": "act-key-object",
+    "category": "act",
+    "label": "Key Object",
+    "hint": "Give this object its own key at the chosen time"
+  },
+  {
+    "name": "act-key-remove",
+    "category": "act",
+    "label": "Remove Key",
+    "hint": "Take this object's own key off the timeline"
+  },
+  {
     "name": "act-properties",
     "category": "act",
     "label": "Properties",
