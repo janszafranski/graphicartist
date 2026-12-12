@@ -1361,6 +1361,212 @@
       ]
     }
   ],
+  "shortcuts": [
+    {
+      "command": "File ▸ New ▸ Drawing",
+      "kind": "menu",
+      "key": "Ctrl+N",
+      "source": "QKeySequence::New"
+    },
+    {
+      "command": "File ▸ Open…",
+      "kind": "menu",
+      "key": "Ctrl+O",
+      "source": "QKeySequence::Open"
+    },
+    {
+      "command": "File ▸ Save",
+      "kind": "menu",
+      "key": "Ctrl+S",
+      "source": "QKeySequence::Save"
+    },
+    {
+      "command": "File ▸ Save As…",
+      "kind": "menu",
+      "key": "Ctrl+Shift+S",
+      "source": "QKeySequence::SaveAs"
+    },
+    {
+      "command": "File ▸ Close",
+      "kind": "menu",
+      "key": "Ctrl+W",
+      "source": "written out — see below"
+    },
+    {
+      "command": "File ▸ Print…",
+      "kind": "menu",
+      "key": "Ctrl+P",
+      "source": "QKeySequence::Print"
+    },
+    {
+      "command": "File ▸ Exit",
+      "kind": "menu",
+      "key": "Ctrl+Q",
+      "source": "written out — see below"
+    },
+    {
+      "command": "Edit ▸ Undo",
+      "kind": "menu",
+      "key": "Ctrl+Z",
+      "source": "QKeySequence::Undo"
+    },
+    {
+      "command": "Edit ▸ Redo",
+      "kind": "menu",
+      "key": "Ctrl+Y",
+      "source": "QKeySequence::Redo"
+    },
+    {
+      "command": "Edit ▸ Cut",
+      "kind": "menu",
+      "key": "Ctrl+X",
+      "source": "QKeySequence::Cut"
+    },
+    {
+      "command": "Edit ▸ Copy",
+      "kind": "menu",
+      "key": "Ctrl+C",
+      "source": "QKeySequence::Copy"
+    },
+    {
+      "command": "Edit ▸ Paste",
+      "kind": "menu",
+      "key": "Ctrl+V",
+      "source": "QKeySequence::Paste"
+    },
+    {
+      "command": "Edit ▸ Paste in Place",
+      "kind": "menu",
+      "key": "Ctrl+Shift+V",
+      "source": "ours — Paste with the modifier the menu row already uses"
+    },
+    {
+      "command": "Edit ▸ Paste Format",
+      "kind": "menu",
+      "key": "Ctrl+Shift+E",
+      "source": "ours"
+    },
+    {
+      "command": "Edit ▸ Delete",
+      "kind": "menu",
+      "key": "Del",
+      "source": "QKeySequence::Delete"
+    },
+    {
+      "command": "Edit ▸ Select All",
+      "kind": "menu",
+      "key": "Ctrl+A",
+      "source": "QKeySequence::SelectAll"
+    },
+    {
+      "command": "Edit ▸ Deselect",
+      "kind": "menu",
+      "key": "Ctrl+Shift+A",
+      "source": "ours — Select All inverted"
+    },
+    {
+      "command": "View ▸ Zoom In",
+      "kind": "menu",
+      "key": "Ctrl++",
+      "source": "QKeySequence::ZoomIn"
+    },
+    {
+      "command": "View ▸ Zoom Out",
+      "kind": "menu",
+      "key": "Ctrl+-",
+      "source": "QKeySequence::ZoomOut"
+    },
+    {
+      "command": "View ▸ Fit Page",
+      "kind": "menu",
+      "key": "Ctrl+Shift+P",
+      "source": "ours"
+    },
+    {
+      "command": "View ▸ Actual Size",
+      "kind": "menu",
+      "key": "Ctrl+1",
+      "source": "ours — the zoom combo's 100%"
+    },
+    {
+      "command": "View ▸ Full Screen",
+      "kind": "menu",
+      "key": "F11",
+      "source": "the desktop convention every other window here follows"
+    },
+    {
+      "command": "Insert ▸ Picture…",
+      "kind": "menu",
+      "key": "Ctrl+Shift+I",
+      "source": "ours"
+    },
+    {
+      "command": "Format ▸ Filter Effects…",
+      "kind": "menu",
+      "key": "Ctrl+Shift+F",
+      "source": "ours"
+    },
+    {
+      "command": "Format ▸ Convert to Curves",
+      "kind": "menu",
+      "key": "Ctrl+Shift+Q",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Bring to Front",
+      "kind": "menu",
+      "key": "Ctrl+Shift+Up",
+      "source": "ours — the order row, as a column"
+    },
+    {
+      "command": "Arrange ▸ Forward One",
+      "kind": "menu",
+      "key": "Ctrl+Up",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Back One",
+      "kind": "menu",
+      "key": "Ctrl+Down",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Send to Back",
+      "kind": "menu",
+      "key": "Ctrl+Shift+Down",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Group",
+      "kind": "menu",
+      "key": "Ctrl+G",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Ungroup",
+      "kind": "menu",
+      "key": "Ctrl+Shift+G",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Combine",
+      "kind": "menu",
+      "key": "Ctrl+K",
+      "source": "ours"
+    },
+    {
+      "command": "Arrange ▸ Split",
+      "kind": "menu",
+      "key": "Ctrl+Shift+K",
+      "source": "ours"
+    },
+    {
+      "command": "Window: Collapse Studio",
+      "kind": "window",
+      "key": "F4",
+      "source": "§11.3's rail, which the splitter chevron also folds"
+    }
+  ],
   "standardToolbar": [
     {
       "kind": "control",
@@ -1468,7 +1674,7 @@
       "label": "Bring to Front",
       "type": "btn",
       "icon": "std-bring-front",
-      "shortcut": "Ctrl+Shift+]"
+      "shortcut": "Ctrl+Shift+Up"
     },
     {
       "kind": "control",
@@ -1476,7 +1682,7 @@
       "label": "Send to Back",
       "type": "btn",
       "icon": "std-send-back",
-      "shortcut": "Ctrl+Shift+["
+      "shortcut": "Ctrl+Shift+Down"
     },
     {
       "kind": "control",
@@ -7886,6 +8092,7 @@
   "counts": {
     "menus": 9,
     "menuItems": 177,
+    "shortcuts": 53,
     "tools": 32,
     "controls": 311,
     "drawingToolbarSlots": 19,
@@ -7893,6 +8100,6 @@
     "panels": 20,
     "panelControls": 119,
     "overlays": 11,
-    "icons": 266
+    "icons": 268
   }
 }

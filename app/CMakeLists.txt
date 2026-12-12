@@ -126,6 +126,7 @@ set(APP_SOURCES
     src/SuiteTheme.h src/SuiteTheme.cpp
     src/Recent.h src/Recent.cpp
     src/Session.h src/Session.cpp
+    src/Shortcuts.h src/Shortcuts.cpp
     src/Templates.h src/Templates.cpp
     src/Fonts.h src/Fonts.cpp
     src/Help.h src/Help.cpp
@@ -141,6 +142,7 @@ set(APP_SOURCES
     src/ContourDialog.h src/ContourDialog.cpp
     src/RoughenDialog.h src/RoughenDialog.cpp
     src/DrawingScaleDialog.h src/DrawingScaleDialog.cpp
+    src/ShortcutsDialog.h src/ShortcutsDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
     src/PrefsDialog.h src/PrefsDialog.cpp
     src/StartScreen.h src/StartScreen.cpp

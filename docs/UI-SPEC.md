@@ -184,8 +184,10 @@ compiled help file; we ship two guides written for this application —
 `docs/guide/user-guide.md` and `docs/guide/quick-start.md`, built into
 `assets/help/` by `tools/build-guide.mjs` and shown in a `QTextBrowser` window
 (`app/src/Help.*`), because there is no web runtime to hand them to. Both items
-open something real; `Keyboard Shortcuts…`, `Tutorials` and `Release Notes` are
-still inert and say so in the hint bar.
+open something real, and so does `Keyboard Shortcuts…` — §3.1's dialog, which
+is the keyboard and therefore belongs in this row rather than under
+`Tools ▸ Options…`. `Tutorials` and `Release Notes` are still inert and say so
+in the hint bar.
 
 **`Buy Me a Coffee ☕` is last, after `About`, behind its own separator**, which
 is where it sits in every other app in the collection — Jan asked for it here
@@ -296,6 +298,97 @@ sentences are the feature rather than details of it.
 `Restore Last Session` is deliberately only in the File menu, not also on the
 Assistant.
 
+### 3.1 Keyboard shortcuts
+
+Every key this application binds, written down once. The tool column's own
+single keys are §5.1's `Key` column and are not repeated here; together the two
+tables are the whole keyboard, and `node tools/check-shortcut-parity.mjs` fails
+the build when a command in either of them is not bound in
+`app/src/Shortcuts.cpp`, or is bound there and in neither of them.
+
+The `Command` cell is the **menu path** the key fires, which is the same id
+`MainWindow::m_actions` holds, so a path that stops existing is reported rather
+than silently unbound. Two keys have no menu item behind them and are written
+`Window: …` for that reason.
+
+| Command | Key | Where it comes from |
+| --- | --- | --- |
+| `File ▸ New ▸ Drawing` | `Ctrl+N` | `QKeySequence::New` |
+| `File ▸ Open…` | `Ctrl+O` | `QKeySequence::Open` |
+| `File ▸ Save` | `Ctrl+S` | `QKeySequence::Save` |
+| `File ▸ Save As…` | `Ctrl+Shift+S` | `QKeySequence::SaveAs` |
+| `File ▸ Close` | `Ctrl+W` | written out — see below |
+| `File ▸ Print…` | `Ctrl+P` | `QKeySequence::Print` |
+| `File ▸ Exit` | `Ctrl+Q` | written out — see below |
+| `Edit ▸ Undo` | `Ctrl+Z` | `QKeySequence::Undo` |
+| `Edit ▸ Redo` | `Ctrl+Y` | `QKeySequence::Redo` |
+| `Edit ▸ Cut` | `Ctrl+X` | `QKeySequence::Cut` |
+| `Edit ▸ Copy` | `Ctrl+C` | `QKeySequence::Copy` |
+| `Edit ▸ Paste` | `Ctrl+V` | `QKeySequence::Paste` |
+| `Edit ▸ Paste in Place` | `Ctrl+Shift+V` | ours — Paste with the modifier the menu row already uses |
+| `Edit ▸ Paste Format` | `Ctrl+Shift+E` | ours |
+| `Edit ▸ Delete` | `Del` | `QKeySequence::Delete` |
+| `Edit ▸ Select All` | `Ctrl+A` | `QKeySequence::SelectAll` |
+| `Edit ▸ Deselect` | `Ctrl+Shift+A` | ours — Select All inverted |
+| `View ▸ Zoom In` | `Ctrl++` | `QKeySequence::ZoomIn` |
+| `View ▸ Zoom Out` | `Ctrl+-` | `QKeySequence::ZoomOut` |
+| `View ▸ Fit Page` | `Ctrl+Shift+P` | ours |
+| `View ▸ Actual Size` | `Ctrl+1` | ours — the zoom combo's 100% |
+| `View ▸ Full Screen` | `F11` | the desktop convention every other window here follows |
+| `Insert ▸ Picture…` | `Ctrl+Shift+I` | ours |
+| `Format ▸ Filter Effects…` | `Ctrl+Shift+F` | ours |
+| `Format ▸ Convert to Curves` | `Ctrl+Shift+Q` | ours |
+| `Arrange ▸ Bring to Front` | `Ctrl+Shift+Up` | ours — the order row, as a column |
+| `Arrange ▸ Forward One` | `Ctrl+Up` | ours |
+| `Arrange ▸ Back One` | `Ctrl+Down` | ours |
+| `Arrange ▸ Send to Back` | `Ctrl+Shift+Down` | ours |
+| `Arrange ▸ Group` | `Ctrl+G` | ours |
+| `Arrange ▸ Ungroup` | `Ctrl+Shift+G` | ours |
+| `Arrange ▸ Combine` | `Ctrl+K` | ours |
+| `Arrange ▸ Split` | `Ctrl+Shift+K` | ours |
+| `Window: Collapse Studio` | `F4` | §11.3's rail, which the splitter chevron also folds |
+
+**Two of these were written out because the standard key bound something else,
+or nothing.** `QKeySequence::StandardKey` is not a key, it is a *list* of keys
+that Qt resolves per platform, and `QAction::setShortcut` takes the first one
+and discards the rest — so what the window actually bound was never visible in
+the source. Measured here on Qt 6.12/Linux: `QKeySequence::Close` resolves to
+`Ctrl+F4, Ctrl+W`, so `File ▸ Close` answered to `Ctrl+F4` and the key everyone
+presses did nothing; and `QKeySequence::Quit` resolves to **nothing at all**,
+because Qt leaves Quit to the platform theme and the X11 theme offers none — so
+`File ▸ Exit` had no shortcut whatsoever while the source said it had the
+standard one. Both now carry text. The third column above still names the
+standard key where there is one, and the suite's census asserts our text and
+Qt's own first answer agree for each of them, so a platform that disagrees says
+so in a failing case rather than in a key that quietly moved.
+
+**`Ctrl+Y` and not `Ctrl+Shift+Z` for Redo**, which is Qt's own first answer
+here and also the key X8's toolbar tip claims (§4 item 11). The second and
+third entries in Qt's list for Redo are not bound: one command holds one
+sequence, because the shortcut map below has to be able to refuse a conflict,
+and a map whose rows could each hold a list has no answer to "which of these
+is the one you are taking".
+
+**Every one of these is user-editable** and the map is `shortcuts.json` beside
+`preferences.json`, `workspaces.json` and `session.json` under
+`GRAPHICARTIST_CONFIG_DIR` (FORMATS §38). `Help ▸ Keyboard Shortcuts…` is the
+dialog: a row per command, a key field, `Assign`, `Clear`, `Reset` and `Reset
+All`. A sequence another command already holds is **refused at the point of
+binding**, naming the holder, rather than accepted and left to shadow — two
+`QAction`s on one sequence is Qt's `AmbiguousShortcut`, where neither fires and
+nothing on screen says why. The file holds only the rows that differ from this
+table, so a default corrected in a later version reaches somebody who never
+rebound it.
+
+The §4 toolbar tips and the tool column's tips are **read back off the binding**
+rather than off this document, so a rebound key is on the tooltip the moment it
+is rebound. The `Shortcut` column in §4 is what the key is *specified* to be,
+and `check-shortcut-parity.mjs` compares it against this table through the
+button-to-menu-item map in `MainWindow::standardToolbarMenuPaths` — which is
+where two claims about one key had already drifted: items 12 and 13 said
+`Ctrl+Shift+]` and `Ctrl+Shift+[` while the menu bound `Ctrl+Shift+Up` and
+`Ctrl+Shift+Down`, so the tip named a key that did nothing.
+
 ---
 
 ## 4. Standard toolbar
@@ -321,8 +414,8 @@ job.
 | 10 | Undo | `split` | `std-undo` | `Ctrl+Z` · arrow: undo history list |
 | 11 | Redo | `split` | `std-redo` | `Ctrl+Y` · arrow: redo history list |
 | | `sep` | | | |
-| 12 | Bring to Front | `btn` | `std-bring-front` | `Ctrl+Shift+]` |
-| 13 | Send to Back | `btn` | `std-send-back` | `Ctrl+Shift+[` |
+| 12 | Bring to Front | `btn` | `std-bring-front` | `Ctrl+Shift+Up` |
+| 13 | Send to Back | `btn` | `std-send-back` | `Ctrl+Shift+Down` |
 | 14 | Rotate Left 90° | `btn` | `std-rotate-left` | |
 | 15 | Rotate Right 90° | `btn` | `std-rotate-right` | |
 | | `sep` | | | |

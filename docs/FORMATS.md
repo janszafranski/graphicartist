@@ -4351,7 +4351,7 @@ claims it, and the `.dpp` records nothing.
 
 ## 33. The session, the templates, and the file that is not the recent list
 
-`AppConfigLocation` holds four files, and the whole reason this section exists
+`AppConfigLocation` holds five files, and the whole reason this section exists
 is that two of them are easy to confuse with each other. They answer different
 questions, and what tells them apart is not what they keep but what **removes**
 something from them:
@@ -4362,9 +4362,10 @@ something from them:
 | `session.json` | what was open when I stopped? | File ▸ Close |
 | `workspaces.json` | what did the window look like? | View ▸ Workspace ▸ Manage… |
 | `preferences.json` | what did I decide? | nothing; every key has a default |
+| `shortcuts.json` | which keys did I move? (§38) | Reset, and Reset All |
 
-All four take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
-side-by-side build never write the real ones. So does the fifth thing in here,
+All five take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
+side-by-side build never write the real ones. So does the sixth thing in here,
 which is not a file at all: the `templates` directory of §33.3.
 
 ### 33.1 Restore Last Session is about documents, and is written as you work
@@ -5048,3 +5049,129 @@ are the outline — what changes is that nothing will rebuild them again. Both
 records are cleared on the way, which is not housekeeping: a stale `Dimension`
 left on a path is a measurement that would come back to life if the type were
 ever set back.
+
+---
+
+## 38. The shortcut map
+
+`shortcuts.json` is the fifth file in `AppConfigLocation` and takes the
+`GRAPHICARTIST_CONFIG_DIR` override like the other four (§33), so the suite and
+a side-by-side build never write the real one. It is the keyboard, and it is
+**not a `QSettings`** for the same reason none of the others is: nothing in this
+tree persists through one, and a key somebody rebound is exactly the kind of
+decision that has to survive a restart in a file a person can read.
+
+The defaults are UI-SPEC §3.1's table and §5.1's `Key` column, written out in
+`Shortcuts::defaults()` — in **code**, the way `Workspace::builtIns()` is. A
+default that had to be read back out of a file is a default that breaks when
+the schema moves, and these are what the window falls back to when the file is
+missing, unreadable or refused.
+
+### 38.1 A command id, and three kinds of them
+
+| Kind | Id | What it addresses |
+| --- | --- | --- |
+| menu | `File ▸ Open…` | the `QAction` of that path — the same id `MainWindow::m_actions` holds |
+| tool | `Tool: Pointer` | a §5.1 Drawing-toolbar slot, by its label |
+| window | `Window: Collapse Studio` | a key with no menu item behind it; §11.3's F4 is the only one |
+
+The id is the menu path and not an opaque slug because the path is already the
+window's own name for the command — one lookup table, not two — and because a
+path that stops existing is then reported by name instead of binding nothing.
+`node tools/check-shortcut-parity.mjs` resolves every menu id against §3's own
+tables and fails on one that is not there.
+
+### 38.2 The file holds the difference, not the keyboard
+
+```json
+{ "schema": 1, "bindings": { "Arrange ▸ Group": "Ctrl+Shift+J", "Tool: Brush": "" } }
+```
+
+Only the commands whose key is **not** the default are written. A full copy of
+the keyboard would freeze it: a default corrected in a later version — and two
+of them were corrected the week this file was added — would never reach anybody
+who had opened the dialog once, because their file would go on asserting the old
+answer for all fifty-three.
+
+An empty string is a command deliberately bound to **nothing**, which is a
+different statement from absent: absent means "whatever the default is", empty
+means "I took this key away". `Clear` in the dialog writes the second.
+
+A sequence is stored as `QKeySequence::PortableText` — `Ctrl+Shift+J`, not a
+keycode — because the file is meant to be read, and because a keycode is a
+promise about a keyboard layout that the file cannot keep.
+
+### 38.3 A conflict is refused at the point of binding
+
+`Shortcuts::Map::bind` returns `Refusal::Taken` and names the holder, and
+changes nothing. It does not accept the binding and sort it out later, and it
+does not quietly drop the other command's key.
+
+That is not tidiness. Two `QAction`s on one sequence is Qt's
+`Qt::AmbiguousShortcut`: **neither** of them fires, the key appears to be dead,
+and nothing on screen says why — so a map that allowed a conflict would let
+somebody take away a working key by assigning it, and the only symptom would be
+two commands that stopped answering. The dialog therefore shows the holder's
+name in the refusal, because "that key is taken" without saying by what leaves
+the person to find it by pressing things.
+
+The universe a conflict is checked against is the **whole** map — menu
+accelerators, tool keys and the window keys together — because one keyboard is
+one namespace. `V` is the Pointer tool, so `V` is not available to a menu item,
+and the dialog says the Pointer tool is why.
+
+### 38.4 What a hand-edited file may not do
+
+The file is readable, so it is editable, so it can say things the dialog would
+have refused. Read order:
+
+1. Start from `defaults()`.
+2. Apply every binding whose command exists and whose key parses. An id that is
+   no longer a command is **dropped** rather than kept — the same rule as a
+   session's missing document, for the opposite reason: there is nothing it
+   could ever bind to again.
+3. Then look for a sequence held twice. The first holder in `defaults()` order
+   keeps it and the rest are **cleared**, not reset to their defaults — a reset
+   could collide a second time, and a cleared command is visible in the dialog
+   as a row with no key, where a silently shadowed one is visible nowhere.
+
+Applying all the overrides before resolving collisions is what makes the result
+independent of the order the file happens to list them in. A reader that applied
+them one at a time and refused as it went would give two different keyboards for
+two orderings of the same file.
+
+### 38.5 Qt's standard keys are a list, and `setShortcut` takes the first
+
+`QKeySequence::StandardKey` is not a key. It is a per-platform *list*, and
+`QAction::setShortcut` binds `list.first()` and discards the rest — so a window
+built out of standard keys has a keyboard that is nowhere written down and that
+nobody has read. Measuring it on Qt 6.12/Linux found two shipped defects:
+`QKeySequence::Close` is `Ctrl+F4, Ctrl+W`, so `File ▸ Close` answered to
+`Ctrl+F4` and not to the key everybody presses; and `QKeySequence::Quit` is
+**empty**, because Qt leaves Quit to the platform theme and the X11 theme offers
+none, so `File ▸ Exit` had no shortcut at all while the source said it had the
+standard one.
+
+So the map holds text. §3.1's third column still names the standard key where
+there is one, and `ShellTest::everyShortcutIsBoundWhereTheSpecSaysAndFires`
+compares our text against `QKeySequence(standardKey)`'s own first answer for
+each of those rows — so a platform that disagrees fails a case rather than
+moving a key quietly. The two rows above are named there as deliberate
+departures, with the measurement as the reason.
+
+### 38.6 What is not in
+
+**Alternates.** One command holds one sequence. A row that could hold a list has
+no answer to "which of these am I taking" when a conflict is refused, and the
+dialog's key field is one field. `Ctrl+Y` for Redo is Qt's own first answer here
+and the only one bound; `Ctrl+Shift+Z` is not a second way in.
+
+**A context.** Every binding is a window shortcut. A per-tool or per-panel
+keyboard — the same key meaning two things depending on focus — is how a
+shortcut becomes untestable, and nothing in §3.1 asks for one. The text caret
+is the exception that already exists and is not in this map: `CanvasView`
+answers `QEvent::ShortcutOverride` while text is being edited, so typing `v`
+into a text object types a `v` instead of selecting the Pointer tool.
+
+**Importing a keyboard from somewhere else.** There is no shortcut-scheme
+format to import and no second scheme to switch to.

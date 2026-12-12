@@ -50,6 +50,7 @@
 #include "Migrate.h"
 #include "Prefs.h"
 #include "Session.h"
+#include "Shortcuts.h"
 #include "SuiteTheme.h"
 #include "Templates.h"
 #include "Tokens.h"
@@ -610,6 +611,7 @@ private slots:
     void everyNumericTokenScalesAndNothingElseDoes();
     void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
     void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
+    void theShortcutMapWritesTheDifferenceAndRefusesAKeyTwice();
     void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
     void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
     void anOverlayIsAimedAndKeptAndCropsWhatIsPrinted();
@@ -14031,6 +14033,169 @@ void EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut()
     const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
     qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
     QCOMPARE(Session::path(), QDir(dir.path()).filePath(QStringLiteral("session.json")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// The shortcut map as a store — FORMATS §38. The window case (ShellTest) drives
+// the dialog and a restart; this one is about the file, and about the three
+// things a hand-edited one may not do, which no dialog can be made to ask for.
+void EngineTest::theShortcutMapWritesTheDifferenceAndRefusesAKeyTwice()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("shortcuts.json"));
+
+    // A first run: no file, no error, the defaults.
+    const Shortcuts::Map fresh = Shortcuts::Map::load(file);
+    QCOMPARE(fresh.commands().size(), Shortcuts::defaults().size());
+    QVERIFY(fresh.overrides().isEmpty());
+    QCOMPARE(fresh.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QCOMPARE(fresh.kind(QStringLiteral("Tool: Brush")), Shortcuts::Kind::Tool);
+    QCOMPARE(fresh.kind(QStringLiteral("Window: Collapse Studio")), Shortcuts::Kind::Window);
+
+    Shortcuts::Map m;
+    QString holder;
+
+    // Refused, and the holder named. Nothing is changed on the way out — the
+    // check is that *both* commands are where they were, because a bind that
+    // half-applied would leave the other one unbound and look like a success.
+    QCOMPARE(m.bind(QStringLiteral("Arrange ▸ Group"), QKeySequence(QStringLiteral("Ctrl+C")),
+                    &holder),
+             Shortcuts::Refusal::Taken);
+    QCOMPARE(holder, QStringLiteral("Edit ▸ Copy"));
+    QCOMPARE(m.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QCOMPARE(m.sequence(QStringLiteral("Edit ▸ Copy")), QKeySequence(QStringLiteral("Ctrl+C")));
+
+    // The namespace is the whole keyboard: a menu item cannot take a tool key.
+    QCOMPARE(m.bind(QStringLiteral("Edit ▸ Deselect"), QKeySequence(QStringLiteral("V")),
+                    &holder),
+             Shortcuts::Refusal::Taken);
+    QCOMPARE(holder, QStringLiteral("Tool: Pointer"));
+
+    // A command that is not one.
+    QCOMPARE(m.bind(QStringLiteral("File ▸ Fly"), QKeySequence(QStringLiteral("Ctrl+Shift+Y"))),
+             Shortcuts::Refusal::NoSuchCommand);
+
+    // Binding a command the sequence it already has is not a conflict with
+    // itself, which a holder check written the obvious way gets wrong.
+    QCOMPARE(m.bind(QStringLiteral("Edit ▸ Copy"), QKeySequence(QStringLiteral("Ctrl+C"))),
+             Shortcuts::Refusal::None);
+
+    // A free one, and clearing, which is never refused: taking a key away
+    // collides with nothing.
+    QCOMPARE(m.bind(QStringLiteral("Arrange ▸ Group"),
+                    QKeySequence(QStringLiteral("Ctrl+Shift+J"))),
+             Shortcuts::Refusal::None);
+    QCOMPARE(m.bind(QStringLiteral("Tool: Brush"), QKeySequence()), Shortcuts::Refusal::None);
+    QVERIFY(m.holder(QKeySequence(QStringLiteral("B"))).isEmpty());
+    // And an empty sequence is held by nobody, or every cleared row would
+    // answer for every other one.
+    QVERIFY(m.holder(QKeySequence()).isEmpty());
+
+    // Only the difference is written: two rows out of fifty-three. A full copy
+    // would freeze the keyboard — a default corrected later would never reach
+    // anybody who had opened the dialog once.
+    QCOMPARE(m.overrides().size(), 2);
+    QVERIFY(m.save(file));
+    QFile raw(file);
+    QVERIFY(raw.open(QIODevice::ReadOnly));
+    const QJsonObject bindings = QJsonDocument::fromJson(raw.readAll())
+                                         .object()
+                                         .value(QStringLiteral("bindings"))
+                                         .toObject();
+    raw.close();
+    QCOMPARE(bindings.size(), 2);
+    QCOMPARE(bindings.value(QStringLiteral("Arrange ▸ Group")).toString(),
+             QStringLiteral("Ctrl+Shift+J"));
+    // The cleared row is an empty string and not an absent key: absent means
+    // "whatever the default is", empty means "I took this key away".
+    QCOMPARE(bindings.value(QStringLiteral("Tool: Brush")).toString(), QString());
+    QVERIFY(bindings.contains(QStringLiteral("Tool: Brush")));
+
+    const Shortcuts::Map back = Shortcuts::Map::load(file);
+    QCOMPARE(back.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+    QVERIFY(back.sequence(QStringLiteral("Tool: Brush")).isEmpty());
+    QVERIFY(!back.isDefault(QStringLiteral("Tool: Brush")));
+    QCOMPARE(back.sequence(QStringLiteral("Edit ▸ Copy")), QKeySequence(QStringLiteral("Ctrl+C")));
+
+    // reset() takes the default back, and takes it off whoever had taken it —
+    // the same refusal from the other end, where a reset that simply assigned
+    // would have produced the AmbiguousShortcut the bind refuses.
+    Shortcuts::Map stolen;
+    QCOMPARE(stolen.bind(QStringLiteral("Arrange ▸ Group"), QKeySequence()),
+             Shortcuts::Refusal::None);
+    QCOMPARE(stolen.bind(QStringLiteral("Arrange ▸ Split"), QKeySequence(QStringLiteral("Ctrl+G"))),
+             Shortcuts::Refusal::None);
+    stolen.reset(QStringLiteral("Arrange ▸ Group"));
+    QCOMPARE(stolen.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QVERIFY2(stolen.sequence(QStringLiteral("Arrange ▸ Split")).isEmpty(),
+             "a reset left two commands on Ctrl+G, which Qt answers by firing neither");
+    stolen.resetAll();
+    QVERIFY(stolen.overrides().isEmpty());
+
+    // §38.4: what a hand-edited file may not do. All three at once, because
+    // the reader has to apply every binding before it resolves anything —
+    // one that refused as it went would give a different keyboard for a
+    // different ordering of the same file.
+    const QString edited = dir.filePath(QStringLiteral("edited.json"));
+    QFile hand(edited);
+    QVERIFY(hand.open(QIODevice::WriteOnly));
+    hand.write(QJsonDocument(QJsonObject{
+                                     {QStringLiteral("schema"), 1},
+                                     {QStringLiteral("bindings"),
+                                      QJsonObject{
+                                              // an id that is no longer a command
+                                              {QStringLiteral("File ▸ Fly"),
+                                               QStringLiteral("Ctrl+Shift+Y")},
+                                              // a sequence this Qt cannot read
+                                              {QStringLiteral("Edit ▸ Deselect"),
+                                               QStringLiteral("Ctrl+Nonsense")},
+                                              // and one key claimed twice
+                                              {QStringLiteral("Arrange ▸ Combine"),
+                                               QStringLiteral("Ctrl+Shift+J")},
+                                              {QStringLiteral("Arrange ▸ Split"),
+                                               QStringLiteral("Ctrl+Shift+J")},
+                                      }},
+                             })
+                       .toJson(QJsonDocument::Compact));
+    hand.close();
+
+    const Shortcuts::Map read = Shortcuts::Map::load(edited);
+    QCOMPARE(read.commands().size(), Shortcuts::defaults().size());
+    QVERIFY2(!read.commands().contains(QStringLiteral("File ▸ Fly")),
+             "a dead id was kept, so the file can grow commands the build has not got");
+    QCOMPARE(read.sequence(QStringLiteral("Edit ▸ Deselect")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+    // The first holder in the table's order keeps it — Combine is above Split
+    // — and the other is cleared rather than reset, because a reset could
+    // collide a second time and a cleared row is visible in the dialog where a
+    // shadowed one is visible nowhere.
+    QCOMPARE(read.sequence(QStringLiteral("Arrange ▸ Combine")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+    QVERIFY(read.sequence(QStringLiteral("Arrange ▸ Split")).isEmpty());
+
+    // No sequence is held twice afterwards, whatever the file said.
+    QHash<QString, QString> held;
+    for (const QString &command : read.commands()) {
+        const QKeySequence key = read.sequence(command);
+        if (key.isEmpty())
+            continue;
+        const QString text = key.toString(QKeySequence::PortableText);
+        QVERIFY2(!held.contains(text),
+                 qPrintable(QStringLiteral("\"%1\" is on both %2 and %3 after a read")
+                                    .arg(text, held.value(text), command)));
+        held.insert(text, command);
+    }
+
+    // The override the other four settings files take.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Shortcuts::path(), QDir(dir.path()).filePath(QStringLiteral("shortcuts.json")));
     had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
                   : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
 }

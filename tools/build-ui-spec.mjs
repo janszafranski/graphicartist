@@ -201,6 +201,31 @@ function readMenus() {
     });
 }
 
+// ------------------------------------------------------------- shortcuts ---
+
+/** §3.1's table. The tool column's own keys are §5.1's `Key` column and are
+ *  **not** read here: one key, one place it is written down.
+ *
+ *  A command whose cell starts `Window: ` has no menu item behind it — §11.3's
+ *  F4 is the only one — and is marked so that the parity check does not try to
+ *  resolve it against the menus and then report a path that was never one. */
+function readShortcuts() {
+  const t = tableOf('3.1');
+  const out = [];
+  for (const r of t.rows) {
+    const command = firstCode(r[0] ?? '');
+    if (!command) continue;
+    const window = command.startsWith('Window: ');
+    out.push({
+      command,
+      kind: window ? 'window' : 'menu',
+      key: firstCode(r[1] ?? ''),
+      source: stripCode(r[2] ?? '') || null,
+    });
+  }
+  return out;
+}
+
 // ------------------------------------------------------- standard toolbar ---
 
 function readStandardToolbar() {
@@ -467,6 +492,7 @@ const spec = {
   controlVocabulary: readVocabulary(),
   regions: readRegions(),
   menus: readMenus(),
+  shortcuts: readShortcuts(),
   standardToolbar: readStandardToolbar(),
   drawingToolbar: readDrawingToolbar(),
   contextToolbars: readContextToolbars(),
@@ -545,12 +571,41 @@ for (const [id, label] of toolbarTools) {
   fail('§7', `"${label}" is on the Drawing toolbar but has no context-toolbar table`);
 }
 
-// 5. shortcut keys are unique
+// 5. shortcut keys are unique — across both tables, because one keyboard is
+//    one namespace. A §3.1 accelerator that is also a §5.1 tool key is Qt's
+//    AmbiguousShortcut: neither fires, and nothing on screen says why.
 const keys = new Map();
 for (const s of spec.drawingToolbar) {
   if (s.kind !== 'tool' || !s.key) continue;
   if (keys.has(s.key)) fail('§5.1', `key "${s.key}" is used by both ${keys.get(s.key)} and ${s.label}`);
   keys.set(s.key, s.label);
+}
+for (const s of spec.shortcuts) {
+  if (!s.key) {
+    fail('§3.1', `"${s.command}" is in the shortcut table with no key`);
+    continue;
+  }
+  if (keys.has(s.key)) fail('§3.1', `key "${s.key}" is used by both ${keys.get(s.key)} and ${s.command}`);
+  keys.set(s.key, s.command);
+}
+
+// 5a. every §3.1 menu command resolves to a menu item, so a path that moved
+//     in §3 is reported here rather than binding nothing at run time.
+{
+  const paths = new Set();
+  const walk = (items, prefix) => {
+    for (const i of items) {
+      if (i.kind === 'sep') continue;
+      const path = `${prefix} ▸ ${i.label}`;
+      paths.add(path);
+      walk(i.items ?? [], path);
+    }
+  };
+  for (const m of spec.menus) walk(m.items, m.label);
+  for (const s of spec.shortcuts) {
+    if (s.kind !== 'menu') continue;
+    if (!paths.has(s.command)) fail('§3.1', `"${s.command}" is not a menu item in §3`);
+  }
 }
 
 // 6. the stated Drawing-toolbar height is the sum of its parts
@@ -657,6 +712,8 @@ const countMenuItems = (items) =>
 const counts = {
   menus: spec.menus.length,
   menuItems: countMenuItems(spec.menus.flatMap((m) => m.items)),
+  shortcuts:
+    spec.shortcuts.length + spec.drawingToolbar.filter((s) => s.kind === 'tool' && s.key).length,
   tools: spec.contextToolbars.length,
   controls: spec.contextToolbars.reduce(
     (n, t) => n + t.controls.filter((c) => c.kind === 'control').length,
@@ -677,6 +734,7 @@ for (const p of problems) {
 }
 console.log(
   `\n${counts.menus} menus (${counts.menuItems} items) · ` +
+    `${counts.shortcuts} shortcuts · ` +
     `${counts.tools} context toolbars · ${counts.controls} controls · ` +
     `${counts.drawingToolbarSlots} toolbar slots (${counts.flyoutMembers} flyout members) · ` +
     `${counts.panels} panels · ${counts.panelControls} panel controls · ${counts.overlays} overlays`,

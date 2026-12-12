@@ -61,6 +61,7 @@ const EXEMPT = {
   QFrame: 'used as a separator and styled as QFrame#sep',
   QScrollArea: 'a viewport around a styled widget',
   QAbstractButton: 'PaintSwatch — a swatch draws its own paint in paintEvent()',
+  QKeySequenceEdit: 'a QLineEdit in a wrapper; the line edit inside it takes the QLineEdit rule',
 };
 
 /** Not widgets. Named rather than pattern-matched where a pattern would be a

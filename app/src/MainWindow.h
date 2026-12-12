@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Prefs.h"
+#include "Shortcuts.h"
 #include "SuiteTheme.h"
 #include "Templates.h"
 #include "Tokens.h"
@@ -35,6 +36,7 @@ class QMenu;
 class QLabel;
 class QHBoxLayout;
 class QLineEdit;
+class QShortcut;
 class QSlider;
 class QSplitter;
 class QTimer;
@@ -488,6 +490,10 @@ public:
     /** The floating Drawing toolbar, or null when it is docked. */
     FloatingPanel *toolColumnFloat() const { return m_toolColumnFloat; }
     QAction *menuAction(const QString &path) const { return m_actions.value(path); }
+    /** The keyboard, as the window is currently bound (UI-SPEC §3.1,
+     *  FORMATS §38). Read by the suite's parity census, which compares it
+     *  against the `QAction`s and the `QShortcut`s that actually fire. */
+    const Shortcuts::Map &shortcuts() const { return m_shortcuts; }
     /** A standard-toolbar control by its spec label, for the smoke test. */
     QWidget *standardControl(const QString &label) const { return m_standardControls.value(label); }
     QStringList menuPaths() const { return m_actions.keys(); }
@@ -521,6 +527,21 @@ protected:
 private:
     void buildMenus();
     void wireMenus();
+    /** Put the map on the window: every menu accelerator, every tool key and
+     *  §11.3's F4, in one pass. The only place a shortcut is set, so a rebind
+     *  is `m_shortcuts.bind(...)` and then this (FORMATS §38). The §4 toolbar
+     *  tips and the tool column's tips are rewritten here too, off the
+     *  binding rather than off the spec's own column, so a rebound key cannot
+     *  leave a tooltip naming the old one. */
+    void applyShortcuts();
+    /** Help ▸ Keyboard Shortcuts… — the dialog, then the file, then the
+     *  window. Runs through studioRunner like every other modal. */
+    void openShortcutsDialog();
+    /** §4's buttons and the menu items they are a second way to reach. One
+     *  table: the wiring reads it, `applyShortcuts` reads it for the tips, and
+     *  `tools/check-shortcut-parity.mjs` reads it to decide which menu item a
+     *  toolbar row's `Shortcut` cell is a claim about. */
+    static const QVector<QPair<const char *, const char *>> &standardToolbarMenuPaths();
     QWidget *buildStandardToolbar();
     void wireStandardToolbar();
     /** Give the generated context-toolbar controls their behaviour. Called on
@@ -755,6 +776,14 @@ private:
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
     QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
+    // The keyboard (FORMATS §38). `shortcuts.json` is read once at launch and
+    // written when the dialog is accepted; applyShortcuts() is what puts it on
+    // the widgets.
+    Shortcuts::Map m_shortcuts;
+    // The tool keys and §11.3's F4 are QShortcuts rather than QActions, so
+    // they are kept by command id to be re-sequenced on a rebind. A QShortcut
+    // with an empty sequence is inert, which is what a cleared row leaves.
+    QHash<QString, QShortcut *> m_keyShortcuts;
     QMenu *m_recentMenu = nullptr;        // File ▸ Open Recent ▸, refilled as it changes
     // The checkable View items whose state is document-backed, with the reader
     // that answers what the document currently says. See syncViewToggles().

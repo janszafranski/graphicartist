@@ -17,6 +17,7 @@
 #include "PrefsDialog.h"
 #include "Recent.h"
 #include "Session.h"
+#include "ShortcutsDialog.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "StudioDock.h"
@@ -403,6 +404,13 @@ MainWindow::MainWindow(QWidget *parent)
     buildMenus();
     wireMenus();
     wireStandardToolbar(); // after wireMenus: the buttons trigger the actions
+
+    // The keyboard, last: it needs the menu actions, §4's buttons and the tool
+    // column's QShortcuts all to exist, and it is the one pass that puts a
+    // sequence on any of them (UI-SPEC §3.1, FORMATS §38).
+    m_shortcuts = Shortcuts::Map::load(Shortcuts::path());
+    applyShortcuts();
+
     selectTool(QStringLiteral("pointer"));
 
     // §11.5: the layout in effect at exit comes back at launch. That is a
@@ -595,10 +603,16 @@ void MainWindow::wireMenus()
 {
     // Paths, not indexes: an item that moves in the spec keeps its handler, and
     // a path that stops existing is reported rather than silently unwired.
+    //
+    // No shortcut column. Accelerators are `Shortcuts::defaults()` and are put
+    // on by applyShortcuts(), because they used to be literals here and a
+    // literal beside a handler is a keyboard nobody can read: half of these
+    // said `QKeySequence::New`, which is not a key but a per-platform list
+    // whose first entry `setShortcut` takes — and two of them were taking the
+    // wrong one and nothing else (FORMATS §38.5).
     struct Binding
     {
         const char *path;
-        QKeySequence shortcut;
         std::function<void()> run;
     };
 
@@ -608,8 +622,8 @@ void MainWindow::wireMenus()
 
     const QVector<Binding> bindings = {
         // ------------------------------------------------------------ file ---
-        {"File ▸ New ▸ Drawing", QKeySequence::New, [this] { newDocument(); }},
-        {"File ▸ Open…", QKeySequence::Open,
+        {"File ▸ New ▸ Drawing", [this] { newDocument(); }},
+        {"File ▸ Open…",
          [this, fileFilterJai] {
              if (!confirmDiscard())
                  return;
@@ -617,7 +631,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  openFile(p);
          }},
-        {"File ▸ Save", QKeySequence::Save,
+        {"File ▸ Save",
          [this, fileFilterJai] {
              QString p = m_editor->path();
              if (p.isEmpty())
@@ -625,7 +639,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
-        {"File ▸ Save As…", QKeySequence::SaveAs,
+        {"File ▸ Save As…",
          [this, fileFilterJai] {
              const QString p = saveChooser(
                      tr("Save As"),
@@ -634,8 +648,8 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
-        {"File ▸ Save As Template…", {}, [this] { saveAsTemplate(); }},
-        {"File ▸ Close", QKeySequence::Close,
+        {"File ▸ Save As Template…", [this] { saveAsTemplate(); }},
+        {"File ▸ Close",
          [this] {
              // Close takes the document out of the session and Exit leaves it
              // alone. That asymmetry is the whole definition of a session —
@@ -650,40 +664,40 @@ void MainWindow::wireMenus()
              if (!was.isEmpty() && m_editor->path().isEmpty())
                  forgetSession(was);
          }},
-        {"File ▸ Start Screen…", {}, [this] { showStartScreen(); }},
-        {"File ▸ Restore Last Session", {}, [this] { restoreLastSession(); }},
-        {"File ▸ Import ▸ Picture…", {},
+        {"File ▸ Start Screen…", [this] { showStartScreen(); }},
+        {"File ▸ Restore Last Session", [this] { restoreLastSession(); }},
+        {"File ▸ Import ▸ Picture…",
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
              if (!paths.isEmpty())
                  importPicture(paths.first(), !m_canvas->pictureEmbeds());
          }},
-        {"File ▸ Import ▸ SVG", {},
+        {"File ▸ Import ▸ SVG",
          [this] {
              const QString p = openChooser(tr("Import SVG"), QStringLiteral("SVG (*.svg)"));
              if (!p.isEmpty())
                  importSvg(p);
          }},
-        {"File ▸ Export ▸ Picture…", {}, [this] { exportPicture(); }},
+        {"File ▸ Export ▸ Picture…", [this] { exportPicture(); }},
         // §14's four modes. New ▸ opens a fresh document in one; Mode ▸ changes
         // the one that is open and discards nothing.
-        {"File ▸ New ▸ Stopframe Animation", {},
+        {"File ▸ New ▸ Stopframe Animation",
          [this] {
              newDocument();
              setDocumentMode(Doc::Mode::Stopframe);
          }},
-        {"File ▸ New ▸ Keyframe Animation", {},
+        {"File ▸ New ▸ Keyframe Animation",
          [this] {
              newDocument();
              setDocumentMode(Doc::Mode::Keyframe);
          }},
-        {"File ▸ New ▸ Presentation", {},
+        {"File ▸ New ▸ Presentation",
          [this] {
              newDocument();
              setDocumentMode(Doc::Mode::Presentation);
          }},
 
-        {"File ▸ Export ▸ Animated GIF…", {},
+        {"File ▸ Export ▸ Animated GIF…",
          [this] {
              const QString p = saveChooser(tr("Export Animated GIF"),
                                            QStringLiteral("animation.gif"),
@@ -691,7 +705,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportGif(p);
          }},
-        {"File ▸ Export ▸ Image Sequence…", {},
+        {"File ▸ Export ▸ Image Sequence…",
          [this] {
              const QString p = saveChooser(tr("Export Image Sequence"),
                                            QStringLiteral("frame.png"),
@@ -699,7 +713,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportSequence(p);
          }},
-        {"File ▸ Export ▸ Sprite Sheet…", {},
+        {"File ▸ Export ▸ Sprite Sheet…",
          [this] {
              const QString p = saveChooser(tr("Export Sprite Sheet"),
                                            QStringLiteral("sheet.png"),
@@ -707,10 +721,10 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportSpriteSheet(p);
          }},
-        {"File ▸ Export ▸ Video…", {}, [this] { openVideoExport(); }},
+        {"File ▸ Export ▸ Video…", [this] { openVideoExport(); }},
         // SWF is not implemented and says so rather than writing a file that is
         // not what it claims to be (FORMATS §21.10).
-        {"File ▸ Export ▸ Flash SWF…", {},
+        {"File ▸ Export ▸ Flash SWF…",
          [this] {
              setHint(tr("Flash SWF export is not implemented: nothing can play SWF any more. "
                         "Animated GIF or an Image Sequence instead."));
@@ -718,20 +732,20 @@ void MainWindow::wireMenus()
         // §J: the three that put the drawing on paper or into a PDF. All three
         // lay the job out with io/Print, so what the preview shows is what the
         // other two produce (FORMATS §22.1).
-        {"File ▸ Print/PDF Preview…", {}, [this] { openPrintPreview(); }},
-        {"File ▸ Print…", QKeySequence::Print, [this] { printDocument(); }},
-        {"File ▸ Publish PDF…", {}, [this] { publishPdf(); }},
-        {"File ▸ Exit", QKeySequence::Quit, [this] { close(); }},
+        {"File ▸ Print/PDF Preview…", [this] { openPrintPreview(); }},
+        {"File ▸ Print…", [this] { printDocument(); }},
+        {"File ▸ Publish PDF…", [this] { publishPdf(); }},
+        {"File ▸ Exit", [this] { close(); }},
 
         // ------------------------------------------------------------ edit ---
-        {"Edit ▸ Undo", QKeySequence::Undo, [ed] { ed->undoStack()->undo(); }},
-        {"Edit ▸ Redo", QKeySequence::Redo, [ed] { ed->undoStack()->redo(); }},
-        {"Edit ▸ Cut", QKeySequence::Cut, [ed] { ed->cutSelection(); }},
-        {"Edit ▸ Copy", QKeySequence::Copy, [ed] { ed->copySelection(); }},
-        {"Edit ▸ Paste", QKeySequence::Paste, [ed] { ed->paste(); }},
-        {"Edit ▸ Paste in Place", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V),
+        {"Edit ▸ Undo", [ed] { ed->undoStack()->undo(); }},
+        {"Edit ▸ Redo", [ed] { ed->undoStack()->redo(); }},
+        {"Edit ▸ Cut", [ed] { ed->cutSelection(); }},
+        {"Edit ▸ Copy", [ed] { ed->copySelection(); }},
+        {"Edit ▸ Paste", [ed] { ed->paste(); }},
+        {"Edit ▸ Paste in Place",
          [ed] { ed->pasteInPlace(); }},
-        {"Edit ▸ Paste Format", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E),
+        {"Edit ▸ Paste Format",
          [this, ed] {
              if (!ed->canPaste())
                  setHint(tr("Paste Format — nothing has been copied"));
@@ -740,11 +754,11 @@ void MainWindow::wireMenus()
              else
                  ed->pasteFormat();
          }},
-        {"Edit ▸ Delete", QKeySequence::Delete, [ed] { ed->deleteSelection(); }},
-        {"Edit ▸ Select All", QKeySequence::SelectAll, [ed] { ed->selectAll(); }},
-        {"Edit ▸ Deselect", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
+        {"Edit ▸ Delete", [ed] { ed->deleteSelection(); }},
+        {"Edit ▸ Select All", [ed] { ed->selectAll(); }},
+        {"Edit ▸ Deselect",
          [ed] { ed->clearSelection(); }},
-        {"Edit ▸ Invert Selection", {},
+        {"Edit ▸ Invert Selection",
          [this, ed] {
              ed->invertSelection();
              setHint(tr("Invert Selection — %n object(s) selected", nullptr,
@@ -752,77 +766,77 @@ void MainWindow::wireMenus()
          }},
 
         // ------------------------------------------------------------ view ---
-        {"View ▸ Zoom In", QKeySequence::ZoomIn,
+        {"View ▸ Zoom In",
          [this] { m_canvas->zoomBy(1.25, QPointF(m_canvas->width() / 2.0,
                                                  m_canvas->height() / 2.0)); }},
-        {"View ▸ Zoom Out", QKeySequence::ZoomOut,
+        {"View ▸ Zoom Out",
          [this] { m_canvas->zoomBy(0.8, QPointF(m_canvas->width() / 2.0,
                                                 m_canvas->height() / 2.0)); }},
-        {"View ▸ Zoom to Selection", {}, [this] { m_canvas->fitSelection(); }},
-        {"View ▸ Fit Page", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P),
+        {"View ▸ Zoom to Selection", [this] { m_canvas->fitSelection(); }},
+        {"View ▸ Fit Page",
          [this] { m_canvas->fitPage(); }},
-        {"View ▸ Fit Width", {}, [this] { m_canvas->fitWidth(); }},
-        {"View ▸ Actual Size", QKeySequence(Qt::CTRL | Qt::Key_1),
+        {"View ▸ Fit Width", [this] { m_canvas->fitWidth(); }},
+        {"View ▸ Actual Size",
          [this] { m_canvas->setZoom(1.0); }},
 
         // --------------------------------------------------------- arrange ---
-        {"Arrange ▸ Bring to Front", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Up),
+        {"Arrange ▸ Bring to Front",
          [ed] { ed->reorderSelection(Editor::Order::Front); }},
-        {"Arrange ▸ Forward One", QKeySequence(Qt::CTRL | Qt::Key_Up),
+        {"Arrange ▸ Forward One",
          [ed] { ed->reorderSelection(Editor::Order::Forward); }},
-        {"Arrange ▸ Back One", QKeySequence(Qt::CTRL | Qt::Key_Down),
+        {"Arrange ▸ Back One",
          [ed] { ed->reorderSelection(Editor::Order::Backward); }},
-        {"Arrange ▸ Send to Back", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Down),
+        {"Arrange ▸ Send to Back",
          [ed] { ed->reorderSelection(Editor::Order::Back); }},
-        {"Arrange ▸ Group", QKeySequence(Qt::CTRL | Qt::Key_G), [ed] { ed->groupSelection(); }},
-        {"Arrange ▸ Ungroup", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G),
+        {"Arrange ▸ Group", [ed] { ed->groupSelection(); }},
+        {"Arrange ▸ Ungroup",
          [ed] { ed->ungroupSelection(); }},
-        {"Arrange ▸ Align Objects ▸ Left", {},
+        {"Arrange ▸ Align Objects ▸ Left",
          [ed] { ed->alignSelection(Editor::Align::Left); }},
-        {"Arrange ▸ Align Objects ▸ Centre", {},
+        {"Arrange ▸ Align Objects ▸ Centre",
          [ed] { ed->alignSelection(Editor::Align::HCentre); }},
-        {"Arrange ▸ Align Objects ▸ Right", {},
+        {"Arrange ▸ Align Objects ▸ Right",
          [ed] { ed->alignSelection(Editor::Align::Right); }},
-        {"Arrange ▸ Align Objects ▸ Top", {}, [ed] { ed->alignSelection(Editor::Align::Top); }},
-        {"Arrange ▸ Align Objects ▸ Middle", {},
+        {"Arrange ▸ Align Objects ▸ Top", [ed] { ed->alignSelection(Editor::Align::Top); }},
+        {"Arrange ▸ Align Objects ▸ Middle",
          [ed] { ed->alignSelection(Editor::Align::VCentre); }},
-        {"Arrange ▸ Align Objects ▸ Bottom", {},
+        {"Arrange ▸ Align Objects ▸ Bottom",
          [ed] { ed->alignSelection(Editor::Align::Bottom); }},
-        {"Arrange ▸ Distribute ▸ Horizontally", {}, [ed] { ed->distributeSelection(true); }},
-        {"Arrange ▸ Distribute ▸ Vertically", {}, [ed] { ed->distributeSelection(false); }},
-        {"Arrange ▸ Rotate ▸ 90° left", {},
+        {"Arrange ▸ Distribute ▸ Horizontally", [ed] { ed->distributeSelection(true); }},
+        {"Arrange ▸ Distribute ▸ Vertically", [ed] { ed->distributeSelection(false); }},
+        {"Arrange ▸ Rotate ▸ 90° left",
          [ed] { ed->transformAboutCentre(Geom::rotate(-90), QStringLiteral("Rotate 90° left")); }},
-        {"Arrange ▸ Rotate ▸ 90° right", {},
+        {"Arrange ▸ Rotate ▸ 90° right",
          [ed] { ed->transformAboutCentre(Geom::rotate(90), QStringLiteral("Rotate 90° right")); }},
-        {"Arrange ▸ Rotate ▸ 180°", {},
+        {"Arrange ▸ Rotate ▸ 180°",
          [ed] { ed->transformAboutCentre(Geom::rotate(180), QStringLiteral("Rotate 180°")); }},
-        {"Arrange ▸ Rotate ▸ 30°", {},
+        {"Arrange ▸ Rotate ▸ 30°",
          [ed] { ed->transformAboutCentre(Geom::rotate(30), QStringLiteral("Rotate 30°")); }},
-        {"Arrange ▸ Rotate ▸ 45°", {},
+        {"Arrange ▸ Rotate ▸ 45°",
          [ed] { ed->transformAboutCentre(Geom::rotate(45), QStringLiteral("Rotate 45°")); }},
-        {"Arrange ▸ Rotate ▸ 60°", {},
+        {"Arrange ▸ Rotate ▸ 60°",
          [ed] { ed->transformAboutCentre(Geom::rotate(60), QStringLiteral("Rotate 60°")); }},
-        {"Arrange ▸ Flip ▸ Horizontal", {},
+        {"Arrange ▸ Flip ▸ Horizontal",
          [ed] { ed->transformAboutCentre(Geom::scale(-1, 1), QStringLiteral("Flip Horizontal")); }},
-        {"Arrange ▸ Flip ▸ Vertical", {},
+        {"Arrange ▸ Flip ▸ Vertical",
          [ed] { ed->transformAboutCentre(Geom::scale(1, -1), QStringLiteral("Flip Vertical")); }},
 
-        {"Arrange ▸ Join ▸ Add", {}, [ed] { ed->booleanSelection(Editor::Boolean::Unite); }},
-        {"Arrange ▸ Join ▸ Subtract", {},
+        {"Arrange ▸ Join ▸ Add", [ed] { ed->booleanSelection(Editor::Boolean::Unite); }},
+        {"Arrange ▸ Join ▸ Subtract",
          [ed] { ed->booleanSelection(Editor::Boolean::Subtract); }},
-        {"Arrange ▸ Join ▸ Intersect", {},
+        {"Arrange ▸ Join ▸ Intersect",
          [ed] { ed->booleanSelection(Editor::Boolean::Intersect); }},
-        {"Arrange ▸ Join ▸ Exclude", {},
+        {"Arrange ▸ Join ▸ Exclude",
          [ed] { ed->booleanSelection(Editor::Boolean::Exclude); }},
-        {"Arrange ▸ Join ▸ Divide", {}, [ed] { ed->booleanSelection(Editor::Boolean::Divide); }},
-        {"Arrange ▸ Combine", QKeySequence(Qt::CTRL | Qt::Key_K), [ed] { ed->combineSelection(); }},
-        {"Arrange ▸ Split", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
+        {"Arrange ▸ Join ▸ Divide", [ed] { ed->booleanSelection(Editor::Boolean::Divide); }},
+        {"Arrange ▸ Combine", [ed] { ed->combineSelection(); }},
+        {"Arrange ▸ Split",
          [ed] { ed->splitSelection(); }},
-        {"Arrange ▸ Lock", {}, [ed] { ed->setSelectionLocked(true); }},
-        {"Arrange ▸ Unlock All", {}, [ed] { ed->unlockAll(); }},
+        {"Arrange ▸ Lock", [ed] { ed->setSelectionLocked(true); }},
+        {"Arrange ▸ Unlock All", [ed] { ed->unlockAll(); }},
         // No shortcut: Return is how a spin box commits, and a window-level
         // shortcut would take it before the field ever sees it.
-        {"Arrange ▸ Enter Group", {},
+        {"Arrange ▸ Enter Group",
          [this, ed] {
              if (ed->enterGroup())
                  setHint(tr("Entered the group — clicking now selects inside it; "
@@ -830,10 +844,10 @@ void MainWindow::wireMenus()
              else
                  setHint(tr("Enter Group — select a single group first"));
          }},
-        {"Arrange ▸ Move to Layer…", {}, [this] { moveSelectionToLayer(); }},
+        {"Arrange ▸ Move to Layer…", [this] { moveSelectionToLayer(); }},
 
         // ---------------------------------------------------------- insert ---
-        {"Insert ▸ Picture…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I),
+        {"Insert ▸ Picture…",
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
              if (paths.isEmpty())
@@ -849,24 +863,24 @@ void MainWindow::wireMenus()
              }
              importPicture(paths.first(), !m_canvas->pictureEmbeds());
          }},
-        {"Insert ▸ Picture from Scanner…", {},
+        {"Insert ▸ Picture from Scanner…",
          [this] {
              // No scanner backend, and pretending otherwise with a dialog that
              // finds nothing would be worse than saying so.
              setHint(tr("Picture from Scanner — no scanner backend in this build "
                         "(FEATURE-PARITY §G)"));
          }},
-        {"Insert ▸ Artistic Text", {},
+        {"Insert ▸ Artistic Text",
          [this] { selectTool(QStringLiteral("artistic-text")); }},
-        {"Insert ▸ Frame Text", {}, [this] { selectTool(QStringLiteral("frame-text")); }},
-        {"Insert ▸ Layer", {},
+        {"Insert ▸ Frame Text", [this] { selectTool(QStringLiteral("frame-text")); }},
+        {"Insert ▸ Layer",
          [this, ed] {
              ed->addLayer();
              const Layer *l = ed->doc().layer();
              setHint(l ? tr("Added layer \"%1\" — new objects land on it").arg(l->name)
                        : tr("Added a layer"));
          }},
-        {"Insert ▸ Frame (Stopframe)", {},
+        {"Insert ▸ Frame (Stopframe)",
          [this, ed] {
              if (ed->doc().mode != Doc::Mode::Stopframe) {
                  setHint(tr("Insert Frame — this document is not a Stopframe animation "
@@ -876,7 +890,7 @@ void MainWindow::wireMenus()
              ed->addFrame();
              setHint(tr("Insert Frame — %1 frames").arg(ed->doc().pages.size()));
          }},
-        {"Insert ▸ Keyframe (Keyframe)", {},
+        {"Insert ▸ Keyframe (Keyframe)",
          [this, ed] {
              if (ed->doc().mode != Doc::Mode::Keyframe) {
                  setHint(tr("Insert Keyframe — this document is not a Keyframe animation "
@@ -886,7 +900,7 @@ void MainWindow::wireMenus()
              ed->addFrame();
              setHint(tr("Insert Keyframe — %1 keyframes").arg(ed->doc().pages.size()));
          }},
-        {"Insert ▸ Slide (Presentation)", {},
+        {"Insert ▸ Slide (Presentation)",
          [this, ed] {
              if (ed->doc().mode != Doc::Mode::Presentation) {
                  setHint(tr("Insert Slide — this document is not a Presentation "
@@ -898,20 +912,20 @@ void MainWindow::wireMenus()
              ed->addSlide(m_canvas->visibleDocRect());
              setHint(tr("Insert Slide — %1 slides").arg(ed->doc().slides.size()));
          }},
-        {"Insert ▸ Page ▸ Insert After", {}, [ed] { ed->addPage(); }},
-        {"Insert ▸ Page ▸ Insert Before", {},
+        {"Insert ▸ Page ▸ Insert After", [ed] { ed->addPage(); }},
+        {"Insert ▸ Page ▸ Insert Before",
          [ed] {
              // Insert after, then swap: one page-insert code path, and the
              // "matches the page you are on" rule stays in one place.
              const int id = ed->addPage();
              ed->movePage(id, -1);
          }},
-        {"Insert ▸ Page ▸ Duplicate", {},
+        {"Insert ▸ Page ▸ Duplicate",
          [ed] {
              if (const Page *p = ed->doc().page())
                  ed->duplicatePage(p->id);
          }},
-        {"Insert ▸ Page ▸ Delete", {},
+        {"Insert ▸ Page ▸ Delete",
          [this, ed] {
              if (ed->doc().activeList().size() < 2) {
                  setHint(tr("Delete Page — a document keeps at least one page"));
@@ -924,12 +938,12 @@ void MainWindow::wireMenus()
                      ed->deletePage(p->id);
              }
          }},
-        {"Insert ▸ Master Page ▸ New", {},
+        {"Insert ▸ Master Page ▸ New",
          [this, ed] {
              ed->addMaster();
              setHint(tr("Added a master page — the Pages panel assigns it"));
          }},
-        {"Insert ▸ Master Page ▸ Delete", {},
+        {"Insert ▸ Master Page ▸ Delete",
          [this, ed] {
              if (ed->doc().masters.isEmpty()) {
                  setHint(tr("Delete Master Page — there are none"));
@@ -940,7 +954,7 @@ void MainWindow::wireMenus()
                      : ed->doc().masters.last().id;
              ed->deleteMaster(id);
          }},
-        {"Insert ▸ Master Page ▸ Edit Masters", {},
+        {"Insert ▸ Master Page ▸ Edit Masters",
          [this, ed] {
              if (ed->doc().masters.isEmpty())
                  ed->addMaster();
@@ -950,12 +964,12 @@ void MainWindow::wireMenus()
          }},
 
         // ---------------------------------------------------------- format ---
-        {"Format ▸ Character…", {}, [this] { characterDialog(); }},
-        {"Format ▸ Paragraph…", {}, [this] { paragraphDialog(); }},
-        {"Format ▸ Bullets and Numbering…", {}, [this] { bulletsDialog(); }},
-        {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
-        {"Format ▸ Line…", {}, [this] { chooseLineColour(); }},
-        {"Format ▸ Convert to Picture", {},
+        {"Format ▸ Character…", [this] { characterDialog(); }},
+        {"Format ▸ Paragraph…", [this] { paragraphDialog(); }},
+        {"Format ▸ Bullets and Numbering…", [this] { bulletsDialog(); }},
+        {"Format ▸ Fill…", [this] { chooseFillColour(); }},
+        {"Format ▸ Line…", [this] { chooseLineColour(); }},
+        {"Format ▸ Convert to Picture",
          [this] {
              if (m_editor->selection().isEmpty()) {
                  setHint(tr("Convert to Picture — select something first"));
@@ -1000,9 +1014,9 @@ void MainWindow::wireMenus()
                              .arg(img.width())
                              .arg(img.height()));
          }},
-        {"Format ▸ Filter Effects…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
+        {"Format ▸ Filter Effects…",
          [this] { openFilterEffects(); }},
-        {"Format ▸ Convert to Curves", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q),
+        {"Format ▸ Convert to Curves",
          [this] {
              const int n = m_editor->convertSelectionToCurves();
              setHint(n ? tr("Convert to Curves — %1 object(s) are now editable curves").arg(n)
@@ -1014,10 +1028,10 @@ void MainWindow::wireMenus()
         // reached none of the selection has to say so rather than leave
         // someone clicking it again — which is Convert Warp to Curves on a
         // group or a picture, the one pair it still skips (§29.12).
-        {"Format ▸ Warp ▸ Instant 3D", {}, [this] { warpSelection(Doc::Warp::Rotate); }},
-        {"Format ▸ Warp ▸ Perspective", {}, [this] { warpSelection(Doc::Warp::Perspective); }},
-        {"Format ▸ Warp ▸ Envelope", {}, [this] { warpSelection(Doc::Warp::Mesh); }},
-        {"Format ▸ Warp ▸ Convert Warp to Curves", {},
+        {"Format ▸ Warp ▸ Instant 3D", [this] { warpSelection(Doc::Warp::Rotate); }},
+        {"Format ▸ Warp ▸ Perspective", [this] { warpSelection(Doc::Warp::Perspective); }},
+        {"Format ▸ Warp ▸ Envelope", [this] { warpSelection(Doc::Warp::Mesh); }},
+        {"Format ▸ Warp ▸ Convert Warp to Curves",
          [this] {
              const int n = m_editor->bakeWarp();
              setHint(n ? tr("Convert Warp to Curves — %1 object(s) baked; the warped outline "
@@ -1026,57 +1040,61 @@ void MainWindow::wireMenus()
                        : tr("Convert Warp to Curves — select a warped shape or text object; a "
                             "group and a picture have no single outline to become curves"));
          }},
-        {"Format ▸ Warp ▸ Reset Warp", {}, [this] { warpSelection(Doc::Warp::None); }},
+        {"Format ▸ Warp ▸ Reset Warp", [this] { warpSelection(Doc::Warp::None); }},
 
         // ----------------------------------------------------------- tools ---
-        {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
-        {"Tools ▸ Create Contour…", {}, [this] { openCreateContour(); }},
+        {"Tools ▸ Options…", [this] { openPreferences(); }},
+        {"Tools ▸ Create Contour…", [this] { openCreateContour(); }},
         // Not DrawPlus's — see §3's menu note and openRoughen().
-        {"Tools ▸ Roughen…", {}, [this] { openRoughen(); }},
+        {"Tools ▸ Roughen…", [this] { openRoughen(); }},
         // g. 135. It needs a blend *and* a curve selected, so the failure is
         // named rather than silent: this is the one menu item whose
         // precondition is two objects of two different kinds.
-        {"Tools ▸ Fit Blend to Curve", {},
+        {"Tools ▸ Fit Blend to Curve",
          [this] {
              if (m_editor->fitBlendToCurve())
                  setHint(tr("Fit Blend to Curve — the blend follows the curve"));
              else
                  setHint(tr("Fit Blend to Curve — select one blend and one line or curve"));
          }},
-        {"Tools ▸ Cutout…", {}, [this] { openCutout(); }},
-        {"Tools ▸ Photo Filters…", {}, [this] { openPhotoFilters(); }},
-        {"Tools ▸ AutoTrace ▸ B/W", {},
+        {"Tools ▸ Cutout…", [this] { openCutout(); }},
+        {"Tools ▸ Photo Filters…", [this] { openPhotoFilters(); }},
+        {"Tools ▸ AutoTrace ▸ B/W",
          [this] { openAutoTrace(QStringLiteral("B/W")); }},
-        {"Tools ▸ AutoTrace ▸ Logo", {},
+        {"Tools ▸ AutoTrace ▸ Logo",
          [this] { openAutoTrace(QStringLiteral("Logo")); }},
-        {"Tools ▸ AutoTrace ▸ Photo", {},
+        {"Tools ▸ AutoTrace ▸ Photo",
          [this] { openAutoTrace(QStringLiteral("Photo")); }},
         // g. 20. Ahead of Measurement Units because the scale is the ratio
         // those units are then read in, which is §3's own order for the row.
-        {"Tools ▸ Drawing Scale…", {}, [this] { openDrawingScale(); }},
-        {"Tools ▸ Measurement Units ▸ Millimetres", {},
+        {"Tools ▸ Drawing Scale…", [this] { openDrawingScale(); }},
+        {"Tools ▸ Measurement Units ▸ Millimetres",
          [ed] { ed->setUnits(Geom::Unit::Mm); }},
-        {"Tools ▸ Measurement Units ▸ Centimetres", {},
+        {"Tools ▸ Measurement Units ▸ Centimetres",
          [ed] { ed->setUnits(Geom::Unit::Cm); }},
-        {"Tools ▸ Measurement Units ▸ Inches", {}, [ed] { ed->setUnits(Geom::Unit::In); }},
-        {"Tools ▸ Measurement Units ▸ Points", {}, [ed] { ed->setUnits(Geom::Unit::Pt); }},
-        {"Tools ▸ Measurement Units ▸ Pixels", {}, [ed] { ed->setUnits(Geom::Unit::Px); }},
+        {"Tools ▸ Measurement Units ▸ Inches", [ed] { ed->setUnits(Geom::Unit::In); }},
+        {"Tools ▸ Measurement Units ▸ Points", [ed] { ed->setUnits(Geom::Unit::Pt); }},
+        {"Tools ▸ Measurement Units ▸ Pixels", [ed] { ed->setUnits(Geom::Unit::Px); }},
 
         // ------------------------------------------------------------ help ---
         // The two guides are opened, not run: Help::open() shows a window and
         // returns, so nothing here goes through studioRunner and there is no
         // exec() for check-dialog-seams.mjs to object to.
-        {"Help ▸ User Guide", {},
+        {"Help ▸ User Guide",
          [this] {
              if (!Help::open(Help::Guide::UserGuide, this))
                  setHint(tr("The User Guide is not in this build"));
          }},
-        {"Help ▸ Quick Start Guide", {},
+        {"Help ▸ Quick Start Guide",
          [this] {
              if (!Help::open(Help::Guide::QuickStart, this))
                  setHint(tr("The Quick Start Guide is not in this build"));
          }},
-        {"Help ▸ About", {},
+        // The one inert item in this row that stopped being inert: it is the
+        // keyboard, so it belongs beside the two guides and not under Options
+        // (UI-SPEC §3.1, FORMATS §38).
+        {"Help ▸ Keyboard Shortcuts…", [this] { openShortcutsDialog(); }},
+        {"Help ▸ About",
          [this] {
              QMessageBox::about(
                      this, tr("About"),
@@ -1097,7 +1115,7 @@ void MainWindow::wireMenus()
         // browser appearing on the build machine; the hint bar carries the
         // result either way, because a menu item that silently did nothing is
         // exactly how this went wrong in the sibling app.
-        {"Help ▸ Buy Me a Coffee ☕", {},
+        {"Help ▸ Buy Me a Coffee ☕",
          [this] {
              const QString url = QString::fromLatin1(Help::kCoffeeUrl);
              if (urlOpener && urlOpener(url))
@@ -1108,20 +1126,17 @@ void MainWindow::wireMenus()
     };
 
     QStringList missing;
-    const auto wire = [&](const QString &path, const QKeySequence &shortcut,
-                          const std::function<void()> &run) {
+    const auto wire = [&](const QString &path, const std::function<void()> &run) {
         QAction *a = m_actions.value(path);
         if (!a) {
             missing << path;
             return;
         }
         a->disconnect();
-        if (!shortcut.isEmpty())
-            a->setShortcut(shortcut);
         connect(a, &QAction::triggered, this, [run] { run(); });
     };
     for (const Binding &b : bindings)
-        wire(QString::fromUtf8(b.path), b.shortcut, b.run);
+        wire(QString::fromUtf8(b.path), b.run);
 
     // Edit ▸ Select by Type ▸ comes off selectByTypeRows() here for the same
     // reason its menu items do in buildMenus(): one table, so a row and its
@@ -1129,7 +1144,7 @@ void MainWindow::wireMenus()
     for (const auto &row : selectByTypeRows()) {
         const Doc::NodeType type = row.second;
         const QString label = row.first;
-        wire(QStringLiteral("Edit ▸ Select by Type ▸ %1").arg(label), {}, [this, ed, type, label] {
+        wire(QStringLiteral("Edit ▸ Select by Type ▸ %1").arg(label), [this, ed, type, label] {
             ed->selectByType(type);
             const int n = ed->selection().size();
             // Said out loud, because a type with nothing of it on the page is
@@ -1455,7 +1470,8 @@ void MainWindow::wireDockMenus()
     if (QAction *a = m_actions.value(QStringLiteral("View ▸ Full Screen"))) {
         a->disconnect();
         a->setCheckable(true);
-        a->setShortcut(QKeySequence(Qt::Key_F11));
+        // F11 is in the shortcut map like every other key (§3.1); nothing is
+        // set here, or the map could not move it.
         connect(a, &QAction::toggled, this, [this](bool on) {
             if (on)
                 showFullScreen();
@@ -1465,7 +1481,12 @@ void MainWindow::wireDockMenus()
     }
 
     // §11.3's F4. The chevron on the splitter handle is the other way in.
-    auto *collapseDock = new QShortcut(QKeySequence(Qt::Key_F4), this);
+    //
+    // The sequence comes from the map in applyShortcuts(), so this is built
+    // empty — an empty QShortcut is inert, which is also what the map leaves
+    // behind when somebody clears the row.
+    auto *collapseDock = new QShortcut(this);
+    m_keyShortcuts.insert(QStringLiteral("Window: Collapse Studio"), collapseDock);
     // A floating panel is a window of its own (§11.1), and it is still this
     // application's chrome — F4 has to fold the dock while one has the focus.
     collapseDock->setContext(Qt::ApplicationShortcut);
@@ -1708,8 +1729,11 @@ QWidget *MainWindow::buildStandardToolbar()
             continue;
         }
         QWidget *w = Controls::makeContext(c, bar);
-        if (!c.shortcut.isEmpty())
-            w->setToolTip(QStringLiteral("%1 (%2)").arg(c.label, c.shortcut));
+        // The spec's own `Shortcut` cell is the arrow's menu as often as it is
+        // a key — item 6 reads "arrow: Picture / Animation / Video / Selection"
+        // — so it is the label alone here; applyShortcuts() appends the key
+        // that is actually bound to the item behind the button.
+        w->setToolTip(c.label);
         m_standardControls.insert(c.label, w);
         l->addWidget(w);
     }
@@ -1717,11 +1741,18 @@ QWidget *MainWindow::buildStandardToolbar()
     return bar;
 }
 
-void MainWindow::wireStandardToolbar()
+const QVector<QPair<const char *, const char *>> &MainWindow::standardToolbarMenuPaths()
 {
-    // Every button here is a second way to reach a menu item, so it is wired to
-    // the item rather than to a copy of its code: one behaviour, one place, and
-    // the button inherits the item's enabled state for free.
+    // Every button on §4's bar except Overlays is a second way to reach a menu
+    // item, so it is wired to the item rather than to a copy of its code: one
+    // behaviour, one place, and the button inherits the item's enabled state
+    // for free.
+    //
+    // It is also the only thing in the tree that says *which* item a §4 row's
+    // `Shortcut` cell is a claim about, which is why this is a named function
+    // and not a local: `tools/check-shortcut-parity.mjs` reads it, and that is
+    // what caught items 12 and 13 claiming `Ctrl+Shift+]` and `Ctrl+Shift+[`
+    // while the menu bound `Ctrl+Shift+Up` and `Ctrl+Shift+Down`.
     static const QVector<QPair<const char *, const char *>> toMenu = {
         {"New", "File ▸ New ▸ Drawing"},
         {"Open", "File ▸ Open…"},
@@ -1742,8 +1773,12 @@ void MainWindow::wireStandardToolbar()
         {"Ungroup", "Arrange ▸ Ungroup"},
         {"Options", "Tools ▸ Options…"},
     };
+    return toMenu;
+}
 
-    for (const auto &pair : toMenu) {
+void MainWindow::wireStandardToolbar()
+{
+    for (const auto &pair : standardToolbarMenuPaths()) {
         QWidget *host = m_standardControls.value(QString::fromUtf8(pair.first));
         QAction *action = m_actions.value(QString::fromUtf8(pair.second));
         if (!host || !action)
@@ -1784,6 +1819,93 @@ void MainWindow::wireStandardToolbar()
         }
         syncOverlayControls();
     }
+}
+
+// ------------------------------------------------------------- the keyboard ---
+
+void MainWindow::applyShortcuts()
+{
+    // One pass over the map, and the only place in the window a shortcut is
+    // set. That is what makes a rebind a two-line operation — bind, then this —
+    // and it is why the keyboard can be read off `Shortcuts::defaults()`
+    // instead of being gathered back out of forty call sites.
+    QStringList unbound;
+    for (const QString &command : m_shortcuts.commands()) {
+        const QKeySequence key = m_shortcuts.sequence(command);
+        switch (m_shortcuts.kind(command)) {
+        case Shortcuts::Kind::Menu:
+            if (QAction *a = m_actions.value(command))
+                a->setShortcut(key);
+            else
+                unbound << command;
+            break;
+        case Shortcuts::Kind::Tool:
+        case Shortcuts::Kind::Window:
+            if (QShortcut *sc = m_keyShortcuts.value(command))
+                sc->setKey(key);
+            else
+                unbound << command;
+            break;
+        }
+    }
+    if (!unbound.isEmpty()) {
+        // The parity check refuses this at build time; saying it again here is
+        // for the case where the spec and the map agree and the *window* does
+        // not, which no static check can see.
+        qWarning("shortcut commands with nothing to bind to: %s",
+                 qPrintable(unbound.join(QStringLiteral(", "))));
+    }
+
+    // §4's tips and the tool column's, read back off the binding. A tooltip
+    // naming a key is a claim, and a claim copied from the spec goes stale the
+    // moment somebody moves the key — which is a feature this very dialog
+    // ships.
+    const auto tip = [](QWidget *w, const QString &label, const QKeySequence &key) {
+        if (!w)
+            return;
+        w->setToolTip(key.isEmpty() ? label
+                                    : QStringLiteral("%1 (%2)").arg(
+                                              label, key.toString(QKeySequence::NativeText)));
+    };
+    for (const auto &pair : standardToolbarMenuPaths()) {
+        const QString label = QString::fromUtf8(pair.first);
+        QAction *a = m_actions.value(QString::fromUtf8(pair.second));
+        tip(m_standardControls.value(label), label, a ? a->shortcut() : QKeySequence());
+    }
+    for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
+        if (slot.isSeparator)
+            continue;
+        tip(m_toolButtons.value(slot.id), slot.label,
+            m_shortcuts.sequence(QStringLiteral("Tool: %1").arg(slot.label)));
+    }
+}
+
+void MainWindow::openShortcutsDialog()
+{
+    ShortcutsDialog dlg(m_shortcuts, this);
+    if (!studioRunner(&dlg)) {
+        // Cancel leaves the keyboard alone, including the rows that were
+        // rebound inside the dialog and then reconsidered — the dialog edits
+        // its own copy for exactly that reason.
+        setHint(tr("Keyboard Shortcuts — nothing changed"));
+        return;
+    }
+    m_shortcuts = dlg.map();
+    const int moved = m_shortcuts.overrides().size();
+    // Written before it is applied: a window that answers to a key the file
+    // does not know about is a window whose keyboard changes back at the next
+    // launch, and the hint below would have said otherwise.
+    if (!m_shortcuts.save(Shortcuts::path())) {
+        setHint(tr("Keyboard Shortcuts — %1 could not be written, so these keys last "
+                   "until you close the window")
+                        .arg(Shortcuts::path()));
+    } else {
+        setHint(moved == 0
+                        ? tr("Keyboard Shortcuts — every key is back to its default")
+                        : tr("Keyboard Shortcuts — %n key(s) moved from the default", nullptr,
+                             moved));
+    }
+    applyShortcuts();
 }
 
 // ----------------------------------------------------------- tool  column ---
@@ -1852,9 +1974,10 @@ QWidget *MainWindow::buildToolColumn()
         } else {
             b->setText(slot.label.left(2));
         }
-        b->setToolTip(slot.key.isEmpty()
-                          ? slot.label
-                          : QStringLiteral("%1 (%2)").arg(slot.label, slot.key));
+        // The key goes on in applyShortcuts(), off the binding rather than off
+        // the spec's column, so a rebound tool key cannot leave a tip naming
+        // the old one.
+        b->setToolTip(slot.label);
 
         m_toolButtons.insert(slot.id, b);
         b->setProperty("currentTool", current);
@@ -1887,8 +2010,13 @@ QWidget *MainWindow::buildToolColumn()
             selectTool(m_toolButtons.value(slotId)->property("currentTool").toString());
         });
 
-        if (!slot.key.isEmpty()) {
-            auto *sc = new QShortcut(QKeySequence(slot.key), this);
+        // The key is the map's, not the spec's: §5.1's column is the default
+        // and lives in Shortcuts::defaults(), and this is created empty for
+        // applyShortcuts() to sequence. Keyed by the slot's *label*, because
+        // that is what §3.1's sibling table and the dialog's rows are keyed by.
+        {
+            auto *sc = new QShortcut(this);
+            m_keyShortcuts.insert(QStringLiteral("Tool: %1").arg(slot.label), sc);
             connect(sc, &QShortcut::activated, this, [this, slotId] {
                 selectTool(m_toolButtons.value(slotId)->property("currentTool").toString());
             });
