@@ -840,6 +840,12 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
                 return tag(new FrameStrip(s.kind, panelCellSize(c), parent), c.label);
         }
     }
+    // Two panels declare a `curve`, and they are not the same control: §I's
+    // Easing envelope is a cubic with two handles off the curve, and §G's
+    // Pressure chart is a list of samples with every one of them on it. Matched
+    // on the panel for the same reason the three galleries are.
+    if (t == QLatin1String("curve") && panel == QStringLiteral("Pressure"))
+        return tag(new PressureCurve(parent), c.label);
     if (t == QLatin1String("curve"))
         return tag(new EasingCurve(parent), c.label);
 
@@ -860,6 +866,14 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
     // the same reason the Styles and Stencils ones are.
     if (t == QLatin1String("grid") && panel == QStringLiteral("Brushes")) {
         auto *grid = new BrushGrid(panelCellSize(c), parent);
+        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        return tag(grid, c.label);
+    }
+
+    // The Gallery's grid renders whole designs **and labels them**, and it is
+    // the only one in the window you can drag out of and drop onto (g. 52–53).
+    if (t == QLatin1String("grid") && panel == QStringLiteral("Gallery")) {
+        auto *grid = new DesignGrid(panelCellSize(c), parent);
         grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
         return tag(grid, c.label);
     }

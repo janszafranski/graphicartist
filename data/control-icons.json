@@ -123,6 +123,8 @@
     "objects": "panel-layers",
     "onion skinning": "act-onion-skin",
     "tween": "act-tween",
+    "key object": "act-key-object",
+    "remove key": "act-key-remove",
     "add": "act-add",
     "delete": "act-remove",
     "duplicate": "act-duplicate",

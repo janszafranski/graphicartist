@@ -65,14 +65,27 @@ Doc::Filter make(const QString &filterId);
  *  could not be read, which is a state the renderer draws rather than hides. */
 QImage source(const Doc::Document *d, const Doc::Picture &pic);
 
-/** The source with the cutout mask, the crop and the enabled filters applied —
- *  what goes on the page. @a frame is the node's w × h, needed only to turn
- *  the feather from document pixels into source pixels. */
+/** The source with the clone dabs, the cutout mask, the crop and the enabled
+ *  filters applied — what goes on the page, in that order. @a frame is the
+ *  node's w × h, needed only to turn the feather from document pixels into
+ *  source pixels. */
 QImage processed(const Doc::Document *d, const Doc::Picture &pic,
                  const QSizeF &frame = QSizeF());
 
 /** One filter over @a img in place, mask included. */
 void apply(QImage *img, const Doc::Filter &f);
+
+/** §13's clone brush: @a dabs over @a img in place, in @a img's own pixels.
+ *
+ *  Every dab samples a snapshot of @a img taken before the first one lands —
+ *  the reason is on `Doc::CloneDab`. A dab whose source disc falls outside the
+ *  image is skipped pixel by pixel rather than clamped, because clamping would
+ *  smear the edge row across the dab and look like a bug.
+ *
+ *  The dab has a soft edge: hard to about half the radius, then a smooth ramp
+ *  to nothing. A hard-edged clone leaves a visible disc outline, which is the
+ *  one thing a retouch tool must not do. */
+void applyClone(QImage *img, const QVector<Doc::CloneDab> &dabs);
 
 /** A Gaussian-ish blur by three box passes. Separable and in place; @a radius
  *  is in pixels and 0 is a no-op. Exposed because the Cutout studio feathers

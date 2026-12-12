@@ -630,7 +630,11 @@ void applyReflection(QImage &layer, const Effect &e, qreal s, const QRectF &artw
     const qreal ripple = e.value(QStringLiteral("ripple")) * s;
     const qreal period = qMax(1.0, e.value(QStringLiteral("period")) * s);
 
-    QImage mirror = layer.flipped(Qt::Vertical);
+    // mirrored() and not flipped(): QImage::flipped() arrived in Qt 6.9, and
+    // the floor this project declares is 6.8 (app/CMakeLists.txt), which is
+    // what Debian 13 ships and therefore what the `.deb` is built against.
+    // The two are the same operation; only one of them compiles at the floor.
+    QImage mirror = layer.mirrored(false, true);
     // After mirroring, the artwork's bottom edge is at this y in the mirror.
     const qreal mirrorTop = qreal(layer.height()) - artwork.bottom();
     const qreal fade = qMax(1.0, artwork.height() * length);

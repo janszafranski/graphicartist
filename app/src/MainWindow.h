@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Prefs.h"
+#include "Shortcuts.h"
 #include "SuiteTheme.h"
 #include "Templates.h"
 #include "Tokens.h"
@@ -35,6 +36,7 @@ class QMenu;
 class QLabel;
 class QHBoxLayout;
 class QLineEdit;
+class QShortcut;
 class QSlider;
 class QSplitter;
 class QTimer;
@@ -75,6 +77,15 @@ public:
     bool exportPng(const QString &path, qreal dpi);
     bool exportSvg(const QString &path);
     bool importSvg(const QString &path);
+    /** A PDF — docs/FORMATS.md §39. One document page per PDF page; a page
+     *  whose marks are all paths comes in as nodes and a page with text, an
+     *  image or a shading on it is **placed** as a picture instead. The hint
+     *  bar says which each page took, per page, because the two are different
+     *  documents and nothing else on screen distinguishes them. */
+    bool importPdf(const QString &path);
+    /** An EPS — docs/FORMATS.md §39. The declarative subset comes in as
+     *  nodes; everything else is named and comes in as nothing. */
+    bool importEps(const QString &path);
     /** A Serif DrawPlus drawing, converted and imported — docs/FORMATS.md §32.
      *  openFile() routes a `.dpp` here; the file itself is never written to. */
     bool importDrawPlus(const QString &path);
@@ -113,6 +124,22 @@ public:
     const Print::Options &printOptions() const { return m_printOptions; }
     void setPrintOptions(const Print::Options &o) { m_printOptions = o; }
 
+    // -------------------------------------------------------- styles (§H) ---
+
+    /** §10.3's Style Manager…, from the Styles panel's own menu: the
+     *  document's My Styles, with the name and subcategory editable in place,
+     *  Duplicate, Delete, Move Up/Down, Import…, Export… and a Re-apply tick
+     *  per row.
+     *
+     *  Re-apply is here rather than "update live" because a style is a recipe,
+     *  not a link (FORMATS §20) — so writing an edited recipe back over the
+     *  objects wearing its name is an explicit command, and an undoable one.
+     *
+     *  Applies the whole list through Editor::applyStyleLibrary on OK, so a
+     *  dialog's worth of edits is one undo entry and Cancel leaves nothing
+     *  behind. Runs through studioRunner like every other modal. */
+    bool openStyleManager();
+
     // ----------------------------------------------------- animation (§I) ---
     // UI-SPEC §14's modes, §10.3's five bottom-dock panels and File ▸ Export ▸.
 
@@ -138,6 +165,17 @@ public:
     bool exportGif(const QString &path, qreal scale = 1.0);
     bool exportSequence(const QString &path, qreal scale = 1.0);
     bool exportSpriteSheet(const QString &path, qreal scale = 1.0, int columns = 0);
+
+    /** File ▸ Export ▸ Video… (g. 151). @a preset is one of
+     *  `AnimExport::videoPresets()`; empty is the first. Needs an encoder, and
+     *  says so when there is none rather than writing a file that is not a
+     *  video (FORMATS §21.12). */
+    bool exportVideo(const QString &path, const QString &preset = QString(), qreal scale = 1.0,
+                     int fps = 25);
+
+    /** The Video… dialog — preset, scale and frame rate — then the export.
+     *  Runs through studioRunner, so a test can drive it. */
+    bool openVideoExport();
 
     // ------------------------------------------------------------ pictures ---
     // UI-SPEC §7.30, §8's Picture overlay and §13's three raster studios.
@@ -461,6 +499,10 @@ public:
     /** The floating Drawing toolbar, or null when it is docked. */
     FloatingPanel *toolColumnFloat() const { return m_toolColumnFloat; }
     QAction *menuAction(const QString &path) const { return m_actions.value(path); }
+    /** The keyboard, as the window is currently bound (UI-SPEC §3.1,
+     *  FORMATS §38). Read by the suite's parity census, which compares it
+     *  against the `QAction`s and the `QShortcut`s that actually fire. */
+    const Shortcuts::Map &shortcuts() const { return m_shortcuts; }
     /** A standard-toolbar control by its spec label, for the smoke test. */
     QWidget *standardControl(const QString &label) const { return m_standardControls.value(label); }
     QStringList menuPaths() const { return m_actions.keys(); }
@@ -494,6 +536,21 @@ protected:
 private:
     void buildMenus();
     void wireMenus();
+    /** Put the map on the window: every menu accelerator, every tool key and
+     *  §11.3's F4, in one pass. The only place a shortcut is set, so a rebind
+     *  is `m_shortcuts.bind(...)` and then this (FORMATS §38). The §4 toolbar
+     *  tips and the tool column's tips are rewritten here too, off the
+     *  binding rather than off the spec's own column, so a rebound key cannot
+     *  leave a tooltip naming the old one. */
+    void applyShortcuts();
+    /** Help ▸ Keyboard Shortcuts… — the dialog, then the file, then the
+     *  window. Runs through studioRunner like every other modal. */
+    void openShortcutsDialog();
+    /** §4's buttons and the menu items they are a second way to reach. One
+     *  table: the wiring reads it, `applyShortcuts` reads it for the tips, and
+     *  `tools/check-shortcut-parity.mjs` reads it to decide which menu item a
+     *  toolbar row's `Shortcut` cell is a claim about. */
+    static const QVector<QPair<const char *, const char *>> &standardToolbarMenuPaths();
     QWidget *buildStandardToolbar();
     void wireStandardToolbar();
     /** Give the generated context-toolbar controls their behaviour. Called on
@@ -582,6 +639,25 @@ private:
     void syncBrushRow(const QString &category);
     /** Which category the Brush row's gallery is showing. */
     QString m_brushCategory = QStringLiteral("Natural Media");
+
+    /** §7.13's Flood row. Its own function because **eight of its nine labels
+     *  are labels another row carries** — Fill, Opacity, Sample, Select on
+     *  Create, Clean Curves — and every one of them means something else over
+     *  there: the flood's Opacity is the next flood's fill, not the selection's.
+     *  Scoping by row is the only thing that keeps those apart, and the Scale
+     *  collision §13.11 cost us is why that is stated rather than assumed. */
+    void wireFloodRow(const QString &rowTool);
+    void syncFloodRow();
+
+    /** §7.25's and §7.26's rows. Both edit the *tool's* settings and nothing in
+     *  the document, like the Flood row and for the same reason: a dimension
+     *  line and a connector are made by a gesture, and these decide what that
+     *  gesture will make. The exception is Drawing Scale, §7.25 #14, which is a
+     *  document property and opens the same dialog the Tools menu does. */
+    void wireDimensionRow(const QString &rowTool);
+    void syncDimensionRow();
+    void wireConnectorRow(const QString &rowTool);
+    void syncConnectorRow();
 
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen
@@ -700,10 +776,23 @@ private:
     QString m_tool;
     QString m_overlay; // §8: the overlay the row was last built with
     bool m_syncingRow = false; // guards the Pointer row's own fields
+    /** Whether the row showing owns X/Y/W/H/Rotation/Shear as the *object's*
+     *  geometry. The Fill row does not: §7.14 #10's Rotation is the pattern's,
+     *  and a sync that wrote the object's angle into it turned the object and
+     *  then told the field it had not moved. */
+    bool m_rowOwnsGeometry = true;
     QMap<QString, QToolButton *> m_toolButtons;
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
     QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
+    // The keyboard (FORMATS §38). `shortcuts.json` is read once at launch and
+    // written when the dialog is accepted; applyShortcuts() is what puts it on
+    // the widgets.
+    Shortcuts::Map m_shortcuts;
+    // The tool keys and §11.3's F4 are QShortcuts rather than QActions, so
+    // they are kept by command id to be re-sequenced on a rebind. A QShortcut
+    // with an empty sequence is inert, which is what a cleared row leaves.
+    QHash<QString, QShortcut *> m_keyShortcuts;
     QMenu *m_recentMenu = nullptr;        // File ▸ Open Recent ▸, refilled as it changes
     // The checkable View items whose state is document-backed, with the reader
     // that answers what the document currently says. See syncViewToggles().

@@ -465,9 +465,17 @@ type_default() {
 }
 SVG_WAS=""
 DPP_WAS=""
+PDF_WAS=""
+EPS_WAS=""
 if [ -z "$REFERENCE" ]; then
     SVG_WAS="$(type_default image/svg+xml)"
     DPP_WAS="$(type_default application/x-serif-drawplus)"
+    # Recorded for the same reason as the two above and not as an extra: with
+    # nothing recorded the desktop picks by cache order, so **claiming** a type
+    # is enough to take it (JAN-263). A PDF is the one where that would be most
+    # unwelcome.
+    PDF_WAS="$(type_default application/pdf)"
+    EPS_WAS="$(type_default image/x-eps)"
 fi
 # Written here rather than copied from a template, because the label and the
 # Exec path are both resolved above and a template holding either would be a
@@ -481,8 +489,9 @@ fi
 # and dropped it — which is why this comment used to say that both lines go in
 # when the application takes a file to open, and not before.
 #
-# Three types, because they are the three openFile can reach: the native .jai,
-# an SVG, and — since JAN-272 — application/x-serif-drawplus. The `.dpp` is
+# Five types, because they are the five openFile can reach: the native .jai,
+# an SVG, — since JAN-272 — application/x-serif-drawplus, and — since JAN-492 —
+# a PDF and an EPS (docs/FORMATS.md §39). The `.dpp` is
 # there on a condition rather than on a promise: just a... GRAPHICartist does
 # not read DrawPlus itself, it converts the drawing with DRAWcreator's
 # `drawcreator` and imports the SVG (docs/FORMATS.md §32), so the claim is only
@@ -491,14 +500,21 @@ fi
 # the file is and what reads it, which is the thing JAN-272 was about; the
 # check below warns at install time rather than leaving that to be discovered.
 #
-# image/svg+xml and application/x-serif-drawplus are claimed but deliberately
-# NOT made the default below. Claiming a type is what puts
-# just a... GRAPHICartist into "Open With" for it; taking the SVG default would
-# send every SVG on the machine into a drawing editor instead of the image
-# viewer, and taking the `.dpp` default would put the converter's lossy answer
-# in front of the application that holds the reader — `just a DRAWcreator`
-# opens the drawing in Inkscape with its layers and its text, and is the better
-# place to be sent by a double-click.
+# Everything except the native type is claimed and deliberately NOT made the
+# default below. Claiming a type is what puts just a... GRAPHICartist into
+# "Open With" for it; taking the SVG default would send every SVG on the
+# machine into a drawing editor instead of the image viewer, and taking the
+# `.dpp` default would put the converter's lossy answer in front of the
+# application that holds the reader — `just a DRAWcreator` opens the drawing in
+# Inkscape with its layers and its text, and is the better place to be sent by
+# a double-click.
+#
+# The PDF and the EPS are the clearest case of all of them. A double-click on a
+# PDF means "show me this", and what this application does to one is **convert
+# it** — a page of shapes to edit, or a placed picture of a page it could not
+# read as shapes (§39.3). That is a thing you ask for from a menu, not a thing
+# you should get by opening a file; the document viewer keeps the default and
+# this entry appears underneath it.
 #
 # StartupWMClass has to match what the window reports, which is the desktop
 # file name main.cpp sets. Without it the taskbar shows a second, iconless
@@ -515,7 +531,7 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=$ID
 Categories=Graphics;2DGraphics;VectorGraphics;
-MimeType=application/x-graphicartist-drawing;image/svg+xml;application/x-serif-drawplus;
+MimeType=application/x-graphicartist-drawing;image/svg+xml;application/x-serif-drawplus;application/pdf;image/x-eps;
 ENTRY
 chmod 644 "$DESKTOP"
 
@@ -581,6 +597,8 @@ if [ -z "$REFERENCE" ]; then
         }
         restore_default "$SVG_WAS" image/svg+xml "SVGs"
         restore_default "$DPP_WAS" application/x-serif-drawplus "DrawPlus drawings"
+        restore_default "$PDF_WAS" application/pdf "PDFs"
+        restore_default "$EPS_WAS" image/x-eps "EPS files"
     fi
 
     # The `.dpp` claim above is only worth anything with the converter present,

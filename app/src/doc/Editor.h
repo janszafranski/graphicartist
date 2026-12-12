@@ -131,9 +131,27 @@ public:
     // reselects them.
     void setSelection(const QVector<int> &ids);
     void select(int id, bool additive = false);
-    void selectAll();
     void clearSelection();
     bool isSelected(int id) const { return m_state.selection.contains(id); }
+
+    /** The objects a selection command can reach, back to front: the members of
+     *  the group being edited when there is one (Arrange ▸ Enter Group), and
+     *  otherwise the top-level objects of every visible, unlocked layer.
+     *
+     *  Edit ▸ Select All, Invert Selection and Select by Type ▸ all run off
+     *  this one list, which is what makes "select several" and "select inside
+     *  groups" (g. 24–26) the same two sentences rather than three
+     *  near-identical walks that disagree at the edges. */
+    QVector<int> selectableIds() const;
+
+    void selectAll();
+
+    /** Edit ▸ Invert Selection (g. 26): everything reachable that is not
+     *  selected now, and nothing that is. */
+    void invertSelection();
+
+    /** Edit ▸ Select by Type ▸: everything reachable of one node type. */
+    void selectByType(Doc::NodeType type);
 
     // -------------------------------------------------------- mutations ---
     int addNode(const Doc::Node &n, const QString &what);
@@ -169,6 +187,16 @@ public:
     /** Rect, ellipse and line become path nodes — Format ▸ Convert to Curves.
      *  Recurses into groups. Returns how many nodes changed. */
     int convertSelectionToCurves();
+
+    /** §7.13's Flood: @a n goes in at the **bottom** of the active layer, and is
+     *  selected only when #8's Select on Create says so.
+     *
+     *  Bottom, where every other create goes on top, and that is not a
+     *  preference: the region a flood traces is bounded by the ink around it,
+     *  and #3's Inflate is specified as the way to "ensure there are no gaps" —
+     *  which means growing the shape *under* the lines that defined it. On top,
+     *  a positive Inflate would paint over them (FORMATS §13.15). */
+    int addFlood(const Doc::Node &n, bool select);
 
     /** Arrange ▸ Join. Operands are consumed and the result takes the
      *  bottom-most one's style and place in the stack, which is the
@@ -268,7 +296,11 @@ public:
     // Every one of these edits `Node::warp` and nothing else — the geometry
     // beside it is untouched, which is what makes Reset Warp a one-field edit
     // and what makes a 3D rotation cost four numbers rather than a new outline.
-    // Only a shape or a text object can take one (Doc::warpSupported).
+    // Every object type can take one: a group threads its warp down to its
+    // children through a Doc::WarpChain and a picture's pixels go through the
+    // mapping with its frame (FORMATS §§29.10, 29.11). Convert Warp to Curves
+    // is the one command here those two are still outside, and bakeWarp() says
+    // why.
 
     /** Put a warp of @a kind on the selection, measured against each object's
      *  own unwarped bounds. `None` takes it off — the menu's Reset Warp.
@@ -308,12 +340,25 @@ public:
      *  own geometry and the warp is gone — the one command here that changes
      *  the drawing rather than a field. A text object stops being text, which
      *  is why it is a command and not something that happens quietly.
+     *
+     *  A **group and a picture are skipped**, and this is the one place the old
+     *  §29.6 line survives — for a reason that is about curves rather than
+     *  about warps. The command's output is one `cmds` list, and a group's
+     *  appearance is many while a picture's is pixels: there is nothing for
+     *  either to become. Their warps stay live, which costs nothing, since live
+     *  is what every warp is until this command is used (FORMATS §29.12).
+     *
      *  Returns how many objects were baked. */
     int bakeWarp();
 
-    /** The first selected object a warp can go on, or null. The §8 row and the
-     *  canvas handles read its `warp` — so they show the object's own warp
-     *  rather than the last one the row was set to. */
+    /** The first selected object, or null — every type can take a warp since
+     *  FORMATS §§29.10 and 29.11. The §8 row and the canvas handles read its
+     *  `warp`, so they show the object's own warp rather than the last one the
+     *  row was set to.
+     *
+     *  Still its own function, and still named for what it is for: the row has
+     *  to read *one* object's warp, and "the first of the selection" is the
+     *  rule it reads it by. */
     const Doc::Node *selectedWarpable() const;
 
     // ---------------------------------------------------------- stencils ---
@@ -344,6 +389,40 @@ public:
     /** Add @a def to My Brushes, replacing one of the same name. */
     void addBrush(const Doc::BrushDef &def);
     void deleteBrush(const QString &name);
+
+    // §G and UI-SPEC §10.3's Pressure panel. A profile you save rides in the
+    // document for exactly the reason a brush does — `Stroke::profile` is a
+    // name (FORMATS §35.1).
+
+    /** Add @a def to My Profiles, replacing one of the same name — which is
+     *  also how the panel's chart commits an edit to a profile it already
+     *  saved, and why that edit reaches every stroke pointing at the name. */
+    void addProfile(const Doc::PressureDef &def);
+    void deleteProfile(const QString &name);
+
+    // §C's Gallery and UI-SPEC §10.3's Gallery panel. A design of yours rides
+    // in the document, like My Styles, My Stencils and My Brushes (FORMATS
+    // §36.4).
+
+    /** g. 52's "drag any preset design directly onto the page": @a def placed
+     *  centred on @a at, @a width wide. @returns the new node's id, or 0.
+     *
+     *  The width is the caller's rather than the design's, because a design has
+     *  no size of its own — it is stored in a unit box. */
+    int placeDesign(const Doc::DesignDef &def, QPointF at, qreal width = 180);
+
+    /** g. 53's "drag the object from the page and drop it onto the gallery":
+     *  the selection stored in My Designs under @a name, in @a category.
+     *  @returns false when there is nothing with an outline to store, or when
+     *  @a name is blank. */
+    bool addDesignFromSelection(const QString &name, const QString &category = QString());
+
+    /** Add @a def to My Designs, replacing one of the same name. */
+    void addDesign(const Doc::DesignDef &def);
+    void deleteDesign(const QString &name);
+    /** g. 53's Rename Design. @returns false when @a from is not one of the
+     *  document's own, or @a to is blank or already taken. */
+    bool renameDesign(const QString &from, const QString &to);
 
     /** g. 138's Lift Stencil. Everything the card covered is clipped to the
      *  openings and the card is removed; objects clear of the card are left
@@ -499,6 +578,64 @@ public:
      *  entry per drag, by merge key. */
     void setFillGradientAxis(QPointF from, QPointF to);
 
+    // §7.14's Vector fill type and its four knobs — docs/FORMATS.md §13.11.
+    //
+    // The tile is written onto the selection rather than named by it, because
+    // that is what a pattern fill is here (`Doc::Pattern`). Each setter below
+    // edits only the paints that are already patterns, so dragging Rotation
+    // with a solid-filled object selected does nothing rather than turning it
+    // into a pattern behind the user's back.
+
+    /** Turn the selection's fill into @a tile, inked with the colour each
+     *  object is already showing (g. 106). */
+    void setFillPattern(const Doc::Pattern &tile);
+    void setFillPatternSpacing(qreal spacing);
+    /** §7.14 #11's two swatches. */
+    void setFillPatternInk(const QColor &c);
+    void setFillPatternPaper(const QColor &c);
+
+    /** §7.14 #8's Scale and #10's Rotation, which are **one pair of controls
+     *  over three fill types** and not three pairs (FORMATS §13.13). Each
+     *  writes to whichever of a pattern, a bitmap or a plasma the paint
+     *  already is — Scale to all three, Rotation to the first two, which is
+     *  what the spec's own Notes cells say — and does nothing at all to a
+     *  solid or a ramp, so spinning either with a plain object selected cannot
+     *  turn it into a texture behind the user's back. */
+    void setFillScale(qreal scale);
+    void setFillRotation(qreal degrees);
+
+    // §7.14's Bitmap and Plasma fill types — docs/FORMATS.md §§13.13–13.14.
+
+    /** Fill the selection with @a image, whose @a pixels enter the asset store
+     *  if they are not in it already.
+     *
+     *  One call and one undo entry, because the two halves are not separable:
+     *  a paint naming an asset the document has not got is a paint that draws
+     *  grey, and an asset nothing references is dropped by `collectAssets()`
+     *  on the next save. @a pixels may be null when @a image already carries
+     *  an asset this document holds — which is how the Document category of
+     *  the gallery applies an image already on the page without a second copy
+     *  of its bytes. */
+    void setFillBitmap(const Doc::Bitmap &image, const QImage &pixels = QImage());
+
+    /** The same for the selection's **line**. Two methods rather than a target
+     *  flag because that is how every other paint on this class is written
+     *  (`setFill` beside `setStrokePaint`), and because the census counts
+     *  operations: "a bitmap fill" and "a bitmap line" are two of them. */
+    void setStrokeBitmap(const Doc::Bitmap &image, const QImage &pixels = QImage());
+
+    /** Fill the selection with @a plasma — a field *and* a ramp, since a
+     *  plasma's colours are `Paint::stops`. Pass a paint whose kind is Plasma;
+     *  anything else is ignored. */
+    void setFillPlasma(const Doc::Paint &plasma);
+
+    /** g. 106's "create your own patterns from drawn shapes": the selection's
+     *  outlines as a tile in My Patterns. @returns false when the selection has
+     *  no outline to tile. */
+    bool addPatternFromSelection(const QString &name);
+    void addPattern(const Doc::Pattern &def);
+    void deletePattern(const QString &name);
+
     /** The Transparency panel: a gradient of transparency over the existing
      *  colour, from @a fromAlpha to @a toAlpha. */
     void applyTransparencyRamp(Doc::Paint::Kind kind, qreal fromAlpha, qreal toAlpha);
@@ -551,6 +688,26 @@ public:
     /** §10.3's Add Style from Selection — stored in the document (FORMATS §20),
      *  replacing a style of the same name. Returns false with nothing selected. */
     bool addStyleFromSelection(const QString &name);
+
+    /** §10.3's Style Manager, applied in one go: @a styles becomes the
+     *  document's My Styles library, in that order.
+     *
+     *  @a renames maps a style's old name to its new one, and every object
+     *  wearing the old name has `Node::style` rewritten — because that label
+     *  is the whole of what the link ever is (FORMATS §20). A name mapped to
+     *  the empty string is one the Manager deleted, and its wearers are left
+     *  looking exactly as they did with the label cleared, which is what
+     *  Detach Style already promises.
+     *
+     *  @a reapply names styles to write back onto every object wearing them.
+     *  That is the honest substitute for "update live": a recipe cannot
+     *  propagate, so re-applying it is an explicit, undoable command rather
+     *  than the model growing a link. Names are the *new* ones.
+     *
+     *  One undo entry, because one pass through the dialog is one edit. */
+    void applyStyleLibrary(const QVector<Doc::Style> &styles,
+                           const QHash<QString, QString> &renames,
+                           const QStringList &reapply);
     /** The Styles panel's two sliders, which adjust the object's own stack
      *  rather than applying a style. */
     void setBevelAmount(qreal amount);
@@ -726,6 +883,21 @@ public:
     void setSelectionEasing(const QString &attribute, const Doc::Easing &e);
     Doc::Easing selectionEasing(const QString &attribute) const;
 
+    /** The Storyboard panel's Key Object: record the selection's current pose
+     *  as its own key @a ms into the current keyframe's segment — a key at a
+     *  time no keyframe sits on (FORMATS §21.11). A key already at that time is
+     *  replaced, and a time outside the segment is refused. @returns how many
+     *  objects were keyed. */
+    int keySelection(int ms);
+
+    /** Remove the selection's key at @a ms, or every one of its keys when
+     *  @a ms is negative. @returns how many keys went. */
+    int unkeySelection(int ms);
+
+    /** The times the first selected object's keys sit at, ascending — the
+     *  panel's readout and what Remove Key is offered against. */
+    QVector<int> selectionKeyTimes() const;
+
     /** The Actions panel. Stored, never fired (FORMATS §21.9). */
     QVector<Doc::Action> selectionActions() const;
     void addAction(const Doc::Action &a);
@@ -788,6 +960,33 @@ public:
      *  the same row of FORMATS §24.1's table as the grid and the guides
      *  switch, and dirty for the same reason: it is written to the file. */
     void setOverlayVisible(OverlayKind kind, bool on);
+    /** g. 166's Export Name. In `rect`'s row of §24.1's table and not
+     *  `visible`'s — it is something somebody typed and would expect Ctrl+Z to
+     *  take back — and merged under one key, so typing a name is one entry and
+     *  not one per keystroke (§24.2). */
+    void setOverlayName(OverlayKind kind, const QString &name);
+
+    /** g. 166's Make Bitmap Fill: @a pixels enter the asset store and a
+     *  library entry named @a name holds the key, so the fill survives the
+     *  save before it has been painted on anything (FORMATS §34.3). One undo
+     *  entry; false when there are no pixels to store.
+     *
+     *  The pixels are handed in rather than rendered here, because this layer
+     *  has no renderer: the region on screen is `PictureExport::render`'s
+     *  answer and the caller already holds it. */
+    bool addBitmapFill(const QString &name, const QImage &pixels);
+    /** The library entry itself, for the reader and for a caller that already
+     *  has an asset in hand. Replaces an entry of the same name, the way
+     *  `addPattern` does. */
+    void addBitmap(const Doc::Bitmap &def);
+    void deleteBitmap(const QString &name);
+
+    /** g. 166's Make Vector Fill: every object the rectangle @a region touches
+     *  becomes a tile in My Patterns under @a name. The *region* is the tile
+     *  and not the objects' own bounds — it is the thing somebody aimed, and
+     *  the empty paper they left inside it is part of the rhythm they aimed
+     *  at. @returns false when nothing in reach has an outline to tile. */
+    bool addPatternFromRegion(const QString &name, const QRectF &region);
 
     /** Drawing aids and measurement: saved in the file, so each one marks the
      *  document dirty (touch()), but none of them is an edit to the artwork and
@@ -813,6 +1012,11 @@ private:
 
     void apply(const QString &what, const QString &mergeKey,
                const std::function<void(Doc::Document &, QVector<int> &)> &fn);
+
+    /** The shared half of `setFillBitmap` and `setStrokeBitmap`: the pixels
+     *  enter the asset store and the paint is written in one undo entry. */
+    void applyBitmap(const QString &what, const Doc::Bitmap &image, const QImage &pixels,
+                     const std::function<void(Doc::Node &, const Doc::Bitmap &)> &assign);
     void restore(const State &s);
 
     /** Run @a fn over every selected node and, for a group, over every leaf

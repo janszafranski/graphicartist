@@ -1,6 +1,7 @@
 #include "Print.h"
 
 #include "Version.h"
+#include "doc/Brushes.h"
 #include "geom/Geom.h"
 #include "render/Scene.h"
 
@@ -55,10 +56,39 @@ bool paintHasAlpha(const Paint &p)
         return false;
     if (p.alpha < 1.0)
         return true;
-    if (!p.isGradient())
+    // A bitmap fill's pixels can carry an alpha channel of their own — the
+    // Perforated texture *is* one — and answering that without decoding the
+    // asset is not possible here, so it is assumed. A false positive costs a
+    // flattened page; a false negative loses the holes.
+    if (p.isBitmap())
+        return true;
+    if (!p.isGradient() && !p.isPlasma())
         return p.colour.alpha() < 255;
     for (const Stop &s : p.stops) {
         if (s.alpha < 1.0 || s.colour.alpha() < 255)
+            return true;
+    }
+    return false;
+}
+
+/** Whether @a n is drawn as pixels rather than as geometry: §G's pictures,
+ *  §7.14's three pixel fills, and §7.16's photo brushes. Qt's PDF writer
+ *  converts *colours* to the colour model it was given and leaves images in
+ *  the colour space they arrive in, so this is the list of things a CMYK
+ *  profile cannot reach (FORMATS §22.7). */
+bool nodeUsesPixels(const Node &n, const Document *d)
+{
+    if (n.type == NodeType::Picture)
+        return true;
+    // A pattern fill is in here with the two pixel fills because the renderer
+    // draws all three through a `QBrush` texture — the tile is vector artwork,
+    // and what lands in the file is the tile rasterised.
+    if (n.fill.isBitmap() || n.fill.isPlasma() || n.fill.isPattern())
+        return true;
+    if (Brushes::isPhotoStroke(n, d))
+        return true;
+    for (const Node &c : n.children) {
+        if (nodeUsesPixels(c, d))
             return true;
     }
     return false;
@@ -192,8 +222,9 @@ void labelSheets(QVector<Sheet> *sheets)
     }
 }
 
-/** The greyscale coverage of one ink, from a composite RGB sheet. Naive
- *  conversion, no profile — FORMATS §22.6 says so out loud. */
+/** The greyscale coverage of one ink, from a composite RGB sheet. One ink is
+ *  `inkOf()` and nothing else, so the plate a proof is made from and the CMYK
+ *  a PDF is published in are the same conversion — FORMATS §22.6. */
 QImage plateOf(const QImage &composite, Plate plate)
 {
     QImage src = composite.convertToFormat(QImage::Format_RGB32);
@@ -202,30 +233,7 @@ QImage plateOf(const QImage &composite, Plate plate)
         const QRgb *in = reinterpret_cast<const QRgb *>(src.constScanLine(y));
         uchar *dst = out.scanLine(y);
         for (int x = 0; x < src.width(); ++x) {
-            const qreal r = qRed(in[x]) / 255.0;
-            const qreal g = qGreen(in[x]) / 255.0;
-            const qreal b = qBlue(in[x]) / 255.0;
-            const qreal k = 1.0 - qMax(r, qMax(g, b));
-            qreal ink = 0;
-            if (k < 1.0 - 1e-9) {
-                switch (plate) {
-                case Plate::Cyan:
-                    ink = (1.0 - r - k) / (1.0 - k);
-                    break;
-                case Plate::Magenta:
-                    ink = (1.0 - g - k) / (1.0 - k);
-                    break;
-                case Plate::Yellow:
-                    ink = (1.0 - b - k) / (1.0 - k);
-                    break;
-                case Plate::Black:
-                case Plate::Composite:
-                    ink = k;
-                    break;
-                }
-            } else {
-                ink = plate == Plate::Black ? 1.0 : 0.0;
-            }
+            const qreal ink = inkOf(QColor(in[x])).of(plate);
             // Ink is shown as it is laid down: full coverage is black on white.
             dst[x] = uchar(qRound(255.0 * (1.0 - qBound(0.0, ink, 1.0))));
         }
@@ -316,6 +324,52 @@ QString plateName(Plate p)
         break;
     }
     return QStringLiteral("Composite");
+}
+
+qreal Ink::of(Plate p) const
+{
+    switch (p) {
+    case Plate::Cyan:
+        return c;
+    case Plate::Magenta:
+        return m;
+    case Plate::Yellow:
+        return y;
+    case Plate::Black:
+    case Plate::Composite:
+        break;
+    }
+    return k;
+}
+
+Ink inkOf(const QColor &colour)
+{
+    const QColor rgb = colour.toRgb();
+    const qreal r = rgb.redF();
+    const qreal g = rgb.greenF();
+    const qreal b = rgb.blueF();
+    Ink ink;
+    // Maximum black generation: the black takes everything all three channels
+    // have in common, which for a grey is the whole of it — a 50% grey is
+    // 0/0/0/50 and not 50/50/50/0, and that is the one decision in the rule
+    // somebody would notice on a press (FORMATS §22.6).
+    ink.k = 1.0 - qMax(r, qMax(g, b));
+    if (ink.k >= 1.0 - 1e-9) {
+        ink.k = 1.0; // black, with no chromatic ink under it
+        return ink;
+    }
+    ink.c = (1.0 - r - ink.k) / (1.0 - ink.k);
+    ink.m = (1.0 - g - ink.k) / (1.0 - ink.k);
+    ink.y = (1.0 - b - ink.k) / (1.0 - ink.k);
+    return ink;
+}
+
+QColor colourOf(const Ink &ink)
+{
+    const qreal left = 1.0 - qBound(0.0, ink.k, 1.0);
+    return QColor::fromRgbF(float((1.0 - qBound(0.0, ink.c, 1.0)) * left),
+                            float((1.0 - qBound(0.0, ink.m, 1.0)) * left),
+                            float((1.0 - qBound(0.0, ink.y, 1.0)) * left));
 }
 
 QRectF printable(const Options &o)
@@ -569,14 +623,19 @@ QVector<Sheet> sheetsForRange(const Document &d, const Options &o, const QVector
     return sheets(d, o, pagesForRange(d, o, selection, warnings));
 }
 
-bool usesTransparency(const Document &d, const Page &page)
+namespace {
+
+/** Whether any visible node on @a page — or on the master under it, which is
+ *  printed with it — answers @a question. */
+bool anyNodeOn(const Document &d, const Page &page,
+               const std::function<bool(const Node &)> &question)
 {
-    const auto scan = [](const Page &p) {
+    const auto scan = [&](const Page &p) {
         for (const Layer &l : p.layers) {
             if (!l.visible)
                 continue;
             for (const Node &n : l.children) {
-                if (n.visible && nodeUsesTransparency(n))
+                if (n.visible && question(n))
                     return true;
             }
         }
@@ -587,6 +646,18 @@ bool usesTransparency(const Document &d, const Page &page)
     if (const Page *m = d.masterById(page.master))
         return scan(*m);
     return false;
+}
+
+} // namespace
+
+bool usesTransparency(const Document &d, const Page &page)
+{
+    return anyNodeOn(d, page, [](const Node &n) { return nodeUsesTransparency(n); });
+}
+
+bool usesPixels(const Document &d, const Page &page)
+{
+    return anyNodeOn(d, page, [&d](const Node &n) { return nodeUsesPixels(n, &d); });
 }
 
 void paintSheet(QPainter *p, const Document &d, const Sheet &s, const Options &o,
@@ -602,7 +673,12 @@ void paintSheet(QPainter *p, const Document &d, const Sheet &s, const Options &o
         noMarks.pageMarks = false; // the marks are drawn on the plate, in ink
         const QImage img = renderSheet(d, composite, noMarks, o.rasterDpi, onlySelected);
         if (!img.isNull()) {
-            const QImage ink = plateOf(img, s.plate);
+            QImage ink = plateOf(img, s.plate);
+            // A plate is grey, and Qt writes a grey image into a CMYK file as
+            // RGB — so in a CMYK profile the plate is converted here, which
+            // puts it in the file as the black-only ink it already is.
+            if (o.cmyk)
+                ink = ink.convertToFormat(QImage::Format_CMYK8888);
             p->save();
             p->setWorldTransform(base, true);
             p->setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -661,6 +737,14 @@ void paintSheet(QPainter *p, const Document &d, const Sheet &s, const Options &o
                              Geom::mul(Geom::scale(k, k),
                                        Geom::translate(-from.x(), -from.y())));
             ip.end();
+            // A CMYK profile's flattened page goes in as CMYK pixels: Qt's
+            // writer converts the colours it is given and leaves an image in
+            // the space it arrives in, so the conversion has to happen here or
+            // the one page the profile rasterised is the one page in the file
+            // that is still RGB (FORMATS §22.7). The rule is `inkOf()`'s and
+            // the round trip is exact, so the page looks the same.
+            if (o.cmyk)
+                img = img.convertToFormat(QImage::Format_CMYK8888);
             p->setWorldTransform(dev, true);
             p->setRenderHint(QPainter::SmoothPixmapTransform, true);
             p->drawImage(from, img);
@@ -697,19 +781,24 @@ const QVector<Profile> &profiles()
 {
     static const QVector<Profile> list = {
             {QStringLiteral("Screen-ready"), QStringLiteral("1.6"), 150, false, false, false,
-             QStringLiteral("RGB, no marks, transparency left live — for email and the web.")},
-            {QStringLiteral("Professional"), QStringLiteral("1.6"), 300, true, false, false,
+             false, QStringLiteral("RGB, no marks, transparency left live — for email and the "
+                                   "web.")},
+            {QStringLiteral("Professional"), QStringLiteral("1.6"), 300, true, false, false, false,
              QStringLiteral("Crop and registration marks on, transparency left live — for a "
                             "commercial printer that takes a composite PDF.")},
-            {QStringLiteral("PDF/X-1a"), QStringLiteral("1.4"), 300, true, true, false,
-             QStringLiteral("PDF/X-shaped, not certified: pages that use transparency are "
-                            "flattened to 300dpi and marks are on, but no CMYK output intent is "
-                            "embedded and the colours stay RGB.")},
-            {QStringLiteral("PDF/X-1"), QStringLiteral("1.4"), 300, true, true, false,
+            {QStringLiteral("PDF/X-1a"), QStringLiteral("1.4"), 300, true, true, false, true,
+             QStringLiteral("Colours go in as CMYK — maximum black generation, no ICC profile — "
+                            "pages that use transparency are flattened to 300dpi, marks on. "
+                            "PDF/X-shaped, not certified: no output intent is embedded, so "
+                            "nothing in the file names the printing condition the ink is for, "
+                            "and pixels that came from the drawing — a placed picture, a "
+                            "bitmap fill — stay RGB.")},
+            {QStringLiteral("PDF/X-1"), QStringLiteral("1.4"), 300, true, true, false, true,
              QStringLiteral("As PDF/X-1a. Same caveat: PDF/X-shaped, not certified.")},
-            {QStringLiteral("PDF/X-3"), QStringLiteral("1.4"), 300, true, true, false,
+            {QStringLiteral("PDF/X-3"), QStringLiteral("1.4"), 300, true, true, false, true,
              QStringLiteral("As PDF/X-1a, which is what this build can honestly offer for all "
-                            "three X profiles.")}};
+                            "three X profiles — CMYK, flattened, marked, and PDF/X-shaped, not "
+                            "certified.")}};
     return list;
 }
 
@@ -731,6 +820,7 @@ Result publishPdf(const QString &path, const Document &d, const Options &options
     // readable here in four lines (FORMATS §22.7).
     o.pageMarks = o.pageMarks || profile.marks;
     o.flattenTransparency = profile.flatten;
+    o.cmyk = profile.cmyk;
     o.rasterDpi = profile.rasterDpi;
     if (profile.separations && o.plates.size() <= 1)
         o.plates = {Plate::Cyan, Plate::Magenta, Plate::Yellow, Plate::Black};
@@ -748,6 +838,19 @@ Result publishPdf(const QString &path, const Document &d, const Options &options
                                              QLatin1String(App::kVersion)));
     w.setPdfVersion(profile.compatibility == QStringLiteral("1.4") ? QPdfWriter::PdfVersion_1_4
                                                                    : QPdfWriter::PdfVersion_1_6);
+    // DeviceCMYK for every colour in the file — fills, lines, the shadings a
+    // gradient becomes, the text and the marks. Qt converts each colour with
+    // the same four-number rule `inkOf()` states, which is why the suite
+    // checks the operands in the published file against ours rather than
+    // taking it on trust (FORMATS §22.6).
+    //
+    // What this does not make CMYK is an **output intent**: Qt writes one only
+    // in its PDF/X-4 mode, which also writes a PDF 1.6 header and identifies
+    // the file as PDF/X-4, and these three profiles are 1.4-based X-1, X-1a
+    // and X-3. So the colour space is in and the intent is not, and §22.7 says
+    // what is left rather than the dialog claiming the standard.
+    if (profile.cmyk)
+        w.setColorModel(QPdfWriter::ColorModel::CMYK);
     w.setResolution(int(qRound(qMax(72.0, profile.rasterDpi))));
     const QPageSize size(QSizeF(o.sheet.width() / kPxPerMm, o.sheet.height() / kPxPerMm),
                          QPageSize::Millimeter, QString(), QPageSize::ExactMatch);
@@ -786,6 +889,25 @@ Result publishPdf(const QString &path, const Document &d, const Options &options
                               .arg(names.join(QStringLiteral(", ")))
                               .arg(int(profile.rasterDpi))
                               .arg(profile.name);
+    }
+    // A page the profile did *not* rasterise but that draws pixels has those
+    // pixels in the file in the space Qt put them in, which is RGB. Named
+    // rather than left to a prepress check, the same rule flattening follows:
+    // a flattened page is already CMYK (paintSheet converts it), so it is not
+    // in this list.
+    if (o.cmyk) {
+        QStringList names;
+        for (int page : pages) {
+            if (page < 0 || page >= d.pages.size() || r.flattened.contains(page))
+                continue;
+            if (usesPixels(d, d.pages.at(page)))
+                names << d.pages.at(page).name;
+        }
+        if (!names.isEmpty())
+            r.warnings << QStringLiteral("pixels on %1 — a picture, a bitmap or plasma fill, a "
+                                         "photo brush — went in as RGB, which %2 does not "
+                                         "allow; the colours around them are CMYK")
+                                  .arg(names.join(QStringLiteral(", ")), profile.name);
     }
     if (!profile.note.isEmpty() && profile.name.startsWith(QStringLiteral("PDF/X")))
         r.warnings << profile.note;

@@ -61,6 +61,7 @@ const EXEMPT = {
   QFrame: 'used as a separator and styled as QFrame#sep',
   QScrollArea: 'a viewport around a styled widget',
   QAbstractButton: 'PaintSwatch — a swatch draws its own paint in paintEvent()',
+  QKeySequenceEdit: 'a QLineEdit in a wrapper; the line edit inside it takes the QLineEdit rule',
 };
 
 /** Not widgets. Named rather than pattern-matched where a pattern would be a
@@ -75,6 +76,12 @@ const NOT_A_WIDGET = new Set([
   'QUndoCommand',
   'QProxyStyle',
   'QPainter',
+  // §C's Gallery drags a design onto the page and an object into the gallery
+  // (FORMATS §36.2). A drag is a gesture and its payload is a bag of bytes;
+  // neither draws anything, and the *pixmap* that follows the pointer is
+  // painted by the scene walk like everything else.
+  'QDrag',
+  'QMimeData',
 ]);
 const notAWidget = (cls) => NOT_A_WIDGET.has(cls) || /(Layout|Item|Gradient|Action|Effect)$/.test(cls);
 

@@ -44,6 +44,12 @@ void applyTo(Doc::Node &n, const Doc::Style &s);
  *  that object. */
 Doc::Style fromNode(const Doc::Node &n, const QString &name);
 
+/** How many objects in @a d wear @a name. Under the recipe model that is the
+ *  whole of what "uses this style" can mean — the label is the only link there
+ *  is — and it is what §10.3's Style Manager counts in its Objects column and
+ *  what Re-apply is about to write over. Pages and masters, groups included. */
+int wearers(const Doc::Document &d, const QString &name);
+
 /** The neutral shape the panel's 44px thumbnails are drawn on (§10.3), as a
  *  node ready to render at @a size. One definition, so every thumbnail in the
  *  gallery is comparable. */

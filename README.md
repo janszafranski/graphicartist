@@ -14,9 +14,29 @@ set. The native application builds and runs from that spec, **and it draws** —
 shapes, lines, freehand strokes and Bézier curves; node editing with handles;
 the boolean operations; gradients, dashes, arrowheads and hairlines driven by
 live Colour, Swatch, Line and Transparency panels; layers, pages and master
-pages; artistic and frame text typed on the canvas, in linked frames or riding
-a curve; select, move, scale and rotate; undo/redo; save and reopen `.jai`;
-export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
+pages; artistic and frame text typed on the canvas, in linked frames, poured
+into a shape or riding a curve; select, move, scale and rotate; undo/redo; save
+and reopen `.jai`; export PNG and SVG. See the umbrella task JAN-126 and the
+`docs/` folder.
+
+**Chapters C, D, E and F of the parity list are complete** — lines, curves and
+shapes; fills, lines, colour and transparency; objects, layers and pages; and
+text. The last of it was **shape text**: words that flow inside a shape you
+drew, where the shape stays an ordinary object and editing it reflows them.
+`node tools/phase-status.mjs` prints where every other chapter stands, counted
+out of `docs/FEATURE-PARITY.md` rather than remembered.
+
+**Chapter B is counted now too**, which it was not: its tool table has no
+checkboxes, so P7 — dimension lines and connectors — printed "not measured"
+rather than a number. Its two rows are a five-box `P7` checklist under the
+table, four of them ticked. The **engine** is in: dimension lines whose labels
+follow the object they measure and the drawing scale they are drawn at, and
+connectors that stay attached to their objects' connection points, route round
+what is in the way, and jump where they cross. Both are *derived* — the record
+is two pins and a format, and the geometry is rebuilt after every edit — which
+is why moving a flowchart box moves every connector on it. The two **tools**
+are the unticked box: the engine is reachable from `Measure::dimensionNode` and
+`Measure::connectorNode` and from nothing a person can click yet.
 
 ## Naming
 
@@ -80,10 +100,11 @@ and data roots; `docs/DESIGN-TOKENS.md` §3.9 has the rest.
 
 ## Versioning
 
-**`2.611-01`** — decade, year and month, then the release count within that
+**`2.612-01`** — decade, year and month, then the release count within that
 month — the scheme recorded on 2026-11-30 while JAN-127 was in flight. So this
-is the first November 2026 build; `2.611-02` is the second, and `2.612-01` the
-first of December.
+is the first December 2026 build; `2.612-02` would be the second, and
+`2.701-01` the first of January. It is also the first version that exists as a
+package and not only as a source tree (`CHANGELOG.md`).
 
 `VERSION` at the repo root is the single source of truth: CMake reads it, the
 binary reports it with `--version`, and every saved `.jai` records it. Use
@@ -105,7 +126,7 @@ runtime. The reasoning, and why the original Electron plan was dropped, is in
 | Geometry | Own `geom` core (paths, Béziers, B-splines, booleans, offsets, hit-testing) | This is the heart of the app; permissively licensed helpers may be vendored where the licence is recorded in `docs/THIRD-PARTY.md`. |
 | Document format | `.jai` — zipped JSON document + embedded assets, versioned schema | Human-diffable, forward-compatible. |
 | Interchange | Import/export SVG, PNG, JPG, PDF, EPS; export GIF/video for animation | Matches DrawPlus X8's published import/export list. |
-| Packaging | AppImage + `.deb` first (Jan runs CachyOS), then Windows/macOS | Primary user is on Linux. |
+| Packaging | AppImage + `.deb`, both built in a Debian 13 container (`tools/package.sh`); Windows/macOS deferred for want of a CI runner per platform | Primary user is on Linux. |
 
 ## Layout
 
@@ -185,7 +206,11 @@ pictures of the chrome, not the application.
 
 ## Building and running the application
 
-Needs CMake, Ninja and Qt 6.5 or newer (Widgets, Svg and Test).
+Needs CMake, Ninja and Qt 6.8 or newer (Widgets, Svg, Pdf, PrintSupport and
+Test). 6.8 is the floor because the CMYK PDF profiles are written through
+`QPdfWriter`'s colour model, which arrived in it (FORMATS §22.7). `Qt6::Pdf` is
+what renders a PDF page that has to be *placed* on import (FORMATS §39.3); on a
+distribution that packages Qt in pieces it is usually `qt6-pdf`.
 
 ```
 tools/run-app.sh                    # build the spec, build the app, open the window
@@ -333,6 +358,51 @@ operation replays, which is nobody's `git add`.
 
 None of this is as good as a checkout per worker. It is what is available
 without one — see JAN-340.
+
+## Packaging a release
+
+`install.sh` puts the build in `app/build/` into `~/.local` for the person who
+compiled it. It is not redistributable: it installs *from a source tree*, on
+the machine that built it. The two files you can hand to a machine that has
+never seen this repository come from somewhere else:
+
+```
+tools/package.sh                # the .deb and the AppImage, then smoke-test both
+tools/package.sh --deb          # one of them
+tools/package.sh --smoke        # re-test what is already in release/
+```
+
+```
+release/graphicartist_2.612-01_amd64.deb
+release/just-a-graphicartist-2.612-01-x86_64.AppImage
+release/build-info.txt          # commit, image, glibc, Qt, SHA-256 of each
+```
+
+**Needs Docker, and that is the point.** Both artifacts are built in a Debian
+13 container (`tools/packaging/Dockerfile`), never on this machine:
+
+- The `.deb` takes Qt **from the distribution** rather than vendoring it, so
+  `dpkg-shlibdeps` has to read this binary's dependencies off an ELF linked
+  against the Qt that Debian ships. Built on CachyOS it would name sonames no
+  apt archive provides, and the package would install nowhere.
+- The AppImage **does** vendor Qt, and an AppImage's floor is whatever glibc it
+  was built against — it runs on a newer one and not an older one. trixie is
+  2.41, and it is also the oldest Debian whose Qt clears the 6.8 floor above.
+
+The checkout is mounted **read-only**, so "builds from a clean tree" is a
+property of the mount: `app/build/` is never read or written, and the build
+lock is not involved.
+
+The smoke test is the part worth having. It installs each artifact into a
+**bare** `debian:trixie` — not the build image, which has Qt and would pass a
+broken package for the wrong reason — and then asserts the program reports the
+version on the tin and renders its own window to a PNG with pixels in it. It
+also asserts that `dpkg -i` **fails** on a machine with no Qt, because a
+package that unpacks happily and leaves a binary which dies on a linker error
+is the failure this whole thing exists to prevent.
+
+Linux x86-64 only, deliberately. `CHANGELOG.md` carries the Windows/macOS
+deferral with the CI cost scoped, and JAN-136 tracks it.
 
 ## The GUI smoke test
 

@@ -2,10 +2,14 @@
 
 #include "geom/Geom.h"
 
+#include <QImage>
+#include <QPainter>
 #include <QPolygonF>
 #include <QtMath>
 
 #include <array>
+#include <cmath>
+#include <functional>
 
 namespace Doc {
 namespace {
@@ -47,6 +51,74 @@ bool quadMap(const Warp &w, QTransform *out)
         return false;
     return QTransform::quadToQuad(boxQuad(w.box), QPolygonF(q), *out);
 }
+
+/** @a src flattened and taken point by point through @a fn, cutting any
+ *  segment longer than @a longest into pieces no longer than that. @a longest
+ *  of 0 subdivides nothing.
+ *
+ *  §29.5's polyline, in the one place that makes it: `warpPath` and
+ *  `WarpChain::map` are the same walk over a different mapping, and having
+ *  written it twice once is why it is a function. */
+QPainterPath mapPolylines(const QPainterPath &src, qreal longest,
+                          const std::function<QPointF(QPointF)> &fn)
+{
+    QPainterPath out;
+    out.setFillRule(src.fillRule());
+    for (const QPolygonF &poly : src.toSubpathPolygons()) {
+        if (poly.size() < 2)
+            continue;
+        const bool closed = poly.isClosed();
+        const int last = closed ? poly.size() - 1 : poly.size();
+        const auto edge = [&](QPointF a, QPointF b) {
+            if (longest > 0) {
+                const int cuts = int(QLineF(a, b).length() / longest);
+                for (int k = 1; k < cuts; ++k)
+                    out.lineTo(fn(a + (b - a) * (qreal(k) / cuts)));
+            }
+            out.lineTo(fn(b));
+        };
+        out.moveTo(fn(poly.first()));
+        for (int i = 1; i < last; ++i)
+            edge(poly.at(i - 1), poly.at(i));
+        if (closed) {
+            edge(poly.at(last - 1), poly.first());
+            out.closeSubpath();
+        }
+    }
+    return out;
+}
+
+/** The segment length a mesh over @a box wants, in @a box's own space: a
+ *  sixty-fourth of the box, because a patch bends an edge a quad leaves
+ *  straight. */
+qreal meshStep(const QRectF &box)
+{
+    return qMax(qMax(box.width(), box.height()) / 64.0, 0.25);
+}
+
+/** @a t's own uniform scale — the geometric mean, so a non-uniform one does
+ *  not favour an axis. */
+qreal scaleOf(const QTransform &t)
+{
+    const Geom::Decomposed d = Geom::decompose(t);
+    return qMax(1e-9, std::sqrt(qAbs(d.scaleX * d.scaleY)));
+}
+
+/** The rectangle as a path, for anything that has to warp a box rather than a
+ *  point: the *outline* goes through the mapping, because a transformed
+ *  rectangle is not where a warped one lands. */
+QPainterPath rectPath(const QRectF &r)
+{
+    QPainterPath p;
+    p.addRect(r);
+    return p;
+}
+
+/** How many cells a side `warpImage` cuts an envelope-warped frame into.
+ *  Twenty-four is the number at which the straight-edged cells stop being
+ *  visible against the patch they approximate at 100%; the cost is 576 small
+ *  images, and a warped photograph is not something a page has fifty of. */
+constexpr int kImageCells = 24;
 
 } // namespace
 
@@ -266,43 +338,208 @@ QPainterPath warpPath(const QPainterPath &src, const Warp &w)
     // A patch bends a straight line and a quad does not, so only a mesh has to
     // break one up. Subdividing under a perspective warp as well would be
     // forty times the points for an identical result, every repaint.
-    const qreal longest = isMesh ? qMax(qMax(w.box.width(), w.box.height()) / 64.0, 0.25) : 0.0;
+    const qreal longest = isMesh ? meshStep(w.box) : 0.0;
 
-    const auto mapped = [&](QPointF p) {
-        if (!isMesh)
-            return quad.map(p);
-        return warpPoint(w, p);
+    return mapPolylines(src, longest, [&](QPointF p) {
+        return isMesh ? warpPoint(w, p) : quad.map(p);
+    });
+}
+
+// ------------------------------------------------------------------ chains ---
+// FORMATS §29.10. A group's warp, conjugated into each child's own space.
+
+WarpChain WarpChain::with(const Warp &w, const QTransform &up) const
+{
+    WarpChain out;
+    out.levels.reserve(levels.size() + 1);
+
+    // A level that cannot be inverted is dropped rather than guessed at: `up`
+    // collapsed to a line means the child has no inside left to map, and the
+    // same singular matrix would be in every level below it anyway.
+    const auto push = [&out](const QTransform &u, const Warp &warp) {
+        bool ok = false;
+        const QTransform down = u.inverted(&ok);
+        if (ok && warpActive(warp))
+            out.levels.push_back({u, down, warp});
     };
 
-    QPainterPath out;
-    out.setFillRule(src.fillRule());
-    for (const QPolygonF &poly : src.toSubpathPolygons()) {
-        if (poly.size() < 2)
+    push(up, w);
+    for (const Level &l : levels)
+        push(Geom::mul(l.up, up), l.w);
+    return out;
+}
+
+QPointF WarpChain::map(QPointF p) const
+{
+    for (const Level &l : levels)
+        p = l.down.map(warpPoint(l.w, l.up.map(p)));
+    return p;
+}
+
+QPainterPath WarpChain::map(const QPainterPath &src) const
+{
+    if (levels.isEmpty() || src.isEmpty())
+        return src;
+
+    // One matrix when there is one: an all-quad chain still has to be sampled
+    // rather than applied to control points (§29.5), but it does not have to
+    // be subdivided, because the composition of straight-line-preserving maps
+    // preserves straight lines too.
+    QTransform one;
+    if (warpChainTransform(*this, &one))
+        return mapPolylines(src, 0.0, [&one](QPointF p) { return one.map(p); });
+
+    // An envelope anywhere in the chain bends every edge. The step is the
+    // finest any level asks for, measured in that level's space and brought
+    // down into this one — a mesh on a group scaled to a tenth wants ten times
+    // the sampling in the child's own units, and the whole reason the chain
+    // carries `up` is that it can work that out.
+    qreal longest = 0;
+    for (const Level &l : levels) {
+        if (l.w.kind != Warp::Mesh)
             continue;
-        const bool closed = poly.isClosed();
-        const int last = closed ? poly.size() - 1 : poly.size();
-        out.moveTo(mapped(poly.first()));
-        for (int i = 1; i < last; ++i) {
-            const QPointF a = poly.at(i - 1), b = poly.at(i);
-            if (longest > 0) {
-                const qreal len = QLineF(a, b).length();
-                const int cuts = int(len / longest);
-                for (int k = 1; k < cuts; ++k)
-                    out.lineTo(mapped(a + (b - a) * (qreal(k) / cuts)));
-            }
-            out.lineTo(mapped(b));
-        }
-        if (closed) {
-            if (longest > 0) {
-                const QPointF a = poly.at(last - 1), b = poly.first();
-                const qreal len = QLineF(a, b).length();
-                const int cuts = int(len / longest);
-                for (int k = 1; k < cuts; ++k)
-                    out.lineTo(mapped(a + (b - a) * (qreal(k) / cuts)));
-            }
-            out.closeSubpath();
+        const qreal want = meshStep(l.w.box) / scaleOf(l.up);
+        longest = longest <= 0 ? want : qMin(longest, want);
+    }
+    return mapPolylines(src, longest, [this](QPointF p) { return map(p); });
+}
+
+QRectF WarpChain::mapRect(const QRectF &r) const
+{
+    if (levels.isEmpty() || !r.isValid())
+        return r;
+    return map(rectPath(r)).boundingRect();
+}
+
+QPointF WarpChain::unmap(QPointF p) const
+{
+    if (levels.isEmpty())
+        return p;
+
+    QTransform one;
+    if (warpChainTransform(*this, &one)) {
+        bool ok = false;
+        const QTransform back = one.inverted(&ok);
+        return ok ? back.map(p) : p;
+    }
+
+    // Twelve passes, which on the presets here lands inside a hundredth of a
+    // pixel in three or four; the rest are for a hand-dragged net. Bailing out
+    // when it is close enough keeps a drag's cost off the iteration count.
+    QPointF guess = p;
+    for (int i = 0; i < 12; ++i) {
+        const QPointF err = p - map(guess);
+        if (std::hypot(err.x(), err.y()) < 1e-4)
+            break;
+        guess += err;
+    }
+    return guess;
+}
+
+bool warpChainTransform(const WarpChain &c, QTransform *out)
+{
+    QTransform acc;
+    for (const WarpChain::Level &l : c.levels) {
+        if (l.w.kind == Warp::Mesh)
+            return false;
+        QTransform q;
+        if (!quadMap(l.w, &q))
+            continue; // unsolvable: maps nothing, exactly as warpPoint does
+        acc = Geom::mul(Geom::mul(l.down, Geom::mul(q, l.up)), acc);
+    }
+    if (out)
+        *out = acc;
+    return true;
+}
+
+void warpImage(QPainter *p, const QImage &img, const QRectF &frame, const WarpChain &chain)
+{
+    if (img.isNull() || frame.width() <= 0 || frame.height() <= 0)
+        return;
+    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    if (chain.isEmpty()) {
+        p->drawImage(frame, img);
+        return;
+    }
+
+    // A projective map is exactly what texture-mapping a quad is, and Qt's
+    // painter takes one, so a perspective or an Instant 3D turn is one call
+    // and is not approximated anywhere.
+    QTransform one;
+    if (warpChainTransform(chain, &one)) {
+        p->save();
+        p->setTransform(one, true);
+        p->drawImage(frame, img);
+        p->restore();
+        return;
+    }
+
+    // An envelope, cell by cell. Each cell is small enough that the quad
+    // through its four mapped corners is indistinguishable from the patch over
+    // it, which is the same bargain §29.5 makes for an outline.
+    //
+    // Two things stop the grid showing as a lattice of hairlines. The source
+    // rectangle is grown by a pixel each way so neighbouring cells overlap
+    // instead of meeting, and the clip is the cell's own quad so that overlap
+    // cannot spill past it.
+    const qreal sx = img.width() / frame.width();
+    const qreal sy = img.height() / frame.height();
+    for (int j = 0; j < kImageCells; ++j) {
+        for (int i = 0; i < kImageCells; ++i) {
+            const QRectF cell(frame.left() + frame.width() * i / kImageCells,
+                              frame.top() + frame.height() * j / kImageCells,
+                              frame.width() / kImageCells, frame.height() / kImageCells);
+            const QPolygonF quad({chain.map(cell.topLeft()), chain.map(cell.topRight()),
+                                  chain.map(cell.bottomRight()), chain.map(cell.bottomLeft())});
+            QTransform t;
+            if (!QTransform::quadToQuad(boxQuad(cell), quad, t))
+                continue; // a collapsed cell draws nothing, as §29.7 says
+
+            const QRectF grown = cell.adjusted(-1 / sx, -1 / sy, 1 / sx, 1 / sy);
+            const QRectF src = QRectF((grown.left() - frame.left()) * sx,
+                                      (grown.top() - frame.top()) * sy, grown.width() * sx,
+                                      grown.height() * sy)
+                                       .intersected(QRectF(QPointF(0, 0), img.size()));
+            if (src.isEmpty())
+                continue;
+            // The destination follows whatever the intersection left, so a
+            // cell at the frame's edge is not stretched by the pixel of bleed
+            // it could not have.
+            const QRectF dst(frame.left() + src.left() / sx, frame.top() + src.top() / sy,
+                             src.width() / sx, src.height() / sy);
+
+            QPainterPath clip;
+            clip.addPolygon(quad);
+            clip.closeSubpath();
+            p->save();
+            p->setClipPath(clip, Qt::IntersectClip);
+            p->setTransform(t, true);
+            p->drawImage(dst, img, src);
+            p->restore();
         }
     }
+}
+
+QImage warpedImage(const QImage &img, const QRectF &frame, const WarpChain &chain, qreal scale,
+                   QRectF *at)
+{
+    const QRectF box = chain.mapRect(frame);
+    if (at)
+        *at = box;
+    const QSize pixels(int(std::ceil(box.width() * scale)), int(std::ceil(box.height() * scale)));
+    if (img.isNull() || box.isEmpty() || pixels.width() < 1 || pixels.height() < 1)
+        return QImage();
+
+    QImage out(pixels, QImage::Format_ARGB32_Premultiplied);
+    if (out.isNull())
+        return QImage();
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(scale, scale);
+    p.translate(-box.topLeft());
+    warpImage(&p, img, frame, chain);
+    p.end();
     return out;
 }
 

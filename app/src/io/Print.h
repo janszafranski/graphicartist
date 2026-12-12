@@ -48,6 +48,41 @@ enum class Plate { Composite, Cyan, Magenta, Yellow, Black };
 
 QString plateName(Plate p);
 
+// ------------------------------------------------------------------- ink ---
+
+/** One place's worth of ink, as four fractions of full coverage.
+ *
+ *  The document model is RGB throughout (`Doc::Paint`), so this is a
+ *  **conversion made where the ink is laid down** — on a separation plate and
+ *  in a CMYK PDF — and not a colour a document can hold. It is one struct and
+ *  one rule for both, which is the only reason a plate and a published file
+ *  cannot disagree about how much cyan is in a colour (FORMATS §22.6). */
+struct Ink
+{
+    qreal c = 0, m = 0, y = 0, k = 0;
+    /** One plate's coverage. `Composite` answers the black, which is what the
+     *  composite proof of a plate job shows. */
+    qreal of(Plate p) const;
+};
+
+/** FORMATS §22.6's rule, and the whole of it: **maximum black generation and
+ *  nothing else**. The black takes as much as it can (`1 - max(r,g,b)`), the
+ *  three chromatic inks carry what is left of each channel, and there is no
+ *  under-colour removal, no ink limit, no dot gain and no profile anywhere in
+ *  it. Alpha is not ink and is ignored — transparency is a separate question,
+ *  answered by flattening.
+ *
+ *  Stated, and not inherited: Qt's own `QColor::toCmyk` happens to compute the
+ *  same four numbers, and a CMYK PDF is written through it, so the suite reads
+ *  the published file back and checks its operands against this function
+ *  rather than trusting that the two will always agree. */
+Ink inkOf(const QColor &colour);
+
+/** inkOf() inverted, exactly: `(1-c)(1-k)` per channel. Lossless for every
+ *  colour inkOf() produced, which is what makes the conversion safe to apply
+ *  to a page that is then drawn on screen. */
+QColor colourOf(const Ink &ink);
+
 struct Options
 {
     Range range = Range::EntireDrawing;
@@ -95,6 +130,13 @@ struct Options
      *  lives here rather than in Profile so the preview can show the flattened
      *  page rather than a prettier lie (FORMATS §22.7). */
     bool flattenTransparency = false;
+
+    /** Set by a PDF profile that writes CMYK: every colour in the file is
+     *  converted by `inkOf()`'s rule, and a flattened page goes in as CMYK
+     *  pixels rather than RGB ones. Beside `flattenTransparency` and for the
+     *  same reason — the preview is rendered through these options, so what
+     *  the dialog shows is what the file will be. */
+    bool cmyk = false;
 };
 
 /** One page on a sheet. `rotation` is 0 or 180 for an imposition, 90 or 270
@@ -182,6 +224,13 @@ struct Profile
     bool marks = false;    // page marks on
     bool flatten = false;  // a page that uses transparency goes in as an image
     bool separations = false;
+    /** Colours go in as DeviceCMYK, by `inkOf()`'s rule. What this does **not**
+     *  reach is pixels that came from the document — a placed picture, a
+     *  bitmap or plasma fill, a photo brush's tone — which Qt's writer puts in
+     *  the file as RGB whatever the colour model is. `usesPixels()` is that
+     *  question and the publisher warns rather than claiming otherwise
+     *  (FORMATS §22.7). */
+    bool cmyk = false;
     /** What this profile does and does not promise, shown under the drop-down
      *  and carried into Result::warnings. A PDF/X profile says plainly that it
      *  is PDF/X-shaped and not certified — see FORMATS §22.7. */
@@ -214,6 +263,15 @@ Result publishPdf(const QString &path, const Doc::Document &d, const Options &o,
  *  Exposed because it is the one question behind Profile::flatten, and a test
  *  that can ask it directly is worth more than one that infers it from bytes. */
 bool usesTransparency(const Doc::Document &d, const Doc::Page &page);
+
+/** Whether @a page puts **pixels** in the file: a placed picture, a bitmap,
+ *  pattern or plasma fill, or a photo brush's stroke. Those go in as RGB
+ *  images whatever Profile::cmyk says, because they are drawn through
+ *  `QPainter` and Qt's writer converts colours and not images — so a CMYK
+ *  profile warns about the page rather than claiming the whole file is CMYK
+ *  (FORMATS §22.7). The list is the pixel sources this build knows it has;
+ *  it is a warning and not a promise about the bytes. */
+bool usesPixels(const Doc::Document &d, const Doc::Page &page);
 
 // ----------------------------------------------------------------- paper ---
 

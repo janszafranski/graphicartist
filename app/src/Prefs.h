@@ -102,6 +102,16 @@ struct Settings
      *  [1, 8]. */
     qreal pressureRange = 3.0;
 
+    /** §G's Pressure panel Tilt toggle: whether the pen's lean away from
+     *  vertical widens the stroke on top of what pressure does.
+     *
+     *  Off by default, and that is not timidity. Tilt is reported by far fewer
+     *  devices than pressure is, and a stylus that reports a constant tilt —
+     *  which several do — would silently scale every stroke by a factor the
+     *  user never asked for. So it is a toggle in the panel that owns it,
+     *  rather than an always-on input. */
+    bool tilt = false;
+
     // -------------------------------------------------------- performance ---
 
     /** Undo entries kept. Each is a whole-document snapshot (FORMATS §10), so
@@ -162,5 +172,15 @@ void setCurrent(const Settings &s);
  *  multiplier. Exactly 1.0 when pressure is off, so the caller never has to
  *  ask whether it is. */
 qreal widthFactor(const Settings &s, qreal pressure);
+
+/** The width multiplier @a tilt gives — 0 for an upright pen, 1 for one laid
+ *  right over. Exactly 1.0 when `tilt` is off, like `widthFactor`, so the
+ *  caller never has to ask whether it is.
+ *
+ *  A flat nib covers more paper than an upright one, so this only ever widens:
+ *  up to half again at full lean. It multiplies `widthFactor` rather than
+ *  replacing it, because pressure and tilt are two different things the hand
+ *  does and a pen can do both at once. */
+qreal tiltFactor(const Settings &s, qreal tilt);
 
 } // namespace Prefs

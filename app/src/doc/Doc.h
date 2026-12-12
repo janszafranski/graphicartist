@@ -7,6 +7,7 @@
 #include <QBrush>
 #include <QByteArray>
 #include <QColor>
+#include <QImage>
 #include <QMap>
 #include <QPainterPath>
 #include <QSize>
@@ -25,20 +26,49 @@
 // still reports a clean 120 × 80 in the Transform fields.
 namespace Doc {
 
-enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group };
+struct Document;
+
+/** §B's two derived types sit at the end deliberately: `Dimension` and
+ *  `Connector` are **paths whose geometry nobody drew**, rebuilt from their
+ *  anchors after every edit (`Measure::refresh`). Everything downstream of the
+ *  model — the renderer, hit-testing, the four exporters, the printer — treats
+ *  them as the filled paths they are and needed no case of its own. */
+enum class NodeType { Rect, Ellipse, Line, Path, Text, Picture, Group, Dimension, Connector };
+
+/** True for the two types whose outline is derived rather than drawn. They
+ *  fill and export like a path, and they refuse every command that would
+ *  reshape them by hand: a dimension line you could drag a node of would stop
+ *  agreeing with the thing it measures. */
+inline bool isDerived(NodeType t)
+{
+    return t == NodeType::Dimension || t == NodeType::Connector;
+}
 
 QString nodeTypeName(NodeType t);
 bool nodeTypeFromName(const QString &name, NodeType *out);
 
-/** Whether §H's warp means anything on this type: every shape and text, which
- *  is everything whose appearance *is* its outline.
+struct Node;
+
+/** Whether @a n can be the container shape text flows inside (p. 61): a shape
+ *  with an area to pour text into. Not a line, which has none; not a text
+ *  object, which would be a layout that asked for itself; not a group or a
+ *  picture, neither of which is one outline (FORMATS §15.8). */
+bool canHoldShapeText(const Node &n);
+
+/** One path command — the SVG subset, so import and export are both direct.
  *
- *  Not a group and not a picture, and both for the same reason — their
- *  appearance is more than one path. A group would need its own box threaded
- *  down to each child, and a picture's *pixels* would need mesh-drawing;
- *  warping a picture's frame alone would leave the photograph inside it
- *  rectangular, which is worse than not warping it (FORMATS §29.6). */
-bool warpSupported(NodeType t);
+ *  Up here rather than beside `Node` because a vector pattern's tile is made
+ *  of these too (`Paint::Pattern`), and a paint is declared before a node is. */
+struct PathCmd
+{
+    char k = 'M'; // 'M' | 'L' | 'C' | 'Z'
+    QPointF c1, c2, p;
+
+    bool operator==(const PathCmd &o) const
+    {
+        return k == o.k && c1 == o.c1 && c2 == o.c2 && p == o.p;
+    }
+};
 
 /** One stop of a gradient: a position along the ramp, a colour, and its own
  *  opacity.
@@ -58,16 +88,208 @@ struct Stop
     QColor effective() const;
 };
 
+/** One drawn item inside a vector pattern's tile, in tile units.
+ *
+ *  Two colours and no more: a pattern element is painted with the fill's `ink`
+ *  or its `paper`, never with a colour of its own. That is what makes §7.14
+ *  #11's Recolour a two-swatch control rather than a palette editor — a brick
+ *  pattern recoloured is the same geometry with different ink. */
+struct PatternElement
+{
+    QVector<PathCmd> cmds;
+    /** Stroke the path @a width tile-units wide; otherwise fill it. */
+    bool stroked = false;
+    qreal width = 1.0;
+    /** Paint with `paper` instead of `ink` — how a tile draws a hole. */
+    bool paper = false;
+    bool evenOdd = false;
+
+    bool operator==(const PatternElement &o) const;
+    bool operator!=(const PatternElement &o) const { return !(*this == o); }
+};
+
+/** §7.14's vector pattern fill: a tile of geometry plus the four knobs the
+ *  context toolbar puts on it (FORMATS §13.11).
+ *
+ *  The tile travels **in the paint**, not as a name looked up in a library.
+ *  That is the one place this differs from §D's brushes, and deliberately: a
+ *  brush's definition is shared by every stroke drawn with it and wanted one
+ *  home, while a pattern fill is recoloured, scaled and rotated per object —
+ *  so the library is only where a tile is *copied from*. A paint that carries
+ *  its own tile is a paint that `brush()` can render with nothing else in
+ *  hand, which is why the canvas, the swatch grid, the PNG export, the
+ *  printer and the page thumbnails need no pattern-specific code at all. */
+struct Pattern
+{
+    /** The library entry this tile came from, for the panel to show. A label,
+     *  like `Node::style` — nothing resolves it. */
+    QString name;
+    QString category;
+
+    /** The tile's own extent in tile units; its content is drawn inside it. */
+    QSizeF tile = QSizeF(16, 16);
+    QVector<PatternElement> elements;
+
+    qreal scale = 1.0;   // §7.14 #8, 0.01–10 (the spec's 1–1000%)
+    qreal spacing = 1.0; // §7.14 #9, spreads the tiles without growing the ink
+    qreal rotation = 0;  // §7.14 #10, degrees
+    QColor ink = QColor(0x1b, 0x20, 0x26);  // §7.14 #11
+    QColor paper = QColor(0xff, 0xff, 0xff);
+
+    bool operator==(const Pattern &o) const;
+    bool operator!=(const Pattern &o) const { return !(*this == o); }
+
+    /** The pitch one tile repeats at, in document units — the tile's extent
+     *  taken through `scale` and then `spacing`. */
+    QSizeF pitch() const;
+
+    /** The tile rendered at @a pixelsPerUnit device pixels per document unit,
+     *  with @a alpha folded into both colours.
+     *
+     *  Seamless by construction: the element set is drawn over the eight
+     *  neighbouring tile positions as well as its own, so geometry that
+     *  crosses an edge arrives back on the other side instead of being
+     *  clipped — which is the difference between a hatch and a row of dashes.
+     *  @a pixelsPerUnit is what keeps a pattern crisp at 800% and cheap at
+     *  25%; the renderer reads it off the painter rather than guessing. */
+    QImage image(qreal pixelsPerUnit, qreal alpha = 1.0) const;
+
+    /** The tile's geometry laid out once at its painting size — `scale`
+     *  applied, centred in `pitch()`, rotation *not* applied. What a vector
+     *  exporter writes into one `<pattern>` tile (FORMATS §13.12). */
+    QVector<PatternElement> placed() const;
+};
+
+/** §7.14's Bitmap fill: an image the paint **references**, plus #8's Scale and
+ *  #10's Rotation (FORMATS §13.13).
+ *
+ *  The opposite arrangement from §13.11's pattern, and the reason §13.11 gives
+ *  for carrying a tile is what decides it. What made a tile travel was that
+ *  every one of its knobs rewrites the thing being carried — #11's Recolour
+ *  reinterprets the tile's own geometry — so a shared definition would have
+ *  been copied on the first edit anyway. A Scale knob does not rewrite a
+ *  photograph. So a bitmap splits where it already wants to: the pixels go
+ *  into `Document::assets`, where a picture node's pixels already go and are
+ *  already content-addressed (§16.2), and the paint carries the key and the
+ *  two knobs. One decode serves a photograph used as a fill and as a picture.
+ *
+ *  The cost is stated rather than hidden. `Paint::brush()` takes a
+ *  `const Document *` to resolve one — the shape `Raster::source(d, pic)` and
+ *  `Scene::paintedBounds(n, d)` already have — and degrades to the paint's
+ *  `colour` without it, which is the same fallback a reader that does not
+ *  understand bitmap fills gets. */
+struct Bitmap
+{
+    /** The gallery entry this came from, for the panel to show. A label, like
+     *  `Pattern::name` — nothing resolves it. */
+    QString name;
+    QString category;
+
+    /** Key into `Document::assets`. Empty is a bitmap fill with no pixels, and
+     *  it paints as the fallback colour rather than as nothing. */
+    QString asset;
+
+    /** The asset's own dimensions and resolution, so the tile's extent is
+     *  answerable **without decoding it** — which is what lets `pitch()`, the
+     *  `.jai` writer and the SVG writer work from a paint alone. */
+    QSize pixelSize = QSize(128, 128);
+    qreal dpi = 96;
+
+    qreal scale = 1.0;  // §7.14 #8, 0.01–10 (the spec's 1–1000%)
+    qreal rotation = 0; // §7.14 #10, degrees
+
+    bool operator==(const Bitmap &o) const;
+    bool operator!=(const Bitmap &o) const { return !(*this == o); }
+
+    /** The pitch one copy repeats at, in document units: the pixels at their
+     *  own dpi, taken through `scale`. */
+    QSizeF pitch() const;
+
+    /** The pixels out of @a d's asset store, with @a alpha folded in. Null when
+     *  there is no document, no asset or nothing that decodes — all three of
+     *  which `brush()` answers with the fallback colour.
+     *
+     *  No `pixelsPerUnit`: the brush holds the image at its own resolution and
+     *  the painter's matrix scales it, so a bitmap fill is as right at 800% as
+     *  the image itself is (FORMATS §13.12). */
+    QImage image(const Document *d, qreal alpha = 1.0) const;
+};
+
+/** §7.14's Plasma fill: a procedural noise field, coloured through the paint's
+ *  own ramp (FORMATS §13.14).
+ *
+ *  Two rules carry the whole type. It is **deterministic from `seed`** — the
+ *  rule `Doc::BrushDef::seed` follows, and for the same reason: a fill that
+ *  re-rolled on repaint would be a flicker and not a texture. And the noise is
+ *  **periodic**, so the field tiles seamlessly at `pitch()`; that is what lets
+ *  one `QBrush` paint it exactly as a pattern's tile is painted, instead of a
+ *  per-object render that the canvas, the printer and three exporters would
+ *  each need their own copy of.
+ *
+ *  The colours are `Paint::stops` and not a list of this type's own. A plasma
+ *  *is* a ramp that a noise field indexes, so the file format's `stops` array,
+ *  `rampStops()` and everything that already edits a gradient's colours all
+ *  mean the right thing with no second mechanism to keep in step — the same
+ *  decision §13.2 made about transparency. */
+struct Plasma
+{
+    QString name;
+    QString category;
+
+    /** The field is this and nothing else random. */
+    quint32 seed = 1;
+
+    qreal scale = 1.0; // §7.14 #8; #10's Rotation is bitmap/vector only
+
+    /** The tile's extent in document units at scale 1. Large, because a plasma
+     *  is meant to read as a field and not as a motif. */
+    QSizeF tile = QSizeF(192, 192);
+
+    /** How many octaves of noise are summed and how fast they fall off — what
+     *  makes one preset a cloud and another a marble. */
+    int octaves = 4;
+    qreal roughness = 0.5;
+
+    /** Fold the field about its middle before the ramp is indexed, which is
+     *  what turns a cloud into veining. */
+    bool ridged = false;
+
+    bool operator==(const Plasma &o) const;
+    bool operator!=(const Plasma &o) const { return !(*this == o); }
+
+    /** The pitch one copy repeats at, in document units. */
+    QSizeF pitch() const;
+
+    /** The field's value in 0–1 at @a u, @a v in 0–1 across the tile. Periodic
+     *  in both, which is what makes the tile seamless; exposed because that is
+     *  the property worth asserting. */
+    qreal at(qreal u, qreal v) const;
+
+    /** The field rendered at @a pixelsPerUnit device pixels per document unit,
+     *  coloured through @a ramp with @a alpha folded in.
+     *
+     *  Unlike a bitmap this *does* read `pixelsPerUnit`: there is no source
+     *  resolution to be faithful to, so the field is evaluated at whatever
+     *  resolution it is about to be drawn at (FORMATS §13.12). */
+    QImage image(qreal pixelsPerUnit, const QVector<Stop> &ramp, qreal alpha = 1.0) const;
+};
+
 struct Paint
 {
     // Order matters: everything from Linear up is a gradient, which isGradient()
-    // relies on and the file format does not — it writes names.
-    enum Kind { None, Solid, Linear, Radial, Elliptical, Conical };
+    // relies on and the file format does not — it writes names. Pattern,
+    // Bitmap and Plasma sit below Linear for exactly that reason — they are
+    // fills, not ramps. A plasma uses `stops` all the same, which is why
+    // isGradient() has to be the position in this list and not "has stops".
+    enum Kind { None, Solid, Pattern, Bitmap, Plasma, Linear, Radial, Elliptical, Conical };
 
     Kind kind = Solid;
     QColor colour = QColor(0x3f, 0x8e, 0xf0); // Solid
     qreal alpha = 1.0;                        // multiplies the whole paint
-    QVector<Stop> stops;                      // a gradient has two or more
+    QVector<Stop> stops;                      // a gradient has two or more; so has a plasma
+    Doc::Pattern pat;                         // the tile, when kind == Pattern
+    Doc::Bitmap bmp;                          // the asset key, when kind == Bitmap
+    Doc::Plasma plas;                         // the field, when kind == Plasma
 
     // The gradient's axis in **bounding-box units**: (0,0) is the top-left of
     // the object's own local bounds and (1,1) the bottom-right. Storing it that
@@ -82,6 +304,15 @@ struct Paint
     QPointF to = QPointF(1, 0.5);
 
     bool isGradient() const { return kind >= Linear; }
+    bool isPattern() const { return kind == Pattern; }
+    bool isBitmap() const { return kind == Bitmap; }
+    bool isPlasma() const { return kind == Plasma; }
+
+    /** The three fills that are neither a flat colour nor a ramp, and the set
+     *  §7.14 #8's Scale applies to. #10's Rotation is the first two of them —
+     *  the spec's own Notes cells say which, and the Fill row reads them from
+     *  here rather than naming the kinds again. */
+    bool isTextured() const { return kind == Pattern || kind == Bitmap || kind == Plasma; }
 
     bool operator==(const Paint &o) const;
     bool operator!=(const Paint &o) const { return !(*this == o); }
@@ -94,6 +325,17 @@ struct Paint
     static Paint none();
     static Paint solid(const QColor &c, qreal a = 1.0);
 
+    /** A vector pattern fill of @a tile, keeping @a tile's own ink and paper. */
+    static Paint pattern(const Doc::Pattern &tile);
+
+    /** A bitmap fill of @a image, with @a fallback as the colour everything
+     *  that cannot resolve the asset shows instead. */
+    static Paint bitmap(const Doc::Bitmap &image, const QColor &fallback = Qt::lightGray);
+
+    /** A plasma fill of @a field between @a a and @a b — a two-stop ramp, the
+     *  same shape `gradient()` builds, because a plasma's colours *are* stops. */
+    static Paint plasma(const Doc::Plasma &field, const QColor &a, const QColor &b);
+
     /** A two-stop gradient of @a kind between @a a and @a b, with the axis the
      *  spec's automatic gradients use for that kind. */
     static Paint gradient(Kind kind, const QColor &a, const QColor &b);
@@ -103,6 +345,33 @@ struct Paint
      *  colour to transparent-or-white, keeping any axis already set. */
     Paint asGradient(Kind kind) const;
 
+    /** The same idea for §7.14's Vector type: @a tile applied to this paint,
+     *  inked with the colour the object is already showing — g. 106's patterns
+     *  track the current colour exactly as g. 103's automatic gradients do.
+     *  Switching from one pattern to another keeps the scale, spacing,
+     *  rotation and recolour already set, because those are statements about
+     *  the object and not about the tile. */
+    Paint asPattern(const Doc::Pattern &tile) const;
+
+    /** The same idea again for §7.14's Bitmap type: @a image applied to this
+     *  paint, keeping the Scale and Rotation already set — those are
+     *  statements about the object, not about the picture — and keeping the
+     *  colour the object is already showing as the fallback. */
+    Paint asBitmap(const Doc::Bitmap &image) const;
+
+    /** And for Plasma, with one difference worth stating because it is the
+     *  opposite of `asPattern`'s: this leaves a *usable* ramp rather than the
+     *  final one. A ramp already in hand survives and otherwise one is derived
+     *  from the colour the object is showing, the way `asGradient` does — so a
+     *  `Paint` built here alone is never a plasma with nothing to colour it,
+     *  which is the shape the `.jai` reader degrades to a solid. But every
+     *  plasma in the application arrives as a **preset**, and a preset's
+     *  colours are the preset: Cloud, Fire, Ice and Spectrum are palettes and
+     *  not just four fields, so `Editor::setFillPlasma` writes the preset's
+     *  stops over whatever this left. Scale survives, for `asBitmap`'s
+     *  reason. */
+    Paint asPlasma(const Doc::Plasma &field) const;
+
     /** Stops sorted by position, with at least two entries, for painting and
      *  for export. Never mutates; a gradient with one stop is a thing a file
      *  can legally contain. */
@@ -111,8 +380,23 @@ struct Paint
     /** The brush this paint makes over @a bounds — the object's local bounds,
      *  which is what turns the bounding-box axis above into real coordinates.
      *  One definition, so the canvas, the swatch previews, the PNG export and
-     *  the page thumbnails cannot disagree about what a gradient looks like. */
-    QBrush brush(const QRectF &bounds) const;
+     *  the page thumbnails cannot disagree about what a gradient looks like.
+     *
+     *  @a pixelsPerUnit is how many device pixels one document unit is about to
+     *  become, and a pattern and a plasma read it — a gradient is
+     *  resolution-free, and a bitmap has a resolution of its own that the
+     *  painter's matrix scales. The renderer takes it off the painter's own
+     *  matrix, so a tile is as crisp at 800% as at 100% and no coarser than it
+     *  has to be at 25%. The default of 1 is right for everything that paints a
+     *  paint at document scale: an 18px swatch cell, a 44px gallery thumbnail.
+     *
+     *  @a d is the document, and only a bitmap fill reads it: its pixels live
+     *  in the asset store (FORMATS §13.13). Without one — a swatch cell, a
+     *  gallery thumbnail, any caller that has a paint and no drawing — a
+     *  bitmap paints as its fallback colour, which is what a reader that does
+     *  not understand the kind would show too. */
+    QBrush brush(const QRectF &bounds, qreal pixelsPerUnit = 1.0,
+                 const Document *d = nullptr) const;
 };
 
 QString paintKindName(Paint::Kind k);
@@ -148,6 +432,28 @@ enum class StrokeAlign { Centre, Inside, Outside };
 QString strokeAlignName(StrokeAlign a);
 bool strokeAlignFromName(const QString &name, StrokeAlign *out);
 
+/** §7.16 #8's Repeat: how a photo brush's bitmap maps along the stroke it is
+ *  drawn on (FORMATS §30.10).
+ *
+ *  This rides on `Stroke`, beside `profile`, rather than on `BrushDef` beside
+ *  `taper` — and the reason is §35.3's distinction applied a second time. How
+ *  long the stroke is decides how the photo falls along it, so the mapping
+ *  belongs to the stroke; the photo itself is the same on every stroke drawn
+ *  with that brush, so it belongs to the brush. */
+enum class BrushRepeat {
+    Stretch,     // one copy over the whole stroke, however long it is
+    Repeat,      // copies at the photo's own aspect, the last one cut short
+    RepeatToFit, // a whole number of copies, each stretched a little to fit
+};
+
+/** The file-format token, lowercase, like `brushNibName`'s. */
+QString brushRepeatName(BrushRepeat r);
+bool brushRepeatFromName(const QString &name, BrushRepeat *out);
+/** The three in the order §7.16 #8's drop-down shows them. */
+QVector<BrushRepeat> allBrushRepeats();
+/** The label the drop-down shows — the spec's own words, not the token. */
+QString brushRepeatLabel(BrushRepeat r);
+
 struct Stroke
 {
     Paint paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
@@ -172,6 +478,22 @@ struct Stroke
      *  with — and a name nothing resolves falls back to the pen rather than to
      *  nothing at all. */
     QString brush;
+
+    /** §C's pressure profile: the name of the curve this stroke's width follows
+     *  along its length, or empty for an even one (FORMATS §35).
+     *
+     *  A *name*, like `brush` and for the same reason — editing a profile has
+     *  to change every stroke pointing at it. The built-in library is a table
+     *  in Pressure.cpp and a profile you saved yourself rides in
+     *  `Document::profiles`, exactly as a brush does and just as
+     *  load-bearing (FORMATS §35.1). */
+    QString profile;
+
+    /** §7.16 #8: how a photo brush's bitmap maps along this stroke. Inert for
+     *  the other twenty-six brushes and for the plain pen, which have no
+     *  bitmap to map — the same way `dash` is inert under a brush
+     *  (FORMATS §30.10). */
+    BrushRepeat brushRepeat = BrushRepeat::Stretch;
 
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
@@ -278,9 +600,13 @@ struct TextBody
                    *   a newline, and the node's transform scales the glyphs. */
         Frame,    /**< §7.29: text poured into a box of w × h, wrapped, in
                    *   columns, overflowing into `nextFrame`. */
-        OnPath    /**< Fit Text to a Path: the node's own `cmds` are the path,
+        OnPath,   /**< Fit Text to a Path: the node's own `cmds` are the path,
                    *   so a text-on-a-path node *is* a path node that paints
                    *   glyphs along itself (FORMATS §15.4). */
+        InShape   /**< Shape text (p. 61): the text pours into another object's
+                   *   outline, named by `shape`. Wraps and overflows like a
+                   *   frame, measured against that outline rather than a box
+                   *   (FORMATS §15.8). */
     };
 
     /** §7.28 #16 Text Fitting and §7.29 #26 Autofit, which are the same two
@@ -307,6 +633,14 @@ struct TextBody
      *  nothing stores a character offset. */
     int next = 0;
     int prev = 0;
+
+    /** InShape only: the object whose outline the text flows inside. The
+     *  container keeps its own fill, stroke and node editing — it is an
+     *  ordinary object that the text reads, not a copy of one — so editing or
+     *  moving it reflows the text with no second geometry to keep in step
+     *  (FORMATS §15.8). A `shape` that no longer resolves is not an error: the
+     *  text falls back to its own `w × h` box. */
+    int shape = 0;
 
     // --- OnPath only. ---
     qreal pathStart = 0; // 0–1 along the path's length
@@ -382,6 +716,33 @@ struct Filter
 QString filterMaskName(Filter::Mask m);
 bool filterMaskFromName(const QString &name, Filter::Mask *out);
 
+/** One stamp of §13's clone brush: a disc of @a radius lifted from @a from and
+ *  laid down at @a to, both in the **source image's** own pixels.
+ *
+ *  Stored rather than painted, which is the whole point. g. 121 lists the clone
+ *  brush beside the red-eye and spot-repair tools as a *retouch* tool, and
+ *  retouching is normally destructive — it edits pixels, not a description of an
+ *  edit. Here it is a list of dabs over the original bytes, exactly as the crop,
+ *  the cutout and the filter stack are (FORMATS §16), and that buys the one
+ *  thing that matters: a clone you painted last week is still re-editable, and
+ *  still removable, after a save and a reopen.
+ *
+ *  Every dab samples the **unretouched** source rather than the pixels the dabs
+ *  before it left behind. That is a real difference from a paint program's clone
+ *  tool, and it is deliberate: sampling the running result would make the stack
+ *  order-dependent in a way nothing in the file could express, and cloning over
+ *  your own clone is not what the tool is for. */
+struct CloneDab
+{
+    QPointF from;
+    QPointF to;
+    qreal radius = 12;
+    qreal opacity = 1.0;
+
+    bool operator==(const CloneDab &o) const;
+    bool operator!=(const CloneDab &o) const { return !(*this == o); }
+};
+
 /** A placed raster image. The node's `w` × `h` is the frame it occupies on the
  *  page, exactly as for a rect, so every transform, alignment and placement
  *  operation in the application already works on one. */
@@ -414,6 +775,12 @@ struct Picture
      *  cropping after a cutout does not invalidate it. */
     QString mask;
 
+    /** §13's clone brush, as the dabs it painted. Over the source and before
+     *  the cutout and the crop, for the same reason the mask is over the
+     *  source: a dab names a pixel of the photograph, and cropping must not
+     *  move what it names. */
+    QVector<CloneDab> clone;
+
     QVector<Filter> filters;
 
     bool operator==(const Picture &o) const;
@@ -423,18 +790,6 @@ struct Picture
      *  the mask and the whole stack. The render cache is keyed on it, so two
      *  copies of one photo with the same filters decode and process once. */
     QByteArray digest() const;
-};
-
-/** One path command — the SVG subset, so import and export are both direct. */
-struct PathCmd
-{
-    char k = 'M'; // 'M' | 'L' | 'C' | 'Z'
-    QPointF c1, c2, p;
-
-    bool operator==(const PathCmd &o) const
-    {
-        return k == o.k && c1 == o.c1 && c2 == o.c2 && p == o.p;
-    }
 };
 
 /** §I's easing: a cubic ramp in the unit square, two control points like CSS's
@@ -616,12 +971,252 @@ struct BrushDef
      *  not be a brush, it would be a flicker. */
     int seed = 1;
 
+    /** §7.16's Photo category: the image this brush stamps, or an empty one for
+     *  the twenty-six that are a nib and a rhythm (FORMATS §30.10).
+     *
+     *  A `Doc::Bitmap` and not a type of its own, because §13.13 has already
+     *  answered the only question a photo brush asks about its pixels: they are
+     *  **referenced** out of `Document::assets` by content-addressed key, so a
+     *  photograph used as a picture, as a fill and as a brush is one asset and
+     *  one decode. Answering it twice was the mistake available here.
+     *
+     *  A built-in's `asset` is empty and its `name` keys the generator in
+     *  Brushes.cpp instead — `Textures`' arrangement, for `Textures`' reason: a
+     *  generator is code, so the library stays free of artwork and costs the
+     *  binary nothing (docs/CLEAN-ROOM.md).
+     *
+     *  Two of the seven fields mean nothing here, and that is the reuse's whole
+     *  cost, stated: a brush stroke's `scale` is its width and its `rotation`
+     *  is its tangent, so the stroke supplies both. */
+    Doc::Bitmap photo;
+
+    /** Whether this brush stamps pixels — the one question the renderer, both
+     *  vector exporters and the gallery cell each ask once. */
+    bool isPhoto() const { return !photo.name.isEmpty() || !photo.asset.isEmpty(); }
+
     bool operator==(const BrushDef &o) const;
     bool operator!=(const BrushDef &o) const { return !(*this == o); }
 };
 
 QString brushNibName(BrushDef::Nib n);
 bool brushNibFromName(const QString &name, BrushDef::Nib *out);
+
+/** One pressure profile — a width along the stroke, which is what §C's
+ *  Pressure Profile drops and §G's Pressure panel both name (FORMATS §35).
+ *
+ *  In Doc.h rather than in Pressure.h, where it began, for exactly the reason
+ *  `BrushDef` is: the Pressure panel's Save makes a profile a thing a
+ *  *document* carries (`Document::profiles`), and `Stroke::profile` is a name,
+ *  so a drawing that travelled without the profiles it was drawn with would
+ *  arrive drawn with an even pen. `Pressure::Def` is an alias for this, so the
+ *  library's own vocabulary is unchanged. */
+struct PressureDef
+{
+    QString name;
+    /** The curve, as width multipliers evenly spaced along the stroke and read
+     *  by linear interpolation between them. Two entries or more.
+     *
+     *  Samples rather than a formula because the panel's chart is draggable
+     *  (UI-SPEC §10.3): a curve you can pull a point out of has to be stored
+     *  as points. */
+    QVector<qreal> samples;
+    /** The ends of the range the samples run between, as fractions of the
+     *  stroke's nominal width — the panel's Min / Max width. A sample of 0 is
+     *  `min` wide and one of 1 is `max` wide. */
+    qreal min = 0;
+    qreal max = 1;
+
+    bool operator==(const PressureDef &o) const;
+    bool operator!=(const PressureDef &o) const { return !(*this == o); }
+};
+
+// ------------------------------------------------- §B's technical drawing ---
+
+/** One end of a dimension line or a connector — **not** `Editor::Anchor`,
+ *  which is a corner of a selection's bounding box. Two different things that
+ *  would both be called an anchor, so this one is not.
+ *
+ *  A point on the page, or a
+ *  **connection point on an object**, which is the whole of what "connectors
+ *  that stay attached" means (g. 52).
+ *
+ *  `node` of 0 is a free end and `at` is where it is, in the page's own space.
+ *  Otherwise `at` is ignored and the end is wherever `port` of `node` has got
+ *  to: that is the indirection, and it is the only reason a flowchart survives
+ *  having its boxes dragged around. A node that has gone — deleted, or on
+ *  another page — falls back to `at`, so a connector whose target is cut does
+ *  not collapse to the origin while the delete is still undoable.
+ *
+ *  `port` of -1 means **whichever connection point is nearest the other end**,
+ *  re-chosen every time either object moves. That is the default, and it is
+ *  what makes a connector leave a box's right-hand side when you drag the box
+ *  left of its neighbour instead of looping back around it. A port the user
+ *  picked explicitly is held to. */
+struct Pin
+{
+    int node = 0;
+    int port = -1;
+    QPointF at;
+
+    bool operator==(const Pin &o) const
+    {
+        return node == o.node && port == o.port && at == o.at;
+    }
+    bool operator!=(const Pin &o) const { return !(*this == o); }
+};
+
+/** §7.25 #1's five sub-tools (g. 50–51). Auto measures the whole span between
+ *  the two ends; the other three project it onto an axis, and Angular measures
+ *  the angle at the first end rather than a length. */
+enum class DimKind { Auto, Horizontal, Vertical, Slanted, Angular };
+
+QString dimKindName(DimKind k);
+bool dimKindFromName(const QString &name, DimKind *out);
+QVector<DimKind> allDimKinds();
+
+/** §7.25 #7: where the label sits relative to the dimension line. Centre
+ *  breaks the line to make room for it, which is the convention a technical
+ *  drawing uses and the reason this is not just an offset. */
+enum class DimLabelPos { Above, Centre, Below };
+
+QString dimLabelPosName(DimLabelPos p);
+bool dimLabelPosFromName(const QString &name, DimLabelPos *out);
+
+/** §B's dimension line: a measurement of the drawing, drawn on it (g. 50).
+ *
+ *  **Everything you can see is derived.** The node's `cmds` and the text in
+ *  `label` are rebuilt from these fields and from whatever the two anchors
+ *  currently resolve to, by `Measure::refresh`, which `Editor::apply` runs
+ *  after every edit. So a dimension is not a drawing of a measurement that was
+ *  true once — move the object it measures and the number changes, which is
+ *  this phase's first acceptance test.
+ *
+ *  The lengths here (`extOffset`, `extOvershoot`, `lineOffset`, `labelSize`)
+ *  are **page** measurements in document pixels, not ruler ones: at 1:50 a
+ *  2mm gap between the object and its extension line is still 2mm of paper,
+ *  for exactly the reason a stroke width is (Document::toRuler). The *measured
+ *  value* is the one thing on a dimension line that goes through the drawing
+ *  scale. */
+struct Dimension
+{
+    DimKind kind = DimKind::Auto;
+    Pin a, b;
+
+    /** The unit the label is written in. `useDocUnit` is §7.25 #2's default —
+     *  follow the document — and is a flag rather than a sentinel in `unit` so
+     *  that switching the document's units carries a dimension line with it
+     *  without forgetting a unit that was chosen on purpose. */
+    bool useDocUnit = true;
+    Geom::Unit unit = Geom::Unit::Mm;
+
+    int precision = 2;      // §7.25 #3, 0–4 decimals
+    bool showUnits = true;  // §7.25 #4
+    QString prefix;         // §7.25 #5
+    QString suffix;         // §7.25 #6
+
+    DimLabelPos labelPos = DimLabelPos::Above;
+    qreal labelSize = 8;    // §7.25 #8, points
+
+    /** §7.25 #9 and #10: the gap left between the measured object and the
+     *  start of the extension line, and how far the extension line carries on
+     *  past the dimension line. Defaults are g. 51's 2mm and 1mm, in document
+     *  pixels. */
+    qreal extOffset = 7.559;
+    qreal extOvershoot = 3.78;
+
+    /** How far off the measured span the dimension line itself is drawn,
+     *  positive meaning the side the label is on. Not a spec control: it is
+     *  what the tool's own drag sets, the third point of g. 50's gesture. */
+    qreal lineOffset = 30;
+
+    Arrow arrow = Arrow::Arrow; // §7.25 #11
+
+    /** The measured value as it is written on the drawing — **derived**, and
+     *  stored only so that every consumer of a node (the renderer, the
+     *  exporters, the Layers panel's row, a test) can read it without the
+     *  document in hand. `Measure::refresh` is the one writer. */
+    QString label;
+
+    bool operator==(const Dimension &o) const;
+    bool operator!=(const Dimension &o) const { return !(*this == o); }
+};
+
+/** §7.26 #1's three routings. Straight is the direct line; RightAngle is the
+ *  flowchart elbow; Curved is the same elbow with its corners rounded into one
+ *  continuous Bézier. */
+enum class ConnKind { Straight, RightAngle, Curved };
+
+QString connKindName(ConnKind k);
+bool connKindFromName(const QString &name, ConnKind *out);
+
+/** §7.26 #3: what a connector does where it crosses another one. */
+enum class JumpStyle { None, Arc, Gap, Square };
+
+QString jumpStyleName(JumpStyle j);
+bool jumpStyleFromName(const QString &name, JumpStyle *out);
+
+/** §B's connector: a line between two objects that stays between them (g. 52).
+ *
+ *  Derived in exactly the sense `Dimension` is, and for the same reason — the
+ *  route is recomputed from the two anchors after every edit, so dragging a
+ *  flowchart node drags every connector on it. The second acceptance test of
+ *  this phase is twenty nodes dragged around with nothing detaching.
+ *
+ *  `routeAround` is §7.26 #2 and is the one expensive field: with it on, a
+ *  right-angled route that would pass through an object is pushed out around
+ *  it. See `Measure::route` for what that costs and what it does not promise. */
+struct Connector
+{
+    ConnKind kind = ConnKind::RightAngle;
+    Pin from, to;
+
+    bool routeAround = true;        // §7.26 #2
+    JumpStyle jump = JumpStyle::Arc; // §7.26 #3
+    qreal cornerRadius = 3;          // §7.26 #4, document pixels
+
+    Arrow startCap = Arrow::None;    // §7.26 #5
+    Arrow endCap = Arrow::Arrow;     // §7.26 #6
+
+    /** The connector's own text, riding at the middle of the route. Not a
+     *  measurement, so unlike a dimension's it is typed rather than derived —
+     *  but it is laid out from here for the same reason, so that one filled
+     *  path is the whole of what a connector is. */
+    QString label;
+    qreal labelSize = 8; // points
+
+    bool operator==(const Connector &o) const;
+    bool operator!=(const Connector &o) const { return !(*this == o); }
+};
+
+/** §I's **per-object keyframe**: one object's own key at a time no document
+ *  keyframe sits on (FORMATS §21.11).
+ *
+ *  `ms` is an offset into the segment that *starts* at the keyframe the node
+ *  lives on — the same framing easing already uses — so editing another
+ *  keyframe's duration never drags a key out from under the pose it was set
+ *  for.
+ *
+ *  A key holds **only what tweens**: the transform, the geometry, the opacity
+ *  and the two paints, which is exactly `Doc::mixNode`'s list, plus an easing
+ *  map for the sub-segment that leaves it. Everything else — the text body,
+ *  the pixels, the effect stack, the children — is read off the live object, so
+ *  editing an object after keying it does not resurrect the body it had when
+ *  the key was taken. */
+struct ObjectKey
+{
+    int ms = 0;
+    QTransform t;
+    qreal opacity = 1.0;
+    qreal w = 0, h = 0, rx = 0;
+    QPointF p1, p2;
+    QVector<PathCmd> cmds;
+    Paint fill;
+    Stroke stroke;
+    QMap<QString, Easing> easing;
+
+    bool operator==(const ObjectKey &o) const;
+    bool operator!=(const ObjectKey &o) const { return !(*this == o); }
+};
 
 struct Node
 {
@@ -676,6 +1271,13 @@ struct Node
      *  keyed by easingAttributes(). An attribute with no entry is linear. */
     QMap<QString, Easing> easing;
 
+    /** §I's per-object keys inside this keyframe's segment, ascending by time
+     *  and never at 0 or at the segment's end — those two are the keyframes
+     *  themselves (FORMATS §21.11). Empty for all but a keyed object, which is
+     *  why an animation with no per-object keys tweens through exactly the code
+     *  it did before they existed. */
+    QVector<ObjectKey> keys;
+
     /** The Actions panel's rows. Stored, never fired (FORMATS §21.9). */
     QVector<Action> actions;
 
@@ -686,6 +1288,14 @@ struct Node
     /** §H's stencil, when this path is one (g. 136). Ignored on every other
      *  node type. */
     Stencil stencil;
+
+    /** §B's dimension line, when this node is one. Ignored on every other
+     *  type — the same arrangement `blend`, `stencil` and `warp` already use,
+     *  rather than a ninth variant union. */
+    Dimension dim;
+
+    /** §B's connector, when this node is one. */
+    Connector conn;
 
     /** §H's warp: perspective, envelope or Instant 3D, laid over this object's
      *  own outline (FORMATS §29).
@@ -704,6 +1314,14 @@ struct Node
 
     /** The outline in local space, through the warp. Empty for a group. */
     QPainterPath path() const;
+
+    /** A key at @a ms holding this object's current pose and easing — what the
+     *  Storyboard panel's Key Object records (FORMATS §21.11). */
+    ObjectKey keyAt(int ms) const;
+
+    /** This object wearing @a k: a copy with the key's attributes substituted
+     *  and everything a key does not hold left exactly as it is. */
+    Node wearing(const ObjectKey &k) const;
 
     /** The clip outline in local space, or an empty path for no clip. Through
      *  the warp as well: a clip is measured against the artwork, so a clip
@@ -754,6 +1372,34 @@ struct Node
  *  are not in the document, cannot be selected and are never written to a
  *  file. Release is the one operation that turns them into real objects. */
 QVector<Node> blendSteps(const Node &group);
+
+/** One entry of the Gallery panel's grid — FORMATS §36.
+ *
+ *  A design is a whole **object**, not an outline: it carries fills, strokes
+ *  and, when it is more than one shape, a group. That is the difference between
+ *  this and the `StencilDef` above, and it is why the artwork is a `Node`
+ *  rather than a path — a drop onto the page has to give you the coloured thing
+ *  the thumbnail showed.
+ *
+ *  Held in a **unit box**: the artwork fits (0,0)–(1,1), so `Gallery::nodeFor`
+ *  is the one place a design becomes a size on the page. One stored at whatever
+ *  size it happened to be drawn at would come out of the gallery bigger or
+ *  smaller than its neighbours for no reason anybody could see.
+ *
+ *  Defined after `Node` because it holds one by value. */
+struct DesignDef
+{
+    QString name;
+    QString folder;
+    QString category;
+    Node node;
+
+    bool operator==(const DesignDef &o) const
+    {
+        return name == o.name && folder == o.folder && category == o.category && node == o.node;
+    }
+    bool operator!=(const DesignDef &o) const { return !(*this == o); }
+};
 
 struct Layer
 {
@@ -831,9 +1477,19 @@ struct Overlay
     bool visible = false;
     QRectF rect; // document pixels; null until it has been placed
 
+    /** g. 166's Export Name: what the region is called, and the file name the
+     *  export it feeds opens on. Empty means the document's own name, which is
+     *  what `Export ▸ Picture…` offered before there was anywhere to type one.
+     *
+     *  A label and not a path: no directory and no suffix, because the format
+     *  is chosen in the dialog and a name that carried `.png` would fight it.
+     *  Only the Export Overlay has any use for one; the Print Overlay carries
+     *  the field and nothing reads it, the same way both carry `rect`. */
+    QString name;
+
     bool operator==(const Overlay &o) const
     {
-        return visible == o.visible && rect == o.rect;
+        return visible == o.visible && rect == o.rect && name == o.name;
     }
     bool operator!=(const Overlay &o) const { return !(*this == o); }
 };
@@ -1013,6 +1669,50 @@ struct Document
      *  the brushes it was drawn with would arrive drawn with the plain pen. */
     QVector<BrushDef> brushes;
 
+    /** The Pressure panel's My Profiles (g. 59). In the document for exactly
+     *  the reason My Brushes is, and just as load-bearing: `Stroke::profile` is
+     *  a *name*, so a drawing that travelled without the profile it was drawn
+     *  with would arrive drawn with an even pen. */
+    QVector<PressureDef> profiles;
+
+    /** The Swatch panel's My Patterns — g. 106's "create your own patterns from
+     *  drawn shapes".
+     *
+     *  Unlike My Brushes this is a *convenience* and not load-bearing, because
+     *  a pattern fill carries its own tile (`Doc::Pattern`): a drawing that
+     *  arrived without this list would still paint every pattern on it
+     *  correctly, you just could not reach for the tile again from the panel.
+     *  Carried anyway, for the same reason the others are. */
+    QVector<Pattern> patterns;
+
+    /** The pixel half of that list: bitmap fills made from the drawing rather
+     *  than generated — g. 166's Make Bitmap Fill over the Export Overlay is
+     *  the one thing that makes one (FORMATS §13.13, §34.3).
+     *
+     *  Unlike `patterns` this *is* load-bearing, and for the reason My Brushes
+     *  is: a bitmap fill holds a key into `assets` and not its pixels, so an
+     *  entry here is what keeps those pixels through `collectAssets()`. A fill
+     *  made from the page and then not yet painted on anything would otherwise
+     *  be collected on the first save — the region you aimed, encoded, and
+     *  thrown away by the next Ctrl+S.
+     *
+     *  There is no new gallery category for it: `Textures::inDocument` already
+     *  answers "the images this drawing can fill with", and a fill made from
+     *  the page belongs in that answer beside the photographs on it. */
+    QVector<Bitmap> bitmaps;
+
+    /** The Gallery panel's My Designs — g. 53's "store your own designs in a My
+     *  Designs section if you would like to reuse them".
+     *
+     *  Here the guide and this application disagree, and the disagreement is
+     *  deliberate: g. 53 says a design of yours is "made available in any
+     *  DrawPlus drawing", which is per-machine state. These ride in the
+     *  document, like My Styles, My Stencils and My Brushes, for the reason
+     *  that line gives every time — a drawing you send someone arrives with
+     *  what it was made from, and there is no hidden per-machine store for a
+     *  design to vanish into (FORMATS §36.4). */
+    QVector<DesignDef> designs;
+
     // ------------------------------------------------------------- §I ---
 
     /** Which lens the document is seen through (FORMATS §21.1). */
@@ -1099,6 +1799,16 @@ QTransform parentTransform(const Document &d, int id);
 
 /** The node's own transform concatenated with every ancestor's. */
 QTransform worldTransform(const Document &d, int id);
+
+/** §H's warp on every ancestor group of @a id, conjugated into @a id's own
+ *  local space (FORMATS §29.10). Empty when nothing above it is warped, which
+ *  is the usual case and costs a walk of the path.
+ *
+ *  Why this and not a flag on the node: a child of a warped group is *drawn*
+ *  somewhere its own geometry does not say, so the renderer, hit-testing, the
+ *  selection frame and both exporters each need the mapping — and the node
+ *  itself cannot know it, because it does not know its parents. */
+WarpChain warpChainFor(const Document &d, int id);
 
 /** Axis-aligned world bounds of one node, stroke excluded. */
 QRectF worldBounds(const Document &d, int id);
