@@ -1,5 +1,6 @@
 #include "Eps.h"
 
+#include "PageStream.h"
 #include "Version.h"
 #include "doc/Blend.h"
 #include "doc/Brushes.h"
@@ -8,6 +9,9 @@
 #include "render/Arrows.h"
 #include "render/Scene.h"
 
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
 #include <QPainterPath>
 #include <QSaveFile>
 #include <QSet>
@@ -465,6 +469,209 @@ bool save(const QString &path, const Document &d, const QRectF &area, QString *e
             *error = QStringLiteral("could not write %1").arg(path);
         return false;
     }
+    return true;
+}
+
+// ================================================================ reading ===
+
+namespace {
+
+/** The ASCII PostScript out of a file that may be wrapped in one.
+ *
+ *  A "DOS EPS" starts with the four bytes C5 D0 D3 C6 and is a tiny binary
+ *  header naming three sections — the PostScript, a TIFF preview and a WMF
+ *  preview — rather than being PostScript itself. Unwrapping it is thirty
+ *  bytes of arithmetic and the alternative is refusing a file that every other
+ *  reader opens. */
+QByteArray postScriptSection(const QByteArray &bytes, QStringList *warnings)
+{
+    if (bytes.size() < 30 || quint8(bytes.at(0)) != 0xC5 || quint8(bytes.at(1)) != 0xD0
+        || quint8(bytes.at(2)) != 0xD3 || quint8(bytes.at(3)) != 0xC6)
+        return bytes;
+    const auto word = [&bytes](int at) {
+        return quint32(quint8(bytes.at(at))) | (quint32(quint8(bytes.at(at + 1))) << 8)
+                | (quint32(quint8(bytes.at(at + 2))) << 16)
+                | (quint32(quint8(bytes.at(at + 3))) << 24);
+    };
+    const int at = int(word(4));
+    const int length = int(word(8));
+    if (at <= 0 || length <= 0 || at + length > bytes.size())
+        return bytes;
+    if (warnings) {
+        const QString note = QStringLiteral("this EPS carries a bitmap preview; the page was "
+                                            "read from the PostScript beside it and not from "
+                                            "the preview");
+        if (!warnings->contains(note))
+            warnings->append(note);
+    }
+    return bytes.mid(at, length);
+}
+
+/** A `%%BoundingBox:`/`%%HiResBoundingBox:` value, in points. Invalid when the
+ *  file has neither, which is the one thing that makes a file not an EPS. */
+QRectF boundingBox(const QByteArray &ps)
+{
+    const auto parse = [&ps](const char *key) {
+        QRectF out;
+        int at = 0;
+        // The last one wins: a `(atend)` in the header is answered by the real
+        // one in the trailer, and the trailer comes later.
+        forever {
+            at = ps.indexOf(key, at);
+            if (at < 0)
+                return out;
+            const int eol = ps.indexOf('\n', at);
+            const QByteArray line =
+                    ps.mid(at + int(qstrlen(key)), (eol < 0 ? ps.size() : eol) - at
+                                   - int(qstrlen(key)));
+            at = eol < 0 ? int(ps.size()) : eol;
+            const QList<QByteArray> parts = line.simplified().split(' ');
+            if (parts.size() < 4)
+                continue;
+            qreal v[4] = {0, 0, 0, 0};
+            bool ok = true;
+            for (int i = 0; i < 4; ++i) {
+                bool one = false;
+                v[i] = parts.at(i).toDouble(&one);
+                ok = ok && one;
+            }
+            if (!ok)
+                continue;
+            const QRectF r(QPointF(qMin(v[0], v[2]), qMin(v[1], v[3])),
+                           QPointF(qMax(v[0], v[2]), qMax(v[1], v[3])));
+            if (r.width() >= 1 && r.height() >= 1)
+                out = r;
+        }
+    };
+    // The high-resolution one first: it is the same box to more figures, and a
+    // box rounded out to whole points puts the artwork half a point off ours.
+    const QRectF hires = parse("%%HiResBoundingBox:");
+    return hires.isValid() ? hires : parse("%%BoundingBox:");
+}
+
+/** Everything between @a begin and @a end removed, markers included. An EPSI
+ *  preview is hexadecimal inside `%`-comments, so it would be skipped anyway —
+ *  but it is megabytes of it, and the lexer should not walk them. */
+QByteArray without(const QByteArray &in, const char *begin, const char *end)
+{
+    QByteArray out = in;
+    forever {
+        const int from = out.indexOf(begin);
+        if (from < 0)
+            return out;
+        const int to = out.indexOf(end, from);
+        if (to < 0)
+            return out.left(from);
+        out = out.left(from) + out.mid(to + int(qstrlen(end)));
+    }
+}
+
+} // namespace
+
+bool isEps(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("eps") || suffix == QLatin1String("epsf")
+            || suffix == QLatin1String("epsi");
+}
+
+bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *warnings)
+{
+    const auto fail = [error](const QString &why) {
+        if (error)
+            *error = why;
+        return false;
+    };
+    QByteArray ps = postScriptSection(bytes, warnings);
+    if (!ps.startsWith("%!")) {
+        return fail(QCoreApplication::translate(
+                "Eps", "This file does not begin with %!, so it is not PostScript."));
+    }
+    ps = without(ps, "%%BeginPreview", "%%EndPreview");
+
+    const QRectF box = boundingBox(ps);
+    if (!box.isValid()) {
+        // The one failure, and it is the right one: the bounding box is what
+        // makes an EPS a thing that can be placed on a page. Without it there
+        // is no page to make and no size to make it.
+        return fail(QCoreApplication::translate(
+                "Eps", "This file has no %%BoundingBox, so there is no page size in it. A "
+                       "PostScript document of several pages is not an EPS and cannot be "
+                       "imported here."));
+    }
+
+    // Where the prolog ends and the page begins. The latest of the four
+    // markers, because a definition may be in the prolog *or* in the document
+    // or page setup, and everything before the page is read for definitions.
+    int bodyAt = 0;
+    for (const char *marker : {"%%EndComments", "%%EndProlog", "%%EndSetup", "%%EndPageSetup"}) {
+        const int at = ps.lastIndexOf(marker);
+        if (at >= 0)
+            bodyAt = qMax(bodyAt, at + int(qstrlen(marker)));
+    }
+    int bodyEnd = int(ps.size());
+    for (const char *marker : {"%%Trailer", "%%EOF"}) {
+        const int at = ps.indexOf(marker, bodyAt);
+        if (at >= 0)
+            bodyEnd = qMin(bodyEnd, at);
+    }
+
+    PageStream::Lookup lookup;
+    lookup.definitions = PageStream::readDefinitions(ps.left(bodyAt));
+
+    // Points to document pixels, the y-axis turned over, and the box's own
+    // origin brought to the top left — the exact inverse of the three numbers
+    // `write` above puts in its one `concat`.
+    constexpr qreal kPxPerPt = 96.0 / 72.0;
+    const QTransform base(kPxPerPt, 0, 0, -kPxPerPt, -box.left() * kPxPerPt,
+                          box.bottom() * kPxPerPt);
+
+    const PageStream::Result marks =
+            PageStream::run(ps.mid(bodyAt, bodyEnd - bodyAt), PageStream::Spelling::PostScript,
+                            base, lookup, warnings);
+
+    Document d = Document::blank();
+    Page &page = d.pages[0];
+    page.width = box.width() * kPxPerPt;
+    page.height = box.height() * kPxPerPt;
+    page.layers[0].children.clear();
+    for (const Node &n : marks.nodes) {
+        Node copy = n;
+        copy.id = d.takeId();
+        page.layers[0].children.push_back(copy);
+    }
+
+    if (marks.nodes.isEmpty() && warnings) {
+        // A read that drew nothing is a successful read of a page with nothing
+        // on it, and that is a sentence somebody has to be told rather than
+        // left to infer from an empty window (JAN-272).
+        const QString note =
+                QCoreApplication::translate("Eps",
+                                            "nothing in this EPS came in as shapes — every "
+                                            "mark on it is something this reader refuses, "
+                                            "listed above");
+        if (!warnings->contains(note))
+            warnings->append(note);
+    }
+
+    reseedNextId(&d);
+    *out = d;
+    if (error)
+        error->clear();
+    return true;
+}
+
+bool load(const QString &path, Document *out, QString *error, QStringList *warnings)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    if (!read(f.readAll(), out, error, warnings))
+        return false;
+    out->title = QFileInfo(path).completeBaseName();
     return true;
 }
 

@@ -24,6 +24,8 @@
 #include "PrintUi.h"
 #include "Recent.h"
 #include "Session.h"
+#include "Shortcuts.h"
+#include "ShortcutsDialog.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "Templates.h"
@@ -270,6 +272,8 @@ private slots:
     void regionsMatchTheSpec();
     void everyToolIsReachableByClick();
     void everyShortcutSelectsItsTool();
+    void everyShortcutIsBoundWhereTheSpecSaysAndFires();
+    void aRebindSurvivesARestartAndAConflictIsRefused();
     void flyoutOpensOnPressAndHold();
     void flyoutMemberBecomesTheSlotsTool();
     void menusOpenAndMatchTheSpec();
@@ -506,6 +510,12 @@ private:
 
     MainWindow *m_w = nullptr;
     QStringList m_strayModals;
+    /** A case that *means* to raise one of the seamless modals names its
+     *  window title here, before the click that raises it. The watchdog below
+     *  still closes it, and cleanup() does not then report the case for a box
+     *  it was supposed to get. Cleared after every case, so an expectation is
+     *  never inherited by the next one. */
+    QStringList m_expectedModals;
     /** The preferences file and the recovery directory, pointed somewhere
      *  temporary. Without this the suite would read — and, the moment a case
      *  accepts the Options dialog, *write* — the settings of whoever is
@@ -558,9 +568,13 @@ void ShellTest::initTestCase()
     auto *watch = new QTimer(this);
     connect(watch, &QTimer::timeout, this, [this] {
         if (QWidget *modal = QApplication::activeModalWidget()) {
-            m_strayModals << (modal->windowTitle().isEmpty()
-                                      ? QString::fromLatin1(modal->metaObject()->className())
-                                      : modal->windowTitle());
+            const QString name = modal->windowTitle().isEmpty()
+                    ? QString::fromLatin1(modal->metaObject()->className())
+                    : modal->windowTitle();
+            // Closed either way — the point of the watchdog is that nothing
+            // sits in a nested exec() forever. Only the reporting differs.
+            if (!m_expectedModals.contains(name))
+                m_strayModals << name;
             modal->close();
         }
     });
@@ -571,6 +585,7 @@ void ShellTest::cleanup()
 {
     const QStringList stray = m_strayModals;
     m_strayModals.clear();
+    m_expectedModals.clear();
     QVERIFY2(stray.isEmpty(),
              qPrintable(QStringLiteral("this case opened a modal nothing was waiting to "
                                        "close: [%1]")
@@ -725,6 +740,377 @@ void ShellTest::everyShortcutSelectsItsTool()
     QVERIFY(seen.size() >= 19);
 }
 
+// The keyboard census — UI-SPEC §3.1 and §5.1, FORMATS §38.
+//
+// `tools/check-shortcut-parity.mjs` compares two texts: the spec's tables and
+// `Shortcuts::defaults()`. It cannot say whether the *window* answers to any of
+// them, and that is the half that has gone wrong before — `File ▸ Exit` carried
+// `QKeySequence::Quit`, which resolves to nothing at all on this platform, so
+// the source said it had the standard shortcut and the window had none.
+//
+// So every row of the map is checked here against the thing that would fire:
+// the `QAction`'s own sequence for a menu command, the `QShortcut`'s for a tool
+// or a window key. Then each row is pressed, unless it is one of the few that
+// cannot be pressed in a suite that has to go on afterwards — and each of those
+// says which it is and why, the way the undo census does, so the list of
+// un-pressed rows is a list and not a gap.
+void ShellTest::everyShortcutIsBoundWhereTheSpecSaysAndFires()
+{
+    reset();
+    // Clean, because three of the rows below are File commands that offer to
+    // save first, and a confirmation is a modal nothing here is waiting to
+    // close — the stray-modal watchdog in cleanup() would fail this case.
+    m_w->editor()->markSaved();
+
+    // The rows that are asserted bound and not pressed, each with the reason —
+    // the undo census's shape, so an un-pressed row is a named exception and
+    // not a gap. There is one. `File ▸ New`, `File ▸ Close` and the five rows
+    // that open a modal *are* pressed: the suite's seams cancel every dialog
+    // and every chooser, so the command runs and does nothing.
+    static const QVector<QPair<const char *, const char *>> boundNotPressed = {
+        {"File ▸ Exit", "it closes the window the rest of the suite is driving"},
+    };
+    QHash<QString, QString> cannotPress;
+    for (const auto &pair : boundNotPressed)
+        cannotPress.insert(QString::fromUtf8(pair.first), QString::fromUtf8(pair.second));
+
+    // `Insert ▸ Picture…` is the one command here whose chooser the suite's
+    // declineDialogs() does not replace, because it is the only one that asks
+    // for a *list* of paths. Replaced for this case: a picture dialog nobody
+    // closes swallows every key pressed after it, which is how this looked
+    // like three failures rather than one.
+    const auto oldPicture = m_w->pictureChooser;
+    m_w->pictureChooser = [] { return QStringList(); };
+
+    const Shortcuts::Map &map = m_w->shortcuts();
+    QVERIFY2(map.commands().size() >= 53,
+             qPrintable(QStringLiteral("the map has %1 commands").arg(map.commands().size())));
+
+    // The state a menu row is pressed in. A shortcut on a *disabled* QAction
+    // correctly does nothing — `Edit ▸ Undo` greys out when there is nothing to
+    // undo — so a census that pressed keys on an empty page would measure the
+    // greying out and call it a missing binding. Three objects, all selected,
+    // and one undo already taken back, which leaves both Undo and Redo live.
+    // Saved at the end, because `File ▸ New` and `File ▸ Close` offer to save
+    // first and a confirmation is a modal nothing here is waiting to close.
+    const auto prepare = [this] {
+        Editor *ed = m_w->editor();
+        Doc::Document d = Doc::Document::blank();
+        ed->reset(d);
+        for (int i = 0; i < 3; ++i) {
+            Doc::Node n;
+            n.type = Doc::NodeType::Rect;
+            n.w = 40;
+            n.h = 30;
+            n.t = Geom::translate(30 + i * 60, 40);
+            n.fill = Doc::Paint::solid(QColor(40, 120, 180));
+            ed->addNode(n, QStringLiteral("Add"));
+        }
+        ed->undoStack()->undo();
+        ed->selectAll();
+        ed->markSaved();
+        qApp->processEvents();
+    };
+
+    int fired = 0;
+    int boundOnly = 0;
+    int standardsChecked = 0;
+    QSet<QString> sequences;
+
+    for (const Shortcuts::Binding &b : Shortcuts::defaults()) {
+        const QString command = b.command;
+        const QKeySequence key = map.sequence(command);
+
+        // 1. The map says what the table says, and the window says what the
+        //    map says. A default is only a default if nothing rewrote it on
+        //    the way to the widget.
+        QCOMPARE(key, b.key);
+        QVERIFY2(!key.isEmpty(),
+                 qPrintable(QStringLiteral("%1 has no default key").arg(command)));
+        QVERIFY2(key.count() == 1,
+                 qPrintable(QStringLiteral("%1 is a %2-chord sequence; the map holds one")
+                                    .arg(command)
+                                    .arg(key.count())));
+        const QString text = key.toString(QKeySequence::PortableText);
+        QVERIFY2(!sequences.contains(text),
+                 qPrintable(QStringLiteral("\"%1\" is bound twice — Qt answers that with "
+                                           "AmbiguousShortcut and fires neither")
+                                    .arg(text)));
+        sequences.insert(text);
+
+        // 2. Qt's own first answer, for the rows that claim to be it. A
+        //    platform where the two disagree fails here rather than quietly
+        //    binding something else (FORMATS §38.5).
+        if (b.standard != QKeySequence::UnknownKey) {
+            QVERIFY2(QKeySequence(b.standard) == b.key,
+                     qPrintable(QStringLiteral("%1: the table says \"%2\", Qt's %3 is \"%4\"")
+                                        .arg(command, text)
+                                        .arg(int(b.standard))
+                                        .arg(QKeySequence(b.standard)
+                                                     .toString(QKeySequence::PortableText))));
+            ++standardsChecked;
+        }
+
+        QAction *action = nullptr;
+        if (b.kind == Shortcuts::Kind::Menu) {
+            action = m_w->menuAction(command);
+            QVERIFY2(action, qPrintable(QStringLiteral("%1 is not a menu item").arg(command)));
+            QCOMPARE(action->shortcut(), key);
+        }
+
+        if (cannotPress.contains(command)) {
+            ++boundOnly;
+            cannotPress.remove(command);
+            continue;
+        }
+
+        // 3. Pressed. The window, not a widget: these are window shortcuts,
+        //    and pressing one at a child would prove the child's keyboard.
+        if (b.kind == Shortcuts::Kind::Menu) {
+            // `triggered` is the claim. The handler runs too — the suite's
+            // seams cancel every dialog and every chooser, so a command that
+            // asks for a path or opens a modal does nothing and says so — but
+            // what is being measured is that this key reaches *this* command
+            // and not a neighbouring one.
+            prepare();
+            QVERIFY2(action->isEnabled(),
+                     qPrintable(QStringLiteral("%1 is greyed out on a page with three "
+                                               "objects selected and an undo to take back, "
+                                               "so its key cannot be measured")
+                                        .arg(command)));
+            QSignalSpy spy(action, &QAction::triggered);
+            QTest::keyClick(m_w, Qt::Key(key[0].key()), key[0].keyboardModifiers());
+            qApp->processEvents();
+            QVERIFY2(spy.count() == 1,
+                     qPrintable(QStringLiteral("\"%1\" did not reach %2 (%3 triggers)")
+                                        .arg(text, command)
+                                        .arg(spy.count())));
+            // Full Screen is the one checkable row; leave the window as it was
+            // found or every case after this one runs full screen.
+            if (action->isCheckable())
+                action->setChecked(false);
+        } else if (b.kind == Shortcuts::Kind::Tool) {
+            // A tool key's observable is the tool. Parked elsewhere first, so
+            // a pass cannot come from the right tool already being selected.
+            const QString slot = command.mid(QStringLiteral("Tool: ").size());
+            QString slotId;
+            for (const UiSpec::ToolSlot &s : UiSpec::drawingToolbar()) {
+                if (!s.isSeparator && s.label == slot)
+                    slotId = s.id;
+            }
+            QVERIFY2(!slotId.isEmpty(),
+                     qPrintable(QStringLiteral("%1 names no §5.1 slot").arg(command)));
+            m_w->selectTool(slot == QStringLiteral("Pointer") ? QStringLiteral("node")
+                                                              : QStringLiteral("pointer"));
+            QTest::keyClick(m_w, Qt::Key(key[0].key()), key[0].keyboardModifiers());
+            qApp->processEvents();
+            QVERIFY2(m_w->toolButton(slotId)->isChecked(),
+                     qPrintable(QStringLiteral("\"%1\" did not select %2").arg(text, slotId)));
+        } else {
+            // §11.3's F4, whose observable is the dock folding.
+            const bool was = m_w->studio()->isCollapsed();
+            QTest::keyClick(m_w, Qt::Key(key[0].key()), key[0].keyboardModifiers());
+            qApp->processEvents();
+            QVERIFY2(m_w->studio()->isCollapsed() != was,
+                     qPrintable(QStringLiteral("\"%1\" did not fold the Studio").arg(text)));
+            m_w->studio()->setCollapsed(was);
+        }
+        ++fired;
+    }
+
+    QVERIFY2(fired >= 52, qPrintable(QStringLiteral("only %1 keys were pressed").arg(fired)));
+    QCOMPARE(boundOnly, int(boundNotPressed.size()));
+    // Every row on that list named a command the map still has. An exception
+    // for a command that has gone is an exception nobody is reading.
+    QVERIFY2(cannotPress.isEmpty(),
+             qPrintable(QStringLiteral("boundNotPressed names commands the map has not "
+                                       "got: [%1]")
+                                .arg(QStringList(cannotPress.keys()).join(
+                                        QStringLiteral(", ")))));
+    QVERIFY2(standardsChecked >= 14,
+             qPrintable(QStringLiteral("%1 rows checked against Qt's standard keys")
+                                .arg(standardsChecked)));
+
+    // And the two rows the measurement found. Both were `QKeySequence`
+    // StandardKeys in the source and neither bound what the source appeared to
+    // say, which is the whole argument for the map holding text (§38.5).
+    QCOMPARE(m_w->menuAction(QStringLiteral("File ▸ Close"))->shortcut(),
+             QKeySequence(QStringLiteral("Ctrl+W")));
+    QVERIFY2(QKeySequence(QKeySequence::Close) != QKeySequence(QStringLiteral("Ctrl+W")),
+             "QKeySequence::Close now gives Ctrl+W here, so File ▸ Close could take the "
+             "standard key back — check Qt's list and §38.5 before doing it");
+    QCOMPARE(m_w->menuAction(QStringLiteral("File ▸ Exit"))->shortcut(),
+             QKeySequence(QStringLiteral("Ctrl+Q")));
+    QVERIFY2(QKeySequence(QKeySequence::Quit).isEmpty(),
+             "QKeySequence::Quit now resolves to something here — see §38.5");
+
+    // §4's tips and the tool column's are read off the binding, so they say
+    // what the keyboard says and cannot be a stale copy of the spec's column.
+    QVERIFY2(m_w->standardControl(QStringLiteral("Bring to Front"))
+                     ->toolTip()
+                     .contains(QStringLiteral("Ctrl+Shift+Up")),
+             qPrintable(m_w->standardControl(QStringLiteral("Bring to Front"))->toolTip()));
+    QVERIFY2(m_w->toolButton(QStringLiteral("pointer"))
+                     ->toolTip()
+                     .contains(QStringLiteral("V")),
+             qPrintable(m_w->toolButton(QStringLiteral("pointer"))->toolTip()));
+
+    m_w->pictureChooser = oldPicture;
+    reset();
+    m_w->editor()->markSaved();
+}
+
+// The map is editable, it survives a restart, and a conflict is refused where
+// it is made rather than left to shadow something (FORMATS §38.3).
+void ShellTest::aRebindSurvivesARestartAndAConflictIsRefused()
+{
+    reset();
+    m_w->editor()->markSaved();
+    QVERIFY2(Shortcuts::path().startsWith(m_sandbox.path()),
+             qPrintable(QStringLiteral("the shortcut map is at %1, outside the sandbox")
+                                .arg(Shortcuts::path())));
+    QVERIFY(QFile::exists(Shortcuts::path()) ? QFile::remove(Shortcuts::path()) : true);
+
+    QAction *item = m_w->menuAction(QStringLiteral("Help ▸ Keyboard Shortcuts…"));
+    QVERIFY2(item, "Help has no Keyboard Shortcuts… item");
+
+    // Cancel first, so what the rest of the case measures is a rebind landing
+    // and not merely the dialog having been opened.
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [](QDialog *dlg) {
+        return qobject_cast<ShortcutsDialog *>(dlg) == nullptr;
+    };
+    item->trigger();
+    qApp->processEvents();
+    QVERIFY2(!QFile::exists(Shortcuts::path()),
+             "Cancel on the Keyboard Shortcuts dialog wrote the file anyway");
+    QCOMPARE(m_w->menuAction(QStringLiteral("Arrange ▸ Group"))->shortcut(),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+
+    // The dialog lives on openShortcutsDialog's stack, so everything asked of
+    // it is asked here — a pointer kept past the runner dangles the moment the
+    // window returns.
+    bool opened = false;
+    bool rowsFound = false;
+    QString refusal;
+    QString afterRefusal;
+    QString toolRefusal;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        auto *d = qobject_cast<ShortcutsDialog *>(dlg);
+        if (!d)
+            return false;
+        opened = true;
+
+        // A sequence another command already holds: refused, and the refusal
+        // names the holder. `Ctrl+C` is Edit ▸ Copy's.
+        rowsFound = d->selectCommand(QStringLiteral("Arrange ▸ Group"));
+        d->setTypedKey(QKeySequence(QStringLiteral("Ctrl+C")));
+        d->assign();
+        refusal = d->message();
+        afterRefusal = d->map()
+                               .sequence(QStringLiteral("Arrange ▸ Group"))
+                               .toString(QKeySequence::PortableText);
+
+        // A free one: taken.
+        d->setTypedKey(QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+        d->assign();
+
+        // And the tool keys are in the same namespace as the menu's, so one of
+        // those is refused against a menu item too — which is the half a map
+        // split in two would have got wrong.
+        rowsFound = rowsFound && d->selectCommand(QStringLiteral("Tool: Brush"));
+        d->setTypedKey(QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+        d->assign();
+        toolRefusal = d->message();
+
+        shotDialog(d, QStringLiteral("96-keyboard-shortcuts"));
+        return true;
+    };
+    item->trigger();
+    qApp->processEvents();
+    QVERIFY2(opened, "Help ▸ Keyboard Shortcuts… opened no ShortcutsDialog");
+
+    // The refusal says the key and the holder, because "that key is taken"
+    // without saying by what leaves somebody to find it by pressing things.
+    QVERIFY2(rowsFound, "the dialog has no row for a command the map holds");
+    QVERIFY2(refusal.contains(QStringLiteral("Edit ▸ Copy")), qPrintable(refusal));
+    QCOMPARE(afterRefusal, QStringLiteral("Ctrl+G"));
+    QVERIFY2(toolRefusal.contains(QStringLiteral("Arrange ▸ Group")), qPrintable(toolRefusal));
+
+    // One rebind landed; the second assign of the same sequence did not.
+    QCOMPARE(m_w->shortcuts().sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+    QCOMPARE(m_w->shortcuts().sequence(QStringLiteral("Tool: Brush")),
+             QKeySequence(QStringLiteral("B")));
+    QCOMPARE(m_w->menuAction(QStringLiteral("Arrange ▸ Group"))->shortcut(),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+
+    // The new key fires the command, and the old one no longer does.
+    QSignalSpy moved(m_w->menuAction(QStringLiteral("Arrange ▸ Group")), &QAction::triggered);
+    QTest::keyClick(m_w, Qt::Key_J, Qt::ControlModifier | Qt::ShiftModifier);
+    qApp->processEvents();
+    QCOMPARE(moved.count(), 1);
+    QTest::keyClick(m_w, Qt::Key_G, Qt::ControlModifier);
+    qApp->processEvents();
+    QCOMPARE(moved.count(), 1);
+
+    // The file holds the difference and not the keyboard: one row, so a
+    // default corrected later still reaches somebody who never rebound it.
+    QVERIFY(QFile::exists(Shortcuts::path()));
+    QFile f(Shortcuts::path());
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QJsonObject written =
+            QJsonDocument::fromJson(f.readAll()).object().value(QStringLiteral("bindings")).toObject();
+    f.close();
+    QCOMPARE(written.size(), 1);
+    QCOMPARE(written.value(QStringLiteral("Arrange ▸ Group")).toString(),
+             QStringLiteral("Ctrl+Shift+J"));
+
+    // The restart. A second window reads the same file through the same
+    // constructor, so this is the launch path and not a second copy of it.
+    const Workspace::File layoutBefore = Workspace::load(Workspace::path());
+    auto *reopened = new MainWindow;
+    reopened->resize(1200, 800);
+    reopened->show();
+    QVERIFY(QTest::qWaitForWindowExposed(reopened));
+    qApp->processEvents();
+    QCOMPARE(reopened->menuAction(QStringLiteral("Arrange ▸ Group"))->shortcut(),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+    // And the tip followed it, because the tip is read off the binding.
+    QVERIFY2(reopened->standardControl(QStringLiteral("Group"))
+                     ->toolTip()
+                     .contains(QStringLiteral("Ctrl+Shift+J")),
+             qPrintable(reopened->standardControl(QStringLiteral("Group"))->toolTip()));
+    // Deleted rather than closed: closeEvent writes this window's layout as
+    // the one to restore at launch, and the layout is not what this case is
+    // about. Restored anyway, in case a future closeEvent does more.
+    delete reopened;
+    qApp->processEvents();
+    QVERIFY(Workspace::save(layoutBefore, Workspace::path()));
+    m_w->activateWindow();
+
+    // Reset All puts the whole keyboard back and empties the file, which is
+    // written rather than deleted: "I reset everything" and "I have never
+    // opened the dialog" are the same keyboard and neither needs the file gone.
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *d = qobject_cast<ShortcutsDialog *>(dlg);
+        if (!d)
+            return false;
+        d->resetAll();
+        return true;
+    };
+    item->trigger();
+    qApp->processEvents();
+    QCOMPARE(m_w->menuAction(QStringLiteral("Arrange ▸ Group"))->shortcut(),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QVERIFY(m_w->shortcuts().overrides().isEmpty());
+    QVERIFY(QFile::exists(Shortcuts::path()));
+
+    m_w->studioRunner = old;
+    reset();
+    m_w->editor()->markSaved();
+}
+
 void ShellTest::flyoutOpensOnPressAndHold()
 {
     const UiSpec::ToolSlot *flyout = nullptr;
@@ -743,11 +1129,53 @@ void ShellTest::flyoutOpensOnPressAndHold()
     QVERIFY(!menu->isVisible());
 
     // §5.2: press and hold, not click. A plain click picks the current member.
+    //
+    // The hold is served by QToolButton's popup timer, and before Qt 6.12 that
+    // timer's handler shows the flyout with QMenu's exec() — a nested event
+    // loop that does not return until the flyout closes. The timer fires
+    // SH_ToolButton_PopupDelay after the press, so it fires inside whatever
+    // processEvents() is running by then; a qWaitFor() written after the press
+    // is that caller, and it never gets back out to evaluate its predicate a
+    // second time or to notice its own deadline. The case would not fail, it
+    // would stop, until QtTest's 300-second ceiling took the process down and
+    // every case after this one with it — which is how this was found (JAN-495:
+    // the whole suite looked like a crash eight cases in). Qt 6.12 shows the
+    // menu with popup() and returns, which is the only reason this ever passed
+    // on the development machine.
+    //
+    // So look for the flyout from a timer, which runs in whichever event loop
+    // is current — the nested one if there is one — and close it from there.
+    // That ends the nested loop, and is a plain close if there was none.
+    bool opened = false;
+    QElapsedTimer since;
+    QTimer watch;
+    watch.setInterval(10);
+    connect(&watch, &QTimer::timeout, &watch, [&] {
+        if (menu->isVisible()) {
+            opened = true;
+            shot(m_w, QStringLiteral("03-flyout-held-open"), menu);
+            menu->close();
+            watch.stop();
+            return;
+        }
+        // Still nothing after the deadline. If the press did enter a nested
+        // loop and what it put up is not the flyout being watched — a lazily
+        // rebuilt menu, say — then closing *that* popup is the only way back
+        // out, and without it this would hang again instead of failing. The
+        // deadline has to be enforced from in here, because the qWaitFor()
+        // below cannot enforce its own from outside a loop it never re-enters.
+        if (since.elapsed() < 5000)
+            return;
+        if (QWidget *popup = QApplication::activePopupWidget())
+            popup->close();
+        watch.stop();
+    });
+    since.start();
+    watch.start();
     QTest::mousePress(b, Qt::LeftButton);
-    QVERIFY2(QTest::qWaitFor([menu] { return menu->isVisible(); }, 2000),
-             "holding a flyout slot did not open its flyout");
-    shot(m_w, QStringLiteral("03-flyout-held-open"), menu);
-    menu->close();
+    const bool held = QTest::qWaitFor([&opened] { return opened; }, 6000);
+    watch.stop();
+    QVERIFY2(held, "holding a flyout slot did not open its flyout");
     QTest::mouseRelease(b, Qt::LeftButton);
 }
 
@@ -7283,6 +7711,16 @@ void ShellTest::exportingAnAnimationWritesTheFourFormats()
     m_w->saveChooser = [mp4](const QString &, const QString &, const QString &) {
         return mp4;
     };
+    // Said before the click, because that is when the box appears. With no
+    // encoder on the machine, openVideoExport() opens no dialog at all and
+    // says why in a QMessageBox — a static with its own modal loop and no
+    // seam, so the stray-modal watchdog is the only thing that can close it.
+    // Unexpected, it would be reported against this case for a box the case
+    // asked for. This is the branch a development machine with ffmpeg
+    // installed never takes, which is why it was the Debian container that
+    // found it (JAN-495) and not anybody's desk.
+    if (AnimExport::encoder().isEmpty())
+        m_expectedModals << QStringLiteral("Export Video");
     QAction *video = m_w->menuAction(QStringLiteral("File ▸ Export ▸ Video…"));
     QVERIFY(video);
     video->trigger();

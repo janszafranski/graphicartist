@@ -2479,21 +2479,52 @@ charge.
 With tiling off, the part that does not fit is simply not printed, which is what
 every other application does too.
 
-### 22.6 Separations are a proof, not a press-ready plate
+### 22.6 Separations are a proof, and the ink rule they share with the PDF
 
 g. 159's "separations basics". A plate is **one ink's coverage, rasterised**:
 the composite sheet is rendered once and separated, so a plate cannot disagree
-with the proof about what is on the page. Coverage is the textbook conversion —
-`K = 1 − max(r,g,b)`, then `C = (1−r−K)/(1−K)` and so on — and full coverage is
-drawn as black on white, the way ink reads on a plate.
+with the proof about what is on the page. Full coverage is drawn as black on
+white, the way ink reads on a plate.
+
+The conversion is `Print::inkOf`, and it is **the one place in this build where
+RGB becomes ink**: the plates go through it, and so does a CMYK PDF profile
+(§22.7). A plate and a published file that converted a colour differently would
+be two answers to "how much cyan is there", and only one of them would be on
+the paper.
+
+The rule, in full — it is short, and the reason to write it down is that a
+conversion nobody wrote down is one nobody can check:
+
+| | |
+| --- | --- |
+| `K` | `1 − max(r,g,b)` — **maximum black generation** |
+| `C`, `M`, `Y` | `(1−r−K)/(1−K)` and so on; all three are 0 when `K` is 1 |
+| back again | `r = (1−C)(1−K)`, exact for every colour the rule produced |
+
+Maximum black generation is the one decision in it that a press would notice: a
+50% grey is `0/0/0/50` and not `50/50/50/0`, because a colour's black is
+everything its three channels have in common. Alpha is not ink and is ignored —
+transparency is a separate question, answered by flattening.
+
+Qt's own `QColor::toCmyk` happens to compute the same four numbers, and a CMYK
+PDF is written through Qt — so the suite reads the colour operands back out of
+the published file and checks them against `inkOf` rather than assuming the two
+will go on agreeing (`EngineTest::theCmykRuleIsStatedOnceAndTheSeparationsUseIt`
+and `EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX`, which reads the
+file with **qpdf** and skips when there is none).
 
 Said plainly: **there is no colour management anywhere in this.** No ICC
 profile, no dot gain, no total-ink limit, no overprint, no spot colours and no
-trapping. A pure cyan rectangle lands on the cyan plate and not on the other
-three, which makes it a useful proof of *where the ink goes* and not a file to
-send to a press. The document model is RGB throughout; a CMYK primary colour
-space (g. 161) is not implemented, and that is the real reason the PDF/X boxes
-below stay open.
+trapping. The rule is a statement about numbers, not a characterisation of a
+press: it says which C, M, Y and K this build writes for a colour and nothing
+at all about how they will look wet. A pure cyan rectangle lands on the cyan
+plate and on none of the other three, which makes the plates a useful proof of
+*where the ink goes* and not a file to send to a press.
+
+And the document model is still RGB throughout (`Doc::Paint`): a CMYK **primary**
+colour space (g. 161) — CMYK swatches, CMYK fields in the Colour panel, a
+document that remembers it was authored in ink — is not implemented. What is
+implemented is the conversion, at the one place the ink is laid down.
 
 ### 22.7 PDF profiles, and what "PDF/X" honestly means here
 
@@ -2501,20 +2532,85 @@ A `Print::Profile` is a **named set of options and nothing else** — compatibil
 version, raster resolution, marks on, flatten on — so what a profile does is
 readable in one struct instead of spread through the publisher.
 
-| Profile | Compatibility | What it does |
-| --- | --- | --- |
-| Screen-ready | 1.6 | no marks, transparency live |
-| Professional | 1.6 | marks on, transparency live |
-| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | marks on, transparency flattened |
+| Profile | Compatibility | Colour | What else it does |
+| --- | --- | --- | --- |
+| Screen-ready | 1.6 | RGB | no marks, transparency live |
+| Professional | 1.6 | RGB | marks on, transparency live |
+| PDF/X-1a, PDF/X-1, PDF/X-3 | 1.4 | **CMYK** (§22.6) | marks on, transparency flattened |
 
 **The three X profiles are PDF/X-shaped, not certified, and they say so** — in
-the dialog under the drop-down, and again in the warnings after publishing.
-What they do: flatten transparency, turn the marks on, write PDF 1.4. What they
-do not: embed a CMYK output intent with a `DestOutputProfile`, convert colours
-to CMYK, or write the `/TrimBox`, `/BleedBox` and XMP identification a validator
-looks for. Two of those need a redistributable CMYK ICC profile this build does
-not ship; the rest need a PDF writer of our own rather than Qt's. So the parity
-box stays open rather than being ticked on a name.
+the dialog under the drop-down, and again in the warnings after publishing. The
+colour space half of that sentence is now **in**; the output intent is not, and
+this section is the difference between the two.
+
+#### What they do
+
+- **Every colour in the file is an ink.** `QPdfWriter`'s colour model is set to
+  CMYK, so fills, lines, the shadings a gradient becomes, the text and the page
+  marks all go down as `DeviceCMYK` by §22.6's rule. The suite reads the
+  operands back out with qpdf and checks them against `inkOf`.
+- **A flattened page is CMYK pixels**, because Qt converts the colours it is
+  given and leaves an image in the space it arrives in — so `paintSheet`
+  converts the baked page to `Format_CMYK8888` itself. Without that line, the
+  one page a profile rasterised would be the one page left in RGB.
+- Transparency is flattened per page, the marks are on, and the file is PDF 1.4.
+  Qt also writes `/TrimBox` on every page and `/Trapped /False` in the document
+  information, both of which PDF/X wants and neither of which we had to add.
+
+#### What is missing, and it is one thing with two halves
+
+**No output intent.** PDF/X is identified by an `/OutputIntents` entry whose
+`/DestOutputProfile` is an embedded CMYK ICC profile, plus `/GTS_PDFXVersion`
+in the document information and the matching XMP packet. None of that is in the
+file, and `EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX` asserts
+that it is **not** — because the day half an identification appears in here is
+the day the file starts claiming a standard it does not meet. Two things stand
+in the way, and only the second one is a coding job:
+
+1. **There is no profile to embed, and the decision was to keep it that way
+   for now.** `docs/CLEAN-ROOM.md` allows MIT / BSD / Apache-2.0 / ISC and
+   nothing of unknown provenance; `docs/THIRD-PARTY.md` lists what is shipped,
+   and no ICC profile is. The CMYK profile on this build machine is
+   Ghostscript's `default_cmyk.icc`, which is AGPL and may not go in. Two ways
+   out were put: a profile Jan points at and is content to redistribute (ECI's
+   ISOcoated_v2, a FOGRA condition), or **one we generate**, the way the
+   textures, the photo brushes and the icon set are generated — our own bytes,
+   describing §22.6's rule rather than a press. **Deferred, deliberately, and
+   this is the reason** (JAN-491): there is no press and no printer asking for
+   one of these files, so a generated intent would name a printing condition
+   that does not exist, and a printer colour-managing against a condition that
+   does not exist manages against a fiction. A file that says "not certified"
+   is true; a file carrying an invented intent is not, and the second is the
+   worse thing to hand somebody. The deferral is also cheap to reverse: name a
+   printer or a condition and the profile becomes a borrowed one, legitimately
+   embeddable, and all that is left is point 2.
+2. **Qt will not write the intent for these three profiles.** `QPdfWriter`
+   writes an `/OutputIntents` dictionary only in `PdfVersion_X4`, which also
+   writes a PDF 1.6 header and identifies the file as PDF/X-4 in XMP — and
+   X-1, X-1a and X-3 are 1.4-based. So the identification Qt offers is the
+   wrong one, and writing the right one means writing the intent dictionary,
+   the ICC stream, the information key and the XMP packet into a PDF 1.4 file
+   ourselves. That is a PDF *amender* over Qt's output — new objects and an
+   updated catalogue appended as an incremental update — and not the whole
+   writer this section used to say it needed.
+
+**And pixels are not ink.** `usesPixels()` is the question: a placed picture,
+one of §7.14's bitmap, pattern or plasma fills, or a §7.16 photo brush's tone.
+Those are drawn through `QPainter` as images, and Qt converts colours and not
+images, so they land in the file as RGB whatever the colour model says. A CMYK
+profile **names the pages it happened to** in the job's warnings rather than
+letting a prepress check find it. Fixing it properly is a conversion at the one
+seam that does not exist yet — the renderer has no "paint in ink" mode, and
+rasterising a whole page because there is a photograph on it would cost the
+vectors around it their edges.
+
+**And nothing here can say "certified" anyway.** A claim of conformance wants a
+validator that is not us — the rule the GIF, the video and every picture format
+already follow — and veraPDF needs a JRE this machine has not got. Installing
+one was asked and declined for as long as this stays deferred (JAN-491): a
+validator earns its keep against a claim somebody is making, and nobody here is
+making one. qpdf is what there is: it says the file is well formed and it says
+what is in it, and neither of those is a conformance statement.
 
 **Flattening** is per page and only where it is needed: `usesTransparency()`
 asks whether a page uses object opacity, a paint alpha, a transparency gradient,
@@ -2551,10 +2647,14 @@ collation and every sheet go through exactly the code a real printer gets.
 
 ### 22.10 What §J still does not do
 
-- **CMYK colour throughout**, and therefore certified PDF/X — see §22.6, §22.7.
-- **Import of PDF and EPS.** SVG and the raster formats come in; those two do
-  not, and the menu items say so rather than failing quietly. (Export as
-  Picture — the other half of §J — is §23.)
+The rest of the chapter is elsewhere: Export as Picture is §23, and importing
+PDF and EPS — which this list used to say was missing, and is not — is §39.
+
+- **A CMYK document**, and **certified PDF/X**. The conversion and the CMYK PDF
+  are in (§22.6, §22.7); what is not is a colour space the *document* can hold,
+  an embedded output intent — deferred on purpose until there is a real
+  printing condition to name, §22.7 — the pixels §22.7's last gap names, and a
+  validator that is not us.
 - **Print profiles (`.ppr`)** — g. 160's saved dialog settings. The window
   carries the last settings used, but nothing writes them to a file.
 - **Double-sided printing and manual duplex** (g. 159's More Options). The
@@ -4346,12 +4446,19 @@ it. So `type_default` checks the answer against that entry's own `MimeType=`
 before treating it as a default: SVG still records Firefox, which genuinely
 claims it, and the `.dpp` records nothing.
 
+`application/pdf` and `image/x-eps` joined the same list when §39 landed, and
+they are the clearest case of the rule rather than an exception to it: a
+double-click on a PDF means "show me this", and what this application does to
+one is **convert** it. That is a thing to ask for from a menu. Both are
+recorded and restored the same way, because claiming a type with nothing
+recorded is enough to take it.
+
 
 ---
 
 ## 33. The session, the templates, and the file that is not the recent list
 
-`AppConfigLocation` holds four files, and the whole reason this section exists
+`AppConfigLocation` holds five files, and the whole reason this section exists
 is that two of them are easy to confuse with each other. They answer different
 questions, and what tells them apart is not what they keep but what **removes**
 something from them:
@@ -4362,9 +4469,10 @@ something from them:
 | `session.json` | what was open when I stopped? | File ▸ Close |
 | `workspaces.json` | what did the window look like? | View ▸ Workspace ▸ Manage… |
 | `preferences.json` | what did I decide? | nothing; every key has a default |
+| `shortcuts.json` | which keys did I move? (§38) | Reset, and Reset All |
 
-All four take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
-side-by-side build never write the real ones. So does the fifth thing in here,
+All five take the `GRAPHICARTIST_CONFIG_DIR` override, so the test suite and a
+side-by-side build never write the real ones. So does the sixth thing in here,
 which is not a file at all: the `templates` directory of §33.3.
 
 ### 33.1 Restore Last Session is about documents, and is written as you work
@@ -5150,3 +5258,437 @@ are the outline — what changes is that nothing will rebuild them again. Both
 records are cleared on the way, which is not housekeeping: a stale `Dimension`
 left on a path is a measurement that would come back to life if the type were
 ever set back.
+
+---
+
+## 38. The shortcut map
+
+`shortcuts.json` is the fifth file in `AppConfigLocation` and takes the
+`GRAPHICARTIST_CONFIG_DIR` override like the other four (§33), so the suite and
+a side-by-side build never write the real one. It is the keyboard, and it is
+**not a `QSettings`** for the same reason none of the others is: nothing in this
+tree persists through one, and a key somebody rebound is exactly the kind of
+decision that has to survive a restart in a file a person can read.
+
+The defaults are UI-SPEC §3.1's table and §5.1's `Key` column, written out in
+`Shortcuts::defaults()` — in **code**, the way `Workspace::builtIns()` is. A
+default that had to be read back out of a file is a default that breaks when
+the schema moves, and these are what the window falls back to when the file is
+missing, unreadable or refused.
+
+### 38.1 A command id, and three kinds of them
+
+| Kind | Id | What it addresses |
+| --- | --- | --- |
+| menu | `File ▸ Open…` | the `QAction` of that path — the same id `MainWindow::m_actions` holds |
+| tool | `Tool: Pointer` | a §5.1 Drawing-toolbar slot, by its label |
+| window | `Window: Collapse Studio` | a key with no menu item behind it; §11.3's F4 is the only one |
+
+The id is the menu path and not an opaque slug because the path is already the
+window's own name for the command — one lookup table, not two — and because a
+path that stops existing is then reported by name instead of binding nothing.
+`node tools/check-shortcut-parity.mjs` resolves every menu id against §3's own
+tables and fails on one that is not there.
+
+### 38.2 The file holds the difference, not the keyboard
+
+```json
+{ "schema": 1, "bindings": { "Arrange ▸ Group": "Ctrl+Shift+J", "Tool: Brush": "" } }
+```
+
+Only the commands whose key is **not** the default are written. A full copy of
+the keyboard would freeze it: a default corrected in a later version — and two
+of them were corrected the week this file was added — would never reach anybody
+who had opened the dialog once, because their file would go on asserting the old
+answer for all fifty-three.
+
+An empty string is a command deliberately bound to **nothing**, which is a
+different statement from absent: absent means "whatever the default is", empty
+means "I took this key away". `Clear` in the dialog writes the second.
+
+A sequence is stored as `QKeySequence::PortableText` — `Ctrl+Shift+J`, not a
+keycode — because the file is meant to be read, and because a keycode is a
+promise about a keyboard layout that the file cannot keep.
+
+### 38.3 A conflict is refused at the point of binding
+
+`Shortcuts::Map::bind` returns `Refusal::Taken` and names the holder, and
+changes nothing. It does not accept the binding and sort it out later, and it
+does not quietly drop the other command's key.
+
+That is not tidiness. Two `QAction`s on one sequence is Qt's
+`Qt::AmbiguousShortcut`: **neither** of them fires, the key appears to be dead,
+and nothing on screen says why — so a map that allowed a conflict would let
+somebody take away a working key by assigning it, and the only symptom would be
+two commands that stopped answering. The dialog therefore shows the holder's
+name in the refusal, because "that key is taken" without saying by what leaves
+the person to find it by pressing things.
+
+The universe a conflict is checked against is the **whole** map — menu
+accelerators, tool keys and the window keys together — because one keyboard is
+one namespace. `V` is the Pointer tool, so `V` is not available to a menu item,
+and the dialog says the Pointer tool is why.
+
+### 38.4 What a hand-edited file may not do
+
+The file is readable, so it is editable, so it can say things the dialog would
+have refused. Read order:
+
+1. Start from `defaults()`.
+2. Apply every binding whose command exists and whose key parses. An id that is
+   no longer a command is **dropped** rather than kept — the same rule as a
+   session's missing document, for the opposite reason: there is nothing it
+   could ever bind to again.
+3. Then look for a sequence held twice. The first holder in `defaults()` order
+   keeps it and the rest are **cleared**, not reset to their defaults — a reset
+   could collide a second time, and a cleared command is visible in the dialog
+   as a row with no key, where a silently shadowed one is visible nowhere.
+
+Applying all the overrides before resolving collisions is what makes the result
+independent of the order the file happens to list them in. A reader that applied
+them one at a time and refused as it went would give two different keyboards for
+two orderings of the same file.
+
+### 38.5 Qt's standard keys are a list, and `setShortcut` takes the first
+
+`QKeySequence::StandardKey` is not a key. It is a per-platform *list*, and
+`QAction::setShortcut` binds `list.first()` and discards the rest — so a window
+built out of standard keys has a keyboard that is nowhere written down and that
+nobody has read. Measuring it on Qt 6.12/Linux found two shipped defects:
+`QKeySequence::Close` is `Ctrl+F4, Ctrl+W`, so `File ▸ Close` answered to
+`Ctrl+F4` and not to the key everybody presses; and `QKeySequence::Quit` is
+**empty**, because Qt leaves Quit to the platform theme and the X11 theme offers
+none, so `File ▸ Exit` had no shortcut at all while the source said it had the
+standard one.
+
+So the map holds text. §3.1's third column still names the standard key where
+there is one, and `ShellTest::everyShortcutIsBoundWhereTheSpecSaysAndFires`
+compares our text against `QKeySequence(standardKey)`'s own first answer for
+each of those rows — so a platform that disagrees fails a case rather than
+moving a key quietly. The two rows above are named there as deliberate
+departures, with the measurement as the reason.
+
+### 38.6 What is not in
+
+**Alternates.** One command holds one sequence. A row that could hold a list has
+no answer to "which of these am I taking" when a conflict is refused, and the
+dialog's key field is one field. `Ctrl+Y` for Redo is Qt's own first answer here
+and the only one bound; `Ctrl+Shift+Z` is not a second way in.
+
+**A context.** Every binding is a window shortcut. A per-tool or per-panel
+keyboard — the same key meaning two things depending on focus — is how a
+shortcut becomes untestable, and nothing in §3.1 asks for one. The text caret
+is the exception that already exists and is not in this map: `CanvasView`
+answers `QEvent::ShortcutOverride` while text is being edited, so typing `v`
+into a text object types a `v` instead of selecting the Pointer tool.
+
+**Importing a keyboard from somewhere else.** There is no shortcut-scheme
+format to import and no second scheme to switch to.
+
+---
+
+## 39. PDF and EPS, coming in
+
+The two formats §J's import line asked for, and they are **one feature with two
+answers** rather than two importers. `File ▸ Import ▸ PDF` and
+`File ▸ Import ▸ EPS` were items in the spec with nothing behind them until
+this landed; both are now wired, and `File ▸ Open` routes a `.pdf`, `.eps`,
+`.epsf` or `.epsi` to the same place, by extension and in the same pass as the
+SVG and the `.dpp` (§32).
+
+Both are **imports and not opens**: `reset()` is called with no path, so the
+first Save asks where to put the document. Ctrl+S must not write a `.jai` over
+somebody's PDF, which is the same rule and the same reason as §32's.
+
+`--export` reads them too, and that is not a bonus — it is §32.3's promise kept.
+`ExportCommand::readDocument` holds the same readers in the same order as
+`openFile`, because a file that opens in the window and cannot be rendered by
+the command line would make that interface a different application from the one
+it reports for. There is one acceptable difference: a PDF's per-page route goes
+in the hint bar, and there is no hint bar in a pipe, so the command line gets
+the warnings and not the summary.
+
+Nothing here writes either format. The PDF *writer* is Qt's, through `Print`
+(§22.7); the EPS writer is ours (§23.6). A reader and a writer of the same
+format in this tree share no code on purpose — see §39.5.
+
+### 39.1 One imaging model, two spellings
+
+A PDF content stream and the page body of an EPS describe the same thing in the
+same way: a postfix stream of numbers and operators over a graphics state,
+building paths and painting them. They differ in **spelling** and in almost
+nothing else.
+
+| | PDF | PostScript |
+| --- | --- | --- |
+| move, line, curve | `m` `l` `c` | `moveto` `lineto` `curveto` |
+| close, rectangle | `h` `re` | `closepath` — (none) |
+| fill, stroke | `f` `f*` `S` `B` | `fill` `eofill` `stroke` — (none) |
+| save, restore | `q` `Q` | `gsave` `grestore` |
+| matrix | `cm` | `concat` `translate` `scale` `rotate` |
+| colour | `g` `rg` `k` (and `G` `RG` `K`) | `setgray` `setrgbcolor` `setcmykcolor` |
+
+So `app/src/io/PageStream.*` is **one** interpreter with two operator tables,
+and `Pdf` and `Eps` are the two front ends that find the bytes and say what
+space they are in. Writing it twice would have produced two readers that drifted
+apart, and the drift would have been invisible: both would still have opened
+their own format's files.
+
+Cairo makes the argument for us. The EPS it writes — which is the EPS Inkscape,
+GTK and most of Linux produce — defines **PDF's** spellings as PostScript
+procedures in its prolog and then writes the whole page in them (§39.4). A
+reader that knew only PostScript's names would find nothing it recognised in a
+file full of `m`, `c`, `re` and `f`.
+
+Three differences between the two spellings are real and are honoured:
+
+- **PostScript has one current colour and PDF has two.** The lower-case/upper-
+  case pair *is* PDF's distinction, so `setrgbcolor` sets the fill and the
+  stroke and `rg` sets only the fill.
+- **PostScript's `clip` takes effect at once; PDF's `W` waits** for the
+  painting operator after it. That is what makes `W n` a clip that draws
+  nothing, and it is modelled as a pending flag rather than two code paths.
+- **PDF has `B`, a fill and a stroke of one path, and PostScript has not.** One
+  `B` is one node here wearing both paints; the same drawing in an EPS arrives
+  as two nodes, because cairo had to write the outline twice.
+
+What comes out either way is `Doc::Node`s with geometry in **document pixels**
+and an identity transform — a painted path is a path, not a transform over a
+unit shape — so everything that lands is editable with the Node tool on
+arrival. The graphics state's clip becomes §7.20's `clip` on the nodes it
+cuts, and on the ones it does not it becomes **nothing**: cairo opens almost
+every page with a `rectclip` of the whole page, and taking that literally
+would give every object on every imported page a clip the reader cannot see,
+cannot have wanted, and would have to Release one at a time. `0 w`, which both formats define as "the thinnest line the device can
+draw", becomes §10.3's **hairline** and not a width of zero, which would
+vanish. Dash lengths are divided by the width once, because ours are multiples
+of it and theirs are lengths (§13.5).
+
+### 39.2 PDF: the objects are found by scanning, not by the xref
+
+A PDF's objects are located by **scanning the whole file** for `N G obj`, not by
+reading the cross-reference table. That is deliberate, and it is the shorter
+and the stronger of the two:
+
+- there is nothing here that needs random access. Every object is read once on
+  the way to the page tree, so an index into the file buys nothing;
+- an xref is three formats — the classic table, the 1.5 xref stream, and a
+  `/Prev` chain of either over an incrementally updated file — and a reader
+  that got any of them wrong would fail on a file that opens everywhere else;
+- a scan reads a file whose xref is **wrong**, which is the commonest defect in
+  PDFs in the wild and is what every other reader's repair path does.
+
+What a scan cannot see is which of two definitions of one object number an
+incremental update meant. Later wins, which is what an update is. The scan also
+resumes past each object's own body rather than past its header, so a
+compressed stream containing the bytes `obj` is never read as a definition.
+
+The one case it can still get wrong is a stream whose `/Length` is an indirect
+reference **and** whose compressed bytes contain `endstream`: the stream is cut
+at that point on the first pass, so the scan resumes inside it. The stated
+length is preferred over the cut once every object is in hand — the second pass
+exists for exactly that — but an object the scan invented in the meantime is
+still in the map. It is named here rather than defended against, because the
+failure is loud: the page tree is not found, and §39.3's error says so and says
+what to do about it.
+
+Three things on top of that are not optional, because without any of them an
+ordinary modern file has **no pages at all** rather than a named shortfall:
+
+- **`/FlateDecode`**, through `qUncompress` — Qt's own zlib, so no new
+  dependency (`docs/THIRD-PARTY.md`). It wants a four-byte big-endian size in
+  front of the stream and a PDF carries no such header, so the size is supplied
+  and grown. The RFC 1950 header is checked first: Qt prints
+  "Input data is corrupted" for a stream that is not one, and a reader that
+  handed it everything would fill a terminal with warnings about streams it was
+  right to refuse.
+- **`/Type /ObjStm`**, object streams. A 1.5-or-later file keeps its catalogue,
+  page tree and page dictionaries inside one.
+- **PNG predictors**, `/Predictor` 10–15, because an object stream is allowed
+  to carry one.
+
+`/ASCIIHexDecode`, `/ASCII85Decode` and `/RunLengthDecode` are in as well.
+`/LZWDecode`, `/DCTDecode`, `/JPXDecode`, `/JBIG2Decode` and `/CCITTFaxDecode`
+are **named and refused**; three of the five only ever carry pixels, which have
+no vector form here anyway.
+
+The page tree is walked from the `/Catalog`, with `/Resources`, `/MediaBox`,
+`/CropBox` and `/Rotate` pushed down to each page as the spec requires, so a
+page dictionary is complete on its own. A file with no catalogue, or one whose
+page tree leads nowhere, falls back to every `/Type /Page` in object-number
+order — the right answer, because object numbers ascend with the pages in every
+writer's output and a file with a broken catalogue is exactly the file somebody
+is trying to rescue.
+
+`/MediaBox` in points becomes the page size in document pixels, the y-axis is
+turned over, and `/Rotate` is folded into the same matrix — a page that says it
+is turned is turned for everything on it, and doing it per object would turn
+each one about its own centre.
+
+Two more PDF-only things are read rather than refused. A `/Form` XObject's
+content stream is **interpreted in place** under its own `/Matrix`, because a
+form is a content stream and that is the whole of what it is (eight levels
+deep, then it stops, for a form that names itself). And an `/ExtGState`'s `/ca`
+and `/CA` land on the fill's and the stroke's `alpha`, because §13.2 made
+transparency a property of the paint and there is nothing else to model.
+
+A colour in an `sc`/`scn` is read by its **operand count** — one number is
+grey, three are RGB, four are CMYK — which is right for the three device spaces
+and right for an `ICCBased` space of that many components without having to
+resolve the dictionary it was declared in. A `/Pattern` space is named and
+refused.
+
+### 39.3 PDF: placed, and who chooses
+
+A page with anything on it that is not a path — text, an image, a shading, a
+pattern, a soft mask, an operator this reader has not got — is **placed**
+instead: rendered once by Qt's own PDF module (`QPdfDocument`) and inserted as
+one embedded picture covering the page it came from, at 150 dpi.
+
+That is a decision and not a fallback, and the reason is worth stating: **a logo
+imported without its wordmark is a worse answer than a picture of the logo.**
+The first looks finished and is wrong; the second is honestly incomplete.
+Embedded and not linked, because the pixels were rendered a moment ago and
+there is no file on disk for a link to point at.
+
+150 and not 96 because a placed page is read on screen and zoomed into, and
+one-to-one pixels look like a mistake the moment they are.
+
+The choice is **per page**, and it is reported per page: `Pdf::Outcome` carries
+a route for each, the hint bar leads with the summary — "3 pages — 2 as shapes,
+1 placed as pictures" — and the warnings name which pages went which way and
+why. A placed page and a vector page are indistinguishable in the page list,
+so if the import does not say, nothing does.
+
+`placeWhatCannotBeRead` turns it off, and that is the option somebody who wants
+geometry and not a photograph of geometry asks for: the same page then comes in
+as the paths it **did** have, with everything else named. Not a second code
+path — the same read, with the last step declined.
+
+A 200-page PDF stops at 64 pages and says so. It is a legitimate thing to point
+at this; an import that takes a minute is not.
+
+### 39.4 EPS: the prolog is read, not assumed
+
+An EPS is a **program**, and that is the whole difference between reading one
+and writing one. There is no PostScript interpreter here and there is not going
+to be: `def`, `exch`, `roll`, `ifelse`, `forall` and the rest are named and
+refused where they are reached, and a file that computes its artwork rather than
+describing it comes in as the part of it that was description.
+
+But the declarative subset is most of what tools actually write, and cairo's
+prolog is the reason it is reachable at all. So a prolog's `/name { … } def`
+definitions are **read**, and each one resolves one of four ways:
+
+1. **a single operator we know** — `/q { gsave } bind def`, `/f { fill }`,
+   `/rg { setrgbcolor }`. The alias is taken.
+2. **an empty body** — `/BT { } bind def`. A name the file says has no effect,
+   which is a statement and not an operator we lack.
+3. **a body in a short table of recognised idioms** — cairo's
+   `/cm { 6 array astore concat }` and its `/re { exch dup neg 3 1 roll 5 3
+   roll moveto 0 rlineto 0 exch rlineto 0 rlineto closepath }`. Matched on the
+   normalised token text of the body, so it is the definition that is
+   recognised and not the name.
+4. **anything else** — the name is **refused where it is used**, and named
+   there. Not where it was defined: a procedure a page never calls has cost
+   that page nothing, and warning about it would be a false alarm on every
+   cairo EPS ever written.
+
+Case 4 has one refinement. A body this reader cannot *run* it can still *read*,
+and what the procedure would have done is written in it — so a definition whose
+body mentions a text, image or shading operator resolves to **that** operator's
+refusal. Cairo's `/Tj { show currentpoint cairo_store_point }` therefore makes a
+page that draws text say it lost text, rather than say it met a procedure.
+
+The definitions are checked **before** the spelling's own table, because a file
+that redefines `m` means its own definition and not ours.
+
+Around the definitions: a DOS EPS's binary wrapper (the `C5 D0 D3 C6` header) is
+unwrapped to get at the PostScript, an `%%BeginPreview` section is cut out
+before a token is read, and the page runs from the last of `%%EndComments`,
+`%%EndProlog`, `%%EndSetup` and `%%EndPageSetup` to `%%Trailer` or `%%EOF`.
+Everything before the page is read for definitions, because a definition is
+allowed to be in the document or page setup and not only in the prolog.
+
+The page is the file's own `%%BoundingBox`, preferring `%%HiResBoundingBox`
+where there is one — a box rounded out to whole points puts the artwork half a
+point off ours. The **last** one in the file wins, which answers a header that
+says `(atend)`.
+
+A file with no `%%BoundingBox` is the one hard failure: it is what makes an EPS
+a thing that can be placed on a page, and without it there is no page to make
+and no size to make it. A multi-page PostScript document is not an EPS and is
+refused by the same rule.
+
+An EPS whose every mark is something this reader refuses is a **successful read
+of an empty page**, and it says so — "nothing in this EPS came in as shapes" —
+rather than leaving an empty window to be interpreted. That is JAN-272's rule
+and it is the same one §32 is built around.
+
+### 39.5 Where the evidence comes from
+
+`app/tests/data/` holds three files **this repository did not write**, and
+that is the whole point of them: a case that read our own EPS writer's output
+back through our own EPS reader would be a case about nothing, because the two
+would agree about a mistake as readily as about the format.
+
+| File | Written by | Reaches |
+| --- | --- | --- |
+| `cairo-shapes.pdf` | cairo's PDF surface, via `rsvg-convert` | Flate streams, an object stream holding the page tree, `re`/`m`/`c`/`B`, an `/ExtGState` with a `/ca` in it |
+| `cairo-shapes.eps` | cairo's PostScript surface, via Inkscape | the prolog of §39.4, and the `Tj`/`image` procedures that stand for refusals |
+| `ghostscript-text.pdf` | Ghostscript's `pdfwrite` | the placed route of §39.3, on glyphs that really are indices into an embedded font |
+
+The two cairo files are the same drawing in the two formats on purpose: it lets
+the two readers be checked against **each other** as well as against the
+drawing, and it is where the honest difference between the formats shows up.
+
+The drawing is three shapes whose numbers are in the assertions, and both
+factors between the file and the page have to be undone to recover them —
+points to document pixels, and the `1 0 0 -1 0 75 cm` cairo writes to turn the
+y-axis over. §2 says getting a matrix composition backwards is silent and
+ruinous; `EngineTest::aPdfFromSomewhereElseComesInAsTheShapesItDraws` is where
+it would be caught, because it asserts the rectangle comes back at exactly
+(10, 10) 80 × 40.
+
+The fixtures are **committed** rather than generated at test time, so the cases
+run on a machine with no Ghostscript, no Inkscape and no librsvg. A case that
+skips is a case that is not evidence. `app/tests/data/README.md` has the command
+that made each one.
+
+### 39.6 What is not in
+
+**Text, in either format.** A glyph in a PDF is an index into the file's own
+embedded font, and turning one into an outline means parsing an embedded CFF or
+TrueType and running its charstrings. That is a font engine, and it is not in
+scope here. A PDF page with text on it is **placed** (§39.3), which is the
+honest answer; an EPS page with text on it loses the text and says which
+procedure did it.
+
+**Images, as pictures.** An image XObject, an inline image and PostScript's
+`image` are all counted and named, and on a PDF they send the page down the
+placed route — so the pixels do arrive, as part of the page. What is not in is
+lifting one *out* as its own `Doc::Picture` node, which would want its colour
+space, its `/Decode` array and its `/SMask` honoured one at a time.
+
+**Shadings and patterns.** §D has a gradient paint and a pattern paint, so
+these could land one day. They do not now: `sh` fills the clip rather than an
+object, so there is no node to put the gradient on, and a tiling pattern is a
+content stream to be turned into a `Doc::Pattern` tile. Both are named; on a
+PDF both place the page.
+
+**Soft masks.** `/SMask` has no field on an object here. Named, and the page is
+placed.
+
+**Rasterising an EPS.** There is no placed route for an EPS, and this is the
+deliberate asymmetry in the feature. Rendering one means running PostScript,
+and the only thing on a typical Linux machine that does is Ghostscript, which
+is **AGPL** — the same licence wall `docs/THIRD-PARTY.md` describes for a CMYK
+ICC profile, and `docs/CLEAN-ROOM.md` allows MIT/BSD/Apache/ISC. Shelling out
+to it the way §32 shells out to DRAWcreator would not create that exposure, but
+it would make the feature depend on a tool most installs have not got and give
+the format a second import path that disagrees with the first. An EPS's own
+embedded preview is the one dependency-free raster there could be, and almost no
+modern EPS carries one — cairo's does not. So: named, and not taken.
+
+**Writing either format from here.** The EPS writer is §23.6's and the PDF
+writer is Qt's. Neither has anything to do with this section.
