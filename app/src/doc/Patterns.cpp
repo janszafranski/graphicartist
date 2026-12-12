@@ -255,13 +255,13 @@ QVector<Pattern> used(const Document &d)
     return out;
 }
 
-Pattern fromNodes(const QVector<Node> &nodes, const QString &name)
+Pattern fromNodes(const QVector<Node> &nodes, const QString &name, const QRectF &given)
 {
     Pattern out;
     out.name = name;
     out.category = QStringLiteral("My Patterns");
 
-    QRectF box;
+    QRectF box = given.normalized();
     QVector<QPair<QPainterPath, const Node *>> paths;
     for (const Node &n : nodes) {
         const QPainterPath local = n.path();
@@ -269,7 +269,8 @@ Pattern fromNodes(const QVector<Node> &nodes, const QString &name)
             continue;
         const QPainterPath mapped = n.t.map(local);
         paths.push_back({mapped, &n});
-        box = box.isNull() ? mapped.boundingRect() : box.united(mapped.boundingRect());
+        if (given.isNull())
+            box = box.isNull() ? mapped.boundingRect() : box.united(mapped.boundingRect());
     }
     if (paths.isEmpty() || box.width() <= 0 || box.height() <= 0) {
         // Nothing with an outline to tile. An empty tile is a paint that would

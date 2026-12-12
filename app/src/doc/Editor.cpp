@@ -4316,6 +4316,103 @@ void Editor::setOverlayVisible(OverlayKind kind, bool on)
     Q_EMIT changed();
 }
 
+void Editor::setOverlayName(OverlayKind kind, const QString &name)
+{
+    // Merged under one key: a name is typed, and an undo stack with one entry
+    // per letter is a stack you cannot get out of (§24.2). The *rect*'s row of
+    // §24.1 and not `visible`'s, because this is content somebody wrote rather
+    // than an aid they switched on.
+    apply(kind == OverlayKind::Export ? QStringLiteral("Export Name")
+                                      : QStringLiteral("Print Overlay Name"),
+          kind == OverlayKind::Export ? QStringLiteral("overlay-name-export")
+                                      : QStringLiteral("overlay-name-print"),
+          [&](Document &d, QVector<int> &) {
+              Overlay &ov = kind == OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+              ov.name = name.trimmed();
+          });
+}
+
+bool Editor::addBitmapFill(const QString &name, const QImage &pixels)
+{
+    if (name.isEmpty() || pixels.isNull())
+        return false;
+    Doc::Bitmap def;
+    def.name = name;
+    def.category = QStringLiteral("Document");
+    def.pixelSize = pixels.size();
+    def.dpi = 96;
+    apply(tr("Make Bitmap Fill"), QString(), [&](Document &d, QVector<int> &) {
+        // Content-addressed, exactly as a bitmap fill applied to an object is
+        // (§16.2): making the same fill from the same region twice stores one
+        // asset, and the second entry replaces the first by name below.
+        def.asset = Raster::storeImage(&d, pixels);
+        for (int i = 0; i < d.bitmaps.size(); ++i) {
+            if (d.bitmaps.at(i).name == def.name) {
+                d.bitmaps[i] = def;
+                return;
+            }
+        }
+        d.bitmaps.push_back(def);
+    });
+    return true;
+}
+
+void Editor::addBitmap(const Doc::Bitmap &def)
+{
+    if (def.name.isEmpty() || def.asset.isEmpty())
+        return;
+    apply(tr("Add Bitmap Fill"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.bitmaps.size(); ++i) {
+            if (d.bitmaps.at(i).name == def.name) {
+                d.bitmaps[i] = def;
+                return;
+            }
+        }
+        d.bitmaps.push_back(def);
+    });
+}
+
+void Editor::deleteBitmap(const QString &name)
+{
+    apply(tr("Delete Bitmap Fill"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.bitmaps.size(); ++i) {
+            if (d.bitmaps.at(i).name == name) {
+                d.bitmaps.remove(i);
+                return;
+            }
+        }
+    });
+}
+
+bool Editor::addPatternFromRegion(const QString &name, const QRectF &region)
+{
+    const QRectF box = region.normalized();
+    if (name.isEmpty() || box.width() <= 0 || box.height() <= 0)
+        return false;
+    QVector<Node> chosen;
+    for (int id : selectableIds()) {
+        // Touching is enough, and `hitTestRect`'s containment is not what this
+        // wants: an object the region cuts through is part of what is inside
+        // it, which is the whole point of aiming a window at a drawing.
+        if (!worldBounds(m_state.doc, id).intersects(box))
+            continue;
+        if (const Node *n = find(m_state.doc, id)) {
+            // World space, as `addPatternFromSelection` takes it and for the
+            // same reason: the tile has to look like what the region looked.
+            Node copy = *n;
+            copy.t = worldTransform(m_state.doc, id);
+            chosen.push_back(copy);
+        }
+    }
+    if (chosen.isEmpty())
+        return false;
+    const Doc::Pattern def = Patterns::fromNodes(chosen, name, box);
+    if (def.name != name || def.elements.isEmpty())
+        return false;
+    addPattern(def);
+    return true;
+}
+
 void Editor::setGridVisible(bool on)
 {
     if (m_state.doc.grid.visible == on)

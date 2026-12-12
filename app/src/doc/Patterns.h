@@ -70,8 +70,20 @@ QVector<Doc::Pattern> used(const Doc::Document &d);
  *  says so: each node contributes its outline filled when it had a fill and
  *  stroked when it had a stroke, and whatever colours it was wearing are
  *  dropped in favour of the fill's own two. The alternative — a tile that
- *  carried a palette — would have made Recolour mean nothing. */
-Doc::Pattern fromNodes(const QVector<Doc::Node> &nodes, const QString &name);
+ *  carried a palette — would have made Recolour mean nothing.
+ *
+ *  @a box is the extent that becomes the tile, in the same world space the
+ *  nodes' transforms are in — null for their combined bounds, which is what
+ *  the Swatch panel's own Add means by "tile the selection". g. 166's Make
+ *  Vector Fill passes the Export Overlay's rectangle instead, because there
+ *  the tile is the region somebody aimed and not the ink that happens to be
+ *  inside it: two shapes in the corner of a wide region tile wide, with the
+ *  paper they were given. Geometry that leaves @a box is kept rather than
+ *  clipped — `Doc::Pattern::image` draws the eight neighbouring tiles anyway,
+ *  so what goes out of one edge arrives back through the other, which is the
+ *  same seam-free construction a built-in tile relies on. */
+Doc::Pattern fromNodes(const QVector<Doc::Node> &nodes, const QString &name,
+                       const QRectF &box = QRectF());
 
 /** @a p as it should look in a gallery cell @a side pixels across: the same
  *  tile with the pitch brought down to about a third of the cell, so a cell

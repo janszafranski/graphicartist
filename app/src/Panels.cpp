@@ -987,15 +987,16 @@ void Panels::wire(const QString &panel, QWidget *body)
                 return;
             }
             if (m_swatchCategory == QLatin1String("Bitmap")) {
-                // There is no My Bitmaps to add to, and adding the fallback
-                // *colour* of a bitmap fill to My Palette — which is what
-                // falling through here would do — is a grey swatch nobody
-                // asked for. The way an image of your own becomes a fill is to
-                // place it (`Insert ▸ Picture…`) and take it out of the
-                // Document category, which is what referencing an asset by key
-                // buys (FORMATS §13.13).
-                hint(tr("Add Bitmap — place a picture on the page and it appears in the "
-                        "Document category"));
+                // Nothing to add *here*, and adding the fallback *colour* of a
+                // bitmap fill to My Palette — which is what falling through
+                // would do — is a grey swatch nobody asked for. An image of
+                // your own becomes a fill one of two ways, and both put it in
+                // the Document category this panel already shows: place it
+                // (`Insert ▸ Picture…`), or aim the Export Overlay and press
+                // Make Bitmap Fill, which is the one that makes a fill out of
+                // the drawing itself (FORMATS §13.13, §34.3).
+                hint(tr("Add Bitmap — place a picture on the page, or aim the Export Overlay "
+                        "and use Make Bitmap Fill; both appear in the Document category"));
                 return;
             }
             if (m_swatchCategory == QLatin1String("Plasma")) {

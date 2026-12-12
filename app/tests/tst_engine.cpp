@@ -613,6 +613,7 @@ private slots:
     void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
     void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
     void anOverlayIsAimedAndKeptAndCropsWhatIsPrinted();
+    void aRegionIsNamedAndBecomesAFillThatSurvivesTheSave();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
@@ -13054,6 +13055,33 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              p.name = QStringLiteral("Mine");
              e.addPattern(p);
          }},
+        // g. 166's two Make … Fill commands, over the region rather than the
+        // selection (§34.3).
+        {"addPatternFromRegion", Undoable,
+         [](Editor &e) {
+             QVERIFY(e.addPatternFromRegion(QStringLiteral("From Region"),
+                                            QRectF(0, 0, 400, 300)));
+         }},
+        {"addBitmapFill", Undoable,
+         [](Editor &e) {
+             QImage img(8, 8, QImage::Format_ARGB32);
+             img.fill(Qt::darkCyan);
+             QVERIFY(e.addBitmapFill(QStringLiteral("Region"), img));
+         }},
+        {"addBitmap", Undoable,
+         [](Editor &e) {
+             Doc::Bitmap b;
+             b.name = QStringLiteral("Mine");
+             b.asset = QStringLiteral("nosuchasset");
+             e.addBitmap(b);
+         }},
+        {"deleteBitmap", Undoable, [](Editor &e) { e.deleteBitmap(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             Doc::Bitmap b;
+             b.name = QStringLiteral("Mine");
+             b.asset = QStringLiteral("nosuchasset");
+             e.addBitmap(b);
+         }},
 
         // ---------------------------------------------- the design gallery ---
         {"placeDesign", Undoable,
@@ -13443,6 +13471,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) { e.setOverlay(Editor::OverlayKind::Export, QRectF(10, 20, 120, 80)); }},
         {"setOverlayVisible", DirtyOnly,
          [](Editor &e) { e.setOverlayVisible(Editor::OverlayKind::Print, true); }},
+        // g. 166's Export Name is in `rect`'s row and not `visible`'s: it is
+        // content somebody typed, so Ctrl+Z has to take it back (§34.3).
+        {"setOverlayName", Undoable,
+         [](Editor &e) {
+             e.setOverlayName(Editor::OverlayKind::Export, QStringLiteral("front cover"));
+         }},
         {"setGridVisible", DirtyOnly, [](Editor &e) { e.setGridVisible(true); }},
         {"setGuidesVisible", DirtyOnly, [](Editor &e) { e.setGuidesVisible(false); }},
         {"setSnap", DirtyOnly,
@@ -14379,6 +14413,122 @@ void EngineTest::anOverlayIsAimedAndKeptAndCropsWhatIsPrinted()
     QVERIFY(!fallback.isEmpty() && !fallback.first().places.isEmpty());
     QVERIFY2(fallback.first().places.first().source.isNull(),
              "an unplaced overlay cropped the sheet to nothing");
+}
+
+// g. 166, from the engine's side: the region carries a name, and it becomes a
+// fill that is still there after the save.
+//
+// The property worth most here is the *keeping*. A bitmap fill references its
+// pixels by key (§13.13) and `collectAssets()` drops a key nothing points at,
+// so a fill made from the page and not yet painted on anything is a fill the
+// next Ctrl+S throws away — and nothing on screen would say so, because the
+// Fill swatch goes on showing it until the file is reopened. My Bitmaps is the
+// reference that stops that (§34.3), and that is what the round trip below is
+// asserting rather than the JSON.
+void EngineTest::aRegionIsNamedAndBecomesAFillThatSurvivesTheSave()
+{
+    Editor e;
+    Document d = Document::blank();
+    // Two shapes: one inside the region, one well clear of it.
+    Node in = rect(60, 60, 100, 80);
+    in.id = d.takeId();
+    in.fill = Paint::solid(QColor(0x3f, 0x8e, 0xf0));
+    Node out = rect(600, 900, 60, 60);
+    out.id = d.takeId();
+    out.fill = Paint::solid(Qt::red);
+    d.pages[0].layers[0].children << in << out;
+    e.reset(d);
+
+    const QRectF region(40, 40, 400, 200);
+    e.setOverlay(Editor::OverlayKind::Export, region);
+
+    // ------------------------------------------------------------- the name ---
+    e.setOverlayName(Editor::OverlayKind::Export, QStringLiteral("  front cover  "));
+    QCOMPARE(e.doc().exportOverlay.name, QStringLiteral("front cover"));
+    const int afterName = e.undoStack()->count();
+    // Typing is merged: one entry for a name, not one per keystroke.
+    e.setOverlayName(Editor::OverlayKind::Export, QStringLiteral("front cover v2"));
+    QCOMPARE(e.undoStack()->count(), afterName);
+    QCOMPARE(e.doc().exportOverlay.name, QStringLiteral("front cover v2"));
+    // And it is the *export* overlay's: the print one carries the field and
+    // nothing wrote it.
+    QVERIFY(e.doc().printOverlay.name.isEmpty());
+
+    // -------------------------------------------------- Make Vector Fill ---
+    QVERIFY(e.addPatternFromRegion(QStringLiteral("front cover"), region));
+    QCOMPARE(e.doc().patterns.size(), 1);
+    const Doc::Pattern &tile = e.doc().patterns.first();
+    // The tile is the *region*: 400 × 200 is 2:1, and the shape inside it is
+    // 100 × 80. A tile taken from the ink would have come out 5:4.
+    QVERIFY2(qAbs(tile.tile.width() / tile.tile.height() - 2.0) < 0.01,
+             qPrintable(QStringLiteral("the tile came out %1 x %2 from a 2:1 region")
+                                .arg(tile.tile.width())
+                                .arg(tile.tile.height())));
+    // One element, from the one shape in reach: the far one is not in the tile.
+    QCOMPARE(tile.elements.size(), 1);
+
+    // A region with nothing in it makes nothing, and says so by returning
+    // false rather than putting an empty tile in the library.
+    QVERIFY(!e.addPatternFromRegion(QStringLiteral("empty"), QRectF(700, 50, 60, 60)));
+    QCOMPARE(e.doc().patterns.size(), 1);
+
+    // -------------------------------------------------- Make Bitmap Fill ---
+    PictureExport::Options o;
+    o.area = PictureExport::Area::SelectedArea;
+    o.region = region;
+    o.transparent = true;
+    const QImage pixels = PictureExport::render(e.doc(), {}, o);
+    QVERIFY(!pixels.isNull());
+    QCOMPARE(pixels.size(), QSize(400, 200)); // 96dpi: one document pixel each
+    // The paper is left out, so the fill does not carry a white block.
+    QVERIFY2(qAlpha(pixels.pixel(pixels.width() - 2, pixels.height() - 2)) == 0,
+             "a fill made from the region came out with the page behind it");
+
+    QVERIFY(e.addBitmapFill(QStringLiteral("front cover"), pixels));
+    QCOMPARE(e.doc().bitmaps.size(), 1);
+    const QString key = e.doc().bitmaps.first().asset;
+    QVERIFY(!key.isEmpty());
+    QVERIFY(e.doc().assets.contains(key));
+    QCOMPARE(e.doc().bitmaps.first().pixelSize, pixels.size());
+
+    // It is in the gallery the Swatch panel shows, which is the whole of what
+    // "in the document" buys — no new category, no second list to keep.
+    const QVector<Doc::Bitmap> gallery = Textures::inDocument(e.doc());
+    QVERIFY2(Textures::byName(gallery, QStringLiteral("front cover")),
+             "a fill made from the region is not in the Bitmap gallery");
+
+    // Making it twice from the same pixels is one asset and one entry: the
+    // store is content-addressed and the library replaces by name.
+    QVERIFY(e.addBitmapFill(QStringLiteral("front cover"), pixels));
+    QCOMPARE(e.doc().bitmaps.size(), 1);
+    QCOMPARE(e.doc().assets.size(), 1);
+
+    // ------------------------------------------- and it survives the save ---
+    Document saved = e.doc();
+    saved.collectAssets(); // what a save does first
+    QVERIFY2(saved.assets.contains(key),
+             "the library entry did not keep its pixels through collectAssets");
+
+    QString error;
+    QVector<int> sel;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(saved, {}), &back, &sel, &error), qPrintable(error));
+    QCOMPARE(back.exportOverlay.name, QStringLiteral("front cover v2"));
+    QCOMPARE(back.bitmaps.size(), 1);
+    QCOMPARE(back.bitmaps.first().asset, key);
+    QVERIFY(back.assets.contains(key));
+    QCOMPARE(back.patterns.size(), 1);
+    // The paint built from the library entry can still find its pixels after
+    // the trip, which is the thing a user would call "my fill is still there".
+    QVERIFY(!Textures::pixelsFor(back, back.bitmaps.first()).isNull());
+
+    // A document that never had either reads back with empty libraries, so an
+    // older file and a file with nothing made from it are the same file.
+    Document plain;
+    QVERIFY2(Jai::read(Jai::write(Document::blank(), {}), &plain, &sel, &error),
+             qPrintable(error));
+    QVERIFY(plain.bitmaps.isEmpty());
+    QVERIFY(plain.exportOverlay.name.isEmpty());
 }
 
 namespace {

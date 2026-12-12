@@ -1955,7 +1955,7 @@ bool Document::operator==(const Document &o) const
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
             && brushes == o.brushes && profiles == o.profiles && patterns == o.patterns
-            && designs == o.designs
+            && bitmaps == o.bitmaps && designs == o.designs
             && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
@@ -2024,6 +2024,14 @@ void Document::collectAssets()
     for (const BrushDef &b : brushes) {
         if (!b.photo.asset.isEmpty())
             live.insert(b.photo.asset);
+    }
+    // And My Bitmaps, on exactly those terms: an entry in the library is the
+    // reference that keeps its pixels, so a fill made from the Export Overlay
+    // survives the save that happens before it has been painted on anything
+    // (§34.3).
+    for (const Bitmap &b : bitmaps) {
+        if (!b.asset.isEmpty())
+            live.insert(b.asset);
     }
     for (const QString &key : assets.keys()) {
         if (!live.contains(key))

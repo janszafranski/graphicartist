@@ -157,6 +157,41 @@ public:
      *  the gesture is live — same reason as setGuidePreview. */
     bool overlayDragActive() const { return m_overlayDrag; }
 
+    /** §8's and §9's **Export overlay** selection: whether an overlay is the
+     *  selected thing, and which one.
+     *
+     *  It is held here and not in the editor's `selection()` because an
+     *  overlay is not a node — it has no id to put in that list, and
+     *  everything that reads it (align, group, delete, style) would then have
+     *  to learn about a member that is not an object. What the two have in
+     *  common is only that one of them is what the context toolbar is about,
+     *  which is why they are **exclusive**: selecting an overlay clears the
+     *  object selection and selecting an object clears the overlay. That is
+     *  what makes the delete key answerable — with both live at once, Delete
+     *  would have had to guess between hiding a region and deleting artwork. */
+    bool overlaySelected() const { return m_overlaySel; }
+    Editor::OverlayKind selectedOverlay() const { return m_overlaySelKind; }
+    /** Select @a kind, which turns it on if it was off: a selection you cannot
+     *  see is the one state this must not get into. Clears the objects. */
+    void selectOverlay(Editor::OverlayKind kind);
+    void clearOverlaySelection();
+
+    /** g. 166's Make Bitmap Fill and Make Vector Fill, over the selected
+     *  overlay's region: the area becomes a fill in the document's own library
+     *  and the active Fill swatch, so the next object drawn wears it.
+     *
+     *  Here rather than in the window because both of §8's and §9's paths into
+     *  it need it, and because the *active* swatch is the canvas's (FORMATS
+     *  §34.3). @returns false when there was nothing to make a fill out of.
+     */
+    bool makeBitmapFillFromOverlay();
+    bool makeVectorFillFromOverlay();
+
+    /** §8's Export and §9's Export button: the window's `Export ▸ Picture…`,
+     *  because a dialog belongs to the window. A seam rather than a signal for
+     *  the same reason `onHint` is one — the test sets it to count the asks. */
+    std::function<void()> onExportOverlay;
+
     /** Where a guide dragged to @a docPt should actually land, on its own axis
      *  only — a vertical guide has no y to catch on. One definition, because
      *  the window asks it for a guide coming off a ruler and the canvas asks
@@ -494,6 +529,11 @@ public:
 
 Q_SIGNALS:
     void zoomChanged(qreal zoom);
+    /** The §8 row has to swap when an overlay becomes the selected thing, and
+     *  `Editor::selectionChanged` cannot say so — the overlay is not in the
+     *  editor's selection at all. Emitted whenever `overlaySelected()` or
+     *  which overlay it is changes. */
+    void overlaySelectionChanged();
 
 protected:
     /** Only for QEvent::ShortcutOverride — see the implementation. */
@@ -678,7 +718,13 @@ private:
     int m_guideDragged = 0;
     /** §4 item 18's drag, held here until the release for the same reason the
      *  guide's is: one gesture, one undo entry, with the right text on it. */
+    /** What a fill made from the selected overlay is called: its Export Name,
+     *  or a numbered one when nobody has typed one. */
+    QString overlayFillName() const;
+
     bool m_overlayDrag = false;
+    bool m_overlaySel = false;
+    Editor::OverlayKind m_overlaySelKind = Editor::OverlayKind::Export;
     Editor::OverlayKind m_overlayKind = Editor::OverlayKind::Export;
     Handles::Kind m_overlayHandle = Handles::Kind::None;
     QRectF m_overlayLive;   // document pixels, as the drag currently has it

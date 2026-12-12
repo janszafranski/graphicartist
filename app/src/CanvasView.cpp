@@ -7,8 +7,10 @@
 #include "doc/Gallery.h"
 #include "doc/Measure.h"
 #include "doc/Shapes.h"
+#include "doc/Textures.h"
 #include "doc/TextLayout.h"
 #include "doc/Anim.h"
+#include "io/Picture.h"
 #include "render/Scene.h"
 #include "DocWidgets.h"
 
@@ -307,7 +309,28 @@ CanvasView::CanvasView(Editor *editor, QWidget *parent)
     setAcceptDrops(true); // g. 52's design dropped onto the page (FORMATS §36.2)
     setMinimumSize(320, 240); // §2.2
 
-    connect(m_editor, &Editor::changed, this, [this] { update(); });
+    connect(m_editor, &Editor::changed, this, [this] {
+        // An overlay turned off — from the toolbar, the Pointer row, the menu
+        // or an undo — stops being the selected thing. A selection nobody can
+        // see would leave §8's row up over a region that is not on the page,
+        // and Delete would then act on something invisible.
+        if (m_overlaySel) {
+            const Document &d = m_editor->doc();
+            const Overlay &ov = m_overlaySelKind == Editor::OverlayKind::Export
+                    ? d.exportOverlay
+                    : d.printOverlay;
+            if (!ov.visible)
+                clearOverlaySelection();
+        }
+        update();
+    });
+    // The two selections are exclusive, and this is the half that cannot be
+    // done at the press: an object can be selected from a panel, from Select
+    // All or from the Layers tree, none of which comes through this widget.
+    connect(m_editor, &Editor::selectionChanged, this, [this] {
+        if (m_overlaySel && !m_editor->selection().isEmpty())
+            clearOverlaySelection();
+    });
     m_stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
     m_stroke.width = 1;
     m_charFmt.family = TextLayout::defaultFamily();
@@ -780,6 +803,18 @@ QString CanvasView::objectBarSelection() const
     if (m_vp.zoom < 0.25)
         return QString();
 
+    // Ahead of the objects, because the two selections are exclusive: if an
+    // overlay is the selected thing there is nothing in `selection()` for the
+    // rows below to be about. Only the Export Overlay has a row — §8 and §9
+    // both name one and not two, and the Print Overlay's commands are the
+    // Print dialog's. It is still selectable, and Delete and Esc still mean
+    // what they mean; it just has no bar.
+    if (m_overlaySel) {
+        return m_overlaySelKind == Editor::OverlayKind::Export
+                ? QStringLiteral("Export overlay")
+                : QString();
+    }
+
     const QVector<int> &sel = m_editor->selection();
     if (sel.isEmpty())
         return QString();
@@ -805,8 +840,13 @@ QVector<QPair<QString, QRectF>> CanvasView::objectBarLayout() const
     if (!row)
         return out;
 
-    const QRectF box = Geom::mapRect(m_vp.matrix(),
-                                     worldBounds(m_editor->doc(), m_editor->selection()));
+    // §9 puts the bar under "the selection's bounding box", and for an overlay
+    // that is the region itself: it is the selected thing, and `selection()`
+    // is empty while it is.
+    const QRectF world = m_overlaySel
+            ? overlayRect(m_overlaySelKind)
+            : worldBounds(m_editor->doc(), m_editor->selection());
+    const QRectF box = Geom::mapRect(m_vp.matrix(), world);
     if (box.isNull())
         return out;
 
@@ -915,10 +955,32 @@ void CanvasView::runObjectBarCommand(const QString &label, Qt::KeyboardModifiers
         hint(QStringLiteral("Release — %1 generated step(s) are now real objects").arg(made));
         return;
     }
-    // Replicate, Spacing, and the Export overlay's three. The rows that carry
-    // them cannot be reached yet — there are no replicate groups and no export
-    // overlay in this build — so this is the honest branch rather than a dead
-    // one, and it names the section that owns the gap.
+    // g. 166's three, on the Export overlay's bar and in §8's row for the same
+    // selection — two paths into one implementation, which is what §9's own
+    // rule asks for and what the two Make … Fill commands owed when they
+    // landed (UI-SPEC §9).
+    if (label == QLatin1String("Export")) {
+        if (onExportOverlay) {
+            onExportOverlay();
+        } else {
+            // No window to open the dialog: the honest answer, not a silent
+            // no-op. Only reachable in a test that built the canvas alone.
+            hint(QStringLiteral("Export — there is no window to open the dialog"));
+        }
+        return;
+    }
+    if (label == QLatin1String("Bitmap Fill") || label == QLatin1String("Make Bitmap Fill")) {
+        makeBitmapFillFromOverlay();
+        return;
+    }
+    if (label == QLatin1String("Vector Fill") || label == QLatin1String("Make Vector Fill")) {
+        makeVectorFillFromOverlay();
+        return;
+    }
+    // Replicate and Spacing. The row that carries them cannot be reached yet —
+    // there are no replicate groups in this build — so this is the honest
+    // branch rather than a dead one, and it names the section that owns the
+    // gap.
     hint(QStringLiteral("%1 — specified in UI-SPEC §9, not implemented yet").arg(label));
 }
 
@@ -1140,6 +1202,108 @@ QRectF CanvasView::resizedBy(const QRectF &rect, Handles::Kind handle, QPointF t
     return r.normalized();
 }
 
+void CanvasView::selectOverlay(Editor::OverlayKind kind)
+{
+    // Turning it on is part of selecting it: §9's bar and §8's row are drawn
+    // about a region, and a region nobody can see is not one you are aiming.
+    m_editor->setOverlayVisible(kind, true);
+    if (!m_editor->selection().isEmpty())
+        m_editor->clearSelection();
+    if (m_overlaySel && m_overlaySelKind == kind)
+        return;
+    m_overlaySel = true;
+    m_overlaySelKind = kind;
+    update();
+    Q_EMIT overlaySelectionChanged();
+}
+
+void CanvasView::clearOverlaySelection()
+{
+    if (!m_overlaySel)
+        return;
+    m_overlaySel = false;
+    update();
+    Q_EMIT overlaySelectionChanged();
+}
+
+bool CanvasView::makeBitmapFillFromOverlay()
+{
+    if (!m_overlaySel)
+        return false;
+    const QRectF region = overlayRect(m_overlaySelKind);
+    if (region.width() < 1 || region.height() < 1)
+        return false;
+
+    PictureExport::Options o;
+    o.area = PictureExport::Area::SelectedArea;
+    o.region = region;
+    // The document's own resolution, so one document pixel is one image pixel:
+    // a fill made from the page at 1:1 is the only scale that needs no
+    // explaining, and §7.14 #8's Scale is where a different one belongs.
+    o.dpi = 96;
+    // Transparent, because the paper is not part of what was aimed at. A fill
+    // carrying the page colour would put a white block behind every shape it
+    // was painted on, and the page is the one thing the region always covers.
+    o.transparent = true;
+    const QImage pixels = PictureExport::render(m_editor->doc(), m_editor->selection(), o);
+    if (pixels.isNull())
+        return false;
+
+    const QString name = overlayFillName();
+    if (!m_editor->addBitmapFill(name, pixels))
+        return false;
+    const Doc::Bitmap *made = Textures::byName(m_editor->doc().bitmaps, name);
+    if (!made)
+        return false;
+    setFillPaint(Textures::paintFor(*made));
+    hint(tr("Make Bitmap Fill — \"%1\", %2 × %3, in the Swatch panel's Bitmap ▸ Document "
+            "and on the Fill swatch")
+                 .arg(name)
+                 .arg(pixels.width())
+                 .arg(pixels.height()));
+    return true;
+}
+
+bool CanvasView::makeVectorFillFromOverlay()
+{
+    if (!m_overlaySel)
+        return false;
+    const QRectF region = overlayRect(m_overlaySelKind);
+    const QString name = overlayFillName();
+    if (!m_editor->addPatternFromRegion(name, region)) {
+        hint(tr("Make Vector Fill — there is nothing inside the region to tile"));
+        return false;
+    }
+    const Doc::Pattern *made = nullptr;
+    for (const Doc::Pattern &p : m_editor->doc().patterns) {
+        if (p.name == name)
+            made = &p;
+    }
+    if (!made)
+        return false;
+    setFillPaint(Doc::Paint::pattern(*made));
+    hint(tr("Make Vector Fill — \"%1\", %2 element(s), in the Swatch panel's "
+            "Vector ▸ My Patterns and on the Fill swatch")
+                 .arg(name)
+                 .arg(made->elements.size()));
+    return true;
+}
+
+QString CanvasView::overlayFillName() const
+{
+    // The Export Name names the fill too: one field, because a region with a
+    // name has already been named and asking twice in a modal would be the
+    // only dialog in this feature.
+    const Document &d = m_editor->doc();
+    const Overlay &ov = m_overlaySelKind == Editor::OverlayKind::Export ? d.exportOverlay
+                                                                       : d.printOverlay;
+    if (!ov.name.isEmpty())
+        return ov.name;
+    // Numbered off the two libraries together, so the pair made from one
+    // region without naming it do not come out as one name twice.
+    return tr("Region %1").arg(d.patterns.size() + d.bitmaps.size() + 1);
+}
+
 bool CanvasView::overlayHit(QPointF screenPt, Editor::OverlayKind *kind,
                             Handles::Kind *handle) const
 {
@@ -1192,14 +1356,35 @@ void CanvasView::paintOverlays(QPainter *p)
         if (docRect.isNull())
             continue;
         const QRectF box(screenAt(docRect.topLeft()), screenAt(docRect.bottomRight()));
+        const bool chosen = m_overlaySel && m_overlaySelKind == k;
 
         p->save();
         p->setBrush(wash);
-        p->setPen(QPen(accent, 1, Qt::DashLine));
+        // Selected reads as a solid edge and filled handles, the way a
+        // selected object does; aimed-but-not-selected keeps the dashed one.
+        // The overlay was drawn with handles before anything could select it,
+        // so without this difference "selected" would be invisible.
+        p->setPen(QPen(accent, chosen ? 2 : 1, chosen ? Qt::SolidLine : Qt::DashLine));
         p->drawRect(box);
 
+        // Its Export Name, in the corner where the region starts, so the thing
+        // §8's field names can be told from the other overlay on the page.
+        const Overlay &named = k == Editor::OverlayKind::Export ? d.exportOverlay
+                                                                : d.printOverlay;
+        if (chosen && !named.name.isEmpty()) {
+            const QFontMetricsF fm(font());
+            const QRectF tab(box.left(), box.top() - fm.height() - 2,
+                             fm.horizontalAdvance(named.name) + 8, fm.height() + 2);
+            p->setPen(Qt::NoPen);
+            p->setBrush(accent);
+            p->drawRect(tab);
+            p->setPen(Tokens::colour(QStringLiteral("text-on-accent")));
+            p->drawText(tab, Qt::AlignCenter, named.name);
+            p->setBrush(wash);
+        }
+
         // The eight handles, drawn from the same function the press hits.
-        p->setBrush(Tokens::colour(QStringLiteral("handle-fill")));
+        p->setBrush(chosen ? accent : Tokens::colour(QStringLiteral("handle-fill")));
         p->setPen(QPen(accent, 1));
         static const Handles::Kind kinds[] = {Handles::Kind::NW, Handles::Kind::N,
                                               Handles::Kind::NE, Handles::Kind::E,
@@ -1676,6 +1861,11 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         Editor::OverlayKind kind = Editor::OverlayKind::Export;
         Handles::Kind handle = Handles::Kind::None;
         if (overlayHit(pos, &kind, &handle)) {
+            // The press selects it as well as starting the drag, which is how
+            // every other press on this canvas works: the thing you grabbed is
+            // the thing the context toolbar is now about (§8). Selecting it
+            // clears the objects, so Delete has one answer (§34.4).
+            selectOverlay(kind);
             m_overlayDrag = true;
             m_overlayKind = kind;
             m_overlayHandle = handle;
@@ -1683,11 +1873,17 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             m_overlayGrab = doc;
             m_drag = handle == Handles::Kind::None ? Drag::OverlayMove : Drag::OverlayScale;
             hint(kind == Editor::OverlayKind::Export
-                         ? QStringLiteral("Export Overlay — drag to aim it, handles resize")
-                         : QStringLiteral("Print Overlay — drag to aim it, handles resize"));
+                         ? QStringLiteral("Export Overlay — drag to aim it, handles resize; "
+                                          "Delete takes it off the page")
+                         : QStringLiteral("Print Overlay — drag to aim it, handles resize; "
+                                          "Delete takes it off the page"));
             update();
             return;
         }
+        // A press that missed both overlays is a press on the drawing, so the
+        // overlay stops being the selected thing — before the branches below
+        // run, because one of them is about to select an object.
+        clearOverlaySelection();
     }
 
     // §12.1: a guide is grabbed with the Pointer, ahead of selection, because
@@ -3107,6 +3303,12 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
             update();
             return;
         }
+        // Esc deselects the overlay and leaves it *on* the page: it is the
+        // key for "never mind", where Delete above is the one that acts.
+        if (m_overlaySel) {
+            clearOverlaySelection();
+            return;
+        }
         m_editor->clearSelection();
         return;
     case Qt::Key_Return:
@@ -3122,6 +3324,25 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         // whole object from under a node edit would be a nasty surprise.
         if (m_mode == Mode::NodeEdit && !m_nodeSel.isEmpty()) {
             nodeDelete();
+            return;
+        }
+        // §34.4: with an overlay selected, Delete takes the region **off the
+        // page** and keeps the rectangle — the same thing the menu item's
+        // tick does, because `visible` and `rect` are two fields for exactly
+        // this reason (§34.1). It cannot mean "delete the artwork inside it":
+        // nothing was selected, and a key that threw away a drawing because a
+        // chrome rectangle was over it would be unforgivable. It cannot mean
+        // "forget the region" either — that is the aiming, and it is the only
+        // work the feature asks of anybody.
+        if (m_overlaySel) {
+            const Editor::OverlayKind kind = m_overlaySelKind;
+            m_editor->setOverlayVisible(kind, false);
+            clearOverlaySelection();
+            hint(kind == Editor::OverlayKind::Export
+                         ? tr("Export Overlay is off the page — the region it was aimed at is "
+                              "kept; turn it back on from the Overlays control")
+                         : tr("Print Overlay is off the page — the region it was aimed at is "
+                              "kept; turn it back on from the Overlays control"));
             return;
         }
         m_editor->deleteSelection();

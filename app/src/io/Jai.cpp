@@ -1415,6 +1415,11 @@ QJsonObject documentJson(const Document &d)
             j.insert(QStringLiteral("rect"),
                      QJsonArray{ov.rect.x(), ov.rect.y(), ov.rect.width(), ov.rect.height()});
         }
+        // g. 166's Export Name, absent when nobody has typed one — so a file
+        // written by the build before the field existed and a file whose field
+        // is empty are the same file.
+        if (!ov.name.isEmpty())
+            j.insert(QStringLiteral("name"), ov.name);
         return j;
     };
     o.insert(QStringLiteral("exportOverlay"), overlayJson(d.exportOverlay));
@@ -1548,6 +1553,17 @@ QJsonObject documentJson(const Document &d)
         for (const Doc::Pattern &p : d.patterns)
             patterns.append(patternJson(p));
         o.insert(QStringLiteral("patterns"), patterns);
+    }
+    // The pixel half of that list, and this one *is* load-bearing: an entry
+    // here is what keeps an asset alive through `collectAssets()`, so a file
+    // written without it is a file whose made-from-the-page fills lost their
+    // pixels (FORMATS §34.3). The same `bitmapJson` a bitmap fill writes,
+    // because it is the same record.
+    if (!d.bitmaps.isEmpty()) {
+        QJsonArray bitmaps;
+        for (const Doc::Bitmap &b : d.bitmaps)
+            bitmaps.append(bitmapJson(b));
+        o.insert(QStringLiteral("bitmaps"), bitmaps);
     }
     // §C's My Designs. A design is a whole object, so its artwork goes through
     // the same `nodeJson` every object on a page does — which is what makes a
@@ -1719,6 +1735,7 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
             ov.rect = QRectF(r.at(0).toDouble(), r.at(1).toDouble(), r.at(2).toDouble(),
                              r.at(3).toDouble());
         }
+        ov.name = j.value(QStringLiteral("name")).toString();
         return ov;
     };
     d.exportOverlay = readOverlay("exportOverlay");
@@ -1872,6 +1889,15 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
             continue;
         p.category = QStringLiteral("My Patterns");
         d.patterns.push_back(p);
+    }
+    for (const QJsonValue &bv : o.value(QStringLiteral("bitmaps")).toArray()) {
+        const Doc::Bitmap b = bitmapFrom(bv.toObject());
+        // An entry with no asset is a library row pointing at nothing: it
+        // would show as an empty cell and paint as the fallback grey, which is
+        // worse than not being in the gallery at all.
+        if (b.name.isEmpty() || b.asset.isEmpty())
+            continue;
+        d.bitmaps.push_back(b);
     }
     for (const QJsonValue &dv : o.value(QStringLiteral("designs")).toArray()) {
         const QJsonObject dobj = dv.toObject();

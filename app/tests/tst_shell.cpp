@@ -418,6 +418,7 @@ private slots:
     void publishPdfCarriesItsProfileAndSaysWhatItCannotPromise();
     void thePreviewStudioImposesAndHandsItsSettingsOn();
     void theExportDialogMeasuresWhatItThenWrites();
+    void theExportOverlayIsSelectableAndCarriesItsRowAndBar();
 
     // The non-negotiables — §K.
     void theBlendToolDragsFromOneObjectToAnother();
@@ -8711,9 +8712,10 @@ void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
 
     // The spec's own rule about redundancy: every command on the bar is
     // reachable from a menu or from the §8 overlay for the same selection,
-    // because the bar is a shortcut and not the only path. §9 names the three
-    // that are not, and they belong to the two features behind them — the
-    // Replicate tool and the Export Overlay — neither of which is in.
+    // because the bar is a shortcut and not the only path. §9 names the ones
+    // that are not, and what is left of that list is **Replicate**: the two
+    // Make … Fill commands owed a second path and now have one, which is
+    // §8's Export overlay row (g. 166).
     QStringList elsewhere;
     std::function<void(const QVector<UiSpec::MenuItem> &)> collect =
             [&](const QVector<UiSpec::MenuItem> &items) {
@@ -8739,10 +8741,12 @@ void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
         for (const QString &label : row.buttons) {
             bool found = false;
             for (const QString &other : elsewhere) {
-                // "Export ▸ Picture…" counts for "Export": the rule is about
-                // there being a second path, not about the two spellings
-                // matching letter for letter.
-                if (other.startsWith(label, Qt::CaseInsensitive))
+                // "Export ▸ Picture…" counts for "Export" and "Make Bitmap
+                // Fill" for "Bitmap Fill": the rule is about there being a
+                // second path, not about the two spellings matching letter for
+                // letter.
+                if (other.startsWith(label, Qt::CaseInsensitive)
+                    || other.endsWith(label, Qt::CaseInsensitive))
                     found = true;
             }
             if (!found)
@@ -8751,8 +8755,7 @@ void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
     }
     unreachable.sort();
     unreachable.removeDuplicates();
-    const QStringList owed = {QStringLiteral("Bitmap Fill"), QStringLiteral("Replicate"),
-                              QStringLiteral("Vector Fill")};
+    const QStringList owed = {QStringLiteral("Replicate")};
     QVERIFY2(unreachable == owed,
              qPrintable(QStringLiteral("§9 says every command on the bar has a second path "
                                        "except [%1]; these have none: [%2]")
@@ -12457,6 +12460,163 @@ void ShellTest::theExportDialogMeasuresWhatItThenWrites()
     raster.format = PictureExport::Format::Png;
     QVERIFY(m_w->exportPictureTo(twin, raster));
     keep(twin, QStringLiteral("72-page.png"));
+}
+
+// g. 166: the Export Overlay is a thing you can **select**, and selecting it
+// is what puts §8's row and §9's bar on screen.
+//
+// The whole box turned on one question — what the delete key does to a region
+// you aimed — and the answer is asserted here rather than described: Delete
+// takes the overlay off the page, keeps the rectangle, and leaves the artwork
+// underneath alone. It can only have one answer because the two selections are
+// exclusive, which is the other thing this case measures: a click on the
+// region lets the objects go, and selecting an object lets the region go.
+void ShellTest::theExportOverlayIsSelectableAndCarriesItsRowAndBar()
+{
+    reset();
+    stopSnapping(m_w->editor());
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+
+    // Something to aim at, and something for Delete to spare.
+    const int id = drawARectangle(QRectF(140, 160, 160, 120));
+    QVERIFY(id);
+    const QRectF region(100, 120, 320, 220);
+    ed->setOverlayVisible(Editor::OverlayKind::Export, true);
+    ed->setOverlay(Editor::OverlayKind::Export, region);
+    ed->setSelection({id});
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    qApp->processEvents();
+    QVERIFY2(!canvas->overlaySelected(), "an overlay must not start out selected");
+    const int placed = ed->undoStack()->count();
+
+    // ----------------------------------- a press on the region selects it ---
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(region.center()).toPoint());
+    qApp->processEvents();
+    QVERIFY2(canvas->overlaySelected(), "a press on the overlay did not select it");
+    QCOMPARE(canvas->selectedOverlay(), Editor::OverlayKind::Export);
+    QVERIFY2(ed->selection().isEmpty(),
+             "the region and an object were selected at once, which leaves Delete guessing");
+    QVERIFY2(ed->undoStack()->count() == placed,
+             "selecting an overlay made an undo entry");
+
+    // --------------------------------------- §8's row is the region's four ---
+    const QStringList labels = m_w->contextToolbar()->controlLabels();
+    for (const QString &want : {QStringLiteral("Export Name"), QStringLiteral("Export"),
+                                QStringLiteral("Make Bitmap Fill"),
+                                QStringLiteral("Make Vector Fill")}) {
+        QVERIFY2(labels.contains(want),
+                 qPrintable(QStringLiteral("§8's Export overlay row is missing %1").arg(want)));
+    }
+
+    // ---------------------------------------------- the name is typed in ---
+    auto *field = qobject_cast<QLineEdit *>(
+            m_w->contextToolbar()->control(QStringLiteral("Export Name")));
+    QVERIFY2(field, "Export Name is a `text` control and is not on the row");
+    QVERIFY(field->text().isEmpty());
+    QTest::keyClicks(field, QStringLiteral("front/back"));
+    qApp->processEvents();
+    QCOMPARE(ed->doc().exportOverlay.name, QStringLiteral("front/back"));
+    // Ten keystrokes, one entry: a name is typed, and an undo stack with one
+    // entry per letter is a stack nobody can get out of.
+    QCOMPARE(ed->undoStack()->count(), placed + 1);
+    QCOMPARE(ed->undoStack()->undoText(), QStringLiteral("Export Name"));
+    shot(m_w, QStringLiteral("87-export-overlay-row"));
+
+    // ------------------------------------------- §9's bar, same selection ---
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Export overlay"));
+    const QRectF bar = canvas->objectBarRect();
+    QVERIFY2(!bar.isNull(), "the Export overlay has no bar");
+    const QRectF box = Geom::mapRect(canvas->viewport().matrix(), region);
+    QVERIFY2(bar.top() > box.bottom(),
+             "the bar sits under the selection, and the region is what is selected");
+    for (const QString &want : {QStringLiteral("Export"), QStringLiteral("Bitmap Fill"),
+                                QStringLiteral("Vector Fill")}) {
+        QVERIFY2(!canvas->objectBarButton(want).isNull(),
+                 qPrintable(QStringLiteral("§9's Export overlay bar is missing %1").arg(want)));
+    }
+
+    // ------------------- Export opens on the region and offers the name ---
+    const auto oldStudio = m_w->studioRunner;
+    const auto oldSave = m_w->saveChooser;
+    QRectF offered;
+    PictureExport::Area area = PictureExport::Area::Page;
+    QString suggested;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        auto *ex = qobject_cast<ExportPictureDialog *>(dlg);
+        if (!ex)
+            return false;
+        offered = ex->options().region;
+        area = ex->options().area;
+        return true; // Export, so the file name below is asked for
+    };
+    m_w->saveChooser = [&suggested](const QString &, const QString &name, const QString &) {
+        suggested = name;
+        return QString(); // and cancelled there: this case is about the name
+    };
+    auto *exportBtn = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Export")));
+    QVERIFY(exportBtn);
+    exportBtn->click();
+    qApp->processEvents();
+    m_w->studioRunner = oldStudio;
+    m_w->saveChooser = oldSave;
+    QCOMPARE(offered, region);
+    QVERIFY2(area == PictureExport::Area::SelectedArea,
+             "Export from the region's own row opened on the page instead of the region");
+    // The Export Name is the file name, through the same rule a template's
+    // name goes through — so a slash is a space and not a refusal.
+    QCOMPARE(suggested, QStringLiteral("front back.png"));
+
+    // --------------------------------- Make Vector Fill, from §8's row ---
+    auto *vector = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Make Vector Fill")));
+    QVERIFY(vector);
+    vector->click();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().patterns.size(), 1);
+    QCOMPARE(ed->doc().patterns.first().name, QStringLiteral("front/back"));
+    QVERIFY2(canvas->fillPaint().isPattern(),
+             "the fill it made is not on the Fill swatch, so nothing can be drawn with it");
+
+    // ------------------------- Make Bitmap Fill, from §9's bar this time ---
+    // The two paths are one implementation, which is §9's own rule: the bar is
+    // a shortcut and not the only way in.
+    QVERIFY(canvas->pressObjectBarButton(QStringLiteral("Bitmap Fill")));
+    qApp->processEvents();
+    QCOMPARE(ed->doc().bitmaps.size(), 1);
+    QCOMPARE(ed->doc().bitmaps.first().name, QStringLiteral("front/back"));
+    QVERIFY(ed->doc().assets.contains(ed->doc().bitmaps.first().asset));
+    QVERIFY2(canvas->fillPaint().isBitmap(), "the bitmap fill is not on the Fill swatch");
+
+    // ---------------------------- Delete takes the region off the page ---
+    const int before = ed->undoStack()->count();
+    QTest::keyClick(canvas, Qt::Key_Delete);
+    qApp->processEvents();
+    QVERIFY2(!ed->doc().exportOverlay.visible, "Delete left the overlay on the page");
+    QVERIFY2(Doc::find(ed->doc(), id),
+             "Delete took the artwork under the region, which nobody selected");
+    QCOMPARE(ed->doc().exportOverlay.rect, region); // the aiming is kept
+    QVERIFY2(ed->undoStack()->count() == before,
+             "taking the overlay off the page made an undo entry");
+    QVERIFY(!canvas->overlaySelected());
+    QVERIFY(canvas->objectBarSelection().isEmpty());
+    QVERIFY2(!m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Export Name")),
+             "the region's row stayed up after the region went");
+
+    // ------------------------- and the two selections stay exclusive ---
+    canvas->selectOverlay(Editor::OverlayKind::Export);
+    qApp->processEvents();
+    QVERIFY(canvas->overlaySelected());
+    QVERIFY2(ed->doc().exportOverlay.visible,
+             "selecting an overlay has to put it back on the page");
+    // Selected from somewhere that is not this widget — a panel, Select All —
+    // which is the half a press cannot cover.
+    ed->setSelection({id});
+    qApp->processEvents();
+    QVERIFY2(!canvas->overlaySelected(), "selecting an object left the region selected too");
+    QVERIFY2(!m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Export Name")),
+             "the region's row survived an object being selected");
 }
 
 // ------------------------------------------- §B's two drawing tools (§7.25) ---

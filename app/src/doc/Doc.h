@@ -1477,9 +1477,19 @@ struct Overlay
     bool visible = false;
     QRectF rect; // document pixels; null until it has been placed
 
+    /** g. 166's Export Name: what the region is called, and the file name the
+     *  export it feeds opens on. Empty means the document's own name, which is
+     *  what `Export ▸ Picture…` offered before there was anywhere to type one.
+     *
+     *  A label and not a path: no directory and no suffix, because the format
+     *  is chosen in the dialog and a name that carried `.png` would fight it.
+     *  Only the Export Overlay has any use for one; the Print Overlay carries
+     *  the field and nothing reads it, the same way both carry `rect`. */
+    QString name;
+
     bool operator==(const Overlay &o) const
     {
-        return visible == o.visible && rect == o.rect;
+        return visible == o.visible && rect == o.rect && name == o.name;
     }
     bool operator!=(const Overlay &o) const { return !(*this == o); }
 };
@@ -1674,6 +1684,22 @@ struct Document
      *  correctly, you just could not reach for the tile again from the panel.
      *  Carried anyway, for the same reason the others are. */
     QVector<Pattern> patterns;
+
+    /** The pixel half of that list: bitmap fills made from the drawing rather
+     *  than generated — g. 166's Make Bitmap Fill over the Export Overlay is
+     *  the one thing that makes one (FORMATS §13.13, §34.3).
+     *
+     *  Unlike `patterns` this *is* load-bearing, and for the reason My Brushes
+     *  is: a bitmap fill holds a key into `assets` and not its pixels, so an
+     *  entry here is what keeps those pixels through `collectAssets()`. A fill
+     *  made from the page and then not yet painted on anything would otherwise
+     *  be collected on the first save — the region you aimed, encoded, and
+     *  thrown away by the next Ctrl+S.
+     *
+     *  There is no new gallery category for it: `Textures::inDocument` already
+     *  answers "the images this drawing can fill with", and a fill made from
+     *  the page belongs in that answer beside the photographs on it. */
+    QVector<Bitmap> bitmaps;
 
     /** The Gallery panel's My Designs — g. 53's "store your own designs in a My
      *  Designs section if you would like to reuse them".

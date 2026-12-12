@@ -2146,6 +2146,20 @@ QWidget *MainWindow::buildCanvasArea()
 
     m_canvas->onResized = [this] { syncRulers(); };
     m_canvas->onHint = [this](const QString &text) { setHint(text); };
+    // §8's Export and §9's: the dialog belongs to the window, and this is the
+    // same `Export ▸ Picture…` the menu runs — which already opens on the
+    // overlay's region, so the row adds a path and not a second behaviour.
+    m_canvas->onExportOverlay = [this] { exportPicture(); };
+    // An overlay becoming the selected thing swaps the §8 row, and the
+    // editor's own selectionChanged cannot say so: the overlay is not in the
+    // editor's selection (CanvasView::overlaySelected).
+    connect(m_canvas, &CanvasView::overlaySelectionChanged, this, [this] {
+        const QString overlay = overlayForSelection();
+        if (overlay != m_overlay) {
+            m_overlay = overlay;
+            rebuildContextToolbar(m_tool);
+        }
+    });
     m_canvas->onPointerMoved = [this](QPoint pos) {
         syncRulers();
         if (pos.x() < 0) {
@@ -3198,8 +3212,16 @@ bool MainWindow::exportPicture()
     // overlay it is the page, which is also what the dialog opens on. The
     // overlay wins over whatever the dialog was last left showing, because it
     // is the one of the two you can see.
-    if (!d.exportOverlay.rect.isNull())
+    if (!d.exportOverlay.rect.isNull()) {
         o.region = d.exportOverlay.rect;
+        // And the dialog opens **on** that region while the overlay is on the
+        // page, rather than on whatever area was last used. An overlay that is
+        // both visible and aimed is somebody saying which part they want; the
+        // way to say "the page" again is the Overlays control's None, which
+        // takes the box off and leaves the area where it was.
+        if (d.exportOverlay.visible)
+            o.area = PictureExport::Area::SelectedArea;
+    }
     if (!o.region.isValid() || o.region.isEmpty())
         o.region = d.page()->rect();
 
@@ -3213,7 +3235,19 @@ bool MainWindow::exportPicture()
 
     const PictureExport::Options chosen = dlg.options();
     const QString suffix = PictureExport::suffix(chosen.format);
-    QString stem = QFileInfo(m_editor->path()).completeBaseName();
+    // g. 166's Export Name is the file name the chooser opens on, which is the
+    // whole of what a name on a region is for: a region you export repeatedly
+    // is one you have already named. The document's own name is the answer
+    // when nobody has typed one — what this offered before the field existed.
+    // Only when the *region* is what is being exported, because a name aimed
+    // at one rectangle has nothing to say about the whole page.
+    // Through the same rule a template's name goes through, because this is
+    // the same problem: a label somebody typed becoming a file name.
+    QString stem = chosen.area == PictureExport::Area::SelectedArea
+            ? Templates::stemFor(d.exportOverlay.name)
+            : QString();
+    if (stem.isEmpty())
+        stem = QFileInfo(m_editor->path()).completeBaseName();
     if (stem.isEmpty())
         stem = QStringLiteral("untitled");
     const QString path = saveChooser(tr("Export as Picture"),
@@ -4605,6 +4639,17 @@ void MainWindow::rebuildContextToolbar(const QString &toolId)
 
 QString MainWindow::overlayForSelection() const
 {
+    // §8's Export overlay row, ahead of the objects because the overlay
+    // selection and the object selection are exclusive (FORMATS §34.4): while
+    // a region is the selected thing there is nothing in `selection()` for the
+    // rows below to be about. The Print Overlay has no row of its own — §8
+    // names one and not two — so it leaves the row alone.
+    if (m_canvas && m_canvas->overlaySelected()) {
+        return m_canvas->selectedOverlay() == Editor::OverlayKind::Export
+                ? QStringLiteral("export-overlay")
+                : QString();
+    }
+
     const QVector<int> &sel = m_editor->selection();
     if (sel.isEmpty())
         return QString();
@@ -5001,6 +5046,29 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onClick(button("Lift Stencil"), [canvas] {
         canvas->runObjectBarCommand(QStringLiteral("Lift Stencil"));
     });
+
+    // --- §8's Export overlay row (g. 166) ---
+    // Three of the four go through `runObjectBarCommand` for the reason the
+    // Stencil row above does: §9's own rule is that the bar is a shortcut and
+    // not the only path, so the row and the bar have to be one implementation.
+    // That is also the second path the two Make … Fill commands owed when they
+    // landed (UI-SPEC §9).
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Export Name")))) {
+        const Doc::Overlay &ov = m_editor->doc().exportOverlay;
+        // Set before the connection, so opening the row on a named region does
+        // not record the name it already has as an edit.
+        field->setText(ov.name);
+        field->setPlaceholderText(tr("the drawing's name"));
+        connect(field, &QLineEdit::textEdited, this, [this](const QString &t) {
+            m_editor->setOverlayName(Editor::OverlayKind::Export, t);
+        });
+    }
+    onClick(button("Export"),
+            [canvas] { canvas->runObjectBarCommand(QStringLiteral("Export")); });
+    onClick(button("Make Bitmap Fill"),
+            [canvas] { canvas->runObjectBarCommand(QStringLiteral("Make Bitmap Fill")); });
+    onClick(button("Make Vector Fill"),
+            [canvas] { canvas->runObjectBarCommand(QStringLiteral("Make Vector Fill")); });
 
     // --- §7.13's Flood row ---
     wireFloodRow(rowTool);

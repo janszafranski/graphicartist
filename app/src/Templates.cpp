@@ -352,7 +352,7 @@ bool document(const Entry &e, Document *out, QString *error)
     return true;
 }
 
-QString fileNameFor(const QString &name)
+QString stemFor(const QString &name, const QString &fallback)
 {
     // An apostrophe is kept: "Jan's sheet" is a legal file name on every
     // platform this ships on and is what a person actually types. A slash or a
@@ -363,9 +363,12 @@ QString fileNameFor(const QString &name)
     QString base = name.trimmed();
     base.replace(illegal, QStringLiteral(" "));
     base = base.simplified();
-    if (base.isEmpty())
-        base = QStringLiteral("template");
-    return base + QStringLiteral(".jai");
+    return base.isEmpty() ? fallback : base;
+}
+
+QString fileNameFor(const QString &name)
+{
+    return stemFor(name, QStringLiteral("template")) + QStringLiteral(".jai");
 }
 
 QString save(const QString &name, const Document &d, const QString &dir, QString *error)

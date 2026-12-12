@@ -1121,11 +1121,17 @@ for the same selection**, because it is a shortcut, not the only path. Group,
 Ungroup and Enter Group are in Arrange; Lift Stencil, Release and Spacing are
 in their own §8 overlays.
 
-Three are not, and they are named here rather than left as a rule quietly
-broken: **Replicate**, **Make Bitmap Fill** and **Make Vector Fill** appear on
-the bar and nowhere else. The first belongs to the Replicate tool and the other
-two to the Export Overlay (g. 166); both are specified and neither is
-implemented, so the second path is owed when they land.
+One is not, and it is named here rather than left as a rule quietly broken:
+**Replicate** appears on the bar and nowhere else, because it belongs to the
+Replicate tool, which is not in — so the second path is owed when it lands.
+
+**Make Bitmap Fill** and **Make Vector Fill** were on that list until the
+Export Overlay became selectable: they are now also on §8's Export overlay row
+for the same selection, wired to one implementation and not two (FORMATS §34.3
+and FORMATS §34.4). The spelling differs between the two places the spec puts them — the
+bar says `Bitmap Fill` where the row says `Make Bitmap Fill`, which is the
+spec's own wording kept rather than tidied — and the rule is about there being
+a second path, not about the two labels matching letter for letter.
 
 ---
 

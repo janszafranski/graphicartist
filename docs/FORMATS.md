@@ -4556,6 +4556,108 @@ same order, because `PrintOptionsForm` indexes one straight into the other —
 `setHasSelection` disables `Current Selection` by its enum value. A value
 inserted in the middle would renumber every range in every saved job.
 
+### 34.3 A region has a name, and the name is also a file name and a fill
+
+g. 166 puts four controls on a selected Export Overlay — Export Name, Export,
+Make Bitmap Fill, Make Vector Fill — and the first of them is a third field on
+the record:
+
+```json
+"exportOverlay": { "visible": true, "rect": [120, 80, 400, 300], "name": "front cover" }
+```
+
+Absent when nobody has typed one, so a file written before the field existed
+and a file whose field is empty are the same file. It is a **label**, with no
+directory and no suffix: the format is chosen in the export dialog, and a name
+carrying `.png` would be fighting it. The Print Overlay carries the field for
+the same reason it carries `rect` — they are one record — and nothing reads it.
+
+The name is in `rect`'s row of §24.1's table and not `visible`'s: it is
+content somebody wrote, so Ctrl+Z has to take it back. It is **merged** under
+one key (§24.2), because a name is typed and a stack with one entry per letter
+is a stack nobody can get out of.
+
+Two places read it. `Export ▸ Picture…` opens its file chooser on it, through
+`Templates::stemFor` — the same rule a template's name becomes a file name by,
+so `front/back` is offered as `front back.png` rather than refused at the
+prompt — and only when the area being exported **is** the region, since a name
+aimed at one rectangle has nothing to say about the whole page. And the two
+Make … Fill commands name what they make after it.
+
+Those two are the same command in two media, and they land in two different
+places for the reason §§13.11–13.13 already give:
+
+| Command | Makes | Lands in |
+| --- | --- | --- |
+| Make Vector Fill | a `Doc::Pattern` of every object the region touches | `Document::patterns` — My Patterns |
+| Make Bitmap Fill | the region rendered at 96 dpi, transparent | `Document::bitmaps` — and `assets` |
+
+`Document::bitmaps` is new and is the one load-bearing part of this. A bitmap
+fill holds a *key* into `assets` (§13.13) and `collectAssets()` drops a key
+nothing points at, so a fill made from the page and not yet painted on anything
+is a fill the next Ctrl+S throws away — invisibly, because the Fill swatch goes
+on showing it until the file is reopened. An entry in My Bitmaps is the
+reference that keeps the pixels, on exactly the terms a bitmap fill in My
+Styles and a photo brush in My Brushes are kept on (§30.10). There is no new
+gallery category for it: `Textures::inDocument` already answers "the images
+this drawing can fill with", and a fill made from the page belongs in that
+answer beside the photographs on it.
+
+Three decisions inside the pair:
+
+- The **region is the tile**, not the ink inside it. Two shapes in the corner
+  of a wide rectangle tile wide, with the paper they were given, because the
+  rectangle is the thing somebody aimed and the empty paper in it is part of
+  the rhythm they aimed at. Geometry that leaves the region is kept rather than
+  clipped — `Doc::Pattern::image` draws the eight neighbouring tiles anyway, so
+  what goes out of one edge arrives back through the other.
+- The bitmap is rendered **transparent**. The page is the one thing a region
+  always covers, so a fill carrying the paper would put a white block behind
+  every shape it was painted on.
+- Both land on the **active Fill swatch** as well as in the library, so the
+  next object drawn wears what you just made. Neither touches the drawing: the
+  overlay selection is exclusive, so there is nothing selected to apply a fill
+  to, and a command that silently repainted the artwork it was made from would
+  be unforgivable.
+
+### 34.4 Selecting a region, and what Delete does to it
+
+An overlay is painted as chrome and was deliberately not selectable, which is
+what §8's **Export overlay** row and §9's bar for the same selection had to
+answer first: a row swaps on a selection type, and there was no selection to
+swap on.
+
+It is held on the canvas (`CanvasView::overlaySelected`) and **not** in
+`Editor::selection()`. An overlay is not a node: it has no id to put in that
+list, and everything that reads it — align, group, delete, every styling edit —
+would have to learn about a member that is not an object. What the two have in
+common is only that one of them is what the context toolbar is about.
+
+So they are **exclusive**. Selecting a region lets the objects go and selecting
+an object lets the region go, which is what makes the delete key answerable at
+all:
+
+| Key | With a region selected |
+| --- | --- |
+| `Delete` | the overlay comes **off the page**; the rectangle is kept |
+| `Esc` | the region is deselected and stays on the page |
+
+Delete cannot mean "delete the artwork inside it" — nothing was selected, and a
+key that threw away a drawing because a chrome rectangle was over it is the
+worst bug this feature could have. It cannot mean "forget the region" either:
+that is the aiming, and the aiming is the only work the feature asks of
+anybody. What is left is the same thing the menu item's tick does, and
+`visible` and `rect` being two fields (§34.1) is what makes it expressible.
+
+Two states are closed off rather than left to be discovered. Selecting an
+overlay turns it **on**, because a selection nobody can see is the one state
+this must not reach; and an overlay turned off from anywhere — the toolbar, the
+Pointer row, the arrow menu, an undo — stops being selected, so the row cannot
+stay up over a region that is not on the page. Only the Export Overlay has a
+row: §8 and §9 name one and not two, and the Print Overlay's commands are the
+Print dialog's. It is still selectable, and Delete and Esc still mean what they
+mean; it just has no bar.
+
 ---
 
 ## 35. Pressure profiles

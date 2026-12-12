@@ -960,6 +960,33 @@ public:
      *  the same row of FORMATS §24.1's table as the grid and the guides
      *  switch, and dirty for the same reason: it is written to the file. */
     void setOverlayVisible(OverlayKind kind, bool on);
+    /** g. 166's Export Name. In `rect`'s row of §24.1's table and not
+     *  `visible`'s — it is something somebody typed and would expect Ctrl+Z to
+     *  take back — and merged under one key, so typing a name is one entry and
+     *  not one per keystroke (§24.2). */
+    void setOverlayName(OverlayKind kind, const QString &name);
+
+    /** g. 166's Make Bitmap Fill: @a pixels enter the asset store and a
+     *  library entry named @a name holds the key, so the fill survives the
+     *  save before it has been painted on anything (FORMATS §34.3). One undo
+     *  entry; false when there are no pixels to store.
+     *
+     *  The pixels are handed in rather than rendered here, because this layer
+     *  has no renderer: the region on screen is `PictureExport::render`'s
+     *  answer and the caller already holds it. */
+    bool addBitmapFill(const QString &name, const QImage &pixels);
+    /** The library entry itself, for the reader and for a caller that already
+     *  has an asset in hand. Replaces an entry of the same name, the way
+     *  `addPattern` does. */
+    void addBitmap(const Doc::Bitmap &def);
+    void deleteBitmap(const QString &name);
+
+    /** g. 166's Make Vector Fill: every object the rectangle @a region touches
+     *  becomes a tile in My Patterns under @a name. The *region* is the tile
+     *  and not the objects' own bounds — it is the thing somebody aimed, and
+     *  the empty paper they left inside it is part of the rhythm they aimed
+     *  at. @returns false when nothing in reach has an outline to tile. */
+    bool addPatternFromRegion(const QString &name, const QRectF &region);
 
     /** Drawing aids and measurement: saved in the file, so each one marks the
      *  document dirty (touch()), but none of them is an edit to the artwork and

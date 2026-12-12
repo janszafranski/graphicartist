@@ -458,8 +458,13 @@ QVector<Bitmap> inDocument(const Document &d)
         mine.rotation = 0;
         out.push_back(mine);
     };
-    // Bitmap fills first, because a fill already in the drawing is the thing
-    // somebody most often wants a second copy of.
+    // My Bitmaps first: a fill somebody *made* is the one they came looking
+    // for, and unlike the two sources below it is in the gallery whether or
+    // not anything in the drawing is wearing it yet (§34.3).
+    for (const Bitmap &b : d.bitmaps)
+        note(b);
+    // Then bitmap fills in the drawing, because a fill already on the page is
+    // the next thing somebody most often wants a second copy of.
     const auto fill = [&note](const Paint &p) {
         if (p.isBitmap())
             note(p.bmp);
