@@ -25,7 +25,7 @@ Two ways, and they coexist:
 | | |
 | --- | --- |
 | **`.deb`** | `sudo apt install ./graphicartist_2.612-01_amd64.deb`. Qt 6 comes from your distribution, so `apt` resolves it and refuses the install outright if it cannot — rather than leaving you with a command that exits without opening a window. Debian 13 (trixie), Ubuntu 25.04 and later, and anything else with Qt 6.8 or newer. |
-| **AppImage** | `chmod +x just-a-graphicartist-2.612-01-x86_64.AppImage` and run it. Qt is inside, so there is nothing to install and nothing to resolve. Needs glibc 2.41 or newer — that is Debian 13, Ubuntu 25.04, Fedora 42 or later. On an older distribution, use the `.deb` or build from source. |
+| **AppImage** | `chmod +x just-a-graphicartist-2.612-01-x86_64.AppImage` and run it. Qt is inside, so there is nothing to install and nothing to resolve. Needs glibc 2.41 or newer — that is Debian 13, Ubuntu 25.04, Fedora 42 or later. On an older distribution, use the `.deb` or build from source. It does expect the graphics and font libraries any desktop already has (GL, fontconfig, freetype, harfbuzz, X11); those are deliberately *not* carried, because the GL ones have to match your GPU driver. |
 
 Both put the same menu entry, the same icon and the same `.jai` file type in
 place, under the same name (`graphicartist`) as `install.sh` uses — so a

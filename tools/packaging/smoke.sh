@@ -191,12 +191,29 @@ appimage)
         log "did not run bare, as expected — $(grep -o 'error while loading shared libraries: [^:]*' "$WORK/bare.log" | head -1)"
         # The set any desktop Linux already has. Named one by one rather than
         # pulled in by installing a desktop environment, so the floor this
-        # AppImage actually sits on is written down.
+        # AppImage actually sits on is written down — and read off `ldd` of
+        # the binary and every bundled plugin rather than guessed at.
+        #
+        # None of these is an omission linuxdeploy should have fixed:
+        #
+        #   * libgl1, libegl1, libopengl0 — the GL dispatch libraries, which
+        #     have to be the ones matching the machine's GPU driver. Bundling
+        #     them is how an AppImage breaks on somebody else's hardware.
+        #   * libharfbuzz0b, libfontconfig1, libfreetype6 — text shaping and
+        #     font enumeration, coupled to each other and to the system's font
+        #     configuration. On the AppImage excludelist for that reason.
+        #   * libice6, libsm6 — X11 session management, pulled in by Qt's xcb
+        #     platform plugin.
+        #   * libcom-err2 — a transitive dependency of the Kerberos libraries
+        #     Qt's network stack links, and blacklisted from bundling (the
+        #     build log says so out loud while deploying the AppDir).
         log "installing the graphical base an AppImage is entitled to assume"
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends \
-            libfontconfig1 libfreetype6 libglib2.0-0t64 libgl1 \
-            libx11-6 libxcb1 libxkbcommon0 libdbus-1-3 \
+            libfontconfig1 libfreetype6 libharfbuzz0b libglib2.0-0t64 \
+            libgl1 libegl1 libopengl0 \
+            libx11-6 libxcb1 libxkbcommon0 libice6 libsm6 \
+            libdbus-1-3 libcom-err2 \
             fonts-dejavu-core >"$WORK/base.log" 2>&1 \
             || { tail -20 "$WORK/base.log" >&2; fail "could not install the graphical base"; }
         pass "installed"
