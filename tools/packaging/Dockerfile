@@ -25,8 +25,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # DEB generator calls it to read this binary's actual dependencies off the ELF
 # instead of being handed a list somebody maintains by hand.
 #
-# The last two are not linked and so are invisible to that reading, and both
-# are needed anyway:
+# The last three are not linked and so are invisible to that reading, and all
+# of them are needed anyway:
 #
 #   * qt6-image-formats-plugins — TIFF export and WebP import go through
 #     QImage::save/load, which finds its codec as a plugin at run time
@@ -34,6 +34,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 #     moment a drawing is exported, which is exactly the class of failure
 #     this packaging is meant to stop. It is a Depends on the `.deb` as well
 #     (app/CMakeLists.txt), and bundled into the AppImage by linuxdeploy.
+#   * qt6-svg-plugins — the SVG icon engine and image-format plugin, which
+#     Debian keeps out of libqt6svg6. Two things need it: the application's
+#     own window icon is a QIcon built from an .svg and is silently null
+#     without it (app/src/main.cpp), and linuxdeploy-plugin-qt's `svg` module
+#     refuses to run at all when iconengines/libqsvgicon.so is not on disk —
+#     so without this line the AppImage does not get built, which is how it
+#     was found.
 #   * qt6-wayland — the Wayland platform plugin, so the AppImage runs on a
 #     Wayland session natively instead of through XWayland.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -50,6 +57,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         qt6-image-formats-plugins \
         qt6-pdf-dev \
         qt6-svg-dev \
+        qt6-svg-plugins \
         qt6-wayland \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*

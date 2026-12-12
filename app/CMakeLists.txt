@@ -390,7 +390,7 @@ set(CPACK_DEBIAN_PACKAGE_PRIORITY optional)
 # without the Qt 6 runtime must be refused by `apt`/`dpkg` at install time
 # rather than discovered by a window that never opens.
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-# Three things shlibdeps cannot find, because none of them is linked:
+# Four things shlibdeps cannot find, because none of them is linked:
 #
 #   * desktop-file-utils and shared-mime-info — not libraries at all. Their
 #     dpkg triggers rebuild the desktop and MIME caches after the files above
@@ -401,8 +401,20 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 #     binary's ELF. A missing one is not a package that will not install, it
 #     is an Export dialog that offers TIFF and then writes nothing — so it is
 #     a Depends and not a Recommends.
+#   * qt6-svg-plugins — the same trap one layer in. Linking Qt6::Svg gets us
+#     QSvgRenderer, which is what draws the 268 icons (src/IconLoader.cpp),
+#     and shlibdeps does see that. What it cannot see is that
+#     QApplication::setWindowIcon is handed a QIcon built from an .svg
+#     (src/main.cpp), and QIcon reaches SVG through the icon-engine plugin,
+#     not through the library. Without this package that QIcon is silently
+#     null: the application runs, draws every toolbar icon correctly, and has
+#     no icon of its own in the taskbar — the precise symptom install.sh's
+#     comment about a mismatched desktop-file stem warns about, arrived at by
+#     a different route. Measured, not assumed: with the package absent,
+#     QIcon("x.svg").pixmap(64,64).isNull() is true and QImageReader does not
+#     list svg at all.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "desktop-file-utils, shared-mime-info, qt6-image-formats-plugins")
+    "desktop-file-utils, shared-mime-info, qt6-image-formats-plugins, qt6-svg-plugins")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "fonts-dejavu-core")
 # docs/FORMATS.md §32: a DrawPlus drawing is converted by DRAWcreator's
 # `drawcreator` and imported as SVG. Suggests and not Depends — the entry

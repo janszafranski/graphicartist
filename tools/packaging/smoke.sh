@@ -142,14 +142,19 @@ deb)
         || fail "the MIME database does not know .jai"
     pass "mimeinfo.cache and globs2 both updated"
 
-    # dlopened, so no dependency reading could have found it. TIFF export and
-    # WebP import are a plugin scan at run time (app/src/io/Picture.cpp).
-    log "the run-time image codecs came with it"
-    for p in libqtiff.so libqwebp.so; do
-        [ -e "/usr/lib/x86_64-linux-gnu/qt6/plugins/imageformats/$p" ] \
-            || fail "$p is missing — TIFF/WebP would fail at export time, not install time"
+    # All dlopened, so no dependency reading off the ELF could have found any
+    # of them, and every one fails quietly rather than at install time.
+    log "the run-time plugins came with it"
+    for p in imageformats/libqtiff.so \
+             imageformats/libqwebp.so \
+             imageformats/libqsvg.so \
+             iconengines/libqsvgicon.so; do
+        [ -e "/usr/lib/x86_64-linux-gnu/qt6/plugins/$p" ] || case "$p" in
+            *tiff*|*webp*) fail "$p is missing — TIFF/WebP would fail at export time, not install time" ;;
+            *svg*)         fail "$p is missing — the window would open with no icon of its own" ;;
+        esac
     done
-    pass "libqtiff.so and libqwebp.so installed"
+    pass "the TIFF, WebP and SVG codecs and the SVG icon engine are all installed"
 
     assert_runs "the .deb" graphicartist
 
@@ -215,6 +220,15 @@ appimage)
              usr/share/applications/graphicartist.desktop; do
         [ -e "$WORK/squashfs-root/$f" ] || fail "$f is not in the AppImage"
     done
+    # The same four dlopened plugins the `.deb` has to declare as a dependency
+    # are ones this artifact has to carry itself, for the same reasons and
+    # with the same silent failures. linuxdeploy chooses where under usr/ they
+    # land, so they are searched for rather than named by path.
+    for p in libqtiff.so libqwebp.so libqsvg.so libqsvgicon.so; do
+        find "$WORK/squashfs-root/usr" -name "$p" | grep -q . \
+            || fail "$p is not bundled — it is dlopened, so nothing else would have caught it"
+    done
+    pass "the TIFF, WebP and SVG codecs and the SVG icon engine are all bundled"
     # LGPL-3.0 §4 wants the libraries replaceable. They are separate shared
     # objects in an extractable image, which is what makes that true here.
     pass "LGPL-3.0 text, THIRD-PARTY.md, the font notice and the entry are all inside"
