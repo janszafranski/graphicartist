@@ -5252,12 +5252,31 @@ void ShellTest::theFillToolAimsAGradientOnTheCanvas()
 void ShellTest::theFloodToolClicksAnAreaAndItsRowDrivesTheClick()
 {
     reset();
+    Editor *ed = m_w->editor();
+    // Snapping off, like the neighbouring drag cases, and for a sharper reason
+    // here: a shape drag snaps its two corners *independently*
+    // (`Drag::Create`), so nothing preserves the drag's extent and a bar's
+    // thickness is whatever the two snapped edges leave. The sub-grid is
+    // `grid.spacing 18.898 / divisions 5` = 3.7796 document pixels, so the
+    // bars below came out 3.78, 7.56, 11.34 and 3.78 instead of 8 — each one
+    // quantised to its own multiple of the sub-grid.
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
     // The guide's noughts-and-crosses case (g. 39): four bars that cross, so
     // nothing here is a closed shape and nothing can be filled by clicking it.
-    for (const QRectF &bar : {QRectF(80, 100, 240, 8), QRectF(80, 250, 240, 8),
-                              QRectF(100, 60, 8, 240), QRectF(300, 60, 8, 240)})
+    //
+    // Two samples thick, not one. Feature Size below is 8, and Feature Size is
+    // "the smallest gap that can still stop the flood getting out"
+    // (`Flood.h`) — so an 8-pixel bar is exactly one sample of ink and has no
+    // margin at all. Straddling two sample rows it is half-covered in each,
+    // and half of this fill over white reads 96 against a Tolerance-35 limit
+    // of 89: it holds by three units, or fails outright once `drag`'s rounding
+    // to whole screen pixels takes a little off. At 16 the bar always fills at
+    // least one row outright, which is 192 against the same 89 at any zoom.
+    // JAN-534: this case went red on main when JAN-480's taller chrome changed
+    // `fitPage()`'s zoom, and two of the four bars stopped registering.
+    for (const QRectF &bar : {QRectF(80, 100, 240, 16), QRectF(80, 250, 240, 16),
+                              QRectF(100, 60, 16, 240), QRectF(300, 60, 16, 240)})
         QVERIFY(drawARectangle(bar));
-    Editor *ed = m_w->editor();
     CanvasView *canvas = m_w->canvas();
     const int bars = Doc::allIds(ed->doc()).size();
 
