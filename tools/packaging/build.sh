@@ -35,11 +35,32 @@ cmake -S /src/app -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release
 # compile the whole of APP_SOURCES each, so building all three is three times
 # the work for two binaries that are never packaged. `tests` asks for them,
 # and tools/package.sh --with-tests is how you ask.
-log "compile"
+#
+# Two compilers, and `nproc` does not come into it — the same rule and the same
+# number as tools/run-app.sh, for the same reason. This used to read
+# `--parallel "$(nproc)"`, which is eight here, and being inside a container did
+# not make that cheaper: the limit on the machine running the container is its
+# memory, one cc1plus translation unit was measured at 998 MB, and eight of them
+# is 8 GB on a box with 16 GB that somebody is also using (JAN-376, JAN-521).
+#
+# `nproc` is also the wrong question to ask from in here. A caller capping the
+# container with `docker run --cpus=2` does not move it: `--cpus` is a CFS
+# quota, so `nproc` still reports every host core and this still started eight
+# compilers — they merely shared two cores' worth of time, at unchanged RSS.
+# Measured 2026-12-13: `docker run --rm --cpus=2 debian:trixie nproc` → 8.
+# `--cpuset-cpus=0,1` does move it, to 2, because `nproc` reads the affinity
+# mask — but `getconf _NPROCESSORS_ONLN` still says 8 under that same cpuset,
+# so no amount of capping from outside is a substitute for saying the number.
+#
+# Anyone who knows better says so through CMAKE_BUILD_PARALLEL_LEVEL, which is
+# what cmake itself reads and what tools/package.sh passes through from the
+# host. A build machine with nothing else running sets it high and is right to.
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+log "compile — at -j$JOBS"
 if [ "$WANT_TESTS" = 1 ]; then
-    cmake --build /build --parallel "$(nproc)"
+    cmake --build /build --parallel "$JOBS"
 else
-    cmake --build /build --parallel "$(nproc)" --target graphicartist
+    cmake --build /build --parallel "$JOBS" --target graphicartist
 fi
 
 # The version on the tin, checked before anything is wrapped around it: the
