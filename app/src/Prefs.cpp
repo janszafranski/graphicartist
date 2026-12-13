@@ -61,10 +61,12 @@ bool boolOr(const QJsonObject &o, const QString &key, bool fallback)
 bool Settings::operator==(const Settings &o) const
 {
     return units == o.units && theme == o.theme && recentLimit == o.recentLimit
-            && showStartScreen == o.showStartScreen && autosave == o.autosave
+            && showStartScreen == o.showStartScreen
+            && restoreLastSession == o.restoreLastSession && autosave == o.autosave
             && autosaveMinutes == o.autosaveMinutes && snap == o.snap
             && pressure == o.pressure && qFuzzyCompare(pressureGamma, o.pressureGamma)
-            && qFuzzyCompare(pressureRange, o.pressureRange) && undoLimit == o.undoLimit
+            && qFuzzyCompare(pressureRange, o.pressureRange) && tilt == o.tilt
+            && undoLimit == o.undoLimit
             && cullOffscreen == o.cullOffscreen && qFuzzyCompare(uiScale, o.uiScale)
             && highContrast == o.highContrast;
 }
@@ -88,6 +90,7 @@ QByteArray write(const Settings &s)
     o.insert(QStringLiteral("theme"), s.theme);
     o.insert(QStringLiteral("recentLimit"), s.recentLimit);
     o.insert(QStringLiteral("showStartScreen"), s.showStartScreen);
+    o.insert(QStringLiteral("restoreLastSession"), s.restoreLastSession);
 
     o.insert(QStringLiteral("autosave"), s.autosave);
     o.insert(QStringLiteral("autosaveMinutes"), s.autosaveMinutes);
@@ -104,6 +107,7 @@ QByteArray write(const Settings &s)
     o.insert(QStringLiteral("pressure"), pressureName(s.pressure));
     o.insert(QStringLiteral("pressureGamma"), s.pressureGamma);
     o.insert(QStringLiteral("pressureRange"), s.pressureRange);
+    o.insert(QStringLiteral("tilt"), s.tilt);
 
     o.insert(QStringLiteral("undoLimit"), s.undoLimit);
     o.insert(QStringLiteral("cullOffscreen"), s.cullOffscreen);
@@ -131,6 +135,8 @@ Settings read(const QByteArray &json, QStringList *fixed)
     s.theme = o.value(QStringLiteral("theme")).toString(s.theme);
     s.recentLimit = clamped(o, QStringLiteral("recentLimit"), s.recentLimit, 0, 50, fixed);
     s.showStartScreen = boolOr(o, QStringLiteral("showStartScreen"), s.showStartScreen);
+    s.restoreLastSession =
+            boolOr(o, QStringLiteral("restoreLastSession"), s.restoreLastSession);
 
     s.autosave = boolOr(o, QStringLiteral("autosave"), s.autosave);
     s.autosaveMinutes =
@@ -148,6 +154,7 @@ Settings read(const QByteArray &json, QStringList *fixed)
     s.pressure = pressureFromName(o.value(QStringLiteral("pressure")).toString(), s.pressure);
     s.pressureGamma = clamped(o, QStringLiteral("pressureGamma"), s.pressureGamma, qreal(0.2),
                               qreal(5.0), fixed);
+    s.tilt = o.value(QStringLiteral("tilt")).toBool(s.tilt);
     s.pressureRange = clamped(o, QStringLiteral("pressureRange"), s.pressureRange, qreal(1.0),
                               qreal(8.0), fixed);
 
@@ -202,6 +209,13 @@ qreal widthFactor(const Settings &s, qreal pressure)
     // without a tablet, and the lightest and heaviest touch are the same
     // factor either side of it.
     return std::pow(range, 2 * t - 1);
+}
+
+qreal tiltFactor(const Settings &s, qreal tilt)
+{
+    if (!s.tilt)
+        return 1.0;
+    return 1.0 + 0.5 * qBound(qreal(0), tilt, qreal(1));
 }
 
 } // namespace Prefs

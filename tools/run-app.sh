@@ -13,10 +13,15 @@
 # a window position and so cannot answer the question those cases ask (JAN-269).
 # Those three open a window for a moment; nothing else here does.
 #
-# Two environment variables, both for the build:
+# Four environment variables, all of them for the build:
 #
-#   CMAKE_BUILD_PARALLEL_LEVEL=2     how many compilers at once (default 4)
+#   CMAKE_BUILD_PARALLEL_LEVEL=1     how many compilers at once (default 2)
 #   GRAPHICARTIST_BUILD_LOCK_WAIT=0  do not queue behind another build; exit 75
+#   PAPERCLIP_BUILD_LOCK=<path>      the machine-wide build lock to queue on
+#   PAPERCLIP_BUILD_TMPDIR=DIR       where the compiler's intermediates go
+#
+# And one set for us, by a caller that already holds that lock:
+# PAPERCLIP_BUILD_LOCK_HELD=1, which stops us queueing behind ourselves.
 #
 set -euo pipefail
 
@@ -48,9 +53,25 @@ esac
 # second run rewriting them mid-compile is the same class of fault. It is
 # released before the application, the test suite or the screenshot run starts —
 # those are long, and they do not write to app/build.
+#
+# One lock for the machine, not one per checkout and not one per repository.
+# Give every run its own worktree (JAN-340) and each one gets its own app/build,
+# so two ninjas can no longer write one build directory — but nothing then stops
+# four of them compiling at once, and that is the other half of what this lock is
+# for. A per-tree `app/build.lock` goes quiet at exactly that moment: four
+# worktrees are four inodes, and on JAN-381 all four acquired "the" lock
+# immediately and compiled together.
+#
+# `$(git rev-parse --git-common-dir)/graphicartist-build.lock` did serialize this
+# repository's worktrees, but the limit it is rationing is this machine's memory,
+# not this build tree: a compile here and a PAGEdesigner compile cost the same
+# RAM and have to queue behind each other. So the lock is /var/tmp, outside
+# every worktree and every repository, and it is the same path the capacity
+# skill's guarded-build.sh takes (JAN-384) — a build started either way queues
+# behind a build started the other way.
 # ---------------------------------------------------------------------------
-lock_file=app/build.lock
-lock_info=app/build.lock.info
+lock_file=${PAPERCLIP_BUILD_LOCK:-/var/tmp/paperclip-build.lock}
+lock_info="$lock_file.info"
 lock_wait=${GRAPHICARTIST_BUILD_LOCK_WAIT-1800}
 lock_held=0
 
@@ -74,7 +95,17 @@ lock_holder() {
     printf '%s — %dm%02ds ago' "$info" $((age / 60)) $((age % 60))
 }
 
+# A caller that already holds this lock must not queue behind itself. The lock
+# is machine-wide now, so `guarded-build.sh --cmd tools/run-app.sh --check` is
+# the obvious thing for an agent to type, and it would hang: the child's own
+# `exec 9>` opens a second description of the same file, the parent still holds
+# the first, and flock blocks for the full 1800s before exiting 75. The holder
+# says so in the environment instead.
 take_build_lock() {
+    if [[ ${PAPERCLIP_BUILD_LOCK_HELD-} == 1 ]]; then
+        echo "build lock $lock_file is already held by our caller; not taking it again." >&2
+        return 0
+    fi
     exec 9>"$lock_file"
     if ! flock -n 9; then
         echo "build lock $lock_file is held by $(lock_holder)" >&2
@@ -115,15 +146,56 @@ trap lock_cleanup EXIT
 # `cmake --build` with no -j runs one compiler per core — eight cc1plus on Qt
 # translation units at -O2 -g here, which peaked at 2.2G and got the whole
 # build SIGTERMed by systemd-oomd on a 15G machine with its zram swap already
-# 60% full. Four fits. Anyone who knows better can say so through
-# CMAKE_BUILD_PARALLEL_LEVEL, which is also what cmake itself reads.
+# 60% full.
+#
+# Two, not four, and `nproc` does not come into it. This box is memory-bound,
+# not CPU-bound: one cc1plus translation unit was measured at 998 MB, and the
+# machine budget is ~7.4 GB shared by every agent run, the server and Postgres
+# (JAN-376). Cores you cannot feed are not throughput. Anyone who knows better
+# can still say so through CMAKE_BUILD_PARALLEL_LEVEL, which is also what cmake
+# itself reads.
 # ---------------------------------------------------------------------------
-jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-}
-if [[ -z $jobs ]]; then
-    cpus=$(nproc 2>/dev/null) || cpus=4
-    jobs=$(( cpus < 4 ? cpus : 4 ))
-fi
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-2}
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
+
+# ---------------------------------------------------------------------------
+# Intermediates that outlive the run, for the same reason the lock lives
+# outside the tree: the default TMPDIR is run-scoped and the build is not.
+#
+# In a Paperclip agent run TMPDIR points inside the run's scratch directory,
+# which Paperclip deletes when the run ends. A build here is routinely started
+# detached and takes longer than that, so gcc writes an assembler intermediate
+# into TMPDIR, the run ends, the directory goes, and `as` then fails to read a
+# file that is no longer there. What surfaces is
+#
+#   FAILED: .../MainWindowObjects.cpp.o
+#   /tmp/paperclip-run-jan-308-af212218-188-TtRdws/ccduw50m.s: Assembler messages:
+#   Error: can't open .../ccduw50m.s for reading: No such file or directory
+#
+# naming a source file with nothing wrong with it and no line number, because
+# the fault is not in the code. Do not go looking for it there (JAN-308/399).
+#
+# /var/tmp, not /tmp, and not merely for the lifetime: /tmp here is a 7.8 GB
+# tmpfs, so intermediates written to it sit in the same RAM the -j cap above
+# exists to protect. /var/tmp is on disk with ~186 GB free.
+#
+# Set unconditionally, including when the capacity skill's guarded-build.sh
+# already exported it to us: both default to this same directory, so there is
+# nothing to detect and no second value to pick between.
+# ---------------------------------------------------------------------------
+build_tmp=${PAPERCLIP_BUILD_TMPDIR:-/var/tmp/paperclip-build-tmp}
+if ! mkdir -p "$build_tmp"; then
+    echo "cannot create build tmpdir $build_tmp" >&2
+    echo "Refusing to compile into a TMPDIR that is deleted at run end." >&2
+    echo "Point PAPERCLIP_BUILD_TMPDIR somewhere writable and durable." >&2
+    exit 1
+fi
+export TMPDIR="$build_tmp" TMP="$build_tmp" TEMP="$build_tmp"
+
+# Run-end deletion was also what cleaned up after a killed compile. The
+# directory is durable now, so prune it here instead. A day is far longer than
+# any build on this machine, so this never takes a live build's files.
+find "$build_tmp" -maxdepth 1 -type f -mtime +1 -delete 2>/dev/null || true
 
 mem_read() {
     mem_avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
@@ -166,7 +238,7 @@ memory_advice() {
     echo "Memory now: $(mem_summary). This build ran with -j$jobs." >&2
     echo "To take oomd out of the loop, use fewer compilers or a cgroup it will" >&2
     echo "not choose:" >&2
-    echo "    CMAKE_BUILD_PARALLEL_LEVEL=2 tools/run-app.sh ..." >&2
+    echo "    CMAKE_BUILD_PARALLEL_LEVEL=1 tools/run-app.sh ..." >&2
     echo "    systemd-run --user --scope -p MemoryHigh=6G -p ManagedOOMPreference=avoid \\" >&2
     echo "        tools/run-app.sh ..." >&2
     echo "(systemd-run needs XDG_RUNTIME_DIR and the session bus — see" >&2
@@ -175,7 +247,7 @@ memory_advice() {
 
 # oomd aims at a cgroup, not at a process, so when it fires the signal arrives
 # here as well as at ninja. Without a trap bash dies without running the EXIT
-# trap, which leaves app/build.lock.info naming a process that no longer
+# trap, which leaves the lock's .info file naming a process that no longer
 # exists — and leaves the run with no record of what killed it.
 on_signal() { # on_signal <name> <number>
     trap - "$1"
@@ -240,6 +312,12 @@ node tools/check-brand.mjs >/dev/null
 # offscreen, an unrouted one wedges the whole suite instead of failing a case.
 node tools/check-undo-coverage.mjs >/dev/null
 node tools/check-dialog-seams.mjs >/dev/null
+# Chapter A's keyboard box: a key specified in docs/UI-SPEC.md §3.1 or §5.1 and
+# bound by nothing fails here, and so does one bound in app/src/Shortcuts.cpp
+# that no table in the spec asks for. It also compares §4's toolbar tips
+# against the keys the menu items behind them carry, which is where two claims
+# about one key had already drifted apart.
+node tools/check-shortcut-parity.mjs >/dev/null
 # A widget class with no rule is drawn by the platform style, and a rule for a
 # glyph with no image draws nothing at all.
 node tools/check-qss-coverage.mjs >/dev/null

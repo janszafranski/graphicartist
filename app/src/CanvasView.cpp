@@ -4,12 +4,24 @@
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "doc/Brushes.h"
+#include "doc/Gallery.h"
+#include "doc/Measure.h"
 #include "doc/Shapes.h"
+#include "doc/Textures.h"
 #include "doc/TextLayout.h"
 #include "doc/Anim.h"
+#include "io/Picture.h"
 #include "render/Scene.h"
+#include "DocWidgets.h"
 
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileInfo>
+#include <QMimeData>
 #include <QHash>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -24,6 +36,10 @@
 using namespace Doc;
 
 namespace {
+
+/** Declared here and defined with §B's two tools below: the connection-point
+ *  overlay is painted long before the tools that read it are implemented. */
+QVector<int> portableIds(const Document &d);
 
 int tk(const char *name)
 {
@@ -80,6 +96,108 @@ void Ruler::setCursor(int pos)
     update();
 }
 
+void Ruler::setOrigin(qreal docAtZero)
+{
+    if (qFuzzyCompare(m_origin + 1, docAtZero + 1))
+        return;
+    m_origin = docAtZero;
+    update();
+}
+
+void Ruler::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(e);
+        return;
+    }
+    m_pulling = true;
+    if (onGuideDrag)
+        onGuideDrag(e->globalPosition().toPoint(), e->modifiers(), false);
+}
+
+void Ruler::mouseMoveEvent(QMouseEvent *e)
+{
+    if (!m_pulling) {
+        QWidget::mouseMoveEvent(e);
+        return;
+    }
+    if (onGuideDrag)
+        onGuideDrag(e->globalPosition().toPoint(), e->modifiers(), false);
+}
+
+void Ruler::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (!m_pulling) {
+        QWidget::mouseReleaseEvent(e);
+        return;
+    }
+    m_pulling = false;
+    if (onGuideDrag)
+        onGuideDrag(e->globalPosition().toPoint(), e->modifiers(), true);
+}
+
+void Ruler::contextMenuEvent(QContextMenuEvent *e)
+{
+    if (!onContextMenu) {
+        QWidget::contextMenuEvent(e);
+        return;
+    }
+    onContextMenu(e->globalPos());
+    e->accept();
+}
+
+// ------------------------------------------------------------ corner box ---
+
+RulerCorner::RulerCorner(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("rulerCorner"));
+    setCursor(Qt::SizeAllCursor);
+}
+
+void RulerCorner::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(e);
+        return;
+    }
+    m_dragging = true;
+    m_last = e->globalPosition().toPoint();
+}
+
+void RulerCorner::mouseMoveEvent(QMouseEvent *e)
+{
+    if (!m_dragging) {
+        QWidget::mouseMoveEvent(e);
+        return;
+    }
+    const QPoint now = e->globalPosition().toPoint();
+    // The step since the last move rather than the distance from the press:
+    // the window turns it into a document offset at the zoom it is showing,
+    // and a zoom that changed mid-drag would make an absolute delta wrong for
+    // every pixel of it that had already been applied.
+    if (onDrag && now != m_last)
+        onDrag(now - m_last);
+    m_last = now;
+}
+
+void RulerCorner::mouseReleaseEvent(QMouseEvent *e)
+{
+    m_dragging = false;
+    QWidget::mouseReleaseEvent(e);
+}
+
+void RulerCorner::mouseDoubleClickEvent(QMouseEvent *e)
+{
+    if (e->button() != Qt::LeftButton) {
+        QWidget::mouseDoubleClickEvent(e);
+        return;
+    }
+    m_dragging = false;
+    if (onReset)
+        onReset();
+}
+
 void Ruler::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
@@ -121,11 +239,15 @@ void Ruler::paintEvent(QPaintEvent *)
     const QColor text = Tokens::colour(QStringLiteral("text-muted"));
     p.setFont(Tokens::uiFont(tk("type-micro-size")));
 
+    // Measured from the origin (§12.1), which is the page's top-left until
+    // somebody moves it. The page band above is not, because moving the origin
+    // moves what the numbers say and nothing else.
     const qreal firstUnit =
-            std::floor(Geom::toUnit(m_doc0, m_unit) * m_scale / step) * step;
+            std::floor(Geom::toUnit(m_doc0 - m_origin, m_unit) * m_scale / step) * step;
     for (int i = 0;; ++i) {
         const qreal unitValue = firstUnit + i * step;
-        const qreal pos = (Geom::fromUnit(unitValue / m_scale, m_unit) - m_doc0) * m_zoom;
+        const qreal pos =
+                (Geom::fromUnit(unitValue / m_scale, m_unit) + m_origin - m_doc0) * m_zoom;
         if (pos > length + majorPx)
             break;
         if (i > 4000)
@@ -169,11 +291,16 @@ void Ruler::paintEvent(QPaintEvent *)
             p.drawLine(QPointF(0, pos), QPointF(thickness, pos));
     }
 
-    p.setPen(QPen(Tokens::colour(QStringLiteral("border")), 1));
-    if (horizontal)
-        p.drawLine(QPointF(0, thickness - half), QPointF(length, thickness - half));
-    else
-        p.drawLine(QPointF(thickness - half, 0), QPointF(thickness - half, length));
+    // No closing line on the canvas-facing edge. It was `--border`, measured
+    // #575757 under a #727272 ruler on the installed build, and it is the
+    // darker row JAN-509's item 3 removes — the ruler is a chrome bar (item 4)
+    // and this was a line drawn on one.
+    //
+    // Nothing replaces it and nothing has to: what is under the ruler is the
+    // pasteboard, which keeps its own ink (DESIGN-TOKENS §3.10) and is nowhere
+    // near the chrome's rungs — measured #43474b against the bars' grey, a
+    // separation this line was adding nothing to. The page band above keeps
+    // `--surface-raised`; that is the one part of a ruler meant to stand out.
 }
 
 // ------------------------------------------------------------- canvasview ---
@@ -185,9 +312,31 @@ CanvasView::CanvasView(Editor *editor, QWidget *parent)
     setObjectName(QStringLiteral("canvas"));
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    setAcceptDrops(true); // g. 52's design dropped onto the page (FORMATS §36.2)
     setMinimumSize(320, 240); // §2.2
 
-    connect(m_editor, &Editor::changed, this, [this] { update(); });
+    connect(m_editor, &Editor::changed, this, [this] {
+        // An overlay turned off — from the toolbar, the Pointer row, the menu
+        // or an undo — stops being the selected thing. A selection nobody can
+        // see would leave §8's row up over a region that is not on the page,
+        // and Delete would then act on something invisible.
+        if (m_overlaySel) {
+            const Document &d = m_editor->doc();
+            const Overlay &ov = m_overlaySelKind == Editor::OverlayKind::Export
+                    ? d.exportOverlay
+                    : d.printOverlay;
+            if (!ov.visible)
+                clearOverlaySelection();
+        }
+        update();
+    });
+    // The two selections are exclusive, and this is the half that cannot be
+    // done at the press: an object can be selected from a panel, from Select
+    // All or from the Layers tree, none of which comes through this widget.
+    connect(m_editor, &Editor::selectionChanged, this, [this] {
+        if (m_overlaySel && !m_editor->selection().isEmpty())
+            clearOverlaySelection();
+    });
     m_stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
     m_stroke.width = 1;
     m_charFmt.family = TextLayout::defaultFamily();
@@ -254,6 +403,9 @@ void CanvasView::setTool(const QString &toolId)
     m_toolId = toolId;
     m_shapeId.clear();
     m_drag = Drag::None;
+    // A dimension line waiting for its third point belongs to the tool that
+    // armed it. Left behind, the next click under another tool would commit it.
+    m_dimArmed = false;
     m_nodeSel.clear(); // node selection belongs to the node tool, not to the object
 
     static const QHash<QString, Mode> direct = {
@@ -268,6 +420,7 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("pen"), Mode::Pen},
         {QStringLiteral("b-spline"), Mode::Pen},
         {QStringLiteral("fill"), Mode::Fill},
+        {QStringLiteral("flood"), Mode::Flood},
         {QStringLiteral("colour-picker"), Mode::Picker},
         {QStringLiteral("artistic-text"), Mode::Text},
         {QStringLiteral("frame-text"), Mode::Text},
@@ -275,6 +428,8 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("crop"), Mode::Crop},
         {QStringLiteral("presentation-camera"), Mode::Camera},
         {QStringLiteral("blend"), Mode::Blend},
+        {QStringLiteral("dimension"), Mode::Dimension},
+        {QStringLiteral("connector"), Mode::Connector},
     };
 
     if (direct.contains(toolId)) {
@@ -295,6 +450,7 @@ void CanvasView::setTool(const QString &toolId)
         break;
     case Mode::Zoom:
     case Mode::Picker:
+    case Mode::Flood:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Shape:
@@ -306,6 +462,8 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Crop:
     case Mode::Camera:
     case Mode::Blend:
+    case Mode::Dimension:
+    case Mode::Connector:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Text:
@@ -431,13 +589,32 @@ qreal CanvasView::penPressure() const
     return m_pressureCount > 0 ? m_pressureSum / m_pressureCount : qreal(-1);
 }
 
+void CanvasView::setPenTilt(qreal tilt)
+{
+    m_tiltSum += qBound(qreal(0), tilt, qreal(1));
+    ++m_tiltCount;
+}
+
+qreal CanvasView::penTilt() const
+{
+    return m_tiltCount > 0 ? m_tiltSum / m_tiltCount : qreal(-1);
+}
+
 void CanvasView::tabletEvent(QTabletEvent *e)
 {
     // Record and hand on. Not accepted, so Qt synthesises the mouse events
     // this widget already handles — one drawing path rather than a second one
-    // for pens, which is the whole reason this function is three lines.
-    if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove)
+    // for pens, which is the whole reason this function is short.
+    if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove) {
         setPenPressure(e->pressure());
+        // Qt reports the two tilt axes in degrees from vertical, ±60. What the
+        // stroke wants is one number for how far over the pen is leaning, so
+        // the two are combined and normalised — and a device that reports
+        // neither axis therefore reports 0 rather than nothing, which is why
+        // `tilt` is a preference and not an automatic input.
+        const qreal lean = std::hypot(qreal(e->xTilt()), qreal(e->yTilt()));
+        setPenTilt(qBound(qreal(0), lean / 60.0, qreal(1)));
+    }
     e->ignore();
 }
 
@@ -499,6 +676,7 @@ void CanvasView::setZoom(qreal z)
 void CanvasView::zoomBy(qreal factor, QPointF screenAnchor)
 {
     const qreal before = m_vp.zoom;
+    m_autoFit = AutoFit::None;
     m_vp.zoomAt(m_vp.zoom * factor, screenAnchor);
     if (!qFuzzyCompare(before, m_vp.zoom))
         Q_EMIT zoomChanged(m_vp.zoom);
@@ -514,6 +692,7 @@ void CanvasView::fitPage()
         return;
     m_vp.fitRect(page->rect(), size(), 28);
     m_fitPending = false;
+    m_autoFit = AutoFit::Page;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
@@ -528,6 +707,7 @@ void CanvasView::fitWidth()
     m_vp.zoom = qBound(Viewport::kMinZoom, (width() - 56) / page->width, Viewport::kMaxZoom);
     m_vp.origin = QPointF(page->rect().center().x() - width() / (2 * m_vp.zoom), m_vp.origin.y());
     m_fitPending = false;
+    m_autoFit = AutoFit::Width;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
@@ -543,6 +723,9 @@ void CanvasView::fitSelection()
     }
     m_vp.fitRect(box, size(), 48);
     m_fitPending = false;
+    // Not an AutoFit: "fit this selection" is an answer about one object, and
+    // re-deriving it from a later resize would re-frame a view somebody chose.
+    m_autoFit = AutoFit::None;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();
@@ -608,6 +791,9 @@ void CanvasView::paintEvent(QPaintEvent *)
     }
 
     paintSlideCameras(&p); // 9 — chrome
+    // §4 item 18, chrome for the same reason the slide cameras are: an export
+    // region must never end up inside the picture it is aiming.
+    paintOverlays(&p);      // 9 — chrome
     paintTextFurniture(&p); // 9 — chrome, so it never reaches an export
     paintObjectBar(&p);     // 9 — chrome
     paintToolOverlay(&p); // 9
@@ -622,6 +808,18 @@ QString CanvasView::objectBarSelection() const
         return QString();
     if (m_vp.zoom < 0.25)
         return QString();
+
+    // Ahead of the objects, because the two selections are exclusive: if an
+    // overlay is the selected thing there is nothing in `selection()` for the
+    // rows below to be about. Only the Export Overlay has a row — §8 and §9
+    // both name one and not two, and the Print Overlay's commands are the
+    // Print dialog's. It is still selectable, and Delete and Esc still mean
+    // what they mean; it just has no bar.
+    if (m_overlaySel) {
+        return m_overlaySelKind == Editor::OverlayKind::Export
+                ? QStringLiteral("Export overlay")
+                : QString();
+    }
 
     const QVector<int> &sel = m_editor->selection();
     if (sel.isEmpty())
@@ -648,8 +846,13 @@ QVector<QPair<QString, QRectF>> CanvasView::objectBarLayout() const
     if (!row)
         return out;
 
-    const QRectF box = Geom::mapRect(m_vp.matrix(),
-                                     worldBounds(m_editor->doc(), m_editor->selection()));
+    // §9 puts the bar under "the selection's bounding box", and for an overlay
+    // that is the region itself: it is the selected thing, and `selection()`
+    // is empty while it is.
+    const QRectF world = m_overlaySel
+            ? overlayRect(m_overlaySelKind)
+            : worldBounds(m_editor->doc(), m_editor->selection());
+    const QRectF box = Geom::mapRect(m_vp.matrix(), world);
     if (box.isNull())
         return out;
 
@@ -758,10 +961,32 @@ void CanvasView::runObjectBarCommand(const QString &label, Qt::KeyboardModifiers
         hint(QStringLiteral("Release — %1 generated step(s) are now real objects").arg(made));
         return;
     }
-    // Replicate, Spacing, and the Export overlay's three. The rows that carry
-    // them cannot be reached yet — there are no replicate groups and no export
-    // overlay in this build — so this is the honest branch rather than a dead
-    // one, and it names the section that owns the gap.
+    // g. 166's three, on the Export overlay's bar and in §8's row for the same
+    // selection — two paths into one implementation, which is what §9's own
+    // rule asks for and what the two Make … Fill commands owed when they
+    // landed (UI-SPEC §9).
+    if (label == QLatin1String("Export")) {
+        if (onExportOverlay) {
+            onExportOverlay();
+        } else {
+            // No window to open the dialog: the honest answer, not a silent
+            // no-op. Only reachable in a test that built the canvas alone.
+            hint(QStringLiteral("Export — there is no window to open the dialog"));
+        }
+        return;
+    }
+    if (label == QLatin1String("Bitmap Fill") || label == QLatin1String("Make Bitmap Fill")) {
+        makeBitmapFillFromOverlay();
+        return;
+    }
+    if (label == QLatin1String("Vector Fill") || label == QLatin1String("Make Vector Fill")) {
+        makeVectorFillFromOverlay();
+        return;
+    }
+    // Replicate and Spacing. The row that carries them cannot be reached yet —
+    // there are no replicate groups in this build — so this is the honest
+    // branch rather than a dead one, and it names the section that owns the
+    // gap.
     hint(QStringLiteral("%1 — specified in UI-SPEC §9, not implemented yet").arg(label));
 }
 
@@ -795,14 +1020,29 @@ void CanvasView::paintObjectBar(QPainter *p)
 void CanvasView::paintFurniture(QPainter *p)
 {
     const qreal half = hairline(p);
-    p->fillRect(rect(), Tokens::colour(QStringLiteral("pasteboard")));
+    // Beyond the pasteboard there is nothing, and it is drawn as nothing.
+    p->fillRect(rect(), Tokens::colour(QStringLiteral("surface-sunken")));
 
     const Page *page = m_editor->doc().page();
     if (!page)
         return;
     const QRectF pageR(screenAt(QPointF(0, 0)), screenAt(QPointF(page->width, page->height)));
 
-    // §12.2: the page sits on the pasteboard and casts a soft shadow.
+    // §12.2: the pasteboard is a **band** around the page — half the page size
+    // in every direction — and not the whole viewport. The edge is the point:
+    // it is what makes it a pasteboard somebody can park an object on rather
+    // than a background colour, and with no edge there was no way to tell the
+    // area you can work in from the empty space past it. `View ▸ Pasteboard`
+    // takes the board away and leaves the page standing on the sunken tone; it
+    // does not hide what is parked out there, because the item toggles the
+    // pasteboard and not the objects on it.
+    if (m_pasteboard) {
+        const QRectF board = pageR.adjusted(-pageR.width() / 2, -pageR.height() / 2,
+                                            pageR.width() / 2, pageR.height() / 2);
+        p->fillRect(board, Tokens::colour(QStringLiteral("pasteboard")));
+    }
+
+    // The page sits on the pasteboard and casts a soft shadow.
     p->setPen(Qt::NoPen);
     for (int i = 4; i >= 1; --i) {
         QColor c(0, 0, 0);
@@ -876,16 +1116,324 @@ void CanvasView::paintGuides(QPainter *p)
     if (!page)
         return;
     const qreal half = hairline(p);
-    p->setPen(QPen(Tokens::colour(QStringLiteral("guide")), 1));
-    for (const Guide &g : page->guides) {
-        if (g.vertical) {
-            const qreal x = screenAt(QPointF(g.at, 0)).x() + half;
+    const QColor colour = Tokens::colour(QStringLiteral("guide"));
+    const auto line = [this, p, half](bool vertical, qreal at) {
+        if (vertical) {
+            const qreal x = screenAt(QPointF(at, 0)).x() + half;
             p->drawLine(QPointF(x, 0), QPointF(x, height()));
         } else {
-            const qreal y = screenAt(QPointF(0, g.at)).y() + half;
+            const qreal y = screenAt(QPointF(0, at)).y() + half;
             p->drawLine(QPointF(0, y), QPointF(width(), y));
         }
+    };
+
+    p->setPen(QPen(colour, 1));
+    for (const Guide &g : page->guides) {
+        // The guide being dragged is drawn by the preview below and not here,
+        // so it is in one place on screen rather than two: the document still
+        // holds it where it was, and will until the drag is let go.
+        if (g.id == m_guideDragged)
+            continue;
+        line(g.vertical, g.at);
     }
+
+    if (m_guidePreview) {
+        p->setPen(QPen(colour, 1, Qt::DashLine));
+        line(m_guidePreviewVertical, m_guidePreviewAt);
+    }
+}
+
+void CanvasView::setShowPasteboard(bool on)
+{
+    if (m_pasteboard == on)
+        return;
+    m_pasteboard = on;
+    update();
+}
+
+void CanvasView::setGuidePreview(bool active, bool vertical, qreal at, int existing)
+{
+    m_guidePreview = active;
+    m_guidePreviewVertical = vertical;
+    m_guidePreviewAt = at;
+    m_guideDragged = active ? existing : 0;
+    update();
+}
+
+// --------------------------------------------------- overlays (§4 #18) ---
+
+QRectF CanvasView::overlayRect(Editor::OverlayKind kind) const
+{
+    const Document &d = m_editor->doc();
+    const Overlay &ov = kind == Editor::OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+    if (!ov.rect.isNull())
+        return ov.rect;
+    // Never placed: the page is the first answer, because an overlay that
+    // appeared as a dot in the corner is a control nobody can find.
+    const Page *page = d.page();
+    return page ? QRectF(0, 0, page->width, page->height) : QRectF();
+}
+
+QPointF CanvasView::overlayHandlePos(const QRectF &r, Handles::Kind k)
+{
+    switch (k) {
+    case Handles::Kind::NW: return r.topLeft();
+    case Handles::Kind::N:  return QPointF(r.center().x(), r.top());
+    case Handles::Kind::NE: return r.topRight();
+    case Handles::Kind::E:  return QPointF(r.right(), r.center().y());
+    case Handles::Kind::SE: return r.bottomRight();
+    case Handles::Kind::S:  return QPointF(r.center().x(), r.bottom());
+    case Handles::Kind::SW: return r.bottomLeft();
+    case Handles::Kind::W:  return QPointF(r.left(), r.center().y());
+    default: return QPointF();
+    }
+}
+
+QRectF CanvasView::resizedBy(const QRectF &rect, Handles::Kind handle, QPointF to)
+{
+    QRectF r = rect;
+    switch (handle) {
+    case Handles::Kind::NW: r.setTopLeft(to); break;
+    case Handles::Kind::N:  r.setTop(to.y()); break;
+    case Handles::Kind::NE: r.setTopRight(to); break;
+    case Handles::Kind::E:  r.setRight(to.x()); break;
+    case Handles::Kind::SE: r.setBottomRight(to); break;
+    case Handles::Kind::S:  r.setBottom(to.y()); break;
+    case Handles::Kind::SW: r.setBottomLeft(to); break;
+    case Handles::Kind::W:  r.setLeft(to.x()); break;
+    default: break;
+    }
+    // Dragging an edge past its opposite flips the rectangle rather than
+    // collapsing it, which is what every other box on this canvas does.
+    return r.normalized();
+}
+
+void CanvasView::selectOverlay(Editor::OverlayKind kind)
+{
+    // Turning it on is part of selecting it: §9's bar and §8's row are drawn
+    // about a region, and a region nobody can see is not one you are aiming.
+    m_editor->setOverlayVisible(kind, true);
+    if (!m_editor->selection().isEmpty())
+        m_editor->clearSelection();
+    if (m_overlaySel && m_overlaySelKind == kind)
+        return;
+    m_overlaySel = true;
+    m_overlaySelKind = kind;
+    update();
+    Q_EMIT overlaySelectionChanged();
+}
+
+void CanvasView::clearOverlaySelection()
+{
+    if (!m_overlaySel)
+        return;
+    m_overlaySel = false;
+    update();
+    Q_EMIT overlaySelectionChanged();
+}
+
+bool CanvasView::makeBitmapFillFromOverlay()
+{
+    if (!m_overlaySel)
+        return false;
+    const QRectF region = overlayRect(m_overlaySelKind);
+    if (region.width() < 1 || region.height() < 1)
+        return false;
+
+    PictureExport::Options o;
+    o.area = PictureExport::Area::SelectedArea;
+    o.region = region;
+    // The document's own resolution, so one document pixel is one image pixel:
+    // a fill made from the page at 1:1 is the only scale that needs no
+    // explaining, and §7.14 #8's Scale is where a different one belongs.
+    o.dpi = 96;
+    // Transparent, because the paper is not part of what was aimed at. A fill
+    // carrying the page colour would put a white block behind every shape it
+    // was painted on, and the page is the one thing the region always covers.
+    o.transparent = true;
+    const QImage pixels = PictureExport::render(m_editor->doc(), m_editor->selection(), o);
+    if (pixels.isNull())
+        return false;
+
+    const QString name = overlayFillName();
+    if (!m_editor->addBitmapFill(name, pixels))
+        return false;
+    const Doc::Bitmap *made = Textures::byName(m_editor->doc().bitmaps, name);
+    if (!made)
+        return false;
+    setFillPaint(Textures::paintFor(*made));
+    hint(tr("Make Bitmap Fill — \"%1\", %2 × %3, in the Swatch panel's Bitmap ▸ Document "
+            "and on the Fill swatch")
+                 .arg(name)
+                 .arg(pixels.width())
+                 .arg(pixels.height()));
+    return true;
+}
+
+bool CanvasView::makeVectorFillFromOverlay()
+{
+    if (!m_overlaySel)
+        return false;
+    const QRectF region = overlayRect(m_overlaySelKind);
+    const QString name = overlayFillName();
+    if (!m_editor->addPatternFromRegion(name, region)) {
+        hint(tr("Make Vector Fill — there is nothing inside the region to tile"));
+        return false;
+    }
+    const Doc::Pattern *made = nullptr;
+    for (const Doc::Pattern &p : m_editor->doc().patterns) {
+        if (p.name == name)
+            made = &p;
+    }
+    if (!made)
+        return false;
+    setFillPaint(Doc::Paint::pattern(*made));
+    hint(tr("Make Vector Fill — \"%1\", %2 element(s), in the Swatch panel's "
+            "Vector ▸ My Patterns and on the Fill swatch")
+                 .arg(name)
+                 .arg(made->elements.size()));
+    return true;
+}
+
+QString CanvasView::overlayFillName() const
+{
+    // The Export Name names the fill too: one field, because a region with a
+    // name has already been named and asking twice in a modal would be the
+    // only dialog in this feature.
+    const Document &d = m_editor->doc();
+    const Overlay &ov = m_overlaySelKind == Editor::OverlayKind::Export ? d.exportOverlay
+                                                                       : d.printOverlay;
+    if (!ov.name.isEmpty())
+        return ov.name;
+    // Numbered off the two libraries together, so the pair made from one
+    // region without naming it do not come out as one name twice.
+    return tr("Region %1").arg(d.patterns.size() + d.bitmaps.size() + 1);
+}
+
+bool CanvasView::overlayHit(QPointF screenPt, Editor::OverlayKind *kind,
+                            Handles::Kind *handle) const
+{
+    const Document &d = m_editor->doc();
+    // Export first: the arrow calls it "the one people use", so when both are
+    // on and overlapping it is the one a press picks up.
+    const Editor::OverlayKind order[] = {Editor::OverlayKind::Export, Editor::OverlayKind::Print};
+    for (Editor::OverlayKind k : order) {
+        const Overlay &ov = k == Editor::OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+        if (!ov.visible)
+            continue;
+        const QRectF box(screenAt(overlayRect(k).topLeft()), screenAt(overlayRect(k).bottomRight()));
+        static const Handles::Kind kinds[] = {Handles::Kind::NW, Handles::Kind::N,
+                                              Handles::Kind::NE, Handles::Kind::E,
+                                              Handles::Kind::SE, Handles::Kind::S,
+                                              Handles::Kind::SW, Handles::Kind::W};
+        for (Handles::Kind h : kinds) {
+            const QPointF c = overlayHandlePos(box, h);
+            // §12.4's 7px squares, grabbed the way everything else on the
+            // canvas is.
+            if (qAbs(c.x() - screenPt.x()) <= Handles::kHandle / 2.0 + 1
+                && qAbs(c.y() - screenPt.y()) <= Handles::kHandle / 2.0 + 1) {
+                *kind = k;
+                *handle = h;
+                return true;
+            }
+        }
+        if (box.contains(screenPt)) {
+            *kind = k;
+            *handle = Handles::Kind::None; // the middle: a move
+            return true;
+        }
+    }
+    return false;
+}
+
+void CanvasView::paintOverlays(QPainter *p)
+{
+    const Document &d = m_editor->doc();
+    const QColor accent = Tokens::colour(QStringLiteral("accent"));
+    QColor wash = accent;
+    wash.setAlphaF(0.10f);
+
+    const Editor::OverlayKind order[] = {Editor::OverlayKind::Print, Editor::OverlayKind::Export};
+    for (Editor::OverlayKind k : order) {
+        const Overlay &ov = k == Editor::OverlayKind::Export ? d.exportOverlay : d.printOverlay;
+        if (!ov.visible)
+            continue;
+        const QRectF docRect = m_overlayDrag && m_overlayKind == k ? m_overlayLive : overlayRect(k);
+        if (docRect.isNull())
+            continue;
+        const QRectF box(screenAt(docRect.topLeft()), screenAt(docRect.bottomRight()));
+        const bool chosen = m_overlaySel && m_overlaySelKind == k;
+
+        p->save();
+        p->setBrush(wash);
+        // Selected reads as a solid edge and filled handles, the way a
+        // selected object does; aimed-but-not-selected keeps the dashed one.
+        // The overlay was drawn with handles before anything could select it,
+        // so without this difference "selected" would be invisible.
+        p->setPen(QPen(accent, chosen ? 2 : 1, chosen ? Qt::SolidLine : Qt::DashLine));
+        p->drawRect(box);
+
+        // Its Export Name, in the corner where the region starts, so the thing
+        // §8's field names can be told from the other overlay on the page.
+        const Overlay &named = k == Editor::OverlayKind::Export ? d.exportOverlay
+                                                                : d.printOverlay;
+        if (chosen && !named.name.isEmpty()) {
+            const QFontMetricsF fm(font());
+            const QRectF tab(box.left(), box.top() - fm.height() - 2,
+                             fm.horizontalAdvance(named.name) + 8, fm.height() + 2);
+            p->setPen(Qt::NoPen);
+            p->setBrush(accent);
+            p->drawRect(tab);
+            p->setPen(Tokens::colour(QStringLiteral("text-on-accent")));
+            p->drawText(tab, Qt::AlignCenter, named.name);
+            p->setBrush(wash);
+        }
+
+        // The eight handles, drawn from the same function the press hits.
+        p->setBrush(chosen ? accent : Tokens::colour(QStringLiteral("handle-fill")));
+        p->setPen(QPen(accent, 1));
+        static const Handles::Kind kinds[] = {Handles::Kind::NW, Handles::Kind::N,
+                                              Handles::Kind::NE, Handles::Kind::E,
+                                              Handles::Kind::SE, Handles::Kind::S,
+                                              Handles::Kind::SW, Handles::Kind::W};
+        const qreal h = Handles::kHandle;
+        for (Handles::Kind kind : kinds) {
+            const QPointF c = overlayHandlePos(box, kind);
+            p->drawRect(QRectF(c.x() - h / 2, c.y() - h / 2, h, h));
+        }
+        p->restore();
+    }
+}
+
+qreal CanvasView::snapGuide(bool vertical, QPointF docPt, bool suspended) const
+{
+    const qreal plain = vertical ? docPt.x() : docPt.y();
+    if (suspended)
+        return plain;
+    const Snapping::Result r = Snapping::snapPoint(m_editor->doc(), m_vp, docPt);
+    if (vertical)
+        return r.snappedX ? r.point.x() : plain;
+    return r.snappedY ? r.point.y() : plain;
+}
+
+int CanvasView::guideAt(QPointF screenPt) const
+{
+    const Document &d = m_editor->doc();
+    if (!m_guides || !d.guidesVisible)
+        return 0;
+    const Page *page = d.page();
+    if (!page)
+        return 0;
+    // Screen pixels, like every other handle on the canvas (§12.4), so a guide
+    // is no harder to grab at 25% than at 400%.
+    constexpr qreal kGrab = 4.0;
+    for (const Guide &g : page->guides) {
+        const QPointF on = screenAt(g.vertical ? QPointF(g.at, 0) : QPointF(0, g.at));
+        const qreal away = g.vertical ? qAbs(on.x() - screenPt.x()) : qAbs(on.y() - screenPt.y());
+        if (away <= kGrab)
+            return g.id;
+    }
+    return 0;
 }
 
 // ------------------------------------------------------------- warps (§H) ---
@@ -909,17 +1457,24 @@ QVector<QPointF> CanvasView::warpHandles() const
         return {};
     const Node *n = Doc::find(m_editor->doc(), id);
     const QTransform toScreen = Geom::mul(m_vp.matrix(), worldTransform(m_editor->doc(), id));
+    // A control point is a position in the node's own local space — and if a
+    // group above it is warped, that position is itself mapped on the way out
+    // (FORMATS §29.10). Without this the handles of an object inside a warped
+    // group would sit where the object is not, which is the one thing §29.8
+    // says must not be expressible.
+    const Doc::WarpChain above = Doc::warpChainFor(m_editor->doc(), id);
+    const auto screen = [&](QPointF p) { return toScreen.map(above.map(p)); };
     QVector<QPointF> out;
     if (n->warp.kind == Doc::Warp::Rotate) {
         // Instant 3D has no control points — its corners are *computed* from
         // its angles, so a handle on one would be claiming the object is
         // somewhere the projection says it is not. What it has instead is one
         // grip at the centre: drag it to turn the object in space.
-        out.push_back(toScreen.map(n->warp.box.center()));
+        out.push_back(screen(n->warp.box.center()));
         return out;
     }
     for (const QPointF &pt : n->warp.pts)
-        out.push_back(toScreen.map(pt));
+        out.push_back(screen(pt));
     return out;
 }
 
@@ -1074,6 +1629,17 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawRect(r);
     }
 
+    if (m_drag == Drag::Lasso && m_lasso.size() > 1) {
+        // Drawn already closed, because that is the region it will test
+        // against: a lasso that looked open and then behaved as though it were
+        // shut would be selecting things the user did not see it round.
+        QColor wash = accent;
+        wash.setAlpha(28);
+        p->setPen(QPen(accent, 1, Qt::DashLine));
+        p->setBrush(wash);
+        p->drawPath(m_vp.matrix().map(lassoPath()));
+    }
+
     if (m_drag == Drag::BlendTo) {
         // g. 135's dashed line. Drawn to the pointer rather than to the object
         // under it, so that a drag which is not yet over anything looks
@@ -1083,6 +1649,59 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawLine(m_pressPos, m_lastPos);
         p->setPen(QPen(accent, 1.5, Qt::DashLine));
         p->drawLine(m_pressPos, m_lastPos);
+        p->restore();
+        return;
+    }
+
+    // §7.26 #10's connection points, and the live preview of both §B gestures.
+    // Chrome, so it is drawn in screen space over the artwork and never goes
+    // anywhere near the document.
+    if (m_mode == Mode::Dimension || m_mode == Mode::Connector) {
+        p->setRenderHint(QPainter::Antialiasing, true);
+        if (m_showPorts) {
+            const QPointF under = docAt(m_lastPos);
+            const Doc::Pin caught = pinAt(under);
+            for (int id : portableIds(m_editor->doc())) {
+                const QVector<QPointF> ports = Measure::ports(m_editor->doc(), id);
+                for (int i = 0; i < ports.size(); ++i) {
+                    const QPointF at = m_vp.docToScreen(ports.at(i));
+                    // The one under the pointer is drawn larger and filled,
+                    // because the overlay's job is not to list the ports but to
+                    // say which one a press would take (`pinAt`).
+                    const bool hot = caught.node == id && caught.port == i;
+                    p->setPen(QPen(Qt::white, hot ? 2.0 : 1.0));
+                    p->setBrush(hot ? QBrush(accent) : QBrush(QColor(255, 255, 255, 190)));
+                    const qreal r = hot ? 4.5 : 2.5;
+                    p->drawEllipse(at, r, r);
+                }
+            }
+        }
+        if (m_drag == Drag::DimensionSpan || m_drag == Drag::ConnectorTo) {
+            const QPointF a = m_vp.docToScreen(m_pressDoc);
+            const QPointF b = m_vp.docToScreen(m_dragDoc);
+            p->setBrush(Qt::NoBrush);
+            p->setPen(QPen(Qt::white, 3));
+            p->drawLine(a, b);
+            p->setPen(QPen(accent, 1.5, Qt::DashLine));
+            p->drawLine(a, b);
+        }
+        if (m_dimArmed) {
+            // The dimension line itself, as it would land. The real geometry
+            // rather than a sketch of it: the offset is the thing being chosen,
+            // and a preview that did not show the extension lines and the label
+            // would not show what is being decided.
+            Doc::Dimension probe = m_dimOptions;
+            probe.a = m_dimA;
+            probe.b = m_dimB;
+            probe.lineOffset = m_dimOffset;
+            const Node preview =
+                    Measure::dimensionNode(m_editor->doc(), probe, strokeStyle());
+            p->setPen(Qt::NoPen);
+            p->setBrush(accent);
+            p->setOpacity(0.75);
+            p->drawPath(m_vp.matrix().map(preview.path()));
+            p->setOpacity(1.0);
+        }
         p->restore();
         return;
     }
@@ -1220,6 +1839,28 @@ void CanvasView::paintToolOverlay(QPainter *p)
 
 void CanvasView::mousePressEvent(QMouseEvent *e)
 {
+    // JAN-485: another button goes down while the right one is still held.
+    // JAN-417's arm below answers `Qt::RightButton` only, so without this the
+    // candidate pan stays armed underneath somebody else's gesture: the
+    // release settles it and replays a right-click the user never made, and if
+    // the chord travels at all the move handler pans the view out from under
+    // the gesture and strands `m_drag` on the way out.
+    //
+    // Ahead of everything, because a press that lands on the object bar or on
+    // a guide returns long before the arm is reached, and that press has to
+    // disarm as much as any other.
+    if (e->button() != Qt::RightButton && m_rightPan != RightPan::None) {
+        // A pan already under way keeps the pointer; the press is dropped
+        // rather than cancelling it. The move handler returns ahead of
+        // `m_drag` while a pan is live, so a tool gesture started here would
+        // never see a move event and would settle on a stale rectangle at its
+        // own release — dropping the press is both the smaller change and the
+        // only one that leaves nothing half-begun.
+        if (m_rightPan == RightPan::Panning)
+            return;
+        m_rightPan = RightPan::None;
+    }
+
     setFocus();
     const QPointF pos = e->position();
     const QPointF doc = docAt(pos);
@@ -1241,11 +1882,83 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         }
     }
 
+    // §4 item 18's overlay, ahead of the guide and of selection: it is chrome
+    // drawn over the page, so a press that landed on it is a press on it and
+    // not on the artwork underneath. Only with the Pointer, like the guide.
+    if (e->button() == Qt::LeftButton && m_mode == Mode::Select && !m_spaceDown) {
+        Editor::OverlayKind kind = Editor::OverlayKind::Export;
+        Handles::Kind handle = Handles::Kind::None;
+        if (overlayHit(pos, &kind, &handle)) {
+            // The press selects it as well as starting the drag, which is how
+            // every other press on this canvas works: the thing you grabbed is
+            // the thing the context toolbar is now about (§8). Selecting it
+            // clears the objects, so Delete has one answer (§34.4).
+            selectOverlay(kind);
+            m_overlayDrag = true;
+            m_overlayKind = kind;
+            m_overlayHandle = handle;
+            m_overlayLive = overlayRect(kind);
+            m_overlayGrab = doc;
+            m_drag = handle == Handles::Kind::None ? Drag::OverlayMove : Drag::OverlayScale;
+            hint(kind == Editor::OverlayKind::Export
+                         ? QStringLiteral("Export Overlay — drag to aim it, handles resize; "
+                                          "Delete takes it off the page")
+                         : QStringLiteral("Print Overlay — drag to aim it, handles resize; "
+                                          "Delete takes it off the page"));
+            update();
+            return;
+        }
+        // A press that missed both overlays is a press on the drawing, so the
+        // overlay stops being the selected thing — before the branches below
+        // run, because one of them is about to select an object.
+        clearOverlaySelection();
+    }
+
+    // §12.1: a guide is grabbed with the Pointer, ahead of selection, because
+    // a press within four pixels of a guide line is a press on the guide and
+    // not on whatever happens to be behind it. Only the Pointer: every other
+    // tool has its own job for a press on empty paper.
+    if (e->button() == Qt::LeftButton && m_mode == Mode::Select && !m_spaceDown) {
+        if (const int id = guideAt(pos)) {
+            const Guide *g = nullptr;
+            if (const Page *page = m_editor->doc().page()) {
+                for (const Guide &candidate : page->guides) {
+                    if (candidate.id == id)
+                        g = &candidate;
+                }
+            }
+            if (g) {
+                m_drag = Drag::GuideMove;
+                setGuidePreview(true, g->vertical, g->at, id);
+                hint(QStringLiteral("Guide — drag to move it, or off the page to delete it"));
+                return;
+            }
+        }
+    }
+
     // Middle button, or space held, pans in every tool.
     if (e->button() == Qt::MiddleButton || m_spaceDown || m_mode == Mode::Pan) {
         m_drag = Drag::Panning;
         m_panOrigin = m_vp.origin;
         setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+
+    // JAN-417: and so does the right button — but a right-press has not decided
+    // yet, so it does nothing at all. It arms a candidate pan; `mouseMoveEvent`
+    // turns that into a pan once the pointer passes the drag threshold, and
+    // `mouseReleaseEvent` replays the whole press as a right-click if it never
+    // did. `m_rightReplay` is that replay, which must fall through to the tools.
+    //
+    // `m_drag == Drag::None` because a right-press *during* somebody else's
+    // drag is not a candidate pan: there is already a gesture in flight, and
+    // hijacking it would be a change to what a chorded press does today. It
+    // falls through to the tools instead, exactly as it did.
+    if (e->button() == Qt::RightButton && !m_rightReplay && m_drag == Drag::None) {
+        m_rightPan = RightPan::Armed;
+        m_rightPanOrigin = m_vp.origin;
+        m_rightPressPos = pos;
+        m_rightPressMods = e->modifiers();
         return;
     }
 
@@ -1264,6 +1977,12 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
                 m_editor->setFill(p);
             hint(QStringLiteral("Colour Picker — picked %1").arg(picked.name()));
         }
+        return;
+    }
+
+    if (m_mode == Mode::Flood) {
+        if (!floodAt(doc))
+            hint(QStringLiteral("Flood — nothing to flood at that point"));
         return;
     }
 
@@ -1327,6 +2046,25 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             moveCaret(textIndexAt(pos), false);
             return;
         }
+        // Shape text, p. 61: "select the shape, then the Artistic Text Tool,
+        // then begin typing." Clicking a shape that already holds some goes
+        // back into it rather than pouring a second story into the same
+        // outline — there is only one text in a shape, which is what makes it
+        // feel like the shape's own.
+        if (n && !n->locked && Doc::canHoldShapeText(*n)
+            && m_toolId != QLatin1String("frame-text")) {
+            const int existing = shapeTextIn(hit);
+            const int id = existing ? existing : createShapeTextIn(hit);
+            if (id) {
+                m_editor->setSelection({id});
+                beginTextEdit(id, 0);
+                moveCaret(textIndexAt(pos), false);
+                hint(existing ? QStringLiteral("Shape text — type to edit")
+                              : QStringLiteral("Shape text — the words flow inside the "
+                                               "shape, and reflow when you edit it"));
+                return;
+            }
+        }
         if (m_toolId == QLatin1String("frame-text")) {
             // A frame is dragged out, like a rectangle: its size is the point.
             m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
@@ -1346,6 +2084,47 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         m_pressDoc = Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
         m_dragDoc = m_pressDoc;
         m_drag = Drag::Create;
+        return;
+    }
+
+    if (m_mode == Mode::Dimension) {
+        // g. 50's gesture has three points and a mouse drag has two, so this is
+        // two stages. The *second* press is the one that commits, which is why
+        // the armed case is tested first — otherwise the click that finishes a
+        // dimension line would start the next one.
+        if (m_dimArmed) {
+            Doc::Dimension dim = m_dimOptions;
+            dim.a = m_dimA;
+            dim.b = m_dimB;
+            dim.lineOffset = m_dimOffset;
+            m_dimArmed = false;
+            const Node made = Measure::dimensionNode(m_editor->doc(), dim, strokeStyle());
+            if (m_editor->addNode(made, QStringLiteral("Dimension")))
+                hint(QStringLiteral("Dimension — %1").arg(made.dim.label));
+            else
+                hint(QStringLiteral("Dimension — the layer is locked"));
+            update();
+            return;
+        }
+        m_dimA = pinAt(doc);
+        m_pressDoc = m_dimA.at;
+        m_dragDoc = m_dimA.at;
+        m_drag = Drag::DimensionSpan;
+        hint(QStringLiteral("Dimension — drag across what is being measured"));
+        return;
+    }
+
+    if (m_mode == Mode::Connector) {
+        // §7.26: a connector may start on blank paper, unlike a blend — a free
+        // end is a legal pin and g. 52's connectors are routinely drawn before
+        // the box at one end exists. So there is nothing to refuse here.
+        m_connFrom = pinAt(doc);
+        m_pressDoc = m_connFrom.at;
+        m_dragDoc = m_connFrom.at;
+        m_drag = Drag::ConnectorTo;
+        hint(m_connFrom.node
+                     ? QStringLiteral("Connector — drag to the object to join it to")
+                     : QStringLiteral("Connector — starting on blank paper; drag to an object"));
         return;
     }
 
@@ -1543,6 +2322,47 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     if (!id)
         id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
     const bool additive = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
+    const bool alt = e->modifiers() & Qt::AltModifier;
+
+    // g. 24: "if objects overlap, use the Alt key while clicking repeatedly
+    // until the desired item is selected." The whole stack under the pointer in
+    // the order the eye sees it, stepped one place per click and wrapping at
+    // the back — so repeating the click is a way *through* the pile rather than
+    // a way to get stuck on the bottom of it.
+    //
+    // Not inside a group: there, a click already resolves one level in, and the
+    // two meanings of "the next one down" would fight.
+    if (id && alt && !m_editor->groupContext()) {
+        const QVector<int> stack = Scene::hitTestAll(m_editor->doc(), doc, 4, m_vp.zoom);
+        if (stack.size() > 1) {
+            int at = -1;
+            for (int i = 0; i < stack.size(); ++i) {
+                if (m_editor->isSelected(stack.at(i))) {
+                    at = i;
+                    break;
+                }
+            }
+            // at == -1 — nothing in the pile is selected yet — lands on 0, the
+            // front-most, which is what a plain click would have given.
+            id = stack.at((at + 1) % stack.size());
+            hint(QStringLiteral("%1 of %2 under the pointer — Alt+click again for the next")
+                         .arg(stack.indexOf(id) + 1)
+                         .arg(stack.size()));
+        }
+    }
+
+    // Shape text belongs to its shape. Its glyphs are laid out inside the
+    // container wherever the container is (FORMATS §15.8), so dragging the
+    // text object on its own would move nothing at all — a click picks up the
+    // shape instead, which is the object p. 61 treats as one. Alt+click is
+    // exempt: it is the one click that means "exactly this one".
+    if (id && !alt) {
+        const Node *n = Doc::find(m_editor->doc(), id);
+        if (n && n->type == NodeType::Text && n->text.flow == TextBody::InShape
+            && Doc::find(m_editor->doc(), n->text.shape))
+            id = n->text.shape;
+    }
+
     if (id) {
         if (!m_editor->isSelected(id))
             m_editor->select(id, additive);
@@ -1550,6 +2370,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             m_editor->select(id, true); // shift-click an already selected object drops it
         if (m_editor->isSelected(id)) {
             m_drag = Drag::Move;
+            m_gestureUndoIndex = m_editor->undoStack()->index();
             m_editor->beginGesture(QStringLiteral("Move"));
         }
         return;
@@ -1557,6 +2378,15 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
 
     if (!additive)
         m_editor->clearSelection();
+    // g. 26's lasso: Alt held, dragged from blank page. The marquee's own
+    // restriction applies unchanged — a drag that starts *on* an object moves
+    // it — so the lasso starts where the marquee starts, in a gap.
+    if (alt) {
+        m_drag = Drag::Lasso;
+        m_lasso = {doc};
+        hint(QStringLiteral("Lasso — draw round the objects to select them"));
+        return;
+    }
     m_drag = Drag::Marquee;
 }
 
@@ -1574,21 +2404,124 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     m_lastPos = pos;
     const QPointF doc = docAt(pos);
     const bool shift = e->modifiers() & Qt::ShiftModifier;
+    // §12.3's Alt, read here — per move event — and not at the press, so it
+    // suspends and resumes *within* one drag. That is the only reading that is
+    // any use: you reach for Alt because what you are dragging has caught on
+    // something, which is after you started dragging it.
+    const bool noSnap = snapSuspended(e->modifiers());
 
     if (onPointerMoved)
         onPointerMoved(pos.toPoint());
 
+    // JAN-417: an undecided right-press, deciding. Ahead of `m_drag` because a
+    // candidate right-pan is not a drag yet — no tool has been told anything
+    // and none will be if the pointer keeps going.
+    if (m_rightPan != RightPan::None) {
+        const QPointF moved = pos - m_rightPressPos;
+        if (m_rightPan == RightPan::Armed) {
+            if (qAbs(moved.x()) + qAbs(moved.y())
+                < QApplication::startDragDistance())
+                return;
+            m_rightPan = RightPan::Panning;
+            setCursor(Qt::ClosedHandCursor);
+        }
+        // From where the button went down, so a right-drag covers exactly the
+        // ground a middle-drag covers.
+        m_vp.origin = m_rightPanOrigin - moved / m_vp.zoom;
+        if (onResized)
+            onResized();
+        update();
+        return;
+    }
+
+    // g. 50's third point. No button is down — the span was fixed by the drag
+    // that has already been let go — so this is deliberately ahead of the drag
+    // switch rather than a case in it. The offset is the signed perpendicular
+    // distance from the span to the pointer, which is what makes dragging the
+    // pointer to the other side of the object put the dimension line there.
+    if (m_dimArmed && m_drag == Drag::None) {
+        Doc::Dimension probe = m_dimOptions;
+        probe.a = m_dimA;
+        probe.b = m_dimB;
+        QPointF from, to;
+        Node measured;
+        measured.type = NodeType::Dimension;
+        measured.dim = probe;
+        Measure::span(m_editor->doc(), measured, &from, &to);
+        const QPointF along = to - from;
+        const qreal len = std::hypot(along.x(), along.y());
+        if (len > 1e-6) {
+            const QPointF unit = along / len;
+            const QPointF normal(-unit.y(), unit.x());
+            m_dimOffset = QPointF::dotProduct(doc - from, normal);
+        }
+        hint(QStringLiteral("Dimension — %1; click to place, Esc to give up")
+                     .arg(measureReadout()));
+        update();
+        return;
+    }
+
     switch (m_drag) {
     case Drag::Panning: {
+        m_autoFit = AutoFit::None;
         m_vp.origin = m_panOrigin - (pos - m_pressPos) / m_vp.zoom;
         if (onResized)
             onResized();
         update();
         return;
     }
+    case Drag::OverlayMove: {
+        // Snapped by its own corners, like any other box on the page, and the
+        // document hears about it once, on release.
+        const QPointF delta = doc - m_overlayGrab;
+        QRectF moved = overlayRect(m_overlayKind).translated(delta);
+        if (!noSnap) {
+            Snapping::Result info;
+            moved.translate(Snapping::snapBox(m_editor->doc(), m_vp, moved, {}, &info));
+            m_snap = info;
+        } else {
+            m_snap = Snapping::Result{};
+        }
+        m_overlayLive = moved;
+        update();
+        return;
+    }
+    case Drag::OverlayScale: {
+        const QPointF to = noSnap ? doc : Snapping::snapPoint(m_editor->doc(), m_vp, doc).point;
+        m_overlayLive = resizedBy(overlayRect(m_overlayKind), m_overlayHandle, to);
+        update();
+        return;
+    }
+    case Drag::GuideMove: {
+        // The guide follows the pointer and the document does not hear about
+        // it until the release (setGuidePreview).
+        setGuidePreview(true, m_guidePreviewVertical,
+                        snapGuide(m_guidePreviewVertical, doc, noSnap), m_guideDragged);
+        return;
+    }
+    case Drag::Lasso:
+        // Thinned on the way in, like the Pencil's own trail: a point per
+        // pixel of pointer movement is more than the region needs and makes
+        // QPainterPath::contains slower for no gain in precision.
+        if (m_lasso.isEmpty() || QLineF(m_lasso.last(), doc).length() > 2 / qMax(1e-6, m_vp.zoom))
+            m_lasso.push_back(doc);
+        update();
+        return;
+
     case Drag::Marquee:
     case Drag::ZoomMarquee:
     case Drag::BlendTo:
+        update();
+        return;
+
+    case Drag::DimensionSpan:
+    case Drag::ConnectorTo:
+        // The end of the gesture snaps to a connection point the same way the
+        // start did, so what the highlight under the pointer says is what the
+        // release will attach to.
+        m_dragDoc = pinAt(doc).at;
+        if (m_mode == Mode::Dimension)
+            hint(QStringLiteral("Dimension — %1").arg(measureReadout()));
         update();
         return;
 
@@ -1606,7 +2539,12 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
                         .inverted(&ok);
         if (!ok)
             return;
-        m_editor->moveWarpPoint(m_warpNode, m_warpIndex, toLocal.map(pos));
+        // Back through whatever a warped group above it put the handle through,
+        // so the point lands under the pointer rather than under where the
+        // pointer would have been without that group's warp. One function and
+        // its inverse, so the paint and the drag cannot disagree.
+        const Doc::WarpChain above = Doc::warpChainFor(m_editor->doc(), m_warpNode);
+        m_editor->moveWarpPoint(m_warpNode, m_warpIndex, above.unmap(toLocal.map(pos)));
         update();
         return;
     }
@@ -1629,7 +2567,7 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     }
 
     case Drag::Create: {
-        QPointF to = Snapping::snapPoint(m_editor->doc(), m_vp, doc, {}).point;
+        QPointF to = noSnap ? doc : Snapping::snapPoint(m_editor->doc(), m_vp, doc, {}).point;
         if (m_mode == Mode::Line && shift) {
             // Constrain to 15° increments, which is what a drawing program
             // means by "straight".
@@ -1661,13 +2599,25 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     }
 
     case Drag::Move: {
+        // Out of the canvas: the gesture stops being a move and becomes g. 53's
+        // drag to the gallery. Checked before the move is applied, so the frame
+        // that leaves does not also nudge the artwork.
+        if (!rect().contains(pos.toPoint())) {
+            handOffToDrag();
+            return;
+        }
         QPointF delta = doc - m_pressDoc;
         const QRectF box = worldBounds(m_editor->doc(), m_editor->selection());
-        if (!box.isNull()) {
+        if (!box.isNull() && !noSnap) {
             const QRectF moved = box.translated(delta);
             Snapping::Result info;
             delta += Snapping::snapBox(m_editor->doc(), m_vp, moved, m_editor->selection(), &info);
             m_snap = info;
+        } else if (noSnap) {
+            // Alt also takes the dashed lines away, because a dynamic guide
+            // drawn while nothing is snapping is a line claiming a catch that
+            // did not happen.
+            m_snap = Snapping::Result{};
         }
         if (shift) {
             // Lock to the dominant axis.
@@ -1793,7 +2743,8 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         const QTransform toLocal = world.inverted(&ok);
         if (!ok)
             return;
-        const QPointF local = toLocal.map(Snapping::snapPoint(d, m_vp, doc, {m_pointNode}).point);
+        const QPointF local = toLocal.map(
+                noSnap ? doc : Snapping::snapPoint(d, m_vp, doc, {m_pointNode}).point);
         const int index = m_pointIndex;
         const Node *n = Doc::find(d, m_pointNode);
         if (n && n->type == NodeType::Path) {
@@ -1864,12 +2815,80 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
 void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 {
     const QPointF pos = e->position();
+
+    // JAN-417: the right button comes up and the candidate is settled. A pan
+    // that happened eats the right-click. One that never started is replayed as
+    // the press-and-release pair the canvas would have had, so whatever the
+    // right button meant in the current tool — zoom out, pick a colour, place a
+    // gradient handle — is reached by the code that always reached it.
+    //
+    // JAN-485: the right button, and not merely *a* button. The press handler
+    // disarms a candidate pan when another button goes down, so what reaches
+    // here with a pan still live is the release of a button chorded onto a
+    // right-drag — which must not end the drag while the right button is
+    // still held, and must not be mistaken for a right-click.
+    if (e->button() == Qt::RightButton && m_rightPan != RightPan::None) {
+        const bool panned = m_rightPan == RightPan::Panning;
+        m_rightPan = RightPan::None;
+        if (panned) {
+            setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::ArrowCursor);
+            return;
+        }
+        const QPointF global = e->globalPosition();
+        m_rightReplay = true;
+        QMouseEvent press(QEvent::MouseButtonPress, m_rightPressPos, global,
+                          Qt::RightButton, Qt::RightButton, m_rightPressMods);
+        mousePressEvent(&press);
+        QMouseEvent release(QEvent::MouseButtonRelease, m_rightPressPos, global,
+                            Qt::RightButton, Qt::NoButton, m_rightPressMods);
+        mouseReleaseEvent(&release);
+        m_rightReplay = false;
+        return;
+    }
+
     const bool moved = QLineF(m_pressPos, pos).length() >= kMinDrag;
 
     switch (m_drag) {
     case Drag::Panning:
         setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::ArrowCursor);
         break;
+
+    case Drag::OverlayMove:
+    case Drag::OverlayScale: {
+        // One call into the Editor for the whole gesture, so it is one undo
+        // entry named for the overlay it moved.
+        const QRectF was = overlayRect(m_overlayKind);
+        m_overlayDrag = false;
+        // A drag that collapsed the box to nothing is a drag that lost the
+        // region: refuse it rather than storing a rectangle with no area.
+        if (m_overlayLive.width() >= 1 && m_overlayLive.height() >= 1
+            && m_overlayLive != was) {
+            m_editor->setOverlay(m_overlayKind, m_overlayLive);
+        }
+        m_overlayHandle = Handles::Kind::None;
+        break;
+    }
+
+    case Drag::GuideMove: {
+        // §12.1: let go on the canvas and the guide moves; let go off it —
+        // past either ruler — and the guide is gone. Exactly one call into the
+        // Editor either way, so the gesture is one undo entry and the entry's
+        // own text says which of the two things it did.
+        const int id = m_guideDragged;
+        const qreal at = m_guidePreviewAt;
+        const bool offPage = !rect().contains(pos.toPoint());
+        setGuidePreview(false, m_guidePreviewVertical, at);
+        if (!id)
+            break;
+        if (offPage) {
+            m_editor->removeGuide(id);
+            hint(QStringLiteral("Guide deleted"));
+        } else {
+            m_editor->moveGuide(id, at);
+            hint(QStringLiteral("Guide moved"));
+        }
+        break;
+    }
 
     case Drag::Marquee:
         if (moved) {
@@ -1888,8 +2907,29 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         }
         break;
 
+    case Drag::Lasso: {
+        // The region closes itself, because a lasso you had to finish on the
+        // point you started is a lasso nobody can draw.
+        const QVector<int> ids = m_lasso.size() > 2
+                ? Scene::hitTestPath(m_editor->doc(), lassoPath())
+                : QVector<int>();
+        QVector<int> next = ids;
+        if (e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
+            next = m_editor->selection();
+            for (int id : ids) {
+                if (!next.contains(id))
+                    next.push_back(id);
+            }
+        }
+        m_editor->setSelection(next);
+        hint(QStringLiteral("Lasso — %1 object(s) selected").arg(next.size()));
+        m_lasso.clear();
+        break;
+    }
+
     case Drag::ZoomMarquee:
         if (moved) {
+            m_autoFit = AutoFit::None;
             m_vp.fitRect(m_vp.screenToDoc(QRectF(m_pressPos, pos).normalized()), size(), 8);
             Q_EMIT zoomChanged(m_vp.zoom);
         } else {
@@ -1899,6 +2939,56 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         if (onResized)
             onResized();
         break;
+
+    case Drag::DimensionSpan: {
+        m_dimB = pinAt(docAt(pos));
+        const QPointF a = m_dimA.at;
+        const QPointF b = m_dimB.at;
+        if (std::hypot(b.x() - a.x(), b.y() - a.y()) < 2) {
+            // A click rather than a drag. Nothing is being measured, and
+            // arming the offset stage on a zero-length span would leave the
+            // tool waiting for a click that cannot produce anything.
+            hint(QStringLiteral("Dimension — drag across what is being measured"));
+            break;
+        }
+        m_dimArmed = true;
+        m_dimOffset = m_dimOptions.lineOffset;
+        hint(QStringLiteral("Dimension — %1; move to set the offset, click to place, Esc to "
+                            "give up")
+                     .arg(measureReadout()));
+        break;
+    }
+
+    case Drag::ConnectorTo: {
+        Doc::Connector conn = m_connOptions;
+        conn.from = m_connFrom;
+        conn.to = pinAt(docAt(pos));
+        m_connFrom = Doc::Pin();
+        const QPointF a = conn.from.at;
+        const QPointF b = conn.to.at;
+        if (std::hypot(b.x() - a.x(), b.y() - a.y()) < 2) {
+            hint(QStringLiteral("Connector — drag from one connection point to another"));
+            break;
+        }
+        if (conn.from.node && conn.from.node == conn.to.node) {
+            // Both ends on one object. Refused rather than drawn: a connector
+            // from a box to itself has no route the search can improve, and the
+            // thing it looks like you meant is a dimension line.
+            hint(QStringLiteral("Connector — the two ends have to be on different objects"));
+            break;
+        }
+        const Node made = Measure::connectorNode(m_editor->doc(), conn, strokeStyle());
+        if (m_editor->addNode(made, QStringLiteral("Connector"))) {
+            hint(conn.from.node && conn.to.node
+                         ? QStringLiteral("Connector — %1, attached at both ends")
+                                   .arg(Doc::connKindName(conn.kind))
+                         : QStringLiteral("Connector — %1, with a free end")
+                                   .arg(Doc::connKindName(conn.kind)));
+        } else {
+            hint(QStringLiteral("Connector — the layer is locked"));
+        }
+        break;
+    }
 
     case Drag::BlendTo: {
         const int to = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
@@ -2050,9 +3140,11 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             // be the lightest possible touch and would make every
             // mouse-drawn stroke a hairline.
             const qreal pressure = penPressure();
-            const qreal factor = pressure < 0
-                    ? 1.0
-                    : Prefs::widthFactor(Prefs::current(), pressure);
+            const qreal tilt = penTilt();
+            qreal factor = pressure < 0 ? 1.0
+                                        : Prefs::widthFactor(Prefs::current(), pressure);
+            if (tilt >= 0)
+                factor *= Prefs::tiltFactor(Prefs::current(), tilt);
             if (!qFuzzyCompare(factor, 1.0) && !n.stroke.hairline)
                 n.stroke.width = qMax(qreal(0.05), n.stroke.width * factor);
             m_editor->addNode(n, n.name);
@@ -2063,16 +3155,22 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                                    .arg(m_freehand.size())
                                    .arg(n.cmds.size())
                          : QStringLiteral("%1 — %2 samples fitted to %3 nodes, width ×%4 "
-                                          "at %5% pressure")
+                                          "at %5% pressure%6")
                                    .arg(what)
                                    .arg(m_freehand.size())
                                    .arg(n.cmds.size())
                                    .arg(factor, 0, 'f', 2)
-                                   .arg(qRound(pressure * 100)));
+                                   .arg(qRound(pressure * 100))
+                                   .arg(tilt > 0 && Prefs::current().tilt
+                                                ? QStringLiteral(" and %1° of tilt")
+                                                          .arg(qRound(tilt * 60))
+                                                : QString()));
         }
         m_freehand.clear();
         m_pressureSum = 0;
         m_pressureCount = 0;
+        m_tiltSum = 0;
+        m_tiltCount = 0;
         break;
     }
 
@@ -2193,27 +3291,63 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
 void CanvasView::wheelEvent(QWheelEvent *e)
 {
     const QPointF pos = e->position();
-    const int dy = e->angleDelta().y();
-    if (dy == 0)
+
+    // A notch of a wheel is 120, in QWheelEvent's units, and a high-resolution
+    // wheel — Jan's Compx, and most mice sold now — does not send one event of
+    // 120 per detent. It sends several sub-notch ones, and a device that
+    // reports smooth scrolling instead may send an angle of nothing at all and
+    // put the whole of it in pixelDelta.
+    //
+    // Both were mishandled, in opposite directions. `if (dy == 0) return;`
+    // discarded a pixel-only event in silence, which is the one shape of fault
+    // that reads as *nothing at all happens* rather than as a wrong amount;
+    // and one fixed 1.15 step per event meant eight sub-notch events for one
+    // detent compounded to 1.15^8 — 2.8x for a single click of the wheel.
+    //
+    // So: take the angle where there is one and read the pixels where there is
+    // not, and scale by how far the wheel actually turned. Eight events of 15
+    // then come to exactly the 1.15 that one event of 120 does, nothing is
+    // dropped, and nothing is counted twice. That is also why there is no
+    // accumulated residual here: scaling continuously spends every event as it
+    // arrives, where a residual would hold the first seven back and then spend
+    // them in a jump.
+    const qreal kDetent = 120;
+    // A smooth-scrolling device reports distance, not rotation. 50px is one
+    // detent's worth of it — the figure Qt's own scroll-per-line default works
+    // out to on a 16px line, so a touchpad and a wheel cover the same ground.
+    const qreal kPixelsPerDetent = 50;
+    qreal dy = e->angleDelta().y();
+    if (qFuzzyIsNull(dy))
+        dy = e->pixelDelta().y() * (kDetent / kPixelsPerDetent);
+    if (qFuzzyIsNull(dy))
         return;
 
     if (e->modifiers() & Qt::ShiftModifier) {
         // Shift-wheel pans horizontally; there are no scroll bars in this
         // chrome, so the wheel's plain job is the zoom.
+        m_autoFit = AutoFit::None;
         m_vp.origin += QPointF(-dy / m_vp.zoom, 0);
         if (onResized)
             onResized();
         update();
         return;
     }
-    if (e->modifiers() & Qt::ControlModifier) {
-        m_vp.origin += QPointF(0, -dy / m_vp.zoom);
-        if (onResized)
-            onResized();
-        update();
-        return;
-    }
-    zoomBy(dy > 0 ? 1.15 : 1 / 1.15, pos);
+    // Ctrl-wheel used to pan vertically, which is the one binding on this
+    // canvas that no other application has. Ctrl-wheel is zoom in browsers, in
+    // Inkscape, Illustrator and GIMP, and — the one that settles it — in
+    // PAGEdesigner, which is the other half of this suite. So Ctrl falls
+    // through to the zoom below, and arrives at the same place a plain wheel
+    // does: a modifier that does nothing surprising is worth more than one
+    // that does something unique.
+    //
+    // Vertical panning does not lose its binding by this. Middle-drag and
+    // space-drag already pan in every direction and in every tool, and that is
+    // where panning belongs on a canvas with no scroll bars — a wheel moves
+    // one axis at a time, a drag moves both.
+    //
+    // Nothing is lost by Ctrl no longer clearing the auto-fit itself: zoomBy()
+    // clears it, which is the only reason the old branch did.
+    zoomBy(qPow(1.15, dy / kDetent), pos);
 }
 
 bool CanvasView::event(QEvent *e)
@@ -2254,6 +3388,15 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         setCursor(Qt::OpenHandCursor);
         return;
     case Qt::Key_Escape:
+        // A dimension line waiting for its third point, first: it is the only
+        // gesture in the application that is in progress with no button down,
+        // so Esc is the only way out of it.
+        if (m_dimArmed) {
+            m_dimArmed = false;
+            hint(QStringLiteral("Dimension — gave up on that one"));
+            update();
+            return;
+        }
         if (m_penActive) {
             m_pen = Curve::Sub();
             m_penActive = false;
@@ -2263,6 +3406,12 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         if (!m_nodeSel.isEmpty()) {
             m_nodeSel.clear();
             update();
+            return;
+        }
+        // Esc deselects the overlay and leaves it *on* the page: it is the
+        // key for "never mind", where Delete above is the one that acts.
+        if (m_overlaySel) {
+            clearOverlaySelection();
             return;
         }
         m_editor->clearSelection();
@@ -2280,6 +3429,25 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         // whole object from under a node edit would be a nasty surprise.
         if (m_mode == Mode::NodeEdit && !m_nodeSel.isEmpty()) {
             nodeDelete();
+            return;
+        }
+        // §34.4: with an overlay selected, Delete takes the region **off the
+        // page** and keeps the rectangle — the same thing the menu item's
+        // tick does, because `visible` and `rect` are two fields for exactly
+        // this reason (§34.1). It cannot mean "delete the artwork inside it":
+        // nothing was selected, and a key that threw away a drawing because a
+        // chrome rectangle was over it would be unforgivable. It cannot mean
+        // "forget the region" either — that is the aiming, and it is the only
+        // work the feature asks of anybody.
+        if (m_overlaySel) {
+            const Editor::OverlayKind kind = m_overlaySelKind;
+            m_editor->setOverlayVisible(kind, false);
+            clearOverlaySelection();
+            hint(kind == Editor::OverlayKind::Export
+                         ? tr("Export Overlay is off the page — the region it was aimed at is "
+                              "kept; turn it back on from the Overlays control")
+                         : tr("Print Overlay is off the page — the region it was aimed at is "
+                              "kept; turn it back on from the Overlays control"));
             return;
         }
         m_editor->deleteSelection();
@@ -2321,8 +3489,39 @@ void CanvasView::leaveEvent(QEvent *e)
 
 void CanvasView::resizeEvent(QResizeEvent *e)
 {
-    if (m_fitPending)
+    // JAN-337: the canvas is not the size it will be shown at when the window
+    // is first laid out, and the viewport is two absolute numbers — a zoom and
+    // the document point at the canvas *top-left*. A resize therefore spends
+    // every pixel it adds on the right and the bottom, and a fit computed
+    // before the last resize is a fit for a window that never existed.
+    //
+    // It happens twice on the way to a visible window. The Studio docks claim
+    // their width after the first layout, which took 210 pixels off a 1024
+    // window and left the page 105 off centre; and on a tiling compositor —
+    // Jan's Hyprland — the window is mapped at the size Qt asked for and then
+    // resized again to fill its tile, which on a 3440 x 1440 monitor is the
+    // difference between a page that fills the height and a small one in the
+    // corner. Both are "the application opens wrong", and neither is anything
+    // the person did.
+    //
+    // So a fit the application chose is re-derived whenever the canvas
+    // changes size, and a view the person chose is not: it keeps its zoom, and
+    // keeps the document point in the *middle* rather than the corner, so a
+    // window that grows grows evenly around what you were looking at.
+    switch (m_autoFit) {
+    case AutoFit::Page:
         fitPage();
+        break;
+    case AutoFit::Width:
+        fitWidth();
+        break;
+    case AutoFit::None:
+        if (e->oldSize().isValid() && !qFuzzyIsNull(m_vp.zoom)) {
+            m_vp.origin += QPointF((e->oldSize().width() - e->size().width()) / (2 * m_vp.zoom),
+                                   (e->oldSize().height() - e->size().height()) / (2 * m_vp.zoom));
+        }
+        break;
+    }
     if (onResized)
         onResized();
     QWidget::resizeEvent(e);
@@ -2330,6 +3529,13 @@ void CanvasView::resizeEvent(QResizeEvent *e)
 
 void CanvasView::updateCursorShape(QPointF pos)
 {
+    if (m_mode == Mode::Dimension || m_mode == Mode::Connector) {
+        // The cursor is what says a press will *attach* rather than land on
+        // bare paper — the same job the Blend cursor does below, and the only
+        // thing on screen that distinguishes the two outcomes before you press.
+        setCursor(pinAt(docAt(pos)).node ? Qt::DragLinkCursor : Qt::CrossCursor);
+        return;
+    }
     if (m_mode == Mode::Blend) {
         // g. 134 step 4: "hover over the object to display the Blend cursor".
         // The change of cursor is the only thing that says the tool needs an
@@ -2601,6 +3807,115 @@ void CanvasView::nodeClean(qreal percent)
     hint(QStringLiteral("Clean Curves — %1 nodes to %2").arg(before).arg(nodeCount()));
 }
 
+// ------------------------------------------- §B's two drawing tools ---
+
+void CanvasView::setShowConnectionPoints(bool on)
+{
+    if (m_showPorts == on)
+        return;
+    m_showPorts = on;
+    update();
+}
+
+namespace {
+
+/** Every object a connection point could belong to, on the page being edited:
+ *  the top-level, visible, unlocked ones.
+ *
+ *  Top-level, because that is the level a flowchart is drawn at and the level
+ *  hit-testing answers at — offering the members of a group as separate targets
+ *  would let a connector attach to something you cannot select. Derived objects
+ *  are left out because they are not legal targets (FORMATS §37.1). */
+QVector<int> portableIds(const Document &d)
+{
+    QVector<int> out;
+    const Page *page = d.page();
+    if (!page)
+        return out;
+    for (const Layer &l : page->layers) {
+        if (!l.visible)
+            continue;
+        for (const Node &n : l.children) {
+            if (n.visible && !n.locked && !Doc::isDerived(n.type))
+                out.push_back(n.id);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+Doc::Pin CanvasView::pinAt(QPointF docPoint) const
+{
+    Doc::Pin pin;
+    pin.at = docPoint;
+    const Document &d = m_editor->doc();
+    // The snap radius is in *screen* pixels, like every other snap in the
+    // application, so a connection point is as easy to catch at 25% as at 400%.
+    const qreal reach = qMax(4.0, d.snap.radius) / qMax(0.01, m_vp.zoom);
+    qreal best = reach;
+    for (int id : portableIds(d)) {
+        const QVector<QPointF> ports = Measure::ports(d, id);
+        for (int i = 0; i < ports.size(); ++i) {
+            const QPointF v = ports.at(i) - docPoint;
+            const qreal dist = std::hypot(v.x(), v.y());
+            if (dist > best)
+                continue;
+            best = dist;
+            pin.node = id;
+            pin.port = i;
+            pin.at = ports.at(i);
+        }
+    }
+    return pin;
+}
+
+QString CanvasView::measureReadout() const
+{
+    if (m_mode != Mode::Dimension)
+        return QString();
+    if (m_drag != Drag::DimensionSpan && !m_dimArmed)
+        return QString();
+    // Built from the node the gesture would make, so the readout and the label
+    // that lands on the page are the same string computed the same way. A
+    // readout with its own formatting is a readout that disagrees.
+    // The first point is the same in both stages — the press fixed it. Only the
+    // second end and the offset differ: while the span is being dragged the far
+    // end is wherever the pointer is, and the offset is not being chosen yet.
+    Doc::Dimension dim = m_dimOptions;
+    dim.a = m_dimA;
+    dim.b = m_dimArmed ? m_dimB : Doc::Pin{0, -1, m_dragDoc};
+    dim.lineOffset = m_dimArmed ? m_dimOffset : m_dimOptions.lineOffset;
+    Node n = Measure::dimensionNode(m_editor->doc(), dim, strokeStyle());
+    return n.dim.label;
+}
+
+int CanvasView::floodAt(QPointF docPoint)
+{
+    // The whole of §7.13 in one expression: the row's settings, the row's Fill
+    // swatch and the Line panel's style. The canvas supplies *where*, and
+    // nothing else — which is why this is testable without a mouse.
+    const Node flood = Flood::at(m_editor->doc(), docPoint, m_fill, m_stroke, m_flood);
+    if (flood.cmds.isEmpty())
+        return 0;
+    const int id = m_editor->addFlood(flood, m_flood.selectOnCreate);
+    if (!id)
+        return 0;
+    update();
+    hint(QStringLiteral("Flood — %1 node(s) at feature size %2 px")
+                 .arg(Curve::anchorCount(Curve::fromCmds(flood.cmds)))
+                 .arg(m_flood.featureSize));
+    return id;
+}
+
+void CanvasView::floodClean()
+{
+    // nodeClean's dial is 0–100 over six document pixels of tolerance, so this
+    // is the conversion and not a second opinion about how much to clean: the
+    // Feature Size the flood was measured at is the tolerance it is tidied to.
+    nodeClean(qBound(0.0, m_flood.featureSize / 6.0 * 100.0, 100.0));
+}
+
 void CanvasView::nodeSelectAll()
 {
     const int n = nodeCount();
@@ -2618,6 +3933,132 @@ void CanvasView::hint(const QString &text)
 }
 
 // ------------------------------------------------------------ node editing ---
+
+// ------------------------------------------------- the Gallery's two drags ---
+
+void CanvasView::handOffToDrag()
+{
+    const QVector<int> ids = m_editor->selection();
+    m_editor->endGesture();
+    // Put the artwork back. A drop into the gallery is a *copy*, and the whole
+    // sweep is one undo entry (§24.2), so one undo is exactly the partial move
+    // and nothing else. Only when something was actually moved: a press at the
+    // very edge that leaves on its first frame has pushed no entry, and undoing
+    // then would undo whatever the user did before this.
+    if (m_gestureUndoIndex >= 0 && m_editor->undoStack()->index() > m_gestureUndoIndex)
+        m_editor->undoStack()->undo();
+    m_gestureUndoIndex = -1;
+    m_drag = Drag::None;
+    m_snap = Snapping::Result{};
+    update();
+    if (ids.isEmpty())
+        return;
+
+    auto *data = new QMimeData;
+    data->setData(QLatin1String(DesignGrid::selectionMime()), QByteArray());
+    data->setText(ids.size() == 1 ? tr("1 object") : tr("%n objects", nullptr, ids.size()));
+
+    // The selection as it looks, at a size a cursor can carry. Drawn by the
+    // same scene walk as everything else, so what follows the pointer is the
+    // artwork and not a generic badge.
+    constexpr int kCursor = 64;
+    QPixmap cursorArt;
+    const QRectF box = worldBounds(m_editor->doc(), ids);
+    if (!box.isEmpty()) {
+        const qreal dpr = devicePixelRatioF();
+        QPixmap pm(QSize(kCursor, kCursor) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const qreal scale = (kCursor - 8) / qMax(box.width(), box.height());
+        p.translate((kCursor - box.width() * scale) / 2, (kCursor - box.height() * scale) / 2);
+        p.scale(scale, scale);
+        p.translate(-box.x(), -box.y());
+        for (int id : ids) {
+            const Node *n = Doc::find(m_editor->doc(), id);
+            if (!n)
+                continue;
+            // paintNode composes the node's own transform, so the base it
+            // wants is the node's *parent* in world space — which is the
+            // node's own world matrix with its own transform taken back out.
+            bool ok = false;
+            const QTransform own = n->t.inverted(&ok);
+            Scene::paintNode(&p, *n,
+                             ok ? Geom::mul(worldTransform(m_editor->doc(), id), own)
+                                : QTransform());
+        }
+        cursorArt = pm;
+    }
+    hint(QStringLiteral("Drop on the Gallery's My Designs to keep it"));
+    if (dragRunner) {
+        dragRunner(data, cursorArt);
+        return;
+    }
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    if (!cursorArt.isNull()) {
+        drag->setPixmap(cursorArt);
+        drag->setHotSpot(QPoint(kCursor / 2, kCursor / 2));
+    }
+    drag->exec(Qt::CopyAction);
+}
+
+void CanvasView::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasFormat(QLatin1String(DesignGrid::designMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void CanvasView::dragMoveEvent(QDragMoveEvent *e)
+{
+    if (e->mimeData()->hasFormat(QLatin1String(DesignGrid::designMime())))
+        e->acceptProposedAction();
+    else
+        e->ignore();
+}
+
+void CanvasView::dropEvent(QDropEvent *e)
+{
+    const QByteArray raw = e->mimeData()->data(QLatin1String(DesignGrid::designMime()));
+    if (raw.isEmpty()) {
+        e->ignore();
+        return;
+    }
+    const QString name = QString::fromUtf8(raw);
+    const Doc::DesignDef *def = Gallery::resolve(name, &m_editor->doc());
+    if (!def) {
+        // A name nothing resolves says so rather than dropping nothing, which
+        // is indistinguishable from a drop that missed.
+        hint(QStringLiteral("\"%1\" is not in the Gallery any more").arg(name));
+        e->ignore();
+        return;
+    }
+    e->acceptProposedAction();
+    const int id = m_editor->placeDesign(*def, docAt(e->position()));
+    if (!id) {
+        hint(QStringLiteral("\"%1\" has no artwork to place").arg(name));
+        return;
+    }
+    // Selected, because the next thing anybody does with a design they just
+    // dropped is move or resize it — the same reason a stencil lands selected.
+    m_editor->setSelection({id});
+    hint(QStringLiteral("\"%1\" placed").arg(name));
+}
+
+QPainterPath CanvasView::lassoPath() const
+{
+    QPainterPath path;
+    if (m_lasso.size() < 2)
+        return path;
+    path.moveTo(m_lasso.first());
+    for (int i = 1; i < m_lasso.size(); ++i)
+        path.lineTo(m_lasso.at(i));
+    path.closeSubpath();
+    return path;
+}
 
 QVector<QPointF> CanvasView::editPoints(const Node &n) const
 {
@@ -2693,6 +4134,64 @@ int CanvasView::createTextAt(QPointF docPt, const QRectF &frame)
     return id;
 }
 
+int CanvasView::shapeTextIn(int shapeId) const
+{
+    if (!shapeId)
+        return 0;
+    const Document &d = m_editor->doc();
+    const Page *page = d.page();
+    if (!page)
+        return 0;
+    int found = 0;
+    std::function<void(const Node &)> visit = [&](const Node &n) {
+        if (found)
+            return;
+        if (n.type == NodeType::Group) {
+            for (const Node &c : n.children)
+                visit(c);
+            return;
+        }
+        if (n.type == NodeType::Text && n.text.flow == TextBody::InShape
+            && n.text.shape == shapeId && !n.locked)
+            found = n.id;
+    };
+    for (const Layer &l : page->layers) {
+        for (const Node &n : l.children)
+            visit(n);
+    }
+    return found;
+}
+
+int CanvasView::createShapeTextIn(int shapeId)
+{
+    const Node *s = Doc::find(m_editor->doc(), shapeId);
+    if (!s || !Doc::canHoldShapeText(*s))
+        return 0;
+
+    Node n;
+    n.type = NodeType::Text;
+    n.name = QStringLiteral("Shape Text");
+    n.text = TextBody::of(QString(), m_charFmt);
+    n.text.flow = TextBody::InShape;
+    n.text.shape = shapeId;
+    // The container's own space, so the glyph coordinates are the shape's own
+    // and the fallback box (FORMATS §15.8) lands where the shape is.
+    n.t = Doc::worldTransform(m_editor->doc(), shapeId);
+    const QRectF box = s->localBounds();
+    n.w = qMax(1.0, box.width());
+    n.h = qMax(1.0, box.height());
+    // Filled, not stroked, like every other text object — but never in the
+    // shape's own fill colour, which is the one colour the words could not be
+    // read against.
+    QColor ink = m_stroke.paint.kind == Paint::None ? QColor(0x1b, 0x20, 0x26)
+                                                    : m_stroke.paint.colour;
+    if (s->fill.kind == Paint::Solid && ink == s->fill.colour)
+        ink = ink.lightnessF() > 0.5 ? QColor(0x1b, 0x20, 0x26) : QColor(Qt::white);
+    n.fill = Paint::solid(ink);
+    n.stroke.paint = Paint::none();
+    return m_editor->addNode(n, QStringLiteral("Shape Text"));
+}
+
 void CanvasView::beginTextEdit(int id, int at)
 {
     const Node *n = Doc::find(m_editor->doc(), id);
@@ -2724,9 +4223,15 @@ void CanvasView::endTextEdit()
     // it goes rather than being left on the page as a trap. An empty *frame* is
     // a different thing: it has a box you can see and click, and §7.29's Link
     // Frames needs an empty one to pour the overflow into.
+    //
+    // Shape text goes with the artistic kind, for its reason and not the
+    // frame's: what you can see and click there is the *container*, which is
+    // its own object and stays — and clicking it with this tool again starts
+    // another one straight away, so nothing is lost by not keeping an empty
+    // satellite over it.
     const Node *n = Doc::find(m_editor->doc(), id);
-    if (n && n->type == NodeType::Text && n->text.flow == TextBody::Artistic
-        && n->text.length() == 0) {
+    if (n && n->type == NodeType::Text && n->text.length() == 0
+        && (n->text.flow == TextBody::Artistic || n->text.flow == TextBody::InShape)) {
         m_editor->setSelection({id});
         m_editor->deleteSelection();
     }
@@ -3055,6 +4560,37 @@ void CanvasView::paintTextFurniture(QPainter *p)
             return;
         const QTransform screen = Geom::mul(m_vp.matrix(), world);
 
+        // The red badge of §12.4, wherever the text ran out of room: a frame's
+        // bottom-right corner, or a shape's. One drawing of it, because a
+        // shape overflows for the same reason a frame does and says so the
+        // same way.
+        const auto overflowBadge = [&](QPointF at) {
+            const QRectF badge(at.x() - 13, at.y() - 13, 12, 12);
+            p->setPen(QPen(Tokens::colour(QStringLiteral("danger")), 1));
+            p->setBrush(Tokens::colour(QStringLiteral("danger")));
+            p->drawRect(badge);
+            p->setPen(QPen(Qt::white, 1));
+            p->drawLine(badge.center() - QPointF(3, 0), badge.center() + QPointF(3, 0));
+            p->drawLine(badge.center() - QPointF(0, 3), badge.center() + QPointF(0, 3));
+            p->drawRect(badge.adjusted(2, 2, -2, -2));
+        };
+
+        if (n.text.flow == TextBody::InShape) {
+            const QPainterPath shape = TextLayout::container(n, &d);
+            if (shape.isEmpty())
+                return;
+            if (m_textNode == n.id) {
+                // While the text is being edited, the outline it is pouring
+                // into is worth seeing — the container may have no stroke.
+                p->setBrush(Qt::NoBrush);
+                p->setPen(QPen(Tokens::colour(QStringLiteral("guide-dynamic")), 1, Qt::DotLine));
+                p->drawPath(screen.map(shape));
+            }
+            if (TextLayout::layout(n, &d).overflow)
+                overflowBadge(screen.map(shape.boundingRect().bottomRight()));
+            return;
+        }
+
         if (n.text.flow == TextBody::Frame) {
             const QPolygonF box = screen.map(QPolygonF(QRectF(0, 0, n.w, n.h)));
             p->setBrush(Qt::NoBrush);
@@ -3072,19 +4608,10 @@ void CanvasView::paintTextFurniture(QPainter *p)
                                 screen.map(QPointF(x, n.h - n.text.inset)));
                 }
             }
-            if (TextLayout::layout(n, &d).overflow) {
-                // The red badge of §12.4: this frame has more text than it can
-                // show, and Link Frames is what it wants.
-                const QPointF at = screen.map(QPointF(n.w, n.h));
-                const QRectF badge(at.x() - 13, at.y() - 13, 12, 12);
-                p->setPen(QPen(Tokens::colour(QStringLiteral("danger")), 1));
-                p->setBrush(Tokens::colour(QStringLiteral("danger")));
-                p->drawRect(badge);
-                p->setPen(QPen(Qt::white, 1));
-                p->drawLine(badge.center() - QPointF(3, 0), badge.center() + QPointF(3, 0));
-                p->drawLine(badge.center() - QPointF(0, 3), badge.center() + QPointF(0, 3));
-                p->drawRect(badge.adjusted(2, 2, -2, -2));
-            }
+            // More text than this frame can show, and Link Frames is what it
+            // wants.
+            if (TextLayout::layout(n, &d).overflow)
+                overflowBadge(screen.map(QPointF(n.w, n.h)));
         } else if (n.text.flow == TextBody::OnPath && m_textNode == n.id) {
             // While the text is being edited, its baseline is worth seeing.
             Node base = n;
@@ -3136,6 +4663,7 @@ void CanvasView::showDocRect(const QRectF &docRect)
         return;
     m_vp.fitRect(docRect, QSizeF(width(), height()), 0);
     m_fitPending = false;
+    m_autoFit = AutoFit::None;
     Q_EMIT zoomChanged(m_vp.zoom);
     if (onResized)
         onResized();

@@ -670,7 +670,7 @@ QWidget *StudioDock::panelBody(const QString &name, QWidget *parent)
     auto *body = new QWidget(area);
     auto *l = new QVBoxLayout(body);
     l->setContentsMargins(tk("sp-3"), tk("sp-3"), tk("sp-3"), tk("sp-3"));
-    l->setSpacing(tk("sp-2"));
+    l->setSpacing(tk("sp-panel-row"));
 
     if (!spec) {
         // Every §10.1 tab has a §10.3 table; the spec build enforces it, so this

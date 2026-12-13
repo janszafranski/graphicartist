@@ -7,6 +7,7 @@
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "render/Arrows.h"
+#include "render/Scene.h"
 
 #include <QBuffer>
 #include <QDir>
@@ -87,6 +88,35 @@ QString paintKey(const Paint &p)
                      num(p.to.y())};
     for (const Stop &s : p.stops)
         bits << num(s.at) << s.colour.name(QColor::HexRgb) << num(s.alpha);
+    if (p.isBitmap()) {
+        // A bitmap's identity is the asset *and* its two knobs: the same photo
+        // at two scales is two `<pattern>` elements, and twenty objects wearing
+        // it at the same settings are one.
+        bits << QStringLiteral("bmp") << p.bmp.asset << num(p.bmp.scale) << num(p.bmp.rotation)
+             << QString::number(p.bmp.pixelSize.width())
+             << QString::number(p.bmp.pixelSize.height()) << num(p.bmp.dpi);
+    }
+    if (p.isPlasma()) {
+        // And a plasma's is its field and its ramp, both of which are already
+        // above for the stops and here for the rest.
+        bits << QStringLiteral("plas") << QString::number(p.plas.seed) << num(p.plas.scale)
+             << num(p.plas.tile.width()) << num(p.plas.tile.height())
+             << QString::number(p.plas.octaves) << num(p.plas.roughness)
+             << (p.plas.ridged ? QStringLiteral("r") : QStringLiteral("f"));
+    }
+    if (p.isPattern()) {
+        // A pattern's identity is its tile *and* its four knobs: a brick at
+        // 200% and the same brick at 100% are two `<pattern>` elements, and
+        // two objects wearing the same brick at the same settings are one.
+        bits << p.pat.name << num(p.pat.scale) << num(p.pat.spacing) << num(p.pat.rotation)
+             << p.pat.ink.name(QColor::HexArgb) << p.pat.paper.name(QColor::HexArgb)
+             << num(p.pat.tile.width()) << num(p.pat.tile.height()) << num(p.alpha);
+        for (const PatternElement &e : p.pat.elements) {
+            bits << (e.stroked ? QStringLiteral("s") : QStringLiteral("f")) << num(e.width)
+                 << (e.paper ? QStringLiteral("p") : QStringLiteral("i"))
+                 << pathData(e.cmds).remove(QLatin1Char(' '));
+        }
+    }
     return bits.join(QLatin1Char('|'));
 }
 
@@ -111,6 +141,14 @@ QString effectStackKey(const QVector<Fx::Effect> &stack)
     return bits.join(QLatin1Char('|'));
 }
 
+/** Two device pixels per document unit, for the one thing in a drawing that is
+ *  pixels and has no source resolution of its own to be faithful to: a photo
+ *  brush's tone, which is generated (FORMATS §30.10). The same number
+ *  `writePlasmaPattern` picks, for the same reason and stated the same way —
+ *  the file has to choose one, and 2× is smooth at the size artwork is looked
+ *  at. `Brushes::tone`'s own 4-megapixel cap keeps a page-long stroke bounded. */
+constexpr qreal kToneResolution = 2.0;
+
 struct Defs
 {
     QMap<QString, QString> gradientIds; // paintKey -> "grad1"
@@ -121,6 +159,8 @@ struct Defs
     QMap<QString, bool> arrowStarts;
     QMap<QString, QString> filterIds;              // stack key -> "fx1"
     QMap<QString, QVector<Fx::Effect>> filters;    // id -> the stack
+    QMap<QString, QString> patternIds;             // paintKey -> "pat1"
+    QMap<QString, Paint> patterns;                 // id -> the paint
 
     QString gradient(const Paint &p)
     {
@@ -133,6 +173,17 @@ struct Defs
         return gradientIds.value(key);
     }
 
+    QString pattern(const Paint &p)
+    {
+        const QString key = paintKey(p);
+        if (!patternIds.contains(key)) {
+            const QString id = QStringLiteral("pat%1").arg(patternIds.size() + 1);
+            patternIds.insert(key, id);
+            patterns.insert(id, p);
+        }
+        return patternIds.value(key);
+    }
+
     QString filter(const QVector<Fx::Effect> &stack)
     {
         const QString key = effectStackKey(stack);
@@ -143,6 +194,15 @@ struct Defs
         }
         return filterIds.value(key);
     }
+
+    /** §7.16's photo brushes, one per stroke and never shared: a tone is the
+     *  photo mapped along *this* spine, so two strokes of the same brush do not
+     *  have the same one (FORMATS §30.10). Counted rather than keyed off the
+     *  node id, because a blend's generated steps are written out like any
+     *  other object and carry an id that is not their own. */
+    int inkMasks = 0;
+
+    QString inkMask() { return QStringLiteral("inkmask%1").arg(++inkMasks); }
 
     QString arrow(Arrow a, const QColor &c, bool start)
     {
@@ -178,10 +238,17 @@ void collectDefs(const Node &n, Defs *defs)
     }
     if (n.fill.isGradient() && n.type != NodeType::Line)
         defs->gradient(n.fill);
+    // All three textured kinds go out as a `<pattern>`, which is also all SVG
+    // has to offer any of them: a tile of paths for a vector pattern, a tile
+    // holding one `<image>` for a bitmap and for a plasma (FORMATS §13.12).
+    if (n.fill.isTextured() && n.type != NodeType::Line)
+        defs->pattern(n.fill);
     if (n.stroke.paint.kind == Paint::None)
         return;
     if (n.stroke.paint.isGradient())
         defs->gradient(n.stroke.paint);
+    if (n.stroke.paint.isTextured())
+        defs->pattern(n.stroke.paint);
     const QColor head = n.stroke.paint.effective();
     if (n.stroke.startArrow != Arrow::None)
         defs->arrow(n.stroke.startArrow, head, true);
@@ -220,6 +287,277 @@ void writeGradient(QXmlStreamWriter *w, const QString &id, const Paint &p)
         w->writeEndElement();
     }
     w->writeEndElement();
+}
+
+/** §7.14's vector pattern as one SVG `<pattern>` — geometry, not a raster, so
+ *  the export is as crisp as the canvas at any size (FORMATS §13.12).
+ *
+ *  `patternUnits="userSpaceOnUse"` at x=0,y=0 is exactly what `Paint::brush`
+ *  does: the tile is anchored to the object's own local origin, so the node's
+ *  `transform` attribute carries the pattern with the object for free and one
+ *  def serves every object wearing the same pattern.
+ *
+ *  The element set is written over the eight neighbouring tile positions as
+ *  well as its own, for the same reason the raster tile is drawn that way —
+ *  `<pattern>` clips its content to the tile, so a 45° hatch written once
+ *  would export as a row of dashes. */
+void writePattern(QXmlStreamWriter *w, const QString &id, const Paint &paint)
+{
+    const Doc::Pattern &pat = paint.pat;
+    const QSizeF step = pat.pitch();
+    const auto fold = [a = qBound(0.0, paint.alpha, 1.0)](const QColor &c) {
+        return qBound(0.0, c.alphaF() * a, 1.0);
+    };
+
+    w->writeStartElement(QStringLiteral("pattern"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    w->writeAttribute(QStringLiteral("patternUnits"), QStringLiteral("userSpaceOnUse"));
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("width"), num(step.width()));
+    w->writeAttribute(QStringLiteral("height"), num(step.height()));
+    if (!qFuzzyCompare(pat.rotation + 1, 1.0)) {
+        w->writeAttribute(QStringLiteral("patternTransform"),
+                          QStringLiteral("rotate(%1)").arg(num(pat.rotation)));
+    }
+    // Enough to rebuild the paint on the way back in, beside the geometry that
+    // any other renderer reads. The same trick `data-kind` plays for a conical
+    // gradient and `data-arrow` for an arrowhead.
+    w->writeAttribute(QStringLiteral("data-pattern"), pat.name);
+    w->writeAttribute(QStringLiteral("data-pattern-tile"),
+                      QStringLiteral("%1 %2").arg(num(pat.tile.width()), num(pat.tile.height())));
+    w->writeAttribute(QStringLiteral("data-pattern-scale"), num(pat.scale));
+    w->writeAttribute(QStringLiteral("data-pattern-spacing"), num(pat.spacing));
+    w->writeAttribute(QStringLiteral("data-pattern-rotation"), num(pat.rotation));
+    w->writeAttribute(QStringLiteral("data-pattern-ink"), pat.ink.name(QColor::HexArgb));
+    w->writeAttribute(QStringLiteral("data-pattern-paper"), pat.paper.name(QColor::HexArgb));
+
+    if (pat.paper.alpha() > 0) {
+        w->writeStartElement(QStringLiteral("rect"));
+        w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+        w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+        w->writeAttribute(QStringLiteral("width"), num(step.width()));
+        w->writeAttribute(QStringLiteral("height"), num(step.height()));
+        w->writeAttribute(QStringLiteral("fill"), pat.paper.name(QColor::HexRgb));
+        if (!qFuzzyCompare(fold(pat.paper) + 1, 2.0))
+            w->writeAttribute(QStringLiteral("fill-opacity"), num(fold(pat.paper)));
+        w->writeEndElement();
+    }
+
+    const QVector<PatternElement> items = pat.placed();
+    // The tile's own cell first and labelled, so our own reader can find the
+    // one copy of the geometry among the eight that are only there to stop
+    // `<pattern>` clipping the edges.
+    QVector<QPoint> cells{QPoint(0, 0)};
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx != 0 || dy != 0)
+                cells.push_back(QPoint(dx, dy));
+        }
+    }
+    for (const QPoint &cell : cells) {
+        const int dx = cell.x();
+        const int dy = cell.y();
+        {
+            if (items.isEmpty())
+                break;
+            w->writeStartElement(QStringLiteral("g"));
+            if (dx == 0 && dy == 0) {
+                w->writeAttribute(QStringLiteral("data-pattern-cell"),
+                                  QStringLiteral("origin"));
+            } else {
+                w->writeAttribute(QStringLiteral("transform"),
+                                  QStringLiteral("translate(%1,%2)")
+                                          .arg(num(dx * step.width()), num(dy * step.height())));
+            }
+            for (const PatternElement &e : items) {
+                const QColor c = e.paper ? pat.paper : pat.ink;
+                if (c.alpha() == 0)
+                    continue;
+                w->writeStartElement(QStringLiteral("path"));
+                w->writeAttribute(QStringLiteral("d"), pathData(e.cmds));
+                if (e.stroked) {
+                    w->writeAttribute(QStringLiteral("fill"), QStringLiteral("none"));
+                    w->writeAttribute(QStringLiteral("stroke"), c.name(QColor::HexRgb));
+                    w->writeAttribute(QStringLiteral("stroke-width"), num(qMax(0.01, e.width)));
+                    w->writeAttribute(QStringLiteral("stroke-linecap"), QStringLiteral("round"));
+                    w->writeAttribute(QStringLiteral("stroke-linejoin"), QStringLiteral("round"));
+                    if (!qFuzzyCompare(fold(c) + 1, 2.0))
+                        w->writeAttribute(QStringLiteral("stroke-opacity"), num(fold(c)));
+                } else {
+                    w->writeAttribute(QStringLiteral("fill"), c.name(QColor::HexRgb));
+                    if (e.evenOdd)
+                        w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
+                    if (!qFuzzyCompare(fold(c) + 1, 2.0))
+                        w->writeAttribute(QStringLiteral("fill-opacity"), num(fold(c)));
+                }
+                w->writeEndElement();
+            }
+            w->writeEndElement();
+        }
+    }
+    w->writeEndElement();
+}
+
+/** A PNG data URI of @a img, which is how an `<image>` travels in a
+ *  self-contained SVG. The same encoding `writeImage` uses for a picture node. */
+QString dataUri(const QImage &img)
+{
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "PNG");
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+}
+
+/** The `<pattern>` the two **pixel** fills of §7.14 share: one `<image>`,
+ *  stretched over the tile, anchored at the origin like every other texture
+ *  here (FORMATS §13.12).
+ *
+ *  `preserveAspectRatio="none"` because the tile's extent and the image's
+ *  aspect agree by construction — the extent *is* the pixels at their own dpi
+ *  — so `none` is the honest declaration rather than a stretch.
+ *
+ *  `paint.alpha` is **not** folded into the pixels: `writePaint` already puts
+ *  it on the element as `fill-opacity`, which SVG applies to a pattern fill
+ *  like any other, and folding it here as well would square it. */
+void writePixelPattern(QXmlStreamWriter *w, const QString &id, const QSizeF &step,
+                       qreal rotation, const QImage &img,
+                       const QVector<QPair<QString, QString>> &note)
+{
+    w->writeStartElement(QStringLiteral("pattern"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    w->writeAttribute(QStringLiteral("patternUnits"), QStringLiteral("userSpaceOnUse"));
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("width"), num(step.width()));
+    w->writeAttribute(QStringLiteral("height"), num(step.height()));
+    if (!qFuzzyCompare(rotation + 1, 1.0)) {
+        w->writeAttribute(QStringLiteral("patternTransform"),
+                          QStringLiteral("rotate(%1)").arg(num(rotation)));
+    }
+    for (const auto &kv : note)
+        w->writeAttribute(kv.first, kv.second);
+
+    w->writeStartElement(QStringLiteral("image"));
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("width"), num(step.width()));
+    w->writeAttribute(QStringLiteral("height"), num(step.height()));
+    w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+    w->writeAttribute(QStringLiteral("href"), dataUri(img));
+    w->writeEndElement();
+    w->writeEndElement();
+}
+
+/** §7.14's Bitmap fill (FORMATS §13.13). Lossless in both directions: the
+ *  pixels go out in full and the `data-bitmap-*` note carries the two knobs,
+ *  so a file this build wrote reopens as the same fill. */
+void writeBitmapPattern(QXmlStreamWriter *w, const QString &id, const Paint &paint,
+                        const Document *doc, QStringList *warnings)
+{
+    const Doc::Bitmap &b = paint.bmp;
+    const QSizeF step = b.pitch();
+    const QImage img = b.image(doc);
+    if (img.isNull()) {
+        // The `fill` attribute already points here, so the def has to exist or
+        // the file is broken. A flat tile of the fallback colour is what the
+        // canvas would have drawn too, and the warning names it.
+        if (warnings) {
+            *warnings << QStringLiteral("a bitmap fill's pixels were not in the document, so "
+                                        "it was written as its fallback colour");
+        }
+        w->writeStartElement(QStringLiteral("pattern"));
+        w->writeAttribute(QStringLiteral("id"), id);
+        w->writeAttribute(QStringLiteral("patternUnits"), QStringLiteral("userSpaceOnUse"));
+        w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+        w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+        w->writeAttribute(QStringLiteral("width"), num(step.width()));
+        w->writeAttribute(QStringLiteral("height"), num(step.height()));
+        w->writeStartElement(QStringLiteral("rect"));
+        w->writeAttribute(QStringLiteral("width"), num(step.width()));
+        w->writeAttribute(QStringLiteral("height"), num(step.height()));
+        w->writeAttribute(QStringLiteral("fill"), paint.colour.name(QColor::HexRgb));
+        w->writeEndElement();
+        w->writeEndElement();
+        return;
+    }
+    writePixelPattern(
+            w, id, step, b.rotation, img,
+            {{QStringLiteral("data-bitmap"), b.name},
+             {QStringLiteral("data-bitmap-pixels"),
+              QStringLiteral("%1 %2").arg(b.pixelSize.width()).arg(b.pixelSize.height())},
+             {QStringLiteral("data-bitmap-dpi"), num(b.dpi)},
+             {QStringLiteral("data-bitmap-scale"), num(b.scale)},
+             {QStringLiteral("data-bitmap-rotation"), num(b.rotation)},
+             {QStringLiteral("data-bitmap-fallback"), paint.colour.name(QColor::HexRgb)}});
+}
+
+/** §7.14's Plasma fill (FORMATS §13.14), and the one export in this file that
+ *  is **pixels by nature rather than by compromise**.
+ *
+ *  A plasma has no vector form at all: it is a noise field, not an outline, and
+ *  there is nothing SVG could be given that would be more faithful than its own
+ *  pixels. So this writes the field as an `<image>` rather than approximating
+ *  it with a gradient — which would be the §13.9 mistake of a fill that looks
+ *  wrong instead of a stated gap — and it says so in the warnings, because
+ *  "exports to SVG" has to mean the same thing here as it does for a pattern
+ *  and it does not: another renderer gets a raster at the resolution stated
+ *  below, where a `<pattern>` of paths would have been resolution-free.
+ *
+ *  The `data-plasma-*` note is what makes it lossless *for us*: the field is a
+ *  seed and five numbers, so our own reader rebuilds it exactly and re-renders
+ *  it at whatever zoom it is asked for. */
+void writePlasmaPattern(QXmlStreamWriter *w, const QString &id, const Paint &paint,
+                        QStringList *warnings)
+{
+    const Doc::Plasma &f = paint.plas;
+    const QSizeF step = f.pitch();
+    // The ramp, as one attribute. Not as `<stop>` children: a `<stop>` is only
+    // legal inside a gradient element, and a `<pattern>` full of them would be
+    // a file that fails validation to carry something only this reader looks
+    // at. One attribute is the same information and is legal everywhere.
+    QStringList ramp;
+    for (const Stop &st : paint.rampStops()) {
+        ramp << QStringLiteral("%1 %2 %3")
+                        .arg(num(st.at), st.colour.name(QColor::HexRgb), num(st.alpha));
+    }
+    // Two device pixels per document unit. A field has no source resolution to
+    // be faithful to, so the file has to pick one and state it: 2× is smooth at
+    // the size a fill is normally looked at, and the 4096 clamp inside
+    // `image()` keeps a 300-unit tile off the far side of a megabyte.
+    const qreal exportPpu = 2.0;
+    if (warnings) {
+        *warnings << QStringLiteral("a plasma fill has no vector form, so it was written as a "
+                                    "<pattern> of pixels at %1x document resolution; it "
+                                    "reopens here exactly and scales like an image elsewhere")
+                             .arg(exportPpu);
+    }
+    writePixelPattern(
+            w, id, step, 0, f.image(exportPpu, paint.rampStops()),
+            {{QStringLiteral("data-plasma"), f.name},
+             {QStringLiteral("data-plasma-seed"), QString::number(f.seed)},
+             {QStringLiteral("data-plasma-tile"),
+              QStringLiteral("%1 %2").arg(num(f.tile.width()), num(f.tile.height()))},
+             {QStringLiteral("data-plasma-scale"), num(f.scale)},
+             {QStringLiteral("data-plasma-octaves"), QString::number(f.octaves)},
+             {QStringLiteral("data-plasma-roughness"), num(f.roughness)},
+             {QStringLiteral("data-plasma-ridged"),
+              f.ridged ? QStringLiteral("1") : QStringLiteral("0")},
+             {QStringLiteral("data-plasma-stops"), ramp.join(QLatin1Char('|'))}});
+}
+
+/** Whichever of the three a paint is. One entry point, so the `<defs>` loop
+ *  does not have to know there are three. */
+void writeTexture(QXmlStreamWriter *w, const QString &id, const Paint &paint,
+                  const Document *doc, QStringList *warnings)
+{
+    if (paint.isBitmap())
+        writeBitmapPattern(w, id, paint, doc, warnings);
+    else if (paint.isPlasma())
+        writePlasmaPattern(w, id, paint, warnings);
+    else
+        writePattern(w, id, paint);
 }
 
 void writeMarker(QXmlStreamWriter *w, const QString &id, Arrow a, const QColor &colour, bool start)
@@ -262,6 +600,8 @@ QString paintRef(const Paint &p, Defs *defs)
 {
     if (p.isGradient())
         return QStringLiteral("url(#%1)").arg(defs->gradient(p));
+    if (p.isTextured())
+        return QStringLiteral("url(#%1)").arg(defs->pattern(p));
     return p.colour.name(QColor::HexRgb);
 }
 
@@ -581,7 +921,60 @@ QStringList writeFilter(QXmlStreamWriter *w, const QString &id, const QVector<Fx
     return dropped;
 }
 
-void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc)
+void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc,
+               QStringList *warnings, const Doc::WarpChain &chain = Doc::WarpChain());
+
+/** A warped picture's pixels, pre-warped into one image (FORMATS §29.11).
+ *
+ *  SVG 1.1 has neither a projective transform nor a patch, so there is no
+ *  `transform` attribute that puts a photograph through either kind of warp.
+ *  The honest degradation is therefore the *result*: the pixels are drawn
+ *  through the mapping here and written as one image at the warped frame's
+ *  bounds. Nothing visible is lost — what is lost is the warp itself, which
+ *  the file could not have carried in any form, and that is said in
+ *  @a warnings and in docs/IO-NOTES.md rather than left for the reader to
+ *  notice.
+ *
+ *  The same answer, for the same reason, as §30.10's photo brush tone: when a
+ *  thing genuinely is pixels, write the pixels and say at what resolution. */
+void writeWarpedImage(QXmlStreamWriter *w, const Node &n, const QString &id,
+                      const Document *doc, const Doc::WarpChain &mapping,
+                      QStringList *warnings)
+{
+    const QRectF frame(0, 0, n.w, n.h);
+    QRectF at;
+    const QImage out = Doc::warpedImage(Raster::processed(doc, n.pic, frame.size()), frame,
+                                        mapping, kToneResolution, &at);
+    if (out.isNull())
+        return;
+
+    w->writeStartElement(QStringLiteral("image"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    if (!n.name.isEmpty())
+        w->writeAttribute(QStringLiteral("data-name"), n.name);
+    w->writeAttribute(QStringLiteral("x"), num(at.x()));
+    w->writeAttribute(QStringLiteral("y"), num(at.y()));
+    w->writeAttribute(QStringLiteral("width"), num(at.width()));
+    w->writeAttribute(QStringLiteral("height"), num(at.height()));
+    if (!n.t.isIdentity())
+        w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+    if (!qFuzzyCompare(n.opacity, 1.0))
+        w->writeAttribute(QStringLiteral("opacity"), num(n.opacity));
+    w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+    w->writeAttribute(QStringLiteral("href"), dataUri(out));
+    w->writeEndElement();
+
+    if (warnings) {
+        *warnings << QObject::tr("a warped picture was written as its warped pixels at %1× "
+                                 "document resolution: SVG has neither a projective transform "
+                                 "nor a mesh, so the picture is what the warp produced and the "
+                                 "warp itself is not in the file")
+                             .arg(kToneResolution);
+    }
+}
+
+void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *doc,
+               QStringList *warnings, const Doc::WarpChain &chain)
 {
     if (!n.visible)
         return;
@@ -608,12 +1001,12 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
 
     const QString id = QStringLiteral("n%1").arg(n.id);
 
-    // §D's brush, before the warp and before the switch. A brush stroke's ink
-    // is a *fill*, so it cannot be an attribute on the shape the way a pen is
-    // — it is a path of its own beside it, and the arrowheads go in with it
-    // because SVG draws a marker only on an element that has a stroke
-    // (FORMATS §30.6).
-    if (const QPainterPath ink = Brushes::outlineFor(n, doc);
+    // §D's brush or §C's pressure profile, before the warp and before the
+    // switch. Either one's ink is a *fill*, so it cannot be an attribute on the
+    // shape the way a pen is — it is a path of its own beside it, and the
+    // arrowheads go in with it because SVG draws a marker only on an element
+    // that has a stroke (FORMATS §30.6, §35.5).
+    if (const QPainterPath ink = Scene::strokeInk(n, chain.map(n.path()), doc);
         !ink.isEmpty() && n.type != NodeType::Group) {
         w->writeStartElement(QStringLiteral("g"));
         w->writeAttribute(QStringLiteral("id"), id);
@@ -628,7 +1021,8 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // renderer puts it under the ink.
         if (n.fill.kind != Paint::None && n.type != NodeType::Line) {
             w->writeStartElement(QStringLiteral("path"));
-            w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(n.path())));
+            w->writeAttribute(QStringLiteral("d"),
+                              pathData(Curve::fromPainterPath(chain.map(n.path()))));
             if (n.type == NodeType::Path && n.evenOdd)
                 w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
             w->writeAttribute(QStringLiteral("fill"), paintRef(n.fill, defs));
@@ -636,6 +1030,46 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
                 w->writeAttribute(QStringLiteral("fill-opacity"), num(n.fill.alpha));
             w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
             w->writeEndElement();
+        }
+
+        // §7.16's Photo category, and SVG is the one export that can say it
+        // properly (FORMATS §30.10). The tone goes out as a `<mask>` holding
+        // one `<image>`, and the ink path keeps its real `fill` — so a
+        // gradient-filled photo brush stroke is still a vector gradient in the
+        // file and only the *tone* is pixels. A luminance mask of white × alpha
+        // is alpha, which is why `Brushes::Tone` is already in the right form
+        // and nothing is re-encoded here.
+        QString maskId;
+        if (const Brushes::Tone tone = Brushes::toneFor(n, doc, kToneResolution);
+            !tone.isNull()) {
+            maskId = defs->inkMask();
+            w->writeStartElement(QStringLiteral("defs"));
+            w->writeStartElement(QStringLiteral("mask"));
+            w->writeAttribute(QStringLiteral("id"), maskId);
+            w->writeAttribute(QStringLiteral("maskUnits"), QStringLiteral("userSpaceOnUse"));
+            w->writeAttribute(QStringLiteral("maskContentUnits"),
+                              QStringLiteral("userSpaceOnUse"));
+            w->writeAttribute(QStringLiteral("x"), num(tone.at.x()));
+            w->writeAttribute(QStringLiteral("y"), num(tone.at.y()));
+            w->writeAttribute(QStringLiteral("width"), num(tone.at.width()));
+            w->writeAttribute(QStringLiteral("height"), num(tone.at.height()));
+            w->writeStartElement(QStringLiteral("image"));
+            w->writeAttribute(QStringLiteral("x"), num(tone.at.x()));
+            w->writeAttribute(QStringLiteral("y"), num(tone.at.y()));
+            w->writeAttribute(QStringLiteral("width"), num(tone.at.width()));
+            w->writeAttribute(QStringLiteral("height"), num(tone.at.height()));
+            w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+            w->writeAttribute(QStringLiteral("href"), dataUri(tone.mask));
+            w->writeEndElement();
+            w->writeEndElement();
+            w->writeEndElement();
+            if (warnings) {
+                *warnings << QObject::tr("a photo brush stroke's tone was written as an image "
+                                         "at %1× document resolution: a photo brush is pixels "
+                                         "and SVG has no other way to say one. Its colour is "
+                                         "still a real SVG paint")
+                                     .arg(kToneResolution);
+            }
         }
 
         QPainterPath marks = ink;
@@ -649,6 +1083,8 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         if (!qFuzzyCompare(n.stroke.paint.alpha, 1.0))
             w->writeAttribute(QStringLiteral("fill-opacity"), num(n.stroke.paint.alpha));
         w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
+        if (!maskId.isEmpty())
+            w->writeAttribute(QStringLiteral("mask"), QStringLiteral("url(#%1)").arg(maskId));
         // Which brush drew it, so our own files round-trip the name rather than
         // reading back as a pile of stamps.
         w->writeAttribute(QStringLiteral("data-brush"), n.stroke.brush);
@@ -661,11 +1097,20 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
     // §H's warp, before the switch. A warped rectangle is not a rectangle and
     // a warped text run is not text: SVG 1.1 has neither a projective
     // transform nor a patch, so the one honest thing to write is the outline
-    // the warp actually produced. `path()` has already applied it, which is
-    // what makes this one branch rather than one per type.
-    if (Doc::warpActive(n.warp) && n.type != NodeType::Group) {
+    // the warp actually produced. `path()` has already applied the node's own,
+    // and `chain` is whatever a group above it added (§29.10) — which is what
+    // makes this one branch rather than one per type.
+    const bool mapped = Doc::warpActive(n.warp) || !chain.isEmpty();
+    if (mapped && n.type == NodeType::Picture) {
+        // The one type whose appearance is not its outline, so the outline is
+        // not what to write for it.
+        writeWarpedImage(w, n, id, doc, chain.with(n.warp), warnings);
+        return;
+    }
+    if (mapped && n.type != NodeType::Group) {
         w->writeStartElement(QStringLiteral("path"));
-        w->writeAttribute(QStringLiteral("d"), pathData(Curve::fromPainterPath(n.path())));
+        w->writeAttribute(QStringLiteral("d"),
+                          pathData(Curve::fromPainterPath(chain.map(n.path()))));
         if (n.type == NodeType::Path && n.evenOdd)
             w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("evenodd"));
         w->writeAttribute(QStringLiteral("id"), id);
@@ -689,12 +1134,15 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // §H: a blend writes its two objects and the steps between them.
         // Walking `children` alone would export the two ends of a blend and
         // nothing in between — the file would not be what was on screen.
+        // §H's warp on a group, threaded down to each child exactly as the
+        // renderer threads it (§29.10): a `<g>` cannot carry a projective
+        // transform either, so what SVG gets is the children already mapped.
         if (n.isBlend()) {
             for (const Node &c : blendPaintList(n))
-                writeNode(w, c, defs, doc);
+                writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
         } else {
             for (const Node &c : n.children)
-                writeNode(w, c, defs, doc);
+                writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
         }
         w->writeEndElement();
         return;
@@ -724,6 +1172,16 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         w->writeAttribute(QStringLiteral("y2"), num(n.p2.y()));
         break;
     case NodeType::Path:
+    // §B's two derived types. By the time this writer sees one it *is* a path —
+    // its commands are the ribbons, arrowheads and glyphs `Measure::refresh`
+    // built (FORMATS §37.3) — so the element and the attribute are the same
+    // ones a path gets. This is the only place outside the document model that
+    // names either type, and it is here because this writer picks an element
+    // per node type and there is no SVG element for "whatever path() says".
+    // The renderer, hit-testing, the printer, the PDF and the EPS all go
+    // through `Node::path()` and needed nothing.
+    case NodeType::Dimension:
+    case NodeType::Connector:
         w->writeStartElement(QStringLiteral("path"));
         w->writeAttribute(QStringLiteral("d"), pathData(n.cmds));
         if (n.evenOdd)
@@ -1016,6 +1474,248 @@ struct GradRec
     bool coordsSet = false;
     QVector<Stop> stops;
 };
+
+/** §7.14 vector patterns, by id — the `<pattern>` elements our own writer
+ *  produced (FORMATS §13.12).
+ *
+ *  A pass of its own for the same reason the gradients are: a `fill` can point
+ *  at a `<pattern>` that appears later in the file. Only patterns carrying our
+ *  `data-pattern-*` note are rebuilt; a `<pattern>` from another editor has no
+ *  tile, scale or recolour to recover and is reported rather than guessed at,
+ *  exactly as a user-space gradient axis is. */
+/** A `<pattern>` of ours carrying one of §7.14's two pixel fills. @a r is
+ *  positioned on the `<pattern>` start element and is left on its end element.
+ *
+ *  Both are rebuilt from the `data-*` note and not from the `<image>` the
+ *  writer put there for other renderers — which is the difference between
+ *  reopening a fill and reopening a photograph *of* one. The plasma does not
+ *  even read the image: a seed and five numbers are the field, so it is
+ *  re-rendered at whatever zoom it is next asked for. The bitmap does, because
+ *  pixels are all a bitmap fill is, and they go into the asset store where a
+ *  picture node's pixels go. */
+Paint readPixelPattern(QXmlStreamReader *r, const QXmlStreamAttributes &at, Document *d)
+{
+    const auto number = [&at](const char *name, qreal fallback) {
+        bool ok = false;
+        const qreal v = at.value(QLatin1String(name)).toString().toDouble(&ok);
+        return ok ? v : fallback;
+    };
+
+    Paint out = Paint::none();
+    if (at.hasAttribute(QStringLiteral("data-plasma-seed"))) {
+        Doc::Plasma f;
+        f.name = at.value(QStringLiteral("data-plasma")).toString();
+        f.seed = at.value(QStringLiteral("data-plasma-seed")).toString().toUInt();
+        const QStringList tile = at.value(QStringLiteral("data-plasma-tile"))
+                                         .toString()
+                                         .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+            f.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+        f.scale = qMax(0.01, number("data-plasma-scale", 1.0));
+        f.octaves = at.value(QStringLiteral("data-plasma-octaves")).toString().toInt();
+        if (f.octaves <= 0)
+            f.octaves = 4;
+        f.roughness = number("data-plasma-roughness", 0.5);
+        f.ridged = at.value(QStringLiteral("data-plasma-ridged")) == QLatin1String("1");
+        out = Paint::plasma(f, Qt::black, Qt::white);
+        QVector<Stop> stops;
+        const QStringList written = at.value(QStringLiteral("data-plasma-stops"))
+                                            .toString()
+                                            .split(QLatin1Char('|'), Qt::SkipEmptyParts);
+        for (const QString &entry : written) {
+            const QStringList bits = entry.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (bits.size() != 3)
+                continue;
+            Stop s;
+            s.at = bits.at(0).toDouble();
+            s.colour = QColor(bits.at(1));
+            if (!s.colour.isValid())
+                s.colour = Qt::black;
+            s.alpha = qBound(0.0, bits.at(2).toDouble(), 1.0);
+            stops.push_back(s);
+        }
+        if (stops.size() >= 2)
+            out.stops = stops;
+        out.colour = out.rampStops().first().colour;
+    }
+
+    // Past the attributes, the only child either of them has is the `<image>`,
+    // and only the bitmap reads it.
+    QImage pixels;
+    int depth = 0;
+    while (!r->atEnd()) {
+        r->readNext();
+        if (r->isEndElement()) {
+            if (r->name() == QLatin1String("pattern") && depth == 0)
+                break;
+            --depth;
+            continue;
+        }
+        if (!r->isStartElement())
+            continue;
+        ++depth;
+        if (r->name() != QLatin1String("image"))
+            continue;
+        const QString href = r->attributes().value(QStringLiteral("href")).toString();
+        const int comma = href.indexOf(QLatin1Char(','));
+        if (href.startsWith(QLatin1String("data:")) && comma > 0)
+            pixels = QImage::fromData(QByteArray::fromBase64(href.mid(comma + 1).toLatin1()));
+    }
+
+    if (out.isPlasma())
+        return out;
+
+    // A bitmap, then. No pixels is no fill: the `data-bitmap-fallback` colour
+    // is what it degrades to, which is the same answer `Jai` gives an asset key
+    // nothing resolves.
+    Doc::Bitmap b;
+    b.name = at.value(QStringLiteral("data-bitmap")).toString();
+    const QStringList px = at.value(QStringLiteral("data-bitmap-pixels"))
+                                   .toString()
+                                   .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (px.size() == 2 && px.at(0).toInt() > 0 && px.at(1).toInt() > 0)
+        b.pixelSize = QSize(px.at(0).toInt(), px.at(1).toInt());
+    b.dpi = qMax(1.0, number("data-bitmap-dpi", 96.0));
+    b.scale = qMax(0.01, number("data-bitmap-scale", 1.0));
+    b.rotation = number("data-bitmap-rotation", 0.0);
+    QColor fallback(at.value(QStringLiteral("data-bitmap-fallback")).toString());
+    if (!fallback.isValid())
+        fallback = Qt::lightGray;
+    if (pixels.isNull())
+        return Paint::solid(fallback);
+    if (d) {
+        b.asset = Raster::storeImage(d, pixels);
+        // Trust the pixels over the note: a file edited by hand could disagree
+        // with itself, and the extent has to match what will actually be drawn.
+        b.pixelSize = pixels.size();
+    }
+    return Paint::bitmap(b, fallback);
+}
+
+QMap<QString, Paint> readPatterns(const QByteArray &bytes, Document *d, QStringList *warnings)
+{
+    QMap<QString, Paint> out;
+    QXmlStreamReader r(bytes);
+    while (!r.atEnd()) {
+        r.readNext();
+        if (!r.isStartElement() || r.name() != QLatin1String("pattern"))
+            continue;
+
+        const QXmlStreamAttributes at = r.attributes();
+        const QString id = at.value(QStringLiteral("id")).toString();
+        const bool ours = at.hasAttribute(QStringLiteral("data-pattern-tile"));
+
+        // §7.14's two pixel fills come back in here too, because they went out
+        // as a `<pattern>` as well. Each is its own note and its own early
+        // return: a bitmap's pixels have to enter the asset store, a plasma's
+        // field is five numbers and is rebuilt rather than read back off the
+        // image we wrote for other renderers (FORMATS §§13.13–13.14).
+        if (at.hasAttribute(QStringLiteral("data-bitmap-pixels"))
+            || at.hasAttribute(QStringLiteral("data-plasma-seed"))) {
+            if (!id.isEmpty()) {
+                if (Paint p = readPixelPattern(&r, at, d); p.kind != Paint::None)
+                    out.insert(id, p);
+            }
+            continue;
+        }
+
+        Doc::Pattern pat;
+        pat.name = at.value(QStringLiteral("data-pattern")).toString();
+        const QStringList tile = at.value(QStringLiteral("data-pattern-tile"))
+                                         .toString()
+                                         .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+            pat.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+        pat.scale = at.value(QStringLiteral("data-pattern-scale")).toString().toDouble();
+        pat.spacing = at.value(QStringLiteral("data-pattern-spacing")).toString().toDouble();
+        pat.rotation = at.value(QStringLiteral("data-pattern-rotation")).toString().toDouble();
+        if (pat.scale <= 0)
+            pat.scale = 1.0;
+        if (pat.spacing <= 0)
+            pat.spacing = 1.0;
+        if (const QColor c(at.value(QStringLiteral("data-pattern-ink")).toString()); c.isValid())
+            pat.ink = c;
+        if (const QColor c(at.value(QStringLiteral("data-pattern-paper")).toString()); c.isValid())
+            pat.paper = c;
+
+        // `placed()` scaled the geometry and centred it in the pitch on the way
+        // out; the same matrix inverted takes it back to tile units, so what
+        // comes in is the tile that went out rather than a tile at the size it
+        // happened to be exported at.
+        const qreal s = qBound(0.01, pat.scale, 10.0);
+        const QSizeF step = pat.pitch();
+        const QTransform place = QTransform::fromScale(s, s)
+                * QTransform::fromTranslate((step.width() - pat.tile.width() * s) / 2.0,
+                                            (step.height() - pat.tile.height() * s) / 2.0);
+        const QTransform back = place.inverted();
+
+        bool inOrigin = false;
+        int depth = 0;
+        while (!r.atEnd()) {
+            r.readNext();
+            if (r.isEndElement()) {
+                if (r.name() == QLatin1String("pattern"))
+                    break;
+                if (r.name() == QLatin1String("g") && depth-- == 1)
+                    inOrigin = false;
+                continue;
+            }
+            if (!r.isStartElement())
+                continue;
+            if (r.name() == QLatin1String("g")) {
+                ++depth;
+                if (depth == 1) {
+                    inOrigin = r.attributes().value(QStringLiteral("data-pattern-cell"))
+                            == QLatin1String("origin");
+                }
+                continue;
+            }
+            if (!inOrigin || r.name() != QLatin1String("path"))
+                continue;
+            const QXmlStreamAttributes pa = r.attributes();
+            PatternElement e;
+            e.cmds = parsePathData(pa.value(QStringLiteral("d")).toString(), nullptr);
+            if (e.cmds.isEmpty())
+                continue;
+            const QString strokeAttr = pa.value(QStringLiteral("stroke")).toString();
+            e.stroked = !strokeAttr.isEmpty() && strokeAttr != QLatin1String("none");
+            if (e.stroked) {
+                e.width = pa.value(QStringLiteral("stroke-width")).toString().toDouble() / s;
+                if (e.width <= 0)
+                    e.width = 1.0;
+            }
+            e.evenOdd = pa.value(QStringLiteral("fill-rule")) == QLatin1String("evenodd");
+            // Which of the fill's two colours this element wore. Written as the
+            // colour itself, so it is read back by comparison rather than by a
+            // flag nothing else would understand.
+            const QString worn = e.stroked ? strokeAttr
+                                           : pa.value(QStringLiteral("fill")).toString();
+            e.paper = QColor(worn).isValid()
+                    && QColor(worn).rgb() == pat.paper.rgb()
+                    && pat.paper.rgb() != pat.ink.rgb();
+            for (PathCmd &c : e.cmds) {
+                c.c1 = back.map(c.c1);
+                c.c2 = back.map(c.c2);
+                c.p = back.map(c.p);
+            }
+            pat.elements.push_back(e);
+        }
+
+        if (id.isEmpty())
+            continue;
+        if (!ours || pat.elements.isEmpty()) {
+            if (warnings) {
+                *warnings << QStringLiteral("pattern #%1 is not one this build wrote and its "
+                                            "tile could not be recovered; the objects using it "
+                                            "were left unfilled")
+                                     .arg(id);
+            }
+            continue;
+        }
+        out.insert(id, Paint::pattern(pat));
+    }
+    return out;
+}
 
 /** Gradient definitions, by id.
  *
@@ -1448,11 +2148,13 @@ QByteArray write(const Document &d, QStringList *warnings)
         for (const Node &n : l.children)
             collectDefs(n, &defs);
     }
-    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty()
-        || !defs.filters.isEmpty()) {
+    if (!defs.gradients.isEmpty() || !defs.arrowShapes.isEmpty() || !defs.filters.isEmpty()
+        || !defs.patterns.isEmpty()) {
         w.writeStartElement(QStringLiteral("defs"));
         for (auto it = defs.gradients.cbegin(); it != defs.gradients.cend(); ++it)
             writeGradient(&w, it.key(), it.value());
+        for (auto it = defs.patterns.cbegin(); it != defs.patterns.cend(); ++it)
+            writeTexture(&w, it.key(), it.value(), &d, warnings);
         for (auto it = defs.arrowShapes.cbegin(); it != defs.arrowShapes.cend(); ++it) {
             writeMarker(&w, it.key(), it.value(), defs.arrowColours.value(it.key()),
                         defs.arrowStarts.value(it.key()));
@@ -1476,7 +2178,7 @@ QByteArray write(const Document &d, QStringList *warnings)
         if (!l.visible)
             w.writeAttribute(QStringLiteral("display"), QStringLiteral("none"));
         for (const Node &n : l.children)
-            writeNode(&w, n, &defs, &d);
+            writeNode(&w, n, &defs, &d, warnings);
         w.writeEndElement();
     }
 
@@ -1507,15 +2209,25 @@ bool save(const QString &path, const Document &d, QString *error, QStringList *w
 bool read(const QByteArray &bytes, Document *out, QString *error, QStringList *warnings,
           const QString &baseDir)
 {
-    // Two passes over the bytes before the walk: a reference can point forwards
-    // and a gradient can inherit from another one.
-    const QMap<QString, Paint> gradients = readGradients(bytes, warnings);
-    const QMap<QString, Arrow> markers = readMarkers(bytes, warnings);
-
-    QXmlStreamReader r(bytes);
+    // The document is built first, before the def passes rather than after
+    // them, because one kind of def *writes to it*: a §7.14 bitmap fill's
+    // pixels belong in the asset store, which is where a picture node's go
+    // (FORMATS §13.13). Everything else about the order is unchanged.
     Document d = Document::blank();
     Page &page = d.pages[0];
     page.layers[0].children.clear();
+
+    // Two passes over the bytes before the walk: a reference can point forwards
+    // and a gradient can inherit from another one.
+    // One map of paints by id. A `fill` does not care whether the thing it
+    // points at was a ramp or a tile, so neither does the lookup.
+    QMap<QString, Paint> gradients = readGradients(bytes, warnings);
+    const QMap<QString, Paint> readPats = readPatterns(bytes, &d, warnings);
+    for (auto it = readPats.cbegin(); it != readPats.cend(); ++it)
+        gradients.insert(it.key(), it.value());
+    const QMap<QString, Arrow> markers = readMarkers(bytes, warnings);
+
+    QXmlStreamReader r(bytes);
 
     // Document pixels per user unit, from the root element — see the `<svg>`
     // branch below. 1 until a file says otherwise, and applied to the finished

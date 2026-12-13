@@ -184,8 +184,10 @@ compiled help file; we ship two guides written for this application —
 `docs/guide/user-guide.md` and `docs/guide/quick-start.md`, built into
 `assets/help/` by `tools/build-guide.mjs` and shown in a `QTextBrowser` window
 (`app/src/Help.*`), because there is no web runtime to hand them to. Both items
-open something real; `Keyboard Shortcuts…`, `Tutorials` and `Release Notes` are
-still inert and say so in the hint bar.
+open something real, and so does `Keyboard Shortcuts…` — §3.1's dialog, which
+is the keyboard and therefore belongs in this row rather than under
+`Tools ▸ Options…`. `Tutorials` and `Release Notes` are still inert and say so
+in the hint bar.
 
 **`Buy Me a Coffee ☕` is last, after `About`, behind its own separator**, which
 is where it sits in every other app in the collection — Jan asked for it here
@@ -241,9 +243,151 @@ application the change came from when it came from another one, because a window
 that appears to have changed its own colours is a window nobody trusts.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
-which is also what the application opens with unless the preference is off.
+which is also what the application opens with unless the preference says
+otherwise. Three columns under the product banner: start a new drawing at one of
+eleven page presets, start one from a template, or open an existing one, from a
+chooser or from the recent list. The two `Learn` buttons under the recent list
+each close the Assistant and leave a guide open behind it — this dialog is
+application-modal, and a help window opened from under one cannot be scrolled or
+closed until the dialog it came from is gone.
+
+The Assistant is `--start-w` wide, which went from 560 to **840** when the
+template column arrived: taking a third column out of a fixed width shrinks the
+two that already worked, to 165px each, which is narrower than the shortest
+preset's own label. 840 keeps a column the 258px it was and still opens inside
+§15's 1024 × 700 minimum window with the banner above it.
+
 `File ▸ Open Recent ▸` is built from `recents.json` (`app/src/Recent.*`) and
 carries a disabled `(none)` until there is something in it.
+
+**`File ▸ Restore Last Session` (g. 16)** reopens the document you were last
+working on, from `session.json` (`app/src/Session.*`, FORMATS §33). It is the
+one item in the File row whose state depends on a *list* rather than on the
+document in the window: it is disabled, with the reason in its status tip, when
+there is no session, because a greyed item that does not say why is
+indistinguishable from one that is broken. It opens the head of the list and
+not all of it — this window holds one drawing at a time, and the rest of the
+list is what `File ▸ Open Recent ▸` is for.
+
+It does not consult the preference. Asking for the session is asking for it,
+whatever the default says.
+
+`Tools ▸ Options…` carries the other way the guide asks for — **`Restore the
+last session at startup`**, beside `Show the Startup Assistant at startup`.
+Two tick boxes rather than one `On start up` drop-down, because the pair has no
+dead combination and the enum loses the useful one: *both* on means restore my
+session, and show me the Assistant when there is nothing to restore. FORMATS
+§33.2 is the argument in full.
+
+**Templates** are the Assistant's middle column and `File ▸ Save As Template…`
+(`app/src/Templates.*`, FORMATS §33.3) — g. 12's "instant drawing from a
+pre-designed sample". Four built-ins, then whatever is in the `templates`
+directory, each row reading `name — what it is for`; `Use Template`, or a
+double-click, starts the drawing. The column offers no page-size list of its
+own, because a template *is* a page size among other things and offering to
+resize one here would be offering to undo the thing that was chosen.
+
+A drawing started from a template is **new and untitled** — the window never
+adopts the template's path, so the first `Ctrl+S` asks where to put the drawing
+rather than writing it over the sample. `Save As Template…` is the other
+direction and is a copy out: it asks for a name through the same prompt
+`View ▸ Workspace ▸ Save Current…` uses, and leaves the document in the window
+renamed by nothing and still unsaved. FORMATS §33.3 is why both of those
+sentences are the feature rather than details of it.
+
+`Restore Last Session` is deliberately only in the File menu, not also on the
+Assistant.
+
+### 3.1 Keyboard shortcuts
+
+Every key this application binds, written down once. The tool column's own
+single keys are §5.1's `Key` column and are not repeated here; together the two
+tables are the whole keyboard, and `node tools/check-shortcut-parity.mjs` fails
+the build when a command in either of them is not bound in
+`app/src/Shortcuts.cpp`, or is bound there and in neither of them.
+
+The `Command` cell is the **menu path** the key fires, which is the same id
+`MainWindow::m_actions` holds, so a path that stops existing is reported rather
+than silently unbound. Two keys have no menu item behind them and are written
+`Window: …` for that reason.
+
+| Command | Key | Where it comes from |
+| --- | --- | --- |
+| `File ▸ New ▸ Drawing` | `Ctrl+N` | `QKeySequence::New` |
+| `File ▸ Open…` | `Ctrl+O` | `QKeySequence::Open` |
+| `File ▸ Save` | `Ctrl+S` | `QKeySequence::Save` |
+| `File ▸ Save As…` | `Ctrl+Shift+S` | `QKeySequence::SaveAs` |
+| `File ▸ Close` | `Ctrl+W` | written out — see below |
+| `File ▸ Print…` | `Ctrl+P` | `QKeySequence::Print` |
+| `File ▸ Exit` | `Ctrl+Q` | written out — see below |
+| `Edit ▸ Undo` | `Ctrl+Z` | `QKeySequence::Undo` |
+| `Edit ▸ Redo` | `Ctrl+Y` | `QKeySequence::Redo` |
+| `Edit ▸ Cut` | `Ctrl+X` | `QKeySequence::Cut` |
+| `Edit ▸ Copy` | `Ctrl+C` | `QKeySequence::Copy` |
+| `Edit ▸ Paste` | `Ctrl+V` | `QKeySequence::Paste` |
+| `Edit ▸ Paste in Place` | `Ctrl+Shift+V` | ours — Paste with the modifier the menu row already uses |
+| `Edit ▸ Paste Format` | `Ctrl+Shift+E` | ours |
+| `Edit ▸ Delete` | `Del` | `QKeySequence::Delete` |
+| `Edit ▸ Select All` | `Ctrl+A` | `QKeySequence::SelectAll` |
+| `Edit ▸ Deselect` | `Ctrl+Shift+A` | ours — Select All inverted |
+| `View ▸ Zoom In` | `Ctrl++` | `QKeySequence::ZoomIn` |
+| `View ▸ Zoom Out` | `Ctrl+-` | `QKeySequence::ZoomOut` |
+| `View ▸ Fit Page` | `Ctrl+Shift+P` | ours |
+| `View ▸ Actual Size` | `Ctrl+1` | ours — the zoom combo's 100% |
+| `View ▸ Full Screen` | `F11` | the desktop convention every other window here follows |
+| `Insert ▸ Picture…` | `Ctrl+Shift+I` | ours |
+| `Format ▸ Filter Effects…` | `Ctrl+Shift+F` | ours |
+| `Format ▸ Convert to Curves` | `Ctrl+Shift+Q` | ours |
+| `Arrange ▸ Bring to Front` | `Ctrl+Shift+Up` | ours — the order row, as a column |
+| `Arrange ▸ Forward One` | `Ctrl+Up` | ours |
+| `Arrange ▸ Back One` | `Ctrl+Down` | ours |
+| `Arrange ▸ Send to Back` | `Ctrl+Shift+Down` | ours |
+| `Arrange ▸ Group` | `Ctrl+G` | ours |
+| `Arrange ▸ Ungroup` | `Ctrl+Shift+G` | ours |
+| `Arrange ▸ Combine` | `Ctrl+K` | ours |
+| `Arrange ▸ Split` | `Ctrl+Shift+K` | ours |
+| `Window: Collapse Studio` | `F4` | §11.3's rail, which the splitter chevron also folds |
+
+**Two of these were written out because the standard key bound something else,
+or nothing.** `QKeySequence::StandardKey` is not a key, it is a *list* of keys
+that Qt resolves per platform, and `QAction::setShortcut` takes the first one
+and discards the rest — so what the window actually bound was never visible in
+the source. Measured here on Qt 6.12/Linux: `QKeySequence::Close` resolves to
+`Ctrl+F4, Ctrl+W`, so `File ▸ Close` answered to `Ctrl+F4` and the key everyone
+presses did nothing; and `QKeySequence::Quit` resolves to **nothing at all**,
+because Qt leaves Quit to the platform theme and the X11 theme offers none — so
+`File ▸ Exit` had no shortcut whatsoever while the source said it had the
+standard one. Both now carry text. The third column above still names the
+standard key where there is one, and the suite's census asserts our text and
+Qt's own first answer agree for each of them, so a platform that disagrees says
+so in a failing case rather than in a key that quietly moved.
+
+**`Ctrl+Y` and not `Ctrl+Shift+Z` for Redo**, which is Qt's own first answer
+here and also the key X8's toolbar tip claims (§4 item 11). The second and
+third entries in Qt's list for Redo are not bound: one command holds one
+sequence, because the shortcut map below has to be able to refuse a conflict,
+and a map whose rows could each hold a list has no answer to "which of these
+is the one you are taking".
+
+**Every one of these is user-editable** and the map is `shortcuts.json` beside
+`preferences.json`, `workspaces.json` and `session.json` under
+`GRAPHICARTIST_CONFIG_DIR` (FORMATS §38). `Help ▸ Keyboard Shortcuts…` is the
+dialog: a row per command, a key field, `Assign`, `Clear`, `Reset` and `Reset
+All`. A sequence another command already holds is **refused at the point of
+binding**, naming the holder, rather than accepted and left to shadow — two
+`QAction`s on one sequence is Qt's `AmbiguousShortcut`, where neither fires and
+nothing on screen says why. The file holds only the rows that differ from this
+table, so a default corrected in a later version reaches somebody who never
+rebound it.
+
+The §4 toolbar tips and the tool column's tips are **read back off the binding**
+rather than off this document, so a rebound key is on the tooltip the moment it
+is rebound. The `Shortcut` column in §4 is what the key is *specified* to be,
+and `check-shortcut-parity.mjs` compares it against this table through the
+button-to-menu-item map in `MainWindow::standardToolbarMenuPaths` — which is
+where two claims about one key had already drifted: items 12 and 13 said
+`Ctrl+Shift+]` and `Ctrl+Shift+[` while the menu bound `Ctrl+Shift+Up` and
+`Ctrl+Shift+Down`, so the tip named a key that did nothing.
 
 ---
 
@@ -270,8 +414,8 @@ job.
 | 10 | Undo | `split` | `std-undo` | `Ctrl+Z` · arrow: undo history list |
 | 11 | Redo | `split` | `std-redo` | `Ctrl+Y` · arrow: redo history list |
 | | `sep` | | | |
-| 12 | Bring to Front | `btn` | `std-bring-front` | `Ctrl+Shift+]` |
-| 13 | Send to Back | `btn` | `std-send-back` | `Ctrl+Shift+[` |
+| 12 | Bring to Front | `btn` | `std-bring-front` | `Ctrl+Shift+Up` |
+| 13 | Send to Back | `btn` | `std-send-back` | `Ctrl+Shift+Down` |
 | 14 | Rotate Left 90° | `btn` | `std-rotate-left` | |
 | 15 | Rotate Right 90° | `btn` | `std-rotate-right` | |
 | | `sep` | | | |
@@ -284,6 +428,30 @@ job.
 Items 12–17 duplicate commands available on the Arrange panel and the Arrange
 menu. That duplication is intentional: these are the operations people reach for
 dozens of times an hour.
+
+**Overlays** (item 18) is the one control here that puts something *on the
+page*. g. 165: "the region, shown as a bounding box, is actually a layer
+overlay which can be resized, repositioned over the export area and
+shown/hidden". Ours is a rectangle on the document — not a layer, because a
+layer would appear in the Layers panel and in the drawing, and an overlay is
+neither — and there are two of them, one per menu item:
+
+| Item | What the box means | Who reads it |
+| --- | --- | --- |
+| Export Overlay | the region `Export ▸ Picture…` offers as **Selected area** | `PictureExport::Options::region` |
+| Print Overlay | the region `Print…` and `Publish PDF…` offer as **Overlay area** | `PrintJob::Range::Overlay` |
+
+The button toggles the Export Overlay, which is the one people use; the arrow
+chooses. Either overlay, once on, is dragged by its middle and resized by any
+of its eight handles — §12.4's 7px squares, so it is grabbed the way everything
+else on the canvas is — snapped like any other box, and each drag is one undo
+entry. Turning one off does not forget where it was: the rectangle stays on the
+document, so the next `Overlays ▸ Export Overlay` brings back the region you
+set rather than the page.
+
+It is drawn in `--accent` with a dashed edge and a 10% wash, which is
+deliberately not what a selection looks like: an export region is a thing you
+*aim*, and a box that looked selected would invite the delete key.
 
 ---
 
@@ -1046,11 +1214,17 @@ for the same selection**, because it is a shortcut, not the only path. Group,
 Ungroup and Enter Group are in Arrange; Lift Stencil, Release and Spacing are
 in their own §8 overlays.
 
-Three are not, and they are named here rather than left as a rule quietly
-broken: **Replicate**, **Make Bitmap Fill** and **Make Vector Fill** appear on
-the bar and nowhere else. The first belongs to the Replicate tool and the other
-two to the Export Overlay (g. 166); both are specified and neither is
-implemented, so the second path is owed when they land.
+One is not, and it is named here rather than left as a rule quietly broken:
+**Replicate** appears on the bar and nowhere else, because it belongs to the
+Replicate tool, which is not in — so the second path is owed when it lands.
+
+**Make Bitmap Fill** and **Make Vector Fill** were on that list until the
+Export Overlay became selectable: they are now also on §8's Export overlay row
+for the same selection, wired to one implementation and not two (FORMATS §34.3
+and FORMATS §34.4). The spelling differs between the two places the spec puts them — the
+bar says `Bitmap Fill` where the row says `Make Bitmap Fill`, which is the
+spec's own wording kept rather than tidied — and the rule is about there being
+a second path, not about the two labels matching letter for letter.
 
 ---
 
@@ -1300,6 +1474,8 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Total duration | `label` | shown on the last keyframe |
 | Run Forward / Backward | `btn` ×2 | propagate objects through keyframes |
 | Tween | `tgl` | per object |
+| Key time | `spin` | 0–60000 ms into the selected keyframe's own segment |
+| Key Object / Remove Key | `btn` ×2 | the selected object's own key at that time |
 | Preview | `split` | browser / player |
 
 #### Easing — bottom dock, Keyframe mode
@@ -1429,12 +1605,56 @@ numeral, minor every 5, fine every 1 above 200% zoom.
 - Ruler units and page units diverge when a drawing scale is set (g. 20); the
   ruler always shows ruler units.
 
+**A guide is created by dragging from a ruler**, and that is the only gesture
+in the window that starts on one widget and finishes on another: the press
+lands on the `Ruler`, the position that matters is over the `CanvasView`, and
+the guide goes into the *document*, where FORMATS §24.1 makes it an undoable
+edit like any other. The top ruler makes a **horizontal** guide, which is the
+part worth saying out loud: you drag *down* off it, so the number that matters
+is a y, and it is not along that ruler's length at all. The ruler therefore
+reports the pointer in **global** coordinates and the window maps it onto the
+canvas — a ruler that converted for itself would have to know what it is next
+to, and the position is in neither widget's own space anyway.
+
+A guide being dragged is drawn as a **preview** and is not in the document
+until it is let go. That is what makes one gesture one undo entry whose text
+says what the gesture actually did: a live edit followed by a delete would be
+two entries, or one labelled `Move Guide` that deleted something. It is also
+why a drag that goes back onto the ruler and is released there leaves no guide
+and nothing to undo — that is somebody changing their mind, not an edit.
+
+Once it exists, a guide is grabbed on the canvas within four pixels of its
+line — narrow on purpose, since a guide that could be picked up from anywhere
+would make selecting what is behind it impossible — dragged to move it, and
+dragged off the page, past either ruler, to delete it. One undo entry either
+way. `Guides Manager…` is the numeric way in: the page's guides in ruler units,
+with Add, the position editable in place, and Delete, applied through
+`Editor::setGuides` as a single entry, because a dialog that applied row by row
+is a dialog whose Cancel is the only way back.
+
+**`Set Origin Here` / `Reset Origin` and the corner box move the rulers, not
+the drawing.** The origin is *view* state and is owned by the window, not by
+the document — for the same reason the text caret is (FORMATS §18.3): it changes what a
+number says and moves nothing, so putting it in the undo snapshot would make
+sliding the origin undoable, and putting it in the `.jai` would mean a drawing
+arrived measured from somewhere the person who opened it did not choose. What
+follows the origin is the ruler numerals and the cursor readout that tracks
+them, which are one thing; an object's own X/Y stay page-relative, because
+that is what a stored coordinate is.
+
 ### 12.2 Page and pasteboard
 
 The page is `--page` with a 2px `--page-shadow` offset, margins drawn in
 `--margin-line`. The pasteboard extends 50% of the page size in every direction
 and objects may be parked on it. Multi-page documents show one page at a time;
 folded documents show the spread (g. 22).
+
+**The pasteboard has an edge**, which is what makes it a pasteboard rather than
+a background colour: `--pasteboard` is painted over that 50% band and
+`--surface-sunken` beyond it, so the canvas shows where you can park something
+and where there is nothing. `View ▸ Pasteboard` turns the band off and leaves
+the page on the sunken tone — the same item X8 has, under the same name, and
+the thing it toggles is the pasteboard and not the objects on it.
 
 ### 12.3 Grid, guides, snapping
 
@@ -1447,6 +1667,13 @@ folded documents show the spread (g. 22).
 Snapping targets are grid, guides, object edges/centres, page edges and margins,
 each independently toggled. Snap radius is 6px in **screen** space, so it does
 not change with zoom. Holding `Alt` suspends snapping during a drag.
+
+`Alt` is read at the moment the snap is asked for — per move event — and not at
+the moment the drag began, so it suspends and resumes *within* one drag. That
+is the only reading that is any use: you reach for it because the thing you are
+dragging has caught on something, and that is after you started dragging. It
+takes the dashed lines with it, because a dynamic guide drawn while nothing is
+snapping is a line claiming a catch that did not happen.
 
 ### 12.4 On-canvas furniture
 
@@ -1461,7 +1688,7 @@ not change with zoom. Holding `Alt` suspends snapping during a drag.
 | Fill path | 1px `--fill-path` line with 7px circular stop handles (g. 104) |
 | Shadow nodes | the six controls at g. 132, as 7px circles |
 | Dimension nodes | blue extension-line end nodes plus a label node (g. 52) |
-| Text overflow | a red ⊞ badge at the frame's bottom-right |
+| Text overflow | a red ⊞ badge at the frame's bottom-right — or, for shape text, at its container outline's |
 | Replicate boundary | dashed `--accent` box with corner handles (g. 71) |
 | Presentation slide | shaded rectangle, number badge, and a drag-out link icon (g. 170) |
 
@@ -1532,8 +1759,8 @@ OK/Cancel footer.
 
 | Studio | Entry | Key controls |
 | --- | --- | --- |
-| **Cutout** | picture context toolbar (g. 115) | Output Type `drop` (alpha-edged / vector-cropped) · Keep Brush · Discard Brush · Brush Size `slide` · Grow Tolerance `slide` · Erase · Restore · Preview · Reset · Undo (g. 117) |
-| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · Images strip (g. 118) |
+| **Cutout** | picture context toolbar (g. 115) | Output Type `drop` (alpha-edged / vector-cropped) · Keep Brush · Discard Brush · Brush Size `slide` · Grow Tolerance `slide` · Feather `slide` · Erase · Restore · Preview · Reset · Undo (g. 117) |
+| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · the clone brush's own Brush Size `slide`, Opacity `slide`, Undo Dab and Clear Clone · Images strip (g. 118) |
 | **AutoTrace** | picture context toolbar (g. 123) | profile (B/W, Logo, Photo) · per-profile sliders · colour palette (Logo) · preview (Photo) · Trace · Adjust ▸ Merge/Fill/Node · Accept |
 | **Print/PDF Preview** | File menu (g. 156) | Printer toolbar (printer `drop`, Print, Publish PDF) · Margins toolbar · Imposition toolbar with Imposition Mode `drop` · page marks toggles · page navigation · Close Preview |
 
@@ -1548,13 +1775,17 @@ live preview of the laid-out sheet on the right.
 
 | Dialog | Controls, in order |
 | --- | --- |
-| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
+| **Print** (g. 159) | Printer `drop` (installed printers, then **Print to File (PDF)**) · Copies `spin` · Collate `chk` · Range `drop` (Entire Drawing / Current Page / Pages / Current Selection / Overlay Area) with a page-list field · Include `drop` (All / Odd / Even Sheets) · Reverse order `chk` · Scale `spin` % with Scale / Shrink to Fit / Scale to Fit `drop` · Auto Rotate `chk` · **More Options**: Layout `drop` (None / N-up / Booklet / Quarter fold) · N-up rows × columns `spin` ×2 · Page marks `chk` · Separations `chk` · Tile across sheets `chk` with Overlap `spin` mm · footer: More Options, Cancel, Print |
 | **Publish PDF** (g. 161) | Profile `drop` (Screen-ready / Professional / PDF/X-1a / PDF/X-1 / PDF/X-3) · Compatibility, read-only, set by the profile · the profile's own note, which says what it does **and what it does not promise** · then Range, Include, Scale and More Options exactly as Print has them · footer: More Options, Cancel, OK |
 
 Range ▸ Current Selection is offered only once something is selected (g. 160).
-The page-list field takes g. 160's "1,3,5" or "2-5" or any combination. The
-preview shows what the profile will actually do, marks and flattening included,
-rather than what the form says on its own.
+Range ▸ **Overlay Area** is §4 item 18's Print Overlay: the current page
+cropped to the rectangle that overlay is aimed at, and one page rather than
+all of them, because the same rectangle on page four is not the thing anybody
+aimed at. With no overlay placed it prints the whole page and says so in the
+job's warnings. The page-list field takes g. 160's "1,3,5" or "2-5" or any
+combination. The preview shows what the profile will actually do, marks and
+flattening included, rather than what the form says on its own.
 
 ---
 
@@ -1588,7 +1819,15 @@ Covered by `docs/DESIGN-TOKENS.md` §2. The shell-specific consequences:
   chrome at 150% over a 2× canvas is fine.
 - Chrome scale changes (moving the window to a different-DPI monitor) relayout
   immediately; they never require a restart.
-- The minimum window size scales too: 1024×700 at 100% is 1280×875 at 125%.
+- **The minimum window size does not scale.** `--win-min-w` and `--win-min-h`
+  stay 1024 × 700 at every interface scale, and they are the only two metrics
+  excluded by name in `Tokens::px`. This asked for the opposite until JAN-480
+  — "1024×700 at 100% is 1280×875 at 125%" — and that was wrong in a way the
+  spec could not see, because it is the only metric here measured against the
+  *screen* rather than against the window: at 150% it makes the minimum
+  1536 × 1050, and Jan's display is 1440 wide. A window with a minimum size
+  larger than the display cannot be moved, resized or put away. Raising the
+  interface scale must never be able to cost somebody the window.
 
 ---
 
@@ -1681,6 +1920,29 @@ panel updates every tool pointing at that profile.
 What stays open: whether a tool should be able to hold an *unsaved* curve of
 its own. The answer is no until someone asks for it; one more place to lose an
 edit is not a feature.
+
+**"From the Pressure panel" means from the library the panel edits**, not from
+the panel widget. The built-in library is a table in
+`app/src/doc/Pressure.cpp` and My Profiles is `Document::profiles`
+(FORMATS §35.1), and all three drop-downs list the merge of the two — so a
+curve saved in the panel is pickable from the Pencil, the Brush and the Line
+panel. The Line panel's row refills in `Panels::sync()`, so it picks a new one
+up immediately; the Pencil's and the Brush's read the document when the
+context row is built, which is the same moment and the same mechanism by which
+the Brush row reads My Brushes (`Brushes::forCategory` in `syncBrushRow`).
+Neither has to be *told* that a profile was saved, which is the point. The
+panel's own Profile drop does *both* things picking a profile there can mean:
+the chart starts editing it, and the selection is drawn with it. Its two
+global toggles, Tablet input and
+Tilt, describe the hardware and belong to it alone — they write the
+application's own Tablet preferences rather than the document, which is where
+the Options dialog keeps them, so there is one setting and not two.
+
+The Pencil's #2 and the Brush's #6 are **one wiring and one value**, exactly as
+their Smoothness sliders are (§7.16 #7): both say what the next stroke will
+look like, and two that meant the same thing would be two to keep in step. The
+Line panel's copy is a different question — the *selection's* profile — so it
+is a separate control that follows the selection.
 
 ---
 

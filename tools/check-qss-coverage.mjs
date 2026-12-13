@@ -61,6 +61,7 @@ const EXEMPT = {
   QFrame: 'used as a separator and styled as QFrame#sep',
   QScrollArea: 'a viewport around a styled widget',
   QAbstractButton: 'PaintSwatch — a swatch draws its own paint in paintEvent()',
+  QKeySequenceEdit: 'a QLineEdit in a wrapper; the line edit inside it takes the QLineEdit rule',
 };
 
 /** Not widgets. Named rather than pattern-matched where a pattern would be a
@@ -75,6 +76,12 @@ const NOT_A_WIDGET = new Set([
   'QUndoCommand',
   'QProxyStyle',
   'QPainter',
+  // §C's Gallery drags a design onto the page and an object into the gallery
+  // (FORMATS §36.2). A drag is a gesture and its payload is a bag of bytes;
+  // neither draws anything, and the *pixmap* that follows the pointer is
+  // painted by the scene walk like everything else.
+  'QDrag',
+  'QMimeData',
 ]);
 const notAWidget = (cls) => NOT_A_WIDGET.has(cls) || /(Layout|Item|Gradient|Action|Effect)$/.test(cls);
 
@@ -160,6 +167,24 @@ for (const m of qss.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       );
   }
 }
+
+/* ------------------------------------------------------- 4. THE HAIRLINE --- */
+
+// DESIGN-TOKENS §2: "Never scale a border. Borders are drawn with the
+// `--hairline` token, which resolves to 1px below 150% and 2px at and above
+// it. A 1.5× scaled 1px border is the single most common source of blurry
+// desktop chrome." A literal `1px solid` keeps a border at one pixel while the
+// region around it grows by half again, which is the same defect from the
+// other side — every border in this file was a literal until JAN-321.
+//
+// 2px is left alone: the accent underline on a tab, the ring on a slider
+// handle and §11.2's drop indicator are emphasis strokes, and a hairline is
+// not what any of them is.
+for (const m of qss.matchAll(/\b1px\s+(solid|dashed|dotted)\b/g))
+  problems.push(
+    `a literal "${m[0]}" border. Borders go through %{hairline}px, which is 1 below\n` +
+      '    150% and 2 at and above it — see docs/DESIGN-TOKENS.md §2.',
+  );
 
 for (const p of problems) console.error(`check-qss-coverage: ${p}`);
 if (problems.length) {

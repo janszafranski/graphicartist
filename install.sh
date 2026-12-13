@@ -8,13 +8,15 @@
 #   ./install.sh --check        report whether the install matches this checkout
 #                               AND whether it is where your session will find it
 #   ./install.sh --where        print the destinations and where each came from
+#   ./install.sh --force        install even when main holds commits this tree
+#                               does not — a one-off, and recorded as one
 #   ./install.sh --uninstall    remove everything this script installs
 #
 # Build first — this installs app/build/graphicartist, it does not compile it:
 #
 #   tools/run-app.sh --check
 #
-# Two things this script is careful about, both of them scars:
+# Three things this script is careful about, all of them scars:
 #
 # The name. "just a... GRAPHICartist" is already in Jan's menu, pointing at the
 # Python build in just-a-collection-of-apps. Two entries with one name is worse
@@ -24,11 +26,25 @@
 # --restore-draw can put it back and `draw` still runs from a terminal.
 # *When* to run --replace-draw is not a judgement call either: ask
 # `node tools/check-rename-gate.mjs`, which reads the chapter of
-# docs/FEATURE-PARITY.md that decides whether the window feels finished.
+# docs/FEATURE-PARITY.md that decides whether the window feels finished. It
+# opened on 6 Dec 2026 at 12 of 12 and --replace-draw has been run (JAN-164),
+# so the plain name is what is installed now and plain ./install.sh is the way
+# back rather than the normal course. NOT --restore-draw for that: it only
+# un-hides draw.desktop, which Jan asked to be hidden on its own account
+# (JAN-252), and it does not touch the label at all.
 #
 # The destinations. They are resolved from the SESSION's environment, never
 # from this shell's — see tools/xdg-session-paths.sh for why that distinction
 # is load-bearing, and JAN-78 for the five installers it had already bitten.
+#
+# The branch. This script replaces the whole application, not just the change
+# the branch you are on made to it, so installing from a tree that `main` has
+# moved past takes other people's landed work off the machine and says nothing.
+# Six worktrees of this repository were live on 5 December when that happened
+# to four of the seven Python applications (JAN-368). So the tree is checked
+# against `main` before anything is copied, the commit installed is recorded
+# beside the payload as `.installed-from`, and --check reads it back:
+# tools/install-source-guard.sh is both, and the reasoning.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,7 +67,11 @@ for arg in "$@"; do
         --replace-draw) REPLACE=1 ;;
         --restore-draw) RESTORE=1 ;;
         --uninstall) UNINSTALL=1 ;;
-        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        # One escape, shared with the other two code bases and with the
+        # `cmake --install` path that has no flags to pass: the flag sets the
+        # environment variable the guard actually reads.
+        --force) INSTALL_SOURCE_GUARD_FORCE=1 ;;
+        -h|--help) sed -n '2,42p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -62,6 +82,8 @@ REFERENCE="${GRAPHICARTIST_REFERENCE_BUILD:-}"
 
 # shellcheck source=tools/xdg-session-paths.sh
 . "$SRC/tools/xdg-session-paths.sh"
+# shellcheck source=tools/install-source-guard.sh
+. "$SRC/tools/install-source-guard.sh"
 xdg_session_paths_resolve
 
 # QApplication::setDesktopFileName() in app/src/main.cpp says "graphicartist",
@@ -103,9 +125,15 @@ app_paths() {
 if [ "$REPLACE" = 1 ]; then
     LABEL="just a... GRAPHICartist"
 else
-    # Pre-release, and the Python build is the one that opens a finished
-    # drawing today. The parenthesis is the whole distinction, so it is in the
-    # Name rather than only in the Comment, where a menu would never show it.
+    # Since JAN-164 this is no longer "the Python build is the better one
+    # today" — the gate opened on 6 Dec 2026 and --replace-draw has been run,
+    # so the plain name is what is installed. This branch is the way *back*:
+    # step 4 of the card, for the day the rename turns out to have been early.
+    # It is deliberately still the default, because an install that silently
+    # took a name already in the menu would be the JAN-156 collision again.
+    #
+    # The parenthesis is the whole distinction, so it is in the Name rather
+    # than only in the Comment, where a menu would never show it.
     LABEL="just a... GRAPHICartist (Qt preview)"
 fi
 
@@ -115,6 +143,10 @@ if [ "$WHERE" = 1 ]; then
     echo
     printf '  %-14s %s\n' 'command' "$BIN/$ID"
     printf '  %-14s %s\n' 'payload' "$DATA"
+    # Which commit the payload came from, read back out of it — the one
+    # question about an install that the checkout you are standing in cannot
+    # answer, and six of these are live (JAN-368).
+    install_source_report "$DATA"
     printf '  %-14s %s\n' 'menu'    "$DESKTOP"
     printf '  %-14s %s\n' 'label'   "$LABEL"
     printf '  %-14s %s\n' 'icons'   "$ICONS/<size>/apps/$ID.png"
@@ -184,15 +216,34 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # --- --check -----------------------------------------------------------------
-# Two questions. The first is "does the install match this checkout", answered
-# by building a pristine reference install into a throwaway tree and comparing
-# payload by payload, so a file added to this script tomorrow is covered the
-# day it is added. The second is the one JAN-78 was actually about: does the
-# application resolve the same config root this script resolved? An install can
-# be complete, current and running and still be reading settings out of a
-# directory nothing ever writes to.
+# Three questions. The first is "does the install match this checkout",
+# answered by building a pristine reference install into a throwaway tree and
+# comparing payload by payload, so a file added to this script tomorrow is
+# covered the day it is added. The second is the one JAN-78 was actually about:
+# does the application resolve the same config root this script resolved? An
+# install can be complete, current and running and still be reading settings
+# out of a directory nothing ever writes to.
+#
+# The third is WHICH COMMIT is installed. The first answers whether the files
+# differ from this checkout; it cannot say which of six live worktrees they
+# came from, and that is the question Jan was left with when a neighbouring
+# card's install quietly took the scroll-bar change back off (JAN-368).
 if [ "$CHECK" = 1 ]; then
     STALE=()
+
+    # Which of the two labels the entry wears is a choice made at install
+    # time, not a property of this checkout, so read it instead of assuming
+    # the default. Without this, every --check from the moment JAN-164's
+    # rename landed answers "graphicartist.desktop is not the version in this
+    # checkout" — for ever, on a correct install — and the only clean answer
+    # needs `--check --replace-draw`, a flag the reader has to remember. A
+    # standing false problem is worse than none: it is how the real difference
+    # this check exists to find gets waved through as the known one.
+    if [ "$REPLACE" = 0 ] && [ -f "$DESKTOP" ] &&
+       ! grep -q '^Name=.*(Qt preview)$' "$DESKTOP"; then
+        REPLACE=1
+        LABEL="just a... GRAPHICartist"
+    fi
 
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/graphicartist-check.XXXXXX")"
     trap 'rm -rf "$WORK"' EXIT
@@ -276,22 +327,56 @@ if [ "$CHECK" = 1 ]; then
         fi
     fi
 
+    # --- which commit ---------------------------------------------------------
+    # A divergence here is the JAN-368 symptom by itself: this payload came
+    # from a branch that is not the one in front of you, so a change one of
+    # them made is not on the machine. The note is the other case — an install
+    # made before any of this existed — and is printed rather than counted,
+    # because a --check that cries wolf gets ignored along with its real
+    # findings.
+    install_source_check "$SRC" "$DATA" STALE
+    NOTE="$(install_source_check_note "$DATA")"
+
     if [ "${#STALE[@]}" -eq 0 ]; then
         echo "just a... GRAPHICartist $VERSION matches this checkout and is where your session looks:"
         xdg_session_paths_report
         printf '  %-14s %s\n' 'label' "$LABEL"
         [ -n "${resolved:-}" ] && printf '  %-14s %s\n' 'settings' "$resolved"
+        install_source_report "$DATA"
+        [ -n "$NOTE" ] && printf '  %-14s %s\n' 'note' "$NOTE"
         exit 0
     fi
 
     echo "just a... GRAPHICartist: ${#STALE[@]} problem(s)" >&2
     printf '  %s\n' "${STALE[@]}" >&2
+    [ -n "$NOTE" ] && printf '  (%s)\n' "$NOTE" >&2
     echo >&2
     xdg_session_paths_report >&2
+    install_source_report "$DATA" >&2
     exit 1
 fi
 
 # --- install -----------------------------------------------------------------
+# Before anything is copied: is this tree one that carries `main`? Asked first
+# because it is the cheapest check and the most serious failure — an install
+# from a stale branch succeeds completely and takes someone else's landed work
+# with it.
+#
+# Not in a reference build. --check runs this same script into a throwaway tree
+# from this same checkout, so the guard would reach the same verdict twice, and
+# a refusal would surface as "could not build a reference install" instead of
+# as the sentence the guard wrote. --check asks the ancestry question itself,
+# further up.
+# $DATA as well as the checkout. Shown the payload, the guard asks a second
+# question: does this tree carry the commit that is already installed there?
+# Topology against `main` cannot answer that one — two sibling branches each a
+# single commit ahead of `main` both pass it, and installing either removes the
+# other's work. That is JAN-412, and it is the shape that took JAN-337's
+# centred page off this machine.
+if [ -z "$REFERENCE" ]; then
+    install_source_guard "$SRC" "$DATA"
+fi
+
 EXE="$SRC/app/build/$ID"
 [ -x "$EXE" ] || die "$EXE is not built. Run:  tools/run-app.sh --check"
 
@@ -380,9 +465,17 @@ type_default() {
 }
 SVG_WAS=""
 DPP_WAS=""
+PDF_WAS=""
+EPS_WAS=""
 if [ -z "$REFERENCE" ]; then
     SVG_WAS="$(type_default image/svg+xml)"
     DPP_WAS="$(type_default application/x-serif-drawplus)"
+    # Recorded for the same reason as the two above and not as an extra: with
+    # nothing recorded the desktop picks by cache order, so **claiming** a type
+    # is enough to take it (JAN-263). A PDF is the one where that would be most
+    # unwelcome.
+    PDF_WAS="$(type_default application/pdf)"
+    EPS_WAS="$(type_default image/x-eps)"
 fi
 # Written here rather than copied from a template, because the label and the
 # Exec path are both resolved above and a template holding either would be a
@@ -396,8 +489,9 @@ fi
 # and dropped it — which is why this comment used to say that both lines go in
 # when the application takes a file to open, and not before.
 #
-# Three types, because they are the three openFile can reach: the native .jai,
-# an SVG, and — since JAN-272 — application/x-serif-drawplus. The `.dpp` is
+# Five types, because they are the five openFile can reach: the native .jai,
+# an SVG, — since JAN-272 — application/x-serif-drawplus, and — since JAN-492 —
+# a PDF and an EPS (docs/FORMATS.md §39). The `.dpp` is
 # there on a condition rather than on a promise: just a... GRAPHICartist does
 # not read DrawPlus itself, it converts the drawing with DRAWcreator's
 # `drawcreator` and imports the SVG (docs/FORMATS.md §32), so the claim is only
@@ -406,14 +500,21 @@ fi
 # the file is and what reads it, which is the thing JAN-272 was about; the
 # check below warns at install time rather than leaving that to be discovered.
 #
-# image/svg+xml and application/x-serif-drawplus are claimed but deliberately
-# NOT made the default below. Claiming a type is what puts
-# just a... GRAPHICartist into "Open With" for it; taking the SVG default would
-# send every SVG on the machine into a drawing editor instead of the image
-# viewer, and taking the `.dpp` default would put the converter's lossy answer
-# in front of the application that holds the reader — `just a DRAWcreator`
-# opens the drawing in Inkscape with its layers and its text, and is the better
-# place to be sent by a double-click.
+# Everything except the native type is claimed and deliberately NOT made the
+# default below. Claiming a type is what puts just a... GRAPHICartist into
+# "Open With" for it; taking the SVG default would send every SVG on the
+# machine into a drawing editor instead of the image viewer, and taking the
+# `.dpp` default would put the converter's lossy answer in front of the
+# application that holds the reader — `just a DRAWcreator` opens the drawing in
+# Inkscape with its layers and its text, and is the better place to be sent by
+# a double-click.
+#
+# The PDF and the EPS are the clearest case of all of them. A double-click on a
+# PDF means "show me this", and what this application does to one is **convert
+# it** — a page of shapes to edit, or a placed picture of a page it could not
+# read as shapes (§39.3). That is a thing you ask for from a menu, not a thing
+# you should get by opening a file; the document viewer keeps the default and
+# this entry appears underneath it.
 #
 # StartupWMClass has to match what the window reports, which is the desktop
 # file name main.cpp sets. Without it the taskbar shows a second, iconless
@@ -430,7 +531,7 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=$ID
 Categories=Graphics;2DGraphics;VectorGraphics;
-MimeType=application/x-graphicartist-drawing;image/svg+xml;application/x-serif-drawplus;
+MimeType=application/x-graphicartist-drawing;image/svg+xml;application/x-serif-drawplus;application/pdf;image/x-eps;
 ENTRY
 chmod 644 "$DESKTOP"
 
@@ -496,6 +597,8 @@ if [ -z "$REFERENCE" ]; then
         }
         restore_default "$SVG_WAS" image/svg+xml "SVGs"
         restore_default "$DPP_WAS" application/x-serif-drawplus "DrawPlus drawings"
+        restore_default "$PDF_WAS" application/pdf "PDFs"
+        restore_default "$EPS_WAS" image/x-eps "EPS files"
     fi
 
     # The `.dpp` claim above is only worth anything with the converter present,
@@ -513,6 +616,12 @@ if [ -z "$REFERENCE" ]; then
         warn "Your menu now has two entries called \"$LABEL\"."
         warn "  ./install.sh --replace-draw   gives this one the plain name and hides the other"
     fi
+
+    # Last, and only on a run that got here: the commit these files came from,
+    # written into the payload so that "what is actually on this machine" is a
+    # question with an answer. A run that died above stamps nothing, which is
+    # the point of it being here rather than beside the guard.
+    install_source_record "$SRC" "$DATA"
 
     echo
     log "Done. Open \"$LABEL\" from your app menu, or run: $ID"

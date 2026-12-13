@@ -49,8 +49,11 @@ Non-negotiable, and enforced by the lint step in §6.
    load-bearing goes there. A 16px icon centred in a 26px button then has a
    comfortable 5px of air.
 2. **Strokes sit on half-integers, fills on integers.** `stroke-width: 1`
-   centred on `x.5` covers exactly one device pixel at 100%. A stroke on `x.0`
-   straddles two pixels and goes grey.
+   centred on `x.5` covers exactly one device pixel **when the icon is drawn at
+   16px, or at a whole multiple of it**. A stroke on `x.0` straddles two pixels
+   and goes grey at any size. The rule is about the grid, not about the raster
+   the renderer happens to ask for — see **Sizes** in §5, because since JAN-480
+   the raster at 100% is 20 and not 16.
 3. **One stroke weight: 1.** Three exceptions, all deliberate, all for letterform
    abstractions where 1px reads as hairline: `text-bold`, `text-italic`,
    `text-underline`.
@@ -206,11 +209,23 @@ Decorative icons (a button that already has an accessible name) get
 hover. Icons with an empty hint (the `shape-*` family) inherit the parent
 control's hint, because "Star" needs no further explanation.
 
-**Sizes.** Only 16 and 12. `--icon` (16) in toolbars and tab strips, `--icon-sm`
-(12) inside panels and for tree chevrons. 12px is the same geometry scaled —
-acceptable because every stroke is on a half-integer and 12/16 = 0.75 keeps them
-there at 1.33× DPR and above. Below that the renderer uses 16px in a 20px button
-instead of scaling down.
+**Sizes.** The artwork is one geometry on a 16px grid and every size is that
+geometry scaled: `--icon` (20 since JAN-480) in toolbars and tab strips,
+`--icon-sm` (16) inside panels and for tree chevrons, each multiplied by the
+interface scale.
+
+Only a raster that is a **whole multiple of 16** keeps the strokes on pixel
+edges. A 1px stroke on `x.5` drawn at size S is `S/16` wide and spans
+`[x·S/16, (x+1)·S/16]`, so both its edges are whole pixels exactly when `S/16`
+is a whole number. A raster that is an odd multiple of 8 lands one edge of the
+two; anything else lands neither. `--icon` at 20 is in that last group, which
+is measured and written down in `docs/DESIGN-TOKENS.md` §2 along with why
+rounding the raster to a multiple of 4 — the obvious-looking fix — is not one.
+
+Nothing in the drawing rules changes because of that. If the decision is ever
+to put the default scale back on its grid, the lever is this builder: §1's "a
+20px grid for the Comfortable density mode" is the same one change to the
+emitter, and the whole set moves together.
 
 ---
 

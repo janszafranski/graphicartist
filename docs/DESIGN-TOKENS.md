@@ -13,9 +13,16 @@ document must agree — if you change one, change the other in the same commit.
 
 1. **Dense first.** This is a drawing application. Chrome steals pixels from the
    canvas, so every row is as short as it can be while staying clickable:
-   24px rows, 26px toolbar buttons, 22px input controls. We are explicitly not
-   following touch-target guidance here; `P8` adds a "Comfortable" density mode
-   that scales every metric token by 1.15 for accessibility.
+   22px compact panel rows, 28px toolbar buttons, 26px input controls. We are
+   explicitly not following touch-target guidance here; `P8` adds a
+   "Comfortable" density mode that scales every metric token by 1.15 for
+   accessibility.
+
+   "As short as it can be" is measured against the text in the row, and JAN-480
+   moved that text up (§4). A row shorter than its own lettering needs is not
+   dense, it is cramped, and the numbers above are four points higher than they
+   were for exactly that reason. The *air* between two rows (§5.1) did not
+   move, so the density did not either.
 2. **Two tones, no gradients.** Chrome is flat. Depth comes from 1px borders and
    one elevation shadow for floating things (flyouts, floating panels, popups).
    No bevels, no inner glows, no fake glass.
@@ -34,20 +41,21 @@ document must agree — if you change one, change the other in the same commit.
 
 All metric tokens are authored at **100% scale (1 CSS px = 1 device px)**.
 
-| Scale | Multiplier | Icon raster | Hairline border | Notes |
-| --- | --- | --- | --- | --- |
-| 100% | 1.00 | 16px | 1px | reference |
-| 125% | 1.25 | 20px | 1px | metrics rounded to nearest even px |
-| 150% | 1.50 | 24px | 2px | |
-| 175% | 1.75 | 28px | 2px | |
-| 200% | 2.00 | 32px | 2px | |
+| Scale | Multiplier | Icon raster | raster ÷ 16 | Strokes on pixel edges | Hairline border | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100% | 1.00 | 20px | 1.25 | neither edge | 1px | reference |
+| 125% | 1.25 | 25px | 1.5625 | neither edge | 1px | metrics rounded to nearest even px |
+| 150% | 1.50 | 30px | 1.875 | neither edge | 2px | |
+| 175% | 1.75 | 35px | 2.1875 | neither edge | 2px | |
+| 200% | 2.00 | 40px | 2.5 | one edge of two | 2px | |
 
 Rules:
 
 - **Icons are SVG on a 16px grid** (`assets/icons/`), authored so every stroke
-  sits on a half-integer coordinate with `stroke-width: 1`. At any integer or
-  1.25/1.5 scale factor the strokes still land on pixel boundaries. See
-  `docs/ICONS.md`.
+  sits on a half-integer coordinate with `stroke-width: 1`. The strokes land on
+  pixel boundaries only at a raster that is a **whole multiple of 16** — see
+  the arithmetic below the table, which is not what this bullet claimed until
+  JAN-500. `docs/ICONS.md`.
 - **Never scale a border.** Borders are drawn with the `--hairline` token, which
   resolves to `1px` below 150% and `2px` at and above it. A 1.5× scaled 1px
   border is the single most common source of blurry desktop chrome.
@@ -58,6 +66,68 @@ Rules:
   root `zoom`/`font-size` multiplier rather than mixing `rem` and `px`.
 - Canvas rendering uses `devicePixelRatio` directly and is independent of chrome
   scaling.
+- **Never scale the minimum window.** `--win-min-w` and `--win-min-h` are the
+  only two metrics in this file measured against the *screen* instead of
+  against the window, and `Tokens::px` excludes them by name. 1024 × 700 at
+  150% is 1536 × 1050 and Jan's display is 1440 wide — a window whose minimum
+  size is larger than the display is a window there is no way to put down, so
+  asking for larger text must not be able to cost somebody the window. JAN-480;
+  PAGEdesigner's JAN-456 found this on the same display and excluded its own
+  window and canvas minimums for the same reason. `docs/UI-SPEC.md` §15 asked
+  for the opposite until JAN-480 and no longer does.
+
+The raster column is **what `px("icon")` produces**, not a set of blessed
+sizes. Which of those rasters is crisp follows from one piece of arithmetic,
+and it is worth writing out because two earlier versions of this section got it
+wrong in a way that looked right.
+
+A `stroke-width: 1` path centred on `x.5` in a 16px viewBox, drawn at size S,
+is scaled by `k = S / 16`. Its centre lands at `k·(x + 0.5)` and it is `k`
+wide, so it covers `[k·x, k·(x+1)]` device pixels. Both of those edges are
+whole pixels only when **`k` is an integer** — that is, only when the raster is
+a whole multiple of 16. At a half-integer `k` (a raster that is an odd multiple
+of 8) one edge lands and the other does not. Anywhere else neither does, and
+the stroke is spread over two or three translucent pixels instead of covering
+one.
+
+So the grid is kept at 16, 32 and 48 and nowhere else, which the table above
+now says. Measured as the share of an icon's ink that comes out fully opaque,
+`std-save` is 97% solid at a 32px raster against 37% at 30 and 40% at 35 — and
+**6% at 20**, against 74% at 16. The default scale is the worst row in the
+table: JAN-480 moving `--icon` from 16 to 20 did not cost three scales Jan
+might never pick, it cost the one he runs. `--icon-sm` kept its 16 and so still
+starts on the grid — it rasters 16 / 20 / 24 / 28 / 32, on the grid at 100% and
+200% and off it in between, which is as well as continuous scaling off a fixed
+grid can do.
+
+Two fixes do **not** work, and are written down here because both are
+plausible:
+
+- **Rounding the raster to the nearest multiple of 4** (20 / 24 / 28 / 32 / 40)
+  was the fix this section prescribed until JAN-500. Multiples of 4 are not
+  multiples of 16: of those five only 32 is on the grid, 24 and 40 land one
+  edge of two, and 20 is the softest raster in the whole range. It buys one
+  scale out of five and costs a 1–3px smaller glyph at the other four.
+- **Rounding region-metric style, to the nearest even integer**, is the same
+  mistake with a smaller step.
+
+What would work, at a cost worth deciding rather than assuming: rounding the
+raster down to a multiple of **8** (16 / 24 / 24 / 32 / 40, all with at most
+one soft edge and two of them with none), which makes the glyph up to 6px
+smaller than its box at 150% and shrinks the 100% icon back to 16px; or
+re-authoring the set on a grid that matches the box, which is one change to
+`tools/build-icons.mjs` (`docs/ICONS.md` §1) and puts 100% and 200% back on the
+grid while leaving the three intermediate scales where they already are. Both
+change how the chrome looks, so neither is taken here. `Icons::pixmap`
+rasterises at the size it is asked for, the box is `px("icon")`, and
+`aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt` in `tst_engine` holds the
+measurement so the multiple-of-4 idea cannot come back as a silent no-op.
+
+Jan's answer on JAN-500 was to **leave it**: nothing here is a regression from
+what is on his machine today, and re-authoring 268 glyphs is a second visual
+change that wants his eyes on a contact sheet rather than a landing alongside a
+chrome pass. So the numbers above are the state of the thing, not a to-do; the
+re-grid is carried as its own card.
 
 ---
 
@@ -208,11 +278,11 @@ in a diff, so they are held as a check rather than as a memory.
 
 | Token | QPalette role | How |
 | --- | --- | --- |
-| `--surface-chrome` | `Window` | as it comes |
-| `--surface-panel` | `Window` | the palette has one chrome background; the panel's own border is what separates it from the toolbar above |
+| `--surface-chrome` | `Window` | **L2** on the tone ladder below — the icon bars, the ruler, a block heading, and every border drawn inside a dock or a tab strip |
+| `--surface-panel` | `Window` | **L1** — panels and dock bodies, one rung under the bars |
 | `--surface-field` | `Base` | as it comes |
 | `--surface-raised` | `Base` | a popup is not a field, but `Base` is the one surface the desktop puts *on top of* `Window`; the flyout's 1px border does the lifting |
-| `--surface-sunken` | `Window` | one step away from the surface (×1.06) |
+| `--surface-sunken` | `Window` | **L0** — the window's own field, exactly |
 | `--surface-hover` | `Window` | 12% of `Highlight` mixed in |
 | `--surface-active` | `Window` | 22% of `Highlight` mixed in |
 | `--accent-wash` | `Window` | 22% of `Highlight` mixed in |
@@ -240,6 +310,51 @@ in a diff, so they are held as a check rather than as a memory.
 on a dark one. The baked sets already work that way — light's `--accent-press`
 is darker than its `--accent` and dark's is lighter — so this is that rule with
 the desktop's colours in it rather than two hand-picked hexes.
+
+#### The chrome tone ladder (JAN-536, applying JAN-509)
+
+`Ln` is **n steps of 6% from `Window` toward `WindowText`**. Three of the
+surfaces above are rungs on that one ladder:
+
+| rung | what wears it |
+| --- | --- |
+| L0 | the window's own field (`--surface-sunken`) — the **menu bar**, and the **second** of the two rows under the canvas |
+| L1 | panels and dock bodies (`--surface-panel`) |
+| L2 | **the icon bars** (`--surface-chrome`) — and the ruler, a block heading, the status bar, and every border drawn inside a dock or a tab strip |
+
+Three things about it, each of which is the reason it is a ladder and not three
+colours.
+
+- **Toward the ink, not "darker".** The two are the same direction only on a
+  light scheme. On Jan's — dark, matugen off the wallpaper — a step toward the
+  ink is a step *lighter*, and one ladder then answers for both polarities. It
+  is the same function and the same 6% as PAGEdesigner's `Flat::step`, on
+  purpose: JAN-509's decisions transfer between the two builds as rungs, so a
+  rung has to mean one thing in both.
+- **It is what tells one chrome surface from the next**, because spec R1 says
+  surfaces are told apart by tone and not by a drawn line. Before JAN-536 there
+  was no ladder at all: `--surface-chrome` and `--surface-panel` both took
+  `Window` verbatim, so an icon bar, the dock under it, a block heading, the
+  status bar and the window itself painted one value — measured `#727272` for
+  all five on the installed build, with hairlines in `--border`/`--border-subtle`
+  doing the separating instead. Those hairlines are gone; the rungs replace them.
+- **L2 and not L3.** JAN-509 put PAGEdesigner's bars at L3, Jan looked at the
+  result and asked for them a rung back, and L2 is where it settled.
+
+A border drawn *inside* a dock or a tab strip takes `--surface-chrome` itself
+rather than a `--border*` token — it is the same token as the bars, so the two
+cannot drift apart. That is JAN-509's items 1 and 2 being one edit and not two.
+
+**The menu bar is L0 and not L2**, and that is load-bearing rather than a
+detail. A menu bar that moves a rung with the icon bars leaves nothing told
+apart from anything and the top of the window is one field with three rows of
+icons floating in it — which is the state PAGEdesigner's JAN-361 was raised to
+correct, and Jan's instruction there was two surfaces and not one: *"make the
+icon bars darker grey"*, *"the menu left black"*. It is also what lets the menu
+bar keep its hairline underside while every other chrome seam loses one: the
+seam JAN-509 leaves standing is the one between chrome and what is **not** the
+same chrome, and that is only what this edge is while the two sides are
+different rungs.
 
 **`--text` is one token doing two jobs.** The set has a single text colour, used
 both for a label on the chrome and for what you type into a field; the palette
@@ -415,20 +530,57 @@ platform UI face so the chrome matches the host OS.
 
 | Token | Size / line-height | Weight | Use |
 | --- | --- | --- | --- |
-| `--type-micro` | 9px / 12px | 500 | ruler numerals, badge counts |
-| `--type-small` | 10px / 14px | 400 | panel sub-labels, units suffixes, status bar |
-| `--type-body` | 11px / 16px | 400 | **the default** — menus, toolbars, inputs, panel labels, hint bar |
-| `--type-strong` | 11px / 16px | 600 | panel tab labels, active menu, section headers |
-| `--type-title` | 12px / 18px | 600 | dialog titles, floating panel title bars |
-| `--type-numeric` | 11px / 16px | 400, `tabular-nums` | every numeric field, X/Y/W/H readouts, zoom % |
+| Token | Size / line-height | Weight | Use | PAGEdesigner |
+| --- | --- | --- | --- | --- |
+| `--type-micro` | 12px / 14px | 500 | ruler numerals, badge counts | `--type-xs` |
+| `--type-small` | 13px / 16px | 400 | panel sub-labels, units suffixes, status bar | `--type-sm` |
+| `--type-body` | 14px / 18px | 400 | **the default** — menus, toolbars, inputs, panel labels, hint bar | `--type-md` |
+| `--type-strong` | 14px / 18px | 600 | panel tab labels, active menu, section headers | — |
+| `--type-title` | 16px / 20px | 600 | dialog titles, floating panel title bars | `--type-lg` |
+| `--type-numeric` | 14px / 18px | 400, `tabular-nums` | every numeric field, X/Y/W/H readouts, zoom % | — |
+
+The whole scale moved up in **JAN-480**, and the right-hand column is the
+reason it moved to *these* numbers rather than to a judgement of my own. Jan,
+JAN-456, of the suite and in the plural: *"the menu bar of the apps is way too
+small"*. PAGEdesigner answered that in its own JAN-461 and settled a five-step
+scale; this application is the same chrome on the same desktop, and two sibling
+applications cannot disagree about how big a menu is by a point. So every size
+here is one PAGEdesigner already ships, matched by **role** and not by delta —
+which is why `--type-micro` gained three points and `--type-title` four, rather
+than the flat two the card that opened this asked for. A ruler numeral and a
+dialog title are not the same distance from the eye and did not need the same
+step.
+
+"Dense first" (§1 rule 1) is about **rows**, not about type: a 22px row set in
+14px is not dense, it is cramped. So §5.2's row metrics moved up with the
+sizes and §5.1's *spacing* did not — the rows grew, the air between two of them
+is the air it always was, and the density is unchanged.
 
 Rules:
 
+- **The line-height half of that first column is a mockup number.** Qt Style
+  Sheets parse `line-height` and then ignore it, so it is honoured in
+  `mockups/` and nowhere in the app. Air between lines of chrome comes from
+  `--sp-panel-row` and `--sp-row-pad` instead — see §5.1.
 - `font-variant-numeric: tabular-nums` on **every** numeric field and readout,
   so values stop jittering during a drag.
 - Letter-spacing: `0` everywhere except `--type-micro`, which gets `0.02em`.
 - No italics in chrome. No all-caps labels.
 - Panel tab labels and section headers are sentence case, not Title Case.
+- **The chrome text size is `--type-body-size`, and it reaches the window
+  through `app.qss`** — `QWidget { font-size: %{type-body-size}px; }` — as well
+  as through `QApplication::setFont(Tokens::uiFont())` in `ModernStyle`. The
+  stylesheet is the half that matters, and that is worth stating because
+  PAGEdesigner's JAN-456 was bitten by its absence: Qt keeps a second,
+  per-class font table which a platform theme fills from the desktop's own
+  settings and which **beats `QApplication::setFont`**, so under Jan's
+  `QT_QPA_PLATFORMTHEME=kde` that application's menu bar wore his desktop's
+  10pt and did not move when its token did. A stylesheet `font-size` outranks
+  that table, so this application is not exposed the same way. The cost of
+  doing it in the sheet is the one PAGEdesigner avoided deliberately: a
+  `font-size` on `QWidget` also outranks a `setFont` on a font picker's own
+  preview, so anything here that is *showing* you a typeface has to set its
+  size through a rule of its own rather than by calling `setFont`.
 
 ---
 
@@ -448,31 +600,68 @@ A 2px base with a 4px working rhythm — 4px is too coarse for 22px controls.
 | `--sp-5` | 12 |
 | `--sp-6` | 16 |
 | `--sp-7` | 24 |
+| `--sp-panel-row` | 8 (`--sp-4`) |
+| `--sp-row-pad` | 4 (`--sp-2`) |
+
+`--sp-panel-row` is the vertical gap between rows **inside a panel**, and it is
+a token of its own rather than a use of `--sp-4` because the two numbers answer
+different questions. Within one row — a label and the field it names — 4px is
+right: the parts belong together and the gap says so. Down a column of twenty
+rows of 11px text it is not, and the Studio dock at 3440 × 1440 reads as a
+block of prose rather than a list of controls (JAN-337). Anything stacking rows
+in a panel uses this; anything spacing a row's own parts does not.
+
+`--sp-row-pad` is the same rhythm for a **list**. A layer list and a labelled
+column of fields sit side by side in the Studio dock and should be read at one
+pitch, but an item view has no spacing between its rows — the gap is padding on
+each of the two, so the token is half `--sp-panel-row`. Move the two together.
+Note that this is the *only* place the air can come from: Qt Style Sheets parse
+`line-height` and then ignore it, so a type-scale line value is a mockup
+number, and on screen the spacing of a list is its item padding and its row
+height.
 
 ### 5.2 Controls
 
 | Token | px | Notes |
 | --- | --- | --- |
-| `--ctl-h` | 22 | input, dropdown, combo, spin box height |
-| `--ctl-h-sm` | 18 | in-panel compact rows (layer rows, swatch rows) |
-| `--btn` | 26 | square icon button in a toolbar |
-| `--btn-sm` | 20 | square icon button inside a panel |
+| `--ctl-h` | 26 | input, dropdown, combo, spin box height — one 14px line, two hairlines and 4px of padding either side |
+| `--ctl-h-sm` | 22 | in-panel compact rows (layer rows, swatch rows) — the same four points below `--ctl-h` it always was |
+| `--btn` | 28 | square icon button in a toolbar — a 20px icon with 4px air |
+| `--btn-sm` | 24 | square icon button inside a panel — a 16px icon with 4px air |
 | `--btn-split` | 11 | width of the dropdown-arrow half of a split button |
-| `--icon` | 16 | icon box |
-| `--icon-sm` | 12 | icon box for `--btn-sm` and tree chevrons |
+| `--icon` | 20 | icon box; JAN-480, and PAGEdesigner's `--icon` exactly |
+| `--icon-sm` | 16 | icon box for `--btn-sm` and tree chevrons |
 | `--radius-sm` | 3 | tick boxes, item rows, scrollbar thumbs, spin buttons |
 | `--radius` | 4 | controls: buttons, fields, menu items, tabs |
 | `--radius-lg` | 8 | surfaces that float: dialogs, menus, popups, group boxes |
 | `--hairline` | 1 | see §2 |
 | `--focus-ring` | 2 | plus 1px offset |
-| `--indicator` | 15 | the box a tick is drawn in |
-| `--glyph` | 10 | the box a stylesheet chevron is drawn in |
-| `--swatch` | 18 | palette swatch cell |
-| `--thumb-sm` | 44 | gallery / stencil / style thumbnail |
+| `--indicator` | 16 | the box a tick is drawn in |
+| `--glyph` | 10 | the box a stylesheet chevron is drawn in — **not** moved by JAN-480: `assets/chrome` is authored on a 10×10 grid with the arrow filling it, and a glyph is not lettering |
+| `--swatch` | 20 | palette swatch cell |
+| `--thumb-sm` | 44 | gallery / stencil / style thumbnail — a picture, not a row of text, so JAN-480 left it |
 | `--thumb-lg` | 64 | page / frame / slide thumbnail |
-| `--slider-track` | 3 | |
-| `--slider-thumb` | 11 | |
-| `--scrollbar` | 10 | overlay scrollbars, 6px thumb |
+| `--slider-track` | 4 | |
+| `--slider-thumb` | 12 | |
+| `--scrollbar` | 10 | overlay scrollbars: the room reserved, at rest and hovered alike |
+| `--scrollbar-inset` | 3 | the strip either side of the thumb at rest, so the thumb is 4px |
+
+A scroll bar is a line until it is pointed at. `--scrollbar` is the room it
+takes and never changes — a bar that grew under the pointer would reflow the
+view it is scrolling — and `--scrollbar-inset` is how much of that room is left
+empty either side of the thumb at rest, which leaves a 4px line. Hovering the
+bar drops the inset and the thumb fills the 10px. Jan, 5 December, across all
+three code bases: *"The scroll bars throughout the new apps seems too wide. Make
+them narrower (possibly practically just lines that grow when hovered over)."*
+
+The inset is **the bar's own padding**, not a margin on the thumb, and that is
+forced rather than chosen. Qt will not carry a widget-level `:hover` into a
+sub-control — `QScrollBar:hover::handle` is not a selector it honours, measured
+on Qt 6.12 — and `QScrollBar::handle:hover` only fires with the pointer inside
+the thumb's own rect, which at 4px wide is a target nobody hits on purpose.
+Padding on the `QScrollBar` rule shrinks the groove the thumb is laid out in,
+and `QScrollBar:…:hover` on the same rule fires anywhere over the bar's full
+width, which is the behaviour the sentence above describes.
 
 Dialogs are the one place that is deliberately not dense. The chrome is packed
 because §§4–9 put thirty controls in a 32px row; a dialog has six controls and
@@ -481,8 +670,8 @@ what reads as dated.
 
 | Token | px | Notes |
 | --- | --- | --- |
-| `--btn-dialog` | 28 | push-button height in a dialog |
-| `--btn-min-w` | 84 | push-button minimum width, so OK and Cancel match |
+| `--btn-dialog` | 32 | push-button height in a dialog |
+| `--btn-min-w` | 96 | push-button minimum width, so OK and Cancel match |
 | `--dialog-pad` | 16 | margin round a dialog's outermost layout |
 | `--dialog-gap` | 10 | spacing between its rows |
 
@@ -495,7 +684,7 @@ here to keep in step with a PNG.
 
 | Token | px | Notes |
 | --- | --- | --- |
-| `--start-w` | 560 | Startup Assistant width |
+| `--start-w` | 840 | Startup Assistant width — three columns at 258px, which is the width a column had when there were two of them in 560 |
 | `--start-h` | 420 | Startup Assistant body height, below the banner |
 | `--help-w` | 920 | help window width |
 | `--help-h` | 840 | help window height |
@@ -504,11 +693,11 @@ Minimum widths for numeric fields, so a toolbar never reflows mid-drag:
 
 | Field | px |
 | --- | --- |
-| percentage (`100%`) | 52 |
-| angle (`-180.0°`) | 60 |
-| length with unit (`1234.56 mm`) | 76 |
-| count (`200`) | 44 |
-| point size (`0.25 pt`) | 60 |
+| percentage (`100%`) | 66 |
+| angle (`-180.0°`) | 76 |
+| length with unit (`1234.56 mm`) | 96 |
+| count (`200`) | 56 |
+| point size (`0.25 pt`) | 76 |
 
 ### 5.3 Regions
 
@@ -517,32 +706,59 @@ goes with this table; these are the numbers it refers to.
 
 | Token | px | Region |
 | --- | --- | --- |
-| `--region-titlebar` | 30 | custom title bar (frameless window) |
-| `--region-menubar` | 24 | menu bar |
-| `--region-toolbar` | 32 | standard toolbar (one 26px button + 3px padding) |
-| `--region-context` | 32 | context toolbar |
-| `--region-toolcol` | 34 | left Drawing toolbar (one 26px button + 4px padding) |
-| `--region-ruler` | 20 | horizontal and vertical rulers |
-| `--region-dock` | 272 | right Studio dock, default |
-| `--region-dock-min` | 220 | |
+| `--region-titlebar` | 34 | custom title bar (frameless window) |
+| `--region-menubar` | 48 | menu bar — **double**, JAN-480, and the one region here that is not the size of what it holds |
+| `--region-toolbar` | 34 | standard toolbar (one 28px button + 3px padding) |
+| `--region-context` | 34 | context toolbar |
+| `--region-toolcol` | 36 | left Drawing toolbar (one 28px button + 4px padding) |
+| `--region-ruler` | 22 | horizontal and vertical rulers — 12px numerals now |
+| `--region-dock` | 320 | right Studio dock, default |
+| `--region-dock-min` | 260 | |
 | `--region-dock-max` | 480 | |
-| `--region-dock-collapsed` | 26 | collapsed-to-rail width |
-| `--region-botdock` | 140 | bottom dock (Pages / Frames / Storyboard / Slides) |
-| `--region-botdock-min` | 96 | |
-| `--region-botdock-grip` | 12 | collapsed bottom-dock grip |
-| `--region-objectbar` | 24 | on-canvas object bar (§9) |
-| `--region-statusbar` | 24 | status bar |
-| `--region-hintbar` | 22 | hint bar |
-| `--region-tabstrip` | 24 | Studio panel tab strip |
-| `--region-panelhdr` | 22 | panel section header inside a panel |
-| `--region-doctab` | 26 | document tab strip (multiple open drawings) |
-| `--win-min-w` | 1024 | minimum window width |
-| `--win-min-h` | 700 | minimum window height |
+| `--region-dock-collapsed` | 30 | collapsed-to-rail width — a rail holding a 20px icon |
+| `--region-botdock` | 144 | bottom dock (Pages / Frames / Storyboard / Slides) — a 64px thumbnail and a 14px label |
+| `--region-botdock-min` | 100 | |
+| `--region-botdock-grip` | 12 | collapsed bottom-dock grip — no text in it, so JAN-480 left it |
+| `--region-objectbar` | 28 | on-canvas object bar (§9) |
+| `--region-statusbar` | 28 | status bar |
+| `--region-hintbar` | 26 | hint bar |
+| `--region-tabstrip` | 28 | Studio panel tab strip |
+| `--region-panelhdr` | 26 | panel section header inside a panel |
+| `--region-doctab` | 30 | document tab strip (multiple open drawings) |
+| `--win-min-w` | 1024 | minimum window width — **never scaled**, see §2 |
+| `--win-min-h` | 700 | minimum window height — **never scaled**, see §2 |
 
-Derived: total top chrome (no document tabs) = 30 + 24 + 32 + 32 = **118px**.
-Total bottom chrome (bottom dock collapsed) = 12 + 24 + 22 = **58px**.
-Canvas viewport at 1280×800 = 1280 − 34 − 272 = **974px** wide,
-800 − 118 − 58 − 20 (ruler) = **604px** tall.
+Derived: total top chrome (no document tabs) = 34 + 48 + 34 + 34 = **150px**.
+Total bottom chrome (bottom dock collapsed) = 12 + 28 + 26 = **66px**.
+Canvas viewport at 1280×800 = 1280 − 36 − 320 = **924px** wide,
+800 − 150 − 66 − 22 (ruler) = **562px** tall.
+
+The canvas is 50px narrower and 42px shorter than it was before JAN-480, and
+**24 of those 42 are the menu bar on its own** — the rest is four points each
+on the title bar, the two toolbars and the ruler. Of the 50 across, 48 are the
+Studio dock going to 320. That is the trade §1 rule 1 is about: chrome does
+steal pixels from the canvas, and a menu bar nobody can read steals the whole
+window. The bar is the one region in this table sized by what it has to be
+rather than by what it holds, and the only one JAN-480 moved by more than four
+points.
+
+`--region-dock` went 272 → 320 with the type, which is PAGEdesigner's own
+JAN-461 arithmetic for the same strip. Measured on the real window either side
+of the change: **three Studio tabs are fully visible before and after**, and the
+fourth went from a half-readable `Trans…` to a sliver of its icon. Both states
+reach the rest through the strip's own `‹ ›` overflow, and three visible tabs is
+exactly where PAGEdesigner landed. 320 is where this stops rather than a width
+that fits everything: each further tab costs the canvas about 40px across, and
+§1 rule 1 spends that the other way.
+
+A 48px bar does not centre its own items — Qt lays them out flush and the 4px
+padding `app.qss` used to carry left the menu titles pinned to the top with
+half a bar of nothing underneath. The padding is computed instead, from
+`(--region-menubar − the lettering's own height − --hairline) / 2`, because
+what the lettering costs depends on which of `--font-ui`'s families is
+installed on the machine. `Tokens.cpp`'s `derivedMetric` is where that happens
+and `%{menubar-item-pad-v}` is how `app.qss` asks for it; it is the one length
+in that file not looked up in this one.
 
 ### 5.4 Elevation
 

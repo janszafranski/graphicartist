@@ -2,7 +2,9 @@
 
 #include "doc/Doc.h"
 #include "io/DrawPlus.h"
+#include "io/Eps.h"
 #include "io/Jai.h"
+#include "io/Pdf.h"
 #include "io/Picture.h"
 #include "io/Svg.h"
 
@@ -46,11 +48,22 @@ bool readDocument(const QString &path, Doc::Document *out, QString *error, QStri
     // request about what is selected *now*, in a window, and there is no window
     // here. `--export` is always the page.
     QVector<int> selection;
-    // Three readers, the same three and in the same order as openFile, because
-    // the sentence above is a promise: a `.dpp` that opens in the window and
-    // cannot be rendered by the command line would make this interface a
-    // different application from the one it reports for (§32).
+    // **Five** readers, the same five and in the same order as openFile,
+    // because the sentence above is a promise: a `.dpp` that opens in the
+    // window and cannot be rendered by the command line would make this
+    // interface a different application from the one it reports for (§32), and
+    // the same goes for the PDF and the EPS that joined the list in §39.
+    //
+    // A PDF comes in with its routes unreported here, which is the one place
+    // that is acceptable: §39.3's per-page route goes in the hint bar, and
+    // there is no hint bar in a pipe. What a page lost still reaches the
+    // caller, because `warnings` is this interface's hint bar and `run()`
+    // relays it.
     const bool ok = isSvg ? Svg::load(path, out, &why, warnings)
+            : Pdf::isPdf(path)
+            ? Pdf::load(path, out, Pdf::Options(), nullptr, &why, warnings)
+            : Eps::isEps(path)
+            ? Eps::load(path, out, &why, warnings)
             : DrawPlus::isDrawPlus(path)
             ? DrawPlus::load(path, out, &why, warnings)
             : Jai::load(path, out, &selection, &why, warnings);

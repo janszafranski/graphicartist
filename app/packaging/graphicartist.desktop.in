@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=@APP_DESKTOP_NAME@
+GenericName=Vector Graphics Editor
+Comment=Draw with vectors — shapes, curves, nodes and gradients — and save an SVG
+Exec=graphicartist %f
+Icon=graphicartist
+Terminal=false
+StartupNotify=true
+StartupWMClass=graphicartist
+Categories=Graphics;2DGraphics;VectorGraphics;
+MimeType=application/x-graphicartist-drawing;image/svg+xml;application/x-serif-drawplus;

@@ -15,11 +15,16 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Effects.h"
+#include "doc/Gallery.h"
+#include "doc/Measure.h"
+#include "doc/Pressure.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Raster.h"
 #include "doc/Trace.h"
 #include "doc/Editor.h"
+#include "doc/Patterns.h"
+#include "doc/Textures.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
@@ -30,19 +35,27 @@
 #include "io/Recovery.h"
 #include "io/Eps.h"
 #include "io/ExportCommand.h"
+#include "io/PageStream.h"
+#include "io/Pdf.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Svg.h"
 #include "io/Zip.h"
 #include "render/Arrows.h"
 #include "render/Handles.h"
+#include "render/Flood.h"
 #include "render/Scene.h"
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include "IconLoader.h"
 #include "Migrate.h"
 #include "Prefs.h"
+#include "Session.h"
+#include "Shortcuts.h"
 #include "SuiteTheme.h"
+#include "Templates.h"
+
 #include "Tokens.h"
 #include "Version.h"
 
@@ -52,7 +65,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QImageReader>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QJsonArray>
 #include <QImage>
 #include <QJsonDocument>
@@ -77,6 +93,17 @@ bool nearly(qreal a, qreal b, qreal tol = 1e-6)
 bool nearly(QPointF a, QPointF b, qreal tol = 1e-6)
 {
     return nearly(a.x(), b.x(), tol) && nearly(a.y(), b.y(), tol);
+}
+
+/** One saveable pressure profile, for the Pressure panel's My Profiles. */
+Doc::PressureDef myProfile(const QString &name = QStringLiteral("My Profile 1"))
+{
+    Doc::PressureDef p;
+    p.name = name;
+    p.samples = {0.2, 1.0, 0.4};
+    p.min = 0;
+    p.max = 1;
+    return p;
 }
 
 PathCmd cmd(char k, QPointF p = QPointF())
@@ -292,6 +319,10 @@ private slots:
     void dragMergesIntoOneUndoEntry();
     void idsRollBackOnUndo();
     void selectionRidesAlongWithUndo();
+    void selectByTypeAndInvertRunOffTheSameReachableList();
+    void theReachableListIsTheGroupYouAreInside();
+    void altClickWalksDownThroughOverlappingObjects();
+    void theLassoSelectsOnlyWhatItEncloses();
     void openingAFileClearsDirtyAndHistory();
     void groupThenUngroupKeepsWorldTransforms();
     void alignAndDistribute();
@@ -317,6 +348,7 @@ private slots:
     void convertToCurvesKeepsTheOutline();
     void freehandFitStaysNearItsSamples();
     void booleanOperationsOnTwoOverlappingSquares();
+    void fiftyOverlappingShapesCombineInsideTheBudget();
     void combineThenSplitReturnsTheOperands();
     void everyCurveEditIsOneUndoEntry();
     void roughenGivesTheSameOutlineForTheSameSeedAndAnotherForAnother();
@@ -381,6 +413,7 @@ private slots:
     void pageOperationsAndFreshIds();
     void aMasterPagePaintsUnderneathItsPage();
     void masterPagesRoundTripAndADanglingOneIsDropped();
+    void aTenPageSixLayerDrawingRoundTripsAndExportsPageByPage();
     void placementReportsTheObjectsOwnBoxThroughARotation();
     void resizingAboutAnAnchorHoldsThatAnchorStill();
     void resizingWithoutScalingLineWeightsKeepsTheWeight();
@@ -399,6 +432,8 @@ private slots:
     void frameTextWrapsAndSaysWhenItOverflows();
     void linkedFramesSplitOneStoryWithNothingLostOrRepeated();
     void autofitEitherShrinksTheTextOrGrowsTheFrame();
+    void textFlowedInAShapeStaysInsideItAndReflowsWithIt();
+    void shapeTextOverflowsIntoALinkedFrameAndSurvivesItsShape();
     void paragraphAlignmentMovesTheLines();
     void textOnAPathRidesTheCurve();
     void textRoundTripsThroughJai();
@@ -416,6 +451,8 @@ private slots:
     void croppingTwiceComposesAndReleaseGivesItAllBack();
     void aClipLeavesTheObjectWholeUnderneath();
     void theCutoutMaskKeepsWhatTheKeepBrushTouched();
+    void theCutoutFeatherTurnsTheMaskEdgeIntoARamp();
+    void theCloneBrushCopiesPixelsAndIsStoredAsDabs();
     void picturesRoundTripThroughJaiWithTheirAssets();
     void anEmbeddedPictureIsStoredOnceHoweverOftenItIsPlaced();
     void picturesRoundTripThroughSvgAsImages();
@@ -467,11 +504,47 @@ private slots:
     void aStencilFromTheSelectionCutsOutItsOutline();
     void stencilsRoundTripBothWaysRound();
 
+    // -------------------------------------------- vector patterns (§7.14) ---
+    void everyBuiltInPatternIsASeamlessTileOfRealGeometry();
+    void aPatternsFourKnobsEachChangeExactlyOneThing();
+    void aPatternIsAsCrispAtEightHundredPercentAsAtOne();
+    void aPatternFillRoundTripsThroughJaiAndThroughSvg();
+    void aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument();
+    void anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt();
+    void everyBuiltInBitmapTextureIsASeamlessTileOfOurOwnPixels();
+    void aPlasmaFieldIsOneSeedAndIsPeriodicAndReadsTheZoom();
+    void aBitmapFillPointsAtThePixelsAndAPlasmaCarriesItsField();
+    void scaleAndRotationAreOnePairOfControlsOverThreeFillTypes();
+    void bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
+    void aBitmapAndAPlasmaAreBothRightAtEightHundredPercent();
+
+    // ------------------------------------------------- the Flood tool (§7.13) ---
+    void aFloodIsTheAreaBetweenCrossingLinesAndComesOutARealShape();
+    void aFloodsFourSettingsEachChangeExactlyOneThing();
+
     // ------------------------------------------------- the brush engine (§D) ---
     void everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse();
     void aBrushsRhythmIsTheThingThatCarriesItsCharacter();
     void oneCallIsTheWholeOfWhatABrushStrokeLooksLike();
     void aBrushIsANameAndAnUnresolvedOneIsThePenAgain();
+    void everyPhotoBrushCarriesItsOwnPixelsAndTheInkIsStillOnePath();
+    void aPhotoBrushRendersAtAnyZoomHitTestsAndEachExportSaysWhatItDid();
+    void aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned();
+
+    // --------------------------------------------- pressure profiles (§C) ---
+    void everyProfileRunsItsOwnShapeAlongTheStroke();
+    void aProfiledStrokeIsInkAndItsWidthFollowsTheCurve();
+    void aProfileSurvivesAHairpinAndACloseAndEveryCap();
+    void aProfiledBrushStrokeIsTheBrushScaledAndNotASecondRibbon();
+    void aProfileIsANameAndAnUnresolvedOneIsThePenAgain();
+    void aSavedProfileRidesInTheDocumentAndOverridesItsPreset();
+    void tiltWidensAStrokeAndOnlyWhenItIsTurnedOn();
+
+    // -------------------------------------------- the design gallery (§C) ---
+    void everyBuiltInDesignIsArtworkInsideItsOwnUnitBox();
+    void theGalleryIsAFolderOverACategoryAndASearchAcrossBoth();
+    void placingADesignPutsItWhereItWasDroppedAtTheSizeAsked();
+    void aDesignOfYourOwnIsNormalisedAndRidesInTheDocument();
 
     // -------------------------------------------------------- warps (§H) ---
     void anIdentityWarpOfEitherKindChangesNothing();
@@ -482,6 +555,9 @@ private slots:
     void aWarpIsAFieldAndNotABakeUntilYouBakeIt();
     void aWarpedObjectIsWarpedEverywhereItIsAsked();
     void warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid();
+    void aGroupsWarpReachesEveryChildAndNests();
+    void aWarpedPicturesPixelsGoThroughTheMappingToo();
+    void aWarpedLineIsInkedWhereTheWarpPutIt();
 
     // -------------------------------------------------------- animation ---
     void everyEasingPresetRampsFromZeroToOne();
@@ -489,6 +565,9 @@ private slots:
     void tweeningMatchesObjectsByIdAndEasesPerAttribute();
     void aMorphNeedsTheSameCommandStructure();
     void tweenOffSnapsTheWholeObject();
+    void anObjectKeyedMidSegmentDetoursThroughItsOwnPose();
+    void anObjectKeyIsOneUndoEntryAndRefusesTheKeyframesOwnTimes();
+    void aKeyedObjectsPoseIsSampledIntoTheExport();
     void theClockWalksTheFramesOwnDurations();
     void onionSkinningOnlyLooksAtTheNeighbours();
     void runForwardCopiesObjectsKeepingTheirIds();
@@ -498,8 +577,13 @@ private slots:
     void anImageSequenceIsOnePngPerFrameZeroPadded();
     void aSpriteSheetCarriesItsOwnTimings();
     void aKeyframeExportHasTheTweeningInIt();
+    void aVideoFrameGridCarriesTheRoundingErrorForward();
+    void aSixtyFrameStopframeAnimationEncodesToTheLengthItClaims();
+    void aTenSecondKeyframeAnimationEncodesToMp4AndWebm();
     void slideCamerasSnapToTheRatioAndRevealInSteps();
     void aCutIsInstantAndAPanAndZoomInterpolates();
+    void aPresetLayoutIsAPresentationWithItsSlidesAlreadyAimed();
+    void aFiveSlidePresentationPlaysAndExportsToVideo();
     void animationRoundTripsThroughJai();
 
     // ----------------------------------------- print, publish, share (§J) ---
@@ -512,11 +596,17 @@ private slots:
     void publishingWritesOneSheetPerSheetAndSaysWhatItDid();
     void printingToAFileRunsEverySheetAndEveryCopy();
     void flatteningAPageKeepsThePictureAndNamesThePage();
+    void theCmykRuleIsStatedOnceAndTheSeparationsUseIt();
+    void aCmykProfilePublishesCmykAndDoesNotClaimPdfX();
     void everyPictureFormatWritesAFileSomethingElseCanRead();
     void theExportAreaIsTheRectangleItNames();
     void theDpiAndThePixelSizeAreTwoViewsOfOneNumber();
     void transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot();
     void anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry();
+    void aPdfFromSomewhereElseComesInAsTheShapesItDraws();
+    void aPdfPageWithTextOnItIsPlacedAsAPictureAndSaysSo();
+    void anEpsFromSomewhereElseComesInThroughItsOwnPrologAliases();
+    void thePdfAndEpsReadersNameWhatTheyRefuseAndRefuseWhatIsNotTheFormat();
     void theCommandLineExportRendersTheDocumentItWasGiven();
     void theCommandLineExportRefusesWhatItCannotDoAndNamesTheFile();
 
@@ -530,10 +620,27 @@ private slots:
     void aCrashedSessionsWorkIsOfferedBackAndALiveOnesIsNot();
     void aCleanCloseLeavesNothingToRecover();
     void everyNumericTokenScalesAndNothingElseDoes();
+    void everyRegionMetricIsEvenAndEveryBorderIsAHairline();
+    void aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt();
+    void theMenuBarsPaddingIsComputedFromTheFaceAndNotWrittenDown();
+    void theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut();
+    void theShortcutMapWritesTheDifferenceAndRefusesAKeyTwice();
+    void everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips();
+    void aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce();
+    void anOverlayIsAimedAndKeptAndCropsWhatIsPrinted();
+    void aRegionIsNamedAndBecomesAFillThatSurvivesTheSave();
     void followTheDesktopTakesItsChromeFromThePalette();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
     void cullingChangesWhatIsPaintedAndNotWhatIsDrawn();
+
+    // §B — technical drawing: dimensions and connectors
+    void aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt();
+    void anExportedPdfDrawsTheDimensionAtPaperSizeAndNotAtTheScaleItReads();
+    void everyDimensionSubToolMeasuresTheThingItsNameSays();
+    void aTwentyNodeFlowchartStaysJoinedWhileItIsDragged();
+    void aConnectorGoesRoundAShapeRatherThanThroughIt();
+    void aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline();
 };
 
 // ---------------------------------------------------------------- version ---
@@ -883,6 +990,143 @@ void EngineTest::selectionRidesAlongWithUndo()
     ed.setSelection({a});
     ed.clearSelection();
     QCOMPARE(ed.undoStack()->count(), before);
+}
+
+void EngineTest::selectByTypeAndInvertRunOffTheSameReachableList()
+{
+    // §C's "select one / several / by type" (g. 24–26). Edit ▸ Select by Type ▸
+    // and Edit ▸ Invert Selection are two readings of selectableIds(), which is
+    // why they are tested together: if they disagreed about what is reachable,
+    // inverting a by-type selection would not give the rest of the page.
+    Editor ed;
+    const int r1 = ed.addNode(rect(0, 0, 10, 10), QStringLiteral("R1"));
+    const int r2 = ed.addNode(rect(20, 0, 10, 10), QStringLiteral("R2"));
+    Node e = rect(40, 0, 10, 10);
+    e.type = NodeType::Ellipse;
+    const int oval = ed.addNode(e, QStringLiteral("E"));
+
+    ed.selectByType(NodeType::Rect);
+    QCOMPARE(ed.selection(), QVector<int>({r1, r2}));
+
+    // Inverting that is exactly the rest of the page, and inverting again is
+    // back where it started.
+    ed.invertSelection();
+    QCOMPARE(ed.selection(), QVector<int>({oval}));
+    ed.invertSelection();
+    QCOMPARE(ed.selection(), QVector<int>({r1, r2}));
+
+    ed.selectByType(NodeType::Ellipse);
+    QCOMPARE(ed.selection(), QVector<int>({oval}));
+
+    // A type with nothing of it on the page selects nothing rather than
+    // leaving the previous selection half in place.
+    ed.selectByType(NodeType::Picture);
+    QVERIFY(ed.selection().isEmpty());
+
+    // A locked layer is out of reach, on the same terms as Select All: the
+    // layer the object is on decides, not the command.
+    ed.selectAll();
+    QCOMPARE(ed.selection().size(), 3);
+    ed.setLayerLocked(ed.doc().pages[0].layers[0].id, true);
+    QVERIFY(ed.selectableIds().isEmpty());
+    ed.selectByType(NodeType::Rect);
+    QVERIFY(ed.selection().isEmpty());
+}
+
+void EngineTest::theReachableListIsTheGroupYouAreInside()
+{
+    // g. 24's "select inside groups". Entering a group makes its members the
+    // page as far as selecting goes, so Select All and Select by Type stay
+    // inside it — a Ctrl+A that jumped back out would be a way of leaving the
+    // group by accident.
+    Editor ed;
+    const int loose = ed.addNode(rect(0, 0, 10, 10), QStringLiteral("Outside"));
+    const int a = ed.addNode(rect(100, 0, 10, 10), QStringLiteral("A"));
+    Node e = rect(120, 0, 10, 10);
+    e.type = NodeType::Ellipse;
+    const int b = ed.addNode(e, QStringLiteral("B"));
+    ed.setSelection({a, b});
+    ed.groupSelection();
+    const int group = ed.selection().first();
+
+    // Outside the group, the group is one object and its members are not
+    // reachable at all.
+    ed.selectAll();
+    QCOMPARE(ed.selection(), QVector<int>({loose, group}));
+    ed.selectByType(NodeType::Ellipse);
+    QVERIFY(ed.selection().isEmpty());
+
+    ed.setSelection({group});
+    QVERIFY(ed.enterGroup());
+    ed.selectAll();
+    QCOMPARE(ed.selection(), QVector<int>({a, b}));
+    ed.selectByType(NodeType::Ellipse);
+    QCOMPARE(ed.selection(), QVector<int>({b}));
+    ed.invertSelection();
+    QCOMPARE(ed.selection(), QVector<int>({a}));
+
+    // And out again.
+    QVERIFY(ed.leaveGroup());
+    ed.selectAll();
+    QCOMPARE(ed.selection(), QVector<int>({loose, group}));
+}
+
+void EngineTest::altClickWalksDownThroughOverlappingObjects()
+{
+    // g. 24: "if objects overlap, use the Alt key while clicking repeatedly
+    // until the desired item is selected". hitTest answers the front-most;
+    // hitTestAll answers the pile in the order the eye sees it, which is what
+    // the repeated click steps through.
+    Editor ed;
+    const int back = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("Back"));
+    const int middle = ed.addNode(rect(10, 10, 80, 80), QStringLiteral("Middle"));
+    const int front = ed.addNode(rect(20, 20, 60, 60), QStringLiteral("Front"));
+
+    const QVector<int> pile = Scene::hitTestAll(ed.doc(), QPointF(50, 50), 4, 1.0);
+    QCOMPARE(pile, QVector<int>({front, middle, back}));
+    // The first entry is what a plain click gives, which is the property that
+    // makes stepping from it sensible.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(50, 50), 4, 1.0), pile.first());
+
+    // Only the back square reaches the corner, so the pile there is one deep
+    // and Alt+click has nowhere to step to.
+    QCOMPARE(Scene::hitTestAll(ed.doc(), QPointF(5, 5), 4, 1.0), QVector<int>({back}));
+    QVERIFY(Scene::hitTestAll(ed.doc(), QPointF(500, 500), 4, 1.0).isEmpty());
+}
+
+void EngineTest::theLassoSelectsOnlyWhatItEncloses()
+{
+    // g. 26's lasso, "for very precise object selection". It is the marquee's
+    // rule — enclosure, not contact — with a drawn region instead of a
+    // rectangle, which is the whole reason the two share a walk.
+    Editor ed;
+    const int in = ed.addNode(rect(10, 10, 20, 20), QStringLiteral("In"));
+    ed.addNode(rect(60, 60, 20, 20), QStringLiteral("Out"));
+    // Straddles the lasso's edge: touched, not enclosed, so not selected.
+    ed.addNode(rect(35, 10, 30, 20), QStringLiteral("Straddling"));
+
+    QPainterPath lasso;
+    lasso.addRect(QRectF(0, 0, 50, 50));
+    QCOMPARE(Scene::hitTestPath(ed.doc(), lasso), QVector<int>({in}));
+
+    // A region the marquee could not describe: an L whose bounding box covers
+    // all three squares but which only goes *round* the first. This is the case
+    // that would pass with a lazy implementation testing bounds against bounds.
+    QPainterPath el;
+    el.moveTo(0, 0);
+    el.lineTo(90, 0);
+    el.lineTo(90, 5);
+    el.lineTo(45, 5);
+    el.lineTo(45, 90);
+    el.lineTo(0, 90);
+    el.closeSubpath();
+    QVERIFY(el.boundingRect().contains(QRectF(60, 60, 20, 20)));
+    QCOMPARE(Scene::hitTestPath(ed.doc(), el), QVector<int>({in}));
+
+    // A lasso round nothing selects nothing rather than everything.
+    QPainterPath empty;
+    empty.addRect(QRectF(200, 200, 10, 10));
+    QVERIFY(Scene::hitTestPath(ed.doc(), empty).isEmpty());
 }
 
 void EngineTest::openingAFileClearsDirtyAndHistory()
@@ -1510,6 +1754,79 @@ void EngineTest::booleanOperationsOnTwoOverlappingSquares()
         // And it is one undo entry: the operands come back.
         ed.undoStack()->undo();
         QCOMPARE(allIds(ed.doc()).size(), 2);
+    }
+}
+
+void EngineTest::fiftyOverlappingShapesCombineInsideTheBudget()
+{
+    // JAN-129's own acceptance line: "boolean ops on 50 overlapping shapes
+    // complete under 200ms". A budget, so it is measured and the number goes
+    // into the output whether it passes or not — the same treatment §K's
+    // 5,000-object frame budget gets.
+    //
+    // Overlapping is the expensive part and the point: fifty shapes in a row
+    // that touched nothing would be fifty trivial clips. These all cross, so
+    // every operand contributes to the result.
+    constexpr int kShapes = 50;
+    constexpr qreal kBudgetMs = 200.0;
+
+    struct Case
+    {
+        const char *name;
+        Editor::Boolean op;
+    };
+    const QVector<Case> cases = {{"Add", Editor::Boolean::Unite},
+                                 {"Subtract", Editor::Boolean::Subtract},
+                                 {"Intersect", Editor::Boolean::Intersect},
+                                 {"Exclude", Editor::Boolean::Exclude},
+                                 {"Divide", Editor::Boolean::Divide}};
+
+    for (const Case &c : cases) {
+        Editor ed;
+        QVector<int> ids;
+        for (int i = 0; i < kShapes; ++i) {
+            // A spiral of ellipses, each overlapping its neighbours and the
+            // middle of the pile: curved operands, which §12 flags as the
+            // expensive case because Qt's clipper flattens them.
+            const qreal a = qDegreesToRadians(i * 360.0 / 11.0);
+            Node n = rect(0, 0, 160, 120);
+            n.type = NodeType::Ellipse;
+            n.w = 160;
+            n.h = 120;
+            n.t = Geom::translate(300 + std::cos(a) * (40 + i * 2),
+                                  300 + std::sin(a) * (40 + i * 2));
+            n.fill = Paint::solid(QColor::fromHsv((i * 29) % 360, 180, 200));
+            ids.push_back(ed.addNode(n, QStringLiteral("E%1").arg(i)));
+        }
+        QCOMPARE(ids.size(), kShapes);
+        ed.setSelection(ids);
+
+        QElapsedTimer clock;
+        clock.start();
+        ed.booleanSelection(c.op);
+        const qreal ms = clock.nsecsElapsed() / 1e6;
+
+        qInfo("%s on %d overlapping shapes: %.1fms (budget %.0f), %d object(s) out",
+              c.name, kShapes, ms, kBudgetMs, int(ed.selection().size()));
+        // The operation *ran* — the fifty operands are gone. Not that it
+        // produced something: Subtract on a pile this deep correctly produces
+        // **nothing**, because the bottom shape is entirely covered by the
+        // forty-nine above it. An empty result there is the right answer and
+        // asserting against it would be asserting the arithmetic is wrong.
+        QVERIFY2(ed.doc().pages[0].layers[0].children.size() != kShapes,
+                 qPrintable(QStringLiteral("%1 left the operands alone")
+                                    .arg(QLatin1String(c.name))));
+        QVERIFY2(ms < kBudgetMs,
+                 qPrintable(QStringLiteral("%1 took %2ms against a %3ms budget")
+                                    .arg(QLatin1String(c.name))
+                                    .arg(ms, 0, 'f', 1)
+                                    .arg(kBudgetMs, 0, 'f', 0)));
+        // And it is one undo entry however many operands went in, which is the
+        // other half of what makes the operation usable at this size.
+        const int before = ed.undoStack()->index();
+        ed.undoStack()->undo();
+        QCOMPARE(ed.undoStack()->index(), before - 1);
+        QCOMPARE(ed.doc().pages[0].layers[0].children.size(), kShapes);
     }
 }
 
@@ -3312,6 +3629,87 @@ void EngineTest::aMasterPagePaintsUnderneathItsPage()
     QVERIFY(!ed.doc().activeMaster());
 }
 
+void EngineTest::aTenPageSixLayerDrawingRoundTripsAndExportsPageByPage()
+{
+    // P4's own acceptance line, as a case rather than a claim: ten pages of
+    // six layers each, out to `.jai` and back, then exported one page at a
+    // time. Both halves matter together — a round trip that kept the pages and
+    // lost which layer was hidden would still print wrong.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    static const QColor inks[6] = {QColor(0, 160, 220),  QColor(220, 0, 160),
+                                   QColor(240, 200, 0),  QColor(30, 30, 30),
+                                   QColor(0, 150, 80),   QColor(150, 90, 200)};
+    const QSizeF size(200, 100);
+
+    Document d = Document::blank();
+    d.title = QStringLiteral("ten pages");
+    d.pages.clear();
+    for (int p = 0; p < 10; ++p) {
+        Page page;
+        page.id = d.takeId();
+        page.name = QStringLiteral("Page %1").arg(p + 1);
+        page.width = size.width();
+        page.height = size.height();
+        for (int li = 0; li < 6; ++li) {
+            Layer l;
+            l.id = d.takeId();
+            l.name = QStringLiteral("Layer %1").arg(li + 1);
+            l.visible = li != 4; // one hidden layer per page
+            l.locked = li == 5;  // and one locked, which still paints
+            Node n = rect(10 + li * 30, 40, 20, 20);
+            n.id = d.takeId();
+            n.name = QStringLiteral("p%1 l%2").arg(p + 1).arg(li + 1);
+            n.fill = Paint::solid(inks[(p + li) % 6]);
+            n.stroke.paint = Paint::none();
+            l.children << n;
+            page.layers << l;
+        }
+        page.activeLayer = page.layers.first().id;
+        d.pages << page;
+    }
+
+    const QString path = dir.filePath(QStringLiteral("ten-pages.jai"));
+    QString err;
+    QVERIFY2(Jai::save(path, d, {}, &err), qPrintable(err));
+    Document back;
+    QStringList warnings;
+    QVERIFY2(Jai::load(path, &back, nullptr, &err, &warnings), qPrintable(err));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+    QCOMPARE(back.pages.size(), 10);
+    QCOMPARE(back.pages.at(3).layers.size(), 6);
+    QVERIFY2(back == d, "ten pages of six layers must reopen identical");
+
+    // One PNG per page, 1:1 with document pixels, straight from the file that
+    // was just written — so this is the round trip's output being printed and
+    // not the document still in memory.
+    for (int p = 1; p <= 10; ++p) {
+        ExportCommand::Request png;
+        png.input = path;
+        png.output = dir.filePath(QStringLiteral("page-%1.png").arg(p));
+        png.dpi = 96;
+        png.page = p;
+        const ExportCommand::Outcome r = ExportCommand::run(png);
+        QVERIFY2(r.ok(), qPrintable(r.error));
+        QCOMPARE(r.pixelSize, size.toSize());
+
+        const QImage img(png.output);
+        QCOMPARE(img.size(), size.toSize());
+        for (int li = 0; li < 6; ++li) {
+            const QPoint at(10 + li * 30 + 10, 50);
+            const QColor want = li == 4 ? QColor(Qt::white) : inks[(p - 1 + li) % 6];
+            QVERIFY2(QColor(img.pixel(at)) == want,
+                     qPrintable(QStringLiteral("page %1 layer %2 at %3,%4 is %5, wanted %6")
+                                        .arg(p)
+                                        .arg(li + 1)
+                                        .arg(at.x())
+                                        .arg(at.y())
+                                        .arg(QColor(img.pixel(at)).name(), want.name())));
+        }
+    }
+}
+
 void EngineTest::masterPagesRoundTripAndADanglingOneIsDropped()
 {
     Editor ed;
@@ -3623,6 +4021,37 @@ Node frameNode(const QString &text, qreal w, qreal h, qreal size = 12)
     return n;
 }
 
+/** A triangle standing on its base, apex at the top, @a w × @a h — the shape
+ *  that makes shape text's own claim visible, because every line of it has a
+ *  different measure and the apex has room for none at all. */
+Node triangleNode(qreal w, qreal h)
+{
+    Node n;
+    n.type = NodeType::Path;
+    n.name = QStringLiteral("Triangle");
+    n.cmds = {cmd('M', QPointF(w / 2, 0)), cmd('L', QPointF(w, h)), cmd('L', QPointF(0, h)),
+              cmd('Z')};
+    n.fill = Paint::solid(QColor(0x9d, 0xc3, 0xe6));
+    n.stroke.paint = Paint::solid(Qt::black);
+    n.stroke.width = 1;
+    return n;
+}
+
+/** A text object flowing inside @a shape — the node CanvasView's Artistic Text
+ *  tool builds when it is clicked on a shape (p. 61). */
+Node shapeTextNode(const QString &text, const Node &shape, int shapeId, qreal size = 11)
+{
+    Node n = textNode(text, size);
+    n.name = QStringLiteral("Shape Text");
+    n.text.flow = TextBody::InShape;
+    n.text.shape = shapeId;
+    n.t = shape.t; // the container's own space
+    const QRectF box = shape.localBounds();
+    n.w = qMax(1.0, box.width());
+    n.h = qMax(1.0, box.height());
+    return n;
+}
+
 } // namespace
 
 void EngineTest::artisticTextMeasuresItsOwnBlock()
@@ -3851,6 +4280,193 @@ void EngineTest::autofitEitherShrinksTheTextOrGrowsTheFrame()
     QCOMPARE(find(ed.doc(), grow.id)->h, was);
 }
 
+void EngineTest::textFlowedInAShapeStaysInsideItAndReflowsWithIt()
+{
+    const QString prose = QStringLiteral(
+            "One two three four five six seven eight nine ten eleven twelve thirteen "
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty.");
+
+    Document d = Document::blank();
+    Node shape = triangleNode(340, 280);
+    shape.t = Geom::translate(60, 40);
+    shape.id = d.takeId();
+    Node text = shapeTextNode(prose, shape, shape.id);
+    text.id = d.takeId();
+    d.pages[0].layers[0].children << shape << text;
+
+    const auto laidOut = [&](const Document &doc) {
+        const Node *n = find(doc, text.id);
+        return TextLayout::layout(*n, &doc);
+    };
+    const TextLayout::Laid laid = laidOut(d);
+    QVERIFY(laid.lines.size() >= 4);
+
+    // The claim, and the only one that matters: every line's ink is inside the
+    // outline. The container comes back in the text's own local space, so the
+    // two are directly comparable (FORMATS §15.8).
+    const QPainterPath outline = TextLayout::container(*find(d, text.id), &d);
+    QVERIFY(!outline.isEmpty());
+    for (const TextLayout::Line &L : laid.lines) {
+        for (const TextLayout::Segment &s : L.segments) {
+            const qreal x1 = s.pos.x() + s.caretX.last();
+            const QVector<QPointF> ink = {QPointF(s.pos.x(), s.pos.y() - L.ascent),
+                                          QPointF(x1, s.pos.y() - L.ascent),
+                                          QPointF(s.pos.x(), s.pos.y() + L.descent),
+                                          QPointF(x1, s.pos.y() + L.descent)};
+            for (QPointF p : ink) {
+                QVERIFY2(outline.contains(p),
+                         qPrintable(QStringLiteral("\"%1\" has ink at %2,%3, outside the shape")
+                                            .arg(s.text)
+                                            .arg(p.x())
+                                            .arg(p.y())));
+            }
+        }
+    }
+
+    // A triangle is narrower at the top than at the bottom, so each line
+    // starts further left than the one above it and the first line is not at
+    // the very apex — there is no band up there wide enough to set a word in,
+    // and dropping past one is what pours text into a shape rather than into
+    // its bounding box.
+    QVERIFY2(laid.lines.first().rect.top() > 8,
+             qPrintable(QStringLiteral("first line at y=%1 — the apex was not skipped")
+                                .arg(laid.lines.first().rect.top())));
+    for (int i = 1; i < laid.lines.size(); ++i) {
+        QVERIFY2(laid.lines.at(i).rect.left() < laid.lines.at(i - 1).rect.left(),
+                 qPrintable(QStringLiteral("line %1 starts at %2, line %3 at %4")
+                                    .arg(i - 1)
+                                    .arg(laid.lines.at(i - 1).rect.left())
+                                    .arg(i)
+                                    .arg(laid.lines.at(i).rect.left())));
+    }
+
+    // Reflow, which is what nothing-is-cached buys (§15.1). Editing the
+    // container's own nodes — the Node tool's own edit, on an ordinary object —
+    // relays the text out: a triangle twice as wide holds the story in fewer
+    // lines.
+    Editor ed;
+    ed.reset(d);
+    ed.editNode(shape.id, QStringLiteral("Node"), QString(), [](Node &n) {
+        n.cmds = {cmd('M', QPointF(340, 0)), cmd('L', QPointF(680, 280)),
+                  cmd('L', QPointF(0, 280)), cmd('Z')};
+    });
+    const TextLayout::Laid wider = laidOut(ed.doc());
+    QVERIFY2(wider.lines.size() < laid.lines.size(),
+             qPrintable(QStringLiteral("%1 lines in the wide shape, %2 in the narrow one")
+                                .arg(wider.lines.size())
+                                .arg(laid.lines.size())));
+    ed.undoStack()->undo();
+    QCOMPARE(laidOut(ed.doc()).lines.size(), laid.lines.size());
+
+    // The container is read, not taken: it is still a path with its own fill
+    // and stroke, unlike Fit Text to a Path, which consumes its curve.
+    const Node *after = find(ed.doc(), shape.id);
+    QCOMPARE(after->type, NodeType::Path);
+    QCOMPARE(after->fill.kind, Paint::Solid);
+    QCOMPARE(after->cmds.size(), 4);
+
+    // Moving the shape moves the text, with nothing to keep in step: the
+    // outline is mapped into the text's space through both transforms, so the
+    // glyphs are wherever the shape is.
+    const auto inkInWorld = [&](const Document &doc) {
+        return Doc::worldTransform(doc, text.id).mapRect(laidOut(doc).box);
+    };
+    const auto shapeInWorld = [&](const Document &doc) {
+        const Node *s = find(doc, shape.id);
+        return Doc::worldTransform(doc, shape.id).mapRect(s->path().boundingRect());
+    };
+    QVERIFY(shapeInWorld(ed.doc()).contains(inkInWorld(ed.doc())));
+    ed.setSelection({shape.id});
+    ed.nudgeSelection(Geom::translate(120, 70), QStringLiteral("Move"));
+    QVERIFY(shapeInWorld(ed.doc()).contains(inkInWorld(ed.doc())));
+    QVERIFY2(inkInWorld(ed.doc()).left() > inkInWorld(d).left() + 100,
+             "the text must travel with the shape it is poured into");
+
+    // A reference between two selected objects is part of what is copied:
+    // duplicating the shape and its text gives a *pair*, not a second text
+    // flowing inside the original's outline.
+    ed.setSelection({shape.id, text.id});
+    ed.duplicateSelection();
+    const QVector<int> made = ed.selection();
+    QCOMPARE(made.size(), 2);
+    const Node *copyShape = find(ed.doc(), made.at(0));
+    const Node *copyText = find(ed.doc(), made.at(1));
+    QVERIFY(copyShape && copyText);
+    QCOMPARE(copyText->text.shape, copyShape->id);
+    QVERIFY(copyText->text.shape != shape.id);
+    // And the copy of a text whose shape stayed behind still reads that shape,
+    // because a reference out of the copied set is left where it pointed.
+    ed.setSelection({text.id});
+    ed.duplicateSelection();
+    QCOMPARE(find(ed.doc(), ed.selection().first())->text.shape, shape.id);
+
+    // Shrink to fit is a layout decision on this geometry too, so it costs the
+    // document nothing — while Grow frame has nothing to grow, because the
+    // container belongs to somebody else.
+    Document small = Document::blank();
+    Node tri = triangleNode(150, 90);
+    tri.id = small.takeId();
+    Node tight = shapeTextNode(prose, tri, tri.id);
+    tight.id = small.takeId();
+    small.pages[0].layers[0].children << tri << tight;
+    QVERIFY(TextLayout::layout(*find(small, tight.id), &small).overflow);
+    find(small, tight.id)->text.fit = TextBody::ShrinkText;
+    const TextLayout::Laid fitted = TextLayout::layout(*find(small, tight.id), &small);
+    QVERIFY(!fitted.overflow);
+    QVERIFY(fitted.fitScale < 1.0);
+    QCOMPARE(find(small, tight.id)->text.paras.first().runs.first().fmt.size, 11.0);
+}
+
+void EngineTest::shapeTextOverflowsIntoALinkedFrameAndSurvivesItsShape()
+{
+    const QString prose = QStringLiteral(
+            "One two three four five six seven eight nine ten eleven twelve thirteen "
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty.");
+
+    Document d = Document::blank();
+    Node shape = triangleNode(170, 120);
+    shape.t = Geom::translate(30, 30);
+    shape.id = d.takeId();
+    Node head = shapeTextNode(prose, shape, shape.id);
+    head.id = d.takeId();
+    Node tail = frameNode(QString(), 200, 300);
+    tail.t = Geom::translate(260, 30);
+    tail.id = d.takeId();
+    head.text.next = tail.id;
+    tail.text.prev = head.id;
+    d.pages[0].layers[0].children << shape << head << tail;
+
+    const TextLayout::Laid a = TextLayout::layout(*find(d, head.id), &d);
+    const TextLayout::Laid b = TextLayout::layout(*find(d, tail.id), &d);
+
+    // p. 62's "overflowed shape text": a shape holds what it can and says so,
+    // and a frame linked after it takes the rest. The chain does not care
+    // which geometry each link has.
+    QVERIFY(a.overflow);
+    QVERIFY(a.consumed > 0);
+    QVERIFY(a.consumed < prose.size());
+    QCOMPARE(b.start, a.consumed);
+    QVERIFY(!b.overflow);
+    const QString shown = prose.mid(a.start, a.consumed) + prose.mid(b.start, b.consumed);
+    QCOMPARE(shown, prose.left(a.consumed + b.consumed));
+
+    // The container deleted. The text does not go with it and does not have to
+    // be repaired: with no shape to read, a shape-text node lays out in the
+    // w × h the shape was measured into, which is a frame of the same size.
+    Editor ed;
+    ed.reset(d);
+    ed.setSelection({shape.id});
+    ed.deleteSelection();
+    const Node *orphan = find(ed.doc(), head.id);
+    QVERIFY(orphan);
+    QVERIFY(TextLayout::container(*orphan, &ed.doc()).isEmpty());
+    const TextLayout::Laid fallback = TextLayout::layout(*orphan, &ed.doc());
+    QVERIFY(!fallback.lines.isEmpty());
+    Node asFrame = frameNode(prose, orphan->w, orphan->h, 11);
+    asFrame.text.inset = orphan->text.inset;
+    QCOMPARE(fallback.lines.size(), TextLayout::layout(asFrame).lines.size());
+}
+
 void EngineTest::paragraphAlignmentMovesTheLines()
 {
     const QString prose = QStringLiteral("short line\nand a rather longer line of text here");
@@ -3962,7 +4578,13 @@ void EngineTest::textRoundTripsThroughJai()
     p.cmds = {cmd('M', QPointF(0, 0)), cubic(QPointF(30, -30), QPointF(60, 30), QPointF(90, 0))};
     p.id = d.takeId();
 
-    d.pages[0].layers[0].children << a << f << g << p;
+    Node tri = triangleNode(200, 160);
+    tri.t = Geom::translate(300, 300);
+    tri.id = d.takeId();
+    Node shaped = shapeTextNode(QStringLiteral("poured into a shape"), tri, tri.id);
+    shaped.id = d.takeId();
+
+    d.pages[0].layers[0].children << a << f << g << p << tri << shaped;
 
     QString err;
     QStringList warnings;
@@ -3970,6 +4592,19 @@ void EngineTest::textRoundTripsThroughJai()
     QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &err, &warnings), qPrintable(err));
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
     QVERIFY2(back == d, "a text document must reopen identical");
+    // The container survives as the id it is, so the reopened drawing reads
+    // the same outline rather than a copy of it (FORMATS §15.8).
+    QCOMPARE(find(back, shaped.id)->text.shape, tri.id);
+
+    // A container that does not resolve is dropped rather than left dangling,
+    // and the text stays: it reads as a frame of its own w × h.
+    Document orphaned = d;
+    orphaned.pages[0].layers[0].children.last().text.shape = 9999;
+    QVERIFY2(Jai::read(Jai::write(orphaned, {}), &back, nullptr, &err, &warnings),
+             qPrintable(err));
+    QCOMPARE(find(back, shaped.id)->text.shape, 0);
+    QVERIFY(!warnings.isEmpty());
+    QCOMPARE(find(back, shaped.id)->text.plain(), QStringLiteral("poured into a shape"));
 
     // The chain is rebuilt from `next`, so a file whose two directions
     // disagree still loads as one consistent chain rather than dangling.
@@ -4529,6 +5164,179 @@ void EngineTest::theCutoutMaskKeepsWhatTheKeepBrushTouched()
              qPrintable(QStringLiteral("a cutout should leave the disc only: %1 of %2")
                                 .arg(cut)
                                 .arg(full)));
+}
+
+void EngineTest::theCutoutFeatherTurnsTheMaskEdgeIntoARamp()
+{
+    // §13's Feather, which is the one control in the Cutout studio nothing
+    // drove. A hard mask is two values and nothing between them; a feathered
+    // one has a ramp across the boundary, and that is the whole claim.
+    QImage src(60, 60, QImage::Format_ARGB32);
+    src.fill(QColor(0x20, 0x40, 0xd0));
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xd0, 0x20, 0x20));
+        p.drawEllipse(QRectF(15, 15, 30, 30));
+    }
+
+    QVector<Raster::Dab> dabs;
+    dabs.push_back({QPointF(30, 30), 4, true});
+    dabs.push_back({QPointF(2, 2), 3, false});
+
+    const auto partials = [](const QImage &mask) {
+        const QImage grey = mask.convertToFormat(QImage::Format_Grayscale8);
+        int count = 0;
+        for (int y = 0; y < grey.height(); ++y) {
+            const uchar *row = grey.constScanLine(y);
+            for (int x = 0; x < grey.width(); ++x) {
+                if (row[x] > 24 && row[x] < 231)
+                    ++count;
+            }
+        }
+        return count;
+    };
+
+    const QImage hard = Raster::cutoutMask(src, dabs, 20, 0);
+    QCOMPARE(partials(hard), 0); // every pixel is kept or gone, nothing between
+
+    const QImage soft = Raster::cutoutMask(src, dabs, 20, 6);
+    QCOMPARE(soft.size(), hard.size());
+    QVERIFY2(partials(soft) > 200,
+             qPrintable(QStringLiteral("a feathered edge must be a ramp: %1 partial pixels")
+                                .arg(partials(soft))));
+    // Wider feather, wider ramp — the slider has a direction and not just an
+    // effect.
+    QVERIFY(partials(Raster::cutoutMask(src, dabs, 20, 14)) > partials(soft));
+
+    // And it softens rather than moving the edge: well inside each region is
+    // still fully kept and fully gone.
+    const QImage grey = soft.convertToFormat(QImage::Format_Grayscale8);
+    QVERIFY2(int(grey.constScanLine(30)[30]) > 230, "the middle of the disc must stay opaque");
+    QVERIFY2(int(grey.constScanLine(1)[1]) < 25, "the far background must stay transparent");
+
+    // Below one pixel there is nothing to ramp, so the slider's bottom end is
+    // the hard mask exactly rather than a blur of half a pixel.
+    QCOMPARE(Raster::cutoutMask(src, dabs, 20, 0.4), hard);
+}
+
+void EngineTest::theCloneBrushCopiesPixelsAndIsStoredAsDabs()
+{
+    // §13's clone brush (g. 121). Stored as dabs over the original bytes, like
+    // the crop, the cutout and the filter stack — so it is still editable, and
+    // still removable, after a save and a reopen. That is the claim; the dabs
+    // copying the right pixels is the other half.
+    QImage src(80, 40, QImage::Format_ARGB32);
+    src.fill(QColor(0x20, 0x80, 0x30)); // a green field
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xe0, 0x30, 0x20)); // and one red blot on the left
+        p.drawEllipse(QRectF(10, 10, 20, 20));
+    }
+
+    Doc::CloneDab dab;
+    dab.from = QPointF(20, 20); // the middle of the blot
+    dab.to = QPointF(60, 20);   // onto bare field
+    dab.radius = 8;
+    dab.opacity = 1.0;
+
+    QImage out = src;
+    Raster::applyClone(&out, {dab});
+    QCOMPARE(out.size(), src.size());
+    QVERIFY2(QColor(out.pixel(60, 20)).red() > 180,
+             "the dab must lay the lifted pixels down at its destination");
+    QVERIFY2(QColor(out.pixel(20, 20)).red() > 180,
+             "and must not disturb where it lifted them from");
+    QVERIFY2(QColor(out.pixel(5, 35)).green() > 100
+                     && QColor(out.pixel(5, 35)).red() < 80,
+             "nor anything outside its own radius");
+    // A soft edge, not a visible disc: the rim is part way between the two.
+    const int rim = QColor(out.pixel(60 + 7, 20)).red();
+    QVERIFY2(rim > 40 && rim < 200,
+             qPrintable(QStringLiteral("the dab's rim must be a ramp, not a cut: %1")
+                                .arg(rim)));
+
+    // Opacity scales what lands, and a dab whose source falls off the image
+    // copies nothing rather than smearing the edge row.
+    Doc::CloneDab faint = dab;
+    faint.opacity = 0.25;
+    QImage weak = src;
+    Raster::applyClone(&weak, {faint});
+    QVERIFY(QColor(weak.pixel(60, 20)).red() < QColor(out.pixel(60, 20)).red());
+    QVERIFY(QColor(weak.pixel(60, 20)).red() > QColor(src.pixel(60, 20)).red());
+
+    Doc::CloneDab offPage = dab;
+    offPage.from = QPointF(-40, 20);
+    QImage nothing = src;
+    Raster::applyClone(&nothing, {offPage});
+    QCOMPARE(nothing, src);
+
+    // Every dab samples the *unretouched* pixels, so two dabs in a row do not
+    // clone a clone — the rule stated on Doc::CloneDab.
+    Doc::CloneDab second = dab;
+    second.from = QPointF(60, 20); // where the first one landed
+    second.to = QPointF(60, 20);
+    QImage chained = src;
+    Raster::applyClone(&chained, {dab, second});
+    QVERIFY2(QColor(chained.pixel(60, 20)).green() > 100,
+             "the second dab sampled the first one's result");
+
+    // On the page, through the one pipeline the canvas and both vector
+    // exporters share, and with the filter stack over it rather than under.
+    Document d = Document::blank();
+    Picture pic;
+    pic.pixelSize = src.size();
+    pic.asset = Raster::storeImage(&d, src);
+    pic.clone = {dab};
+    Raster::clearCache();
+    const QImage onPage = Raster::processed(&d, pic, QSizeF(80, 40));
+    QVERIFY(QColor(onPage.pixel(60, 20)).red() > 180);
+
+    // Non-destructive, and that is the point: the source asset is byte for byte
+    // what was stored, so clearing the dabs gets the original pixels back.
+    Picture cleared = pic;
+    cleared.clone.clear();
+    Raster::clearCache();
+    QCOMPARE(Raster::processed(&d, cleared, QSizeF(80, 40)).pixel(60, 20), src.pixel(60, 20));
+    // Which also means the dabs are in the digest; two pictures that differ
+    // only in their dabs must not share a cache entry.
+    QVERIFY(pic.digest() != cleared.digest());
+
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 80;
+    n.h = 40;
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, nullptr), qPrintable(error));
+    const Node *reopened = find(back, n.id);
+    QVERIFY(reopened);
+    QCOMPARE(reopened->pic.clone.size(), 1);
+    QCOMPARE(reopened->pic.clone.first().from, dab.from);
+    QCOMPARE(reopened->pic.clone.first().to, dab.to);
+    QCOMPARE(reopened->pic.clone.first().radius, dab.radius);
+    QVERIFY2(reopened->pic == pic, "a reopened picture must carry the same dabs");
+
+    // A picture with no dabs writes no clone key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Picture plainPic = pic;
+    plainPic.clone.clear();
+    Document plain = Document::blank();
+    plain.assets = d.assets;
+    Node p2 = n;
+    p2.pic = plainPic;
+    plain.pages[0].layers[0].children.push_back(p2);
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain, {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"clone\""),
+             "a picture with no dabs wrote a clone field");
 }
 
 void EngineTest::picturesRoundTripThroughJaiWithTheirAssets()
@@ -5425,6 +6233,18 @@ void EngineTest::myStylesTravelWithTheDocument()
     QVERIFY(ed.doc().styles.isEmpty());
     ed.undoStack()->redo();
     QCOMPARE(ed.doc().styles.size(), 1);
+
+    // §10.3's Style Manager is the only thing that can set a subcategory —
+    // Add Style from Selection always says "Mine" — so the one field the
+    // Manager added to what a document carries gets its own round trip, and
+    // the name it was given has to come back rather than the default.
+    QVector<Style> library = ed.doc().styles;
+    library[0].subcategory = QStringLiteral("Outlines");
+    ed.applyStyleLibrary(library, {}, {});
+    QCOMPARE(ed.doc().styles.first().subcategory, QStringLiteral("Outlines"));
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr));
+    QCOMPARE(back.styles.first().subcategory, QStringLiteral("Outlines"));
+    QCOMPARE(back.styles.first().category, QStringLiteral("My Styles"));
 }
 
 void EngineTest::theTwoStylePanelSlidersEditOneEffectEach()
@@ -5531,10 +6351,26 @@ void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
     // Largest first and the original last, so no step is hidden by the one
     // in front of it. That ordering is the whole point of the command.
     qreal last = 1e9;
+    int lastGrey = 256;
     for (int i = 0; i < 3; ++i) {
         QCOMPARE(kids[i].type, NodeType::Path);
-        // The style travels, the effects deliberately do not.
-        QCOMPARE(kids[i].fill.colour.name(), QColor(Qt::red).name());
+        // The pen travels, the effects deliberately do not, and the colour runs
+        // g. 78's greyscale ramp. kids[0] is the outermost step, so walking the
+        // list is walking inwards and the levels have to fall.
+        const QColor got = kids[i].fill.colour;
+        QCOMPARE(got.red(), got.green());
+        QCOMPARE(got.green(), got.blue());
+        QVERIFY2(got.red() < lastGrey, qPrintable(QStringLiteral("step %1 is grey %2, the one "
+                                                                 "outside it %3")
+                                                          .arg(i)
+                                                          .arg(got.red())
+                                                          .arg(lastGrey)));
+        lastGrey = got.red();
+        // The stroke ramps too, off its own level rather than the fill's.
+        const QColor pen = kids[i].stroke.paint.colour;
+        QCOMPARE(pen.red(), pen.green());
+        QCOMPARE(pen.green(), pen.blue());
+        QCOMPARE(kids[i].stroke.width, base.stroke.width);
         QVERIFY(kids[i].effects.isEmpty());
         const qreal w = worldBounds(ed.doc(), kids[i].id).width();
         QVERIFY2(w < last, qPrintable(QStringLiteral("step %1 is %2 wide, previous %3")
@@ -5548,8 +6384,17 @@ void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
     // The outermost step reaches the full difference, the innermost a third.
     QVERIFY(nearly(worldBounds(ed.doc(), kids[0].id).width(), 40 + 24, 0.5));
     QVERIFY(nearly(worldBounds(ed.doc(), kids[2].id).width(), 40 + 8, 0.5));
-    // The original is untouched — a contour reproduces, it does not alter.
+    // ...and the outermost reaches the end of the ramp as well: nothing holds
+    // it short of white, because any factor that did would be a number the
+    // guide does not give.
+    QCOMPARE(kids[0].fill.colour, QColor(Qt::white));
+    QCOMPARE(kids[0].stroke.paint.colour, QColor(Qt::white));
+    // The innermost step starts from red's *own* level, not from a fixed ramp.
+    QVERIFY(kids[2].fill.colour.red() > qGray(QColor(Qt::red).rgb()));
+    // The original is untouched — a contour reproduces, it does not alter. That
+    // includes its colour: it is still red, and still the only coloured thing.
     QVERIFY(nearly(worldBounds(ed.doc(), id).width(), 40, 0.01));
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.colour.name(), QColor(Qt::red).name());
 
     // One undo entry puts all three back.
     ed.undoStack()->undo();
@@ -5570,7 +6415,24 @@ void EngineTest::createContourTiersTheStepsAndStacksThemSoEachShows()
     for (int sid : ed.selection()) {
         QVERIFY(after.indexOf(*Doc::find(ed.doc(), sid)) > at);
         QVERIFY(worldBounds(ed.doc(), sid).width() < 40);
+        // Inside runs the ramp the other way, so every step is *darker* than
+        // the red it came off rather than lighter.
+        QVERIFY(Doc::find(ed.doc(), sid)->fill.colour.red() < qGray(QColor(Qt::red).rgb()));
     }
+    // And the innermost one — last in the list, because inside stacks forwards
+    // — reaches black.
+    QCOMPARE(after.last().fill.colour, QColor(Qt::black));
+
+    // A shape with no fill has nothing to grey: the tier must not appear out of
+    // a selection you could see through.
+    ed.setSelection({id});
+    ed.setFill(Paint::none());
+    Editor::Contour hollow;
+    hollow.difference = 6;
+    hollow.steps = 2;
+    QCOMPARE(ed.createContour(hollow), 2);
+    for (int sid : ed.selection())
+        QCOMPARE(Doc::find(ed.doc(), sid)->fill.kind, Paint::None);
 }
 
 void EngineTest::aContourOnTextFollowsItsGlyphsAndNotItsBox()
@@ -6498,12 +7360,1306 @@ int stampCount(const QPainterPath &ink)
 
 } // namespace
 
+// ----------------------------------------------- vector patterns (§7.14) ---
+
+namespace {
+
+/** A command list as a path, for measuring a tile's geometry. */
+QPainterPath pathOf(const QVector<Doc::PathCmd> &cmds)
+{
+    QPainterPath p;
+    for (const Doc::PathCmd &c : cmds) {
+        switch (c.k) {
+        case 'M':
+            p.moveTo(c.p);
+            break;
+        case 'L':
+            p.lineTo(c.p);
+            break;
+        case 'C':
+            p.cubicTo(c.c1, c.c2, c.p);
+            break;
+        case 'Z':
+            p.closeSubpath();
+            break;
+        default:
+            break;
+        }
+    }
+    return p;
+}
+
+/** @a n rendered @a zoom times its size — what the canvas does at any zoom
+ *  other than 100%, and the resolution a dense tile has to be measured at: a
+ *  one-unit gap is one antialiased pixel at 100% and four clean ones at 400%. */
+QImage renderNodeAt(const Node &n, QSize size, qreal zoom)
+{
+    QImage img(QSize(qRound(size.width() * zoom), qRound(size.height() * zoom)),
+               QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintNode(&p, n, QTransform::fromScale(zoom, zoom));
+    p.end();
+    return img;
+}
+
+/** A rectangle filled with @a name from the library, at the default knobs. */
+Node patternRect(qreal w, qreal h, const QString &name)
+{
+    Node n = rect(0, 0, w, h);
+    n.id = 1;
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), name);
+    n.fill = tile ? Paint::pattern(*tile) : Paint::solid(Qt::black);
+    n.stroke.paint = Paint::none();
+    return n;
+}
+
+/** How many distinct colours a render puts on the page. A pattern paints two
+ *  and a solid paints one, which is the cheapest possible way of asking
+ *  "did the tile actually get drawn". */
+int distinctColours(const QImage &img)
+{
+    QSet<QRgb> seen;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x)
+            seen.insert(img.pixel(x, y));
+    }
+    return seen.size();
+}
+
+/** The fraction of @a img within @a box that is not the paper colour. */
+qreal inkFraction(const QImage &img, const QRect &box, QRgb paper)
+{
+    int ink = 0;
+    int total = 0;
+    for (int y = box.top(); y <= box.bottom(); ++y) {
+        for (int x = box.left(); x <= box.right(); ++x) {
+            ++total;
+            if (img.pixel(x, y) != paper)
+                ++ink;
+        }
+    }
+    return total == 0 ? 0.0 : qreal(ink) / total;
+}
+
+} // namespace
+
+void EngineTest::everyBuiltInPatternIsASeamlessTileOfRealGeometry()
+{
+    const QVector<Doc::Pattern> all = Patterns::builtIn();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+
+    QSet<QString> cats;
+    QStringList names;
+    for (const Doc::Pattern &p : all) {
+        QVERIFY2(!names.contains(p.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(p.name)));
+        names << p.name;
+        cats << p.category;
+        QVERIFY2(!p.category.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no category").arg(p.name)));
+        QVERIFY2(p.tile.width() > 0 && p.tile.height() > 0,
+                 qPrintable(QStringLiteral("\"%1\" has no tile to repeat").arg(p.name)));
+        QVERIFY2(!p.elements.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" is an empty tile").arg(p.name)));
+
+        // Geometry, not a bitmap — the whole premise (FORMATS §13.11).
+        for (const Doc::PatternElement &e : p.elements) {
+            QVERIFY2(!e.cmds.isEmpty(),
+                     qPrintable(QStringLiteral("\"%1\" has an element with no path")
+                                        .arg(p.name)));
+        }
+
+        // It paints both of its colours onto an object. A tile that drew only
+        // paper would be a solid fill wearing a pattern's name.
+        Node n = patternRect(64, 64, p.name);
+        n.fill.pat.ink = QColor(Qt::black);
+        n.fill.pat.paper = QColor(Qt::white);
+        // At 4× so that a one-unit grout line is four clean pixels rather than
+        // one antialiased one — the densest tiles are otherwise all edge.
+        const QImage img = renderNodeAt(n, QSize(64, 64), 4);
+        const qreal ink = inkFraction(img, QRect(8, 8, 240, 240), qRgb(255, 255, 255));
+        QVERIFY2(ink > 0.01 && ink < 0.99,
+                 qPrintable(QStringLiteral("\"%1\" covers %2 of its object — that is a solid, "
+                                           "not a pattern")
+                                    .arg(p.name)
+                                    .arg(ink)));
+
+        // Seamless: the tile is drawn with its eight neighbours, so the ink
+        // density at the tile boundary matches the density in the middle. A
+        // tile that clipped at its edge would show a seam as a band of paper.
+        const QSizeF step = p.pitch();
+        if (step.width() < 24 && step.height() < 24) {
+            const qreal left = inkFraction(img, QRect(4, 80, 16, 96), qRgb(255, 255, 255));
+            const qreal mid = inkFraction(img, QRect(112, 80, 16, 96), qRgb(255, 255, 255));
+            QVERIFY2(qAbs(left - mid) < 0.45,
+                     qPrintable(QStringLiteral("\"%1\" has a seam: %2 ink at the edge against "
+                                               "%3 in the middle")
+                                        .arg(p.name)
+                                        .arg(left)
+                                        .arg(mid)));
+        }
+
+        // Determinism, like a brush's: the same tile twice is the same bytes.
+        QCOMPARE(p.image(2.0), p.image(2.0));
+    }
+
+    // The six families the guide names (g. 106), each with something in it.
+    for (const char *want : {"Brick", "Tile", "Dot", "Screen", "Line", "Hatch"}) {
+        QVERIFY2(cats.contains(QString::fromUtf8(want)),
+                 qPrintable(QStringLiteral("no %1 patterns").arg(QString::fromUtf8(want))));
+    }
+    // And the panel's two computed categories are named even when empty.
+    QVERIFY(Patterns::panelCategories().contains(QStringLiteral("Document")));
+    QVERIFY(Patterns::panelCategories().contains(QStringLiteral("My Patterns")));
+    QVERIFY(Patterns::byName(all, Patterns::defaultName()) != nullptr);
+}
+
+void EngineTest::aPatternsFourKnobsEachChangeExactlyOneThing()
+{
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), QStringLiteral("Dot Grid"));
+    QVERIFY(tile);
+
+    // #8 Scale grows the ink and the pitch together.
+    Doc::Pattern big = *tile;
+    big.scale = 2.0;
+    QCOMPARE(big.pitch(), QSizeF(tile->tile.width() * 2, tile->tile.height() * 2));
+    const QRectF oneDot = pathOf(tile->placed().first().cmds).boundingRect();
+    const QRectF twoDot = pathOf(big.placed().first().cmds).boundingRect();
+    QVERIFY2(nearly(twoDot.width(), oneDot.width() * 2, 1e-6),
+             "Scale did not grow the ink with the tile");
+
+    // #9 Spacing grows the pitch and leaves the ink alone — that is the whole
+    // difference between the spec's two spin boxes.
+    Doc::Pattern spread = *tile;
+    spread.spacing = 3.0;
+    QCOMPARE(spread.pitch(), QSizeF(tile->tile.width() * 3, tile->tile.height() * 3));
+    const QRectF spreadDot = pathOf(spread.placed().first().cmds).boundingRect();
+    QVERIFY2(nearly(spreadDot.width(), oneDot.width(), 1e-6),
+             "Spacing grew the ink as well as the gap");
+
+    // So a spread tile has strictly less ink on an object than a scaled one.
+    Node a = patternRect(80, 80, QStringLiteral("Dot Grid"));
+    a.fill.pat.ink = QColor(Qt::black);
+    a.fill.pat.paper = QColor(Qt::white);
+    Node b = a;
+    b.fill.pat.spacing = 3.0;
+    const QRect box(2, 2, 76, 76);
+    const qreal plain = inkFraction(renderNode(a, QSize(80, 80)), box, qRgb(255, 255, 255));
+    const qreal thin = inkFraction(renderNode(b, QSize(80, 80)), box, qRgb(255, 255, 255));
+    QVERIFY2(thin < plain, "300% spacing did not thin the pattern out");
+
+    // #10 Rotation turns the pattern space, not the object. A hatch at 90°
+    // paints the same amount of ink in a different direction.
+    Node h = patternRect(80, 80, QStringLiteral("Hatch 45°"));
+    h.fill.pat.ink = QColor(Qt::black);
+    h.fill.pat.paper = QColor(Qt::white);
+    Node turned = h;
+    turned.fill.pat.rotation = 90;
+    const QImage flat = renderNode(h, QSize(80, 80));
+    const QImage spun = renderNode(turned, QSize(80, 80));
+    QVERIFY2(flat != spun, "Rotation did nothing");
+    QVERIFY2(qAbs(inkFraction(flat, box, qRgb(255, 255, 255))
+                  - inkFraction(spun, box, qRgb(255, 255, 255)))
+                     < 0.08,
+             "Rotation changed how much ink there is, not just which way it runs");
+
+    // #11 Recolour is two swatches and nothing else: the geometry is identical
+    // and only the colours moved.
+    Node red = h;
+    red.fill.pat.ink = QColor(Qt::red);
+    red.fill.pat.paper = QColor(Qt::yellow);
+    const QImage recoloured = renderNode(red, QSize(80, 80));
+    QCOMPARE(h.fill.pat.placed(), red.fill.pat.placed());
+    QVERIFY2(qAbs(inkFraction(recoloured, box, qRgb(255, 255, 0))
+                  - inkFraction(flat, box, qRgb(255, 255, 255)))
+                     < 0.03,
+             "Recolour changed the coverage as well as the colours");
+
+    // A pattern's one colour, for everything that wants one, is its ink.
+    QCOMPARE(red.fill.effective().rgb(), QColor(Qt::red).rgb());
+
+    // The knobs are clamped on the way in, so a file cannot ask for a tile the
+    // size of the page or one with no extent at all.
+    Doc::Pattern wild = *tile;
+    wild.scale = 5000;
+    wild.spacing = -3;
+    QVERIFY(wild.pitch().width() > 0 && wild.pitch().width() <= tile->tile.width() * 100);
+}
+
+void EngineTest::aPatternIsAsCrispAtEightHundredPercentAsAtOne()
+{
+    // The point of a tile of geometry rather than a bitmap: the renderer reads
+    // the scale off the painter, so the tile is rendered at the resolution it
+    // is about to be drawn at (FORMATS §13.11).
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), QStringLiteral("Dot Grid"));
+    QVERIFY(tile);
+    QCOMPARE(tile->image(1.0).size(), QSize(16, 16));
+    QCOMPARE(tile->image(8.0).size(), QSize(128, 128));
+    // And it stops asking for more pixels long before it could ask for a
+    // gigabyte.
+    QVERIFY(tile->image(10000.0).width() <= 4096);
+
+    // Drawn at 8× zoom, the same object covers 8× the pixels and the pattern's
+    // edges stay smooth: the count of distinct colours goes *up* with the
+    // resolution (more antialiased edge pixels), where a stretched bitmap would
+    // have blocked up into the same few.
+    Node n = patternRect(40, 40, QStringLiteral("Dot Grid"));
+    n.fill.pat.ink = QColor(Qt::black);
+    n.fill.pat.paper = QColor(Qt::white);
+
+    QImage zoomed(320, 320, QImage::Format_ARGB32_Premultiplied);
+    zoomed.fill(Qt::white);
+    QPainter p(&zoomed);
+    Scene::paintNode(&p, n, QTransform::fromScale(8, 8));
+    p.end();
+
+    const QImage plain = renderNode(n, QSize(40, 40));
+    QVERIFY2(distinctColours(zoomed) > distinctColours(plain),
+             "the zoomed pattern is no smoother than the unzoomed one — it was stretched, "
+             "not re-rendered");
+
+    // The coverage is the same at both zooms: same pattern, more pixels.
+    const qreal small = inkFraction(plain, QRect(1, 1, 38, 38), qRgb(255, 255, 255));
+    const qreal large = inkFraction(zoomed, QRect(8, 8, 304, 304), qRgb(255, 255, 255));
+    QVERIFY2(qAbs(small - large) < 0.06,
+             qPrintable(QStringLiteral("coverage moved with the zoom: %1 against %2")
+                                .arg(small)
+                                .arg(large)));
+}
+
+void EngineTest::aPatternFillRoundTripsThroughJaiAndThroughSvg()
+{
+    Document original = Document::blank();
+    Layer &l = original.pages[0].layers[0];
+    Node n = rect(40, 40, 120, 80);
+    n.id = original.takeId();
+    const Doc::Pattern *tile = Patterns::byName(Patterns::builtIn(), QStringLiteral("Running Bond"));
+    QVERIFY(tile);
+    n.fill = Paint::pattern(*tile);
+    n.fill.pat.scale = 1.75;
+    n.fill.pat.spacing = 1.25;
+    n.fill.pat.rotation = 30;
+    n.fill.pat.ink = QColor(0x20, 0x40, 0x80);
+    n.fill.pat.paper = QColor(0xf0, 0xe8, 0xd0);
+    n.fill.alpha = 0.8;
+    n.stroke.paint = Paint::none();
+    l.children << n;
+
+    // --- .jai, which has to be exact.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(original, {}), &back, &selection, &error), qPrintable(error));
+    const Node &read = back.pages[0].layers[0].children.first();
+    QCOMPARE(read.fill.kind, Paint::Pattern);
+    QCOMPARE(read.fill.pat, n.fill.pat);
+    QVERIFY(nearly(read.fill.alpha, 0.8, 1e-6));
+
+    // --- and the render is the same render, which is the question the file
+    // format is actually being asked.
+    QCOMPARE(renderNode(read, QSize(200, 160)), renderNode(n, QSize(200, 160)));
+
+    // --- SVG: a real <pattern> of vector content, not a raster.
+    QStringList warnings;
+    const QByteArray svg = Svg::write(original, &warnings);
+    QVERIFY2(!warnings.contains(QStringLiteral("pattern")), "the writer gave up on the pattern");
+    QVERIFY(svg.contains("<pattern"));
+    QVERIFY(svg.contains("patternUnits=\"userSpaceOnUse\""));
+    QVERIFY(svg.contains("data-pattern=\"Running Bond\""));
+    QVERIFY2(!svg.contains("<image"), "the pattern was exported as a bitmap");
+    // One def per distinct pattern, however many objects wear it.
+    Node twin = n;
+    twin.id = original.takeId();
+    twin.t = Geom::translate(220, 40);
+    original.pages[0].layers[0].children << twin;
+    QCOMPARE(Svg::write(original).count("<pattern"), 1);
+
+    // --- and back in. Our own note on the element is what makes this exact;
+    // another editor's <pattern> is reported instead (checked separately).
+    Document fromSvg;
+    QStringList readWarnings;
+    QVERIFY2(Svg::read(svg, &fromSvg, &error, &readWarnings), qPrintable(error));
+    QVERIFY2(readWarnings.isEmpty(), qPrintable(readWarnings.join(QStringLiteral("; "))));
+    const Node &svgNode = fromSvg.pages[0].layers[0].children.first();
+    QCOMPARE(svgNode.fill.kind, Paint::Pattern);
+    QCOMPARE(svgNode.fill.pat.name, QStringLiteral("Running Bond"));
+    QVERIFY(nearly(svgNode.fill.pat.scale, 1.75, 1e-3));
+    QVERIFY(nearly(svgNode.fill.pat.spacing, 1.25, 1e-3));
+    QVERIFY(nearly(svgNode.fill.pat.rotation, 30, 1e-3));
+    QCOMPARE(svgNode.fill.pat.ink.rgb(), n.fill.pat.ink.rgb());
+    QCOMPARE(svgNode.fill.pat.paper.rgb(), n.fill.pat.paper.rgb());
+    QCOMPARE(svgNode.fill.pat.elements.size(), n.fill.pat.elements.size());
+    QCOMPARE(svgNode.fill.pat.pitch(), n.fill.pat.pitch());
+
+    // --- a pattern with no tile is not a pattern: it paints the colour it
+    // carried rather than nothing at all (§4).
+    Node bare = n;
+    bare.fill.pat.elements.clear();
+    QCOMPARE(bare.fill.brush(QRectF(0, 0, 10, 10)).color().rgb(), n.fill.pat.ink.rgb());
+}
+
+void EngineTest::aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument()
+{
+    Editor ed;
+    const int star = ed.addNode(Shapes::make(QStringLiteral("star5"), QRectF(20, 20, 60, 60)),
+                                QStringLiteral("Star"));
+    QVERIFY(star);
+    ed.setSelection({star});
+    QVERIFY2(ed.addPatternFromSelection(QStringLiteral("Stars")), "the star would not tile");
+
+    QCOMPARE(ed.doc().patterns.size(), 1);
+    const Doc::Pattern &mine = ed.doc().patterns.first();
+    QCOMPARE(mine.name, QStringLiteral("Stars"));
+    QCOMPARE(mine.category, QStringLiteral("My Patterns"));
+    QVERIFY(!mine.elements.isEmpty());
+    // Normalised to the library's own working size, so Scale means the same
+    // thing on a pattern of yours as on a built-in.
+    QVERIFY(nearly(qMax(mine.tile.width(), mine.tile.height()), 16.0, 1e-6));
+    // And its geometry is inside its tile.
+    for (const Doc::PatternElement &e : mine.elements) {
+        const QRectF box = pathOf(e.cmds).boundingRect();
+        QVERIFY(box.left() >= -0.01 && box.top() >= -0.01);
+        QVERIFY(box.right() <= mine.tile.width() + 0.01);
+        QVERIFY(box.bottom() <= mine.tile.height() + 0.01);
+    }
+
+    // It reaches the panel through My Patterns, and the undo stack through Add.
+    QVERIFY(Patterns::byName(Patterns::available(ed.doc()), QStringLiteral("Stars")) != nullptr);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("My Patterns")).size(), 1);
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().patterns.size(), 0);
+    ed.undoStack()->redo();
+    QCOMPARE(ed.doc().patterns.size(), 1);
+
+    // It rides in the document, like My Brushes and My Styles.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, &selection, &error), qPrintable(error));
+    QCOMPARE(back.patterns.size(), 1);
+    QCOMPARE(back.patterns.first(), mine);
+
+    // The Document category is computed from the drawing rather than stored,
+    // exactly like the document palette: nothing uses it yet, so it is empty.
+    QVERIFY(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).isEmpty());
+    ed.setFillPattern(mine);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+    // A second object on the same tile is still one entry.
+    const int more = ed.addNode(rect(100, 100, 40, 40), QStringLiteral("Rect"));
+    ed.setSelection({more});
+    ed.setFillPattern(mine);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+    // A different scale is a different entry, because it looks different.
+    ed.setFillScale(4.0);
+    QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 2);
+}
+
+void EngineTest::anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt()
+{
+    // A <pattern> from another editor carries no tile, no scale and no two
+    // colours this build could recover, so the objects using it are left
+    // unfilled and the warning says so — the same answer a user-space gradient
+    // axis gets, and for the same reason (FORMATS §13.9).
+    const QByteArray svg = R"SVG(<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <defs>
+    <pattern id="theirs" patternUnits="userSpaceOnUse" width="10" height="10">
+      <circle cx="5" cy="5" r="3" fill="#336699"/>
+    </pattern>
+  </defs>
+  <rect x="10" y="10" width="50" height="50" fill="url(#theirs)"/>
+</svg>)SVG";
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Svg::read(svg, &d, &error, &warnings), qPrintable(error));
+    QCOMPARE(d.pages[0].layers[0].children.size(), 1);
+    QCOMPARE(d.pages[0].layers[0].children.first().fill.kind, Paint::None);
+    QVERIFY2(warnings.join(QStringLiteral(";")).contains(QStringLiteral("pattern #theirs")),
+             qPrintable(QStringLiteral("no warning named the pattern: %1")
+                                .arg(warnings.join(QStringLiteral("; ")))));
+}
+
+// ------------------------------- §7.14's two pixel fills (FORMATS §§13.13–14) ---
+
+namespace {
+
+/** A rectangle filled with @a paint, rendered against @a d so a bitmap fill can
+ *  resolve its pixels. The one argument the pattern helpers above did not need. */
+QImage renderFill(const Paint &paint, const Document &d, QSize size, qreal zoom = 1.0)
+{
+    Node n = rect(0, 0, size.width(), size.height());
+    n.id = 1;
+    n.fill = paint;
+    n.stroke.paint = Paint::none();
+    QImage img(QSize(qRound(size.width() * zoom), qRound(size.height() * zoom)),
+               QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintNode(&p, n, QTransform::fromScale(zoom, zoom), &d);
+    p.end();
+    return img;
+}
+
+/** How far the tile's first column is from its last, as a mean channel
+ *  difference in 0–1. A tile that clipped at its edge instead of wrapping shows
+ *  up here as a jump, and that is the whole of what "seamless" means for a
+ *  bitmap: the pixel after the right-hand edge is the left-hand one.
+ *
+ *  Measured against the tile's own mean one-pixel step rather than against
+ *  nothing, because a texture with real contrast in it has neighbouring
+ *  columns that differ too — the question is whether the wrap is worse than an
+ *  ordinary step (`meanStepError`). */
+qreal wrapError(const QImage &img, bool horizontal)
+{
+    const int n = horizontal ? img.height() : img.width();
+    const int last = (horizontal ? img.width() : img.height()) - 1;
+    qreal sum = 0;
+    for (int i = 0; i < n; ++i) {
+        const QColor a = horizontal ? img.pixelColor(0, i) : img.pixelColor(i, 0);
+        const QColor b = horizontal ? img.pixelColor(last, i) : img.pixelColor(i, last);
+        sum += (qAbs(a.redF() - b.redF()) + qAbs(a.greenF() - b.greenF())
+                + qAbs(a.blueF() - b.blueF()))
+                / 3.0;
+    }
+    return n == 0 ? 0.0 : sum / n;
+}
+
+/** The darkest and lightest luminance in @a img, as a span in 0–1. This is how
+ *  "it is a texture and not a flat colour" is asked of a generator rather than
+ *  by counting colours: most of these are a ramp between two tones, so the
+ *  number of distinct colours they can produce is bounded by their widest
+ *  channel span and says more about the palette than about the texture. */
+qreal lumaSpan(const QImage &img)
+{
+    qreal lo = 2.0;
+    qreal hi = -1.0;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor c = img.pixelColor(x, y);
+            if (c.alphaF() < 0.5)
+                continue; // a hole in the mesh is not a tone
+            const qreal l = 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF();
+            lo = qMin(lo, l);
+            hi = qMax(hi, l);
+        }
+    }
+    return hi < lo ? 0.0 : hi - lo;
+}
+
+/** The fraction of horizontally adjacent pixel pairs that differ at all.
+ *
+ *  What tells a field *re-evaluated* at 8× from the same field rendered at 1×
+ *  and stretched: the stretched one has runs of eight identical pixels, so its
+ *  transition rate is about an eighth of the other's. Counting colours cannot
+ *  ask this — a plasma's ramp is a 256-entry table, so both images have at
+ *  most 256 colours in them however smooth they are. */
+qreal transitionRate(const QImage &img)
+{
+    int moved = 0;
+    int total = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 1; x < img.width(); ++x) {
+            ++total;
+            if (img.pixel(x, y) != img.pixel(x - 1, y))
+                ++moved;
+        }
+    }
+    return total == 0 ? 0.0 : qreal(moved) / total;
+}
+
+/** The mean one-pixel step over the whole tile in the same direction — the
+ *  baseline `wrapError` is compared against.
+ *
+ *  The mean over *everything*, not the step between the first two columns: a
+ *  weave's threads are eight pixels wide, so columns 0 and 1 sit inside one
+ *  thread while the wrap lands on a thread boundary, and comparing those two
+ *  would call a correct tile a seam. The honest question is whether the wrap
+ *  is worse than an ordinary step, and an ordinary step is the average one. */
+qreal meanStepError(const QImage &img, bool horizontal)
+{
+    const int rows = horizontal ? img.height() : img.width();
+    const int cols = (horizontal ? img.width() : img.height()) - 1;
+    qreal sum = 0;
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < cols; ++j) {
+            const QColor a = horizontal ? img.pixelColor(j, i) : img.pixelColor(i, j);
+            const QColor b = horizontal ? img.pixelColor(j + 1, i) : img.pixelColor(i, j + 1);
+            sum += (qAbs(a.redF() - b.redF()) + qAbs(a.greenF() - b.greenF())
+                    + qAbs(a.blueF() - b.blueF()))
+                    / 3.0;
+        }
+    }
+    const int n = rows * cols;
+    return n == 0 ? 0.0 : sum / n;
+}
+
+} // namespace
+
+void EngineTest::everyBuiltInBitmapTextureIsASeamlessTileOfOurOwnPixels()
+{
+    const QVector<Doc::Bitmap> all = Textures::builtIn();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+
+    QSet<QString> cats;
+    QStringList names;
+    for (const Doc::Bitmap &b : all) {
+        QVERIFY2(!names.contains(b.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(b.name)));
+        names << b.name;
+        cats << b.category;
+        QVERIFY2(!b.category.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" has no category").arg(b.name)));
+        // A gallery entry has **no asset**: the pixels do not exist until one is
+        // applied, which is the whole of §13.13's arrangement.
+        QVERIFY2(b.asset.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" ships with an asset key").arg(b.name)));
+
+        const QImage px = Textures::pixels(b.name);
+        QVERIFY2(!px.isNull(), qPrintable(QStringLiteral("\"%1\" generated nothing").arg(b.name)));
+        QCOMPARE(px.size(), b.pixelSize);
+
+        // Deterministic, like a brush's stamps and for the same reason — and
+        // here it is load-bearing twice over, because the asset store is
+        // content-addressed (§16.2): a generator that drifted would store a
+        // second copy of the same texture on every apply.
+        QVERIFY2(Textures::pixels(b.name) == px,
+                 qPrintable(QStringLiteral("\"%1\" generated itself differently twice")
+                                    .arg(b.name)));
+
+        // It is a texture and not a flat colour. Asked as a tone *span* rather
+        // than as a colour count: most of these are a ramp between two tones,
+        // so the colours available to them are bounded by their palette and a
+        // count would measure the wrong thing.
+        QVERIFY2(lumaSpan(px) > 0.02,
+                 qPrintable(QStringLiteral("\"%1\" spans %2 of the tone range — that is a "
+                                           "solid, not a texture")
+                                    .arg(b.name)
+                                    .arg(lumaSpan(px))));
+        QVERIFY2(distinctColours(px) > 8,
+                 qPrintable(QStringLiteral("\"%1\" has %2 colours in it")
+                                    .arg(b.name)
+                                    .arg(distinctColours(px))));
+
+        // Seamless in both directions. Every generator is periodic by
+        // construction — the weaves and the dent lattice divide the tile
+        // exactly, and the grain is `Plasma::at`, which wraps — so the step
+        // across the wrap is an ordinary step and not a jump. A tile that
+        // clipped at its edge instead of wrapping lands here as a wrap error
+        // the size of its whole tone range against a mean step near zero,
+        // which is why the slack can be this generous and still catch one.
+        for (bool horizontal : {true, false}) {
+            const qreal wrap = wrapError(px, horizontal);
+            const qreal step = meanStepError(px, horizontal);
+            QVERIFY2(wrap <= step * 3.0 + 0.02,
+                     qPrintable(QStringLiteral("\"%1\" has a %2 seam: %3 across the wrap "
+                                               "against a mean step of %4")
+                                        .arg(b.name,
+                                             horizontal ? QStringLiteral("vertical")
+                                                        : QStringLiteral("horizontal"))
+                                        .arg(wrap)
+                                        .arg(step)));
+        }
+    }
+
+    // Four families, plus the computed one the panel names.
+    for (const char *want : {"Paper", "Fabric", "Stone", "Metal"}) {
+        QVERIFY2(cats.contains(QString::fromUtf8(want)),
+                 qPrintable(QStringLiteral("no %1 textures").arg(QString::fromUtf8(want))));
+    }
+    QVERIFY(Textures::categories().contains(QStringLiteral("Document")));
+    QVERIFY(Textures::byName(all, Textures::defaultName()) != nullptr);
+    QVERIFY2(Textures::pixels(QStringLiteral("Nothing By This Name")).isNull(),
+             "a name the library has not got generated something anyway");
+
+    // One of them carries an alpha channel, which is what makes a mesh a mesh
+    // rather than a grey picture of one — and it is the reason the generators
+    // render in non-premultiplied ARGB32.
+    const QImage mesh = Textures::pixels(QStringLiteral("Perforated"));
+    QVERIFY(!mesh.isNull());
+    bool anyHole = false;
+    for (int y = 0; y < mesh.height() && !anyHole; ++y) {
+        for (int x = 0; x < mesh.width(); ++x) {
+            if (qAlpha(mesh.pixel(x, y)) == 0) {
+                anyHole = true;
+                break;
+            }
+        }
+    }
+    QVERIFY2(anyHole, "Perforated has no holes in it");
+}
+
+void EngineTest::aPlasmaFieldIsOneSeedAndIsPeriodicAndReadsTheZoom()
+{
+    const QVector<Paint> all = Textures::builtInPlasmas();
+    QVERIFY2(all.size() >= 12, "the library is too thin to fill a gallery");
+
+    QSet<QString> cats;
+    QStringList names;
+    for (const Paint &p : all) {
+        QCOMPARE(p.kind, Paint::Plasma);
+        QVERIFY2(!names.contains(p.plas.name),
+                 qPrintable(QStringLiteral("\"%1\" is in the library twice").arg(p.plas.name)));
+        names << p.plas.name;
+        cats << p.plas.category;
+        // A preset is a field *and* a ramp: the colours are `stops`, which is
+        // the one decision this type rests on (§13.14).
+        QVERIFY2(p.stops.size() >= 2,
+                 qPrintable(QStringLiteral("\"%1\" has no ramp").arg(p.plas.name)));
+        QVERIFY2(p.plas.seed != 0,
+                 qPrintable(QStringLiteral("\"%1\" has no seed").arg(p.plas.name)));
+
+        // It is still not a gradient, and that matters: `isGradient()` is the
+        // position in the `Kind` list and not "has stops", because a plasma has
+        // stops and is not a ramp.
+        QVERIFY(!p.isGradient());
+        QVERIFY(p.isTextured());
+
+        // Periodic in both directions, which is what makes the tile seamless
+        // and what lets one QBrush paint it.
+        for (qreal t : {0.0, 0.17, 0.5, 0.83}) {
+            QVERIFY2(nearly(p.plas.at(0.0, t), p.plas.at(1.0, t), 1e-9),
+                     qPrintable(QStringLiteral("\"%1\" is not periodic across u")
+                                        .arg(p.plas.name)));
+            QVERIFY2(nearly(p.plas.at(t, 0.0), p.plas.at(t, 1.0), 1e-9),
+                     qPrintable(QStringLiteral("\"%1\" is not periodic down v")
+                                        .arg(p.plas.name)));
+        }
+
+        // Deterministic from the seed. A fill that re-rolled on repaint would
+        // be a flicker (the rule `BrushDef::seed` follows).
+        const QImage field = p.plas.image(1.0, p.rampStops());
+        QVERIFY(!field.isNull());
+        QVERIFY2(p.plas.image(1.0, p.rampStops()) == field,
+                 qPrintable(QStringLiteral("\"%1\" drew itself differently twice")
+                                    .arg(p.plas.name)));
+        QVERIFY2(lumaSpan(field) > 0.03,
+                 qPrintable(QStringLiteral("\"%1\" spans %2 of the tone range — that is a "
+                                           "flat colour, not a field")
+                                    .arg(p.plas.name)
+                                    .arg(lumaSpan(field))));
+        // A colour count *is* meaningful for a plasma, unlike for the ramped
+        // bitmaps above: the ramp is a 256-entry table and a two-dimensional
+        // field walks most of it, so a flat one cannot clear this.
+        QVERIFY2(distinctColours(field) > 32,
+                 qPrintable(QStringLiteral("\"%1\" has %2 colours in it")
+                                    .arg(p.plas.name)
+                                    .arg(distinctColours(field))));
+    }
+    for (const char *want : {"Cloud", "Fire", "Ice", "Spectrum"}) {
+        QVERIFY2(cats.contains(QString::fromUtf8(want)),
+                 qPrintable(QStringLiteral("no %1 plasmas").arg(QString::fromUtf8(want))));
+    }
+    QVERIFY(Textures::plasmaCategories().contains(QStringLiteral("Document")));
+    QVERIFY(Textures::plasmaByName(Textures::defaultPlasmaName()) != nullptr);
+    QVERIFY(Textures::plasmaByName(QStringLiteral("Nothing By This Name")) == nullptr);
+
+    // A different seed is a different field, which is the only thing a seed is
+    // for.
+    const Paint *base = Textures::plasmaByName(Textures::defaultPlasmaName());
+    QVERIFY(base);
+    Doc::Plasma other = base->plas;
+    other.seed = base->plas.seed + 1;
+    QVERIFY2(other.image(1.0, base->rampStops()) != base->plas.image(1.0, base->rampStops()),
+             "two seeds drew the same field");
+
+    // It reads `pixelsPerUnit`, unlike a bitmap: a field has no source
+    // resolution to be faithful to, so it is evaluated at whatever resolution
+    // it is about to be drawn at (§13.12).
+    Doc::Plasma small = base->plas;
+    small.tile = QSizeF(64, 64);
+    QCOMPARE(small.image(1.0, base->rampStops()).size(), QSize(64, 64));
+    QCOMPARE(small.image(4.0, base->rampStops()).size(), QSize(256, 256));
+    // And it stops asking for more pixels long before it could ask for a
+    // gigabyte — the same 4096 clamp a pattern tile takes.
+    QVERIFY(small.image(10000.0, base->rampStops()).width() <= 4096);
+
+    // #8's Scale grows the pitch; #10's Rotation is not a plasma's at all, and
+    // the Editor is where that is enforced rather than here.
+    Doc::Plasma big = small;
+    big.scale = 2.0;
+    QCOMPARE(big.pitch(), QSizeF(128, 128));
+}
+
+void EngineTest::aBitmapFillPointsAtThePixelsAndAPlasmaCarriesItsField()
+{
+    Editor ed;
+    const int one = ed.addNode(rect(0, 0, 120, 90), QStringLiteral("One"));
+    const int two = ed.addNode(rect(140, 0, 120, 90), QStringLiteral("Two"));
+    QVERIFY(one && two);
+
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), QStringLiteral("Granite"));
+    QVERIFY(entry);
+    const QImage pixels = Textures::pixels(QStringLiteral("Granite"));
+    QVERIFY(!pixels.isNull());
+
+    ed.setSelection({one});
+    ed.setFillBitmap(*entry, pixels);
+    const Node *first = Doc::find(ed.doc(), one);
+    QVERIFY(first);
+    QCOMPARE(first->fill.kind, Paint::Bitmap);
+    QVERIFY2(!first->fill.bmp.asset.isEmpty(), "the fill points at nothing");
+    QCOMPARE(ed.doc().assets.size(), 1);
+
+    // The second object on the same texture is the **same asset**: the store is
+    // content-addressed and the generator is deterministic, so this is one copy
+    // of the bytes and one decode however many objects wear it (§13.13).
+    ed.setSelection({two});
+    ed.setFillBitmap(*entry, pixels);
+    QCOMPARE(ed.doc().assets.size(), 1);
+    QCOMPARE(Doc::find(ed.doc(), two)->fill.bmp.asset, first->fill.bmp.asset);
+
+    // One undo entry for the pair of them — the pixels and the paint are not
+    // separable, because a paint naming an asset the document has not got
+    // draws grey.
+    const int entries = ed.undoStack()->count();
+    ed.undoStack()->undo();
+    QCOMPARE(Doc::find(ed.doc(), two)->fill.kind, Paint::Solid);
+    ed.undoStack()->redo();
+    QCOMPARE(ed.undoStack()->count(), entries);
+    QCOMPARE(Doc::find(ed.doc(), two)->fill.kind, Paint::Bitmap);
+
+    // The pixels survive a collect, and so do a style's: an asset kept alive
+    // only by a style nothing is wearing would otherwise go on the next save.
+    Document kept = ed.doc();
+    kept.collectAssets();
+    QCOMPARE(kept.assets.size(), 1);
+
+    Document styled = Document::blank();
+    styled.assets = ed.doc().assets;
+    Doc::Style style;
+    style.name = QStringLiteral("Granite");
+    style.setsFill = true;
+    style.fill = first->fill;
+    styled.styles << style;
+    styled.collectAssets();
+    QVERIFY2(styled.assets.size() == 1,
+             "an asset referenced only by My Styles was collected away");
+
+    // --- the stated cost of referencing by key: without the document, a
+    // bitmap paints its fallback colour. That is what every swatch cell and
+    // gallery thumbnail gets, and it is why they are handed a preview image.
+    const QBrush bare = first->fill.brush(QRectF(0, 0, 50, 50));
+    QCOMPARE(bare.style(), Qt::SolidPattern);
+    QCOMPARE(bare.color().rgb(), first->fill.effective().rgb());
+    const QBrush resolved = first->fill.brush(QRectF(0, 0, 50, 50), 1.0, &ed.doc());
+    QCOMPARE(resolved.style(), Qt::TexturePattern);
+    QCOMPARE(resolved.textureImage().size(), pixels.size());
+
+    // And the render differs accordingly, which is the thing that matters.
+    const QImage withDoc = renderFill(first->fill, ed.doc(), QSize(120, 90));
+    Document empty = Document::blank();
+    const QImage withoutDoc = renderFill(first->fill, empty, QSize(120, 90));
+    QVERIFY2(lumaSpan(withDoc) > 0.02, "a resolved bitmap fill painted flat");
+    QCOMPARE(distinctColours(withoutDoc), 1);
+
+    // --- a plasma needs no document at all, because the field rides in the
+    // paint. That is the one place these two behave differently, and it is why
+    // the Plasma gallery needs no preview images.
+    const Paint *field = Textures::plasmaByName(Textures::defaultPlasmaName());
+    QVERIFY(field);
+    ed.setSelection({one});
+    ed.setFillPlasma(*field);
+    const Paint applied = Doc::find(ed.doc(), one)->fill;
+    QCOMPARE(applied.kind, Paint::Plasma);
+    QCOMPARE(applied.plas.seed, field->plas.seed);
+    QCOMPARE(applied.stops, field->stops);
+    QVERIFY2(lumaSpan(renderFill(applied, empty, QSize(120, 90))) > 0.03,
+             "a plasma needed a document to paint itself");
+
+    // The computed Document categories are taken from the fills themselves, so
+    // a preset this build no longer had would still appear.
+    QCOMPARE(Textures::plasmasInDocument(ed.doc()).size(), 1);
+    QCOMPARE(Textures::forCategory(ed.doc(), QStringLiteral("Document")).size(), 1);
+    QVERIFY(Textures::forCategory(Document::blank(), QStringLiteral("Document")).isEmpty());
+}
+
+void EngineTest::scaleAndRotationAreOnePairOfControlsOverThreeFillTypes()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("Box"));
+    QVERIFY(id);
+    ed.setSelection({id});
+    const auto fill = [&ed, id] { return Doc::find(ed.doc(), id)->fill; };
+
+    // A solid has neither, and spinning them must not turn it into a texture
+    // behind the user's back.
+    const Paint solid = fill();
+    ed.setFillScale(2.5);
+    ed.setFillRotation(45);
+    QCOMPARE(fill(), solid);
+
+    // #8 Scale reaches all three kinds.
+    ed.setFillPattern(*Patterns::byName(Patterns::builtIn(), Patterns::defaultName()));
+    ed.setFillScale(2.5);
+    QVERIFY(nearly(fill().pat.scale, 2.5));
+    ed.setFillRotation(30);
+    QVERIFY(nearly(fill().pat.rotation, 30));
+
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), Textures::defaultName());
+    QVERIFY(entry);
+    ed.setFillBitmap(*entry, Textures::pixels(Textures::defaultName()));
+    // The knobs already set carry across the change of type, because they are
+    // statements about the object and not about the picture.
+    QVERIFY(nearly(fill().bmp.scale, 2.5));
+    QVERIFY(nearly(fill().bmp.rotation, 30));
+    ed.setFillScale(0.5);
+    ed.setFillRotation(-90);
+    QVERIFY(nearly(fill().bmp.scale, 0.5));
+    QVERIFY(nearly(fill().bmp.rotation, -90));
+
+    ed.setFillPlasma(*Textures::plasmaByName(Textures::defaultPlasmaName()));
+    QVERIFY(nearly(fill().plas.scale, 0.5));
+    ed.setFillScale(3.0);
+    QVERIFY(nearly(fill().plas.scale, 3.0));
+
+    // #10 Rotation is **not** a plasma's: UI-SPEC §7.14 #10's own Notes cell
+    // says bitmap and vector only, and a field with no preferred direction has
+    // nothing to turn. So this is a no-op rather than a hidden field.
+    const Paint before = fill();
+    ed.setFillRotation(77);
+    QCOMPARE(fill(), before);
+
+    // Both are clamped on the way in, so a drag cannot ask for a tile the size
+    // of the page or an angle that means nothing.
+    ed.setFillScale(5000);
+    QVERIFY(fill().plas.scale <= 10.0);
+    ed.setFillScale(-3);
+    QVERIFY(fill().plas.scale >= 0.01);
+}
+
+void EngineTest::bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport()
+{
+    Editor ed;
+    const int bmpId = ed.addNode(rect(20, 20, 160, 120), QStringLiteral("Bitmap"));
+    const int plasId = ed.addNode(rect(200, 20, 160, 120), QStringLiteral("Plasma"));
+    QVERIFY(bmpId && plasId);
+
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), QStringLiteral("Marble"));
+    QVERIFY(entry);
+    ed.setSelection({bmpId});
+    ed.setFillBitmap(*entry, Textures::pixels(QStringLiteral("Marble")));
+    ed.setFillScale(1.5);
+    ed.setFillRotation(-30);
+    ed.setSelection({plasId});
+    ed.setFillPlasma(*Textures::plasmaByName(QStringLiteral("Ember")));
+    ed.setFillScale(1.25);
+
+    const Document original = ed.doc();
+    const Paint bmpFill = Doc::find(original, bmpId)->fill;
+    const Paint plasFill = Doc::find(original, plasId)->fill;
+
+    // --- .jai, which has to be exact. The pixels are their own zip entry, so
+    // this is also the test that the asset travelled.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(original, {}), &back, &selection, &error), qPrintable(error));
+    const Paint readBmp = Doc::find(back, bmpId)->fill;
+    const Paint readPlas = Doc::find(back, plasId)->fill;
+    QCOMPARE(readBmp.kind, Paint::Bitmap);
+    QCOMPARE(readBmp.bmp, bmpFill.bmp);
+    QCOMPARE(back.assets, original.assets);
+    QCOMPARE(readPlas.kind, Paint::Plasma);
+    QCOMPARE(readPlas.plas, plasFill.plas);
+    QCOMPARE(readPlas.stops, plasFill.stops);
+
+    // And the render is the same render, which is the question the format is
+    // actually being asked.
+    QCOMPARE(renderFill(readBmp, back, QSize(160, 120)),
+             renderFill(bmpFill, original, QSize(160, 120)));
+    QCOMPARE(renderFill(readPlas, back, QSize(160, 120)),
+             renderFill(plasFill, original, QSize(160, 120)));
+
+    // --- PNG, at 192dpi, which is the row of §13.12's table that says "no
+    // loss": both are re-rendered by the same scene walk the canvas uses, so
+    // there is nothing format-specific to get wrong — but it is asked anyway,
+    // because "the export path has a document in its hand" is exactly the
+    // thing a bitmap fill needs and nothing else in §D did.
+    PictureExport::Options png;
+    png.format = PictureExport::Format::Png;
+    png.dpi = 192;
+    const QImage exported = PictureExport::render(original, {}, png);
+    QVERIFY(!exported.isNull());
+    QVERIFY2(lumaSpan(exported) > 0.1, "the PNG export painted both fills flat");
+
+    // --- SVG. Both go out as a `<pattern>` holding an `<image>`, which is the
+    // honest answer for pixels and is *not* the pattern row's answer — a vector
+    // pattern writes paths. §13.12's table says which is which.
+    QStringList warnings;
+    const QByteArray svg = Svg::write(original, &warnings);
+    QVERIFY(svg.contains("<pattern"));
+    QCOMPARE(svg.count("<image"), 2);
+    QVERIFY(svg.contains("data-bitmap=\"Marble\""));
+    QVERIFY(svg.contains("data-plasma=\"Ember\""));
+    QVERIFY(svg.contains("data-plasma-stops="));
+    // The plasma says it is a raster, because "exports to SVG" means something
+    // weaker for it than for a pattern and a reader should not have to infer
+    // that. The bitmap says nothing, because it loses nothing.
+    const QString said = warnings.join(QStringLiteral("; "));
+    QVERIFY2(said.contains(QStringLiteral("plasma")) && said.contains(QStringLiteral("vector")),
+             qPrintable(QStringLiteral("the writer did not say what a plasma costs: %1")
+                                .arg(said)));
+    QVERIFY2(!said.contains(QStringLiteral("bitmap")),
+             qPrintable(QStringLiteral("a lossless bitmap export warned anyway: %1").arg(said)));
+
+    // One def per distinct fill, however many objects wear it.
+    Document twinned = original;
+    Node twin = *Doc::find(original, bmpId);
+    twin.id = 99;
+    twin.t = Geom::translate(0, 200);
+    twinned.pages[0].layers[0].children << twin;
+    QCOMPARE(Svg::write(twinned).count("<pattern"), 2);
+
+    // --- and back in, exactly, off our own note rather than off the image.
+    Document fromSvg;
+    QStringList readWarnings;
+    QVERIFY2(Svg::read(svg, &fromSvg, &error, &readWarnings), qPrintable(error));
+    const QVector<Node> &kids = fromSvg.pages[0].layers[0].children;
+    QCOMPARE(kids.size(), 2);
+    QCOMPARE(kids.at(0).fill.kind, Paint::Bitmap);
+    QCOMPARE(kids.at(0).fill.bmp.name, QStringLiteral("Marble"));
+    QVERIFY(nearly(kids.at(0).fill.bmp.scale, 1.5, 1e-3));
+    QVERIFY(nearly(kids.at(0).fill.bmp.rotation, -30, 1e-3));
+    QCOMPARE(kids.at(0).fill.bmp.pitch(), bmpFill.bmp.pitch());
+    // The pixels came back into the asset store, where a picture node's go.
+    QCOMPARE(fromSvg.assets.size(), 1);
+    QVERIFY(!kids.at(0).fill.bmp.asset.isEmpty());
+    QVERIFY(fromSvg.assets.contains(kids.at(0).fill.bmp.asset));
+
+    QCOMPARE(kids.at(1).fill.kind, Paint::Plasma);
+    QCOMPARE(kids.at(1).fill.plas.seed, plasFill.plas.seed);
+    QCOMPARE(kids.at(1).fill.plas.octaves, plasFill.plas.octaves);
+    QCOMPARE(kids.at(1).fill.plas.ridged, plasFill.plas.ridged);
+    QVERIFY(nearly(kids.at(1).fill.plas.scale, 1.25, 1e-3));
+    QCOMPARE(kids.at(1).fill.plas.pitch(), plasFill.plas.pitch());
+    QCOMPARE(kids.at(1).fill.stops.size(), plasFill.stops.size());
+    // Rebuilt rather than read off the image: the field is re-rendered, so it
+    // is as crisp at 800% here as it was before the round trip.
+    QCOMPARE(renderFill(kids.at(1).fill, fromSvg, QSize(160, 120)),
+             renderFill(plasFill, original, QSize(160, 120)));
+
+    // --- EPS says a colour, and says which kind it was giving up on. Two
+    // different pieces of news, so two different warnings.
+    QStringList epsWarnings;
+    Eps::write(original, QRectF(0, 0, 400, 200), &epsWarnings);
+    const QString eps = epsWarnings.join(QStringLiteral("; "));
+    QVERIFY2(eps.contains(QStringLiteral("bitmap fill")),
+             qPrintable(QStringLiteral("EPS did not name the bitmap: %1").arg(eps)));
+    QVERIFY2(eps.contains(QStringLiteral("plasma fill")),
+             qPrintable(QStringLiteral("EPS did not name the plasma: %1").arg(eps)));
+
+    // --- and §4's degrade: a bitmap fill whose asset key is gone is not a
+    // bitmap fill, and it reads as the solid it carried rather than as nothing.
+    QByteArray bytes = Jai::write(original, {});
+    Document stripped;
+    QVERIFY2(Jai::read(bytes, &stripped, &selection, &error), qPrintable(error));
+    Paint orphan = Doc::find(stripped, bmpId)->fill;
+    orphan.bmp.asset.clear();
+    QCOMPARE(orphan.brush(QRectF(0, 0, 10, 10), 1.0, &stripped).color().rgb(),
+             orphan.colour.rgb());
+}
+
+void EngineTest::aBitmapAndAPlasmaAreBothRightAtEightHundredPercent()
+{
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 60, 60), QStringLiteral("Box"));
+    QVERIFY(id);
+    ed.setSelection({id});
+
+    // --- the plasma reads the zoom, because a field has no source resolution
+    // to be faithful to: it is evaluated at whatever resolution it is about to
+    // be drawn at (FORMATS §13.12).
+    Paint plasma = *Textures::plasmaByName(QStringLiteral("Cumulus"));
+    plasma.plas.tile = QSizeF(60, 60);
+    const QBrush atOne = plasma.brush(QRectF(0, 0, 60, 60), 1.0);
+    const QBrush atEight = plasma.brush(QRectF(0, 0, 60, 60), 8.0);
+    QCOMPARE(atOne.style(), Qt::TexturePattern);
+    QCOMPARE(atEight.textureImage().width(), atOne.textureImage().width() * 8);
+    // And the pitch is unchanged by it: the brush transform undoes the tile's
+    // own rounded size, so eight times the pixels cover the same ground.
+    const QRectF unit(0, 0, 1, 1);
+    QVERIFY2(nearly(atOne.transform().mapRect(unit).width() * atOne.textureImage().width(),
+                    atEight.transform().mapRect(unit).width() * atEight.textureImage().width(),
+                    1e-6),
+             "the plasma's pitch moved with the zoom");
+
+    // On the page that is the difference between a field re-evaluated and a
+    // field stretched, and it is visible: a stretched render has runs of eight
+    // identical pixels where a re-evaluated one has eight different ones.
+    const QImage plain = renderFill(plasma, ed.doc(), QSize(60, 60));
+    const QImage native = renderFill(plasma, ed.doc(), QSize(60, 60), 8.0);
+    const QImage stretched = plain.scaled(native.size(), Qt::IgnoreAspectRatio,
+                                          Qt::FastTransformation);
+    QVERIFY2(transitionRate(native) > transitionRate(stretched) * 2.0,
+             qPrintable(QStringLiteral("the zoomed plasma is no finer than a stretch of the "
+                                       "unzoomed one: %1 against %2")
+                                .arg(transitionRate(native))
+                                .arg(transitionRate(stretched))));
+
+    // --- a bitmap does **not** read the zoom, and must not: the pixels are the
+    // pixels, and asking for more of them would be inventing some. The painter's
+    // own matrix is what scales them.
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), QStringLiteral("Denim"));
+    QVERIFY(entry);
+    ed.setFillBitmap(*entry, Textures::pixels(QStringLiteral("Denim")));
+    ed.setFillScale(0.25); // a 32-unit pitch inside a 60-unit box
+    const Paint bitmap = Doc::find(ed.doc(), id)->fill;
+    QCOMPARE(bitmap.bmp.pitch(), QSizeF(32, 32));
+
+    const QBrush bmpOne = bitmap.brush(QRectF(0, 0, 60, 60), 1.0, &ed.doc());
+    const QBrush bmpEight = bitmap.brush(QRectF(0, 0, 60, 60), 8.0, &ed.doc());
+    QCOMPARE(bmpOne.style(), Qt::TexturePattern);
+    QCOMPARE(bmpOne.textureImage().size(), entry->pixelSize);
+    QVERIFY2(bmpEight.textureImage().size() == bmpOne.textureImage().size(),
+             "the bitmap fill re-rendered itself for the zoom — it read pixelsPerUnit");
+    QVERIFY2(bmpEight.transform() == bmpOne.transform(),
+             "the bitmap fill changed pitch with the zoom");
+
+    // Rotation turns the fill and not the object, so the ink is the same amount
+    // of it facing a different way — the same property #10 has on a pattern.
+    Paint turned = bitmap;
+    turned.bmp.rotation = 37;
+    QVERIFY2(turned.brush(QRectF(0, 0, 60, 60), 1.0, &ed.doc()).transform()
+                     != bmpOne.transform(),
+             "Rotation did nothing to a bitmap fill");
+
+    // And at 8× it is still a texture on the page rather than a fill that gave
+    // up somewhere between the brush and the paint.
+    QVERIFY(lumaSpan(renderFill(bitmap, ed.doc(), QSize(60, 60), 8.0)) > 0.02);
+}
+
+
+// ------------------------------------------------------ the Flood tool (§7.13) ---
+
+namespace {
+
+/** Four black bars crossing at their ends, like the guide's noughts-and-crosses
+ *  grid (g. 39). There is **no closed path in the model** anywhere in here —
+ *  every bar overhangs the two it crosses — which is the whole case the Flood
+ *  tool exists for. What the eye sees enclosed is (108,108) to (300,250). */
+Document crossingLines()
+{
+    Document d = Document::blank();
+    const auto bar = [&d](qreal x, qreal y, qreal w, qreal h) {
+        Node n = rect(x, y, w, h);
+        n.fill = Paint::solid(Qt::black);
+        n.stroke.paint = Paint::none();
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+    };
+    bar(80, 100, 240, 8);  // top, overhanging both verticals
+    bar(80, 250, 240, 8);  // bottom
+    bar(100, 60, 8, 240);  // left, overhanging both horizontals
+    bar(300, 60, 8, 240);  // right
+    return d;
+}
+
+/** The enclosed area the fixture above has, in document pixels. */
+constexpr qreal kEnclosed = 192.0 * 142.0;
+
+qint64 maskArea(const QImage &mask)
+{
+    qint64 n = 0;
+    for (int y = 0; y < mask.height(); ++y) {
+        const uchar *row = mask.constScanLine(y);
+        for (int x = 0; x < mask.width(); ++x)
+            n += row[x] ? 1 : 0;
+    }
+    return n;
+}
+
+/** The area a flood of @a opt at @a at covers, in document pixels — measured
+ *  out of the mask rather than recomputed from the settings. */
+qreal floodedArea(const Document &d, QPointF at, const Flood::Options &opt)
+{
+    const Flood::Canvas c = Flood::look(d, opt);
+    if (c.isNull())
+        return 0;
+    return maskArea(Flood::region(c, at, opt)) * c.step * c.step;
+}
+
+} // namespace
+
+void EngineTest::aFloodIsTheAreaBetweenCrossingLinesAndComesOutARealShape()
+{
+    Editor ed;
+    ed.reset(crossingLines());
+    const Flood::Options opt; // the spec's own defaults: tolerance 20, 4px features
+
+    const Flood::Canvas canvas = Flood::look(ed.doc(), opt);
+    QVERIFY(!canvas.isNull());
+    const QImage inside = Flood::region(canvas, QPointF(200, 180), opt);
+    QVERIFY(!inside.isNull());
+
+    // It found the area between the bars — measured off the mask, not derived
+    // from the numbers that made it.
+    const qreal area = maskArea(inside) * canvas.step * canvas.step;
+    QVERIFY2(qAbs(area - kEnclosed) < kEnclosed * 0.06,
+             qPrintable(QStringLiteral("flooded %1 px² where the enclosed area is %2")
+                                .arg(area)
+                                .arg(kEnclosed)));
+
+    // The same click on the paper outside the frame floods the paper instead,
+    // which is far larger: the flood found an *edge*, not the page.
+    const qreal outside = floodedArea(ed.doc(), QPointF(560, 700), opt);
+    QVERIFY2(outside > area * 5,
+             qPrintable(QStringLiteral("outside the frame flooded only %1 px²").arg(outside)));
+
+    // And it is a real closed shape, not a colouring-in of pixels.
+    const Node made = Flood::shape(canvas, inside, Paint::solid(QColor(0x22, 0x88, 0x44)),
+                                   Stroke(), opt);
+    const int id = ed.addFlood(made, opt.selectOnCreate);
+    QVERIFY(id);
+    const Node *n = Doc::find(ed.doc(), id);
+    QVERIFY(n);
+    QCOMPARE(n->type, NodeType::Path);
+    QVERIFY2(n->evenOdd, "a flooded ring's hole would fill in");
+    QVERIFY2(n->cmds.last().k == 'Z', "the flood is not closed");
+    QVERIFY2(n->stroke.paint.kind == Paint::None,
+             "Apply Line Style is off, so the flood should have no outline of its own");
+    QCOMPARE(ed.selection(), QVector<int>{id});
+
+    const QRectF b = n->path().boundingRect();
+    const qreal slack = canvas.step * 2;
+    QVERIFY2(qAbs(b.left() - 108) < slack && qAbs(b.top() - 108) < slack
+                     && qAbs(b.right() - 300) < slack && qAbs(b.bottom() - 250) < slack,
+             qPrintable(QStringLiteral("the flood came out at %1,%2 %3×%4")
+                                .arg(b.x()).arg(b.y()).arg(b.width()).arg(b.height())));
+
+    // Under the ink that bounded it, not over it (FORMATS §13.15).
+    QCOMPARE(ed.doc().pages[0].layers[0].children.first().id, id);
+
+    // One undo entry for one click, and undo takes it away again.
+    const QVector<PathCmd> cmds = n->cmds;
+    ed.undoStack()->undo();
+    QVERIFY(!Doc::find(ed.doc(), id));
+    ed.undoStack()->redo();
+    QVERIFY(Doc::find(ed.doc(), id));
+
+    // A flood is an ordinary path from the moment it exists, so it needs no
+    // format of its own — and that is the claim this checks rather than asserts.
+    const QByteArray bytes = Jai::write(ed.doc(), {});
+    Document back;
+    QVector<int> sel;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Jai::read(bytes, &back, &sel, &error, &warnings), qPrintable(error));
+    const Node *again = Doc::find(back, id);
+    QVERIFY(again);
+    QVERIFY2(again->cmds == cmds, "the flood's geometry did not survive a .jai round trip");
+    QVERIFY(again->evenOdd);
+}
+
+void EngineTest::aFloodsFourSettingsEachChangeExactlyOneThing()
+{
+    const Document d = crossingLines();
+    const QPointF middle(200, 180);
+    const Flood::Options base;
+    const qreal plain = floodedArea(d, middle, base);
+    QVERIFY(plain > 0);
+
+    // #3 Inflate grows the region and Deflate shrinks it, both by about the
+    // perimeter times the distance — so this checks the direction and the
+    // rough size rather than pretending a chamfer is exact.
+    Flood::Options fat = base;
+    fat.inflate = 8;
+    Flood::Options thin = base;
+    thin.inflate = -8;
+    const qreal grown = floodedArea(d, middle, fat);
+    const qreal shrunk = floodedArea(d, middle, thin);
+    QVERIFY2(grown > plain * 1.1,
+             qPrintable(QStringLiteral("Inflate 8 went from %1 to %2").arg(plain).arg(grown)));
+    QVERIFY2(shrunk < plain * 0.9,
+             qPrintable(QStringLiteral("Deflate 8 went from %1 to %2").arg(plain).arg(shrunk)));
+
+    // #2 Feature Size is a sampling rate: a coarse flood is the same area and
+    // measurably fewer nodes. Both halves matter — fewer nodes on a region that
+    // had moved would be a different shape, not a coarser one.
+    Flood::Options coarse = base;
+    coarse.featureSize = 16;
+    const Flood::Canvas fine = Flood::look(d, base);
+    const Flood::Canvas rough = Flood::look(d, coarse);
+    QVERIFY2(rough.step > fine.step, "Feature Size did not change the sample grid");
+    const Node fineShape =
+            Flood::shape(fine, Flood::region(fine, middle, base), Paint::solid(Qt::red),
+                         Stroke(), base);
+    const Node roughShape =
+            Flood::shape(rough, Flood::region(rough, middle, coarse), Paint::solid(Qt::red),
+                         Stroke(), coarse);
+    const int fineNodes = Curve::anchorCount(Curve::fromCmds(fineShape.cmds));
+    const int roughNodes = Curve::anchorCount(Curve::fromCmds(roughShape.cmds));
+    QVERIFY2(roughNodes <= fineNodes,
+             qPrintable(QStringLiteral("16px features gave %1 nodes against %2 at 4px")
+                                .arg(roughNodes).arg(fineNodes)));
+    // Still the same region, quantised to the grid and nothing worse: a coarse
+    // flood can lose or gain at most one sample all the way round, because a
+    // sample straddling an 8px bar renders grey and reads as a boundary. That
+    // is a bound the grid predicts rather than a tolerance somebody chose, and
+    // it is the whole cost of Feature Size being a sampling rate.
+    const qreal roughArea = floodedArea(d, middle, coarse);
+    const qreal least = (192 - 2 * rough.step) * (142 - 2 * rough.step);
+    const qreal most = (192 + 2 * rough.step) * (142 + 2 * rough.step);
+    QVERIFY2(roughArea >= least && roughArea <= most,
+             qPrintable(QStringLiteral("the coarse flood covers %1, outside the %2–%3 one "
+                                       "sample of slack allows (fine: %4)")
+                                .arg(roughArea).arg(least).arg(most).arg(plain)));
+
+    // #1 Tolerance is measured against the pixel under the pointer. A pale bar
+    // across the middle is 25 away from white: inside the default 20 (of 100,
+    // so 51 of 255) and outside a tolerance of 5.
+    Document shaded = d;
+    Node pale = rect(108, 170, 192, 10);
+    pale.fill = Paint::solid(QColor(230, 230, 230));
+    pale.stroke.paint = Paint::none();
+    pale.id = shaded.takeId();
+    shaded.pages[0].layers[0].children << pale;
+    Flood::Options fussy = base;
+    fussy.tolerance = 5;
+    const qreal through = floodedArea(shaded, QPointF(200, 130), base);
+    const qreal stopped = floodedArea(shaded, QPointF(200, 130), fussy);
+    QVERIFY2(through > stopped * 1.5,
+             qPrintable(QStringLiteral("tolerance 20 flooded %1 and tolerance 5 flooded %2")
+                                .arg(through).arg(stopped)));
+
+    // #4 Sample. With the bottom bar on a second layer, flooding the active
+    // layer alone has nothing holding the region in at the bottom, so it
+    // escapes — which is the only observable difference the setting can make.
+    Document layered = Document::blank();
+    layered.pages[0].layers << Layer();
+    layered.pages[0].layers[1].id = layered.takeId();
+    layered.pages[0].layers[1].name = QStringLiteral("Lower");
+    {
+        const Document one = crossingLines();
+        const QVector<Node> bars = one.pages[0].layers[0].children;
+        for (int i = 0; i < bars.size(); ++i) {
+            Node n = bars.at(i);
+            n.id = layered.takeId();
+            // The bottom bar — bars[1] — is the one on the other layer.
+            layered.pages[0].layers[i == 1 ? 1 : 0].children << n;
+        }
+    }
+    layered.pages[0].activeLayer = 0;
+    Flood::Options thisLayer = base;
+    thisLayer.allLayers = false;
+    const qreal seeingBoth = floodedArea(layered, middle, base);
+    const qreal seeingOne = floodedArea(layered, middle, thisLayer);
+    QVERIFY2(qAbs(seeingBoth - plain) < plain * 0.06,
+             qPrintable(QStringLiteral("all layers flooded %1, not %2")
+                                .arg(seeingBoth).arg(plain)));
+    QVERIFY2(seeingOne > seeingBoth * 2,
+             qPrintable(QStringLiteral("the current layer alone flooded %1, so the bar on "
+                                       "the other layer still stopped it").arg(seeingOne)));
+}
+
 void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
 {
     const QVector<BrushDef> all = Brushes::builtIn();
     QVERIFY2(all.size() >= 20, "the library is too thin to fill a gallery");
-    // Five categories of built-ins. Photo is a sixth name in the panel with
-    // nothing in it, deliberately, and it is checked below.
+    // Six categories of built-ins. The other two of the panel's eight are the
+    // document's rather than the library's, and are checked below.
     QSet<QString> cats;
     QStringList names;
     const qreal width = 12;
@@ -6551,15 +8707,14 @@ void EngineTest::everyBuiltInBrushLaysInkAlongTheStrokeAndNowhereNearElse()
         QVERIFY2(!Brushes::preview(b, 44, 44).isEmpty(),
                  qPrintable(QStringLiteral("\"%1\" has no gallery preview").arg(b.name)));
     }
-    QCOMPARE(cats.size(), 5);
+    QCOMPARE(cats.size(), 6);
 
     // The panel's eight categories, and the two of them that are not lists of
     // built-ins.
     Document d = Document::blank();
     QCOMPARE(Brushes::panelCategories().size(), 8);
     QVERIFY(Brushes::panelCategories().contains(QStringLiteral("Photo")));
-    QVERIFY2(Brushes::forCategory(d, QStringLiteral("Photo")).isEmpty(),
-             "a photo brush stamps a bitmap, and these are geometry");
+    QVERIFY(!Brushes::forCategory(d, QStringLiteral("Photo")).isEmpty());
     QVERIFY(Brushes::forCategory(d, QStringLiteral("Document")).isEmpty());
     QVERIFY(Brushes::forCategory(d, QStringLiteral("My Brushes")).isEmpty());
 
@@ -6776,6 +8931,1157 @@ void EngineTest::aBrushIsANameAndAnUnresolvedOneIsThePenAgain()
     QVERIFY(error.isEmpty());
     QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"brush\""),
              "an ordinary drawing wrote a brush field");
+}
+
+// ------------------------------------------------- photo brushes (§30.10) ---
+//
+// The one exception the brush engine carries, and these two cases are about
+// *where* it lives rather than about what it looks like. The claim under test
+// is that §30.2's four purchases all survive it: one object in every writer, a
+// `contains()` for hit-testing, a gradient that applies across the whole
+// stroke, and one definition every consumer reads.
+
+void EngineTest::everyPhotoBrushCarriesItsOwnPixelsAndTheInkIsStillOnePath()
+{
+    const QVector<BrushDef> photos =
+            Brushes::forCategory(Document::blank(), QStringLiteral("Photo"));
+    QVERIFY2(photos.size() >= 4, "the Photo category is too thin to fill a gallery");
+
+    QSet<QByteArray> distinct;
+    for (const BrushDef &b : photos) {
+        QVERIFY2(b.isPhoto(),
+                 qPrintable(QStringLiteral("\"%1\" is in Photo with no photo").arg(b.name)));
+        // A built-in is a *generator*, not an asset: nothing is shipped, so
+        // docs/THIRD-PARTY.md has nothing to list (docs/CLEAN-ROOM.md).
+        QVERIFY2(b.photo.asset.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" ships pixels in the binary").arg(b.name)));
+
+        const QImage px = Brushes::photoPixels(b, nullptr);
+        QVERIFY2(!px.isNull(),
+                 qPrintable(QStringLiteral("\"%1\" generated nothing").arg(b.name)));
+        QCOMPARE(px.size(), b.photo.pixelSize);
+
+        // Pure tone: white, carrying the ink as alpha and nothing else. That
+        // is what makes §7.16 #3's "photo brushes recolour too" free rather
+        // than a toggle, and what makes the same image a legal SVG luminance
+        // mask with no second encoding.
+        bool anyInk = false;
+        bool anyPaper = false;
+        for (int y = 0; y < px.height(); y += 3) {
+            for (int x = 0; x < px.width(); x += 3) {
+                const QRgb c = px.pixel(x, y);
+                QCOMPARE(qRed(c), 255);
+                QCOMPARE(qGreen(c), 255);
+                QCOMPARE(qBlue(c), 255);
+                anyInk = anyInk || qAlpha(c) > 160;
+                anyPaper = anyPaper || qAlpha(c) < 40;
+            }
+        }
+        QVERIFY2(anyInk, qPrintable(QStringLiteral("\"%1\" is all paper").arg(b.name)));
+        QVERIFY2(anyPaper, qPrintable(QStringLiteral("\"%1\" is a solid block").arg(b.name)));
+
+        // Periodic along the stroke, which is the one rule §7.16 #8's Repeat
+        // rests on: the first and last columns have to meet, or every join
+        // between copies is a visible seam. Compared as whole columns, with
+        // room for the generators' own grain across one pixel of the tile.
+        qreal worst = 0;
+        for (int y = 0; y < px.height(); ++y) {
+            worst = qMax(worst, qreal(qAbs(qAlpha(px.pixel(0, y))
+                                           - qAlpha(px.pixel(px.width() - 1, y)))));
+        }
+        QVERIFY2(worst <= 48,
+                 qPrintable(QStringLiteral("\"%1\" does not tile along the stroke: the two "
+                                           "end columns differ by %2")
+                                    .arg(b.name)
+                                    .arg(worst)));
+
+        // Deterministic, which is `BrushDef::seed`'s rule applied to the
+        // pixels: the same brush is the same bytes on every repaint, in every
+        // export and on every machine (§30.3).
+        QVERIFY2(Brushes::photoPixels(b, nullptr) == px,
+                 qPrintable(QStringLiteral("\"%1\" generated itself differently twice")
+                                    .arg(b.name)));
+        QByteArray key(reinterpret_cast<const char *>(px.constBits()), 4096);
+        QVERIFY2(!distinct.contains(key),
+                 qPrintable(QStringLiteral("\"%1\" is another brush's texture").arg(b.name)));
+        distinct.insert(key);
+
+        // The ink is still one filled path with a winding rule, inside the
+        // reach the painted bounds and the culling test both believe (§30.2,
+        // §30.4). That is the whole claim: the exception is a paint, so
+        // `outline()` did not change.
+        const QPainterPath ink = Brushes::outline(spine(260), b, 16);
+        QVERIFY2(!ink.isEmpty(), qPrintable(QStringLiteral("\"%1\" laid no ink").arg(b.name)));
+        QCOMPARE(ink.fillRule(), Qt::WindingFill);
+        const qreal reach = Brushes::reach(b) * 16;
+        QVERIFY(ink.boundingRect().top() >= -reach - 0.5
+                && ink.boundingRect().bottom() <= reach + 0.5);
+
+        // And the tone lands inside that ink rather than beside it.
+        const Brushes::Tone tone = Brushes::tone(spine(260), b, 16, Doc::BrushRepeat::Stretch,
+                                                 px, 2.0);
+        QVERIFY2(!tone.isNull(), qPrintable(QStringLiteral("\"%1\" mapped no tone").arg(b.name)));
+        QVERIFY2(tone.at.contains(ink.boundingRect()),
+                 qPrintable(QStringLiteral("\"%1\"'s tone does not cover its ink").arg(b.name)));
+    }
+
+    // One brush to measure the three mappings with. Frayed Tape is the one
+    // meant for Stretch, so Spatter — whose copies are meant to repeat.
+    const BrushDef &spatter = *Brushes::resolve(QStringLiteral("Spatter"), nullptr);
+    const QImage px = Brushes::photoPixels(spatter, nullptr);
+    const qreal width = 16;
+    const QPainterPath path = spine(500);
+
+    // The tone's own density is what "renders at any zoom" means for pixels:
+    // the mask is built at the resolution it is about to be drawn at, so 800%
+    // is eight times as many mask pixels per document unit and not one
+    // stretched eightfold (§13.12's rule, for the one thing in a brush that
+    // has pixels).
+    const Brushes::Tone at1 = Brushes::tone(path, spatter, width, Doc::BrushRepeat::Repeat, px, 1);
+    const Brushes::Tone at8 = Brushes::tone(path, spatter, width, Doc::BrushRepeat::Repeat, px, 8);
+    QVERIFY(!at1.isNull() && !at8.isNull());
+    // The same place, to within the rounding each one does to land on a whole
+    // number of its own mask pixels — which is why this is not an equality.
+    QCOMPARE(at1.at.topLeft(), at8.at.topLeft());
+    QVERIFY(qAbs(at1.at.width() - at8.at.width()) <= 1.0);
+    QVERIFY(qAbs(at1.at.height() - at8.at.height()) <= 1.0);
+    QVERIFY2(at8.density() > at1.density() * 7,
+             qPrintable(QStringLiteral("1x gave %1 mask pixels per unit, 8x gave %2")
+                                .arg(at1.density())
+                                .arg(at8.density())));
+
+    // The three mappings are three different answers, and each is the one the
+    // spec names. One copy spans the photo's aspect × the width.
+    const qreal one = width * px.width() / px.height();
+    const auto copies = [&](Doc::BrushRepeat r) {
+        // How many times the tone crosses from paper to ink along the middle of
+        // the stroke — a proxy for the rhythm, which is what Repeat sets.
+        const Brushes::Tone t = Brushes::tone(path, spatter, width, r, px, 2);
+        const QImage &m = t.mask;
+        const int row = m.height() / 2;
+        int runs = 0;
+        bool was = false;
+        for (int x = 0; x < m.width(); ++x) {
+            const bool ink = qAlpha(m.pixel(x, row)) > 100;
+            if (ink && !was)
+                ++runs;
+            was = ink;
+        }
+        return runs;
+    };
+    QVERIFY2(500.0 / one > 3, "the stroke is not long enough to tell the three apart");
+    const int stretched = copies(Doc::BrushRepeat::Stretch);
+    const int repeated = copies(Doc::BrushRepeat::Repeat);
+    QVERIFY2(repeated > stretched,
+             qPrintable(QStringLiteral("Stretch put down %1 marks and Repeat %2; Repeat should "
+                                       "lay the photo down several times over")
+                                .arg(stretched)
+                                .arg(repeated)));
+
+    // Repeat to fit differs from Repeat in exactly one way, and it is the one
+    // worth asserting: a *whole* number of copies, so the last join never
+    // lands mid-photo. The span it picks is the stroke divided by that number.
+    for (qreal len : {240.0, 333.0, 500.0, 907.0}) {
+        const int n = qMax(1, qRound(len / one));
+        const qreal span = len / n;
+        QVERIFY2(qAbs(len / span - qreal(n)) < 1e-9,
+                 qPrintable(QStringLiteral("a %1-unit stroke does not hold a whole number of "
+                                           "copies at span %2")
+                                    .arg(len)
+                                    .arg(span)));
+        // And the fitted span is never more than half a copy away from the
+        // photo's own, which is what stops "to fit" from being a distortion.
+        QVERIFY2(qAbs(span - one) <= one * 0.5 + 1e-9,
+                 qPrintable(QStringLiteral("fitting a %1-unit stroke stretched one copy from "
+                                           "%2 to %3")
+                                    .arg(len)
+                                    .arg(one)
+                                    .arg(span)));
+    }
+
+    // A photo brush with nothing to map is a plain ribbon of ink and not a
+    // stroke that vanished — the fallback §13.13 gives a bitmap fill whose
+    // asset has gone, here too.
+    BrushDef broken = spatter;
+    broken.photo.name = QStringLiteral("A Texture From A Later Build");
+    QVERIFY(broken.isPhoto());
+    QVERIFY(Brushes::photoPixels(broken, nullptr).isNull());
+    QVERIFY(Brushes::tone(path, broken, width, Doc::BrushRepeat::Stretch,
+                          Brushes::photoPixels(broken, nullptr), 2)
+                    .isNull());
+    QVERIFY2(!Brushes::outline(path, broken, width).isEmpty(),
+             "a photo brush with no pixels laid no ink at all");
+
+    // The twenty-six that are a nib and a rhythm have no photo and answer no
+    // tone, which is what makes one call in the renderer right for all of them.
+    const BrushDef &chalk = *Brushes::resolve(QStringLiteral("Chalk"), nullptr);
+    QVERIFY(!chalk.isPhoto());
+    QVERIFY(Brushes::photoPixels(chalk, nullptr).isNull());
+    QVERIFY(Brushes::tone(path, chalk, width, Doc::BrushRepeat::Stretch,
+                          Brushes::photoPixels(chalk, nullptr), 2)
+                    .isNull());
+}
+
+void EngineTest::aPhotoBrushRendersAtAnyZoomHitTestsAndEachExportSaysWhatItDid()
+{
+    Editor ed;
+    Node n;
+    n.type = NodeType::Path;
+    // An S-curve and not a straight line, for two reasons. It is what proves
+    // the photo follows the *arc* of the spine, and a gradient needs a box with
+    // two dimensions to be relative to — a flat path has no bounding box, so
+    // `Paint::brush` falls back to one colour on one (§13.1).
+    n.cmds = {PathCmd{'M', {}, {}, QPointF(0, 0)},
+              PathCmd{'C', QPointF(100, -40), QPointF(200, 40), QPointF(300, 0)}};
+    n.t = Geom::translate(60, 300);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::solid(QColor(0xd0, 0x20, 0x30));
+    n.stroke.width = 24;
+    n.stroke.brush = QStringLiteral("Grain Wash");
+    n.stroke.brushRepeat = Doc::BrushRepeat::Repeat;
+    const int id = ed.addNode(n, QStringLiteral("Photo brushed"));
+    const Node &drawn = *find(ed.doc(), id);
+
+    QVERIFY(Brushes::isBrushStroke(drawn, &ed.doc()));
+    QVERIFY(Brushes::isPhotoStroke(drawn, &ed.doc()));
+    QVERIFY(!Brushes::toneFor(drawn, &ed.doc(), 2.0).isNull());
+
+    // Renders, at 100% and at 400%. Measured as ink of the *line colour*,
+    // because that is the half of §7.16 #3 worth proving: the photo is the
+    // tone and the colour is still the stroke's own, so a photo brush
+    // recolours with no second mechanism.
+    // Counted by *hue* and not by equality, because a photo brush's tone is
+    // partial: most of the pixels it puts down are the line colour with some
+    // paper showing through, which is the whole of what the photo is for. A
+    // pixel counts when it is not neutral and its strongest channel is the
+    // line colour's.
+    const auto inkPixels = [](const QImage &img, const QColor &want) {
+        const auto dominant = [](const QColor &c) {
+            if (c.red() >= c.green() && c.red() >= c.blue())
+                return 0;
+            return c.green() >= c.blue() ? 1 : 2;
+        };
+        const int which = dominant(want);
+        int hits = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor got = img.pixelColor(x, y);
+                const int lightest = qMax(got.red(), qMax(got.green(), got.blue()));
+                const int darkest = qMin(got.red(), qMin(got.green(), got.blue()));
+                if (lightest - darkest < 24) // the paper, or a neutral grey
+                    continue;
+                if (dominant(got) == which)
+                    ++hits;
+            }
+        }
+        return hits;
+    };
+    const QImage at1 = renderNodeAt(drawn, QSize(420, 360), 1.0);
+    const QImage at4 = renderNodeAt(drawn, QSize(420, 360), 4.0);
+    const int hits1 = inkPixels(at1, QColor(0xd0, 0x20, 0x30));
+    const int hits4 = inkPixels(at4, QColor(0xd0, 0x20, 0x30));
+    QVERIFY2(hits1 > 400, qPrintable(QStringLiteral("a photo brush put down %1 pixels at 100%%")
+                                             .arg(hits1)));
+    QVERIFY2(hits4 > hits1 * 8,
+             qPrintable(QStringLiteral("%1 ink pixels at 100%% became %2 at 400%%, which is not "
+                                       "a stroke that got bigger")
+                                .arg(hits1)
+                                .arg(hits4)));
+
+    // Recolour. The same brush in a different line colour is the same artwork
+    // in a different colour, and nothing about the brush changed.
+    Node blue = drawn;
+    blue.stroke.paint = Paint::solid(QColor(0x20, 0x50, 0xd0));
+    const QImage blueAt1 = renderNodeAt(blue, QSize(420, 360), 1.0);
+    QVERIFY2(inkPixels(blueAt1, QColor(0x20, 0x50, 0xd0)) > 400,
+             "a photo brush did not take the line colour");
+    QVERIFY2(inkPixels(blueAt1, QColor(0xd0, 0x20, 0x30)) == 0,
+             "the red stroke's pixels survived a recolour");
+
+    // And a *gradient* still applies across the whole stroke, which is the
+    // purchase a stack-of-stamps engine could not have made (§30.2). Red at
+    // one end and blue at the other, with the ink of both present.
+    Node ramped = drawn;
+    ramped.stroke.paint = Paint::gradient(Paint::Linear, QColor(0xd0, 0x20, 0x30),
+                                          QColor(0x20, 0x50, 0xd0));
+    const QImage rampedAt1 = renderNodeAt(ramped, QSize(420, 360), 1.0);
+    QVERIFY2(inkPixels(rampedAt1, QColor(0xd0, 0x20, 0x30)) > 60
+                     && inkPixels(rampedAt1, QColor(0x20, 0x50, 0xd0)) > 60,
+             qPrintable(QStringLiteral("a gradient did not ramp across a photo brush stroke: "
+                                       "%1 pixels of the first stop and %2 of the second")
+                                .arg(inkPixels(rampedAt1, QColor(0xd0, 0x20, 0x30)))
+                                .arg(inkPixels(rampedAt1, QColor(0x20, 0x50, 0xd0)))));
+
+    // Hit-testing. §30.4's rule is unchanged and is what a photo brush needs
+    // most: its ink has holes in it where the photo has no tone, so the grab
+    // region is the spine's whole reach.
+    // The middle of the S is at (150, 0) in the node's own space.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(210, 300), 0, 1), id);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(210, 300 + 11), 0, 1), id);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(210, 300 + 90), 0, 1), 0);
+
+    // PNG. The one export that needs nothing said about it, because it goes
+    // through the same `Scene` the canvas does.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QStringList warnings;
+    PictureExport::Options png;
+    png.format = PictureExport::Format::Png;
+    const QString pngPath = dir.filePath(QStringLiteral("brushed.png"));
+    const PictureExport::Result pngResult = PictureExport::write(pngPath, ed.doc(), {}, png);
+    QVERIFY2(pngResult.ok, qPrintable(pngResult.error));
+    QImage shot;
+    QVERIFY(shot.load(pngPath));
+    QVERIFY2(inkPixels(shot, QColor(0xd0, 0x20, 0x30)) > 400,
+             "the PNG export has no photo brush ink in it");
+
+    // SVG says it properly: the tone is a `<mask>` of pixels and the *colour*
+    // is still a real SVG paint, so a gradient-filled photo brush stroke is
+    // still a vector gradient in the file (§30.10).
+    QStringList svgWarnings;
+    const QByteArray svg = Svg::write(ed.doc(), &svgWarnings);
+    QVERIFY2(svg.contains("data-brush=\"Grain Wash\""), "the SVG did not name the brush");
+    QVERIFY2(svg.contains("<mask"), "the SVG wrote no tone for a photo brush stroke");
+    QVERIFY2(svg.contains("mask=\"url(#inkmask1)\""),
+             "the ink path does not reference the mask it was written with");
+    QVERIFY2(svg.contains("data:image/png;base64,"), "the mask has no image in it");
+    QVERIFY2(svgWarnings.join(QLatin1Char('|')).contains(QStringLiteral("photo brush")),
+             qPrintable(QStringLiteral("SVG said nothing about it: %1")
+                                .arg(svgWarnings.join(QStringLiteral(", ")))));
+    // Two strokes get two masks and not one shared: a tone is the photo mapped
+    // along *this* spine.
+    Editor two;
+    two.addNode(drawn, QStringLiteral("One"));
+    Node moved = drawn;
+    moved.t = Geom::translate(60, 500);
+    two.addNode(moved, QStringLiteral("Two"));
+    const QByteArray svgTwo = Svg::write(two.doc());
+    QVERIFY(svgTwo.contains("url(#inkmask1)") && svgTwo.contains("url(#inkmask2)"));
+
+    // EPS has no mask at all, so it writes the flat ribbon and *names* what it
+    // lost rather than approximating in silence.
+    QStringList epsWarnings;
+    const QByteArray eps = Eps::write(ed.doc(), QRectF(0, 0, 500, 500), &epsWarnings);
+    QVERIFY(!eps.isEmpty());
+    QVERIFY(eps.contains("fill\n"));
+    QVERIFY2(epsWarnings.join(QLatin1Char('|')).contains(QStringLiteral("photo brush")),
+             qPrintable(QStringLiteral("the EPS said nothing about it: %1")
+                                .arg(epsWarnings.join(QStringLiteral(", ")))));
+
+    // PDF needed nothing, for §30.6's reason: it goes through `Scene`, so it
+    // gets the real pixels at print resolution and has nothing to warn about.
+    PictureExport::Options pdf;
+    pdf.format = PictureExport::Format::Pdf;
+    const QString pdfPath = dir.filePath(QStringLiteral("brushed.pdf"));
+    const PictureExport::Result pdfResult = PictureExport::write(pdfPath, ed.doc(), {}, pdf);
+    QVERIFY2(pdfResult.ok, qPrintable(pdfResult.error));
+    QFile pdfFile(pdfPath);
+    QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+    QVERIFY2(pdfFile.readAll().startsWith("%PDF"), "the PDF export did not write a PDF");
+    pdfFile.close();
+    QVERIFY2(pdfResult.warnings.isEmpty(),
+             qPrintable(QStringLiteral("the PDF warned about something: %1")
+                                .arg(pdfResult.warnings.join(QStringLiteral(", ")))));
+
+    // `.jai` both ways. The stroke's mapping and the brush's photo are two
+    // separate fields in two separate places, which is the decision: one is
+    // about this stroke and one about the brush (§30.10).
+    QString error;
+    Document back;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.brushRepeat, Doc::BrushRepeat::Repeat);
+    QVERIFY(Scene::strokeInk(*find(back, id), &back)
+            == Scene::strokeInk(*find(ed.doc(), id), &ed.doc()));
+
+    // A brush of your own that carries a photograph out of the asset store,
+    // which is the other half of §13.13's arrangement and the half a built-in
+    // never exercises. Its pixels survive a save because the *brush* is a
+    // reference to them — the rule a style's bitmap fill already follows.
+    QImage art(32, 16, QImage::Format_ARGB32);
+    art.fill(QColor(90, 90, 90));
+    QByteArray encoded;
+    QBuffer buf(&encoded);
+    buf.open(QIODevice::WriteOnly);
+    QVERIFY(art.save(&buf, "PNG"));
+    BrushDef mine = Brushes::variant(
+            *Brushes::resolve(QStringLiteral("Grain Wash"), nullptr), QStringLiteral("My Photo"));
+    mine.photo.name.clear(); // no generator — the asset is the only source
+    mine.photo.asset = QStringLiteral("brush-art");
+    mine.photo.pixelSize = art.size();
+    QVERIFY(mine.isPhoto());
+
+    Document owned = ed.doc();
+    owned.brushes.push_back(mine);
+    owned.assets.insert(mine.photo.asset, encoded);
+    QVERIFY2(!Brushes::photoPixels(mine, &owned).isNull(),
+             "a brush carrying an asset key found no pixels");
+    QVERIFY2(Brushes::photoPixels(mine, nullptr).isNull(),
+             "a brush's asset resolved with no document to resolve it out of");
+    // A photograph becomes its own light: white, with the grey as alpha.
+    QCOMPARE(Brushes::photoPixels(mine, &owned).pixelColor(4, 4).red(), 255);
+    QCOMPARE(Brushes::photoPixels(mine, &owned).pixelColor(4, 4).alpha(), 90);
+
+    owned.collectAssets();
+    QVERIFY2(owned.assets.contains(QStringLiteral("brush-art")),
+             "a photo brush in My Brushes lost its pixels on the way to the file");
+
+    Document saved;
+    QVERIFY(Jai::read(Jai::write(owned, {}), &saved, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    const BrushDef *reopened = Brushes::byName(saved.brushes, QStringLiteral("My Photo"));
+    QVERIFY(reopened);
+    QCOMPARE(*reopened, mine);
+    QVERIFY(!Brushes::photoPixels(*reopened, &saved).isNull());
+}
+
+namespace {
+
+/** The *fastest* of @a samples, in milliseconds.
+ *
+ *  It was the median, for the stated reason that one scheduler hiccup should
+ *  not decide whether the renderer is fast enough — and the median is not
+ *  enough for that. This is a wall-clock measurement on a machine that is
+ *  often also running a compiler, and under that load the median frame
+ *  measures the contention: zoom reads 4.5–10.4ms idle and 16.8–17.2ms against
+ *  eight busy cores, so the case failed about one run in three on a loaded
+ *  machine while the renderer had not changed at all. A case that fails on a
+ *  busy machine is one people learn to re-run rather than to believe.
+ *
+ *  The fastest frame is the one least polluted by somebody else's work, and it
+ *  cannot be gamed in the direction that matters: a renderer that got slower
+ *  has a slower fastest frame too. The same change was made to the window's
+ *  equivalent case on 2026-12-01 (FORMATS §26); this is the engine's. */
+qreal fastestMs(QVector<qint64> samples)
+{
+    std::sort(samples.begin(), samples.end());
+    return samples.isEmpty() ? 0.0 : samples.first() / 1000.0;
+}
+
+} // namespace
+
+void EngineTest::aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned()
+{
+    // FORMATS §30.10's stated cost. A photo brush stroke is the one thing in
+    // this renderer that composites offscreen, and the question this pins is
+    // what that is worth against a brush that is a nib and a rhythm.
+    //
+    // Pinned because it was got wrong twice while it was being built. Cutting
+    // the photo into a slice per *stamp* cost 249ms a frame for forty strokes
+    // and 1.5s at 400%; and measuring it with antialiasing **off** — which is
+    // not how `CanvasView` paints artwork — made the offscreen look four times
+    // dearer than it is. Antialiased, which is the real case, the offscreen is
+    // if anything a saving: the rasterizer works in a buffer the size of the
+    // stroke instead of the size of the page.
+    //
+    // A **ratio** and not a millisecond budget, so this measures the design and
+    // not the machine it runs on. The two fixtures differ in one thing: which
+    // brush drew them.
+    constexpr int kStrokes = 40;
+    const auto fixture = [](const QString &brush) {
+        Editor ed;
+        for (int i = 0; i < kStrokes; ++i) {
+            Node s;
+            s.type = NodeType::Path;
+            s.cmds = {PathCmd{'M', {}, {}, QPointF(0, 0)},
+                      PathCmd{'C', QPointF(100, -40), QPointF(200, 40), QPointF(300, 0)}};
+            s.t = Geom::translate(20, 20 + i * 18);
+            s.fill = Paint::none();
+            s.stroke.width = 20;
+            s.stroke.brush = brush;
+            ed.addNode(s, QStringLiteral("S"));
+        }
+        return ed.doc();
+    };
+    const Document plain = fixture(QStringLiteral("Chalk"));
+    const Document photo = fixture(QStringLiteral("Grain Wash"));
+    QVERIFY(Brushes::isPhotoStroke(*find(photo, allIds(photo).first()), &photo));
+    QVERIFY(!Brushes::isPhotoStroke(*find(plain, allIds(plain).first()), &plain));
+
+    const auto frame = [](const Document &d, qreal zoom) {
+        QImage img(QSize(qRound(400 * zoom), qRound(800 * zoom)),
+                   QImage::Format_ARGB32_Premultiplied);
+        QVector<qint64> runs;
+        // One frame outside the measurement, as the crowded-drawing case does
+        // and for the same reason: the first paint of anything builds caches
+        // every frame after it shares — here, the generated texture.
+        for (int i = 0; i < 6; ++i) {
+            img.fill(Qt::white);
+            QElapsedTimer t;
+            t.start();
+            QPainter p(&img);
+            // Antialiased, because that is what `CanvasView` turns on for
+            // the artwork — and measuring without it is the mistake named
+            // above, not a simplification.
+            p.setRenderHint(QPainter::Antialiasing, true);
+            Scene::paintArtwork(&p, d, QTransform::fromScale(zoom, zoom));
+            p.end();
+            if (i > 0)
+                runs.push_back(t.nsecsElapsed() / 1000);
+        }
+        return fastestMs(runs);
+    };
+
+    for (qreal zoom : {1.0, 4.0}) {
+        const qreal plainMs = frame(plain, zoom);
+        const qreal photoMs = frame(photo, zoom);
+        const qreal ratio = photoMs / qMax(qreal(0.001), plainMs);
+        qInfo("%d strokes at %.0f%%: a nib and a rhythm %.1fms, a photo brush %.1fms (%.1fx)",
+              kStrokes, zoom * 100, plainMs, photoMs, ratio);
+        // A fence and not a budget. It sits well above what this measures
+        // (under 1x on both runs) and well below what the two mistakes above
+        // cost, which were 5x and 20x — so it catches the design regressing
+        // without failing on a machine that is also running a compiler.
+        QVERIFY2(ratio < 6.0,
+                 qPrintable(QStringLiteral("at %1%% a photo brush stroke costs %2x a plain one "
+                                           "(%3ms against %4ms); it should be about the same, "
+                                           "and over this means the tone is being rebuilt far "
+                                           "more often than the curve needs")
+                                    .arg(zoom * 100)
+                                    .arg(ratio, 0, 'f', 1)
+                                    .arg(photoMs, 0, 'f', 1)
+                                    .arg(plainMs, 0, 'f', 1)));
+    }
+}
+
+// ------------------------------------------------------ pressure profiles ---
+// FORMATS §35. A profile is a width along the stroke; the ink it makes is one
+// filled path, in the slot §30 puts a brush stroke's ink in.
+//
+// `spine()` and `inkHeightAt()` above are the measuring tools: across the
+// stroke is y, along it is x, so a profile's shape is a sequence of heights.
+
+void EngineTest::everyProfileRunsItsOwnShapeAlongTheStroke()
+{
+    const QVector<Pressure::Def> all = Pressure::builtIn();
+    QVERIFY2(all.size() >= 5, "the library is too thin to fill a drop-down");
+
+    // `None` is first in the drop-down and is *not* a Def: it is the empty
+    // name, so the list of names is one longer than the library.
+    const QStringList names = Pressure::names();
+    QCOMPARE(names.size(), all.size() + 1);
+    QCOMPARE(names.first(), QStringLiteral("None"));
+    QVERIFY(!Pressure::resolve(QStringLiteral("None")));
+    QVERIFY(!Pressure::resolve(QString()));
+
+    QSet<QString> seen;
+    for (const Pressure::Def &p : all) {
+        QVERIFY2(!p.name.isEmpty(), "a profile with no name cannot be chosen");
+        QVERIFY2(!seen.contains(p.name), qPrintable(p.name));
+        seen.insert(p.name);
+        QVERIFY2(names.contains(p.name), qPrintable(p.name));
+        QVERIFY2(Pressure::resolve(p.name) != nullptr, qPrintable(p.name));
+        QVERIFY2(p.samples.size() >= 2, qPrintable(p.name));
+
+        // Every sample is a real multiplier, and the curve reaches full width
+        // somewhere: a profile that never did would be a width setting wearing
+        // a curve's clothes.
+        qreal top = 0;
+        for (qreal s : p.samples) {
+            QVERIFY2(s >= 0 && s <= 1, qPrintable(p.name));
+            top = qMax(top, s);
+        }
+        QVERIFY2(qFuzzyCompare(top, 1.0), qPrintable(p.name));
+
+        // widthAt is the samples read by interpolation, clamped at both ends
+        // rather than extrapolated.
+        QVERIFY(nearly(Pressure::widthAt(p, 0), p.samples.first(), 1e-9));
+        QVERIFY(nearly(Pressure::widthAt(p, 1), p.samples.last(), 1e-9));
+        QVERIFY(nearly(Pressure::widthAt(p, -5), p.samples.first(), 1e-9));
+        QVERIFY(nearly(Pressure::widthAt(p, 5), p.samples.last(), 1e-9));
+        // Halfway between two samples is halfway between their values.
+        if (p.samples.size() == 2) {
+            QVERIFY(nearly(Pressure::widthAt(p, 0.5),
+                           (p.samples.first() + p.samples.last()) / 2, 1e-9));
+        }
+
+        // And it draws something, of the width it claims, over the whole
+        // stroke rather than in a clump at one end.
+        const QPainterPath ink = Pressure::outline(spine(200), p, 10);
+        QVERIFY2(!ink.isEmpty(), qPrintable(p.name));
+        const QRectF box = ink.boundingRect();
+        QVERIFY2(box.left() < 1 && box.right() > 199, qPrintable(p.name));
+        QVERIFY2(box.height() <= 10.1, qPrintable(QStringLiteral("%1 is %2 tall, asked for 10")
+                                                          .arg(p.name)
+                                                          .arg(box.height())));
+        QVERIFY2(box.height() > 9.5, qPrintable(QStringLiteral("%1 never reaches 10: %2")
+                                                        .arg(p.name)
+                                                        .arg(box.height())));
+    }
+
+    // Min and Max are the ends of the range the samples run between, so a
+    // profile clamped to the top half is never thinner than half.
+    Pressure::Def half = *Pressure::resolve(QStringLiteral("Taper Both"));
+    half.min = 0.5;
+    QCOMPARE(Pressure::widthAt(half, 0), 0.5);
+    QCOMPARE(Pressure::widthAt(half, 0.5), 1.0);
+    half.max = 0.75;
+    QCOMPARE(Pressure::widthAt(half, 0), 0.5);
+    QCOMPARE(Pressure::widthAt(half, 0.5), 0.75);
+}
+
+void EngineTest::aProfiledStrokeIsInkAndItsWidthFollowsTheCurve()
+{
+    // The point of the whole section: the stroke is *narrower in one place than
+    // another*, which is what a pen cannot do.
+    const Pressure::Def &both = *Pressure::resolve(QStringLiteral("Taper Both"));
+    const QPainterPath ink = Pressure::outline(spine(200), both, 16, Qt::RoundCap);
+
+    const qreal middle = inkHeightAt(ink, 100);
+    const qreal quarter = inkHeightAt(ink, 50);
+    const qreal nearEnd = inkHeightAt(ink, 4);
+    QVERIFY2(nearly(middle, 16, 0.3), qPrintable(QStringLiteral("middle is %1").arg(middle)));
+    QVERIFY2(nearly(quarter, 8, 0.4), qPrintable(QStringLiteral("quarter is %1").arg(quarter)));
+    QVERIFY2(nearEnd < 2, qPrintable(QStringLiteral("the end is %1 and should be nearly "
+                                                    "nothing").arg(nearEnd)));
+
+    // Taper Out is the same stroke the other way round, which is the cheapest
+    // possible proof that the curve is being read along the stroke and not
+    // being guessed from its shape.
+    const Pressure::Def &out = *Pressure::resolve(QStringLiteral("Taper Out"));
+    const QPainterPath falling = Pressure::outline(spine(200), out, 16, Qt::RoundCap);
+    QVERIFY(inkHeightAt(falling, 20) > inkHeightAt(falling, 180));
+    const Pressure::Def &in = *Pressure::resolve(QStringLiteral("Taper In"));
+    const QPainterPath rising = Pressure::outline(spine(200), in, 16, Qt::RoundCap);
+    QVERIFY(inkHeightAt(rising, 20) < inkHeightAt(rising, 180));
+    // Mirror images: Taper In at t is Taper Out at 1 − t.
+    QVERIFY(nearly(inkHeightAt(rising, 60), inkHeightAt(falling, 140), 0.3));
+
+    // One filled path, winding — the §30.1 property every consumer depends on.
+    QCOMPARE(ink.fillRule(), Qt::WindingFill);
+    QVERIFY2(ink.contains(QPointF(100, 0)), "the ink does not cover its own spine");
+
+    // Nothing is laid outside the half-width, anywhere: a profile narrows a
+    // stroke and must never widen it past the pen it replaces.
+    QVERIFY2(ink.boundingRect().top() > -8.01 && ink.boundingRect().bottom() < 8.01,
+             qPrintable(QStringLiteral("ink reaches %1..%2, half the width is 8")
+                                .arg(ink.boundingRect().top())
+                                .arg(ink.boundingRect().bottom())));
+}
+
+void EngineTest::aProfileSurvivesAHairpinAndACloseAndEveryCap()
+{
+    // §35.2's two consequences, and the reason the ribbon is built from
+    // overlapping convex pieces rather than by offsetting the spine.
+    const Pressure::Def &swell = *Pressure::resolve(QStringLiteral("Swell"));
+
+    // A hairpin: an analytic offset crosses itself here. A winding union of
+    // quads and discs cannot, so the ink stays one connected body covering the
+    // whole spine — including the fold itself.
+    QPainterPath hairpin;
+    hairpin.moveTo(0, 0);
+    hairpin.lineTo(100, 0);
+    hairpin.lineTo(0, 3);
+    const QPainterPath folded = Pressure::outline(hairpin, swell, 14);
+    QVERIFY(!folded.isEmpty());
+    for (qreal x : {10.0, 50.0, 95.0}) {
+        QVERIFY2(folded.contains(QPointF(x, 0.1)),
+                 qPrintable(QStringLiteral("the fold has a hole at x=%1").arg(x)));
+    }
+
+    // A closed spine: no caps, and the seam is a width step rather than a
+    // smoothed-over join. The step is the point — stated in §35.2 — so it is
+    // checked rather than apologised for.
+    const Pressure::Def &both = *Pressure::resolve(QStringLiteral("Taper Both"));
+    QPainterPath loop;
+    loop.addRect(0, 0, 120, 80);
+    const QPainterPath round = Pressure::outline(loop, both, 12);
+    QVERIFY(!round.isEmpty());
+    // The perimeter is 400 and the curve runs once round it from (0,0). So the
+    // top edge near the start is nearly nothing — a step away from the bottom
+    // edge, which the curve reaches at three quarters and is wide at — and the
+    // right edge, at two fifths, is close to full width.
+    //
+    // Measured by containment rather than by inkHeightAt, which would answer
+    // for the whole column and so for two edges of the rectangle at once.
+    QVERIFY2(!round.contains(QPointF(20, 3)), "the seam end of the loop is not thin");
+    QVERIFY2(round.contains(QPointF(117, 40)), "the far side of the loop is not wide");
+    QVERIFY2(!round.contains(QPointF(114, 40)),
+             "the far side is wider than the width it was given");
+
+    // The three caps differ, and only at the ends.
+    const QRectF flat = Pressure::outline(spine(100), swell, 12, Qt::FlatCap).boundingRect();
+    const QRectF cap = Pressure::outline(spine(100), swell, 12, Qt::RoundCap).boundingRect();
+    const QRectF square =
+            Pressure::outline(spine(100), swell, 12, Qt::SquareCap).boundingRect();
+    QVERIFY2(nearly(flat.left(), 0, 0.01), qPrintable(QString::number(flat.left())));
+    // Swell starts at 0.35 of 12, so half of that is 2.1px of overhang.
+    QVERIFY2(nearly(cap.left(), -2.1, 0.05), qPrintable(QString::number(cap.left())));
+    QVERIFY2(nearly(square.left(), -2.1, 0.05), qPrintable(QString::number(square.left())));
+    // A round cap is a disc and a square one a box, so they are not the same
+    // ink even though they reach the same distance.
+    QVERIFY(Pressure::outline(spine(100), swell, 12, Qt::RoundCap)
+            != Pressure::outline(spine(100), swell, 12, Qt::SquareCap));
+
+    // Degenerate input answers nothing rather than crashing: a zero-length
+    // spine, a zero width, an empty path.
+    QVERIFY(Pressure::outline(QPainterPath(), swell, 12).isEmpty());
+    QVERIFY(Pressure::outline(spine(100), swell, 0).isEmpty());
+    QPainterPath dot;
+    dot.moveTo(5, 5);
+    dot.lineTo(5, 5);
+    QVERIFY(Pressure::outline(dot, swell, 12).isEmpty());
+}
+
+void EngineTest::aProfiledBrushStrokeIsTheBrushScaledAndNotASecondRibbon()
+{
+    // §35.3. A brush already lays ink down, so the profile scales its stamps.
+    // There is one ink per stroke, which is what Scene::strokeInk guarantees.
+    // Ink Pen rather than a spray brush: it has no scatter, so a column
+    // through its ink measures the stroke's width there and not the luck of
+    // where a speck fell.
+    const Doc::BrushDef &pen = *Brushes::resolve(QStringLiteral("Ink Pen"), nullptr);
+    const Pressure::Def &both = *Pressure::resolve(QStringLiteral("Taper Both"));
+    const Pressure::Def &swell = *Pressure::resolve(QStringLiteral("Swell"));
+    const auto reading = [](const Pressure::Def &p) {
+        return [&p](qreal t) { return Pressure::widthAt(p, t); };
+    };
+
+    const QPainterPath plain = Brushes::outline(spine(200), pen, 14);
+    const QPainterPath tapered = Brushes::outline(spine(200), pen, 14, reading(both));
+    QVERIFY(!plain.isEmpty() && !tapered.isEmpty());
+
+    // Narrower a quarter of the way along, where Taper Both is at half; the
+    // same in the middle, where it is at full. A profile that scaled the whole
+    // stroke would have failed the second of those.
+    QVERIFY2(inkHeightAt(tapered, 50) < inkHeightAt(plain, 50) * 0.75,
+             qPrintable(QStringLiteral("a quarter along: %1 profiled, %2 plain")
+                                .arg(inkHeightAt(tapered, 50))
+                                .arg(inkHeightAt(plain, 50))));
+    QVERIFY2(nearly(inkHeightAt(tapered, 100), inkHeightAt(plain, 100), 0.3),
+             qPrintable(QStringLiteral("the middle: %1 profiled, %2 plain")
+                                .arg(inkHeightAt(tapered, 100))
+                                .arg(inkHeightAt(plain, 100))));
+
+    // The stamps are the same stamps, in the same rhythm, scaled — not a
+    // second ribbon laid over them, which would have added subpaths. Swell
+    // rather than Taper Both for the count, because Taper Both reaches zero
+    // and a stamp of no width is dropped rather than drawn empty.
+    QCOMPARE(stampCount(Brushes::outline(spine(200), pen, 14, reading(swell))),
+             stampCount(plain));
+
+    // The brush's own taper and the stroke's profile are different controls
+    // that multiply: asking for both is narrower at the ends than either.
+    Doc::BrushDef hard = pen;
+    hard.taper = 0.5;
+    const QPainterPath brushOnly = Brushes::outline(spine(200), hard, 14);
+    const QPainterPath withBoth = Brushes::outline(spine(200), hard, 14, reading(both));
+    QVERIFY(inkHeightAt(withBoth, 30) < inkHeightAt(brushOnly, 30));
+
+    // And a node says which of the two engines owns its ink: a brush stroke is
+    // never "profiled" in the ribbon sense, however its profile is set, so
+    // Scene::strokeInk hands back one ink and not two.
+    Node n = rect(0, 0, 0, 0);
+    n.name = QStringLiteral("Brushed");
+    n.type = NodeType::Line;
+    n.p1 = QPointF(0, 0);
+    n.p2 = QPointF(200, 0);
+    n.stroke.width = 14;
+    n.stroke.brush = pen.name;
+    const QPainterPath nodePlain = Scene::strokeInk(n, nullptr);
+    QVERIFY(!nodePlain.isEmpty());
+    n.stroke.profile = both.name;
+    QVERIFY2(!Pressure::isProfiled(n), "a brush stroke claimed the ribbon as well");
+    QVERIFY(Pressure::outlineFor(n, n.path()).isEmpty());
+    const QPainterPath nodeTapered = Scene::strokeInk(n, nullptr);
+    QVERIFY2(nodeTapered != nodePlain, "the profile changed nothing about the brush stroke");
+    QVERIFY2(stampCount(nodeTapered) <= stampCount(nodePlain),
+             "the profile added subpaths instead of scaling the brush's own");
+}
+
+void EngineTest::aProfileIsANameAndAnUnresolvedOneIsThePenAgain()
+{
+    // §35.4. The stroke carries a name and the library carries the curve, so
+    // the file carries the name — and a name this build has not got is the
+    // plain pen rather than an error.
+    Editor ed;
+    Node n = rect(0, 0, 120, 60);
+    n.stroke.width = 9;
+    n.stroke.profile = QStringLiteral("Flick");
+    const int id = ed.addNode(n, QStringLiteral("Profiled"));
+    QVERIFY(Pressure::isProfiled(*find(ed.doc(), id)));
+
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.profile, QStringLiteral("Flick"));
+    QVERIFY(Scene::strokeInk(*find(back, id), &back)
+            == Scene::strokeInk(*find(ed.doc(), id), &ed.doc()));
+
+    Node orphan = *find(back, id);
+    orphan.stroke.profile = QStringLiteral("Profile From A Later Build");
+    QVERIFY2(!Pressure::isProfiled(orphan), "an unresolved profile claimed to be one");
+    QVERIFY(Scene::strokeInk(orphan, &back).isEmpty());
+
+    // A stroke with no paint and a stroke with no width have nothing to lay
+    // down, profile or not.
+    Node unpainted = *find(back, id);
+    unpainted.stroke.paint = Paint::none();
+    QVERIFY(!Pressure::isProfiled(unpainted));
+    Node thin = *find(back, id);
+    thin.stroke.width = 0;
+    thin.stroke.hairline = false;
+    QVERIFY(!Pressure::isProfiled(thin));
+    // A hairline *does*, because a hairline is a width (§13.4).
+    Node hair = *find(back, id);
+    hair.stroke.width = 0;
+    hair.stroke.hairline = true;
+    QVERIFY(Pressure::isProfiled(hair));
+
+    // An ordinary stroke writes no profile key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"profile\""),
+             "an ordinary drawing wrote a profile field");
+}
+
+void EngineTest::aSavedProfileRidesInTheDocumentAndOverridesItsPreset()
+{
+    // §G's Pressure panel Save. Until it landed, a profile was only ever a row
+    // in Pressure.cpp's table; now a document carries its own, for exactly the
+    // reason it carries My Brushes — `Stroke::profile` is a name (§35.1).
+    Editor ed;
+    const QStringList builtIn = Pressure::names();
+    QCOMPARE(Pressure::names(&ed.doc()), builtIn); // nothing saved yet
+
+    ed.addProfile(myProfile());
+    QCOMPARE(ed.doc().profiles.size(), 1);
+    const QStringList withMine = Pressure::names(&ed.doc());
+    QCOMPARE(withMine.size(), builtIn.size() + 1);
+    QCOMPARE(withMine.last(), QStringLiteral("My Profile 1"));
+    QVERIFY2(!Pressure::resolve(QStringLiteral("My Profile 1")),
+             "a saved profile leaked into the built-in library");
+    const Pressure::Def *mine = Pressure::resolve(QStringLiteral("My Profile 1"), &ed.doc());
+    QVERIFY(mine);
+    QCOMPARE(mine->samples, myProfile().samples);
+
+    // A stroke that names it is profiled, and only against a document that has
+    // it — which is what makes carrying the list load-bearing rather than tidy.
+    Node n = rect(0, 0, 140, 60);
+    n.stroke.width = 10;
+    n.stroke.profile = QStringLiteral("My Profile 1");
+    const int id = ed.addNode(n, QStringLiteral("Saved profile"));
+    QVERIFY(Pressure::isProfiled(*find(ed.doc(), id), &ed.doc()));
+    QVERIFY2(!Pressure::isProfiled(*find(ed.doc(), id)),
+             "a document profile resolved with no document to resolve it from");
+    const QPainterPath ink = Scene::strokeInk(*find(ed.doc(), id), &ed.doc());
+    QVERIFY(!ink.isEmpty());
+
+    // Saving over a preset's name replaces that row rather than adding a
+    // second one with the same name, and the drawing is then drawn with the
+    // edit — which is the whole mechanism behind dragging a preset's chart.
+    Doc::PressureDef override = myProfile(QStringLiteral("Swell"));
+    override.samples = {1.0, 0.1, 1.0};
+    ed.addProfile(override);
+    QCOMPARE(Pressure::names(&ed.doc()).size(), withMine.size());
+    QCOMPARE(Pressure::names(&ed.doc()).count(QStringLiteral("Swell")), 1);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &ed.doc())->samples,
+             override.samples);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"))->samples,
+             Pressure::builtIn().at(3).samples);
+
+    // Both survive the file, and both are one undo entry each.
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr),
+             qPrintable(error));
+    QCOMPARE(back.profiles.size(), 2);
+    QVERIFY(Pressure::resolve(QStringLiteral("My Profile 1"), &back) != nullptr);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &back)->samples, override.samples);
+    QVERIFY(Scene::strokeInk(*find(back, id), &back) == ink);
+
+    // Delete takes the document's copy away, and the preset of that name comes
+    // back rather than the row vanishing.
+    ed.deleteProfile(QStringLiteral("Swell"));
+    QCOMPARE(Pressure::names(&ed.doc()).count(QStringLiteral("Swell")), 1);
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &ed.doc())->samples,
+             Pressure::builtIn().at(3).samples);
+    ed.undoStack()->undo();
+    QCOMPARE(Pressure::resolve(QStringLiteral("Swell"), &ed.doc())->samples,
+             override.samples);
+
+    // And deleting the one the stroke names leaves the stroke's name alone, so
+    // undoing the delete brings the ink back — the rule a deleted brush
+    // follows, for the same reason (§30.5).
+    ed.deleteProfile(QStringLiteral("My Profile 1"));
+    QCOMPARE(find(ed.doc(), id)->stroke.profile, QStringLiteral("My Profile 1"));
+    QVERIFY(Scene::strokeInk(*find(ed.doc(), id), &ed.doc()).isEmpty());
+    ed.undoStack()->undo();
+    QVERIFY(Scene::strokeInk(*find(ed.doc(), id), &ed.doc()) == ink);
+
+    // Under two samples is not a curve: refused on the way in, and dropped on
+    // the way in from a file rather than read as a flat one nobody asked for.
+    Doc::PressureDef broken;
+    broken.name = QStringLiteral("Stub");
+    broken.samples = {0.5};
+    const int was = ed.doc().profiles.size();
+    ed.addProfile(broken);
+    QCOMPARE(ed.doc().profiles.size(), was);
+}
+
+void EngineTest::tiltWidensAStrokeAndOnlyWhenItIsTurnedOn()
+{
+    // §G's Tilt toggle, which is the one thing in that box that had nothing
+    // behind it. A pen laid over covers more paper, so tilt only ever widens —
+    // and it is a preference because several styluses report a constant tilt,
+    // which would otherwise scale every stroke by a factor nobody asked for.
+    Prefs::Settings s;
+    s.tilt = false;
+    QCOMPARE(Prefs::tiltFactor(s, 0.0), 1.0);
+    QCOMPARE(Prefs::tiltFactor(s, 1.0), 1.0);
+
+    s.tilt = true;
+    QCOMPARE(Prefs::tiltFactor(s, 0.0), 1.0);
+    QVERIFY(Prefs::tiltFactor(s, 0.5) > 1.0);
+    QVERIFY(Prefs::tiltFactor(s, 1.0) > Prefs::tiltFactor(s, 0.5));
+    // Out of range is clamped rather than extrapolated, like the pressure's.
+    QCOMPARE(Prefs::tiltFactor(s, 4.0), Prefs::tiltFactor(s, 1.0));
+    QCOMPARE(Prefs::tiltFactor(s, -4.0), 1.0);
+
+    // Pressure and tilt are two different things a hand does, so they
+    // multiply: a pen pressed hard *and* laid over is wider than either.
+    s.pressure = Prefs::Pressure::PerStroke;
+    const qreal pressed = Prefs::widthFactor(s, 1.0);
+    QVERIFY(pressed * Prefs::tiltFactor(s, 1.0) > pressed);
+
+    // And the preference round-trips, so the panel's toggle is remembered.
+    QStringList fixed;
+    const Prefs::Settings back = Prefs::read(Prefs::write(s), &fixed);
+    QVERIFY(fixed.isEmpty());
+    QVERIFY(back.tilt);
+}
+
+// --------------------------------------------------------- design gallery ---
+// FORMATS §36. A design is a whole object held in a unit box, addressed by name,
+// and the library is ours because the guide names no design.
+
+void EngineTest::everyBuiltInDesignIsArtworkInsideItsOwnUnitBox()
+{
+    const QVector<DesignDef> all = Gallery::builtIn();
+    QVERIFY2(all.size() >= 24, "the library is too thin to fill six folders");
+
+    const QStringList folders = Gallery::folders();
+    QVERIFY(folders.contains(Gallery::myFolder()));
+    QCOMPARE(folders.last(), Gallery::myFolder());
+
+    QSet<QString> names;
+    QSet<QString> used;
+    for (const DesignDef &def : all) {
+        QVERIFY2(!def.name.isEmpty(), "a design with no name cannot be looked up");
+        QVERIFY2(!names.contains(def.name), qPrintable(def.name));
+        names.insert(def.name);
+        QVERIFY2(!def.category.isEmpty(), qPrintable(def.name));
+        QVERIFY2(folders.contains(def.folder), qPrintable(def.folder));
+        // Nothing built in claims to be one of yours: a built-in in My Designs
+        // would sit beside the document's own answering to a name it owns.
+        QVERIFY2(def.folder != Gallery::myFolder(), qPrintable(def.name));
+        used.insert(def.folder);
+
+        // Artwork, inside the unit box, with ink in it. The box is the whole
+        // contract: `nodeFor` turns it into a size on the page, so a design
+        // that overflowed it would arrive bigger than its neighbours.
+        const QRectF bounds = def.node.t.mapRect(def.node.localBounds());
+        QVERIFY2(!bounds.isEmpty(), qPrintable(def.name));
+        QVERIFY2(bounds.left() > -0.02 && bounds.top() > -0.02 && bounds.right() < 1.02
+                         && bounds.bottom() < 1.02,
+                 qPrintable(QStringLiteral("%1 is %2,%3 %4×%5, outside the unit box")
+                                    .arg(def.name)
+                                    .arg(bounds.x())
+                                    .arg(bounds.y())
+                                    .arg(bounds.width())
+                                    .arg(bounds.height())));
+        // And it paints. A design whose pieces were all `Paint::None` would be
+        // a thumbnail of nothing.
+        const Node placed = Gallery::nodeFor(def, QPointF(60, 60), 100);
+        const QImage img = renderNode(placed, QSize(130, 130), 1.0);
+        int inked = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                if (qAlpha(img.pixel(x, y)) > 20)
+                    ++inked;
+            }
+        }
+        QVERIFY2(inked > 200, qPrintable(QStringLiteral("%1 paints %2 pixels")
+                                                 .arg(def.name)
+                                                 .arg(inked)));
+    }
+
+    // Every folder the drop-down offers has something in it — except My
+    // Designs, which starts empty by definition and is in the list so that
+    // there is somewhere to drop an object.
+    for (const QString &folder : folders) {
+        if (folder == Gallery::myFolder())
+            continue;
+        QVERIFY2(used.contains(folder), qPrintable(folder));
+        QVERIFY2(!Gallery::categories(all, folder).isEmpty(), qPrintable(folder));
+    }
+    // g. 52 names exactly one category — "Clipart (like Animals)" — so that one
+    // is the guide's and has to be there.
+    QVERIFY(Gallery::categories(all, QStringLiteral("Clipart"))
+                    .contains(QStringLiteral("Animals")));
+}
+
+void EngineTest::theGalleryIsAFolderOverACategoryAndASearchAcrossBoth()
+{
+    const QVector<DesignDef> all = Gallery::builtIn();
+    const QString clipart = QStringLiteral("Clipart");
+    const QStringList cats = Gallery::categories(all, clipart);
+    QVERIFY(cats.size() >= 2);
+
+    // A folder and a category narrow; neither leaks the other's contents.
+    const QVector<DesignDef> first = Gallery::shown(all, clipart, cats.first());
+    QVERIFY(!first.isEmpty());
+    for (const DesignDef &def : first) {
+        QCOMPARE(def.folder, clipart);
+        QCOMPARE(def.category, cats.first());
+    }
+    QVERIFY(Gallery::shown(all, clipart, cats.first()).size() < all.size());
+    // An empty category means "the whole folder", which is what the panel asks
+    // for while it is working out which category to open on.
+    QCOMPARE(Gallery::shown(all, clipart, QString()).size(),
+             [&] {
+                 int n = 0;
+                 for (const DesignDef &def : all)
+                     n += def.folder == clipart ? 1 : 0;
+                 return n;
+             }());
+
+    // Search crosses the whole library, not the open drawer — the same rule the
+    // Brushes panel's search follows, and for the same reason.
+    const QVector<DesignDef> hits = Gallery::shown(all, clipart, cats.first(),
+                                                   QStringLiteral("shield"));
+    QCOMPARE(hits.size(), 1);
+    QCOMPARE(hits.first().name, QStringLiteral("Shield"));
+    QCOMPARE(hits.first().folder, QStringLiteral("ShapeArt")); // not the open folder
+    // It looks at the category and the folder too, so a folder's name finds its
+    // contents.
+    QVERIFY(Gallery::shown(all, clipart, cats.first(), QStringLiteral("Animals")).size() >= 2);
+    QVERIFY(Gallery::shown(all, clipart, cats.first(), QStringLiteral("Office")).size() >= 2);
+    QVERIFY(Gallery::shown(all, clipart, cats.first(), QStringLiteral("zzz")).isEmpty());
+}
+
+void EngineTest::placingADesignPutsItWhereItWasDroppedAtTheSizeAsked()
+{
+    Editor ed;
+    const DesignDef *def = Gallery::byName(Gallery::builtIn(), QStringLiteral("Shield"));
+    QVERIFY(def);
+
+    const int id = ed.placeDesign(*def, QPointF(300, 220), 120);
+    QVERIFY(id);
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+
+    // Centred on the drop point and the size asked for. Both come off the unit
+    // box, which is the whole reason a design has one.
+    const QRectF box = worldBounds(ed.doc(), id);
+    QVERIFY2(nearly(box.center().x(), 300, 1.0),
+             qPrintable(QStringLiteral("centred at %1").arg(box.center().x())));
+    QVERIFY2(nearly(box.center().y(), 220, 1.0),
+             qPrintable(QStringLiteral("centred at %1").arg(box.center().y())));
+    QVERIFY2(qMax(box.width(), box.height()) <= 120.5,
+             qPrintable(QStringLiteral("%1×%2, asked for 120")
+                                .arg(box.width())
+                                .arg(box.height())));
+
+    // Twice as wide is twice as wide, and the same artwork.
+    ed.setSelection({});
+    const int big = ed.placeDesign(*def, QPointF(300, 220), 240);
+    QVERIFY(big);
+    const QRectF bigBox = worldBounds(ed.doc(), big);
+    QVERIFY(nearly(bigBox.width(), box.width() * 2, 1.0));
+    QCOMPARE(Doc::find(ed.doc(), big)->children.size(),
+             Doc::find(ed.doc(), id)->children.size());
+
+    // One undo entry each, and the design itself is untouched by having been
+    // placed — it is a library, not a stack.
+    QCOMPARE(*Gallery::byName(Gallery::builtIn(), QStringLiteral("Shield")), *def);
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().pages[0].layers[0].children.size(), 1);
+}
+
+void EngineTest::aDesignOfYourOwnIsNormalisedAndRidesInTheDocument()
+{
+    // g. 53. The selection goes into My Designs — normalised into the unit box
+    // on the way in, so something you had scaled up on the page comes back out
+    // of the gallery at the gallery's own size like everything else.
+    Editor ed;
+    Node big = rect(400, 500, 600, 300);
+    big.fill = Paint::solid(QColor(Qt::magenta));
+    const int id = ed.addNode(big, QStringLiteral("Wide"));
+    ed.setSelection({id});
+
+    QVERIFY(ed.addDesignFromSelection(QStringLiteral("My Wide Thing")));
+    QCOMPARE(ed.doc().designs.size(), 1);
+    const DesignDef &mine = ed.doc().designs.first();
+    QCOMPARE(mine.folder, Gallery::myFolder());
+    const QRectF unit = mine.node.t.mapRect(mine.node.localBounds());
+    QVERIFY2(unit.right() <= 1.001 && unit.bottom() <= 1.001 && unit.left() >= -0.001
+                     && unit.top() >= -0.001,
+             qPrintable(QStringLiteral("stored at %1,%2 %3×%4")
+                                .arg(unit.x())
+                                .arg(unit.y())
+                                .arg(unit.width())
+                                .arg(unit.height())));
+    // Uniform, so a 2:1 rectangle is still 2:1 — nothing gets squashed by
+    // being stored.
+    QVERIFY(nearly(unit.width() / unit.height(), 2.0, 0.01));
+
+    // It resolves by name alongside the built-ins, and places like one.
+    QVERIFY(Gallery::resolve(QStringLiteral("My Wide Thing"), &ed.doc()));
+    const int placed = ed.placeDesign(mine, QPointF(100, 100), 80);
+    QVERIFY(placed);
+    QCOMPARE(Doc::find(ed.doc(), placed)->fill.colour.name(),
+             QColor(Qt::magenta).name());
+    QVERIFY(nearly(worldBounds(ed.doc(), placed).width(), 80, 0.5));
+
+    // A blank name and an empty selection are both refused rather than stored.
+    QVERIFY(!ed.addDesignFromSelection(QString()));
+    ed.clearSelection();
+    QVERIFY(!ed.addDesignFromSelection(QStringLiteral("Nothing")));
+    QCOMPARE(ed.doc().designs.size(), 1);
+
+    // Rename: not onto a name anything already answers to, built-in included,
+    // because a design is addressed by name.
+    QVERIFY(!ed.renameDesign(QStringLiteral("My Wide Thing"), QStringLiteral("Shield")));
+    QVERIFY(!ed.renameDesign(QStringLiteral("Shield"), QStringLiteral("Not A Built-In")));
+    QVERIFY(ed.renameDesign(QStringLiteral("My Wide Thing"), QStringLiteral("Renamed")));
+    QCOMPARE(ed.doc().designs.first().name, QStringLiteral("Renamed"));
+    QCOMPARE(ed.doc().designs.first().node.name, QStringLiteral("Renamed"));
+
+    // Through the file, artwork and all — and a design in a file is one of
+    // yours whatever its folder field says.
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(back.designs.size(), 1);
+    QCOMPARE(back.designs.first().name, QStringLiteral("Renamed"));
+    QCOMPARE(back.designs.first().folder, Gallery::myFolder());
+    QCOMPARE(back.designs.first().node.fill.colour.name(), QColor(Qt::magenta).name());
+    QVERIFY(nearly(back.designs.first().node.t.mapRect(
+                           back.designs.first().node.localBounds())
+                           .width(),
+                   unit.width(), 1e-6));
+
+    // Delete, and one undo brings it back.
+    ed.deleteDesign(QStringLiteral("Renamed"));
+    QVERIFY(ed.doc().designs.isEmpty());
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().designs.size(), 1);
+
+    // An ordinary drawing writes no designs key, so every file made before this
+    // section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"designs\""),
+             "an ordinary drawing wrote a designs field");
 }
 
 // ------------------------------------------------------------------ warps ---
@@ -7155,12 +10461,11 @@ void EngineTest::warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid()
     QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"warp\""),
              "an ordinary drawing wrote a warp field");
 
-    // A warp on a group or a picture is dropped on the way in and said, not
-    // half-applied: this build warps what is made of one outline, and a
-    // picture whose frame warped while its photograph stayed rectangular would
-    // be worse than one that did not warp (FORMATS §29.6).
-    QVERIFY(!Doc::warpSupported(NodeType::Group));
-    QVERIFY(!Doc::warpSupported(NodeType::Picture));
+    // A group takes one too, and it is the type the reader used to drop
+    // (FORMATS §§29.6, 29.10). The Editor accepts it, the box it measures is
+    // the children's own union, and the file carries it back unchanged with
+    // nothing said — a warning here would now be a warning about a feature
+    // that works.
     Editor grouped;
     const int a = grouped.addNode(rect(0, 0, 50, 50), QStringLiteral("A"));
     const int b = grouped.addNode(rect(80, 0, 50, 50), QStringLiteral("B"));
@@ -7168,23 +10473,279 @@ void EngineTest::warpsRoundTripAndAnUnwarpableOneIsDroppedAndSaid()
     grouped.groupSelection();
     const int groupId = grouped.selection().value(0);
     QVERIFY(groupId);
-    // Put one there by hand, the way an edited file carries one: the Editor
-    // itself refuses, which is the other half of the same rule.
     grouped.setSelection({groupId});
-    QCOMPARE(grouped.setWarpKind(Doc::Warp::Perspective), 0);
+    QCOMPARE(grouped.setWarpKind(Doc::Warp::Perspective), 1);
+    QCOMPARE(find(grouped.doc(), groupId)->warp.box, QRectF(0, 0, 130, 50));
+    grouped.moveWarpPoint(groupId, 0, QPointF(30, -10));
 
-    Document hand = grouped.doc();
-    Node *g = find(hand, groupId);
-    QVERIFY(g);
-    g->warp.kind = Doc::Warp::Perspective;
-    g->warp.box = QRectF(0, 0, 130, 50);
-    g->warp.pts = {QPointF(0, 0), QPointF(130, 0), QPointF(130, 50), QPointF(0, 50)};
     Document reread;
     warnings.clear();
-    QVERIFY(Jai::read(Jai::write(hand, {}), &reread, nullptr, &error, &warnings));
-    QCOMPARE(find(reread, groupId)->warp.kind, Doc::Warp::None);
-    QVERIFY2(warnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warp on a group")),
-             qPrintable(warnings.join(QStringLiteral(" | "))));
+    QVERIFY(Jai::read(Jai::write(grouped.doc(), {}), &reread, nullptr, &error, &warnings));
+    QCOMPARE(find(reread, groupId)->warp, find(grouped.doc(), groupId)->warp);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+
+    // And a picture, the other type that used to be refused: its *pixels* go
+    // through the mapping with its frame (§29.11), so there is nothing left
+    // for the reader to protect anyone from.
+    Editor photo;
+    Document withPic = Document::blank();
+    QImage src(8, 8, QImage::Format_ARGB32);
+    src.fill(Qt::blue);
+    Node pn;
+    pn.id = withPic.takeId();
+    pn.type = NodeType::Picture;
+    pn.w = 80;
+    pn.h = 60;
+    pn.pic.pixelSize = src.size();
+    pn.pic.asset = Raster::storeImage(&withPic, src);
+    withPic.pages[0].layers[0].children.push_back(pn);
+    photo.reset(withPic);
+    photo.setSelection({pn.id});
+    QCOMPARE(photo.setWarpKind(Doc::Warp::Rotate), 1);
+    photo.setWarpRotation(0, 40, 0);
+
+    Document picBack;
+    warnings.clear();
+    QVERIFY(Jai::read(Jai::write(photo.doc(), {}), &picBack, nullptr, &error, &warnings));
+    QCOMPARE(find(picBack, pn.id)->warp, find(photo.doc(), pn.id)->warp);
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+
+    // Convert Warp to Curves is the one command those two are still outside,
+    // and for a reason about curves rather than warps: there is no single
+    // `cmds` list a group or a photograph could become (§29.12). It skips them
+    // and leaves the warp live, which is what a warp is anyway.
+    grouped.setSelection({groupId});
+    QCOMPARE(grouped.bakeWarp(), 0);
+    QVERIFY(Doc::warpActive(find(grouped.doc(), groupId)->warp));
+    photo.setSelection({pn.id});
+    QCOMPARE(photo.bakeWarp(), 0);
+    QVERIFY(Doc::warpActive(find(photo.doc(), pn.id)->warp));
+}
+
+void EngineTest::aGroupsWarpReachesEveryChildAndNests()
+{
+    // FORMATS §29.10. A group has no outline of its own, so its warp is
+    // carried down to each child conjugated by that child's transform — and
+    // the whole of this case is that every consumer of an outline sees it.
+    Editor ed;
+    const int a = ed.addNode(rect(0, 0, 100, 100), QStringLiteral("A"));
+    const int b = ed.addNode(rect(100, 0, 100, 100), QStringLiteral("B"));
+    ed.setSelection({a, b});
+    ed.groupSelection();
+    const int g = ed.selection().value(0);
+    QVERIFY(g);
+
+    // A free perspective that pulls the top-left corner right and up. The
+    // children do not change at all: a warp is a field, not a bake, and that
+    // is as true of a group's as of a rectangle's.
+    const QByteArray childrenBefore = Jai::write(ed.doc(), {});
+    ed.setSelection({g});
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Perspective), 1);
+    QCOMPARE(find(ed.doc(), g)->warp.box, QRectF(0, 0, 200, 100));
+    QVERIFY(ed.moveWarpPoint(g, 0, QPointF(60, -40)));
+    for (int id : {a, b}) {
+        const Node *child = find(ed.doc(), id);
+        QCOMPARE(child->warp.kind, Doc::Warp::None);
+        QCOMPARE(child->w, 100.0);
+    }
+    QCOMPARE(ed.setWarpKind(Doc::Warp::None), 1);
+    QCOMPARE(Jai::write(ed.doc(), {}), childrenBefore);
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Perspective), 1);
+    QVERIFY(ed.moveWarpPoint(g, 0, QPointF(60, -40)));
+
+    // Bounds: the group reports where the mapping put its children, so a
+    // selection frame drawn from it lands on the artwork. The dragged corner
+    // is above the box the children make, and the box has to follow it.
+    const QRectF box = Doc::worldBounds(ed.doc(), g);
+    QVERIFY2(box.top() < -30, qPrintable(QStringLiteral("group bounds ignored the warp: %1")
+                                                 .arg(box.top())));
+
+    // The chain itself, which is what the renderer and the hit test ask: it is
+    // in the *child's* own space, so the child's top-left — its own (0,0) —
+    // comes out where the group's corner was dragged to.
+    const Doc::WarpChain chain = Doc::warpChainFor(ed.doc(), a);
+    QVERIFY(!chain.isEmpty());
+    QVERIFY2(nearly(chain.map(QPointF(0, 0)), QPointF(60, -40), 0.01),
+             qPrintable(QStringLiteral("%1,%2").arg(chain.map(QPointF(0, 0)).x())
+                                .arg(chain.map(QPointF(0, 0)).y())));
+    // And B, which sits 100 to the right in the group's space, is mapped by
+    // the same field without knowing anything about it: its own (0,0) is the
+    // group's (100,0), and a perspective leaves the top edge straight, so it
+    // lands a measurable way above the line it was on.
+    const Doc::WarpChain far = Doc::warpChainFor(ed.doc(), b);
+    QVERIFY2(far.map(QPointF(0, 0)).y() < -10,
+             "the second child was left behind by the group's warp");
+
+    // Hit-testing: the corner the warp emptied is no longer the group, and the
+    // place it was dragged to is. Both go through the same chain the paint
+    // does, which is the property that cannot be got by drawing alone.
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(5, 5), 2, 1), 0);
+    QCOMPARE(Scene::hitTest(ed.doc(), QPointF(62, -36), 2, 1), g);
+    // Entering the group resolves to the child that is actually drawn there.
+    QCOMPARE(Scene::hitTestInGroup(ed.doc(), g, QPointF(62, -36), 2, 1), a);
+
+    // Nesting is one more level and not a special case: an inner group with a
+    // warp of its own composes with the outer one, and the inner child feels
+    // both. The identity check is the useful one — an inner warp that is the
+    // identity must leave the outer one's answer exactly alone, which is what
+    // proves the two are composed rather than one replacing the other.
+    const int c = ed.addNode(rect(0, 200, 100, 100), QStringLiteral("C"));
+    ed.setSelection({g, c});
+    ed.groupSelection();
+    const int outer = ed.selection().value(0);
+    QVERIFY(outer && outer != g);
+    const QPointF composedBefore = Doc::warpChainFor(ed.doc(), a).map(QPointF(0, 0));
+    QCOMPARE(ed.setWarpKind(Doc::Warp::Mesh), 1); // the lattice: the identity
+    const Doc::WarpChain nested = Doc::warpChainFor(ed.doc(), a);
+    QCOMPARE(nested.levels.size(), 2);
+    QVERIFY2(nearly(nested.map(QPointF(0, 0)), composedBefore, 1e-6),
+             qPrintable(QStringLiteral("an identity envelope above a warped group moved the "
+                                       "artwork: %1,%2 not %3,%4")
+                                .arg(nested.map(QPointF(0, 0)).x())
+                                .arg(nested.map(QPointF(0, 0)).y())
+                                .arg(composedBefore.x())
+                                .arg(composedBefore.y())));
+
+    // Now bend the outer one, and the inner warp is still underneath it.
+    QCOMPARE(ed.applyWarpPreset(QStringLiteral("Arch")), 1);
+    QVERIFY2(!nearly(Doc::warpChainFor(ed.doc(), a).map(QPointF(50, 50)),
+                     nested.map(QPointF(50, 50)), 0.5),
+             "the outer envelope did not reach the grandchild");
+
+    // The SVG writer: a `<g>` cannot carry a projective transform either, so
+    // what comes out is the children already mapped. A `<rect>` anywhere in
+    // the file would be a rectangle written in a place the warp took it away
+    // from — which is the same claim §H's own box makes for a shape, asked of
+    // a group (§29.10).
+    QStringList svgWarnings;
+    const QByteArray svg = Svg::write(ed.doc(), &svgWarnings);
+    QVERIFY2(!svg.contains("<rect"), svg.left(600).constData());
+    QVERIFY(svg.contains("<path"));
+}
+
+void EngineTest::aWarpedPicturesPixelsGoThroughTheMappingToo()
+{
+    // FORMATS §29.11, and the reason a picture used to be refused a warp: a
+    // frame that warped while the photograph inside it stayed rectangular
+    // would be worse than one that did not warp at all.
+    Document d = Document::blank();
+    QImage src(32, 32, QImage::Format_ARGB32);
+    src.fill(Qt::black);
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 100;
+    n.h = 100;
+    n.t = Geom::translate(20, 20);
+    n.pic.pixelSize = src.size();
+    n.pic.asset = Raster::storeImage(&d, src);
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    const auto black = [](const Document &doc, QPointF at) {
+        Raster::clearCache();
+        QImage img(200, 200, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        Scene::paintArtwork(&p, doc, QTransform());
+        p.end();
+        return qGray(img.pixel(int(at.x()), int(at.y()))) < 128;
+    };
+
+    // Unwarped, the frame is full of pixels and nothing is outside it.
+    QVERIFY(black(d, QPointF(70, 70)));
+    QVERIFY(!black(d, QPointF(10, 10)));
+
+    // An envelope that lifts the top edge. The pixels have to leave the frame
+    // with it: the point the arch pulled the image up to is now inked, and the
+    // corner it pulled it away from is not.
+    Node &pic = d.pages[0].layers[0].children[0];
+    pic.warp.kind = Doc::Warp::Mesh;
+    pic.warp.box = QRectF(0, 0, 100, 100);
+    pic.warp.pts = Doc::meshPreset(QStringLiteral("Arch"), pic.warp.box);
+    pic.warp.preset = QStringLiteral("Arch");
+    QVERIFY(Doc::warpActive(pic.warp));
+    QVERIFY2(black(d, QPointF(70, 10)),
+             "an arched picture left its pixels behind in the frame");
+
+    // A perspective is the other half of the same claim, and it is the one
+    // that goes through a single projective transform rather than cell by
+    // cell — so it is worth asking separately that it arrives.
+    pic.warp = Doc::Warp();
+    pic.warp.kind = Doc::Warp::Perspective;
+    pic.warp.box = QRectF(0, 0, 100, 100);
+    pic.warp.pts = {QPointF(0, -60), QPointF(100, 0), QPointF(100, 100), QPointF(0, 100)};
+    Doc::WarpChain only;
+    only = only.with(pic.warp);
+    QTransform one;
+    QVERIFY2(Doc::warpChainTransform(only, &one),
+             "a perspective chain should be one matrix, not a mesh");
+    QVERIFY(black(d, QPointF(25, 5)));
+
+    // The frame follows the pixels, because both are the same mapping: the
+    // outline is where hit-testing and the selection frame read it from.
+    QCOMPARE(Scene::hitTest(d, QPointF(25, 5), 2, 1), n.id);
+
+    // Neither exporter can say "warp" at all, so both write the *result* and
+    // say so rather than writing a photograph that stayed rectangular inside a
+    // frame that did not. SVG gets one `<image>` at the **warped** bounds —
+    // the frame is 100 tall and the warp lifts a corner 60 above it, so a
+    // height of 100 would be the unwarped frame getting out.
+    QStringList svgWarnings;
+    const QByteArray svg = Svg::write(d, &svgWarnings);
+    QVERIFY(svg.contains("<image"));
+    QVERIFY2(svg.contains("height=\"160\""), svg.left(400).constData());
+    QVERIFY2(svgWarnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warped picture")),
+             qPrintable(svgWarnings.join(QStringLiteral(" | "))));
+
+    // And the EPS, which has the same gap for the same reason — `concat` is
+    // affine. Its image goes in at the warped bounds too, so the translate
+    // that puts it there is in the file.
+    QStringList epsWarnings;
+    const QByteArray eps = Eps::write(d, QRectF(), &epsWarnings);
+    QVERIFY(eps.contains("image"));
+    QVERIFY2(epsWarnings.join(QStringLiteral(" | ")).contains(QStringLiteral("warped picture")),
+             qPrintable(epsWarnings.join(QStringLiteral(" | "))));
+}
+
+void EngineTest::aWarpedLineIsInkedWhereTheWarpPutIt()
+{
+    // A line is the one type the renderer had a shortcut for — two points and
+    // `drawLine` — and the shortcut went round the warp: the bounds, the hit
+    // test and the exporters all read `path()` and saw the warped segment
+    // while the pen drew the unwarped one.
+    Document d = Document::blank();
+    Node line;
+    line.id = d.takeId();
+    line.type = NodeType::Line;
+    line.p1 = QPointF(0, 0);
+    line.p2 = QPointF(100, 0);
+    line.t = Geom::translate(50, 100);
+    line.stroke.width = 6;
+    line.stroke.paint = Paint::solid(Qt::black);
+    line.fill = Paint::none();
+    line.warp.kind = Doc::Warp::Perspective;
+    line.warp.box = QRectF(0, -3, 100, 6);
+    // The whole segment slid 60 down: nothing of it is left on its own row.
+    line.warp.pts = {QPointF(0, 57), QPointF(100, 57), QPointF(100, 63), QPointF(0, 63)};
+    d.pages[0].layers[0].children.push_back(line);
+
+    QImage img(200, 200, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    Scene::paintArtwork(&p, d, QTransform());
+    p.end();
+
+    const auto inkedRow = [&img](int y) {
+        for (int x = 0; x < img.width(); ++x) {
+            if (qGray(img.pixel(x, y)) < 128)
+                return true;
+        }
+        return false;
+    };
+    QVERIFY2(inkedRow(160), "a warped line was not drawn where the warp put it");
+    QVERIFY2(!inkedRow(100), "a warped line was still drawn on its unwarped row");
 }
 
 // -------------------------------------------------------------- animation ---
@@ -7293,6 +10854,178 @@ void EngineTest::tweenOffSnapsTheWholeObject()
     const Node mid = Anim::blend(a, b, 0.5);
     QCOMPARE(mid.t, a.t);
     QCOMPARE(mid.opacity, a.opacity);
+}
+
+void EngineTest::anObjectKeyedMidSegmentDetoursThroughItsOwnPose()
+{
+    // The gap §I stayed open for: a key at a time no keyframe sits on
+    // (FORMATS §21.11). Two keyframes 400ms apart carry one object from x=0 to
+    // x=400; a key at 100ms sends it up and out of the way on the way there.
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].duration = 400;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    Node plain = rect(0, 0, 20, 20); // the control: no keys, same segment
+    plain.id = d.takeId();
+    d.pages[0].layers[0].children << ball << plain;
+
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.layers[0].children[0].t = Geom::translate(400, 0);
+    second.layers[0].children[1].t = Geom::translate(400, 0);
+    d.pages << second;
+
+    // Without the key, both objects are a quarter of the way along at 100ms.
+    const auto at = [&](int ms, int which) {
+        return Geom::decompose(Anim::frameAt(d, ms).layers[0].children[which].t).translate;
+    };
+    QVERIFY(nearly(at(100, 0), QPointF(100, 0)));
+    QVERIFY(nearly(at(100, 1), QPointF(100, 0)));
+
+    Doc::ObjectKey k = ball.keyAt(100);
+    k.t = Geom::translate(50, -200);
+    d.pages[0].layers[0].children[0].keys << k;
+
+    // On the key, exactly the keyed pose — not the straight line's answer.
+    QVERIFY(nearly(at(100, 0), QPointF(50, -200)));
+    // Before it, on the way *to* the key: a quarter of the first sub-segment
+    // is 25ms of 100, so a linear ramp is a quarter of the way to the key.
+    QVERIFY(nearly(at(25, 0), QPointF(12.5, -50)));
+    // After it, on the way from the key to the next keyframe — above the line
+    // the unkeyed object is still travelling along.
+    const QPointF keyed = at(250, 0);
+    QVERIFY2(keyed.y() < -50, qPrintable(QString::number(keyed.y())));
+    QVERIFY(nearly(at(250, 1), QPointF(250, 0)));
+    // And both land on the next keyframe's pose.
+    QVERIFY(nearly(at(399, 0).x(), 400, 2));
+    QVERIFY(nearly(at(399, 0).y(), 0, 2));
+
+    // The key holds the sub-segment's easing, not the keyframe's: easing
+    // belongs to the segment that leaves the pose it is stored on (§21.4).
+    d.pages[0].layers[0].children[0].keys[0].easing.insert(
+            QStringLiteral("Position"), Easing::fromPreset(QStringLiteral("Ease In")));
+    const qreal eased = at(250, 0).x();
+    d.pages[0].layers[0].children[0].keys[0].easing.clear();
+    const qreal linear = at(250, 0).x();
+    QVERIFY2(eased < linear, qPrintable(QStringLiteral("%1 vs %2").arg(eased).arg(linear)));
+
+    // Tween off still snaps the whole object, keys and all: the per-object
+    // toggle is above the per-object keys, not beside them.
+    d.pages[0].layers[0].children[0].tween = false;
+    QVERIFY(nearly(at(100, 0), QPointF(0, 0)));
+}
+
+void EngineTest::anObjectKeyIsOneUndoEntryAndRefusesTheKeyframesOwnTimes()
+{
+    Editor ed;
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].duration = 400;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    d.pages[0].layers[0].children << ball;
+    ed.reset(d, QString());
+    ed.setSelection({ball.id});
+
+    // 0 is the keyframe and 400 is the next one. A key at either would be the
+    // keyframe disagreeing with itself, so both are refused rather than
+    // clamped onto a pose that already exists.
+    QCOMPARE(ed.keySelection(0), 0);
+    QCOMPARE(ed.keySelection(400), 0);
+    QCOMPARE(ed.keySelection(4000), 0);
+    QVERIFY(ed.selectionKeyTimes().isEmpty());
+
+    QCOMPARE(ed.keySelection(100), 1);
+    QCOMPARE(ed.selectionKeyTimes(), QVector<int>{100});
+    // Keying the same time again replaces rather than stacking two poses at
+    // one moment.
+    QCOMPARE(ed.keySelection(100), 1);
+    QCOMPARE(ed.selectionKeyTimes().size(), 1);
+
+    ed.undoStack()->undo();
+    ed.undoStack()->undo();
+    QVERIFY(ed.selectionKeyTimes().isEmpty());
+    ed.undoStack()->redo();
+    QCOMPARE(ed.selectionKeyTimes(), QVector<int>{100});
+
+    QCOMPARE(ed.unkeySelection(300), 0); // nothing there
+    QCOMPARE(ed.unkeySelection(100), 1);
+    QVERIFY(ed.selectionKeyTimes().isEmpty());
+
+    // The pose a key records is the object's own, so a key taken after a move
+    // holds where the object went.
+    ed.nudgeSelection(Geom::translate(0, -90), QStringLiteral("Move"));
+    QCOMPARE(ed.keySelection(200), 1);
+    const Node *n = ed.doc().pages.at(0).layers.at(0).children.constFirst().id == ball.id
+            ? &ed.doc().pages.at(0).layers.at(0).children.constFirst()
+            : nullptr;
+    QVERIFY(n);
+    QCOMPARE(n->keys.size(), 1);
+    QVERIFY(nearly(Geom::decompose(n->keys.at(0).t).translate, QPointF(0, -90)));
+}
+
+void EngineTest::aKeyedObjectsPoseIsSampledIntoTheExport()
+{
+    // A key at 180ms with a 40ms sample grid falls between two frames. The
+    // export samples the keys as well as the grid, or the pose that was keyed
+    // is in the preview and not in the file.
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].width = 100;
+    d.pages[0].height = 100;
+    d.pages[0].duration = 400;
+    Node ball = rect(0, 0, 20, 20);
+    ball.id = d.takeId();
+    ball.fill = Paint::solid(Qt::black);
+    ball.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << ball;
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.duration = 40;
+    second.layers[0].children[0].t = Geom::translate(80, 0);
+    d.pages << second;
+
+    const QVector<int> plain = Anim::sampleTimes(d, 0, 25);
+    QCOMPARE(plain.size(), 10); // 400ms at 40ms a sample
+    QVERIFY(!plain.contains(180));
+
+    Doc::ObjectKey k = ball.keyAt(180);
+    k.t = Geom::translate(0, 60);
+    d.pages[0].layers[0].children[0].keys << k;
+    const QVector<int> keyed = Anim::sampleTimes(d, 0, 25);
+    QCOMPARE(keyed.size(), 11);
+    QVERIFY(keyed.contains(180));
+
+    AnimExport::Options o;
+    o.fps = 25;
+    const AnimExport::Rendered r = AnimExport::render(d, o);
+    QCOMPARE(r.images.size(), 12); // 11 samples of the segment + the last key
+    int total = 0;
+    for (int ms : r.ms)
+        total += ms;
+    QCOMPARE(total, 440); // the frame durations still add up to the animation
+
+    // The keyed frame is the one with the object low on the canvas, which no
+    // frame of the straight line between the two keyframes would be.
+    const auto inkCentreY = [](const QImage &img) {
+        qreal sum = 0;
+        int n = 0;
+        for (int x = 0; x < img.width(); ++x) {
+            for (int y = 0; y < img.height(); ++y) {
+                if (qGray(img.pixel(x, y)) < 128) {
+                    sum += y;
+                    ++n;
+                }
+            }
+        }
+        return n ? sum / n : -1.0;
+    };
+    const int which = keyed.indexOf(180);
+    QVERIFY(which > 0);
+    QVERIFY2(inkCentreY(r.images.at(which)) > 60,
+             "the keyed pose is not in the exported frames");
+    QVERIFY(inkCentreY(r.images.at(0)) < 20);
 }
 
 void EngineTest::theClockWalksTheFramesOwnDurations()
@@ -7590,6 +11323,191 @@ void EngineTest::aKeyframeExportHasTheTweeningInIt()
     QVERIFY(inkCentre(r.images.last()) > inkCentre(r.images.at(2)));
 }
 
+void EngineTest::aVideoFrameGridCarriesTheRoundingErrorForward()
+{
+    // 25ms frames at 25fps: 0.625 of an output frame each. Rounded on their
+    // own every one is either a whole frame — 60% long — or nothing at all,
+    // which is a video of no length. The error carries, exactly as the GIF's
+    // centisecond delays do.
+    QVector<int> ms;
+    for (int i = 0; i < 8; ++i)
+        ms.push_back(25);
+    const QVector<int> grid = AnimExport::videoGrid(ms, 25);
+    QCOMPARE(grid.size(), 5); // 200ms at 25fps
+    // Five slots cannot show eight frames, so three are skipped — and which
+    // three is the carry's answer rather than a rounding of each in isolation.
+    QCOMPARE(grid, QVector<int>({0, 2, 3, 5, 7}));
+
+    // A frame held for a while is several output frames of the same picture.
+    QCOMPARE(AnimExport::videoGrid({1000}, 25).size(), 25);
+    QCOMPARE(AnimExport::videoGrid({1000}, 25).first(), 0);
+    QCOMPARE(AnimExport::videoGrid({1000}, 25).last(), 0);
+
+    // A whole animation shorter than one output frame is still one frame of
+    // video rather than an empty file.
+    QCOMPARE(AnimExport::videoGrid({10}, 25).size(), 1);
+    QVERIFY(AnimExport::videoGrid({}, 25).isEmpty());
+
+    // The length is right whatever the frame rate: 60 frames of 40ms is 2.4s.
+    QVector<int> sixty;
+    for (int i = 0; i < 60; ++i)
+        sixty.push_back(40);
+    QCOMPARE(AnimExport::videoGrid(sixty, 25).size(), 60);
+    QCOMPARE(AnimExport::videoGrid(sixty, 30).size(), 72);
+    QCOMPARE(AnimExport::videoGrid(sixty, 50).size(), 120);
+}
+
+namespace {
+
+/** What ffprobe says @a path's duration is, in ms, or -1. The point of asking
+ *  something that is not us is the same as reading our own GIF back with Qt's
+ *  decoder: a file we both wrote and measured proves nothing. */
+int probedDurationMs(const QString &path)
+{
+    const QString probe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    if (probe.isEmpty())
+        return -1;
+    QProcess p;
+    p.start(probe,
+            {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-show_entries"),
+             QStringLiteral("format=duration"), QStringLiteral("-of"),
+             QStringLiteral("default=nw=1:nk=1"), path});
+    if (!p.waitForFinished(30000))
+        return -1;
+    bool ok = false;
+    const qreal seconds = QString::fromLocal8Bit(p.readAllStandardOutput()).trimmed().toDouble(&ok);
+    return ok ? qRound(seconds * 1000) : -1;
+}
+
+/** The codec of @a path's only video stream, or an empty string. */
+QString probedCodec(const QString &path)
+{
+    const QString probe = QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+    if (probe.isEmpty())
+        return QString();
+    QProcess p;
+    p.start(probe,
+            {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-select_streams"),
+             QStringLiteral("v:0"), QStringLiteral("-show_entries"),
+             QStringLiteral("stream=codec_name"), QStringLiteral("-of"),
+             QStringLiteral("default=nw=1:nk=1"), path});
+    if (!p.waitForFinished(30000))
+        return QString();
+    return QString::fromLocal8Bit(p.readAllStandardOutput()).trimmed();
+}
+
+} // namespace
+
+void EngineTest::aSixtyFrameStopframeAnimationEncodesToTheLengthItClaims()
+{
+    // §I's acceptance: a 60-frame stopframe animation exports to GIF and to
+    // MP4, and both come out the length the frames add up to.
+    Document d = Document::blank();
+    d.mode = Mode::Stopframe;
+    d.pages[0].width = 64;
+    d.pages[0].height = 48;
+    d.pages[0].duration = 40;
+    Node dot = rect(0, 0, 8, 8);
+    dot.id = d.takeId();
+    dot.fill = Paint::solid(Qt::black);
+    dot.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << dot;
+    for (int i = 1; i < 60; ++i) {
+        Page p = d.pages[0];
+        p.id = d.takeId();
+        // One object per frame, walking across the canvas: a stopframe
+        // animation is 60 drawings and not one tween.
+        p.layers[0].children[0].t = Geom::translate(i * 0.9, 0);
+        d.pages << p;
+    }
+    QCOMPARE(Anim::frameCount(d), 60);
+    QCOMPARE(Anim::totalDuration(d), 2400);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AnimExport::Options o;
+    o.fps = 25;
+
+    const AnimExport::Result gif = AnimExport::gif(dir.filePath(QStringLiteral("walk.gif")), d, o);
+    QVERIFY2(gif.ok, qPrintable(gif.error));
+    QCOMPARE(gif.frames, 60);
+    QImageReader reader(dir.filePath(QStringLiteral("walk.gif")));
+    QCOMPARE(reader.imageCount(), 60);
+    int gifMs = 0;
+    for (int i = 0; i < 60; ++i) {
+        QVERIFY(!reader.read().isNull());
+        gifMs += reader.nextImageDelay();
+    }
+    QCOMPARE(gifMs, 2400); // the delays Qt reads back add up to the animation
+
+    if (AnimExport::encoder().isEmpty())
+        QSKIP("no ffmpeg on this machine; the frame grid above is what the video is made of");
+    const QString mp4 = dir.filePath(QStringLiteral("walk.mp4"));
+    const AnimExport::Result video = AnimExport::video(mp4, d, o);
+    QVERIFY2(video.ok, qPrintable(video.error));
+    QCOMPARE(video.frames, 60); // 2400ms at 25fps
+    QCOMPARE(probedCodec(mp4), QStringLiteral("h264"));
+    const int probed = probedDurationMs(mp4);
+    QVERIFY2(probed > 0, "ffprobe could not measure the file we wrote");
+    // Within one output frame of the 2400ms the frames add up to.
+    QVERIFY2(qAbs(probed - 2400) <= 40,
+             qPrintable(QStringLiteral("%1 ms, wanted 2400").arg(probed)));
+}
+
+void EngineTest::aTenSecondKeyframeAnimationEncodesToMp4AndWebm()
+{
+    // The other half of §I's acceptance: ten seconds of keyframe animation,
+    // tweened, to both containers. The page is even-sized so neither codec has
+    // to be padded, which the odd-size case warns about separately.
+    Document d = Document::blank();
+    d.mode = Mode::Keyframe;
+    d.pages[0].width = 80;
+    d.pages[0].height = 60;
+    d.pages[0].duration = 5000;
+    Node ball = rect(0, 0, 16, 16);
+    ball.id = d.takeId();
+    ball.fill = Paint::solid(Qt::black);
+    ball.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << ball;
+    Page second = d.pages[0];
+    second.id = d.takeId();
+    second.duration = 5000;
+    second.layers[0].children[0].t = Geom::translate(60, 40);
+    d.pages << second;
+    QCOMPARE(Anim::totalDuration(d), 10000);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AnimExport::Options o;
+    o.fps = 25;
+
+    if (AnimExport::encoder().isEmpty())
+        QSKIP("no ffmpeg on this machine");
+    for (const char *suffix : {"mp4", "webm"}) {
+        const AnimExport::VideoPreset &preset =
+                AnimExport::videoPresets().at(QLatin1String(suffix) == QLatin1String("mp4") ? 0 : 2);
+        QCOMPARE(preset.suffix, QString::fromLatin1(suffix));
+        o.preset = preset.name;
+        const QString path = dir.filePath(QStringLiteral("ball.%1").arg(suffix));
+        const AnimExport::Result r = AnimExport::video(path, d, o);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(r.warnings.isEmpty());
+        QCOMPARE(r.frameSize, QSize(80, 60));
+        QCOMPARE(probedCodec(path), QLatin1String(suffix) == QLatin1String("mp4")
+                                            ? QStringLiteral("h264")
+                                            : QStringLiteral("vp9"));
+        const int probed = probedDurationMs(path);
+        QVERIFY2(probed > 0, "ffprobe could not measure the file we wrote");
+        QVERIFY2(qAbs(probed - 10000) <= 80,
+                 qPrintable(QStringLiteral("%1: %2 ms, wanted 10000").arg(suffix).arg(probed)));
+    }
+
+    // An unknown preset is the first one rather than an error — the same rule
+    // the easing presets follow.
+    QCOMPARE(AnimExport::videoPreset(QStringLiteral("Betamax")).name,
+             AnimExport::videoPresets().first().name);
+}
+
 void EngineTest::slideCamerasSnapToTheRatioAndRevealInSteps()
 {
     // A camera grows its short side, so nothing the user framed falls outside.
@@ -7657,6 +11575,142 @@ void EngineTest::aCutIsInstantAndAPanAndZoomInterpolates()
     QCOMPARE(sum, Anim::presentationDuration(d));
 }
 
+void EngineTest::aPresetLayoutIsAPresentationWithItsSlidesAlreadyAimed()
+{
+    // g. 169's first way to start a presentation: a preset page layout, which
+    // is "a page array of already created but empty slides". Both aspect ratios
+    // and all three array shapes, because the entries are generated from one
+    // table and a layout that came out at the wrong ratio would be silent.
+    int layouts = 0;
+    for (const Templates::Entry &e : Templates::builtIns()) {
+        if (!e.category.startsWith(QStringLiteral("Presentations")))
+            continue;
+        ++layouts;
+        const QString ratio = e.category.endsWith(QStringLiteral("16:9"))
+                ? QStringLiteral("16:9")
+                : QStringLiteral("4:3");
+        Document d;
+        QString error;
+        QVERIFY2(Templates::document(e, &d, &error), qPrintable(error));
+        QCOMPARE(d.mode, Mode::Presentation);
+        QCOMPARE(d.slideRatio, ratio);
+        QVERIFY2(d.slides.size() >= 3, qPrintable(e.name));
+        QCOMPARE(d.pages.size(), 1);
+
+        const Page &p = d.pages.at(0);
+        for (const Slide &s : d.slides) {
+            // Every camera is at the document's ratio, is over the one page the
+            // whole mode is about, and is inside it — a slide aimed off the
+            // page is a slide with nothing to film.
+            QCOMPARE(s.page, p.id);
+            QVERIFY2(nearly(s.camera.width() / s.camera.height(), Anim::ratioValue(ratio), 1e-6),
+                     qPrintable(QStringLiteral("%1: %2").arg(e.name).arg(s.camera.width()
+                                                                        / s.camera.height())));
+            QVERIFY2(p.rect().contains(s.camera), qPrintable(e.name));
+            QVERIFY(!s.name.isEmpty());
+        }
+        // No two slides overlap, which is what makes the array an array rather
+        // than five cameras on the same spot.
+        for (int i = 0; i < d.slides.size(); ++i) {
+            for (int j = i + 1; j < d.slides.size(); ++j) {
+                QVERIFY2(!d.slides.at(i).camera.intersects(d.slides.at(j).camera),
+                         qPrintable(e.name));
+            }
+        }
+        // And there is nothing to delete: the slides are empty, which is the
+        // point — you design inside them (g. 170).
+        QCOMPARE(p.layers.size(), 1);
+        QVERIFY(p.layers.at(0).children.isEmpty());
+    }
+    QCOMPARE(layouts, 6); // three shapes at each of the two ratios
+}
+
+void EngineTest::aFiveSlidePresentationPlaysAndExportsToVideo()
+{
+    // §I's third acceptance: five slides, transitions, a layer-by-layer reveal,
+    // and out to video.
+    Document d = Document::blank();
+    d.mode = Mode::Presentation;
+    d.pages[0].width = 1000;
+    d.pages[0].height = 240;
+    // Two layers, so the layer-by-layer reveal has something to reveal.
+    Layer second;
+    second.id = d.takeId();
+    second.name = QStringLiteral("Over");
+    d.pages[0].layers << second;
+    for (int i = 0; i < 5; ++i) {
+        for (int l = 0; l < 2; ++l) {
+            Node n = rect(0, 0, 40, 40);
+            n.id = d.takeId();
+            n.t = Geom::translate(i * 200 + 40 + l * 50, 60 + l * 40);
+            n.fill = Paint::solid(l == 0 ? Qt::black : Qt::darkGray);
+            n.stroke.paint = Paint::none();
+            d.pages[0].layers[l].children << n;
+        }
+    }
+    const int page = d.pages[0].id;
+    const char *transitions[5] = {"Cut", "Pan", "Pan + Zoom", "Fade", "Pan + Zoom"};
+    for (int i = 0; i < 5; ++i) {
+        Slide s;
+        s.id = d.takeId();
+        s.name = QStringLiteral("Slide %1").arg(i + 1);
+        s.page = page;
+        s.camera = Anim::snapToRatio(QRectF(i * 200, 20, 200, 200), d.slideRatio);
+        s.transition = QString::fromLatin1(transitions[i]);
+        s.transitionMs = 400;
+        s.holdMs = 600;
+        // The middle slide reveals its two layers one at a time.
+        s.reveal = i == 2 ? QStringLiteral("Layer by layer") : QStringLiteral("All at once");
+        d.slides << s;
+    }
+
+    // The clock: four transitions played — the first slide's Cut is the one
+    // nothing transitions *into*, so its 400ms is never spent — five holds, and
+    // the revealing slide held once per step, which makes six.
+    QCOMPARE(Anim::revealSteps(d, d.slides.at(2)), 2);
+    QCOMPARE(Anim::revealSteps(d, d.slides.at(0)), 1);
+    QCOMPARE(Anim::presentationDuration(d), 4 * 400 + 6 * 600);
+
+    // Playback: every slide is reached, the reveal holds back the upper layer
+    // on its first step, and a transition moves the camera between the two it
+    // is between.
+    QSet<int> seen;
+    for (int ms = 0; ms < Anim::presentationDuration(d); ms += 10)
+        seen.insert(Anim::shotAt(d, ms).slide);
+    QCOMPARE(seen.size(), 5);
+    const Anim::Shot revealing = Anim::shotAt(d, 2100); // slide 3's first step
+    QCOMPARE(revealing.slide, 2);
+    QCOMPARE(revealing.revealStep, 0);
+    QCOMPARE(Anim::revealHidden(d, d.slides.at(2), 0).size(), 5); // the upper layer
+    QVERIFY(Anim::revealHidden(d, d.slides.at(2), 1).isEmpty());
+    const Anim::Shot fading = Anim::shotAt(d, 3400); // midway through slide 4's Fade
+    QCOMPARE(fading.slide, 3);
+    QVERIFY2(fading.fade > 0 && fading.fade < 1, qPrintable(QString::number(fading.fade)));
+
+    int sum = 0;
+    for (const Anim::Still &still : Anim::presentationStills(d, 25))
+        sum += still.ms;
+    QCOMPARE(sum, Anim::presentationDuration(d));
+
+    if (AnimExport::encoder().isEmpty())
+        QSKIP("no ffmpeg on this machine; the playback above is what the video is made of");
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    AnimExport::Options o;
+    o.fps = 25;
+    o.scale = 0.5; // 160 × 90 a frame: even in both directions, so no padding
+    const QString path = dir.filePath(QStringLiteral("deck.mp4"));
+    const AnimExport::Result r = AnimExport::video(path, d, o);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(r.warnings.isEmpty());
+    const int probed = probedDurationMs(path);
+    QVERIFY2(probed > 0, "ffprobe could not measure the file we wrote");
+    QVERIFY2(qAbs(probed - Anim::presentationDuration(d)) <= 80,
+             qPrintable(QStringLiteral("%1 ms, wanted %2")
+                                .arg(probed)
+                                .arg(Anim::presentationDuration(d))));
+}
+
 void EngineTest::animationRoundTripsThroughJai()
 {
     Document d = Document::blank();
@@ -7681,6 +11735,20 @@ void EngineTest::animationRoundTripsThroughJai()
     n.easing.insert(QStringLiteral("Colour"), custom);
     n.actions.push_back(Action{QStringLiteral("Click"), QStringLiteral("Go to URL"),
                                QStringLiteral("https://example.invalid")});
+    // §I's per-object keys. Two of them, one with an easing map of its own, so
+    // the file carries the sub-segment's envelope and not only the keyframe's.
+    Doc::ObjectKey k1 = n.keyAt(90);
+    k1.t = Geom::translate(12, -34);
+    k1.opacity = 0.4;
+    k1.w = 25;
+    k1.h = 9;
+    k1.rx = 2;
+    k1.fill = Paint::solid(Qt::magenta);
+    k1.stroke.width = 3.5;
+    k1.easing.insert(QStringLiteral("Position"), custom);
+    Doc::ObjectKey k2 = n.keyAt(220);
+    k2.t = Geom::rotate(30);
+    n.keys << k1 << k2;
     d.pages[0].layers[0].children << n;
 
     Slide s;
@@ -7713,6 +11781,7 @@ void EngineTest::animationRoundTripsThroughJai()
     QCOMPARE(r.easing.value(QStringLiteral("Position")).preset, QStringLiteral("Ease Both"));
     QCOMPARE(r.easing.value(QStringLiteral("Colour")).c1, QPointF(0.1, 0.9));
     QCOMPARE(r.actions, n.actions);
+    QCOMPARE(r.keys, n.keys);
 
     // A file written before §I opens as what it was: a drawing.
     Document old = Document::blank();
@@ -8105,6 +12174,286 @@ void EngineTest::flatteningAPageKeepsThePictureAndNamesThePage()
     QVERIFY(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("not certified")));
 }
 
+// FORMATS §22.6's conversion, which is the load-bearing half of a CMYK PDF:
+// the document model is RGB throughout, so publishing in CMYK *is* a
+// conversion, and a conversion nobody wrote down is one that comes out
+// differently on the separation plate than it does in the file.
+void EngineTest::theCmykRuleIsStatedOnceAndTheSeparationsUseIt()
+{
+    QStringList failures;
+    const auto ink = [&](const char *what, const QColor &c, qreal cc, qreal mm, qreal yy,
+                         qreal kk) {
+        const Print::Ink i = Print::inkOf(c);
+        if (qAbs(i.c - cc) > 1e-6 || qAbs(i.m - mm) > 1e-6 || qAbs(i.y - yy) > 1e-6
+            || qAbs(i.k - kk) > 1e-6) {
+            failures << QStringLiteral("%1 came to %2/%3/%4/%5, not %6/%7/%8/%9")
+                                .arg(QLatin1String(what))
+                                .arg(i.c, 0, 'f', 4)
+                                .arg(i.m, 0, 'f', 4)
+                                .arg(i.y, 0, 'f', 4)
+                                .arg(i.k, 0, 'f', 4)
+                                .arg(cc, 0, 'f', 4)
+                                .arg(mm, 0, 'f', 4)
+                                .arg(yy, 0, 'f', 4)
+                                .arg(kk, 0, 'f', 4);
+        }
+    };
+    ink("white", Qt::white, 0, 0, 0, 0);
+    ink("black", Qt::black, 0, 0, 0, 1);
+    ink("pure cyan", QColor(0, 255, 255), 1, 0, 0, 0);
+    ink("pure red", QColor(255, 0, 0), 0, 1, 1, 0);
+    // The one decision in the rule a press would notice: maximum black
+    // generation, so a grey is K alone and not three inks on top of each other.
+    ink("mid grey", QColor(128, 128, 128), 0, 0, 0, 1.0 - 128.0 / 255.0);
+    ink("the fixture's blue", QColor(0, 160, 220), 1, 1.0 - (160.0 / 255.0) / (220.0 / 255.0), 0,
+        1.0 - 220.0 / 255.0);
+
+    // Invertible, exactly: the flattened page of a CMYK profile is converted
+    // and then drawn, so a rule that drifted on the way back would show up as
+    // a page that changed colour on being published.
+    for (const QColor &c : {QColor(0, 0, 0), QColor(255, 255, 255), QColor(0, 160, 220),
+                            QColor(128, 128, 128), QColor(240, 200, 0), QColor(7, 11, 250)}) {
+        const QColor back = Print::colourOf(Print::inkOf(c));
+        if (qAbs(back.red() - c.red()) > 1 || qAbs(back.green() - c.green()) > 1
+            || qAbs(back.blue() - c.blue()) > 1)
+            failures << QStringLiteral("%1 came back as %2").arg(c.name(), back.name());
+    }
+
+    // And the separations are that rule and not a second one. A plate shows
+    // ink as it is laid down — full coverage is black on white — so the grey
+    // the plate puts where the fill was is 255 × (1 - that ink).
+    Document d = printablePages(1);
+    const QColor fill(0, 160, 220);
+    d.pages[0].layers[0].children[0].fill = Paint::solid(fill);
+    const Print::Ink expected = Print::inkOf(fill);
+    Print::Options o;
+    o.range = Print::Range::CurrentPage;
+    o.plates = {Print::Plate::Cyan, Print::Plate::Magenta, Print::Plate::Yellow,
+                Print::Plate::Black};
+    const QVector<Print::Sheet> sheets = Print::sheetsForRange(d, o);
+    QCOMPARE(sheets.size(), 4);
+    for (const Print::Sheet &s : sheets) {
+        const QImage img = Print::renderSheet(d, s, o, 24);
+        const int grey = qGray(img.pixel(img.width() / 2, img.height() / 2));
+        const int want = qRound(255.0 * (1.0 - expected.of(s.plate)));
+        if (qAbs(grey - want) > 2)
+            failures << QStringLiteral("the %1 plate is %2 where the rule says %3")
+                                .arg(Print::plateName(s.plate))
+                                .arg(grey)
+                                .arg(want);
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+namespace {
+
+// ------------------------------------- reading a published PDF back, again ---
+//
+// The §22.7 cases below ask what is *in* the file rather than what the
+// publisher said about it, and the one tool on a build machine that can answer
+// that without sharing a line of code with us is qpdf. Absent, the cases skip:
+// the same bargain the video cases strike with ffprobe.
+
+/** @a path in qpdf's QDF form — every stream uncompressed, every object laid
+ *  out in order. Empty when there is no qpdf here. */
+QByteArray qdfOf(const QString &path)
+{
+    const QString tool = QStandardPaths::findExecutable(QStringLiteral("qpdf"));
+    if (tool.isEmpty())
+        return QByteArray();
+    QProcess p;
+    p.start(tool,
+            {QStringLiteral("--qdf"), QStringLiteral("--object-streams=disable"), path,
+             QStringLiteral("-")});
+    if (!p.waitForFinished(60000))
+        return QByteArray();
+    return p.readAllStandardOutput();
+}
+
+/** Whether qpdf is satisfied the file is a well-formed PDF. Our own reader
+ *  cannot answer that about a file we have just changed the contents of. */
+bool qpdfAccepts(const QString &path)
+{
+    const QString tool = QStandardPaths::findExecutable(QStringLiteral("qpdf"));
+    if (tool.isEmpty())
+        return true;
+    QProcess p;
+    p.start(tool, {QStringLiteral("--check"), path});
+    return p.waitForFinished(60000) && p.exitStatus() == QProcess::NormalExit
+            && p.exitCode() == 0;
+}
+
+/** Every colour-setting operator in @a pdf, as the operands it was given:
+ *  `scn`/`SCN` with four numbers is a CMYK colour and with three is an RGB
+ *  one, which is the whole question a CMYK profile has to answer about its own
+ *  output. The content streams are already uncompressed in a QDF. */
+QVector<QVector<qreal>> colourOperands(const QByteArray &pdf)
+{
+    QVector<QVector<qreal>> out;
+    QVector<qreal> numbers;
+    for (const QByteArray &token : pdf.simplified().split(' ')) {
+        bool isNumber = false;
+        const qreal v = token.toDouble(&isNumber);
+        if (isNumber) {
+            numbers.push_back(v);
+            continue;
+        }
+        if (token == "scn" || token == "SCN" || token == "rg" || token == "RG" || token == "k"
+            || token == "K")
+            out.push_back(numbers);
+        numbers.clear();
+    }
+    return out;
+}
+
+} // namespace
+
+// §22.7's first half, landed: the three X profiles write **CMYK**, by the rule
+// above, and the suite reads the operands out of the published file rather
+// than trusting that Qt's own conversion will go on agreeing with ours.
+//
+// And its second half, not landed: the file still carries **no output intent**
+// and therefore does not say which printing condition the ink is for, so it is
+// not PDF/X and must not claim to be. That is asserted here — no
+// `/OutputIntents`, no `GTS_PDFX` — because the day somebody writes half of an
+// identification into this file is the day it starts claiming a standard it
+// does not meet. When the intent lands, this case is rewritten the other way
+// round and the parity box is ticked.
+void EngineTest::aCmykProfilePublishesCmykAndDoesNotClaimPdfX()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("qpdf")).isEmpty())
+        QSKIP("no qpdf on this machine; nothing here can read the file back but us");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document d = printablePages(1);
+    const QColor fill(0, 160, 220);
+    d.pages[0].layers[0].children[0].fill = Paint::solid(fill);
+
+    Print::Options o;
+    o.range = Print::Range::CurrentPage;
+
+    const Print::Profile screen = *Print::profileByName(QStringLiteral("Screen-ready"));
+    QVERIFY(!screen.cmyk);
+    const QString rgbPath = dir.filePath(QStringLiteral("screen.pdf"));
+    QVERIFY2(Print::publishPdf(rgbPath, d, o, screen).ok, "the screen-ready profile did not write");
+    const QByteArray rgb = qdfOf(rgbPath);
+    QVERIFY(!rgb.isEmpty());
+
+    // The control: Screen-ready is RGB, so its colours come with three
+    // operands. Without this the case below could pass on a build where
+    // nothing sets a colour at all.
+    int threes = 0;
+    for (const QVector<qreal> &c : colourOperands(rgb)) {
+        if (c.size() == 3)
+            ++threes;
+    }
+    QVERIFY2(threes > 0, "the Screen-ready profile wrote no RGB colour at all");
+
+    for (const QString &name :
+         {QStringLiteral("PDF/X-1a"), QStringLiteral("PDF/X-1"), QStringLiteral("PDF/X-3")}) {
+        const Print::Profile x = *Print::profileByName(name);
+        QVERIFY2(x.cmyk, qPrintable(name));
+        const QString path = dir.filePath(QStringLiteral("x.pdf"));
+        const Print::Result r = Print::publishPdf(path, d, o, x);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY2(qpdfAccepts(path), qPrintable(QStringLiteral("%1 wrote a file qpdf refuses")
+                                                       .arg(name)));
+        const QByteArray qdf = qdfOf(path);
+        QVERIFY(!qdf.isEmpty());
+
+        // Every colour in the file is an ink, and the fill is the ink the rule
+        // says it is. A three-operand colour anywhere would be an RGB one.
+        const Print::Ink want = Print::inkOf(fill);
+        bool foundFill = false;
+        for (const QVector<qreal> &c : colourOperands(qdf)) {
+            QVERIFY2(c.size() == 4,
+                     qPrintable(QStringLiteral("%1 set a colour with %2 operands, not 4")
+                                        .arg(name)
+                                        .arg(c.size())));
+            if (qAbs(c.at(0) - want.c) < 1e-3 && qAbs(c.at(1) - want.m) < 1e-3
+                && qAbs(c.at(2) - want.y) < 1e-3 && qAbs(c.at(3) - want.k) < 1e-3)
+                foundFill = true;
+        }
+        QVERIFY2(foundFill,
+                 qPrintable(QStringLiteral("%1 has no %2/%3/%4/%5 in it — the rule and the file "
+                                           "disagree about the fixture's blue")
+                                    .arg(name)
+                                    .arg(want.c, 0, 'f', 4)
+                                    .arg(want.m, 0, 'f', 4)
+                                    .arg(want.y, 0, 'f', 4)
+                                    .arg(want.k, 0, 'f', 4)));
+        QVERIFY2(qdf.contains("/DeviceCMYK"), qPrintable(name));
+
+        // The deferral, pinned: nothing in here identifies the file as PDF/X.
+        QVERIFY2(!qdf.contains("/OutputIntents"),
+                 qPrintable(QStringLiteral("%1 wrote an output intent — if that is real, tick "
+                                           "the parity box and rewrite this case")
+                                    .arg(name)));
+        QVERIFY2(!qdf.contains("GTS_PDFX"),
+                 qPrintable(QStringLiteral("%1 claims PDF/X identification it cannot back")
+                                    .arg(name)));
+        QVERIFY2(!qdf.contains("/DestOutputProfile"), qPrintable(name));
+        QVERIFY2(r.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("not certified")),
+                 qPrintable(r.warnings.join(QStringLiteral(" | "))));
+    }
+
+    // A page the profile had to flatten is CMYK pixels, not RGB ones: the
+    // conversion has to happen before the image reaches the writer, so the one
+    // page a profile rasterised is not the one page left in RGB.
+    Document opaque = printablePages(1);
+    opaque.pages[0].layers[0].children[0].fill = Paint::solid(fill);
+    opaque.pages[0].layers[0].children[0].opacity = 0.5;
+    QVERIFY(Print::usesTransparency(opaque, opaque.pages.at(0)));
+    const Print::Profile x1a = *Print::profileByName(QStringLiteral("PDF/X-1a"));
+    const QString flat = dir.filePath(QStringLiteral("flat.pdf"));
+    const Print::Result fr = Print::publishPdf(flat, opaque, o, x1a);
+    QVERIFY2(fr.ok, qPrintable(fr.error));
+    QCOMPARE(fr.flattened, QVector<int>({0}));
+    const QByteArray flatQdf = qdfOf(flat);
+    QVERIFY(flatQdf.contains("/Subtype /Image"));
+    QVERIFY2(flatQdf.contains("/ColorSpace /DeviceCMYK"), "the flattened page went in as an image "
+                                                          "in some other colour space");
+    QVERIFY2(!flatQdf.contains("/ColorSpace /DeviceRGB"), "the flattened page went in as RGB");
+
+    // A separation plate is a grey image, and Qt writes a grey image into a
+    // CMYK file as RGB — so the plate is converted too. Plates are not what
+    // these profiles turn on, but the dialog can ask for them with one.
+    Print::Options plates = o;
+    plates.plates = {Print::Plate::Cyan, Print::Plate::Black};
+    const QString sep = dir.filePath(QStringLiteral("plates.pdf"));
+    QVERIFY(Print::publishPdf(sep, d, plates, x1a).ok);
+    const QByteArray sepQdf = qdfOf(sep);
+    QVERIFY(sepQdf.contains("/Subtype /Image"));
+    QVERIFY2(!sepQdf.contains("/ColorSpace /DeviceRGB"), "a plate went in as RGB");
+
+    // Pixels that came from the drawing are the part a CMYK profile cannot
+    // reach, and it says so rather than letting prepress find it. The picture
+    // here is three pixels; what matters is that the page is seen.
+    Document photo = printablePages(1);
+    QImage pixels(4, 4, QImage::Format_RGB32);
+    pixels.fill(Qt::red);
+    Node pic;
+    pic.id = photo.takeId();
+    pic.type = NodeType::Picture;
+    pic.w = 40;
+    pic.h = 40;
+    pic.pic.pixelSize = pixels.size();
+    pic.pic.asset = Raster::storeImage(&photo, pixels);
+    pic.fill = Paint::none();
+    pic.stroke.paint = Paint::none();
+    photo.pages[0].layers[0].children << pic;
+    QVERIFY(Print::usesPixels(photo, photo.pages.at(0)));
+    QVERIFY(!Print::usesPixels(d, d.pages.at(0)));
+    const Print::Result pr =
+            Print::publishPdf(dir.filePath(QStringLiteral("photo.pdf")), photo, o, x1a);
+    QVERIFY2(pr.ok, qPrintable(pr.error));
+    QVERIFY2(pr.warnings.join(QStringLiteral(" ")).contains(QStringLiteral("went in as RGB")),
+             qPrintable(pr.warnings.join(QStringLiteral(" | "))));
+}
+
 // -------------------------------------------------- export as picture (§J) ---
 
 // g. 164's Format drop-down, every entry of it. A format that writes a file
@@ -8256,6 +12605,45 @@ void EngineTest::theDpiAndThePixelSizeAreTwoViewsOfOneNumber()
     o.dpi = 96;
     o.pixelSize = QSize(1000, 750);
     QCOMPARE(PictureExport::render(d, {}, o).size(), QSize(1000, 750));
+
+    // And the third view, which is the only one that leaves the application:
+    // what the *file* says it is. A raster file's resolution is how every
+    // layout and print application decides how big to place it, so an export
+    // that carried Qt's 96 dpi default whatever was asked for was placed at
+    // three times its size at 300 — the pixels right and the file's statement
+    // about itself wrong, which is §23.4's rule from the metadata side.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Document a4 = printablePages(1, QSizeF(793.701, 1122.52)); // A4 in document pixels
+    o.pixelSize = QSize();
+    o.format = PictureExport::Format::Png;
+    for (const int dpi : {96, 150, 300}) {
+        o.dpi = dpi;
+        const QString path =
+                dir.filePath(QStringLiteral("a4-%1.png").arg(QString::number(dpi)));
+        const PictureExport::Result r = PictureExport::write(path, a4, {}, o);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        const QImage back(path);
+        QVERIFY(!back.isNull());
+        QCOMPARE(qRound(back.dotsPerMeterX() * 0.0254), dpi);
+        QCOMPARE(qRound(back.dotsPerMeterY() * 0.0254), dpi);
+        // Which is only another way of saying the file is A4 at every one of
+        // them: the pixel count and the resolution agree about one real size.
+        QCOMPARE(qRound(back.width() / (back.dotsPerMeterX() * 0.0254) * 25.4), 210);
+        QCOMPARE(qRound(back.height() / (back.dotsPerMeterY() * 0.0254) * 25.4), 297);
+    }
+
+    // The Width and Height fields again, where the user names no resolution at
+    // all. The file still has to say the one those fields implied — and each
+    // axis its own, because the dialog lets them be set independently.
+    o.dpi = 96;
+    o.pixelSize = QSize(2480, 1754);
+    const QString sized = dir.filePath(QStringLiteral("a4-sized.png"));
+    QVERIFY(PictureExport::write(sized, a4, {}, o).ok);
+    const QImage sizedBack(sized);
+    QCOMPARE(sizedBack.size(), QSize(2480, 1754));
+    QCOMPARE(qRound(sizedBack.dotsPerMeterX() * 0.0254), 300);
+    QCOMPARE(qRound(sizedBack.dotsPerMeterY() * 0.0254), 150);
 }
 
 void EngineTest::transparencyIsWrittenWhereTheFormatHasItAndSaidWhereItDoesNot()
@@ -8342,6 +12730,495 @@ void EngineTest::anEpsCarriesCurvesAndShadingsAndNamesWhatItCannotCarry()
     // And an area writes that area's bounding box, not the page's.
     const QByteArray part = Eps::write(d, QRectF(0, 0, 96, 48), nullptr);
     QVERIFY2(part.contains("%%BoundingBox: 0 0 72 36"), part.left(120).constData());
+}
+
+// =================================== PDF and EPS, coming in (§J, §39) ======
+//
+// The whole of §39 is a claim about **files we did not write**, so a case that
+// round-tripped our own EPS writer through our own EPS reader would be a case
+// about nothing: the two would agree about a mistake as readily as about the
+// format. Every case below therefore reads a fixture in `app/tests/data/`
+// produced by something that shares no line of code with this tree —
+//
+//     cairo-shapes.pdf     rsvg-convert, i.e. cairo's PDF surface
+//     cairo-shapes.eps     Inkscape, i.e. cairo's PostScript surface
+//     ghostscript-text.pdf Ghostscript's pdfwrite, from a PostScript source
+//
+// — and the two cairo files are the same drawing in the two formats, which is
+// what lets the two readers be compared against each other as well as against
+// the drawing.
+//
+// The source of all three is `app/tests/data/README.md`, with the command that
+// made each one: the input is an SVG of three shapes whose numbers are in the
+// assertions below, so what is being checked is "did the geometry survive"
+// and not "did it come back the way it went out".
+
+namespace {
+
+/** A fixture beside this file, or an empty path when the test binary is being
+ *  run away from the source tree. */
+QString fixture(const QString &name)
+{
+    const QString path = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/data/") + name;
+    return QFile::exists(path) ? path : QString();
+}
+
+/** Every node on every page of @a d, flattened, so a case can talk about "the
+ *  red one" without walking layers. */
+QVector<Node> marksOf(const Document &d)
+{
+    QVector<Node> out;
+    for (const Page &p : d.pages) {
+        for (const Layer &l : p.layers)
+            out += l.children;
+    }
+    return out;
+}
+
+/** The first node whose fill is @a want, within @a tolerance per channel —
+ *  because a colour that arrived through a file as three decimal fractions is
+ *  not bit-identical to the one that went in, and a case that demanded it
+ *  would be a case about rounding. */
+const Node *nodeFilled(const QVector<Node> &nodes, const QColor &want, int tolerance = 3)
+{
+    for (const Node &n : nodes) {
+        if (n.fill.kind != Paint::Solid)
+            continue;
+        const QColor got = n.fill.colour;
+        if (qAbs(got.red() - want.red()) <= tolerance
+            && qAbs(got.green() - want.green()) <= tolerance
+            && qAbs(got.blue() - want.blue()) <= tolerance)
+            return &n;
+    }
+    return nullptr;
+}
+
+/** The bounding rectangle of a node's own geometry, in document pixels. The
+ *  readers emit world-space paths with an identity transform (§39.2), so this
+ *  is the rectangle on the page. */
+QRectF boundsOf(const Node &n)
+{
+    return n.path().boundingRect();
+}
+
+} // namespace
+
+// §39.2, measured against the drawing rather than against our own writer: a
+// PDF cairo wrote, read in, and the three shapes it draws found by colour with
+// their geometry, their stroke and their transparency asserted in document
+// pixels.
+//
+// The numbers are not arbitrary. The source SVG is 200 × 100 CSS pixels with a
+// rectangle at (10, 10) 80 × 40, so cairo's page is 150 × 75 **points** and
+// every coordinate in the file is 3/4 of the one that went in. Both factors
+// have to be undone — points to document pixels, and the `1 0 0 -1 0 75 cm`
+// cairo writes to turn the y-axis over — and the assertion is that the
+// rectangle comes back at (10, 10) 80 × 40. Getting either factor wrong, or
+// composing the two in the wrong order, moves it; FORMATS §2 says that error
+// is silent and ruinous, and this is where it would be caught.
+void EngineTest::aPdfFromSomewhereElseComesInAsTheShapesItDraws()
+{
+    const QString path = fixture(QStringLiteral("cairo-shapes.pdf"));
+    if (path.isEmpty())
+        QSKIP("no source tree here, so the fixture PDF is not beside the binary");
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    Pdf::Outcome outcome;
+    QVERIFY2(Pdf::load(path, &d, Pdf::Options(), &outcome, &error, &warnings),
+             qPrintable(error));
+
+    // One page, and it came in as geometry and not as a photograph of
+    // geometry. This is the claim the whole vector route exists to make.
+    QCOMPARE(d.pages.size(), 1);
+    QCOMPARE(outcome.routes, QVector<Pdf::Route>{Pdf::Route::Vector});
+    QCOMPARE(outcome.vectorPages(), 1);
+    QCOMPARE(outcome.placedPages(), 0);
+
+    // 150 × 75pt at 96dpi — the size the drawing was made at.
+    QVERIFY2(qAbs(d.pages.at(0).width - 200.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).width)));
+    QVERIFY2(qAbs(d.pages.at(0).height - 100.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).height)));
+
+    const QVector<Node> nodes = marksOf(d);
+    QCOMPARE(nodes.size(), 3);
+    for (const Node &n : nodes) {
+        QCOMPARE(n.type, NodeType::Path);
+        // The geometry is in the path, which is what makes it editable — not
+        // in a transform over a unit shape, and not in a picture.
+        QVERIFY(!n.cmds.isEmpty());
+        QVERIFY(n.id != 0);
+    }
+
+    // The red rectangle, where it was drawn. `re f` and nothing else.
+    const Node *red = nodeFilled(nodes, QColor(255, 0, 0));
+    QVERIFY2(red, "no red shape came in");
+    const QRectF box = boundsOf(*red);
+    QVERIFY2(qAbs(box.x() - 10.0) < 0.1 && qAbs(box.y() - 10.0) < 0.1
+                     && qAbs(box.width() - 80.0) < 0.1 && qAbs(box.height() - 40.0) < 0.1,
+             qPrintable(QStringLiteral("the rectangle came in at %1,%2 %3×%4 and not at "
+                                       "10,10 80×40")
+                                .arg(box.x())
+                                .arg(box.y())
+                                .arg(box.width())
+                                .arg(box.height())));
+    QCOMPARE(red->stroke.paint.kind, Paint::None);
+
+    // The blue path: a cubic, filled **and** stroked by one `B`, with the
+    // stroke width scaled out of points — 2.25pt is 3 document pixels. One
+    // node and not two, because `B` is one operator over one path.
+    const Node *blue = nodeFilled(nodes, QColor(0, 0, 255));
+    QVERIFY2(blue, "no blue shape came in");
+    QCOMPARE(blue->stroke.paint.kind, Paint::Solid);
+    QCOMPARE(blue->stroke.paint.colour, QColor(0, 255, 0));
+    QVERIFY2(qAbs(blue->stroke.width - 3.0) < 0.01,
+             qPrintable(QString::number(blue->stroke.width)));
+    bool hasCurve = false;
+    for (const PathCmd &c : blue->cmds)
+        hasCurve = hasCurve || c.k == 'C';
+    QVERIFY2(hasCurve, "the curve came in straightened");
+
+    // The grey disc's 50% fill-opacity, which cairo writes as an `/ExtGState`
+    // with a `/ca` in it — so this is the one assertion that says the page's
+    // `/Resources` were resolved and not skipped.
+    const Node *grey = nodeFilled(nodes, QColor(128, 128, 128));
+    QVERIFY2(grey, "no grey shape came in");
+    QVERIFY2(qAbs(grey->fill.alpha - 0.5) < 0.01,
+             qPrintable(QStringLiteral("the disc's fill alpha is %1, not 0.5")
+                                .arg(grey->fill.alpha)));
+
+    // Nothing was lost, so nothing is claimed to have been: a page that comes
+    // in whole has an empty warnings list, which is what makes a non-empty one
+    // worth reading.
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+
+    // And the file is a PDF to something that is not us, which is what makes
+    // the fixture evidence rather than a copy of our own assumptions.
+    QVERIFY(qpdfAccepts(path));
+}
+
+// §39.3, the other route and the decision behind it. Ghostscript's `pdfwrite`
+// turned a PostScript file with a line of Helvetica in it into a PDF, and the
+// glyphs in it are indices into an embedded font — so the vector reader cannot
+// carry them, and a page imported with its wording silently missing is a worse
+// answer than a picture of the page.
+//
+// Both halves are asserted, because the honest part of this feature is not the
+// placing but the **saying**: the outcome names the route and the warnings name
+// the reason.
+void EngineTest::aPdfPageWithTextOnItIsPlacedAsAPictureAndSaysSo()
+{
+    const QString path = fixture(QStringLiteral("ghostscript-text.pdf"));
+    if (path.isEmpty())
+        QSKIP("no source tree here, so the fixture PDF is not beside the binary");
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    Pdf::Outcome outcome;
+    QVERIFY2(Pdf::load(path, &d, Pdf::Options(), &outcome, &error, &warnings),
+             qPrintable(error));
+
+    QCOMPARE(d.pages.size(), 1);
+    QCOMPARE(outcome.routes, QVector<Pdf::Route>{Pdf::Route::Placed});
+    QVERIFY2(outcome.summary().contains(QStringLiteral("placed")),
+             qPrintable(outcome.summary()));
+
+    // One picture, covering the page, with real pixels behind it in the asset
+    // store — a placed page is an embedded asset and not a link to a file the
+    // document would stop opening without (FORMATS §16.2).
+    const QVector<Node> nodes = marksOf(d);
+    QCOMPARE(nodes.size(), 1);
+    QCOMPARE(nodes.at(0).type, NodeType::Picture);
+    QVERIFY(nodes.at(0).id != 0);
+    QVERIFY(!nodes.at(0).pic.linked);
+    QVERIFY2(d.assets.contains(nodes.at(0).pic.asset),
+             "the placed page's pixels are not in the document");
+    QVERIFY2(nodes.at(0).pic.source.isEmpty(),
+             "a placed page has no file on disk to link to, so `source` must be empty");
+    QVERIFY2(qAbs(nodes.at(0).w - d.pages.at(0).width) < 0.5,
+             "the placed page does not cover the page it came from");
+
+    // 150dpi over a 200 × 150pt page, which is the default and the reason the
+    // default is not 96: a placed page is zoomed into.
+    QCOMPARE(nodes.at(0).pic.dpi, 150.0);
+    const QImage pixels = Raster::source(&d, nodes.at(0).pic);
+    QVERIFY(!pixels.isNull());
+    QVERIFY2(pixels.width() > 400, qPrintable(QString::number(pixels.width())));
+    // Ghostscript drew a blue rectangle under the text. Finding it says the
+    // render is the page and not a blank sheet.
+    bool sawBlue = false;
+    for (int y = 0; y < pixels.height() && !sawBlue; ++y) {
+        for (int x = 0; x < pixels.width() && !sawBlue; ++x) {
+            const QColor c(pixels.pixel(x, y));
+            sawBlue = c.blue() > 200 && c.red() < 60 && c.green() < 60;
+        }
+    }
+    QVERIFY2(sawBlue, "the rendered page has none of Ghostscript's blue rectangle in it");
+
+    const QString said = warnings.join(QStringLiteral(" | "));
+    QVERIFY2(said.contains(QStringLiteral("placed as a picture")), qPrintable(said));
+    QVERIFY2(said.contains(QStringLiteral("text")), qPrintable(said));
+
+    // The other way round, which is the option and not a second code path:
+    // asked for geometry and nothing else, the same page comes in as the one
+    // shape it *did* have, with the text named rather than placed over.
+    Pdf::Options vectorOnly;
+    vectorOnly.placeWhatCannotBeRead = false;
+    Document shapes;
+    QStringList shapeWarnings;
+    Pdf::Outcome shapeOutcome;
+    QVERIFY2(Pdf::load(path, &shapes, vectorOnly, &shapeOutcome, &error, &shapeWarnings),
+             qPrintable(error));
+    QCOMPARE(shapeOutcome.routes, QVector<Pdf::Route>{Pdf::Route::Vector});
+    const QVector<Node> shapeNodes = marksOf(shapes);
+    QVERIFY2(!shapeNodes.isEmpty(), "the rectangle under the text did not come in either");
+    for (const Node &n : shapeNodes)
+        QCOMPARE(n.type, NodeType::Path);
+    QVERIFY2(nodeFilled(shapeNodes, QColor(0, 0, 255)), "the blue rectangle is not blue");
+    QVERIFY2(shapeWarnings.join(QStringLiteral(" | ")).contains(QStringLiteral("text")),
+             qPrintable(shapeWarnings.join(QStringLiteral(" | "))));
+}
+
+// §39.4, which is the whole reason the two readers are one interpreter. Cairo's
+// EPS prolog **defines PDF's spellings as PostScript procedures** and then
+// writes the page in them, so a reader that knew only PostScript's names would
+// find nothing it recognised in a file full of `m`, `c`, `re` and `f`.
+//
+// The definitions are therefore read rather than skipped, and a body this
+// reader cannot recognise disables that name instead of being guessed at. Both
+// sides of that are asserted here: the aliases resolve, and `Tj` — which cairo
+// defines in terms of `show` — comes back as the refusal it earns rather than
+// as a rectangle operator somebody hoped it was.
+void EngineTest::anEpsFromSomewhereElseComesInThroughItsOwnPrologAliases()
+{
+    const QString path = fixture(QStringLiteral("cairo-shapes.eps"));
+    if (path.isEmpty())
+        QSKIP("no source tree here, so the fixture EPS is not beside the binary");
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray bytes = file.readAll();
+
+    // The prolog, on its own, before anything is drawn with it.
+    const QMap<QByteArray, QByteArray> defs = PageStream::readDefinitions(bytes);
+    QCOMPARE(defs.value("q"), QByteArray("gsave"));
+    QCOMPARE(defs.value("Q"), QByteArray("grestore"));
+    QCOMPARE(defs.value("f"), QByteArray("fill"));
+    QCOMPARE(defs.value("f*"), QByteArray("eofill"));
+    QCOMPARE(defs.value("S"), QByteArray("stroke"));
+    QCOMPARE(defs.value("m"), QByteArray("moveto"));
+    QCOMPARE(defs.value("c"), QByteArray("curveto"));
+    QCOMPARE(defs.value("h"), QByteArray("closepath"));
+    QCOMPARE(defs.value("w"), QByteArray("setlinewidth"));
+    QCOMPARE(defs.value("rg"), QByteArray("setrgbcolor"));
+    QCOMPARE(defs.value("g"), QByteArray("setgray"));
+    // The two that are not single-token aliases and are recognised anyway,
+    // because the body is in the table of idioms §39.4 names.
+    QCOMPARE(defs.value("cm"), QByteArray("cm"));
+    QCOMPARE(defs.value("re"), QByteArray("re"));
+    // `/BT { } bind def` — defined to do nothing, which is a statement and not
+    // an operator we lack.
+    QVERIFY(defs.contains("BT"));
+    // And the one that would be a guess: cairo's `Tj` is `show` and some
+    // bookkeeping, so it stands for text and nothing is drawn with it.
+    QCOMPARE(defs.value("Tj"), QByteArray("show"));
+    QCOMPARE(defs.value("cairo_image"), QByteArray("image"));
+
+    Document d;
+    QString error;
+    QStringList warnings;
+    QVERIFY2(Eps::read(bytes, &d, &error, &warnings), qPrintable(error));
+
+    // One page, the size of the file's own `%%BoundingBox` — 130 × 61pt.
+    QCOMPARE(d.pages.size(), 1);
+    QVERIFY2(qAbs(d.pages.at(0).width - 130.0 * 96.0 / 72.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).width)));
+    QVERIFY2(qAbs(d.pages.at(0).height - 61.0 * 96.0 / 72.0) < 0.01,
+             qPrintable(QString::number(d.pages.at(0).height)));
+
+    // Four marks, not three: PostScript has one current colour, so cairo fills
+    // and strokes the same outline as two separate paths where the PDF used
+    // one `B`. The same drawing, honestly described by a format with less in
+    // it — which is the comparison the two fixtures exist to allow.
+    const QVector<Node> nodes = marksOf(d);
+    QCOMPARE(nodes.size(), 4);
+
+    const Node *red = nodeFilled(nodes, QColor(255, 0, 0));
+    QVERIFY2(red, "no red shape came in");
+    const QRectF box = boundsOf(*red);
+    // The bounding box starts at 7 8, half a point inside the rectangle's own
+    // corner, so the rectangle lands at the page's top-left and is 80 × 40 —
+    // the size it was drawn, which is the number that matters here.
+    QVERIFY2(qAbs(box.width() - 80.0) < 0.1 && qAbs(box.height() - 40.0) < 0.1,
+             qPrintable(QStringLiteral("the rectangle came in %1×%2 and not 80×40")
+                                .arg(box.width())
+                                .arg(box.height())));
+    QVERIFY2(box.x() < 2 && box.y() < 2, qPrintable(QStringLiteral("%1,%2").arg(box.x())
+                                                            .arg(box.y())));
+
+    // The fill and the stroke of the blue outline, as two nodes.
+    const Node *blueFill = nodeFilled(nodes, QColor(0, 0, 255));
+    QVERIFY2(blueFill, "no blue fill came in");
+    QCOMPARE(blueFill->stroke.paint.kind, Paint::None);
+    const Node *greenStroke = nullptr;
+    for (const Node &n : nodes) {
+        if (n.stroke.paint.kind == Paint::Solid && n.stroke.paint.colour == QColor(0, 255, 0))
+            greenStroke = &n;
+    }
+    QVERIFY2(greenStroke, "the green stroke did not come in");
+    QVERIFY2(qAbs(greenStroke->stroke.width - 3.0) < 0.01,
+             qPrintable(QString::number(greenStroke->stroke.width)));
+
+    // The disc, which cairo flattened to a 75% grey because PostScript has no
+    // transparency to carry the 50% with. Read as the grey it is, which is the
+    // only honest reading of the file in hand.
+    QVERIFY2(nodeFilled(nodes, QColor(192, 192, 192), 4), "the grey disc did not come in");
+
+    // The page uses none of the text or image procedures, so nothing says it
+    // lost text. A prolog that merely *defines* them has cost the page nothing,
+    // and a warning here would be a false alarm on every cairo EPS ever
+    // written.
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral(" | "))));
+}
+
+// What the two readers refuse, and that each refusal is **named**. This is the
+// rule every other importer and exporter in this tree follows, and on these two
+// formats it is most of the honesty in the feature: a PDF asked to come in as
+// geometry when it is made of shadings has to say so rather than produce a
+// page that is quietly missing its artwork.
+//
+// The streams here are written by hand rather than generated, because the point
+// is to reach one refusal at a time: a fixture that happened to contain two
+// would not say which message belonged to which.
+void EngineTest::thePdfAndEpsReadersNameWhatTheyRefuseAndRefuseWhatIsNotTheFormat()
+{
+    QStringList failures;
+    const auto refuses = [&failures](const QByteArray &content, const QString &expected) {
+        QStringList warnings;
+        PageStream::Lookup lookup;
+        const PageStream::Result r = PageStream::run(content, PageStream::Spelling::Pdf,
+                                                     QTransform(), lookup, &warnings);
+        const QString said = warnings.join(QStringLiteral(" | "));
+        if (!said.contains(expected)) {
+            failures << QStringLiteral("`%1` should have named %2 and said \"%3\"")
+                                .arg(QString::fromLatin1(content), expected, said);
+        }
+        return r;
+    };
+
+    // Text: the one refusal that is also a decision about the whole page.
+    PageStream::Result r = refuses("BT /F1 12 Tf (hello) Tj ET", QStringLiteral("text"));
+    if (!r.refused.text)
+        failures << QStringLiteral("text was not counted as text");
+    if (!r.nodes.isEmpty())
+        failures << QStringLiteral("text produced geometry it has no way of producing");
+
+    // A shading painted straight at the clip, which has no node to live on.
+    r = refuses("0 0 10 10 re W n /Sh0 sh", QStringLiteral("shading"));
+    if (!r.refused.shading)
+        failures << QStringLiteral("`sh` was not counted as a shading");
+
+    // An inline image, whose binary body must not be lexed — a reader that
+    // tokenised the pixels would find operators in them.
+    r = refuses("BI /W 2 /H 2 /CS /G /BPC 8 ID \x01\x02 re f \x03\x04 EI 0 0 5 5 re f",
+                QStringLiteral("inline image"));
+    if (!r.refused.image)
+        failures << QStringLiteral("an inline image was not counted as an image");
+    if (r.nodes.size() != 1) {
+        failures << QStringLiteral("the `re f` after the image gave %1 nodes, not 1")
+                            .arg(r.nodes.size());
+    }
+
+    // A pattern colour space, which §D has a paint for and this reader has no
+    // way to build one of from a PDF.
+    r = refuses("/Pattern cs /P0 scn 0 0 5 5 re f", QStringLiteral("pattern"));
+    if (!r.refused.pattern)
+        failures << QStringLiteral("a /Pattern space was not counted as a pattern");
+
+    // And an operator that is simply not here, named as itself rather than
+    // swallowed.
+    r = refuses("0 0 5 5 re f /GS0 ri 1 0 0 1 0 0 cm 2 2 nosuchop", QStringLiteral("nosuchop"));
+    if (!r.refused.unknown)
+        failures << QStringLiteral("an unknown operator was not counted");
+
+    // An EPS prolog that defines a name in terms this reader cannot run: the
+    // name draws nothing and is named where it is **used**, not where it was
+    // defined.
+    {
+        const QByteArray eps = "%!PS-Adobe-3.0 EPSF-3.0\n"
+                               "%%BoundingBox: 0 0 72 72\n"
+                               "%%EndComments\n"
+                               "%%BeginProlog\n"
+                               "/wobble { 3 1 roll dup mul exch moveto } bind def\n"
+                               "%%EndProlog\n"
+                               "1 0 0 setrgbcolor\n"
+                               "10 10 moveto 50 10 lineto 50 50 lineto closepath fill\n"
+                               "4 5 6 wobble\n";
+        Document d;
+        QString error;
+        QStringList warnings;
+        if (!Eps::read(eps, &d, &error, &warnings)) {
+            failures << QStringLiteral("an EPS with one unreadable procedure was refused "
+                                       "whole: %1")
+                                .arg(error);
+        } else {
+            // The triangle still came in. One bad procedure is not a bad file.
+            if (marksOf(d).size() != 1)
+                failures << QStringLiteral("the triangle beside the bad procedure was lost");
+            const QString said = warnings.join(QStringLiteral(" | "));
+            if (!said.contains(QStringLiteral("wobble")))
+                failures << QStringLiteral("the unreadable procedure was not named: %1").arg(said);
+        }
+    }
+
+    // The two refusals that are failures and not warnings, because in both
+    // cases there is no page to make.
+    {
+        Document d;
+        QString error;
+        QStringList warnings;
+        if (Eps::read("%!PS-Adobe-3.0\n10 10 moveto fill\n", &d, &error, &warnings))
+            failures << QStringLiteral("an EPS with no %%BoundingBox was accepted");
+        else if (!error.contains(QStringLiteral("BoundingBox")))
+            failures << QStringLiteral("the reason was not the bounding box: %1").arg(error);
+
+        if (Eps::read("not postscript at all", &d, &error, &warnings))
+            failures << QStringLiteral("a file that is not PostScript was read as one");
+
+        Pdf::Outcome outcome;
+        if (Pdf::read("not a pdf at all", &d, Pdf::Options(), &outcome, &error, &warnings))
+            failures << QStringLiteral("a file that is not a PDF was read as one");
+        else if (!error.contains(QStringLiteral("%PDF-")))
+            failures << QStringLiteral("the reason was not the header: %1").arg(error);
+
+        // A PDF header over nothing: well-formed enough to open and with no
+        // page tree in it, which must be a failure and not an empty window.
+        if (Pdf::read("%PDF-1.4\n%%EOF\n", &d, Pdf::Options(), &outcome, &error, &warnings))
+            failures << QStringLiteral("a PDF with no pages came back as a document");
+        else if (!error.contains(QStringLiteral("No pages")))
+            failures << QStringLiteral("the reason was not the missing pages: %1").arg(error);
+    }
+
+    // Our own `inflate` over a stream Qt's own compressor wrote: the four-byte
+    // header `qUncompress` wants is ours to supply, and the size in it is a
+    // guess, so the growth loop is the part worth a case. `qCompress` writes
+    // that header itself, so dropping it is exactly a PDF's `/FlateDecode`.
+    {
+        QByteArray plain;
+        for (int i = 0; i < 40000; ++i)
+            plain += char('a' + (i % 26));
+        const QByteArray zlib = qCompress(plain).mid(4);
+        if (Pdf::inflate(zlib) != plain)
+            failures << QStringLiteral("inflate did not recover a 40KB stream");
+        if (!Pdf::inflate(QByteArray("this is not deflate data")).isEmpty())
+            failures << QStringLiteral("inflate invented bytes out of rubbish");
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
 }
 
 // ------------------------------------- `--export`, the command line (§23.8) ---
@@ -8790,6 +13667,8 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"setSelection", Neither, [&](Editor &e) { e.setSelection({b.ellipseId}); }},
         {"select", Neither, [&](Editor &e) { e.select(b.ellipseId); }},
         {"selectAll", Neither, [](Editor &e) { e.selectAll(); }},
+        {"invertSelection", Neither, [](Editor &e) { e.invertSelection(); }},
+        {"selectByType", Neither, [](Editor &e) { e.selectByType(NodeType::Rect); }},
         {"clearSelection", Neither, [](Editor &e) { e.clearSelection(); }},
 
         // ---------------------------------------------------- the basics ---
@@ -8832,6 +13711,16 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
                          });
          }},
         {"convertSelectionToCurves", Undoable, [](Editor &e) { e.convertSelectionToCurves(); }},
+        // §7.13's Flood. The node is handed in already traced, so the census
+        // needs geometry and not a page to find it on.
+        {"addFlood", Undoable,
+         [](Editor &e) {
+             Node f;
+             f.type = NodeType::Path;
+             f.cmds << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0))
+                    << cmd('L', QPointF(10, 10)) << cmd('Z');
+             QVERIFY(e.addFlood(f, true) > 0);
+         }},
         {"booleanSelection", Undoable,
          [](Editor &e) { e.booleanSelection(Editor::Boolean::Unite); },
          [&](Editor &e) { e.setSelection({b.rectId, b.ellipseId}); }},
@@ -8924,6 +13813,127 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"deleteBrush", Undoable, [](Editor &e) { e.deleteBrush(QStringLiteral("Mine")); },
          [](Editor &e) {
              e.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
+         }},
+
+        // ------------------------------------------- pressure profiles (§G) ---
+        {"addProfile", Undoable, [](Editor &e) { e.addProfile(myProfile()); }},
+        {"deleteProfile", Undoable,
+         [](Editor &e) { e.deleteProfile(myProfile().name); },
+         [](Editor &e) { e.addProfile(myProfile()); }},
+
+        // ------------------------------------------ vector patterns (§7.14) ---
+        {"setFillPattern", Undoable,
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillScale", Undoable, [](Editor &e) { e.setFillScale(3.0); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternSpacing", Undoable, [](Editor &e) { e.setFillPatternSpacing(2.0); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillRotation", Undoable, [](Editor &e) { e.setFillRotation(30); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternInk", Undoable,
+         [](Editor &e) { e.setFillPatternInk(QColor(0x10, 0x90, 0x40)); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        {"setFillPatternPaper", Undoable,
+         [](Editor &e) { e.setFillPatternPaper(QColor(0xf0, 0xf0, 0xc0)); },
+         [](Editor &e) { e.setFillPattern(*Patterns::byName(Patterns::builtIn(),
+                                                            Patterns::defaultName())); }},
+        // ------------------------------------- bitmap and plasma (§7.14) ---
+        {"setFillBitmap", Undoable,
+         [](Editor &e) {
+             const Doc::Bitmap *b =
+                     Textures::byName(Textures::builtIn(), Textures::defaultName());
+             QVERIFY(b);
+             e.setFillBitmap(*b, Textures::pixels(Textures::defaultName()));
+         }},
+        {"setStrokeBitmap", Undoable,
+         [](Editor &e) {
+             const Doc::Bitmap *b =
+                     Textures::byName(Textures::builtIn(), Textures::defaultName());
+             QVERIFY(b);
+             e.setStrokeBitmap(*b, Textures::pixels(Textures::defaultName()));
+         }},
+        {"setFillPlasma", Undoable,
+         [](Editor &e) {
+             const Doc::Paint *p = Textures::plasmaByName(Textures::defaultPlasmaName());
+             QVERIFY(p);
+             e.setFillPlasma(*p);
+         }},
+
+        {"addPattern", Undoable,
+         [](Editor &e) {
+             Doc::Pattern p = *Patterns::byName(Patterns::builtIn(), Patterns::defaultName());
+             p.name = QStringLiteral("Mine");
+             e.addPattern(p);
+         }},
+        {"addPatternFromSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.addPatternFromSelection(QStringLiteral("From Selection"))); }},
+        {"deletePattern", Undoable, [](Editor &e) { e.deletePattern(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             Doc::Pattern p = *Patterns::byName(Patterns::builtIn(), Patterns::defaultName());
+             p.name = QStringLiteral("Mine");
+             e.addPattern(p);
+         }},
+        // g. 166's two Make … Fill commands, over the region rather than the
+        // selection (§34.3).
+        {"addPatternFromRegion", Undoable,
+         [](Editor &e) {
+             QVERIFY(e.addPatternFromRegion(QStringLiteral("From Region"),
+                                            QRectF(0, 0, 400, 300)));
+         }},
+        {"addBitmapFill", Undoable,
+         [](Editor &e) {
+             QImage img(8, 8, QImage::Format_ARGB32);
+             img.fill(Qt::darkCyan);
+             QVERIFY(e.addBitmapFill(QStringLiteral("Region"), img));
+         }},
+        {"addBitmap", Undoable,
+         [](Editor &e) {
+             Doc::Bitmap b;
+             b.name = QStringLiteral("Mine");
+             b.asset = QStringLiteral("nosuchasset");
+             e.addBitmap(b);
+         }},
+        {"deleteBitmap", Undoable, [](Editor &e) { e.deleteBitmap(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             Doc::Bitmap b;
+             b.name = QStringLiteral("Mine");
+             b.asset = QStringLiteral("nosuchasset");
+             e.addBitmap(b);
+         }},
+
+        // ---------------------------------------------- the design gallery ---
+        {"placeDesign", Undoable,
+         [](Editor &e) { e.placeDesign(Gallery::builtIn().first(), QPointF(200, 200)); }},
+        {"addDesign", Undoable,
+         [](Editor &e) {
+             DesignDef def = Gallery::builtIn().first();
+             def.name = QStringLiteral("Mine");
+             def.folder = Gallery::myFolder();
+             e.addDesign(def);
+         }},
+        {"addDesignFromSelection", Undoable,
+         [](Editor &e) { QVERIFY(e.addDesignFromSelection(QStringLiteral("From Selection"))); }},
+        {"deleteDesign", Undoable, [](Editor &e) { e.deleteDesign(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             DesignDef def = Gallery::builtIn().first();
+             def.name = QStringLiteral("Mine");
+             def.folder = Gallery::myFolder();
+             e.addDesign(def);
+         }},
+        {"renameDesign", Undoable,
+         [](Editor &e) {
+             QVERIFY(e.renameDesign(QStringLiteral("Mine"), QStringLiteral("Yours")));
+         },
+         [](Editor &e) {
+             DesignDef def = Gallery::builtIn().first();
+             def.name = QStringLiteral("Mine");
+             def.folder = Gallery::myFolder();
+             e.addDesign(def);
          }},
 
         // --------------------------------------------------------- text ---
@@ -9111,6 +14121,19 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          }},
         {"addStyleFromSelection", Undoable,
          [](Editor &e) { QVERIFY(e.addStyleFromSelection(QStringLiteral("From Selection"))); }},
+        {"applyStyleLibrary", Undoable,
+         [](Editor &e) {
+             // §10.3's Style Manager on OK: the library, a rename and a
+             // re-apply, which is one edit however many of the three ran.
+             QVector<Style> library = e.doc().styles;
+             QVERIFY(!library.isEmpty());
+             library[0].name = QStringLiteral("Renamed");
+             e.applyStyleLibrary(library,
+                                 {{QStringLiteral("From Selection"),
+                                   QStringLiteral("Renamed")}},
+                                 {QStringLiteral("Renamed")});
+         },
+         [](Editor &e) { QVERIFY(e.addStyleFromSelection(QStringLiteral("From Selection"))); }},
         {"setBevelAmount", Undoable, [](Editor &e) { e.setBevelAmount(7); },
          [](Editor &e) { e.addEffect(Fx::Kind::Bevel); }},
         {"setFeatherEdge", Undoable, [](Editor &e) { e.setFeatherEdge(5); },
@@ -9201,6 +14224,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          }},
         {"runObjects", Undoable, [](Editor &e) { QVERIFY(e.runObjects(true) > 0); }},
         {"setSelectionTween", Undoable, [](Editor &e) { e.setSelectionTween(false); }},
+        // A per-object key is an edit to the object, so it is undoable like
+        // any other — and the key is inside the bench page's own duration,
+        // because a key outside the segment is refused rather than clamped.
+        {"keySelection", Undoable, [](Editor &e) { QCOMPARE(e.keySelection(40), 1); }},
+        {"unkeySelection", Undoable, [](Editor &e) { QCOMPARE(e.unkeySelection(40), 1); },
+         [](Editor &e) { e.keySelection(40); }},
         {"setSelectionEasing", Undoable,
          [](Editor &e) {
              Easing ease;
@@ -9249,7 +14278,28 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
 
         // ------------------------------------- guides, grid, measurement ---
         {"addGuide", Undoable, [](Editor &e) { e.addGuide(false, 333); }},
+        {"moveGuide", Undoable, [&](Editor &e) { e.moveGuide(b.guideId, 222); }},
         {"removeGuide", Undoable, [&](Editor &e) { e.removeGuide(b.guideId); }},
+        // One entry for a dialog's worth of rows — §12.1's Guides Manager.
+        {"setGuides", Undoable,
+         [](Editor &e) {
+             Guide g;
+             g.vertical = true;
+             g.at = 111;
+             e.setGuides({g});
+         }},
+        // §4 item 18. The rectangle is artwork — somebody aimed it and it is
+        // in the file — and whether it is *shown* is an aid, like the grid.
+        {"setOverlay", Undoable,
+         [](Editor &e) { e.setOverlay(Editor::OverlayKind::Export, QRectF(10, 20, 120, 80)); }},
+        {"setOverlayVisible", DirtyOnly,
+         [](Editor &e) { e.setOverlayVisible(Editor::OverlayKind::Print, true); }},
+        // g. 166's Export Name is in `rect`'s row and not `visible`'s: it is
+        // content somebody typed, so Ctrl+Z has to take it back (§34.3).
+        {"setOverlayName", Undoable,
+         [](Editor &e) {
+             e.setOverlayName(Editor::OverlayKind::Export, QStringLiteral("front cover"));
+         }},
         {"setGridVisible", DirtyOnly, [](Editor &e) { e.setGridVisible(true); }},
         {"setGuidesVisible", DirtyOnly, [](Editor &e) { e.setGuidesVisible(false); }},
         {"setSnap", DirtyOnly,
@@ -9810,15 +14860,20 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
     QVERIFY(toolColumn > 0 && body > 0);
 
     Tokens::setScale(1.5);
-    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), qRound(toolColumn * 1.5));
+    // A region metric is rounded to the nearest *even* integer (§2), so this
+    // is 52 and not the 51 a continuous round would give.
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), Tokens::scalePx(toolColumn));
+    QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")) % 2, 0);
     // The type scales with the boxes, which is the whole difference between a
     // scalable interface and bigger text in the same chrome.
     QCOMPARE(Tokens::px(QStringLiteral("type-body-size")), qRound(body * 1.5));
     QCOMPARE(Tokens::uiFont().pixelSize(), qRound(body * 1.5));
     // The stylesheet too: a scale that stopped at the C++ metrics would grow
-    // the regions and leave every padding inside them where it was.
+    // the regions and leave every padding inside them where it was — and it
+    // has to round the same way px() does, or a widget's own border lands a
+    // pixel inside the region drawn around it.
     QCOMPARE(Tokens::value(QStringLiteral("region-toolcol")),
-             QString::number(qRound(toolColumn * 1.5)));
+             QString::number(Tokens::scalePx(toolColumn)));
 
     // A colour is not a length and must come back untouched.
     const QColor chrome = Tokens::colour(QStringLiteral("surface-chrome"));
@@ -9835,6 +14890,953 @@ void EngineTest::everyNumericTokenScalesAndNothingElseDoes()
 
     Tokens::setScale(1.0);
     QCOMPARE(Tokens::px(QStringLiteral("region-toolcol")), toolColumn);
+}
+
+// docs/DESIGN-TOKENS.md §2's table, as the assertions it is. Every row of it
+// at every scale it names, because the two defects this found were both
+// invisible in a diff and both shipped:
+//
+//  · `--hairline` came out of tools/build-tokens.mjs as **2 at every scale**.
+//    The `@media (min-resolution: 1.5dppx)` block's inner `:root` was being
+//    read as a base rule, so the override overwrote the value it is an
+//    override of, and every border in the window was two pixels on a 100%
+//    display. `--dur-1` and `--dur-2` went the same way and shipped as `0ms`.
+//  · and nothing in `app.qss` read the token anyway — twenty-three literal
+//    `1px solid` declarations, which hold a border at one pixel while the
+//    region around it grows by half again. tools/check-qss-coverage.mjs now
+//    refuses a literal, so this case is about the values and that one is
+//    about the spellings.
+void EngineTest::everyRegionMetricIsEvenAndEveryBorderIsAHairline()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+
+    // §2.2's table. Not a sample of it: a region metric that is odd puts every
+    // hairline inside it on a half pixel, and there is no reason for one of
+    // these to be exempt that would not also exempt the next one.
+    static const char *kRegions[] = {
+        "region-titlebar",      "region-menubar",   "region-toolbar",
+        "region-context",       "region-toolcol",   "region-ruler",
+        "region-dock",          "region-dock-min",  "region-dock-max",
+        "region-dock-collapsed","region-botdock",   "region-botdock-min",
+        "region-botdock-grip",  "region-objectbar", "region-statusbar",
+        "region-hintbar",       "region-tabstrip",  "region-panelhdr",
+        "region-doctab",
+    };
+
+    for (const qreal factor : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        Tokens::setScale(factor);
+        QCOMPARE(Tokens::scale(), factor);
+
+        for (const char *name : kRegions) {
+            const int v = Tokens::px(QLatin1String(name));
+            QVERIFY2(v > 0,
+                     qPrintable(QStringLiteral("--%1 is not a length at %2%")
+                                        .arg(QLatin1String(name))
+                                        .arg(factor * 100)));
+            QVERIFY2(v % 2 == 0,
+                     qPrintable(QStringLiteral("--%1 is %2 at %3% — odd, so every "
+                                               "hairline inside it is on a half pixel")
+                                        .arg(QLatin1String(name))
+                                        .arg(v)
+                                        .arg(factor * 100)));
+        }
+
+        // "Never scale a border": 1px below 150%, 2px at and above it, and in
+        // neither case the scale factor times anything.
+        const int hairline = Tokens::px(QStringLiteral("hairline"));
+        QCOMPARE(hairline, factor >= 1.5 ? 2 : 1);
+        QCOMPARE(Tokens::value(QStringLiteral("hairline")), QString::number(hairline));
+        // The stylesheet is where that value has to land, and it is the half
+        // that was wrong for every border in the window.
+        const QString qss = Tokens::styleSheet();
+        QVERIFY2(!qss.contains(QStringLiteral("%{hairline}")),
+                 "the token was left unsubstituted in the stylesheet");
+        QVERIFY2(qss.contains(QStringLiteral("border: %1px solid").arg(hairline)),
+                 qPrintable(QStringLiteral("no border came out at %1px at %2%")
+                                    .arg(hairline)
+                                    .arg(factor * 100)));
+
+        // §2's last rule, and the one assertion in this case that is about the
+        // *screen* rather than about the window: the minimum window does not
+        // scale at all. It did until JAN-480 — UI-SPEC §15 asked for it and
+        // this line asserted it — and at 150% that makes the minimum
+        // 1536 × 1050 on a 1440-wide display, which is a window with no way to
+        // put it down. Raising the interface scale to read the menu bar must
+        // not be able to cost somebody the window, so the two are excluded by
+        // name in px() and asserted here at every scale, unmoved.
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-w")), 1024);
+        QCOMPARE(Tokens::px(QStringLiteral("win-min-h")), 700);
+
+        // §2's icon raster column: 20 / 25 / 30 / 35 / 40 since JAN-480 took
+        // --icon from 16 to 20. Icons are SVG and re-rendered at the target
+        // size, so this is the size asked for and not a bitmap stretched to it.
+        // Which of those land on the 16px authoring grid is a separate question
+        // and a sharper one than it looks — see
+        // aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt below.
+        const int icon = Tokens::px(QStringLiteral("icon"));
+        QCOMPARE(icon, qRound(20 * factor));
+        const QPixmap glyph = Icons::pixmap(QStringLiteral("std-new"), icon);
+        QVERIFY2(!glyph.isNull(), "std-new did not render");
+        QCOMPARE(glyph.deviceIndependentSize().toSize(), QSize(icon, icon));
+    }
+
+    Tokens::setScale(1.0);
+    QCOMPARE(Tokens::px(QStringLiteral("hairline")), 1);
+}
+
+// Which icon rasters are actually crisp, measured rather than reasoned about.
+//
+// JAN-500 was raised to round the rendered size to the nearest multiple of 4 —
+// 20 / 24 / 28 / 32 / 40 — on the understanding that those are 16 × {1.25, 1.5,
+// 1.75, 2.0, 2.5} and all clean. They are not, and the arithmetic says why. A
+// stroke-width-1 path centred on x.5 in a 16px viewBox, drawn at size S, has
+// k = S/16 and covers [k·x, k·(x+1)] device pixels. Both of those edges are
+// whole pixels only when **k is an integer** — S a whole multiple of 16. At a
+// half-integer k one edge lands and one does not; anywhere else neither does.
+// Multiples of 4 have nothing to do with it: 20 is a multiple of 4 and is the
+// softest raster in the range.
+//
+// So this case holds what is true, against the real assets through the real
+// renderer, so that the appealing-but-wrong rounding cannot be added later in
+// the belief that it buys crispness. The margins it asserts are wide — a
+// 2-to-10× difference in solid ink — and not a tuned threshold.
+void EngineTest::aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+    Tokens::setScale(1.0);
+
+    // The share of an icon's ink that comes out fully opaque. A 1px stroke on a
+    // pixel boundary is one solid pixel; the same stroke half a pixel over is
+    // two translucent ones, which is what "soft" means a pixel at a time.
+    const auto solidShare = [](const QString &id, int size) {
+        const QImage img = Icons::pixmap(id, size).toImage();
+        int ink = 0, solid = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const int a = qAlpha(img.pixel(x, y));
+                if (a < 8)
+                    continue;
+                ++ink;
+                if (a >= 250)
+                    ++solid;
+            }
+        }
+        return ink ? 100.0 * solid / ink : 0.0;
+    };
+
+    // `std-save` is mostly axis-aligned strokes, so the grid shows in it
+    // plainly. A curve-heavy icon antialiases at every size and would say
+    // nothing either way, which is why this case names an icon rather than
+    // averaging the set.
+    const QString id = QStringLiteral("std-save");
+    QVERIFY2(Icons::exists(id), "std-save is not in the set any more");
+
+    // 32 is 16 × 2 and its two neighbours are not multiples of 16 at all.
+    const double onGrid = solidShare(id, 32);
+    const double below = solidShare(id, 30);
+    const double above = solidShare(id, 35);
+    QVERIFY2(onGrid > 80.0,
+             qPrintable(QStringLiteral("a 32px raster is 16×2 and should be almost all solid "
+                                       "ink, but only %1% of it is")
+                                .arg(onGrid, 0, 'f', 1)));
+    QVERIFY2(below < 60.0 && above < 60.0,
+             qPrintable(QStringLiteral("30px and 35px came out %1% and %2% solid — if a "
+                                       "raster off the grid is as crisp as one on it, this "
+                                       "whole rule is measuring nothing")
+                                .arg(below, 0, 'f', 1)
+                                .arg(above, 0, 'f', 1)));
+
+    // And the one that matters for the window as it ships: --icon was 16 before
+    // JAN-480 and is 20 now, so 100% — the default, and the scale Jan actually
+    // runs — moved *off* the grid rather than onto it. 20 is a multiple of 4,
+    // and that is exactly why rounding to a multiple of 4 cannot be the fix.
+    const double wholeGrid = solidShare(id, 16);
+    const double iconToday = solidShare(id, Tokens::px(QStringLiteral("icon")));
+    QCOMPARE(Tokens::px(QStringLiteral("icon")), 20);
+    QVERIFY2(wholeGrid > 60.0,
+             qPrintable(QStringLiteral("16px is the grid itself and should be solid, got %1%")
+                                .arg(wholeGrid, 0, 'f', 1)));
+    QVERIFY2(iconToday < wholeGrid / 2,
+             qPrintable(QStringLiteral("docs/DESIGN-TOKENS.md §2 records that the 20px raster "
+                                       "is softer than the 16px one it replaced; it now "
+                                       "measures %1% against %2%, so §2 needs rewriting "
+                                       "rather than this assertion relaxing")
+                                .arg(iconToday, 0, 'f', 1)
+                                .arg(wholeGrid, 0, 'f', 1)));
+}
+
+// `menubar-item-pad-v`, the one length in app.qss that is computed rather than
+// looked up. JAN-480 doubled `--region-menubar` to 48px, which makes it the
+// only region in §5.3 that is not the size of what it holds — so its items do
+// not fill it and the stylesheet has to centre them. What centring costs
+// depends on the platform face `--font-ui` resolved to on this machine, so it
+// cannot be a number in docs/DESIGN-TOKENS.md; `theMenuBarsItemsAreCentredInIt`
+// in tst_shell measures the result on a real window and this case holds the
+// arithmetic behind it.
+void EngineTest::theMenuBarsPaddingIsComputedFromTheFaceAndNotWrittenDown()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+    Tokens::setScale(1.0);
+
+    const int bar = Tokens::px(QStringLiteral("region-menubar"));
+    const int seam = Tokens::px(QStringLiteral("hairline"));
+    const int lettering = QFontMetrics(Tokens::uiFont()).height();
+    const int expected = qMax(0, (bar - lettering - seam) / 2);
+
+    // Both spellings answer, because app.qss asks through value() and anything
+    // in C++ would ask through px(), and a derived metric that only one of them
+    // knew about would be a silent 0 in the other.
+    QCOMPARE(Tokens::px(QStringLiteral("menubar-item-pad-v")), expected);
+    QCOMPARE(Tokens::value(QStringLiteral("menubar-item-pad-v")), QString::number(expected));
+
+    // There is actually room to centre in: the whole point of 48 is that the
+    // lettering does not fill it. A padding of 0 would mean the bar is no
+    // taller than its own text and the doubling bought nothing.
+    QVERIFY2(expected >= 4,
+             qPrintable(QStringLiteral("a %1px bar has only %2px to spare round %3px of "
+                                       "lettering")
+                                .arg(bar)
+                                .arg(expected * 2)
+                                .arg(lettering)));
+
+    // And it reaches the stylesheet, substituted, at every scale. The bar grows
+    // with the scale and so does the type, so the padding is recomputed rather
+    // than multiplied — which is the difference between this and a token.
+    for (const qreal factor : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        Tokens::setScale(factor);
+        const QString qss = Tokens::styleSheet();
+        QVERIFY2(!qss.contains(QStringLiteral("%{menubar-item-pad-v}")),
+                 "the derived metric was left unsubstituted in the stylesheet");
+        QVERIFY2(qss.contains(QStringLiteral("padding: %1px")
+                                      .arg(Tokens::px(QStringLiteral("menubar-item-pad-v")))),
+                 qPrintable(QStringLiteral("no menu-bar item padding came out at %1%")
+                                    .arg(factor * 100)));
+    }
+    Tokens::setScale(1.0);
+
+    // A derived metric is not a missing one. unknownTokens() is what the window
+    // reports a typo'd token through, and a name answered outside the token
+    // file must not show up in it — see cleanupTestCase in tst_shell, which
+    // fails the suite on a non-empty list.
+    QVERIFY2(!Tokens::unknownTokens().contains(QStringLiteral("menubar-item-pad-v")),
+             "the derived metric was reported as a token that does not exist");
+}
+
+// Session.h's store, which is the half of Restore Last Session that has no UI
+// in it. The one rule worth a case of its own is where the pruning happens: a
+// path that no longer exists is dropped on the way *out* and never on the way
+// in, so a drawing on a share that is not mounted today is still in the file
+// tomorrow. Pruning on write would lose it for good the first time the
+// application ran without the share, and that is not recoverable.
+void EngineTest::theSessionKeepsWhatWasOpenAndPrunesOnlyOnTheWayOut()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("session.json"));
+
+    // A first run: no file, no error, nothing to restore.
+    QVERIFY(Session::load(file).documents.isEmpty());
+
+    const QString one = dir.filePath(QStringLiteral("one.jai"));
+    const QString two = dir.filePath(QStringLiteral("two.jai"));
+    for (const QString &p : {one, two}) {
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("{}");
+    }
+
+    // Most recently touched first, and noting the same path twice does not
+    // list it twice — the head of the list is "the file you most recently
+    // saved", which only means anything if it is unique.
+    QVERIFY(Session::note(one, file));
+    QVERIFY(Session::note(two, file));
+    QVERIFY(Session::note(one, file));
+    QCOMPARE(Session::load(file).documents, QStringList({one, two}));
+
+    // Gone from the disk: dropped from what load() reports...
+    QVERIFY(QFile::remove(two));
+    QCOMPARE(Session::load(file).documents, QStringList({one}));
+    // ...but still in the file, which is the whole point. Noting something
+    // else must not quietly rewrite the list without it.
+    QVERIFY(Session::note(one, file));
+    QFile raw(file);
+    QVERIFY(raw.open(QIODevice::ReadOnly));
+    QVERIFY2(QString::fromUtf8(raw.readAll()).contains(QStringLiteral("two.jai")),
+             "an absent document was pruned on write, which loses it for good");
+
+    // forget() is File ▸ Close, and it does remove it.
+    QVERIFY(Session::forget(one, file));
+    QVERIFY(Session::load(file).documents.isEmpty());
+    // Forgetting something that is not there is not a failure — Close on an
+    // untitled document has nothing to take out.
+    QVERIFY(Session::forget(one, file));
+
+    // save() round-trips, and == is by content so the case can say so.
+    Session::File f;
+    f.documents = QStringList({one, two});
+    QVERIFY(Session::save(f, file));
+    QVERIFY(Session::load(file) != f); // two.jai is gone from the disk
+    QCOMPARE(Session::load(file).documents, QStringList({one}));
+
+    // The override the other two settings files take, so a test and a
+    // side-by-side build never touch the real one.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Session::path(), QDir(dir.path()).filePath(QStringLiteral("session.json")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// The shortcut map as a store — FORMATS §38. The window case (ShellTest) drives
+// the dialog and a restart; this one is about the file, and about the three
+// things a hand-edited one may not do, which no dialog can be made to ask for.
+void EngineTest::theShortcutMapWritesTheDifferenceAndRefusesAKeyTwice()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("shortcuts.json"));
+
+    // A first run: no file, no error, the defaults.
+    const Shortcuts::Map fresh = Shortcuts::Map::load(file);
+    QCOMPARE(fresh.commands().size(), Shortcuts::defaults().size());
+    QVERIFY(fresh.overrides().isEmpty());
+    QCOMPARE(fresh.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QCOMPARE(fresh.kind(QStringLiteral("Tool: Brush")), Shortcuts::Kind::Tool);
+    QCOMPARE(fresh.kind(QStringLiteral("Window: Collapse Studio")), Shortcuts::Kind::Window);
+
+    Shortcuts::Map m;
+    QString holder;
+
+    // Refused, and the holder named. Nothing is changed on the way out — the
+    // check is that *both* commands are where they were, because a bind that
+    // half-applied would leave the other one unbound and look like a success.
+    QCOMPARE(m.bind(QStringLiteral("Arrange ▸ Group"), QKeySequence(QStringLiteral("Ctrl+C")),
+                    &holder),
+             Shortcuts::Refusal::Taken);
+    QCOMPARE(holder, QStringLiteral("Edit ▸ Copy"));
+    QCOMPARE(m.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QCOMPARE(m.sequence(QStringLiteral("Edit ▸ Copy")), QKeySequence(QStringLiteral("Ctrl+C")));
+
+    // The namespace is the whole keyboard: a menu item cannot take a tool key.
+    QCOMPARE(m.bind(QStringLiteral("Edit ▸ Deselect"), QKeySequence(QStringLiteral("V")),
+                    &holder),
+             Shortcuts::Refusal::Taken);
+    QCOMPARE(holder, QStringLiteral("Tool: Pointer"));
+
+    // A command that is not one.
+    QCOMPARE(m.bind(QStringLiteral("File ▸ Fly"), QKeySequence(QStringLiteral("Ctrl+Shift+Y"))),
+             Shortcuts::Refusal::NoSuchCommand);
+
+    // Binding a command the sequence it already has is not a conflict with
+    // itself, which a holder check written the obvious way gets wrong.
+    QCOMPARE(m.bind(QStringLiteral("Edit ▸ Copy"), QKeySequence(QStringLiteral("Ctrl+C"))),
+             Shortcuts::Refusal::None);
+
+    // A free one, and clearing, which is never refused: taking a key away
+    // collides with nothing.
+    QCOMPARE(m.bind(QStringLiteral("Arrange ▸ Group"),
+                    QKeySequence(QStringLiteral("Ctrl+Shift+J"))),
+             Shortcuts::Refusal::None);
+    QCOMPARE(m.bind(QStringLiteral("Tool: Brush"), QKeySequence()), Shortcuts::Refusal::None);
+    QVERIFY(m.holder(QKeySequence(QStringLiteral("B"))).isEmpty());
+    // And an empty sequence is held by nobody, or every cleared row would
+    // answer for every other one.
+    QVERIFY(m.holder(QKeySequence()).isEmpty());
+
+    // Only the difference is written: two rows out of fifty-three. A full copy
+    // would freeze the keyboard — a default corrected later would never reach
+    // anybody who had opened the dialog once.
+    QCOMPARE(m.overrides().size(), 2);
+    QVERIFY(m.save(file));
+    QFile raw(file);
+    QVERIFY(raw.open(QIODevice::ReadOnly));
+    const QJsonObject bindings = QJsonDocument::fromJson(raw.readAll())
+                                         .object()
+                                         .value(QStringLiteral("bindings"))
+                                         .toObject();
+    raw.close();
+    QCOMPARE(bindings.size(), 2);
+    QCOMPARE(bindings.value(QStringLiteral("Arrange ▸ Group")).toString(),
+             QStringLiteral("Ctrl+Shift+J"));
+    // The cleared row is an empty string and not an absent key: absent means
+    // "whatever the default is", empty means "I took this key away".
+    QCOMPARE(bindings.value(QStringLiteral("Tool: Brush")).toString(), QString());
+    QVERIFY(bindings.contains(QStringLiteral("Tool: Brush")));
+
+    const Shortcuts::Map back = Shortcuts::Map::load(file);
+    QCOMPARE(back.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+    QVERIFY(back.sequence(QStringLiteral("Tool: Brush")).isEmpty());
+    QVERIFY(!back.isDefault(QStringLiteral("Tool: Brush")));
+    QCOMPARE(back.sequence(QStringLiteral("Edit ▸ Copy")), QKeySequence(QStringLiteral("Ctrl+C")));
+
+    // reset() takes the default back, and takes it off whoever had taken it —
+    // the same refusal from the other end, where a reset that simply assigned
+    // would have produced the AmbiguousShortcut the bind refuses.
+    Shortcuts::Map stolen;
+    QCOMPARE(stolen.bind(QStringLiteral("Arrange ▸ Group"), QKeySequence()),
+             Shortcuts::Refusal::None);
+    QCOMPARE(stolen.bind(QStringLiteral("Arrange ▸ Split"), QKeySequence(QStringLiteral("Ctrl+G"))),
+             Shortcuts::Refusal::None);
+    stolen.reset(QStringLiteral("Arrange ▸ Group"));
+    QCOMPARE(stolen.sequence(QStringLiteral("Arrange ▸ Group")),
+             QKeySequence(QStringLiteral("Ctrl+G")));
+    QVERIFY2(stolen.sequence(QStringLiteral("Arrange ▸ Split")).isEmpty(),
+             "a reset left two commands on Ctrl+G, which Qt answers by firing neither");
+    stolen.resetAll();
+    QVERIFY(stolen.overrides().isEmpty());
+
+    // §38.4: what a hand-edited file may not do. All three at once, because
+    // the reader has to apply every binding before it resolves anything —
+    // one that refused as it went would give a different keyboard for a
+    // different ordering of the same file.
+    const QString edited = dir.filePath(QStringLiteral("edited.json"));
+    QFile hand(edited);
+    QVERIFY(hand.open(QIODevice::WriteOnly));
+    hand.write(QJsonDocument(QJsonObject{
+                                     {QStringLiteral("schema"), 1},
+                                     {QStringLiteral("bindings"),
+                                      QJsonObject{
+                                              // an id that is no longer a command
+                                              {QStringLiteral("File ▸ Fly"),
+                                               QStringLiteral("Ctrl+Shift+Y")},
+                                              // a sequence this Qt cannot read
+                                              {QStringLiteral("Edit ▸ Deselect"),
+                                               QStringLiteral("Ctrl+Nonsense")},
+                                              // and one key claimed twice
+                                              {QStringLiteral("Arrange ▸ Combine"),
+                                               QStringLiteral("Ctrl+Shift+J")},
+                                              {QStringLiteral("Arrange ▸ Split"),
+                                               QStringLiteral("Ctrl+Shift+J")},
+                                      }},
+                             })
+                       .toJson(QJsonDocument::Compact));
+    hand.close();
+
+    const Shortcuts::Map read = Shortcuts::Map::load(edited);
+    QCOMPARE(read.commands().size(), Shortcuts::defaults().size());
+    QVERIFY2(!read.commands().contains(QStringLiteral("File ▸ Fly")),
+             "a dead id was kept, so the file can grow commands the build has not got");
+    QCOMPARE(read.sequence(QStringLiteral("Edit ▸ Deselect")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+    // The first holder in the table's order keeps it — Combine is above Split
+    // — and the other is cleared rather than reset, because a reset could
+    // collide a second time and a cleared row is visible in the dialog where a
+    // shadowed one is visible nowhere.
+    QCOMPARE(read.sequence(QStringLiteral("Arrange ▸ Combine")),
+             QKeySequence(QStringLiteral("Ctrl+Shift+J")));
+    QVERIFY(read.sequence(QStringLiteral("Arrange ▸ Split")).isEmpty());
+
+    // No sequence is held twice afterwards, whatever the file said.
+    QHash<QString, QString> held;
+    for (const QString &command : read.commands()) {
+        const QKeySequence key = read.sequence(command);
+        if (key.isEmpty())
+            continue;
+        const QString text = key.toString(QKeySequence::PortableText);
+        QVERIFY2(!held.contains(text),
+                 qPrintable(QStringLiteral("\"%1\" is on both %2 and %3 after a read")
+                                    .arg(text, held.value(text), command)));
+        held.insert(text, command);
+    }
+
+    // The override the other four settings files take.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Shortcuts::path(), QDir(dir.path()).filePath(QStringLiteral("shortcuts.json")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// §3's templates, as a store. The window case (ShellTest) drives one built-in
+// and one of the user's own through the Assistant; this one builds **all four**
+// built-ins, because a sample that comes out as an empty page is a sample
+// nobody notices until they pick it, and the shell suite only ever picks the
+// first.
+void EngineTest::everyBuiltInTemplateBuildsAPageAndYourOwnRoundTrips()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // A directory that does not exist is a first run, not an error: the
+    // built-ins are all there is until somebody saves one.
+    const QString missing = dir.filePath(QStringLiteral("not-yet"));
+    QCOMPARE(Templates::all(missing).size(), Templates::builtIns().size());
+
+    // The page each one is **specified** in, in the unit it is spoken in — the
+    // whole reason a template is worth more than a page preset is that it
+    // arrives already measured in the right thing. A card in millimetres whose
+    // readouts are in pixels is a card measured in the wrong unit, and the
+    // document default is Mm, so only the square can catch that.
+    struct Wanted
+    {
+        const char *name;
+        qreal w;
+        qreal h;
+        Geom::Unit unit;
+        int guides; //!< where the thing you align to is, which is not always the margin
+    };
+    const Wanted wanted[] = {
+        {"Business card", 85, 55, Geom::Unit::Mm, 4},
+        {"A4 poster", 210, 297, Geom::Unit::Mm, 5},
+        {"Social square", 1080, 1080, Geom::Unit::Px, 6},
+        // The storyboard guides its **gutters** and not its margins: its frames
+        // already sit on the margin box, and the lines you need are the two
+        // between the columns and the one between the rows.
+        {"Storyboard — six frames", 297, 210, Geom::Unit::Mm, 3},
+    };
+    // Four ungrouped samples, then g. 169's six preset presentation layouts —
+    // which are templates like any other but are a page array of cameras
+    // rather than a page of artwork, so their own case checks them
+    // (aPresetLayoutIsAPresentationWithItsSlidesAlreadyAimed).
+    QCOMPARE(Templates::builtIns().size(), 10);
+    const int samples = int(sizeof(wanted) / sizeof(wanted[0]));
+    QCOMPARE(samples, 4);
+    for (int i = samples; i < Templates::builtIns().size(); ++i) {
+        QVERIFY2(Templates::builtIns().at(i).category.startsWith(
+                         QStringLiteral("Presentations")),
+                 qPrintable(Templates::builtIns().at(i).name));
+    }
+    for (int i = 0; i < samples; ++i) {
+        const Templates::Entry &e = Templates::builtIns().at(i);
+        const Wanted &w = wanted[i];
+        QCOMPARE(e.name, QString::fromUtf8(w.name));
+        QVERIFY2(e.isBuiltIn(), qPrintable(e.name));
+        QVERIFY2(e.category.isEmpty(), qPrintable(e.name));
+        QVERIFY2(!e.note.isEmpty(), qPrintable(e.name));
+
+        Doc::Document d;
+        QString error;
+        QVERIFY2(Templates::document(e, &d, &error), qPrintable(error));
+        QVERIFY2(!d.pages.isEmpty(), qPrintable(e.name));
+        const Doc::Page &p = d.pages.first();
+        QCOMPARE(int(d.units), int(w.unit));
+        const qreal wantW = Geom::fromUnit(w.w, w.unit);
+        const qreal wantH = Geom::fromUnit(w.h, w.unit);
+        QVERIFY2(qAbs(p.width - wantW) < 0.5 && qAbs(p.height - wantH) < 0.5,
+                 qPrintable(QStringLiteral("%1 is %2 × %3, wanted %4 × %5")
+                                    .arg(e.name)
+                                    .arg(p.width)
+                                    .arg(p.height)
+                                    .arg(wantW)
+                                    .arg(wantH)));
+        // Margins inside the page, and guides on them: a margin is drawn and
+        // does not snap, where a guide snaps. Every built-in goes through the
+        // same pageOf() helper, so margins wider than the page break all four.
+        QVERIFY2(p.margins.left > 0 && p.margins.left * 2 < p.width, qPrintable(e.name));
+        QCOMPARE(p.guides.size(), w.guides);
+        // The title is what the Assistant showed, so the window's title bar
+        // says what the drawing was started from rather than `untitled-1`.
+        QCOMPARE(d.title, e.name);
+    }
+
+    // A name nobody would guess is a built-in, so the lookup in document()
+    // fails loudly rather than handing back a blank page.
+    Doc::Document nope;
+    QString error;
+    Templates::Entry bogus;
+    bogus.name = QStringLiteral("Not A Template");
+    QVERIFY(!Templates::document(bogus, &nope, &error));
+    QVERIFY(!error.isEmpty());
+
+    // One of your own: saved, listed after the built-ins, and read back with
+    // its content. The name carries characters a file name cannot, which is
+    // sanitised on the way to disk and kept in the list.
+    Doc::Document mine = Doc::Document::blank();
+    mine.title = QStringLiteral("untitled-1");
+    Doc::Node n = Shapes::make(QStringLiteral("square"), QRectF(10, 10, 60, 40));
+    n.id = mine.takeId();
+    mine.pages[0].layers[0].children.push_back(n);
+
+    const QString path =
+            Templates::save(QStringLiteral("Half/term: sheet"), mine, dir.path(), &error);
+    QVERIFY2(!path.isEmpty(), qPrintable(error));
+    QCOMPARE(QFileInfo(path).fileName(), QStringLiteral("Half term sheet.jai"));
+
+    const QVector<Templates::Entry> all = Templates::all(dir.path());
+    QCOMPARE(all.size(), Templates::builtIns().size() + 1);
+    const Templates::Entry &own = all.last();
+    QVERIFY(!own.isBuiltIn());
+    QCOMPARE(own.name, QStringLiteral("Half term sheet"));
+
+    Doc::Document back;
+    QVERIFY2(Templates::document(own, &back, &error), qPrintable(error));
+    QCOMPARE(back.pages.first().layers.first().children.size(), 1);
+    // Named for the row that was picked, not for whatever the document that
+    // produced it happened to be called.
+    QCOMPARE(back.title, own.name);
+
+    // An empty name still produces a file rather than a dot-file: `.jai` with
+    // nothing in front of it is not a template anybody can find again.
+    QCOMPARE(Templates::fileNameFor(QStringLiteral("   ")), QStringLiteral("template.jai"));
+
+    // The same override the other settings files take.
+    const QByteArray had = qgetenv("GRAPHICARTIST_CONFIG_DIR");
+    qputenv("GRAPHICARTIST_CONFIG_DIR", dir.path().toUtf8());
+    QCOMPARE(Templates::directory(), QDir(dir.path()).filePath(QStringLiteral("templates")));
+    had.isEmpty() ? qunsetenv("GRAPHICARTIST_CONFIG_DIR")
+                  : qputenv("GRAPHICARTIST_CONFIG_DIR", had);
+}
+
+// §12.1's guides, from the engine's side: the four operations and what each one
+// costs in undo entries.
+//
+// The count is the point of this case rather than a detail of it. A guide
+// gesture that landed one entry per mouse move — which a live edit would — is a
+// guide you cannot undo in one press, and a Guides Manager that applied row by
+// row is a dialog whose Cancel is the only way back. Both are invisible until
+// somebody presses Ctrl+Z, which is the worst time to find out.
+void EngineTest::aGuideIsOneUndoEntryToMakeAndTheManagerAppliesTheWholeListAtOnce()
+{
+    Editor e;
+    e.reset(Document::blank());
+    const Page *page = e.doc().page();
+    QVERIFY(page);
+    QVERIFY(page->guides.isEmpty());
+    QVERIFY(!e.undoStack()->canUndo());
+
+    // ------------------------------------------------------------- add ---
+    // The id comes back, because every caller wants to go on talking about the
+    // guide it has just made — the canvas to drag it, the window to name it in
+    // a hint.
+    const int first = e.addGuide(false, 300);
+    QVERIFY2(first > 0, "addGuide did not answer with the new guide's id");
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    QVERIFY(!e.doc().page()->guides.first().vertical);
+    QCOMPARE(e.doc().page()->guides.first().at, 300.0);
+    QCOMPARE(e.undoStack()->count(), 1);
+
+    // ------------------------------------------------------------ move ---
+    e.moveGuide(first, 420);
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+    QCOMPARE(e.undoStack()->count(), 2);
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.first().at, 300.0);
+    e.undoStack()->redo();
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+
+    // Moving a guide that is not there is a no-op and not a new entry: the
+    // canvas can be asked to finish a drag whose guide an undo removed.
+    const int entries = e.undoStack()->count();
+    e.moveGuide(first + 9999, 10);
+    QCOMPARE(e.undoStack()->count(), entries);
+
+    // ---------------------------------------------------------- manager ---
+    // A list with the existing guide kept by id, one new row with no id, and
+    // the vertical/horizontal mix the dialog can produce. One entry for all of
+    // it, and the new row is given an id here rather than by the dialog.
+    Guide keep;
+    keep.id = first;
+    keep.vertical = false;
+    keep.at = 500;
+    Guide fresh;
+    fresh.vertical = true;
+    fresh.at = 120;
+    e.setGuides({keep, fresh});
+    QCOMPARE(e.undoStack()->count(), entries + 1);
+
+    const QVector<Guide> &now = e.doc().page()->guides;
+    QCOMPARE(now.size(), 2);
+    QCOMPARE(now.at(0).id, first); // the same guide, moved, not a replacement
+    QCOMPARE(now.at(0).at, 500.0);
+    QVERIFY2(now.at(1).id > 0, "a guide the manager invented was left with no id");
+    QVERIFY2(now.at(1).id != first, "the new guide was given an id already in use");
+    QVERIFY(now.at(1).vertical);
+    QCOMPARE(now.at(1).at, 120.0);
+
+    // One press back, to exactly the one guide that was there before.
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    QCOMPARE(e.doc().page()->guides.first().at, 420.0);
+    e.undoStack()->redo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // ---------------------------------------------------------- remove ---
+    const int second = e.doc().page()->guides.at(1).id;
+    e.removeGuide(second);
+    QCOMPARE(e.doc().page()->guides.size(), 1);
+    QCOMPARE(e.doc().page()->guides.first().id, first);
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // An empty list is a legal answer from the manager — somebody deleted every
+    // row — and must not be mistaken for "the dialog said nothing".
+    e.setGuides({});
+    QVERIFY(e.doc().page()->guides.isEmpty());
+    e.undoStack()->undo();
+    QCOMPARE(e.doc().page()->guides.size(), 2);
+
+    // None of it is a view setting: guides are in the file, so each operation
+    // marks the document dirty. §K's census is where that is proved for every
+    // mutator; this is the one line of it these four need.
+    QVERIFY(e.isDirty());
+}
+
+
+// §4 item 18's overlays, from the engine's side: the two fields, the round
+// trip, and the one thing that makes the Print Overlay a control rather than
+// a drawing — that something reads it.
+//
+// The property worth most here is that `rect` outlives `visible`. Turning an
+// overlay off and on again has to bring back the region you aimed at, and
+// nothing on screen tells you it has not: the box reappears either way, on the
+// page instead of where you put it, and you only find out when the export is
+// wrong.
+void EngineTest::anOverlayIsAimedAndKeptAndCropsWhatIsPrinted()
+{
+    Editor e;
+    e.reset(Document::blank());
+    QVERIFY(!e.doc().exportOverlay.visible);
+    QVERIFY(e.doc().exportOverlay.rect.isNull());
+
+    // ------------------------------------- showing is an aid, aiming is an edit ---
+    e.setOverlayVisible(Editor::OverlayKind::Export, true);
+    QVERIFY(e.doc().exportOverlay.visible);
+    QVERIFY2(e.undoStack()->count() == 0,
+             "showing an overlay made an undo entry; Ctrl+Z should undo the last edit");
+    QVERIFY2(e.isDirty(), "showing an overlay is written to the file and must mark it dirty");
+
+    const QRectF aimed(120, 80, 400, 300);
+    e.setOverlay(Editor::OverlayKind::Export, aimed);
+    QCOMPARE(e.doc().exportOverlay.rect, aimed);
+    QCOMPARE(e.undoStack()->count(), 1);
+    QCOMPARE(e.undoStack()->undoText(), QStringLiteral("Export Overlay"));
+
+    // ...and the aiming survives being turned off and on again, which is the
+    // whole reason visible and rect are two fields.
+    e.setOverlayVisible(Editor::OverlayKind::Export, false);
+    e.setOverlayVisible(Editor::OverlayKind::Export, true);
+    QCOMPARE(e.doc().exportOverlay.rect, aimed);
+
+    // The two overlays are independent: the print one is untouched by all of
+    // the above, which is what makes them two items rather than one.
+    QVERIFY(!e.doc().printOverlay.visible);
+    QVERIFY(e.doc().printOverlay.rect.isNull());
+
+    // A drag that normalises: handles are dragged past their opposite edge all
+    // the time, and a stored rectangle with a negative width is a rectangle
+    // every reader of it has to defend against.
+    e.setOverlay(Editor::OverlayKind::Print, QRectF(QPointF(300, 400), QPointF(100, 200)));
+    QCOMPARE(e.doc().printOverlay.rect, QRectF(100, 200, 200, 200));
+
+    // ------------------------------------------------------- the round trip ---
+    QString error;
+    QVector<int> sel;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(e.doc(), {}), &back, &sel, &error), qPrintable(error));
+    QCOMPARE(back.exportOverlay.visible, true);
+    QCOMPARE(back.exportOverlay.rect, aimed);
+    QCOMPARE(back.printOverlay.visible, false);
+    // Written even though it is hidden — that is the point.
+    QCOMPARE(back.printOverlay.rect, QRectF(100, 200, 200, 200));
+
+    // A document that has never had an overlay reads back with null rects
+    // rather than a zero-sized rectangle at the origin, which would be a
+    // region somebody could neither see nor use.
+    Document plainBack;
+    QVERIFY2(Jai::read(Jai::write(Document::blank(), {}), &plainBack, &sel, &error),
+             qPrintable(error));
+    QVERIFY(plainBack.exportOverlay.rect.isNull());
+    QVERIFY(!plainBack.exportOverlay.visible);
+
+    // --------------------------------- and Print::Range::Overlay reads it ---
+    // The half that makes the Print Overlay a control. Without this the arrow
+    // menu would offer an item that put a rectangle on the page and changed
+    // nothing anywhere else, which is the bug the whole box is about.
+    Document doc = Document::blank();
+    doc.printOverlay.visible = true;
+    doc.printOverlay.rect = QRectF(100, 200, 200, 200);
+
+    Print::Options o;
+    o.range = Print::Range::Overlay;
+    o.scaling = Print::Scaling::ScaleToFit;
+    QStringList warnings;
+    const QVector<int> pages = Print::pagesForRange(doc, o, {}, &warnings);
+    QCOMPARE(pages.size(), 1); // one page: the same rectangle on page four is
+    QCOMPARE(pages.first(), 0); // not the thing anybody aimed at
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+
+    const QVector<Print::Sheet> sheets = Print::sheets(doc, o, pages);
+    QCOMPARE(sheets.size(), 1);
+    QCOMPARE(sheets.first().places.size(), 1);
+    const Print::Placement &pl = sheets.first().places.first();
+    QCOMPARE(pl.source, doc.printOverlay.rect);
+    // Square region, scaled to fit: the placement is square too. Against the
+    // page's own 1:√2 it would not be, which is what says the fit was computed
+    // from the source and not from the page.
+    QVERIFY2(qAbs(pl.rect.width() - pl.rect.height()) < 0.5,
+             qPrintable(QStringLiteral("a square region came out %1 x %2 on the sheet")
+                                .arg(pl.rect.width())
+                                .arg(pl.rect.height())));
+
+    // Every other range leaves the source null, so nothing else changed shape.
+    Print::Options whole;
+    whole.range = Print::Range::CurrentPage;
+    const QVector<Print::Sheet> all =
+            Print::sheets(doc, whole, Print::pagesForRange(doc, whole));
+    QVERIFY(!all.isEmpty() && !all.first().places.isEmpty());
+    QVERIFY2(all.first().places.first().source.isNull(),
+             "a range that is not Overlay set a source rectangle");
+
+    // An overlay nobody has placed prints the whole page and says so, rather
+    // than printing nothing at all.
+    Document unplaced = Document::blank();
+    unplaced.printOverlay.visible = true;
+    QStringList why;
+    const QVector<int> some = Print::pagesForRange(unplaced, o, {}, &why);
+    QCOMPARE(some.size(), 1);
+    QVERIFY2(!why.isEmpty(), "an unplaced Print Overlay printed silently");
+    const QVector<Print::Sheet> fallback = Print::sheets(unplaced, o, some);
+    QVERIFY(!fallback.isEmpty() && !fallback.first().places.isEmpty());
+    QVERIFY2(fallback.first().places.first().source.isNull(),
+             "an unplaced overlay cropped the sheet to nothing");
+}
+
+// g. 166, from the engine's side: the region carries a name, and it becomes a
+// fill that is still there after the save.
+//
+// The property worth most here is the *keeping*. A bitmap fill references its
+// pixels by key (§13.13) and `collectAssets()` drops a key nothing points at,
+// so a fill made from the page and not yet painted on anything is a fill the
+// next Ctrl+S throws away — and nothing on screen would say so, because the
+// Fill swatch goes on showing it until the file is reopened. My Bitmaps is the
+// reference that stops that (§34.3), and that is what the round trip below is
+// asserting rather than the JSON.
+void EngineTest::aRegionIsNamedAndBecomesAFillThatSurvivesTheSave()
+{
+    Editor e;
+    Document d = Document::blank();
+    // Two shapes: one inside the region, one well clear of it.
+    Node in = rect(60, 60, 100, 80);
+    in.id = d.takeId();
+    in.fill = Paint::solid(QColor(0x3f, 0x8e, 0xf0));
+    Node out = rect(600, 900, 60, 60);
+    out.id = d.takeId();
+    out.fill = Paint::solid(Qt::red);
+    d.pages[0].layers[0].children << in << out;
+    e.reset(d);
+
+    const QRectF region(40, 40, 400, 200);
+    e.setOverlay(Editor::OverlayKind::Export, region);
+
+    // ------------------------------------------------------------- the name ---
+    e.setOverlayName(Editor::OverlayKind::Export, QStringLiteral("  front cover  "));
+    QCOMPARE(e.doc().exportOverlay.name, QStringLiteral("front cover"));
+    const int afterName = e.undoStack()->count();
+    // Typing is merged: one entry for a name, not one per keystroke.
+    e.setOverlayName(Editor::OverlayKind::Export, QStringLiteral("front cover v2"));
+    QCOMPARE(e.undoStack()->count(), afterName);
+    QCOMPARE(e.doc().exportOverlay.name, QStringLiteral("front cover v2"));
+    // And it is the *export* overlay's: the print one carries the field and
+    // nothing wrote it.
+    QVERIFY(e.doc().printOverlay.name.isEmpty());
+
+    // -------------------------------------------------- Make Vector Fill ---
+    QVERIFY(e.addPatternFromRegion(QStringLiteral("front cover"), region));
+    QCOMPARE(e.doc().patterns.size(), 1);
+    const Doc::Pattern &tile = e.doc().patterns.first();
+    // The tile is the *region*: 400 × 200 is 2:1, and the shape inside it is
+    // 100 × 80. A tile taken from the ink would have come out 5:4.
+    QVERIFY2(qAbs(tile.tile.width() / tile.tile.height() - 2.0) < 0.01,
+             qPrintable(QStringLiteral("the tile came out %1 x %2 from a 2:1 region")
+                                .arg(tile.tile.width())
+                                .arg(tile.tile.height())));
+    // Elements are per *paint* and not per node: `Patterns::fromNodes` emits a
+    // filled element and a stroked one, and this shape has the fill set above
+    // plus `Stroke`'s default solid 1px. So two elements is the *one* shape in
+    // reach, and a count of one here would have meant a shape that lost its
+    // outline on the way into the tile.
+    QCOMPARE(tile.elements.size(), 2);
+    // The far shape contributing nothing is the property this case is really
+    // for, and a count cannot say that — both of the elements above belong to
+    // the near shape, and a count only says how many there are. So ask the
+    // geometry instead. `fromNodes` maps the region onto a 16-unit tile, which
+    // puts the near shape well inside it and would put ink from (600, 900)
+    // tens of units outside.
+    const QRectF tileBox(QPointF(0, 0), tile.tile);
+    for (const Doc::PatternElement &el : tile.elements) {
+        const QRectF b = Curve::toPainterPath(Curve::fromCmds(el.cmds)).boundingRect();
+        QVERIFY2(tileBox.adjusted(-0.01, -0.01, 0.01, 0.01).contains(b),
+                 qPrintable(QStringLiteral("an element at %1,%2 %3 x %4 is outside the "
+                                           "%5 x %6 tile, so the region took in ink it "
+                                           "should not reach")
+                                    .arg(b.x())
+                                    .arg(b.y())
+                                    .arg(b.width())
+                                    .arg(b.height())
+                                    .arg(tile.tile.width())
+                                    .arg(tile.tile.height())));
+    }
+
+    // A region with nothing in it makes nothing, and says so by returning
+    // false rather than putting an empty tile in the library.
+    QVERIFY(!e.addPatternFromRegion(QStringLiteral("empty"), QRectF(700, 50, 60, 60)));
+    QCOMPARE(e.doc().patterns.size(), 1);
+
+    // -------------------------------------------------- Make Bitmap Fill ---
+    PictureExport::Options o;
+    o.area = PictureExport::Area::SelectedArea;
+    o.region = region;
+    o.transparent = true;
+    const QImage pixels = PictureExport::render(e.doc(), {}, o);
+    QVERIFY(!pixels.isNull());
+    QCOMPARE(pixels.size(), QSize(400, 200)); // 96dpi: one document pixel each
+    // The paper is left out, so the fill does not carry a white block.
+    QVERIFY2(qAlpha(pixels.pixel(pixels.width() - 2, pixels.height() - 2)) == 0,
+             "a fill made from the region came out with the page behind it");
+
+    QVERIFY(e.addBitmapFill(QStringLiteral("front cover"), pixels));
+    QCOMPARE(e.doc().bitmaps.size(), 1);
+    const QString key = e.doc().bitmaps.first().asset;
+    QVERIFY(!key.isEmpty());
+    QVERIFY(e.doc().assets.contains(key));
+    QCOMPARE(e.doc().bitmaps.first().pixelSize, pixels.size());
+
+    // It is in the gallery the Swatch panel shows, which is the whole of what
+    // "in the document" buys — no new category, no second list to keep.
+    const QVector<Doc::Bitmap> gallery = Textures::inDocument(e.doc());
+    QVERIFY2(Textures::byName(gallery, QStringLiteral("front cover")),
+             "a fill made from the region is not in the Bitmap gallery");
+
+    // Making it twice from the same pixels is one asset and one entry: the
+    // store is content-addressed and the library replaces by name.
+    QVERIFY(e.addBitmapFill(QStringLiteral("front cover"), pixels));
+    QCOMPARE(e.doc().bitmaps.size(), 1);
+    QCOMPARE(e.doc().assets.size(), 1);
+
+    // ------------------------------------------- and it survives the save ---
+    Document saved = e.doc();
+    saved.collectAssets(); // what a save does first
+    QVERIFY2(saved.assets.contains(key),
+             "the library entry did not keep its pixels through collectAssets");
+
+    QString error;
+    QVector<int> sel;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(saved, {}), &back, &sel, &error), qPrintable(error));
+    QCOMPARE(back.exportOverlay.name, QStringLiteral("front cover v2"));
+    QCOMPARE(back.bitmaps.size(), 1);
+    QCOMPARE(back.bitmaps.first().asset, key);
+    QVERIFY(back.assets.contains(key));
+    QCOMPARE(back.patterns.size(), 1);
+    // The paint built from the library entry can still find its pixels after
+    // the trip, which is the thing a user would call "my fill is still there".
+    QVERIFY(!Textures::pixelsFor(back, back.bitmaps.first()).isNull());
+
+    // A document that never had either reads back with empty libraries, so an
+    // older file and a file with nothing made from it are the same file.
+    Document plain;
+    QVERIFY2(Jai::read(Jai::write(Document::blank(), {}), &plain, &sel, &error),
+             qPrintable(error));
+    QVERIFY(plain.bitmaps.isEmpty());
+    QVERIFY(plain.exportOverlay.name.isEmpty());
 }
 
 namespace {
@@ -9886,8 +15888,15 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     QVERIFY(!Tokens::desktopIsDark());
 
     // docs/DESIGN-TOKENS.md §3.9, entry by entry.
-    QCOMPARE(hex("surface-chrome"), QStringLiteral("#e9eaf4"));  // Window
-    QCOMPARE(hex("surface-panel"), QStringLiteral("#e9eaf4"));
+    //
+    // The three surfaces off `Window` are rungs on §3.9's tone ladder since
+    // JAN-536 — n steps of 6% from `Window` toward `WindowText` — rather than
+    // `Window` verbatim, which is what two of them used to be. `#e9eaf4` is
+    // still in the window and is still read off `Window`; it is `--surface-
+    // sunken`, the rung the ladder starts on, asserted below.
+    QCOMPARE(hex("surface-chrome"), QStringLiteral("#d5d6e1"));  // Window, L2
+    QCOMPARE(hex("surface-panel"), QStringLiteral("#dfe0ea"));   // L1
+    QCOMPARE(hex("surface-sunken"), QStringLiteral("#e9eaf4"));  // L0 — Window itself
     QCOMPARE(hex("surface-field"), QStringLiteral("#f9f9ff"));   // Base
     QCOMPARE(hex("surface-raised"), QStringLiteral("#f9f9ff"));
     QCOMPARE(hex("text"), QStringLiteral("#424753"));            // WindowText
@@ -9902,11 +15911,19 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     QCOMPARE(hex("border"), QStringLiteral("#bfc2e1"));          // Mid
     QCOMPARE(hex("border-strong"), QStringLiteral("#7c85c9"));   // Dark
 
-    // The derivations: a step away from the surface is *darker* on a light
-    // scheme, and a tinted background is the highlight mixed into the surface
-    // rather than a hex nobody chose.
+    // The derivations. The ladder climbs **toward the ink**, so on a light
+    // scheme the icon bars end up darker than the window's own field — which
+    // is Jan's *"make the icon bars darker grey"* on this polarity, and the
+    // opposite direction on his own. `followTheDesktopFollowsAChangeOfScheme`
+    // asserts the turn. (This read the other way round until JAN-536, when
+    // `--surface-sunken` was a step *away* from a `--surface-chrome` that was
+    // the window itself; now it is the window and the chrome is the step.)
     QVERIFY(Tokens::colour(QStringLiteral("surface-sunken")).lightness()
-            < Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+            > Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+    QVERIFY(Tokens::colour(QStringLiteral("surface-sunken")).lightness()
+            > Tokens::colour(QStringLiteral("surface-panel")).lightness());
+    QVERIFY(Tokens::colour(QStringLiteral("surface-panel")).lightness()
+            > Tokens::colour(QStringLiteral("surface-chrome")).lightness());
     QVERIFY(Tokens::colour(QStringLiteral("accent-press")).lightness()
             < Tokens::colour(QStringLiteral("accent")).lightness());
     const QColor wash = Tokens::colour(QStringLiteral("accent-wash"));
@@ -10002,10 +16019,15 @@ void EngineTest::followTheDesktopFollowsAChangeOfScheme()
     QVERIFY(Tokens::desktopIsDark());
     QCOMPARE(Tokens::value(QStringLiteral("theme-name")), QStringLiteral("dark"));
     QCOMPARE(hex("guide"), QStringLiteral("#ff6a60"));
-    // …and "a step away from the surface" turns round with it: sunken is
-    // lighter than the chrome on a dark scheme, not darker.
+    // …and the tone ladder turns round with it. It climbs toward the ink, and
+    // the ink is now above the window rather than below it, so the icon bars
+    // come out **lighter** than the window's own field where on the light
+    // scheme they came out darker. That is the whole reason the ladder is a mix
+    // toward `WindowText` and not a `darker()`: one rule, both polarities, and
+    // JAN-509's rungs mean the same thing in each.
     QVERIFY(Tokens::colour(QStringLiteral("surface-sunken")).lightness()
-            > Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+            < Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+    QCOMPARE(hex("surface-sunken"), QStringLiteral("#20232b")); // L0 is Window itself
 
     Tokens::clearDesktopPalette();
     Tokens::setTheme(Tokens::Theme::Light);
@@ -10070,26 +16092,6 @@ Document crowdedDocument(int count)
     return d;
 }
 
-/** The *fastest* of @a samples, in milliseconds.
- *
- *  It was the median, for the stated reason that one scheduler hiccup should
- *  not decide whether the renderer is fast enough — and the median is not
- *  enough for that. This is a wall-clock measurement on a machine that is
- *  often also running a compiler, and under that load the median frame
- *  measures the contention: zoom reads 4.5–10.4ms idle and 16.8–17.2ms against
- *  eight busy cores, so the case failed about one run in three on a loaded
- *  machine while the renderer had not changed at all. A case that fails on a
- *  busy machine is one people learn to re-run rather than to believe.
- *
- *  The fastest frame is the one least polluted by somebody else's work, and it
- *  cannot be gamed in the direction that matters: a renderer that got slower
- *  has a slower fastest frame too. The same change was made to the window's
- *  equivalent case on 2026-12-01 (FORMATS §26); this is the engine's. */
-qreal fastestMs(QVector<qint64> samples)
-{
-    std::sort(samples.begin(), samples.end());
-    return samples.isEmpty() ? 0.0 : samples.first() / 1000.0;
-}
 
 } // namespace
 
@@ -10304,6 +16306,1106 @@ void EngineTest::cullingChangesWhatIsPaintedAndNotWhatIsDrawn()
                             .arg(Scene::lastConsidered() - Scene::lastCulled())
                             .arg(Scene::lastConsidered());
     }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+
+// ------------------------------------------------- §B's technical drawing ---
+
+// The phase's first acceptance test, in the form it was written in: *move a
+// dimensioned object and every dimension label updates to the correct scaled
+// value*.
+//
+// Two things are being pinned, and they are different. One is that the label is
+// **derived** — nothing in this case tells the dimension line that anything
+// moved, and the only reason it changes is that `Editor::apply` rebuilds it.
+// The other is that the value goes through the **drawing scale** and the
+// measurement does, while nothing else on the page does: at 1:50 a 100px span
+// is five metres of garden and the dimension line drawn across it is still half
+// a point wide.
+void EngineTest::aDimensionLabelFollowsTheObjectItMeasuresAndTheScaleItIsDrawnAt()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.units = Geom::Unit::Mm;
+    Node box = rect(100, 100, 200, 100);
+    box.id = d.takeId();
+    d.pages[0].layers[0].children << box;
+
+    // A dimension across the box's own width: pinned to its left and right
+    // connection points, so it measures the object and not a pair of points
+    // that happen to be where the object was.
+    Dimension across;
+    across.kind = DimKind::Horizontal;
+    across.a = Pin{box.id, 3, QPointF()};
+    across.b = Pin{box.id, 1, QPointF()};
+    Node dim = Measure::dimensionNode(d, across, Stroke());
+    dim.id = d.takeId();
+    d.pages[0].layers[0].children << dim;
+
+    Editor ed;
+    ed.reset(d, QString());
+
+    const auto labelNow = [&] {
+        const Node *n = find(ed.doc(), dim.id);
+        return n ? n->dim.label : QStringLiteral("<gone>");
+    };
+    const auto valueNow = [&] {
+        const Node *n = find(ed.doc(), dim.id);
+        return n ? Measure::value(ed.doc(), *n) : -1.0;
+    };
+
+    // 200 document pixels at 96dpi is 52.9166…mm, and that is what the label
+    // says at 1:1 with two decimals.
+    if (!nearly(valueNow(), Geom::toUnit(200, Geom::Unit::Mm), 1e-9))
+        failures << QStringLiteral("a 200px span measured %1mm at 1:1").arg(valueNow());
+    if (labelNow() != QStringLiteral("52.92mm"))
+        failures << QStringLiteral("the label at 1:1 was \"%1\", not \"52.92mm\"").arg(labelNow());
+
+    // Now **widen the box**. Nothing touches the dimension line.
+    const QString before = labelNow();
+    ed.setSelection({box.id});
+    ed.setPlacementSize(400, 100, Editor::Anchor::TopLeft, false, false);
+    if (labelNow() == before) {
+        failures << QStringLiteral("widening the box left the label at \"%1\"").arg(before);
+    } else if (!nearly(valueNow(), Geom::toUnit(400, Geom::Unit::Mm), 1e-6)) {
+        failures << QStringLiteral("after widening to 400px the dimension said %1mm")
+                            .arg(valueNow());
+    }
+
+    // And **move** it. A translation changes where the dimension line is drawn
+    // and not what it says, which is the other half of being pinned to ports.
+    const qreal widened = valueNow();
+    const Node *drawnBefore = find(ed.doc(), dim.id);
+    const QRectF boxBefore = drawnBefore ? drawnBefore->path().boundingRect() : QRectF();
+    ed.setSelection({box.id});
+    ed.nudgeSelection(Geom::translate(250, 60), QStringLiteral("Move"), QString());
+    if (!nearly(valueNow(), widened, 1e-6))
+        failures << QStringLiteral("moving the box changed what the dimension said");
+    const Node *drawnAfter = find(ed.doc(), dim.id);
+    const QRectF boxAfter = drawnAfter ? drawnAfter->path().boundingRect() : QRectF();
+    if (!nearly(boxAfter.left() - boxBefore.left(), 250, 0.5)
+        || !nearly(boxAfter.top() - boxBefore.top(), 60, 0.5)) {
+        failures << QStringLiteral("the dimension line did not travel with the box: it went "
+                                   "(%1, %2) where the box went (250, 60)")
+                            .arg(boxAfter.left() - boxBefore.left())
+                            .arg(boxAfter.top() - boxBefore.top());
+    }
+
+    // **Undo** has to bring the number back with the geometry, which is the
+    // reason refresh() runs inside apply()'s snapshot rather than after it.
+    ed.undoStack()->undo();
+    if (!nearly(valueNow(), widened, 1e-6))
+        failures << QStringLiteral("undoing the move changed the measurement");
+    ed.undoStack()->undo();
+    if (labelNow() != before) {
+        failures << QStringLiteral("undoing the resize left the label at \"%1\" rather than "
+                                   "restoring \"%2\"")
+                            .arg(labelNow(), before);
+    }
+
+    // The **drawing scale**. 1:50 in centimetres: 200 document pixels is
+    // 5.2917cm of paper, so the garden it stands for is 264.58cm.
+    Document scaled = ed.doc();
+    scaled.units = Geom::Unit::Cm;
+    scaled.drawingScale = {true, 1, 50};
+    ed.reset(scaled, QString());
+    const qreal paper = Geom::toUnit(200, Geom::Unit::Cm);
+    if (!nearly(valueNow(), paper * 50, 1e-6)) {
+        failures << QStringLiteral("at 1:50 the dimension said %1cm rather than %2cm")
+                            .arg(valueNow())
+                            .arg(paper * 50);
+    }
+    if (!labelNow().endsWith(QStringLiteral("cm")))
+        failures << QStringLiteral("the label \"%1\" lost its unit suffix").arg(labelNow());
+    // Switching the scale off keeps the ratio and goes back to the paper
+    // measurement — `enabled` is a field for exactly this reason.
+    scaled.drawingScale.enabled = false;
+    ed.reset(scaled, QString());
+    if (!nearly(valueNow(), paper, 1e-6))
+        failures << QStringLiteral("unchecking Scale Drawing left the dimension at %1cm")
+                            .arg(valueNow());
+
+    // The format controls, each on its own. The number is the same number
+    // throughout; §7.25 #3–#6 only decide how it is written down.
+    Document fmt = scaled;
+    fmt.drawingScale.enabled = true;
+    Node *write = find(fmt, dim.id);
+    write->dim.precision = 0;
+    write->dim.prefix = QStringLiteral("W ");
+    write->dim.suffix = QStringLiteral(" ±1");
+    ed.reset(fmt, QString());
+    if (labelNow() != QStringLiteral("W 265cm ±1")) {
+        failures << QStringLiteral("prefix/precision/suffix gave \"%1\", not \"W 265cm ±1\"")
+                            .arg(labelNow());
+    }
+    write = find(fmt, dim.id);
+    write->dim.showUnits = false;
+    write->dim.prefix.clear();
+    write->dim.suffix.clear();
+    ed.reset(fmt, QString());
+    if (labelNow() != QStringLiteral("265"))
+        failures << QStringLiteral("Show units off gave \"%1\", not \"265\"").arg(labelNow());
+    // A unit of its own, overriding the document's — and it is *not* the
+    // document's unit converted twice: 264.58cm is 2645.83mm.
+    write = find(fmt, dim.id);
+    write->dim.showUnits = true;
+    write->dim.useDocUnit = false;
+    write->dim.unit = Geom::Unit::Mm;
+    write->dim.precision = 1;
+    ed.reset(fmt, QString());
+    if (labelNow() != QStringLiteral("2645.8mm"))
+        failures << QStringLiteral("a dimension in its own unit said \"%1\", not \"2645.8mm\"")
+                            .arg(labelNow());
+
+    // Deleting the box must not take the dimension line with it or send it to
+    // the origin: the pin falls back to the point it was last at, so the
+    // drawing still reads while the delete is undoable.
+    ed.reset(d, QString());
+    ed.setSelection({box.id});
+    ed.deleteSelection();
+    const Node *orphan = find(ed.doc(), dim.id);
+    if (!orphan)
+        failures << QStringLiteral("deleting the box deleted its dimension line");
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+namespace {
+
+// --------------------------------------------- reading an exported PDF back ---
+//
+// The case below has to measure a *printed* length, which means measuring the
+// file rather than the document: `--export out.pdf` is the last thing that
+// happens to a drawing before a printer gets it, and a regression in the
+// document-pixel to paper-unit mapping is invisible to every other case in this
+// file. The three helpers here are the smallest reader that can state that
+// claim — a content stream interpreter that keeps `cm` and the `q`/`Q` stack,
+// because Qt emits each object's path in its own coordinates and the mapping
+// being tested is exactly the one in those matrices.
+
+/** Flate, undone. QPdfWriter compresses every stream and has no switch to turn
+ *  that off, so this is the only way to the geometry. `qUncompress` wants zlib
+ *  data behind a four-byte big-endian length that a PDF stream does not carry;
+ *  it grows its own buffer when the length is short, so the number only has to
+ *  be a number. */
+QByteArray inflated(const QByteArray &deflated)
+{
+    // Not every stream in a PDF is deflated, and handing one that is not to
+    // qUncompress puts "Input data is corrupted" in the test's output for a
+    // file that is perfectly good. 0x78 is the zlib header this writes.
+    if (deflated.isEmpty() || quint8(deflated.at(0)) != 0x78)
+        return QByteArray();
+    const quint32 hint = quint32(deflated.size()) * 8 + 4096;
+    QByteArray framed;
+    framed.append(char((hint >> 24) & 0xff));
+    framed.append(char((hint >> 16) & 0xff));
+    framed.append(char((hint >> 8) & 0xff));
+    framed.append(char(hint & 0xff));
+    return qUncompress(framed + deflated);
+}
+
+/** The page's content stream, inflated: of the streams in @a pdf, the one that
+ *  draws the most. Picked by how many line segments it has in it rather than by
+ *  walking the object graph to the page's /Contents — a font and an ICC profile
+ *  inflate just as well, and neither of them has an `l` operator in it. */
+QByteArray contentStream(const QByteArray &pdf)
+{
+    QByteArray best;
+    int bestLines = 0;
+    for (int at = 0; (at = pdf.indexOf("stream", at)) >= 0;) {
+        // "endstream" contains "stream", and a stream's own body can too.
+        const bool isEnd = at >= 3 && pdf.mid(at - 3, 3) == "end";
+        int from = at + 6;
+        at = from;
+        if (isEnd)
+            continue;
+        if (from < pdf.size() && pdf.at(from) == '\r')
+            ++from;
+        if (from < pdf.size() && pdf.at(from) == '\n')
+            ++from;
+        const int end = pdf.indexOf("endstream", from);
+        if (end < 0)
+            break;
+        at = end;
+        const QByteArray body = inflated(pdf.mid(from, end - from));
+        const int lines = body.count(" l\n");
+        if (lines > bestLines) {
+            bestLines = lines;
+            best = body;
+        }
+    }
+    return best;
+}
+
+/** Every contour @a content paints, each as one path, in **PDF user units** —
+ *  1/72", origin at the bottom left of the page. A path that is only clipped
+ *  with is left out: it is not ink. */
+QVector<QPainterPath> paintedContours(const QByteArray &content)
+{
+    QVector<QPainterPath> painted;
+    QVector<QPainterPath> pending;
+    QPainterPath current;
+    QVector<qreal> num;
+    QTransform ctm;
+    QVector<QTransform> stack;
+
+    // Operands are read from the end, which is what makes a stray number
+    // ahead of an operator harmless.
+    const auto n = [&](int back) { return num.at(num.size() - back); };
+    const auto point = [&](int back) { return ctm.map(QPointF(n(back), n(back - 1))); };
+    const auto flush = [&] {
+        if (current.elementCount() > 1)
+            pending.push_back(current);
+        current = QPainterPath();
+    };
+
+    const QList<QByteArray> tokens = content.simplified().split(' ');
+    for (const QByteArray &token : tokens) {
+        bool isNumber = false;
+        const qreal value = token.toDouble(&isNumber);
+        if (isNumber) {
+            num.push_back(value);
+            continue;
+        }
+        if (token == "q") {
+            stack.push_back(ctm);
+        } else if (token == "Q") {
+            if (!stack.isEmpty())
+                ctm = stack.takeLast();
+        } else if (token == "cm" && num.size() >= 6) {
+            // PDF and QTransform both multiply a row vector on the left, so
+            // "the new matrix, then what was there" is this way round.
+            ctm = QTransform(n(6), n(5), n(4), n(3), n(2), n(1)) * ctm;
+        } else if (token == "m" && num.size() >= 2) {
+            flush();
+            current.moveTo(point(2));
+        } else if (token == "l" && num.size() >= 2 && current.elementCount() > 0) {
+            current.lineTo(point(2));
+        } else if (token == "c" && num.size() >= 6 && current.elementCount() > 0) {
+            current.cubicTo(point(6), point(4), point(2));
+        } else if (token == "re" && num.size() >= 4) {
+            flush();
+            current.addPolygon(ctm.map(QPolygonF(QRectF(n(4), n(3), n(2), n(1)))));
+            flush();
+        } else if (token == "h" && current.elementCount() > 0) {
+            current.closeSubpath();
+        } else if (token == "f" || token == "f*" || token == "F" || token == "S"
+                   || token == "s" || token == "B" || token == "B*" || token == "b"
+                   || token == "b*") {
+            flush();
+            painted += pending;
+            pending.clear();
+        } else if (token == "n") {
+            flush();
+            pending.clear();
+        }
+        num.clear();
+    }
+    return painted;
+}
+
+/** The first page's box in user units, read out of the file as text: Qt writes
+ *  the page dictionary uncompressed. */
+QRectF mediaBox(const QByteArray &pdf)
+{
+    const QRegularExpression re(QStringLiteral(
+            "/MediaBox\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)"));
+    const QRegularExpressionMatch m = re.match(QString::fromLatin1(pdf));
+    if (!m.hasMatch())
+        return QRectF();
+    return QRectF(QPointF(m.captured(1).toDouble(), m.captured(2).toDouble()),
+                  QPointF(m.captured(3).toDouble(), m.captured(4).toDouble()));
+}
+
+/** The x of every straight vertical edge of @a contour whose length is between
+ *  @a shortest and @a longest. The dimension line's two extension lines are
+ *  found with this: a length window separates them from the measured object's
+ *  own sides, which are vertical too and much longer. */
+QVector<qreal> verticalEdges(const QPainterPath &contour, qreal shortest, qreal longest)
+{
+    QVector<qreal> out;
+    for (int i = 1; i < contour.elementCount(); ++i) {
+        const QPainterPath::Element e = contour.elementAt(i);
+        if (e.type != QPainterPath::LineToElement)
+            continue;
+        const QPainterPath::Element from = contour.elementAt(i - 1);
+        if (qAbs(e.x - from.x) > 0.01)
+            continue;
+        const qreal length = qAbs(e.y - from.y);
+        if (length >= shortest && length <= longest)
+            out.push_back(e.x);
+    }
+    return out;
+}
+
+} // namespace
+
+// The acceptance criterion the case above cannot reach: *print a 1:50 scale
+// drawing and verify measured output against a ruler on paper*.
+//
+// Two different claims hide in that sentence, and the case above only checks
+// one of them. That the **label** reads 50× the paper length is arithmetic on
+// the document. That the **paper** carries the length it is supposed to is a
+// property of the file a printer is handed, and nothing above goes anywhere
+// near it: every number up there is in document pixels.
+//
+// So this exports the same drawing with `--export out.pdf` — the interface
+// FORMATS §23.8 gives someone who is not this application, and the one a print
+// goes through — and measures the dimension line in the file, in PDF user
+// units, which are 1/72" and therefore the ruler's own units. 200 document
+// pixels at 96dpi is 150pt, which is 52.92mm of paper, and the label over it
+// says 264.58cm because the drawing is 1:50. A regression in the document-pixel
+// to paper-unit mapping then fails here rather than on Jan's desk.
+//
+// What is still not checked, and cannot be from in here: a printer driver that
+// quietly scales to 98% (JAN-487). This measures the file, and the file is
+// everything except the printer.
+void EngineTest::anExportedPdfDrawsTheDimensionAtPaperSizeAndNotAtTheScaleItReads()
+{
+    QStringList failures;
+
+    // One document pixel, on paper. 96dpi in, 72 user units to the inch out.
+    const qreal pt = 72.0 / 96.0;
+
+    // The drawing the case above ends on: a 200-pixel box, 1:50 in
+    // centimetres, one Horizontal dimension pinned to the box's left and right
+    // connection points. The scale is set before the dimension is built,
+    // because the label is derived at that moment.
+    Document d = Document::blank();
+    d.units = Geom::Unit::Cm;
+    d.drawingScale = {true, 1, 50};
+    Node box = rect(100, 100, 200, 100);
+    box.id = d.takeId();
+    d.pages[0].layers[0].children << box;
+
+    Dimension across;
+    across.kind = DimKind::Horizontal;
+    across.a = Pin{box.id, 3, QPointF()};
+    across.b = Pin{box.id, 1, QPointF()};
+    Node dim = Measure::dimensionNode(d, across, Stroke());
+    dim.id = d.takeId();
+    d.pages[0].layers[0].children << dim;
+
+    // 200 document pixels is 5.2917cm of paper; at 1:50 the label says what
+    // the garden measures, which is fifty times that.
+    const qreal paperCm = Geom::toUnit(200, Geom::Unit::Cm);
+    const QString expectLabel = QStringLiteral("264.58cm");
+    if (dim.dim.label != expectLabel) {
+        failures << QStringLiteral("the drawing to be exported is labelled \"%1\", not \"%2\"")
+                            .arg(dim.dim.label, expectLabel);
+    }
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("garden.jai"));
+    QFile file(source);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(Jai::write(d, {}));
+    file.close();
+
+    // Through the file, not around it: the exporter reads what was saved, and a
+    // dimension is stored as its record and rebuilt on load, so the label the
+    // PDF carries is the one the reader derived rather than the one this test
+    // put in a struct.
+    Document reread;
+    QVector<int> selection;
+    QString why;
+    QVERIFY2(Jai::load(source, &reread, &selection, &why, nullptr), qPrintable(why));
+    const Node *saved = find(reread, dim.id);
+    QVERIFY2(saved, "the dimension did not survive the save");
+    if (saved->dim.label != expectLabel) {
+        failures << QStringLiteral("the saved drawing reads \"%1\", not \"%2\"")
+                            .arg(saved->dim.label, expectLabel);
+    }
+
+    ExportCommand::Request req;
+    req.input = source;
+    req.output = dir.filePath(QStringLiteral("garden.pdf"));
+    const ExportCommand::Outcome done = ExportCommand::run(req);
+    QVERIFY2(done.ok(), qPrintable(done.error));
+    QVERIFY(done.vector);
+
+    QFile written(req.output);
+    QVERIFY(written.open(QIODevice::ReadOnly));
+    const QByteArray pdf = written.readAll();
+    written.close();
+
+    // The page first: A4 in document pixels has to come out as A4 in points,
+    // or nothing measured inside it means anything.
+    const QRectF page = reread.page()->rect();
+    const QRectF media = mediaBox(pdf);
+    if (!nearly(media.width(), page.width() * pt, 0.5)
+        || !nearly(media.height(), page.height() * pt, 0.5)) {
+        failures << QStringLiteral("the page is %1 × %2pt, not the %3 × %4pt that %5 × %6 "
+                                   "document pixels are")
+                            .arg(media.width())
+                            .arg(media.height())
+                            .arg(page.width() * pt)
+                            .arg(page.height() * pt)
+                            .arg(page.width())
+                            .arg(page.height());
+    }
+
+    const QVector<QPainterPath> contours = paintedContours(contentStream(pdf));
+    QVERIFY2(!contours.isEmpty(), "nothing was painted in the exported PDF");
+
+    // **The measurement.** The two extension lines stand at the ends of the
+    // measured span, so the distance between them is what a ruler laid on the
+    // paper would read. They are found by length: 26.2 document pixels of
+    // extension line is 19.7pt, where the box's own sides are 75pt, so a window
+    // either side of the first catches the extension lines and nothing else.
+    //
+    // Distinct positions rather than segments: a derived node is filled *and*
+    // stroked, so its outline reaches the file twice, and the union that built
+    // the outline breaks the edge where the dimension line crosses it.
+    QVector<qreal> edges;
+    for (const QPainterPath &contour : contours) {
+        for (qreal x : verticalEdges(contour, 12, 30)) {
+            bool seen = false;
+            for (qreal had : edges)
+                seen = seen || nearly(had, x, 0.01);
+            if (!seen)
+                edges.push_back(x);
+        }
+    }
+
+    if (edges.size() != 4) {
+        QStringList shapes;
+        for (const QPainterPath &contour : contours) {
+            const QRectF b = contour.boundingRect();
+            shapes << QStringLiteral("%1×%2 at (%3, %4)")
+                              .arg(b.width())
+                              .arg(b.height())
+                              .arg(b.x())
+                              .arg(b.y());
+        }
+        failures << QStringLiteral("found %1 extension-line edges, not the 4 two lines have; "
+                                   "the %2 contour(s) painted were %3")
+                            .arg(edges.size())
+                            .arg(contours.size())
+                            .arg(shapes.join(QStringLiteral("; ")));
+    } else {
+        // Each extension line is a filled ribbon, so it stands on two edges,
+        // and the line it draws runs down the middle of them.
+        qreal lo = edges.first();
+        qreal hi = edges.first();
+        for (qreal x : edges) {
+            lo = qMin(lo, x);
+            hi = qMax(hi, x);
+        }
+        const qreal split = (lo + hi) / 2;
+        qreal leftLo = hi, leftHi = lo, rightLo = hi, rightHi = lo;
+        int onTheLeft = 0;
+        for (qreal x : edges) {
+            if (x < split) {
+                leftLo = qMin(leftLo, x);
+                leftHi = qMax(leftHi, x);
+                ++onTheLeft;
+            } else {
+                rightLo = qMin(rightLo, x);
+                rightHi = qMax(rightHi, x);
+            }
+        }
+        const qreal printed = (rightLo + rightHi) / 2 - (leftLo + leftHi) / 2;
+
+        if (onTheLeft != 2) {
+            failures << QStringLiteral("the four edges did not fall into two lines of two: %1 "
+                                       "of them are left of %2pt")
+                                .arg(onTheLeft)
+                                .arg(split);
+        }
+        if (!nearly(printed, 200 * pt, 0.05)) {
+            failures << QStringLiteral("the dimension line printed %1pt long, not the %2pt "
+                                       "that 200 document pixels are")
+                                .arg(printed)
+                                .arg(200 * pt);
+        }
+        // And the two claims put together, which is the whole of what the
+        // ruler check is for: the number on the label is fifty times the
+        // length a ruler finds between those two lines on the paper.
+        const qreal printedCm = printed / 72.0 * 2.54;
+        const QString measured = QStringLiteral("%1cm").arg(printedCm * 50, 0, 'f', 2);
+        if (!nearly(printedCm, paperCm, 1e-3) || measured != expectLabel) {
+            failures << QStringLiteral("a ruler on the paper reads %1cm between the extension "
+                                       "lines, which at 1:50 is \"%2\" and not the \"%3\" "
+                                       "printed on it")
+                                .arg(printedCm)
+                                .arg(measured, expectLabel);
+        }
+        // The line is still one document pixel wide — `Stroke::width`'s
+        // default, which is what `Measure` builds the ribbon at. The drawing
+        // scale multiplies the measurement and nothing else on the page, which
+        // is the other half of §B's bargain: at 1:50 this line stands for
+        // 50mm of fence and is still a hair of ink on the paper.
+        const qreal width = ((leftHi - leftLo) + (rightHi - rightLo)) / 2;
+        if (!nearly(width, 1.0 * pt, 0.02)) {
+            failures << QStringLiteral("the extension lines printed %1pt wide, not the %2pt "
+                                       "one document pixel is")
+                                .arg(width)
+                                .arg(1.0 * pt);
+        }
+    }
+
+    // **The label**, as ink. A dimension's label reaches a PDF as glyph
+    // outlines rather than as text (Measure.h: the whole node is one filled
+    // path), so there is no string in the file to compare — but the outlines of
+    // "264.58cm" at 8pt are a particular size, and no other string is that
+    // size. They are the small contours: the glyphs are the only thing on this
+    // page under 15pt across.
+    QRectF ink;
+    int glyphs = 0;
+    for (const QPainterPath &contour : contours) {
+        const QRectF b = contour.boundingRect();
+        if (b.width() > 15 || b.width() < 0.2)
+            continue;
+        ink = ink.isNull() ? b : ink.united(b);
+        ++glyphs;
+    }
+    const QRectF expectInk = Measure::textOutline(expectLabel, dim.dim.labelSize).boundingRect();
+    if (glyphs < expectLabel.size()) {
+        failures << QStringLiteral("the label's %1 characters left %2 glyph contour(s) on the "
+                                   "page")
+                            .arg(expectLabel.size())
+                            .arg(glyphs);
+    } else if (!nearly(ink.width(), expectInk.width() * pt, 0.2)
+               || !nearly(ink.height(), expectInk.height() * pt, 0.2)) {
+        failures << QStringLiteral("the label printed %1 × %2pt of ink where \"%3\" at %4pt is "
+                                   "%5 × %6pt — a label drawn at the scale it reads rather "
+                                   "than at the size it is set in would look like this")
+                            .arg(ink.width())
+                            .arg(ink.height())
+                            .arg(expectLabel)
+                            .arg(dim.dim.labelSize)
+                            .arg(expectInk.width() * pt)
+                            .arg(expectInk.height() * pt);
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// §7.25 #1's five sub-tools, each measuring what its name says of one slanted
+// span — which is the only fixture that can tell them apart.
+void EngineTest::everyDimensionSubToolMeasuresTheThingItsNameSays()
+{
+    QStringList failures;
+    Document d = Document::blank();
+    d.units = Geom::Unit::Px; // so the numbers below are the page's own
+    d.pages[0].layers[0].children.clear();
+
+    // A 300 × 400 span, so the slant is exactly 500 and nothing is ambiguous.
+    const QPointF a(100, 100), b(400, 500);
+    const struct
+    {
+        DimKind kind;
+        qreal expect;
+    } cases[] = {{DimKind::Horizontal, 300},
+                 {DimKind::Vertical, 400},
+                 {DimKind::Slanted, 500},
+                 // Auto follows the dominant axis, so a span that is mostly
+                 // vertical measures vertically.
+                 {DimKind::Auto, 400},
+                 // Angular is a bearing, in degrees, anticlockwise from east —
+                 // and the span runs down the page, so it is in the fourth
+                 // quadrant: atan2(-400, 300) is −53.13°, i.e. 306.87°.
+                 {DimKind::Angular, 306.8698976}};
+
+    for (const auto &c : cases) {
+        Dimension dim;
+        dim.kind = c.kind;
+        dim.a = Pin{0, -1, a};
+        dim.b = Pin{0, -1, b};
+        const Node n = Measure::dimensionNode(d, dim, Stroke());
+        const qreal got = Measure::value(d, n);
+        if (!nearly(got, c.expect, 1e-4)) {
+            failures << QStringLiteral("%1 measured %2, not %3")
+                                .arg(Doc::dimKindName(c.kind))
+                                .arg(got)
+                                .arg(c.expect);
+        }
+        if (n.cmds.isEmpty())
+            failures << QStringLiteral("%1 drew nothing").arg(Doc::dimKindName(c.kind));
+    }
+
+    // Auto is read every refresh and not resolved at creation: turn the span
+    // the other way and the same node measures the other axis.
+    Dimension dim;
+    dim.kind = DimKind::Auto;
+    dim.a = Pin{0, -1, a};
+    dim.b = Pin{0, -1, QPointF(600, 150)};
+    Node n = Measure::dimensionNode(d, dim, Stroke());
+    if (!nearly(Measure::value(d, n), 500, 1e-6))
+        failures << QStringLiteral("Auto on a mostly-horizontal span measured %1, not 500")
+                            .arg(Measure::value(d, n));
+
+    // Centre breaks the line for its label; Above does not. The break is what
+    // makes the two visibly different, so it is counted in subpaths rather
+    // than asserted in prose.
+    dim.kind = DimKind::Slanted;
+    dim.b = Pin{0, -1, b};
+    dim.labelPos = DimLabelPos::Above;
+    const int above = Measure::dimensionNode(d, dim, Stroke()).cmds.count();
+    dim.labelPos = DimLabelPos::Centre;
+    const int centre = Measure::dimensionNode(d, dim, Stroke()).cmds.count();
+    if (centre <= above) {
+        failures << QStringLiteral("a Centre label did not break the line: %1 commands against "
+                                   "%2 for Above")
+                            .arg(centre)
+                            .arg(above);
+    }
+
+    // An extension offset larger than the line offset must not make the
+    // extension line run backwards — it is clamped, not trusted.
+    dim.labelPos = DimLabelPos::Above;
+    dim.lineOffset = 10;
+    dim.extOffset = 400;
+    const QRectF clamped = Measure::dimensionNode(d, dim, Stroke()).path().boundingRect();
+    if (clamped.height() > 1000 || clamped.width() > 1000) {
+        failures << QStringLiteral("an over-large extension offset drew a %1 × %2 box")
+                            .arg(clamped.width())
+                            .arg(clamped.height());
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// The phase's second acceptance test: *build a 20-node flowchart, drag nodes
+// around, and no connector detaches*.
+//
+// "Detaches" is the thing worth measuring, and it is measurable: a connector is
+// attached when both ends of its route sit on a connection point of the object
+// it is pinned to. Checked after every one of twenty drags rather than once at
+// the end, because a router that is wrong for one configuration out of twenty
+// is a router that looks right in a screenshot.
+void EngineTest::aTwentyNodeFlowchartStaysJoinedWhileItIsDragged()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.pages[0].width = 2000;
+    d.pages[0].height = 2000;
+    d.pages[0].layers[0].children.clear();
+
+    // Twenty boxes on a 4 × 5 grid, and nineteen connectors in a chain plus
+    // five across, so the chart has both the easy case (facing neighbours) and
+    // the awkward one (a connector that has to get past other boxes).
+    QVector<int> boxes;
+    for (int i = 0; i < 20; ++i) {
+        Node n = rect(120 + (i % 4) * 400, 120 + (i / 4) * 340, 220, 120);
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+        boxes << n.id;
+    }
+    QVector<int> links;
+    const auto join = [&](int from, int to, ConnKind kind) {
+        Connector c;
+        c.kind = kind;
+        c.from = Pin{from, -1, QPointF()};
+        c.to = Pin{to, -1, QPointF()};
+        Node n = Measure::connectorNode(d, c, Stroke());
+        n.id = d.takeId();
+        d.pages[0].layers[0].children << n;
+        links << n.id;
+    };
+    for (int i = 0; i + 1 < boxes.size(); ++i)
+        join(boxes.at(i), boxes.at(i + 1), ConnKind::RightAngle);
+    join(boxes.at(0), boxes.at(19), ConnKind::Curved);
+    join(boxes.at(3), boxes.at(16), ConnKind::Straight);
+    join(boxes.at(5), boxes.at(14), ConnKind::RightAngle);
+    join(boxes.at(2), boxes.at(9), ConnKind::Curved);
+    join(boxes.at(11), boxes.at(6), ConnKind::Straight);
+
+    Editor ed;
+    ed.reset(d, QString());
+
+    /** Every connector's two ends, checked against the connection points of
+     *  the objects they are pinned to. */
+    const auto checkAttached = [&](const QString &when) {
+        const Document &doc = ed.doc();
+        for (int id : links) {
+            const Node *c = find(doc, id);
+            if (!c) {
+                failures << QStringLiteral("%1: connector %2 is gone").arg(when).arg(id);
+                continue;
+            }
+            const QVector<QPointF> r = Measure::route(doc, *c);
+            if (r.size() < 2) {
+                failures << QStringLiteral("%1: connector %2 has no route").arg(when).arg(id);
+                continue;
+            }
+            const QVector<QPointF> endFrom = Measure::ports(doc, c->conn.from.node);
+            const QVector<QPointF> endTo = Measure::ports(doc, c->conn.to.node);
+            const auto sits = [](QPointF at, const QVector<QPointF> &on) {
+                for (QPointF p : on) {
+                    if (nearly(p, at, 0.01))
+                        return true;
+                }
+                return false;
+            };
+            if (!sits(r.first(), endFrom) || !sits(r.last(), endTo)) {
+                failures << QStringLiteral("%1: connector %2 came off its boxes").arg(when).arg(id);
+            }
+            // And the drawing agrees with the route: a connector whose outline
+            // was not rebuilt would still route correctly and draw wrongly.
+            const QRectF drawn = c->path().boundingRect();
+            if (drawn.isNull()) {
+                failures << QStringLiteral("%1: connector %2 drew nothing").arg(when).arg(id);
+            } else if (!drawn.adjusted(-6, -6, 6, 6).contains(r.first())
+                       || !drawn.adjusted(-6, -6, 6, 6).contains(r.last())) {
+                failures << QStringLiteral("%1: connector %2's outline is not where its route is")
+                                    .arg(when)
+                                    .arg(id);
+            }
+        }
+    };
+
+    checkAttached(QStringLiteral("as built"));
+
+    // Twenty drags, each a different box and a different direction, every one
+    // of them an ordinary nudge that knows nothing about connectors.
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < boxes.size(); ++i) {
+        const qreal dx = ((i * 7) % 5 - 2) * 90;
+        const qreal dy = ((i * 11) % 5 - 2) * 70;
+        ed.setSelection({boxes.at(i)});
+        ed.nudgeSelection(Geom::translate(dx, dy), QStringLiteral("Move"), QString());
+        checkAttached(QStringLiteral("after drag %1").arg(i + 1));
+    }
+    const qint64 elapsed = clock.elapsed();
+
+    // The cost of being derived, measured rather than assumed. Twenty moves of
+    // a twenty-five-object chart, each rebuilding every connector on the page.
+    // Printed whether it passes or not, which is the only way the figure is any
+    // use to the next person.
+    qInfo("twenty drags of a 20-node flowchart with 24 connectors: %lldms (%.1fms each)",
+          elapsed, elapsed / 20.0);
+    if (elapsed > 2000)
+        failures << QStringLiteral("twenty drags took %1ms, over the 2000ms budget").arg(elapsed);
+
+    // Undo all twenty and the chart is the chart it was built as, connectors
+    // and all.
+    while (ed.undoStack()->canUndo())
+        ed.undoStack()->undo();
+    checkAttached(QStringLiteral("after undoing everything"));
+
+    // Deleting a box leaves its connectors in place rather than dangling at the
+    // origin — the pin's fallback point.
+    ed.setSelection({boxes.at(7)});
+    ed.deleteSelection();
+    for (int id : links) {
+        const Node *c = find(ed.doc(), id);
+        if (!c)
+            continue;
+        if (c->conn.from.node != boxes.at(7) && c->conn.to.node != boxes.at(7))
+            continue;
+        const QVector<QPointF> r = Measure::route(ed.doc(), *c);
+        if (r.size() >= 2 && (nearly(r.first(), QPointF(0, 0), 0.5)
+                              || nearly(r.last(), QPointF(0, 0), 0.5))) {
+            failures << QStringLiteral("connector %1 collapsed to the origin when its box went")
+                                .arg(id);
+        }
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// The other half of the second acceptance test: *no connector routes through a
+// shape it should avoid*.
+//
+// One obstacle, square between two boxes, and §7.26 #2 switched on and off — so
+// what is measured is the control doing something, not a route that happened to
+// miss. The limit `Measure::route` states is measured too: the toggle off is
+// *expected* to cross, and a case that only checked the good direction would
+// pass against a router that always detoured.
+void EngineTest::aConnectorGoesRoundAShapeRatherThanThroughIt()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.pages[0].width = 1400;
+    d.pages[0].height = 900;
+    d.pages[0].layers[0].children.clear();
+
+    Node left = rect(80, 400, 180, 100);
+    left.id = d.takeId();
+    Node right = rect(1100, 400, 180, 100);
+    right.id = d.takeId();
+    Node wall = rect(600, 300, 160, 300);
+    wall.id = d.takeId();
+    d.pages[0].layers[0].children << left << right << wall;
+
+    Connector c;
+    c.kind = ConnKind::RightAngle;
+    c.from = Pin{left.id, 1, QPointF()};
+    c.to = Pin{right.id, 3, QPointF()};
+    c.routeAround = true;
+    Node link = Measure::connectorNode(d, c, Stroke());
+    link.id = d.takeId();
+    d.pages[0].layers[0].children << link;
+
+    Document doc = d;
+    Measure::refresh(&doc);
+
+    const QRectF obstacle = worldBounds(doc, wall.id);
+    const auto crosses = [&](const Node &n) {
+        const QVector<QPointF> r = Measure::route(doc, n);
+        // Sampled off the painted outline rather than off the route, so what is
+        // tested is what is drawn.
+        const QPainterPath drawn = n.path();
+        for (int i = 0; i <= 400; ++i) {
+            if (obstacle.contains(drawn.pointAtPercent(i / 400.0)))
+                return true;
+        }
+        Q_UNUSED(r);
+        return false;
+    };
+
+    const Node *routed = find(doc, link.id);
+    if (!routed) {
+        QFAIL("the connector vanished");
+    } else if (crosses(*routed)) {
+        failures << QStringLiteral("with Route around objects on, the connector still went "
+                                   "through the wall");
+    }
+
+    // Now switch the toggle off. The straight corridor is the midpoint, which
+    // runs into the wall — so this direction has to fail, or the case above
+    // proves nothing.
+    Node *off = find(doc, link.id);
+    off->conn.routeAround = false;
+    Measure::refresh(&doc);
+    if (!crosses(*find(doc, link.id))) {
+        failures << QStringLiteral("with Route around objects off the connector avoided the "
+                                   "wall anyway, so the toggle is not what moved it");
+    }
+
+    // Move the wall out of the way and the detour goes away with it — the route
+    // is recomputed, not remembered.
+    Node *back = find(doc, link.id);
+    back->conn.routeAround = true;
+    Measure::refresh(&doc);
+    const QVector<QPointF> detoured = Measure::route(doc, *find(doc, link.id));
+    Node *moveWall = find(doc, wall.id);
+    moveWall->t = Geom::translate(0, -700);
+    Measure::refresh(&doc);
+    const QVector<QPointF> direct = Measure::route(doc, *find(doc, link.id));
+    if (detoured == direct) {
+        failures << QStringLiteral("moving the wall away left the connector on its detour");
+    }
+
+    // A connector is not a wall: two connectors crossing is a jump, not a
+    // reason to detour. With Arc jumps on, the crossing one carries more
+    // geometry than it would with None — which is the jump, counted.
+    Document jumps = d;
+    Connector down;
+    down.kind = ConnKind::RightAngle;
+    down.from = Pin{0, -1, QPointF(690, 60)};
+    down.to = Pin{0, -1, QPointF(690, 840)};
+    Node crossing = Measure::connectorNode(jumps, down, Stroke());
+    crossing.id = jumps.takeId();
+    jumps.pages[0].layers[0].children << crossing;
+    Node *wallOut = find(jumps, wall.id);
+    wallOut->visible = false; // leave only the two connectors in the way
+    Measure::refresh(&jumps);
+    const int withArc = find(jumps, crossing.id)->cmds.count();
+    Node *noJump = find(jumps, crossing.id);
+    noJump->conn.jump = JumpStyle::None;
+    Measure::refresh(&jumps);
+    const int withNone = find(jumps, crossing.id)->cmds.count();
+    if (withArc <= withNone) {
+        failures << QStringLiteral("an Arc jump added no geometry: %1 commands against %2 for "
+                                   "Jump style None")
+                            .arg(withArc)
+                            .arg(withNone);
+    }
+
+    if (!failures.isEmpty())
+        QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));
+}
+
+// What a `.jai` carries for these two types, and what it deliberately does not.
+//
+// The record round-trips; the outline does not travel at all. That is the point
+// being pinned: a file that carried both could disagree with itself, and the one
+// opened by a build whose router had changed would show the old route under the
+// new rules for ever. Opening is what builds the drawing.
+void EngineTest::aDimensionAndAConnectorRoundTripAsTheirRecordAndNotTheirOutline()
+{
+    QStringList failures;
+
+    Document d = Document::blank();
+    d.units = Geom::Unit::Cm;
+    d.drawingScale = {true, 1, 50};
+    Node box = rect(100, 100, 240, 120);
+    box.id = d.takeId();
+    Node other = rect(600, 420, 240, 120);
+    other.id = d.takeId();
+    d.pages[0].layers[0].children << box << other;
+
+    Dimension dim;
+    dim.kind = DimKind::Slanted;
+    dim.a = Pin{box.id, 1, QPointF(340, 160)};
+    dim.b = Pin{other.id, 3, QPointF(600, 480)};
+    dim.useDocUnit = false;
+    dim.unit = Geom::Unit::In;
+    dim.precision = 3;
+    dim.showUnits = true;
+    dim.prefix = QStringLiteral("≈ ");
+    dim.suffix = QStringLiteral(" (ref)");
+    dim.labelPos = DimLabelPos::Centre;
+    dim.labelSize = 11;
+    dim.extOffset = 9;
+    dim.extOvershoot = 5;
+    dim.lineOffset = -44;
+    dim.arrow = Arrow::Concave;
+    Node dn = Measure::dimensionNode(d, dim, Stroke());
+    dn.id = d.takeId();
+    dn.stroke.width = 1.5;
+    dn.stroke.paint = Paint::solid(QColor(0xc0, 0x30, 0x10));
+    d.pages[0].layers[0].children << dn;
+
+    Connector conn;
+    conn.kind = ConnKind::Curved;
+    conn.from = Pin{box.id, 2, QPointF()};
+    conn.to = Pin{other.id, 0, QPointF()};
+    conn.routeAround = false;
+    conn.jump = JumpStyle::Square;
+    conn.cornerRadius = 7;
+    conn.startCap = Arrow::Circle;
+    conn.endCap = Arrow::Diamond;
+    conn.label = QStringLiteral("yes");
+    conn.labelSize = 9;
+    Node cn = Measure::connectorNode(d, conn, Stroke());
+    cn.id = d.takeId();
+    cn.stroke.dash = {4, 2};
+    d.pages[0].layers[0].children << cn;
+
+    Measure::refresh(&d);
+
+    QStringList warnings;
+    const QByteArray bytes = Jai::write(d, {});
+    QString error;
+    Document out;
+    if (!Jai::read(bytes, &out, nullptr, &error, &warnings))
+        failures << QStringLiteral("reading the file failed: %1").arg(error);
+
+    // Compared against the record **as the document held it**, not against the
+    // literals above: `label` is derived and a pin's fallback point is kept live
+    // by every refresh, so the two fields that differ from the literals are
+    // exactly the two that are supposed to. Whole-record equality rather than
+    // field by field, for the reason the kitchen-sink round trip gives — a
+    // field-by-field assertion drifts out of date the moment the schema grows.
+    const Node *wd = find(d, dn.id);
+    const Node *wc = find(d, cn.id);
+    const Node *rd = find(out, dn.id);
+    const Node *rc = find(out, cn.id);
+    if (!rd || rd->type != NodeType::Dimension)
+        failures << QStringLiteral("the dimension did not come back as a dimension");
+    else if (!(rd->dim == wd->dim))
+        failures << QStringLiteral("the dimension's record did not round-trip");
+    if (!rc || rc->type != NodeType::Connector)
+        failures << QStringLiteral("the connector did not come back as a connector");
+    else if (!(rc->conn == wc->conn))
+        failures << QStringLiteral("the connector's record did not round-trip");
+
+    // And the fixture is a real one: a record that had drifted back to its
+    // defaults would round-trip perfectly and prove nothing.
+    if (wd && (wd->dim == Dimension() || wd->dim.arrow != Arrow::Concave
+               || wd->dim.useDocUnit || wd->dim.labelPos != DimLabelPos::Centre)) {
+        failures << QStringLiteral("the dimension fixture lost the settings it was given");
+    }
+    if (wc && (wc->conn == Connector() || wc->conn.jump != JumpStyle::Square
+               || wc->conn.endCap != Arrow::Diamond || wc->conn.routeAround)) {
+        failures << QStringLiteral("the connector fixture lost the settings it was given");
+    }
+
+    // The outline is **not** in the file, and is rebuilt on the way in. Both
+    // halves are measured: the JSON carries no `commands` for either node, and
+    // the node that comes out of Editor::reset nevertheless has geometry.
+    const QMap<QString, QByteArray> parts = Zip::read(bytes, &error);
+    const QJsonObject root =
+            QJsonDocument::fromJson(parts.value(QStringLiteral("document.json"))).object();
+    const QString json = QString::fromUtf8(
+            QJsonDocument(root).toJson(QJsonDocument::Compact));
+    const auto nodeJson = [&](int id) {
+        const QJsonArray layers = root.value(QStringLiteral("pages"))
+                                          .toArray()
+                                          .at(0)
+                                          .toObject()
+                                          .value(QStringLiteral("layers"))
+                                          .toArray();
+        for (const QJsonValue &l : layers) {
+            for (const QJsonValue &n : l.toObject().value(QStringLiteral("children")).toArray()) {
+                if (n.toObject().value(QStringLiteral("id")).toString()
+                    == QStringLiteral("n%1").arg(id))
+                    return n.toObject();
+            }
+        }
+        return QJsonObject();
+    };
+    for (int id : {dn.id, cn.id}) {
+        const QJsonObject o = nodeJson(id);
+        if (o.isEmpty()) {
+            failures << QStringLiteral("node %1 is not in document.json where this case looked")
+                                .arg(id);
+        } else if (o.contains(QStringLiteral("commands"))) {
+            failures << QStringLiteral("node %1 wrote its derived outline into the file").arg(id);
+        }
+    }
+    Q_UNUSED(json);
+
+    Editor ed;
+    ed.reset(out, QString());
+    for (int id : {dn.id, cn.id}) {
+        const Node *n = find(ed.doc(), id);
+        if (!n || n->cmds.isEmpty())
+            failures << QStringLiteral("node %1 opened with no geometry").arg(id);
+    }
+    const Node *openedDim = find(ed.doc(), dn.id);
+    if (openedDim && openedDim->dim.label.isEmpty())
+        failures << QStringLiteral("the dimension opened with no label");
+
+    // `Convert to Curves` is the way out, and the only command either type
+    // answers: the outline stays exactly as it was and stops being rebuilt.
+    Document baked = ed.doc();
+    Node *toBake = find(baked, dn.id);
+    const QVector<PathCmd> was = toBake->cmds;
+    if (!Curve::toCurves(toBake)) {
+        failures << QStringLiteral("Convert to Curves refused a dimension line");
+    } else {
+        if (toBake->type != NodeType::Path)
+            failures << QStringLiteral("a baked dimension is not a path");
+        if (toBake->cmds != was)
+            failures << QStringLiteral("baking changed the artwork it was handing back");
+        if (!(toBake->dim == Dimension()))
+            failures << QStringLiteral("a baked dimension kept its record");
+        // And nothing rebuilds it: the measurement is over, so moving the
+        // object it used to measure leaves the drawing alone.
+        Node *box = find(baked, other.id);
+        box->t = Geom::translate(0, 250);
+        Measure::refresh(&baked);
+        if (find(baked, dn.id)->cmds != was)
+            failures << QStringLiteral("a baked dimension was still being refreshed");
+    }
+
+    // And the two export writers that have their own node switch take them
+    // without a case of their own, because by the time either sees one it is a
+    // filled path. Measured, since "it needed no change" is exactly the kind of
+    // claim that is true until somebody adds a `default:`.
+    const QByteArray svg = Svg::write(ed.doc(), {});
+    if (!svg.contains("<path"))
+        failures << QStringLiteral("the SVG has no paths in it at all");
+    const QByteArray eps = Eps::write(ed.doc(), QRectF(0, 0, 800, 700));
+    if (eps.isEmpty())
+        failures << QStringLiteral("the EPS came out empty");
 
     if (!failures.isEmpty())
         QFAIL(qPrintable(QStringLiteral("\n  ") + failures.join(QStringLiteral("\n  "))));

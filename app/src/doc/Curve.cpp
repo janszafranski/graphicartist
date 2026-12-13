@@ -1006,6 +1006,19 @@ bool toCurves(Node *n)
         // ours that would disagree with what was on screen a moment ago.
         cmds = fromPainterPath(n->path());
         break;
+    case NodeType::Dimension:
+    case NodeType::Connector:
+        // §B's two derived types, and this is the only way to **stop** being
+        // one: Convert to Curves hands back the drawing of a measurement
+        // instead of the measurement, which is what Release does to a blend and
+        // for the same reason (FORMATS §37.8). The commands are already the
+        // outline `Measure::refresh` built, so there is nothing to convert —
+        // what changes is that nothing will rebuild them again, which is the
+        // whole of the command. Clearing the two records below is not
+        // housekeeping: a stale `Dimension` left on a path is a measurement
+        // that would come back to life if the type were ever set back.
+        cmds = n->cmds;
+        break;
     default:
         return false;
     }
@@ -1014,6 +1027,8 @@ bool toCurves(Node *n)
     n->cmds = cmds;
     n->w = n->h = n->rx = 0;
     n->p1 = n->p2 = QPointF();
+    n->dim = Dimension();
+    n->conn = Connector();
     return true;
 }
 

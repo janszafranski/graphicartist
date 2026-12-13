@@ -48,7 +48,8 @@ void paintChecker(QPainter *p, const QRect &r)
     }
 }
 
-void paintPaintInto(QPainter *p, const QRect &r, const Paint &paint)
+void paintPaintInto(QPainter *p, const QRect &r, const Paint &paint,
+                    const QImage &preview = QImage())
 {
     if (paint.kind == Paint::None) {
         p->fillRect(r, Tokens::colour(QStringLiteral("surface-field")));
@@ -57,6 +58,15 @@ void paintPaintInto(QPainter *p, const QRect &r, const Paint &paint)
         return;
     }
     paintChecker(p, r);
+    if (!preview.isNull()) {
+        // One copy scaled to the cell, not a tiling. A bitmap fill's pixels
+        // are a picture, and a cell showing a 14px crop of one would show a
+        // colour (FORMATS §13.13) — which is the whole reason this argument
+        // exists rather than the widget being handed a document.
+        p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p->drawImage(r, preview);
+        return;
+    }
     p->setPen(Qt::NoPen);
     p->setBrush(paint.brush(QRectF(r)));
     p->drawRect(r);
@@ -94,9 +104,10 @@ PaintSwatch::PaintSwatch(int side, QWidget *parent)
     setFocusPolicy(Qt::TabFocus);
 }
 
-void PaintSwatch::setPaint(const Paint &p)
+void PaintSwatch::setPaint(const Paint &p, const QImage &preview)
 {
     m_paint = p;
+    m_preview = preview;
     update();
 }
 
@@ -104,7 +115,7 @@ void PaintSwatch::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     const QRect r = rect().adjusted(0, 0, -1, -1);
-    paintPaintInto(&p, r.adjusted(1, 1, 0, 0), m_paint);
+    paintPaintInto(&p, r.adjusted(1, 1, 0, 0), m_paint, m_preview);
     p.setBrush(Qt::NoBrush);
     p.setPen(Tokens::colour(isChecked() ? QStringLiteral("accent")
                                         : QStringLiteral("border-strong")));
@@ -172,10 +183,11 @@ bool SwatchPair::linked() const
     return m_link && m_link->isChecked();
 }
 
-void SwatchPair::setPaints(const Paint &fill, const Paint &line)
+void SwatchPair::setPaints(const Paint &fill, const Paint &line, const QImage &fillPreview,
+                           const QImage &linePreview)
 {
-    m_fill->setPaint(fill);
-    m_line->setPaint(line);
+    m_fill->setPaint(fill, fillPreview);
+    m_line->setPaint(line, linePreview);
 }
 
 Paint SwatchPair::activePaint() const
@@ -789,9 +801,10 @@ PaintGrid::PaintGrid(int cell, QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
 }
 
-void PaintGrid::setPaints(const QVector<Paint> &paints)
+void PaintGrid::setPaints(const QVector<Paint> &paints, const QVector<QImage> &previews)
 {
     m_paints = paints;
+    m_previews = previews;
     m_hover = -1;
     updateGeometry();
     update();
@@ -827,7 +840,8 @@ void PaintGrid::paintEvent(QPaintEvent *)
     const int cols = columns();
     for (int i = 0; i < m_paints.size(); ++i) {
         const QRect cell((i % cols) * m_cell, (i / cols) * m_cell, m_cell, m_cell);
-        paintPaintInto(&p, cell.adjusted(1, 1, -1, -1), m_paints.at(i));
+        paintPaintInto(&p, cell.adjusted(1, 1, -1, -1), m_paints.at(i),
+                       m_previews.value(i));
         p.setBrush(Qt::NoBrush);
         p.setPen(Tokens::colour(i == m_hover ? QStringLiteral("accent")
                                              : QStringLiteral("border")));
@@ -858,12 +872,16 @@ bool PaintGrid::event(QEvent *e)
         const int i = indexAt(help->pos());
         if (i >= 0) {
             const Paint &paint = m_paints.at(i);
-            QToolTip::showText(help->globalPos(),
-                               paint.isGradient()
-                                       ? QStringLiteral("%1 gradient")
-                                                 .arg(Doc::paintKindName(paint.kind))
-                                       : paint.colour.name(QColor::HexRgb),
-                               this);
+            QString what = paint.colour.name(QColor::HexRgb);
+            if (paint.isGradient())
+                what = QStringLiteral("%1 gradient").arg(Doc::paintKindName(paint.kind));
+            else if (paint.isPattern())
+                what = paint.pat.name;
+            else if (paint.isBitmap())
+                what = paint.bmp.name;
+            else if (paint.isPlasma())
+                what = paint.plas.name;
+            QToolTip::showText(help->globalPos(), what, this);
             return true;
         }
     }

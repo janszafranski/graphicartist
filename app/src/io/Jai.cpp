@@ -3,6 +3,9 @@
 #include "Version.h"
 #include "Zip.h"
 
+#include "doc/Gallery.h"
+#include "doc/Measure.h"
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -37,6 +40,156 @@ QJsonArray transformJson(const QTransform &t)
     return QJsonArray{t.m11(), t.m12(), t.m21(), t.m22(), t.dx(), t.dy()};
 }
 
+// A vector pattern's tile is a command list, and a paint is written long before
+// the path writer below. Declared, not moved: the command writer belongs with
+// the other geometry.
+QJsonArray cmdsJson(const QVector<PathCmd> &cmds);
+QVector<PathCmd> cmdsFrom(const QJsonArray &a);
+
+/** §7.14's vector pattern, FORMATS §13.11. The tile travels with the paint, so
+ *  a drawing opened by a build whose library has moved on still paints exactly
+ *  as it was saved. */
+QJsonObject patternJson(const Doc::Pattern &p)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), p.name);
+    if (!p.category.isEmpty())
+        o.insert(QStringLiteral("category"), p.category);
+    o.insert(QStringLiteral("tile"), QJsonArray{p.tile.width(), p.tile.height()});
+    if (!qFuzzyCompare(p.scale, 1.0))
+        o.insert(QStringLiteral("scale"), p.scale);
+    if (!qFuzzyCompare(p.spacing, 1.0))
+        o.insert(QStringLiteral("spacing"), p.spacing);
+    if (!qFuzzyCompare(p.rotation + 1, 1.0))
+        o.insert(QStringLiteral("rotation"), p.rotation);
+    o.insert(QStringLiteral("ink"), p.ink.name(QColor::HexArgb));
+    o.insert(QStringLiteral("paper"), p.paper.name(QColor::HexArgb));
+
+    QJsonArray elements;
+    for (const PatternElement &e : p.elements) {
+        QJsonObject eo;
+        eo.insert(QStringLiteral("commands"), cmdsJson(e.cmds));
+        if (e.stroked) {
+            eo.insert(QStringLiteral("stroked"), true);
+            eo.insert(QStringLiteral("width"), e.width);
+        }
+        if (e.paper)
+            eo.insert(QStringLiteral("paper"), true);
+        if (e.evenOdd)
+            eo.insert(QStringLiteral("evenOdd"), true);
+        elements.append(eo);
+    }
+    o.insert(QStringLiteral("elements"), elements);
+    return o;
+}
+
+Doc::Pattern patternFrom(const QJsonObject &o)
+{
+    Doc::Pattern p;
+    p.name = o.value(QStringLiteral("name")).toString();
+    p.category = o.value(QStringLiteral("category")).toString();
+    const QJsonArray tile = o.value(QStringLiteral("tile")).toArray();
+    if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+        p.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+    p.scale = o.value(QStringLiteral("scale")).toDouble(1.0);
+    p.spacing = o.value(QStringLiteral("spacing")).toDouble(1.0);
+    p.rotation = o.value(QStringLiteral("rotation")).toDouble(0.0);
+    if (const QColor c(o.value(QStringLiteral("ink")).toString()); c.isValid())
+        p.ink = c;
+    if (const QColor c(o.value(QStringLiteral("paper")).toString()); c.isValid())
+        p.paper = c;
+    for (const QJsonValue &v : o.value(QStringLiteral("elements")).toArray()) {
+        const QJsonObject eo = v.toObject();
+        PatternElement e;
+        e.cmds = cmdsFrom(eo.value(QStringLiteral("commands")).toArray());
+        if (e.cmds.isEmpty())
+            continue;
+        e.stroked = eo.value(QStringLiteral("stroked")).toBool(false);
+        e.width = eo.value(QStringLiteral("width")).toDouble(1.0);
+        e.paper = eo.value(QStringLiteral("paper")).toBool(false);
+        e.evenOdd = eo.value(QStringLiteral("evenOdd")).toBool(false);
+        p.elements.push_back(e);
+    }
+    return p;
+}
+
+/** §7.14's Bitmap fill, FORMATS §13.13. A *reference*: the pixels are a zip
+ *  entry of their own in the asset store, exactly as an embedded picture's are,
+ *  and this is the key plus the two knobs.
+ *
+ *  `pixels` and `dpi` are written even though the asset holds both, so the
+ *  tile's extent is readable without decoding anything — which is what lets a
+ *  reader lay out a document before it has touched the images. */
+QJsonObject bitmapJson(const Doc::Bitmap &b)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), b.name);
+    if (!b.category.isEmpty())
+        o.insert(QStringLiteral("category"), b.category);
+    o.insert(QStringLiteral("asset"), b.asset);
+    o.insert(QStringLiteral("pixels"), QJsonArray{b.pixelSize.width(), b.pixelSize.height()});
+    if (!qFuzzyCompare(b.dpi, 96.0))
+        o.insert(QStringLiteral("dpi"), b.dpi);
+    if (!qFuzzyCompare(b.scale, 1.0))
+        o.insert(QStringLiteral("scale"), b.scale);
+    if (!qFuzzyCompare(b.rotation + 1, 1.0))
+        o.insert(QStringLiteral("rotation"), b.rotation);
+    return o;
+}
+
+Doc::Bitmap bitmapFrom(const QJsonObject &o)
+{
+    Doc::Bitmap b;
+    b.name = o.value(QStringLiteral("name")).toString();
+    b.category = o.value(QStringLiteral("category")).toString();
+    b.asset = o.value(QStringLiteral("asset")).toString();
+    const QJsonArray px = o.value(QStringLiteral("pixels")).toArray();
+    if (px.size() == 2 && px.at(0).toInt() > 0 && px.at(1).toInt() > 0)
+        b.pixelSize = QSize(px.at(0).toInt(), px.at(1).toInt());
+    b.dpi = o.value(QStringLiteral("dpi")).toDouble(96.0);
+    b.scale = o.value(QStringLiteral("scale")).toDouble(1.0);
+    b.rotation = o.value(QStringLiteral("rotation")).toDouble(0.0);
+    return b;
+}
+
+/** §7.14's Plasma fill, FORMATS §13.14 — the whole field, because a seed and
+ *  five numbers *is* the whole field. The colours are not here: they are the
+ *  paint's own `stops`, which is the one decision this type rests on. */
+QJsonObject plasmaJson(const Doc::Plasma &p)
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("name"), p.name);
+    if (!p.category.isEmpty())
+        o.insert(QStringLiteral("category"), p.category);
+    o.insert(QStringLiteral("seed"), double(p.seed));
+    o.insert(QStringLiteral("tile"), QJsonArray{p.tile.width(), p.tile.height()});
+    if (!qFuzzyCompare(p.scale, 1.0))
+        o.insert(QStringLiteral("scale"), p.scale);
+    o.insert(QStringLiteral("octaves"), p.octaves);
+    o.insert(QStringLiteral("roughness"), p.roughness);
+    if (p.ridged)
+        o.insert(QStringLiteral("ridged"), true);
+    return o;
+}
+
+Doc::Plasma plasmaFrom(const QJsonObject &o)
+{
+    Doc::Plasma p;
+    p.name = o.value(QStringLiteral("name")).toString();
+    p.category = o.value(QStringLiteral("category")).toString();
+    // Through double and back: JSON has one number type, and a seed is the one
+    // field here where a silent change of value changes the picture.
+    p.seed = quint32(qBound(0.0, o.value(QStringLiteral("seed")).toDouble(1.0), 4294967295.0));
+    const QJsonArray tile = o.value(QStringLiteral("tile")).toArray();
+    if (tile.size() == 2 && tile.at(0).toDouble() > 0 && tile.at(1).toDouble() > 0)
+        p.tile = QSizeF(tile.at(0).toDouble(), tile.at(1).toDouble());
+    p.scale = o.value(QStringLiteral("scale")).toDouble(1.0);
+    p.octaves = o.value(QStringLiteral("octaves")).toInt(4);
+    p.roughness = o.value(QStringLiteral("roughness")).toDouble(0.5);
+    p.ridged = o.value(QStringLiteral("ridged")).toBool(false);
+    return p;
+}
+
 QTransform transformFrom(const QJsonValue &v)
 {
     const QJsonArray a = v.toArray();
@@ -58,9 +211,23 @@ QJsonObject paintJson(const Paint &p)
     o.insert(QStringLiteral("colour"), p.effective().name(QColor::HexRgb));
     if (!qFuzzyCompare(p.alpha, 1.0))
         o.insert(QStringLiteral("alpha"), p.alpha);
-    if (!p.isGradient())
+    if (p.isPattern()) {
+        o.insert(QStringLiteral("pattern"), patternJson(p.pat));
+        return o;
+    }
+    if (p.isBitmap()) {
+        o.insert(QStringLiteral("bitmap"), bitmapJson(p.bmp));
+        return o;
+    }
+    if (p.isPlasma())
+        o.insert(QStringLiteral("plasma"), plasmaJson(p.plas));
+    else if (!p.isGradient())
         return o;
 
+    // A plasma falls through to here on purpose: its colours *are* a gradient's
+    // `stops`, so there is one writer for both and nothing to keep in step
+    // (§13.14). `from` and `to` go out with them and are simply unread for a
+    // plasma, which costs two pairs of numbers and saves a second branch.
     QJsonArray stops;
     for (const Stop &s : p.stops) {
         QJsonObject so;
@@ -101,7 +268,28 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
     if (!p.colour.isValid())
         p.colour = Qt::black;
     p.alpha = o.value(QStringLiteral("alpha")).toDouble(1.0);
-    if (!p.isGradient())
+    if (p.isPattern()) {
+        p.pat = patternFrom(o.value(QStringLiteral("pattern")).toObject());
+        // A pattern with no tile is not a pattern. Degrade to the solid it
+        // already carries rather than painting a blank — the same §4 rule a
+        // gradient with one stop follows.
+        if (p.pat.elements.isEmpty())
+            p.kind = Paint::Solid;
+        return p;
+    }
+    if (p.isBitmap()) {
+        p.bmp = bitmapFrom(o.value(QStringLiteral("bitmap")).toObject());
+        // A bitmap fill with no asset key is not a bitmap fill. It degrades to
+        // the solid it carries, which is also what a *resolvable* key with no
+        // asset behind it paints — §4's rule and §13.13's fallback meeting in
+        // the same place.
+        if (p.bmp.asset.isEmpty())
+            p.kind = Paint::Solid;
+        return p;
+    }
+    if (p.isPlasma())
+        p.plas = plasmaFrom(o.value(QStringLiteral("plasma")).toObject());
+    else if (!p.isGradient())
         return p;
 
     for (const QJsonValue &v : o.value(QStringLiteral("stops")).toArray()) {
@@ -115,8 +303,9 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
         p.stops.push_back(s);
     }
     if (p.stops.size() < 2) {
-        // A gradient with nothing to ramp between is not a gradient. Degrade to
-        // the solid it already carries instead of painting a guess.
+        // A gradient with nothing to ramp between is not a gradient, and a
+        // plasma with nothing to colour its field is not a plasma. Both degrade
+        // to the solid they already carry instead of painting a guess.
         p.kind = Paint::Solid;
         p.stops.clear();
         return p;
@@ -191,6 +380,16 @@ QJsonObject strokeJson(const Stroke &s)
     // this object already describes (FORMATS §30.5).
     if (!s.brush.isEmpty())
         o.insert(QStringLiteral("brush"), s.brush);
+    // §C's pressure profile, by name, on the same terms: a name this build does
+    // not know resolves to nothing and the stroke draws as the plain pen the
+    // rest of this object already describes (FORMATS §35.4).
+    if (!s.profile.isEmpty())
+        o.insert(QStringLiteral("profile"), s.profile);
+    // §7.16 #8's Repeat, which means something only under a photo brush — and
+    // is written on the stroke all the same, because it is a statement about
+    // *this* stroke's length and not about the brush (FORMATS §30.10).
+    if (s.brushRepeat != Doc::BrushRepeat::Stretch)
+        o.insert(QStringLiteral("brushRepeat"), Doc::brushRepeatName(s.brushRepeat));
     return o;
 }
 
@@ -214,6 +413,11 @@ Stroke strokeFrom(const QJsonObject &o)
     arrowFromName(o.value(QStringLiteral("endArrow")).toString(), &s.endArrow);
     strokeAlignFromName(o.value(QStringLiteral("align")).toString(), &s.align);
     s.brush = o.value(QStringLiteral("brush")).toString();
+    s.profile = o.value(QStringLiteral("profile")).toString();
+    // A mapping this build does not know reads as Stretch rather than refusing
+    // the file (§4) — the same terms as the nib, the arrowhead and the
+    // alignment above.
+    Doc::brushRepeatFromName(o.value(QStringLiteral("brushRepeat")).toString(), &s.brushRepeat);
     return s;
 }
 
@@ -357,7 +561,13 @@ QJsonObject textBodyJson(const TextBody &b)
     }
     o.insert(QStringLiteral("paragraphs"), paras);
 
-    if (b.flow == TextBody::Frame) {
+    if (b.flow == TextBody::InShape) {
+        // The container is a reference to another object, not a copy of its
+        // geometry: one shape, edited in one place (FORMATS §15.8).
+        if (b.shape)
+            o.insert(QStringLiteral("shape"), idString(b.shape));
+    }
+    if (b.flow == TextBody::Frame || b.flow == TextBody::InShape) {
         if (b.columns != 1)
             o.insert(QStringLiteral("columns"), b.columns);
         o.insert(QStringLiteral("gutter"), b.gutter);
@@ -416,6 +626,7 @@ TextBody textBodyFrom(const QJsonObject &o)
     b.wrap = o.value(QStringLiteral("wrap")).toBool(false);
     b.next = idValue(o.value(QStringLiteral("next")).toString());
     b.prev = idValue(o.value(QStringLiteral("prev")).toString());
+    b.shape = idValue(o.value(QStringLiteral("shape")).toString());
     b.pathStart = o.value(QStringLiteral("pathStart")).toDouble(0);
     b.pathAbove = o.value(QStringLiteral("pathAbove")).toBool(true);
     return b;
@@ -482,6 +693,17 @@ QJsonObject pictureJson(const Picture &p)
         o.insert(QStringLiteral("feather"), p.feather);
     if (!p.mask.isEmpty())
         o.insert(QStringLiteral("mask"), p.mask);
+    // Six numbers a dab, flat: a clone stroke is hundreds of them, and an
+    // object per dab would be most of the file for a feature that is a list of
+    // points (FORMATS §16.5).
+    if (!p.clone.isEmpty()) {
+        QJsonArray dabs;
+        for (const CloneDab &c : p.clone) {
+            dabs.append(QJsonArray{c.from.x(), c.from.y(), c.to.x(), c.to.y(), c.radius,
+                                   c.opacity});
+        }
+        o.insert(QStringLiteral("clone"), dabs);
+    }
     if (!p.filters.isEmpty()) {
         QJsonArray fs;
         for (const Filter &f : p.filters)
@@ -507,6 +729,17 @@ Picture pictureFrom(const QJsonObject &o)
     }
     p.feather = o.value(QStringLiteral("feather")).toDouble(0);
     p.mask = o.value(QStringLiteral("mask")).toString();
+    for (const QJsonValue &v : o.value(QStringLiteral("clone")).toArray()) {
+        const QJsonArray a = v.toArray();
+        if (a.size() != 6)
+            continue; // a dab we cannot read is dropped, not guessed at
+        CloneDab c;
+        c.from = QPointF(a.at(0).toDouble(), a.at(1).toDouble());
+        c.to = QPointF(a.at(2).toDouble(), a.at(3).toDouble());
+        c.radius = qMax(0.5, a.at(4).toDouble(1));
+        c.opacity = qBound(0.0, a.at(5).toDouble(1), 1.0);
+        p.clone.push_back(c);
+    }
     for (const QJsonValue &v : o.value(QStringLiteral("filters")).toArray())
         p.filters.push_back(filterFrom(v.toObject()));
     return p;
@@ -573,6 +806,120 @@ Doc::Easing easingFrom(const QJsonObject &o)
     if (c2.size() == 2)
         e.c2 = QPointF(c2.at(0).toDouble(), c2.at(1).toDouble());
     return e;
+}
+
+/** §B's anchor (FORMATS §37.4): the object and port a dimension or a connector
+ *  is pinned to, and the page point it falls back to.
+ *
+ *  `at` is written even for an anchor that is on an object, and that is the
+ *  point of it: a drawing whose flowchart box was deleted in the build that
+ *  wrote the file still has somewhere for its connectors to be, and one opened
+ *  by a build that cannot find the id for any other reason degrades to a line
+ *  in the right place rather than to a line at the origin. */
+QJsonObject anchorJson(const Doc::Pin &a)
+{
+    QJsonObject o{{QStringLiteral("x"), a.at.x()}, {QStringLiteral("y"), a.at.y()}};
+    if (a.node)
+        o.insert(QStringLiteral("node"), a.node);
+    if (a.port >= 0)
+        o.insert(QStringLiteral("port"), a.port);
+    return o;
+}
+
+Doc::Pin anchorFrom(const QJsonObject &o)
+{
+    Doc::Pin a;
+    a.node = o.value(QStringLiteral("node")).toInt(0);
+    a.port = o.contains(QStringLiteral("port"))
+            ? qBound(-1, o.value(QStringLiteral("port")).toInt(-1), Measure::portCount() - 1)
+            : -1;
+    a.at = QPointF(o.value(QStringLiteral("x")).toDouble(),
+                   o.value(QStringLiteral("y")).toDouble());
+    return a;
+}
+
+/** §B's dimension line. The derived outline is deliberately absent — see the
+ *  writer's own note at `case NodeType::Dimension`. */
+QJsonObject dimensionJson(const Doc::Dimension &m)
+{
+    QJsonObject o{{QStringLiteral("kind"), Doc::dimKindName(m.kind)},
+                  {QStringLiteral("a"), anchorJson(m.a)},
+                  {QStringLiteral("b"), anchorJson(m.b)},
+                  {QStringLiteral("precision"), m.precision},
+                  {QStringLiteral("showUnits"), m.showUnits},
+                  {QStringLiteral("labelPosition"), Doc::dimLabelPosName(m.labelPos)},
+                  {QStringLiteral("labelSize"), m.labelSize},
+                  {QStringLiteral("extensionOffset"), m.extOffset},
+                  {QStringLiteral("extensionOvershoot"), m.extOvershoot},
+                  {QStringLiteral("lineOffset"), m.lineOffset},
+                  {QStringLiteral("arrow"), Doc::arrowName(m.arrow)}};
+    // The unit is written only when it is not the document's, so the usual
+    // dimension line carries no unit at all and follows the document wherever
+    // it goes.
+    if (!m.useDocUnit)
+        o.insert(QStringLiteral("unit"), Geom::unitName(m.unit));
+    if (!m.prefix.isEmpty())
+        o.insert(QStringLiteral("prefix"), m.prefix);
+    if (!m.suffix.isEmpty())
+        o.insert(QStringLiteral("suffix"), m.suffix);
+    return o;
+}
+
+Doc::Dimension dimensionFrom(const QJsonObject &o)
+{
+    Doc::Dimension m;
+    Doc::dimKindFromName(o.value(QStringLiteral("kind")).toString(), &m.kind);
+    m.a = anchorFrom(o.value(QStringLiteral("a")).toObject());
+    m.b = anchorFrom(o.value(QStringLiteral("b")).toObject());
+    if (o.contains(QStringLiteral("unit"))) {
+        m.useDocUnit = false;
+        m.unit = Geom::unitFromName(o.value(QStringLiteral("unit")).toString());
+    }
+    m.precision = qBound(0, o.value(QStringLiteral("precision")).toInt(2), 4);
+    m.showUnits = o.value(QStringLiteral("showUnits")).toBool(true);
+    m.prefix = o.value(QStringLiteral("prefix")).toString();
+    m.suffix = o.value(QStringLiteral("suffix")).toString();
+    Doc::dimLabelPosFromName(o.value(QStringLiteral("labelPosition")).toString(), &m.labelPos);
+    m.labelSize = qBound(4.0, o.value(QStringLiteral("labelSize")).toDouble(8), 96.0);
+    m.extOffset = o.value(QStringLiteral("extensionOffset")).toDouble(7.559);
+    m.extOvershoot = o.value(QStringLiteral("extensionOvershoot")).toDouble(3.78);
+    m.lineOffset = o.value(QStringLiteral("lineOffset")).toDouble(30);
+    Doc::arrowFromName(o.value(QStringLiteral("arrow")).toString(), &m.arrow);
+    return m;
+}
+
+/** §B's connector. */
+QJsonObject connectorJson(const Doc::Connector &c)
+{
+    QJsonObject o{{QStringLiteral("kind"), Doc::connKindName(c.kind)},
+                  {QStringLiteral("from"), anchorJson(c.from)},
+                  {QStringLiteral("to"), anchorJson(c.to)},
+                  {QStringLiteral("routeAround"), c.routeAround},
+                  {QStringLiteral("jump"), Doc::jumpStyleName(c.jump)},
+                  {QStringLiteral("cornerRadius"), c.cornerRadius},
+                  {QStringLiteral("startCap"), Doc::arrowName(c.startCap)},
+                  {QStringLiteral("endCap"), Doc::arrowName(c.endCap)}};
+    if (!c.label.isEmpty()) {
+        o.insert(QStringLiteral("label"), c.label);
+        o.insert(QStringLiteral("labelSize"), c.labelSize);
+    }
+    return o;
+}
+
+Doc::Connector connectorFrom(const QJsonObject &o)
+{
+    Doc::Connector c;
+    Doc::connKindFromName(o.value(QStringLiteral("kind")).toString(), &c.kind);
+    c.from = anchorFrom(o.value(QStringLiteral("from")).toObject());
+    c.to = anchorFrom(o.value(QStringLiteral("to")).toObject());
+    c.routeAround = o.value(QStringLiteral("routeAround")).toBool(true);
+    Doc::jumpStyleFromName(o.value(QStringLiteral("jump")).toString(), &c.jump);
+    c.cornerRadius = qBound(0.0, o.value(QStringLiteral("cornerRadius")).toDouble(3), 20.0);
+    Doc::arrowFromName(o.value(QStringLiteral("startCap")).toString(), &c.startCap);
+    Doc::arrowFromName(o.value(QStringLiteral("endCap")).toString(), &c.endCap);
+    c.label = o.value(QStringLiteral("label")).toString();
+    c.labelSize = qBound(4.0, o.value(QStringLiteral("labelSize")).toDouble(8), 96.0);
+    return c;
 }
 
 /** §H's warp (FORMATS §29.7). Each kind writes only the fields it uses: a
@@ -693,7 +1040,9 @@ QJsonObject nodeJson(const Node &n)
     }
     case NodeType::Text: {
         o.insert(QStringLiteral("text"), textBodyJson(n.text));
-        if (n.text.flow == TextBody::Frame) {
+        if (n.text.flow == TextBody::Frame || n.text.flow == TextBody::InShape) {
+            // Shape text writes its box as well as its container: it is what
+            // the text falls back to when the container has gone.
             o.insert(QStringLiteral("w"), n.w);
             o.insert(QStringLiteral("h"), n.h);
         }
@@ -724,6 +1073,20 @@ QJsonObject nodeJson(const Node &n)
                 b.insert(QStringLiteral("path"), cmdsJson(n.blend.path));
             o.insert(QStringLiteral("blend"), b);
         }
+        break;
+    case NodeType::Dimension:
+        // The record, and **not** the outline. `commands` is derived from these
+        // fields by Measure::refresh, which Editor::reset runs on every file it
+        // opens — so writing the path as well would be writing a second,
+        // staler copy of the same thing, and a file whose drawing and whose
+        // measurement disagreed would be a file with no way to tell which was
+        // right (FORMATS §37.4).
+        o.insert(QStringLiteral("dimension"), dimensionJson(n.dim));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
+        break;
+    case NodeType::Connector:
+        o.insert(QStringLiteral("connector"), connectorJson(n.conn));
+        o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
         break;
     }
     if (!n.clip.isEmpty())
@@ -760,6 +1123,39 @@ QJsonObject nodeJson(const Node &n)
                                        {QStringLiteral("parameter"), a.parameter}});
         }
         o.insert(QStringLiteral("actions"), actions);
+    }
+    // §I's per-object keys. A key writes what a key holds and nothing else:
+    // the object's body is on the node above and would be a second, staler
+    // copy of it here (FORMATS §21.11).
+    if (!n.keys.isEmpty()) {
+        QJsonArray keys;
+        for (const Doc::ObjectKey &k : n.keys) {
+            QJsonObject ko{{QStringLiteral("ms"), k.ms},
+                           {QStringLiteral("transform"), transformJson(k.t)},
+                           {QStringLiteral("opacity"), k.opacity},
+                           {QStringLiteral("fill"), paintJson(k.fill)},
+                           {QStringLiteral("stroke"), strokeJson(k.stroke)}};
+            if (!qFuzzyIsNull(k.w) || !qFuzzyIsNull(k.h)) {
+                ko.insert(QStringLiteral("w"), k.w);
+                ko.insert(QStringLiteral("h"), k.h);
+            }
+            if (!qFuzzyIsNull(k.rx))
+                ko.insert(QStringLiteral("rx"), k.rx);
+            if (!k.p1.isNull() || !k.p2.isNull()) {
+                ko.insert(QStringLiteral("p1"), QJsonArray{k.p1.x(), k.p1.y()});
+                ko.insert(QStringLiteral("p2"), QJsonArray{k.p2.x(), k.p2.y()});
+            }
+            if (!k.cmds.isEmpty())
+                ko.insert(QStringLiteral("commands"), cmdsJson(k.cmds));
+            if (!k.easing.isEmpty()) {
+                QJsonObject easings;
+                for (auto it = k.easing.cbegin(); it != k.easing.cend(); ++it)
+                    easings.insert(it.key(), easingJson(it.value()));
+                ko.insert(QStringLiteral("easing"), easings);
+            }
+            keys.append(ko);
+        }
+        o.insert(QStringLiteral("keys"), keys);
     }
     return o;
 }
@@ -863,24 +1259,28 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
             }
         }
         break;
+    case NodeType::Dimension:
+        n.dim = dimensionFrom(o.value(QStringLiteral("dimension")).toObject());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        n.fill = Paint::solid(n.stroke.paint.colour);
+        n.evenOdd = false;
+        break;
+    case NodeType::Connector:
+        n.conn = connectorFrom(o.value(QStringLiteral("connector")).toObject());
+        n.stroke = strokeFrom(o.value(QStringLiteral("stroke")).toObject());
+        n.fill = Paint::solid(n.stroke.paint.colour);
+        n.evenOdd = false;
+        break;
     }
     n.clip = cmdsFrom(o.value(QStringLiteral("clip")).toArray());
-    if (o.contains(QStringLiteral("warp"))) {
+    // §H's warp, on any node type (FORMATS §§29.9–29.11). Read with no check
+    // on the type: a group threads its warp down to its children and a
+    // picture's pixels go through the mapping with its frame, so there is no
+    // longer a type whose warp this reader has to drop. A file written by the
+    // build that *did* drop them reads back identically — the field it refused
+    // was never written.
+    if (o.contains(QStringLiteral("warp")))
         n.warp = warpFrom(o.value(QStringLiteral("warp")).toObject());
-        // A warp on a type this build cannot warp is dropped and said, not
-        // half-applied: a group's would need its box threaded down to every
-        // child and a picture's would need its *pixels* mesh-drawn, and a
-        // picture whose frame warped while its photograph stayed rectangular
-        // is worse than one that did not warp at all (FORMATS §29.6).
-        if (n.warp.kind != Doc::Warp::None && !Doc::warpSupported(n.type)) {
-            if (warnings) {
-                warnings->append(QStringLiteral("a warp on a %1 was dropped; this build warps "
-                                                "shapes and text")
-                                         .arg(Doc::nodeTypeName(n.type)));
-            }
-            n.warp = Doc::Warp();
-        }
-    }
     n.effects = effectsFrom(o.value(QStringLiteral("effects")).toArray(), warnings);
     n.style = o.value(QStringLiteral("style")).toString();
     n.tween = o.value(QStringLiteral("tween")).toBool(true);
@@ -906,6 +1306,36 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
         a.action = ao.value(QStringLiteral("action")).toString();
         a.parameter = ao.value(QStringLiteral("parameter")).toString();
         n.actions.push_back(a);
+    }
+    for (const QJsonValue &kv : o.value(QStringLiteral("keys")).toArray()) {
+        const QJsonObject ko = kv.toObject();
+        // The pose a key does not name is the object's own, which is what
+        // keyAt() hands back for the attributes a type does not use — so a key
+        // starts from the node and takes what the file has.
+        Doc::ObjectKey k = n.keyAt(ko.value(QStringLiteral("ms")).toInt());
+        if (ko.contains(QStringLiteral("transform")))
+            k.t = transformFrom(ko.value(QStringLiteral("transform")));
+        k.opacity = ko.value(QStringLiteral("opacity")).toDouble(n.opacity);
+        k.w = ko.value(QStringLiteral("w")).toDouble(n.w);
+        k.h = ko.value(QStringLiteral("h")).toDouble(n.h);
+        k.rx = ko.value(QStringLiteral("rx")).toDouble(n.rx);
+        const QJsonArray p1 = ko.value(QStringLiteral("p1")).toArray();
+        const QJsonArray p2 = ko.value(QStringLiteral("p2")).toArray();
+        if (p1.size() == 2)
+            k.p1 = QPointF(p1.at(0).toDouble(), p1.at(1).toDouble());
+        if (p2.size() == 2)
+            k.p2 = QPointF(p2.at(0).toDouble(), p2.at(1).toDouble());
+        if (ko.contains(QStringLiteral("commands")))
+            k.cmds = cmdsFrom(ko.value(QStringLiteral("commands")).toArray());
+        if (ko.contains(QStringLiteral("fill")))
+            k.fill = paintFrom(ko.value(QStringLiteral("fill")).toObject(), n.fill);
+        if (ko.contains(QStringLiteral("stroke")))
+            k.stroke = strokeFrom(ko.value(QStringLiteral("stroke")).toObject());
+        k.easing.clear();
+        const QJsonObject keyEasings = ko.value(QStringLiteral("easing")).toObject();
+        for (auto it = keyEasings.constBegin(); it != keyEasings.constEnd(); ++it)
+            k.easing.insert(it.key(), easingFrom(it->toObject()));
+        n.keys.push_back(k);
     }
     *out = n;
     return true;
@@ -975,6 +1405,25 @@ QJsonObject documentJson(const Document &d)
                          {QStringLiteral("toPage"), d.snap.toPage},
                          {QStringLiteral("radius"), d.snap.radius}});
     o.insert(QStringLiteral("guidesVisible"), d.guidesVisible);
+    // §4 item 18's overlays. The rect is written whether or not the overlay is
+    // shown, because turning one off must not lose the region it was aimed at
+    // — that is the whole of what separates `visible` from `rect` (FORMATS
+    // §34). A null rect is written as an absent one and read back as null.
+    const auto overlayJson = [](const Doc::Overlay &ov) {
+        QJsonObject j{{QStringLiteral("visible"), ov.visible}};
+        if (!ov.rect.isNull()) {
+            j.insert(QStringLiteral("rect"),
+                     QJsonArray{ov.rect.x(), ov.rect.y(), ov.rect.width(), ov.rect.height()});
+        }
+        // g. 166's Export Name, absent when nobody has typed one — so a file
+        // written by the build before the field existed and a file whose field
+        // is empty are the same file.
+        if (!ov.name.isEmpty())
+            j.insert(QStringLiteral("name"), ov.name);
+        return j;
+    };
+    o.insert(QStringLiteral("exportOverlay"), overlayJson(d.exportOverlay));
+    o.insert(QStringLiteral("printOverlay"), overlayJson(d.printOverlay));
     o.insert(QStringLiteral("nextId"), d.nextId);
 
     // One writer for both lists: a master page is a Page, so it serialises
@@ -1052,23 +1501,83 @@ QJsonObject documentJson(const Document &d)
     if (!d.brushes.isEmpty()) {
         QJsonArray brushes;
         for (const BrushDef &b : d.brushes) {
-            brushes.append(QJsonObject{{QStringLiteral("name"), b.name},
-                                       {QStringLiteral("nib"), brushNibName(b.nib)},
-                                       {QStringLiteral("aspect"), b.aspect},
-                                       {QStringLiteral("angle"), b.angle},
-                                       {QStringLiteral("follow"), b.follow},
-                                       {QStringLiteral("spacing"), b.spacing},
-                                       {QStringLiteral("scatter"), b.scatter},
-                                       {QStringLiteral("sizeJitter"), b.sizeJitter},
-                                       {QStringLiteral("angleJitter"), b.angleJitter},
-                                       {QStringLiteral("dropout"), b.dropout},
-                                       {QStringLiteral("taper"), b.taper},
-                                       {QStringLiteral("wave"), b.wave},
-                                       {QStringLiteral("wavePitch"), b.wavePitch},
-                                       {QStringLiteral("bristles"), b.bristles},
-                                       {QStringLiteral("seed"), b.seed}});
+            QJsonObject bo{{QStringLiteral("name"), b.name},
+                           {QStringLiteral("nib"), brushNibName(b.nib)},
+                           {QStringLiteral("aspect"), b.aspect},
+                           {QStringLiteral("angle"), b.angle},
+                           {QStringLiteral("follow"), b.follow},
+                           {QStringLiteral("spacing"), b.spacing},
+                           {QStringLiteral("scatter"), b.scatter},
+                           {QStringLiteral("sizeJitter"), b.sizeJitter},
+                           {QStringLiteral("angleJitter"), b.angleJitter},
+                           {QStringLiteral("dropout"), b.dropout},
+                           {QStringLiteral("taper"), b.taper},
+                           {QStringLiteral("wave"), b.wave},
+                           {QStringLiteral("wavePitch"), b.wavePitch},
+                           {QStringLiteral("bristles"), b.bristles},
+                           {QStringLiteral("seed"), b.seed}};
+            // §7.16's Photo category — the fourteenth number is an image, and
+            // it is the *same* `bitmapJson` a bitmap fill writes, because it is
+            // the same question answered once (§13.13, §30.10): the pixels are
+            // in `assets` under a content-addressed key and this is the
+            // reference to them. A built-in's `asset` is empty and its `name`
+            // keys the generator, so one of those costs eleven bytes.
+            if (b.isPhoto())
+                bo.insert(QStringLiteral("photo"), bitmapJson(b.photo));
+            brushes.append(bo);
         }
         o.insert(QStringLiteral("brushes"), brushes);
+    }
+    // §G's My Profiles. Load-bearing for the same reason My Brushes is:
+    // `Stroke::profile` is a name, so a drawing that arrived without the
+    // profile it was drawn with would arrive drawn with an even pen
+    // (FORMATS §35.1).
+    if (!d.profiles.isEmpty()) {
+        QJsonArray profiles;
+        for (const PressureDef &p : d.profiles) {
+            QJsonArray samples;
+            for (qreal v : p.samples)
+                samples.append(v);
+            profiles.append(QJsonObject{{QStringLiteral("name"), p.name},
+                                        {QStringLiteral("samples"), samples},
+                                        {QStringLiteral("min"), p.min},
+                                        {QStringLiteral("max"), p.max}});
+        }
+        o.insert(QStringLiteral("profiles"), profiles);
+    }
+    // The Swatch panel's My Patterns. A convenience rather than load-bearing —
+    // a pattern fill carries its own tile — so a file written without this
+    // still paints right; it is carried for the same reason My Brushes is.
+    if (!d.patterns.isEmpty()) {
+        QJsonArray patterns;
+        for (const Doc::Pattern &p : d.patterns)
+            patterns.append(patternJson(p));
+        o.insert(QStringLiteral("patterns"), patterns);
+    }
+    // The pixel half of that list, and this one *is* load-bearing: an entry
+    // here is what keeps an asset alive through `collectAssets()`, so a file
+    // written without it is a file whose made-from-the-page fills lost their
+    // pixels (FORMATS §34.3). The same `bitmapJson` a bitmap fill writes,
+    // because it is the same record.
+    if (!d.bitmaps.isEmpty()) {
+        QJsonArray bitmaps;
+        for (const Doc::Bitmap &b : d.bitmaps)
+            bitmaps.append(bitmapJson(b));
+        o.insert(QStringLiteral("bitmaps"), bitmaps);
+    }
+    // §C's My Designs. A design is a whole object, so its artwork goes through
+    // the same `nodeJson` every object on a page does — which is what makes a
+    // design able to hold anything a drawing can, effects and groups included,
+    // without a second serialiser to keep in step (FORMATS §36.4).
+    if (!d.designs.isEmpty()) {
+        QJsonArray designs;
+        for (const DesignDef &def : d.designs) {
+            designs.append(QJsonObject{{QStringLiteral("name"), def.name},
+                                       {QStringLiteral("folder"), def.folder},
+                                       {QStringLiteral("category"), def.category},
+                                       {QStringLiteral("node"), nodeJson(def.node)}});
+        }
+        o.insert(QStringLiteral("designs"), designs);
     }
 
     // §I (FORMATS §21.8). The mode is always written — it is what the window
@@ -1217,6 +1726,20 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
     d.snap.toPage = s.value(QStringLiteral("toPage")).toBool(true);
     d.snap.radius = s.value(QStringLiteral("radius")).toDouble(7);
     d.guidesVisible = o.value(QStringLiteral("guidesVisible")).toBool(true);
+    const auto readOverlay = [&o](const char *key) {
+        Doc::Overlay ov;
+        const QJsonObject j = o.value(QLatin1String(key)).toObject();
+        ov.visible = j.value(QStringLiteral("visible")).toBool(false);
+        const QJsonArray r = j.value(QStringLiteral("rect")).toArray();
+        if (r.size() == 4) {
+            ov.rect = QRectF(r.at(0).toDouble(), r.at(1).toDouble(), r.at(2).toDouble(),
+                             r.at(3).toDouble());
+        }
+        ov.name = j.value(QStringLiteral("name")).toString();
+        return ov;
+    };
+    d.exportOverlay = readOverlay("exportOverlay");
+    d.printOverlay = readOverlay("printOverlay");
     d.nextId = o.value(QStringLiteral("nextId")).toInt(1);
 
     // Assets come from the zip entries themselves, not from assets/index.json.
@@ -1343,7 +1866,54 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         b.wavePitch = bo.value(QStringLiteral("wavePitch")).toDouble(4.0);
         b.bristles = bo.value(QStringLiteral("bristles")).toInt(1);
         b.seed = bo.value(QStringLiteral("seed")).toInt(1);
+        if (bo.contains(QStringLiteral("photo")))
+            b.photo = bitmapFrom(bo.value(QStringLiteral("photo")).toObject());
         d.brushes.push_back(b);
+    }
+    for (const QJsonValue &pv : o.value(QStringLiteral("profiles")).toArray()) {
+        const QJsonObject po = pv.toObject();
+        PressureDef p;
+        p.name = po.value(QStringLiteral("name")).toString();
+        for (const QJsonValue &sv : po.value(QStringLiteral("samples")).toArray())
+            p.samples.push_back(qBound(0.0, sv.toDouble(), 1.0));
+        p.min = qBound(0.0, po.value(QStringLiteral("min")).toDouble(0.0), 1.0);
+        p.max = qBound(0.0, po.value(QStringLiteral("max")).toDouble(1.0), 1.0);
+        // Under two samples is not a curve, so it is dropped rather than
+        // read as a flat one nobody asked for (§4).
+        if (!p.name.isEmpty() && p.samples.size() >= 2)
+            d.profiles.push_back(p);
+    }
+    for (const QJsonValue &pv : o.value(QStringLiteral("patterns")).toArray()) {
+        Doc::Pattern p = patternFrom(pv.toObject());
+        if (p.name.isEmpty() || p.elements.isEmpty())
+            continue;
+        p.category = QStringLiteral("My Patterns");
+        d.patterns.push_back(p);
+    }
+    for (const QJsonValue &bv : o.value(QStringLiteral("bitmaps")).toArray()) {
+        const Doc::Bitmap b = bitmapFrom(bv.toObject());
+        // An entry with no asset is a library row pointing at nothing: it
+        // would show as an empty cell and paint as the fallback grey, which is
+        // worse than not being in the gallery at all.
+        if (b.name.isEmpty() || b.asset.isEmpty())
+            continue;
+        d.bitmaps.push_back(b);
+    }
+    for (const QJsonValue &dv : o.value(QStringLiteral("designs")).toArray()) {
+        const QJsonObject dobj = dv.toObject();
+        DesignDef def;
+        def.name = dobj.value(QStringLiteral("name")).toString();
+        if (def.name.isEmpty())
+            continue;
+        // The folder is forced rather than read: a design in a file is one of
+        // *yours*, and one claiming to be in Clipart would sit beside the
+        // built-ins answering to a name they own (FORMATS §36.3).
+        def.folder = Gallery::myFolder();
+        def.category = dobj.value(QStringLiteral("category"))
+                               .toString(QStringLiteral("Untitled"));
+        if (!nodeFrom(dobj.value(QStringLiteral("node")).toObject(), &def.node, warnings))
+            continue;
+        d.designs.push_back(def);
     }
     if (d.pages.isEmpty())
         d = Document::blank();
@@ -1383,10 +1953,39 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
             }
             nx->text.prev = n->id;
         }
+
+        // A shape-text container that does not resolve is dropped rather than
+        // left dangling. The text does not disappear with it: a shape-text
+        // node with no container lays out in its own w × h (FORMATS §15.8).
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (!n || n->type != NodeType::Text || !n->text.shape)
+                continue;
+            const Node *s = find(d, n->text.shape);
+            if (s && s->id != n->id && s->type != NodeType::Text
+                && s->type != NodeType::Group)
+                continue;
+            if (warnings)
+                warnings->append(
+                        QStringLiteral("dropped a shape-text container that does not resolve"));
+            n->text.shape = 0;
+        }
     }
 
     // Whatever the file claimed, nextId continues past every id in it.
     reseedNextId(&d);
+
+    // §B's derived geometry, built here because this is where a document enters
+    // the application from a file and the file deliberately does not carry it
+    // (FORMATS §37.4). Last, after the ids are reseeded and after the
+    // shape-text pass above has dropped what does not resolve, because a
+    // dimension pinned to an object this reader has just discarded has to see
+    // the document it is actually going to be part of.
+    //
+    // `Editor::reset` refreshes as well and that is not redundant: a document
+    // built in code — a template, `Document::blank`, a drop out of the gallery
+    // — never passes through this reader at all.
+    Measure::refresh(&d);
 
     if (selection) {
         selection->clear();

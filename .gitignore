@@ -3,7 +3,10 @@ mockups/standalone/
 *.log
 .claude/
 
-# CMake build tree for the native app, and the lock that keeps one build in it
+# CMake build tree for the native app. The build lock is not here any more —
+# a path inside the tree is one lock per worktree, which is no lock at all
+# (JAN-381). It lives at /var/tmp/paperclip-build.lock; these two entries stay
+# only so an old checkout's leftovers do not show up as untracked.
 app/build/
 app/build.lock
 app/build.lock.info*

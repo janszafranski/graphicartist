@@ -56,6 +56,25 @@ struct Settings
      *  "not again", so an accept-only write would ignore the clearest case. */
     bool showStartScreen = true;
 
+    /** Reopen the last session's document when the application opens, instead
+     *  of the Startup Assistant (g. 16, UI-SPEC §3, FORMATS §33).
+     *
+     *  The guide offers this two ways — "on an ad hoc basis when you open
+     *  DrawPlus, or choose to always restore the last session by default" —
+     *  and this is the second. The first is File ▸ Restore Last Session, which
+     *  does not consult this preference: asking for the session is asking for
+     *  it, whatever the default is.
+     *
+     *  **It wins over showStartScreen**, because the guide's own wording is
+     *  "*instead of* launching the Startup Assistant". Two settings rather
+     *  than one three-way enum, because they answer different questions — one
+     *  is "do I want the Assistant", the other "do I want my work back" — and
+     *  because a person who turns restoring off should get the Assistant they
+     *  had before rather than whatever a third state decided for them. Off by
+     *  default: a first run has no session, and opening a document nobody
+     *  asked for is a worse first impression than a blank page. */
+    bool restoreLastSession = false;
+
     // ----------------------------------------------------------- autosave ---
 
     bool autosave = true;
@@ -82,6 +101,16 @@ struct Settings
      *  gets the reciprocal. 1 means pressure changes nothing. Clamped to
      *  [1, 8]. */
     qreal pressureRange = 3.0;
+
+    /** §G's Pressure panel Tilt toggle: whether the pen's lean away from
+     *  vertical widens the stroke on top of what pressure does.
+     *
+     *  Off by default, and that is not timidity. Tilt is reported by far fewer
+     *  devices than pressure is, and a stylus that reports a constant tilt —
+     *  which several do — would silently scale every stroke by a factor the
+     *  user never asked for. So it is a toggle in the panel that owns it,
+     *  rather than an always-on input. */
+    bool tilt = false;
 
     // -------------------------------------------------------- performance ---
 
@@ -143,5 +172,15 @@ void setCurrent(const Settings &s);
  *  multiplier. Exactly 1.0 when pressure is off, so the caller never has to
  *  ask whether it is. */
 qreal widthFactor(const Settings &s, qreal pressure);
+
+/** The width multiplier @a tilt gives — 0 for an upright pen, 1 for one laid
+ *  right over. Exactly 1.0 when `tilt` is off, like `widthFactor`, so the
+ *  caller never has to ask whether it is.
+ *
+ *  A flat nib covers more paper than an upright one, so this only ever widens:
+ *  up to half again at full lean. It multiplies `widthFactor` rather than
+ *  replacing it, because pressure and tilt are two different things the hand
+ *  does and a pen can do both at once. */
+qreal tiltFactor(const Settings &s, qreal tilt);
 
 } // namespace Prefs

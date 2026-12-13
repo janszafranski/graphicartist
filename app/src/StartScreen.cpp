@@ -15,6 +15,11 @@
 
 namespace {
 
+/** Air between the welcome surface and the edge of the window it sits in, so
+ *  that on a window barely big enough for it the surface is still read as
+ *  something *on* the window rather than as the window's new contents. */
+constexpr int kPlaceMargin = 16;
+
 /** The banner, scaled to the dialog's width. The artwork is 1200 × 320, which
  *  is wider than any sensible dialog, so it is scaled rather than shown at
  *  size — and its height follows from its own aspect ratio rather than from a
@@ -71,10 +76,11 @@ const QVector<StartScreen::Preset> &StartScreen::presets()
     return kPresets;
 }
 
-StartScreen::StartScreen(const QStringList &recent, std::function<QString()> chooser,
-                         bool showAtStartup, QWidget *parent)
+StartScreen::StartScreen(const QStringList &recent, const QVector<Templates::Entry> &templates,
+                         std::function<QString()> chooser, bool showAtStartup, QWidget *parent)
     : QDialog(parent)
     , m_chooser(std::move(chooser))
+    , m_entries(templates)
 {
     setWindowTitle(tr("%1 — Startup Assistant").arg(QString::fromUtf8(App::kName)));
     setObjectName(QStringLiteral("start-screen"));
@@ -124,6 +130,54 @@ StartScreen::StartScreen(const QStringList &recent, std::function<QString()> cho
         column->addWidget(create);
     }
 
+    // ----------------------------------------------------------- templates ---
+    // g. 12's "instant drawing from a pre-designed sample". The column carries
+    // no page-size list of its own: a template *is* a page size, among other
+    // things, and offering to resize one here would be offering to undo the
+    // thing that was chosen.
+    {
+        auto *column = new QVBoxLayout;
+        column->setSpacing(gap);
+        body->addLayout(column, 1);
+        column->addWidget(heading(tr("Start from a template"), this));
+
+        m_templates = new QListWidget(this);
+        m_templates->setObjectName(QStringLiteral("start-templates"));
+        m_templates->setTextElideMode(Qt::ElideRight);
+        // g. 169's sub-categories. One list with headings rather than a second
+        // list beside it: the presentation layouts are templates like any
+        // other, and the heading is where they stop being ungrouped samples.
+        // The row a template sits on therefore is **not** its index in
+        // m_entries any more, so the index travels on the item.
+        QString group;
+        for (int i = 0; i < m_entries.size(); ++i) {
+            const Templates::Entry &e = m_entries.at(i);
+            if (e.category != group) {
+                group = e.category;
+                if (!group.isEmpty()) {
+                    auto *head = new QListWidgetItem(group, m_templates);
+                    head->setFlags(Qt::NoItemFlags);
+                    QFont bold = head->font();
+                    bold.setBold(true);
+                    head->setFont(bold);
+                }
+            }
+            auto *item = new QListWidgetItem(tr("%1 — %2").arg(e.name, e.note), m_templates);
+            item->setToolTip(e.file.isEmpty() ? e.note : e.file);
+            item->setData(Qt::UserRole, i);
+        }
+        if (m_templates->count() > 0)
+            m_templates->setCurrentRow(0);
+        connect(m_templates, &QListWidget::itemDoubleClicked, this,
+                [this] { chooseTemplate(); });
+        column->addWidget(m_templates, 1);
+
+        auto *use = new QPushButton(tr("Use Template"), this);
+        use->setEnabled(m_templates->count() > 0);
+        connect(use, &QPushButton::clicked, this, &StartScreen::chooseTemplate);
+        column->addWidget(use);
+    }
+
     // ------------------------------------------------- open, recent, learn ---
     {
         auto *column = new QVBoxLayout;
@@ -136,7 +190,9 @@ StartScreen::StartScreen(const QStringList &recent, std::function<QString()> cho
             const QString path = m_chooser ? m_chooser() : QString();
             if (path.isEmpty())
                 return; // cancelled: the Assistant stays up
-            m_choice = {Choice::What::OpenFile, {}, path, {}};
+            m_choice = Choice();
+            m_choice.what = Choice::What::OpenFile;
+            m_choice.path = path;
             accept();
         });
         column->addWidget(open);
@@ -175,7 +231,9 @@ StartScreen::StartScreen(const QStringList &recent, std::function<QString()> cho
         const auto guideButton = [this, learn](const QString &label, Help::Guide guide) {
             auto *b = new QPushButton(label, this);
             connect(b, &QPushButton::clicked, this, [this, guide] {
-                m_choice = {Choice::What::ReadGuide, {}, {}, guide};
+                m_choice = Choice();
+                m_choice.what = Choice::What::ReadGuide;
+                m_choice.guide = guide;
                 accept();
             });
             learn->addWidget(b);
@@ -207,6 +265,23 @@ StartScreen::StartScreen(const QStringList &recent, std::function<QString()> cho
     resize(width, bannerHeight + Tokens::px(QStringLiteral("start-h")));
 }
 
+QRect StartScreen::placeCentred(const QSize &host, const QSize &want, const QSize &least)
+{
+    const QRect inside(kPlaceMargin, kPlaceMargin, qMax(0, host.width() - 2 * kPlaceMargin),
+                       qMax(0, host.height() - 2 * kPlaceMargin));
+    // What it will actually be, which is not always what it asked for: the
+    // banner fixes the width and the body has a minimum of its own, so a
+    // `want` under `least` in either direction is arithmetic about a size that
+    // can never exist — and a rectangle centred on a height it will not have is
+    // a rectangle centred on nothing.
+    const QSize asked = want.expandedTo(least);
+    const QSize fits(qMin(asked.width(), inside.width()), qMin(asked.height(), inside.height()));
+
+    const int x = qMax(inside.left(), inside.left() + (inside.width() - fits.width()) / 2);
+    const int y = qMax(inside.top(), inside.top() + (inside.height() - fits.height()) / 2);
+    return QRect(QPoint(x, y), fits);
+}
+
 bool StartScreen::showAtStartup() const
 {
     return !m_dontShow->isChecked();
@@ -217,7 +292,28 @@ void StartScreen::chooseNew()
     const int row = m_pages->currentRow();
     if (row < 0 || row >= presets().size())
         return;
-    m_choice = {Choice::What::NewPage, presets().at(row).pixels(), {}, {}};
+    m_choice = Choice();
+    m_choice.what = Choice::What::NewPage;
+    m_choice.page = presets().at(row).pixels();
+    accept();
+}
+
+void StartScreen::chooseTemplate()
+{
+    // The entry's own index, off the item — a sub-category heading sits on a
+    // row of its own, so the row is no longer the index (g. 169).
+    const QListWidgetItem *item = m_templates->currentItem();
+    if (!item)
+        return;
+    const int row = item->data(Qt::UserRole).toInt();
+    if (row < 0 || row >= m_entries.size())
+        return;
+    // The entry travels, not the document: reading a template file is the
+    // caller's job, because the error it can fail with has to be reported by
+    // the window and not by a dialog that is already closing.
+    m_choice = Choice();
+    m_choice.what = Choice::What::NewTemplate;
+    m_choice.templ = m_entries.at(row);
     accept();
 }
 
@@ -229,6 +325,8 @@ void StartScreen::openRecent()
     const QString path = item->data(Qt::UserRole).toString();
     if (path.isEmpty())
         return;
-    m_choice = {Choice::What::OpenFile, {}, path, {}};
+    m_choice = Choice();
+    m_choice.what = Choice::What::OpenFile;
+    m_choice.path = path;
     accept();
 }

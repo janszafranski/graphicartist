@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHash>
 #include <QJsonDocument>
@@ -17,6 +18,7 @@ namespace {
 QJsonObject g_shared;
 QJsonObject g_light;
 QJsonObject g_dark;
+QJsonObject g_hidpi; // DESIGN-TOKENS §2's `min-resolution: 1.5dppx` scope
 Tokens::Theme g_theme = Tokens::Theme::Light;
 qreal g_scale = 1.0;
 QSet<QString> g_unknown;
@@ -47,6 +49,44 @@ QColor mix(const QColor &a, const QColor &b, qreal t)
                             a.blueF() + (b.blueF() - a.blueF()) * t);
 }
 
+/** One tone-step, as a fraction of the way from the window to its text colour.
+ *  The same 6% PAGEdesigner's `Flat::ToneStep` uses, and deliberately the same
+ *  number: JAN-509's decisions transfer between the two builds as *rungs*, so a
+ *  rung has to mean one thing. */
+constexpr qreal kToneStep = 0.06;
+
+/** The chrome tone ladder: @a n steps off the desktop's @a window, toward its
+ *  @a ink. L0 is the window's own field; the rungs climb away from it.
+ *
+ *  Toward the ink rather than "darker", because the two are the same direction
+ *  only on a light scheme. On Jan's — dark, matugen off the wallpaper — a step
+ *  toward the ink is a step lighter, which is what makes one ladder answer for
+ *  both polarities. PAGEdesigner's `Flat::step(window, n, ink)` is this
+ *  function and the rungs below are the rungs it settled on in JAN-509:
+ *
+ *   L0  the window's own field, and the second of two rows under the canvas;
+ *   L1  panels and dock bodies;
+ *   L2  **the icon bars**, and every border drawn inside a dock or a tab strip;
+ *   L3  (unused here — `--surface-raised` takes `Base`, which the desktop
+ *       already puts *on top of* Window).
+ *
+ *  Before JAN-536 there was no ladder: `--surface-chrome` and `--surface-panel`
+ *  both took `QPalette::Window` verbatim, so a bar, the dock under it, a block
+ *  heading and the window itself all painted one value — measured `#727272` for
+ *  all four on the installed build. A rung is the whole of what tells them
+ *  apart, because spec R1 says surfaces are told apart by tone and not by a
+ *  drawn line.
+ *
+ *  The two colours are passed in rather than read off a QPalette here, so that
+ *  each row below names `QPalette::Window` in its own body: tools/check-theme.mjs
+ *  checks that a row reads the role it claims, and it checks by reading the
+ *  text of the row. A helper that hid the role would pass the eye and fail the
+ *  guard, which is the right way round. */
+QColor rung(const QColor &window, const QColor &ink, int n)
+{
+    return mix(window, ink, n * kToneStep);
+}
+
 /** One colour token's desktop resolution.
  *
  *  `role` is the QPalette role it borrows, spelled exactly as the §3.9 table
@@ -67,17 +107,37 @@ struct DesktopColour
 
 const DesktopColour kDesktop[] = {
     // --- surfaces ---------------------------------------------------------
-    {"surface-chrome", "Window", [](const QPalette &p, bool) { return p.color(QPalette::Window); }},
-    // The palette has one chrome background, so the dock bodies take it too;
-    // the border between a panel and the toolbar above it is what separated
-    // them in the baked sets anyway.
-    {"surface-panel", "Window", [](const QPalette &p, bool) { return p.color(QPalette::Window); }},
+    // The icon bars, the ruler, a block heading, and every border drawn inside
+    // a dock or a tab strip — one token, so they cannot drift apart (JAN-509's
+    // items 1 and 2 are one edit and not two). L2, the rung JAN-509 settled on
+    // after Jan looked at L3 and asked for the bars a rung back.
+    //
+    // It used to be `QPalette::Window` verbatim, and so did `--surface-panel`
+    // below: a bar, the dock under it and the window were one measured
+    // `#727272`, which is item 1's fault stated in pixels.
+    {"surface-chrome", "Window",
+     [](const QPalette &p, bool) {
+         return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 2);
+     }},
+    // The dock bodies, one rung under the bars. Far enough that the three
+    // Studio groups do not read as one scrolling field, which is what the band
+    // round each group used to be doing on its own.
+    {"surface-panel", "Window",
+     [](const QPalette &p, bool) {
+         return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 1);
+     }},
     {"surface-field", "Base", [](const QPalette &p, bool) { return p.color(QPalette::Base); }},
     // A popup is not a field, but Base is the one surface the desktop puts
     // *on top of* Window, and a flyout's 1px border does the lifting.
     {"surface-raised", "Base", [](const QPalette &p, bool) { return p.color(QPalette::Base); }},
+    // The window's own field, which is L0 exactly rather than a step off it.
+    // That is what makes the *second* of the two rows under the canvas "the
+    // window tone" in item 6's words: the first row is the status bar on the
+    // bars' grey, and two rows in one grey would be one row again.
     {"surface-sunken", "Window",
-     [](const QPalette &p, bool dark) { return step(p.color(QPalette::Window), dark, 106); }},
+     [](const QPalette &p, bool) {
+         return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 0);
+     }},
     {"surface-hover", "Window",
      [](const QPalette &p, bool) {
          return mix(p.color(QPalette::Window), p.color(QPalette::Highlight), 0.12);
@@ -195,6 +255,12 @@ QJsonValue lookup(const QString &name)
     if (desktopColour(name, &fromDesktop))
         return fromDesktop.name();
 
+    // §2's conditional scope comes first, and is the whole of "never scale a
+    // border": at and above 150% a hairline is 2 device pixels, below it 1,
+    // and in neither case is it the scale factor times anything.
+    if (g_scale >= 1.5 && g_hidpi.contains(name))
+        return g_hidpi.value(name);
+
     const QJsonObject &t = themeObject();
     if (t.contains(name))
         return t.value(name);
@@ -202,6 +268,38 @@ QJsonValue lookup(const QString &name)
         return g_shared.value(name);
     g_unknown.insert(name);
     return {};
+}
+
+/** The metrics the spec cannot state, because they depend on the platform face
+ *  `--font-ui` actually resolved to on this machine.
+ *
+ *  There is one, and adding a second should take an argument: a number in here
+ *  is a number not in docs/DESIGN-TOKENS.md, and the whole point of that file
+ *  is that the window has no other source of sizes.
+ *
+ *  `menubar-item-pad-v` is the air above and below the lettering in the menu
+ *  bar. `--region-menubar` is 48px — double, §5.3, because Jan could not read
+ *  the bar at 24 — and it is the one region that is *not* the size of what it
+ *  holds, so its items do not fill it and something has to centre them. What
+ *  centring costs is `(48 − the lettering's own height − the seam) / 2`, and
+ *  the lettering's height is Inter's, or Noto Sans's, or DejaVu Sans's,
+ *  depending on which of `--font-ui`'s families is installed. Writing a
+ *  padding down instead would centre the bar on exactly one machine.
+ *
+ *  Clamped at zero because a face taller than the region would otherwise
+ *  produce `padding: -3px`, which Qt parses, discards, and reports nowhere —
+ *  the items would silently go back to being flush with the top. */
+bool derivedMetric(const QString &name, int *out)
+{
+    if (name != QLatin1String("menubar-item-pad-v"))
+        return false;
+    // The bar draws a hairline along its own bottom edge (app.qss's QMenuBar),
+    // and that line is inside the region. Centring in the whole 48 would push
+    // the lettering half a pixel low once the border is at 2px.
+    const int seam = Tokens::px(QStringLiteral("hairline"));
+    const int lettering = QFontMetrics(Tokens::uiFont()).height();
+    *out = qMax(0, (Tokens::px(QStringLiteral("region-menubar")) - lettering - seam) / 2);
+    return true;
 }
 
 QString readAll(const QString &path, QString *error)
@@ -238,10 +336,15 @@ bool load(QString *error)
     const QJsonObject themes = root.value(QStringLiteral("themes")).toObject();
     g_light = themes.value(QStringLiteral("light")).toObject();
     g_dark = themes.value(QStringLiteral("dark")).toObject();
+    g_hidpi = root.value(QStringLiteral("overrides"))
+                      .toObject()
+                      .value(QStringLiteral("hidpi"))
+                      .toObject();
 
-    if (g_shared.isEmpty() || g_light.isEmpty() || g_dark.isEmpty()) {
+    if (g_shared.isEmpty() || g_light.isEmpty() || g_dark.isEmpty() || g_hidpi.isEmpty()) {
         if (error)
-            *error = QStringLiteral("spec/tokens.json is missing shared/light/dark tokens");
+            *error = QStringLiteral(
+                    "spec/tokens.json is missing shared/light/dark tokens or the hidpi scope");
         return false;
     }
 
@@ -320,13 +423,58 @@ qreal scale()
     return g_scale;
 }
 
+int scalePx(qreal authored)
+{
+    // §2: "Multiply the token by the scale factor, then round to the nearest
+    // even integer." Identity at 100%, because the authored value *is* the
+    // 100% value and an even-rounding pass over it would turn the 1px tokens
+    // into 0 or 2 at the one scale where nothing is supposed to move. And a
+    // positive token never rounds away to nothing — a region of 0 is a region
+    // that is not there, which is a harder bug to see than a rounding error.
+    if (qFuzzyCompare(g_scale, qreal(1)))
+        return qRound(authored);
+    const qreal want = authored * g_scale;
+    const int even = qRound(want / 2) * 2;
+    if (even == 0 && want > 0)
+        return 1;
+    return even;
+}
+
 int px(const QString &name)
 {
+    if (int derived = 0; derivedMetric(name, &derived))
+        return derived;
+
     const QJsonValue v = lookup(name);
-    if (v.isDouble())
-        return qRound(v.toDouble() * g_scale);
-    // Tokens like "flex" or "220–480" are prose and have no single value.
-    return 0;
+    if (!v.isDouble())
+        return 0; // "flex", "220–480" and the like are prose, not a length
+    // §2.2's region metrics are the ones the spec rounds to an even integer:
+    // they are the lengths the whole layout is measured off, and an odd one
+    // puts every hairline inside it on a half pixel. Everything else scales
+    // continuously — a 7px handle is 7px because it centres on a pixel, not
+    // because 7 is an approximation of something.
+    if (name.startsWith(QLatin1String("region-")))
+        return scalePx(v.toDouble());
+    // A border is never scaled at all (§2). lookup() has already chosen
+    // between 1 and 2 for the scale in force; multiplying that by the scale
+    // again is the blurry chrome the rule exists to prevent.
+    if (name == QLatin1String("hairline"))
+        return qRound(v.toDouble());
+    // And the minimum window is not scaled either, which is §2 rather than an
+    // exception to it: every other metric here is measured against the window,
+    // and these two are measured against the **screen**. 1024 × 700 at 150% is
+    // 1536 × 1050, and Jan's display is 1440 wide — a window with a minimum
+    // size larger than the display is one there is no way to put down. So
+    // asking for larger text must not be able to cost somebody the window.
+    //
+    // UI-SPEC §15 used to ask for the opposite ("1024 × 700 at 100% is
+    // 1280 × 875 at 125%") and JAN-480 changed it, on PAGEdesigner's JAN-456
+    // finding and for the same display. Spelled out rather than keyed off a
+    // prefix because there are two of them and a third would be a decision,
+    // not a rename.
+    if (name == QLatin1String("win-min-w") || name == QLatin1String("win-min-h"))
+        return qRound(v.toDouble());
+    return qRound(v.toDouble() * g_scale);
 }
 
 QColor colour(const QString &name)
@@ -344,11 +492,18 @@ QColor colour(const QString &name)
 
 QString value(const QString &name)
 {
+    // Before lookup(), or the stylesheet's one derived metric would be
+    // reported as a token that does not exist — which is what
+    // unknownTokens() is for and would be a false positive there.
+    if (int derived = 0; derivedMetric(name, &derived))
+        return QString::number(derived);
+
     const QJsonValue v = lookup(name);
-    // Scaled, like px(): the stylesheet substitutes these straight into QSS
-    // lengths, so a scale that stopped at the C++ metrics would grow the
-    // regions and leave every padding and border inside them where it was.
-    return v.isDouble() ? QString::number(qRound(v.toDouble() * g_scale)) : v.toString();
+    // Through px(), not a second copy of its arithmetic: the stylesheet
+    // substitutes these straight into QSS lengths, so a region metric that
+    // rounded one way in C++ and another way in the QSS would put a widget's
+    // own border a pixel inside the region drawn around it.
+    return v.isDouble() ? QString::number(px(name)) : v.toString();
 }
 
 QFont uiFont(int pixelSize)

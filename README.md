@@ -14,9 +14,29 @@ set. The native application builds and runs from that spec, **and it draws** —
 shapes, lines, freehand strokes and Bézier curves; node editing with handles;
 the boolean operations; gradients, dashes, arrowheads and hairlines driven by
 live Colour, Swatch, Line and Transparency panels; layers, pages and master
-pages; artistic and frame text typed on the canvas, in linked frames or riding
-a curve; select, move, scale and rotate; undo/redo; save and reopen `.jai`;
-export PNG and SVG. See the umbrella task JAN-126 and the `docs/` folder.
+pages; artistic and frame text typed on the canvas, in linked frames, poured
+into a shape or riding a curve; select, move, scale and rotate; undo/redo; save
+and reopen `.jai`; export PNG and SVG. See the umbrella task JAN-126 and the
+`docs/` folder.
+
+**Chapters C, D, E and F of the parity list are complete** — lines, curves and
+shapes; fills, lines, colour and transparency; objects, layers and pages; and
+text. The last of it was **shape text**: words that flow inside a shape you
+drew, where the shape stays an ordinary object and editing it reflows them.
+`node tools/phase-status.mjs` prints where every other chapter stands, counted
+out of `docs/FEATURE-PARITY.md` rather than remembered.
+
+**Chapter B is counted now too**, which it was not: its tool table has no
+checkboxes, so P7 — dimension lines and connectors — printed "not measured"
+rather than a number. Its two rows are a five-box `P7` checklist under the
+table, four of them ticked. The **engine** is in: dimension lines whose labels
+follow the object they measure and the drawing scale they are drawn at, and
+connectors that stay attached to their objects' connection points, route round
+what is in the way, and jump where they cross. Both are *derived* — the record
+is two pins and a format, and the geometry is rebuilt after every edit — which
+is why moving a flowchart box moves every connector on it. The two **tools**
+are the unticked box: the engine is reachable from `Measure::dimensionNode` and
+`Measure::connectorNode` and from nothing a person can click yet.
 
 ## Naming
 
@@ -84,10 +104,11 @@ config and data roots; `docs/DESIGN-TOKENS.md` §3.9 has the rest.
 
 ## Versioning
 
-**`2.611-01`** — decade, year and month, then the release count within that
+**`2.612-01`** — decade, year and month, then the release count within that
 month — the scheme recorded on 2026-11-30 while JAN-127 was in flight. So this
-is the first November 2026 build; `2.611-02` is the second, and `2.612-01` the
-first of December.
+is the first December 2026 build; `2.612-02` would be the second, and
+`2.701-01` the first of January. It is also the first version that exists as a
+package and not only as a source tree (`CHANGELOG.md`).
 
 `VERSION` at the repo root is the single source of truth: CMake reads it, the
 binary reports it with `--version`, and every saved `.jai` records it. Use
@@ -109,7 +130,7 @@ runtime. The reasoning, and why the original Electron plan was dropped, is in
 | Geometry | Own `geom` core (paths, Béziers, B-splines, booleans, offsets, hit-testing) | This is the heart of the app; permissively licensed helpers may be vendored where the licence is recorded in `docs/THIRD-PARTY.md`. |
 | Document format | `.jai` — zipped JSON document + embedded assets, versioned schema | Human-diffable, forward-compatible. |
 | Interchange | Import/export SVG, PNG, JPG, PDF, EPS; export GIF/video for animation | Matches DrawPlus X8's published import/export list. |
-| Packaging | AppImage + `.deb` first (Jan runs CachyOS), then Windows/macOS | Primary user is on Linux. |
+| Packaging | AppImage + `.deb`, both built in a Debian 13 container (`tools/package.sh`); Windows/macOS deferred for want of a CI runner per platform | Primary user is on Linux. |
 
 ## Layout
 
@@ -189,7 +210,11 @@ pictures of the chrome, not the application.
 
 ## Building and running the application
 
-Needs CMake, Ninja and Qt 6.5 or newer (Widgets, Svg and Test).
+Needs CMake, Ninja and Qt 6.8 or newer (Widgets, Svg, Pdf, PrintSupport and
+Test). 6.8 is the floor because the CMYK PDF profiles are written through
+`QPdfWriter`'s colour model, which arrived in it (FORMATS §22.7). `Qt6::Pdf` is
+what renders a PDF page that has to be *placed* on import (FORMATS §39.3); on a
+distribution that packages Qt in pieces it is usually `qt6-pdf`.
 
 ```
 tools/run-app.sh                    # build the spec, build the app, open the window
@@ -203,14 +228,14 @@ Or by hand:
 ```
 node tools/build-ui-spec.mjs && node tools/build-tokens.mjs   # the app embeds these
 cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-flock app/build.lock cmake --build app/build -j4
+flock /var/tmp/paperclip-build.lock cmake --build app/build -j2
 ./app/build/graphicartist
 ```
 
 The `flock` is not decoration: it is the same lock `tools/run-app.sh` takes, and
 a bare `cmake --build app/build` or `ninja -C app/build` takes nothing, so it
 will happily interleave with somebody else's build. See below for what that
-costs.
+costs, and why the path is `/var/tmp` rather than anywhere in the checkout.
 
 The spec and the whole icon set are compiled into the binary, so it runs from
 anywhere once built. Re-run the two spec builds and rebuild whenever
@@ -218,28 +243,43 @@ anywhere once built. Re-run the two spec builds and rebuild whenever
 
 ### One build at a time, and a bounded one
 
-`tools/run-app.sh` holds an exclusive `flock` on `app/build.lock` across the
-generators and the compile, and releases it before the window, the test suite
-or the screenshot run starts. Two builds in one `app/build` do not fail
-honestly: on 2026-12-03 they left `graphicartist_autogen/include/` empty behind
-an AUTOMOC stamp that said it was current, and the next build stopped at
-`fatal error: moc_DocWidgets.cpp: No such file or directory` — which reads like
-a broken Qt install, not a collision. Builds here are often started detached
-and outlive the shell that started them, so looking first does not work. A
-second caller is told who holds the lock and since when, and queues.
+`tools/run-app.sh` holds an exclusive `flock` on
+`/var/tmp/paperclip-build.lock` across the generators and the compile, and
+releases it before the window, the test suite or the screenshot run starts. Two
+builds in one `app/build` do not fail honestly: on 2026-12-03 they left
+`graphicartist_autogen/include/` empty behind an AUTOMOC stamp that said it was
+current, and the next build stopped at `fatal error: moc_DocWidgets.cpp: No such
+file or directory` — which reads like a broken Qt install, not a collision.
+Builds here are often started detached and outlive the shell that started them,
+so looking first does not work. A second caller is told who holds the lock and
+since when, and queues.
+
+**The lock path is outside the checkout on purpose.** It was `app/build.lock`,
+which is relative to the tree it runs in: give every run its own worktree and
+four worktrees are four inodes, so all four take "the" lock at once and nothing
+contends — measured on JAN-381, and that is how four `cmake --build` ran
+together. Moving it to `$(git rev-parse --git-common-dir)` fixed that for this
+repository, but the thing being rationed is the machine's memory, not this build
+tree: a compile here and a PAGEdesigner compile cost the same RAM and have to
+queue behind each other. So it is one lock for the box, `/var/tmp`, and
+it is the same path the capacity skill's `guarded-build.sh` takes — a build
+started by hand queues behind one started by an agent, and the other way round.
+`PAPERCLIP_BUILD_LOCK` overrides it if you need a private one.
 
 ```
 GRAPHICARTIST_BUILD_LOCK_WAIT=0 tools/run-app.sh --check   # don't queue, exit 75 instead
-CMAKE_BUILD_PARALLEL_LEVEL=2 tools/run-app.sh --check      # fewer compilers than the default 4
+CMAKE_BUILD_PARALLEL_LEVEL=1 tools/run-app.sh --check      # one compiler, not the default 2
 ```
 
-Four compilers, not one per core. Eight `cc1plus` on these translation units at
+Two compilers, not one per core. Eight `cc1plus` on these translation units at
 `-O2 -g` peaked at 2.2G and `systemd-oomd` SIGTERMed the whole build on a 15G
-machine whose zram swap was already half full. Ninja prints `interrupted by
-user` and exits 130 for SIGTERM exactly as it does for Ctrl-C, so the script
-reports the signal and checks the journal for an `oomd` kill instead of leaving
-that message as the explanation. For a full build on a loaded machine, a cgroup
-oomd will not pick first:
+machine whose zram swap was already half full; one translation unit on its own
+was later measured at 998 MB, against a budget of about 7.4G shared by
+everything else running here, which is what `-j2` is for rather than `nproc`.
+Ninja prints `interrupted by user` and exits 130 for SIGTERM exactly as it does
+for Ctrl-C, so the script reports the signal and checks the journal for an
+`oomd` kill instead of leaving that message as the explanation. For a full
+build on a loaded machine, a cgroup oomd will not pick first:
 
 ```
 systemd-run --user --scope -p MemoryHigh=6G -p ManagedOOMPreference=avoid \
@@ -274,6 +314,109 @@ out where the format has an alpha channel. Failures go to stderr naming the
 file, and the exit code says which end went wrong: `2` the input or the
 request, `3` the output. It exists so another application can render a `.jai`
 without carrying a copy of this renderer — see `docs/FORMATS.md` §23.8.
+
+## More than one worker in one checkout
+
+Say which files you are writing, before you write them:
+
+```
+tools/install-githooks.sh                               once per clone
+tools/claim-paths.sh app/src/CanvasView.cpp app/tests/tst_shell.cpp
+tools/claim-paths.sh --add docs/UI-SPEC.md
+tools/claim-paths.sh --list                             who holds what
+tools/claim-paths.sh --release                          when you are done
+```
+
+The build lock stops two builds sharing one `app/build`. It does nothing about
+two people editing and staging one file, and that is the worse of the two.
+
+On 2026-12-05 one worker was part way through adding two test slots to
+`app/tests/tst_shell.cpp` when another ran `git add app/tests/tst_shell.cpp`
+for an unrelated change. `git add` takes the whole file, so the unfinished slots
+would have gone into a commit about something else, under the wrong task, and
+**neither side would have been told**. It was caught because a diffstat
+disagreed with itself between two readings of the same file — 108 changed
+lines, then 217. Seven minutes later the same thing happened with nine files.
+A build collision fails loudly and gets fixed; a mis-staged hunk is silent,
+permanent, and wrong in two histories at once.
+
+No lock fixes this. A build is an interval — take, build, release — but an edit
+is held across a whole session, and what goes wrong is not two writers at one
+instant, it is one writer staging another's unfinished work. Saying so out loud
+does fix it. A claim is a note in the shared `.git` directory naming the paths
+a worker owns, which makes two things possible: a second claim on the same path
+is refused *at claim time*, before either side has done any damage, and
+`pre-commit` can refuse a commit that stages a path somebody else still holds.
+
+Claiming is voluntary; honouring a claim is not. Claim nothing and you are left
+alone, but you still cannot commit over somebody else's claim — so this is
+worth something from the first worker who uses it and does not need everyone to
+adopt it at once. Claim something and `pre-commit` also holds you to your own
+list, which is what catches `git add -A` and `git commit -a` sweeping up
+whatever else is lying in the tree. A directory claim covers what is under it.
+
+```
+GRAPHICARTIST_CLAIM_TTL_HOURS=8      how long before a claim is assumed abandoned
+GRAPHICARTIST_SKIP_CLAIM_CHECK=1     commit anyway, and say why in the message
+```
+
+The hooks are copied into `.git/hooks` rather than reached with
+`core.hooksPath`, because a relative `hooksPath` resolves against the top of
+the *working tree*: it would mean a different file in every worktree and no
+file at all in one whose branch predates the hook. `--git-common-dir` is one
+directory per repository and does not move when a branch does. The cost is that
+editing a hook in the tree does not change the installed copy, so
+`tools/install-githooks.sh --status` says whether what is installed is current.
+Merges, rebases, cherry-picks and reverts are skipped: they stage what the
+operation replays, which is nobody's `git add`.
+
+None of this is as good as a checkout per worker. It is what is available
+without one — see JAN-340.
+
+## Packaging a release
+
+`install.sh` puts the build in `app/build/` into `~/.local` for the person who
+compiled it. It is not redistributable: it installs *from a source tree*, on
+the machine that built it. The two files you can hand to a machine that has
+never seen this repository come from somewhere else:
+
+```
+tools/package.sh                # the .deb and the AppImage, then smoke-test both
+tools/package.sh --deb          # one of them
+tools/package.sh --smoke        # re-test what is already in release/
+```
+
+```
+release/graphicartist_2.612-01_amd64.deb
+release/just-a-graphicartist-2.612-01-x86_64.AppImage
+release/build-info.txt          # commit, image, glibc, Qt, SHA-256 of each
+```
+
+**Needs Docker, and that is the point.** Both artifacts are built in a Debian
+13 container (`tools/packaging/Dockerfile`), never on this machine:
+
+- The `.deb` takes Qt **from the distribution** rather than vendoring it, so
+  `dpkg-shlibdeps` has to read this binary's dependencies off an ELF linked
+  against the Qt that Debian ships. Built on CachyOS it would name sonames no
+  apt archive provides, and the package would install nowhere.
+- The AppImage **does** vendor Qt, and an AppImage's floor is whatever glibc it
+  was built against — it runs on a newer one and not an older one. trixie is
+  2.41, and it is also the oldest Debian whose Qt clears the 6.8 floor above.
+
+The checkout is mounted **read-only**, so "builds from a clean tree" is a
+property of the mount: `app/build/` is never read or written, and the build
+lock is not involved.
+
+The smoke test is the part worth having. It installs each artifact into a
+**bare** `debian:trixie` — not the build image, which has Qt and would pass a
+broken package for the wrong reason — and then asserts the program reports the
+version on the tin and renders its own window to a PNG with pixels in it. It
+also asserts that `dpkg -i` **fails** on a machine with no Qt, because a
+package that unpacks happily and leaves a binary which dies on a linker error
+is the failure this whole thing exists to prevent.
+
+Linux x86-64 only, deliberately. `CHANGELOG.md` carries the Windows/macOS
+deferral with the CI cost scoped, and JAN-136 tracks it.
 
 ## The GUI smoke test
 

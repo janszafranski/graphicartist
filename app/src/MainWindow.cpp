@@ -16,17 +16,23 @@
 #include "Prefs.h"
 #include "PrefsDialog.h"
 #include "Recent.h"
+#include "Session.h"
+#include "ShortcutsDialog.h"
 #include "RoughenDialog.h"
 #include "StartScreen.h"
 #include "StudioDock.h"
 #include "Studios.h"
 #include "SuiteTheme.h"
+#include "Templates.h"
 #include "Tokens.h"
 #include "UiSpec.h"
 #include "Version.h"
 #include "DocWidgets.h"
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
+#include "doc/Patterns.h"
+#include "doc/Textures.h"
+#include "doc/Pressure.h"
 #include "doc/Editor.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
@@ -37,6 +43,8 @@
 #include "PrintUi.h"
 #include "io/AnimExport.h"
 #include "io/DrawPlus.h"
+#include "io/Eps.h"
+#include "io/Pdf.h"
 #include "io/Picture.h"
 #include "io/Print.h"
 #include "io/Jai.h"
@@ -55,6 +63,8 @@
 #include <QListView>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QEvent>
+#include <QPointer>
 #include <QActionGroup>
 #include <QFileDialog>
 #include <QFontDatabase>
@@ -63,6 +73,9 @@
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QGuiApplication>
+#include <QAbstractItemView>
+#include <QHeaderView>
+#include <QTableWidget>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -169,6 +182,27 @@ QVector<UiSpec::MenuItem> items(const QStringList &labels)
     for (const QString &l : labels)
         out.push_back({QStringLiteral("item"), l, l, {}, {}});
     return out;
+}
+
+/** Edit ▸ Select by Type ▸ (§3) — one row per `Doc::NodeType`, under the names
+ *  the rest of the window uses for them. UI-SPEC leaves the submenu's members
+ *  open on purpose: a list there would be a second place to keep in step with
+ *  the enum, and the day a type was added it would be the stale one.
+ *
+ *  Both the menu items and their handlers come off this table, so a row cannot
+ *  exist without something behind it. */
+const QVector<QPair<QString, Doc::NodeType>> &selectByTypeRows()
+{
+    static const QVector<QPair<QString, Doc::NodeType>> rows = {
+        {QStringLiteral("Rectangles"), Doc::NodeType::Rect},
+        {QStringLiteral("Ellipses"), Doc::NodeType::Ellipse},
+        {QStringLiteral("Lines"), Doc::NodeType::Line},
+        {QStringLiteral("Curves"), Doc::NodeType::Path},
+        {QStringLiteral("Text"), Doc::NodeType::Text},
+        {QStringLiteral("Pictures"), Doc::NodeType::Picture},
+        {QStringLiteral("Groups"), Doc::NodeType::Group},
+    };
+    return rows;
 }
 
 /** Format ▸ Graphic Style ▸ — one submenu per category, then the two actions
@@ -334,6 +368,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onPreviewAnimation = [this] { openPreview(); };
     m_panels->onFrameProperties = [this] { openFrameProperties(); };
     m_panels->onSlideProperties = [this] { openSlideProperties(); };
+    m_panels->onStyleManager = [this] { openStyleManager(); };
+    m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
     };
@@ -380,6 +416,13 @@ MainWindow::MainWindow(QWidget *parent)
     buildMenus();
     wireMenus();
     wireStandardToolbar(); // after wireMenus: the buttons trigger the actions
+
+    // The keyboard, last: it needs the menu actions, §4's buttons and the tool
+    // column's QShortcuts all to exist, and it is the one pass that puts a
+    // sequence on any of them (UI-SPEC §3.1, FORMATS §38).
+    m_shortcuts = Shortcuts::Map::load(Shortcuts::path());
+    applyShortcuts();
+
     selectTool(QStringLiteral("pointer"));
 
     // §11.5: the layout in effect at exit comes back at launch. That is a
@@ -496,6 +539,12 @@ void MainWindow::buildMenus()
         {QStringLiteral("toolbars"),
          items({QStringLiteral("Standard"), QStringLiteral("Context"),
                 QStringLiteral("Drawing")})},
+        {QStringLiteral("select-by-type"), [] {
+             QStringList labels;
+             for (const auto &row : selectByTypeRows())
+                 labels << row.first;
+             return items(labels);
+         }()},
     };
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
@@ -566,10 +615,16 @@ void MainWindow::wireMenus()
 {
     // Paths, not indexes: an item that moves in the spec keeps its handler, and
     // a path that stops existing is reported rather than silently unwired.
+    //
+    // No shortcut column. Accelerators are `Shortcuts::defaults()` and are put
+    // on by applyShortcuts(), because they used to be literals here and a
+    // literal beside a handler is a keyboard nobody can read: half of these
+    // said `QKeySequence::New`, which is not a key but a per-platform list
+    // whose first entry `setShortcut` takes — and two of them were taking the
+    // wrong one and nothing else (FORMATS §38.5).
     struct Binding
     {
         const char *path;
-        QKeySequence shortcut;
         std::function<void()> run;
     };
 
@@ -579,8 +634,8 @@ void MainWindow::wireMenus()
 
     const QVector<Binding> bindings = {
         // ------------------------------------------------------------ file ---
-        {"File ▸ New ▸ Drawing", QKeySequence::New, [this] { newDocument(); }},
-        {"File ▸ Open…", QKeySequence::Open,
+        {"File ▸ New ▸ Drawing", [this] { newDocument(); }},
+        {"File ▸ Open…",
          [this, fileFilterJai] {
              if (!confirmDiscard())
                  return;
@@ -588,7 +643,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  openFile(p);
          }},
-        {"File ▸ Save", QKeySequence::Save,
+        {"File ▸ Save",
          [this, fileFilterJai] {
              QString p = m_editor->path();
              if (p.isEmpty())
@@ -596,7 +651,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
-        {"File ▸ Save As…", QKeySequence::SaveAs,
+        {"File ▸ Save As…",
          [this, fileFilterJai] {
              const QString p = saveChooser(
                      tr("Save As"),
@@ -605,40 +660,74 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  saveTo(p);
          }},
-        {"File ▸ Close", QKeySequence::Close, [this] { newDocument(); }},
-        {"File ▸ Start Screen…", {}, [this] { showStartScreen(); }},
-        {"File ▸ Import ▸ Picture…", {},
+        {"File ▸ Save As Template…", [this] { saveAsTemplate(); }},
+        {"File ▸ Close",
+         [this] {
+             // Close takes the document out of the session and Exit leaves it
+             // alone. That asymmetry is the whole definition of a session —
+             // the guide's own "remember to close the program at the end of
+             // your session (as opposed to closing individual drawings)".
+             //
+             // Read before and checked after, because newDocument() goes
+             // through confirmDiscard() and a refused close must not forget
+             // the document it did not close.
+             const QString was = m_editor->path();
+             newDocument();
+             if (!was.isEmpty() && m_editor->path().isEmpty())
+                 forgetSession(was);
+         }},
+        {"File ▸ Start Screen…", [this] { showStartScreen(); }},
+        {"File ▸ Restore Last Session", [this] { restoreLastSession(); }},
+        {"File ▸ Import ▸ Picture…",
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
              if (!paths.isEmpty())
                  importPicture(paths.first(), !m_canvas->pictureEmbeds());
          }},
-        {"File ▸ Import ▸ SVG", {},
+        {"File ▸ Import ▸ SVG",
          [this] {
              const QString p = openChooser(tr("Import SVG"), QStringLiteral("SVG (*.svg)"));
              if (!p.isEmpty())
                  importSvg(p);
          }},
-        {"File ▸ Export ▸ Picture…", {}, [this] { exportPicture(); }},
+        {"File ▸ Import ▸ PDF",
+         [this] {
+             if (!confirmDiscard())
+                 return;
+             const QString p = openChooser(tr("Import PDF"), QStringLiteral("PDF (*.pdf)"));
+             if (!p.isEmpty())
+                 importPdf(p);
+         }},
+        {"File ▸ Import ▸ EPS",
+         [this] {
+             if (!confirmDiscard())
+                 return;
+             const QString p = openChooser(tr("Import EPS"),
+                                           QStringLiteral("Encapsulated PostScript (*.eps "
+                                                          "*.epsf *.epsi)"));
+             if (!p.isEmpty())
+                 importEps(p);
+         }},
+        {"File ▸ Export ▸ Picture…", [this] { exportPicture(); }},
         // §14's four modes. New ▸ opens a fresh document in one; Mode ▸ changes
         // the one that is open and discards nothing.
-        {"File ▸ New ▸ Stopframe Animation", {},
+        {"File ▸ New ▸ Stopframe Animation",
          [this] {
              newDocument();
              setDocumentMode(Doc::Mode::Stopframe);
          }},
-        {"File ▸ New ▸ Keyframe Animation", {},
+        {"File ▸ New ▸ Keyframe Animation",
          [this] {
              newDocument();
              setDocumentMode(Doc::Mode::Keyframe);
          }},
-        {"File ▸ New ▸ Presentation", {},
+        {"File ▸ New ▸ Presentation",
          [this] {
              newDocument();
              setDocumentMode(Doc::Mode::Presentation);
          }},
 
-        {"File ▸ Export ▸ Animated GIF…", {},
+        {"File ▸ Export ▸ Animated GIF…",
          [this] {
              const QString p = saveChooser(tr("Export Animated GIF"),
                                            QStringLiteral("animation.gif"),
@@ -646,7 +735,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportGif(p);
          }},
-        {"File ▸ Export ▸ Image Sequence…", {},
+        {"File ▸ Export ▸ Image Sequence…",
          [this] {
              const QString p = saveChooser(tr("Export Image Sequence"),
                                            QStringLiteral("frame.png"),
@@ -654,7 +743,7 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportSequence(p);
          }},
-        {"File ▸ Export ▸ Sprite Sheet…", {},
+        {"File ▸ Export ▸ Sprite Sheet…",
          [this] {
              const QString p = saveChooser(tr("Export Sprite Sheet"),
                                            QStringLiteral("sheet.png"),
@@ -662,15 +751,10 @@ void MainWindow::wireMenus()
              if (!p.isEmpty())
                  exportSpriteSheet(p);
          }},
-        // The two that are not implemented say so rather than writing a file
-        // that is not what it claims to be (FORMATS §21.10).
-        {"File ▸ Export ▸ Video…", {},
-         [this] {
-             setHint(tr("Video export is not implemented — it needs an encoder this build does "
-                        "not ship. Export an Image Sequence and encode it, or export an "
-                        "Animated GIF."));
-         }},
-        {"File ▸ Export ▸ Flash SWF…", {},
+        {"File ▸ Export ▸ Video…", [this] { openVideoExport(); }},
+        // SWF is not implemented and says so rather than writing a file that is
+        // not what it claims to be (FORMATS §21.10).
+        {"File ▸ Export ▸ Flash SWF…",
          [this] {
              setHint(tr("Flash SWF export is not implemented: nothing can play SWF any more. "
                         "Animated GIF or an Image Sequence instead."));
@@ -678,20 +762,20 @@ void MainWindow::wireMenus()
         // §J: the three that put the drawing on paper or into a PDF. All three
         // lay the job out with io/Print, so what the preview shows is what the
         // other two produce (FORMATS §22.1).
-        {"File ▸ Print/PDF Preview…", {}, [this] { openPrintPreview(); }},
-        {"File ▸ Print…", QKeySequence::Print, [this] { printDocument(); }},
-        {"File ▸ Publish PDF…", {}, [this] { publishPdf(); }},
-        {"File ▸ Exit", QKeySequence::Quit, [this] { close(); }},
+        {"File ▸ Print/PDF Preview…", [this] { openPrintPreview(); }},
+        {"File ▸ Print…", [this] { printDocument(); }},
+        {"File ▸ Publish PDF…", [this] { publishPdf(); }},
+        {"File ▸ Exit", [this] { close(); }},
 
         // ------------------------------------------------------------ edit ---
-        {"Edit ▸ Undo", QKeySequence::Undo, [ed] { ed->undoStack()->undo(); }},
-        {"Edit ▸ Redo", QKeySequence::Redo, [ed] { ed->undoStack()->redo(); }},
-        {"Edit ▸ Cut", QKeySequence::Cut, [ed] { ed->cutSelection(); }},
-        {"Edit ▸ Copy", QKeySequence::Copy, [ed] { ed->copySelection(); }},
-        {"Edit ▸ Paste", QKeySequence::Paste, [ed] { ed->paste(); }},
-        {"Edit ▸ Paste in Place", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V),
+        {"Edit ▸ Undo", [ed] { ed->undoStack()->undo(); }},
+        {"Edit ▸ Redo", [ed] { ed->undoStack()->redo(); }},
+        {"Edit ▸ Cut", [ed] { ed->cutSelection(); }},
+        {"Edit ▸ Copy", [ed] { ed->copySelection(); }},
+        {"Edit ▸ Paste", [ed] { ed->paste(); }},
+        {"Edit ▸ Paste in Place",
          [ed] { ed->pasteInPlace(); }},
-        {"Edit ▸ Paste Format", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E),
+        {"Edit ▸ Paste Format",
          [this, ed] {
              if (!ed->canPaste())
                  setHint(tr("Paste Format — nothing has been copied"));
@@ -700,97 +784,89 @@ void MainWindow::wireMenus()
              else
                  ed->pasteFormat();
          }},
-        {"Edit ▸ Delete", QKeySequence::Delete, [ed] { ed->deleteSelection(); }},
-        {"Edit ▸ Select All", QKeySequence::SelectAll, [ed] { ed->selectAll(); }},
-        {"Edit ▸ Deselect", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
+        {"Edit ▸ Delete", [ed] { ed->deleteSelection(); }},
+        {"Edit ▸ Select All", [ed] { ed->selectAll(); }},
+        {"Edit ▸ Deselect",
          [ed] { ed->clearSelection(); }},
-        {"Edit ▸ Invert Selection", {},
-         [ed] {
-             QVector<int> next;
-             const Page *p = ed->doc().page();
-             if (!p)
-                 return;
-             for (const Layer &l : p->layers) {
-                 for (const Node &n : l.children) {
-                     if (!ed->isSelected(n.id))
-                         next.push_back(n.id);
-                 }
-             }
-             ed->setSelection(next);
+        {"Edit ▸ Invert Selection",
+         [this, ed] {
+             ed->invertSelection();
+             setHint(tr("Invert Selection — %n object(s) selected", nullptr,
+                        ed->selection().size()));
          }},
 
         // ------------------------------------------------------------ view ---
-        {"View ▸ Zoom In", QKeySequence::ZoomIn,
+        {"View ▸ Zoom In",
          [this] { m_canvas->zoomBy(1.25, QPointF(m_canvas->width() / 2.0,
                                                  m_canvas->height() / 2.0)); }},
-        {"View ▸ Zoom Out", QKeySequence::ZoomOut,
+        {"View ▸ Zoom Out",
          [this] { m_canvas->zoomBy(0.8, QPointF(m_canvas->width() / 2.0,
                                                 m_canvas->height() / 2.0)); }},
-        {"View ▸ Zoom to Selection", {}, [this] { m_canvas->fitSelection(); }},
-        {"View ▸ Fit Page", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P),
+        {"View ▸ Zoom to Selection", [this] { m_canvas->fitSelection(); }},
+        {"View ▸ Fit Page",
          [this] { m_canvas->fitPage(); }},
-        {"View ▸ Fit Width", {}, [this] { m_canvas->fitWidth(); }},
-        {"View ▸ Actual Size", QKeySequence(Qt::CTRL | Qt::Key_1),
+        {"View ▸ Fit Width", [this] { m_canvas->fitWidth(); }},
+        {"View ▸ Actual Size",
          [this] { m_canvas->setZoom(1.0); }},
 
         // --------------------------------------------------------- arrange ---
-        {"Arrange ▸ Bring to Front", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Up),
+        {"Arrange ▸ Bring to Front",
          [ed] { ed->reorderSelection(Editor::Order::Front); }},
-        {"Arrange ▸ Forward One", QKeySequence(Qt::CTRL | Qt::Key_Up),
+        {"Arrange ▸ Forward One",
          [ed] { ed->reorderSelection(Editor::Order::Forward); }},
-        {"Arrange ▸ Back One", QKeySequence(Qt::CTRL | Qt::Key_Down),
+        {"Arrange ▸ Back One",
          [ed] { ed->reorderSelection(Editor::Order::Backward); }},
-        {"Arrange ▸ Send to Back", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Down),
+        {"Arrange ▸ Send to Back",
          [ed] { ed->reorderSelection(Editor::Order::Back); }},
-        {"Arrange ▸ Group", QKeySequence(Qt::CTRL | Qt::Key_G), [ed] { ed->groupSelection(); }},
-        {"Arrange ▸ Ungroup", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G),
+        {"Arrange ▸ Group", [ed] { ed->groupSelection(); }},
+        {"Arrange ▸ Ungroup",
          [ed] { ed->ungroupSelection(); }},
-        {"Arrange ▸ Align Objects ▸ Left", {},
+        {"Arrange ▸ Align Objects ▸ Left",
          [ed] { ed->alignSelection(Editor::Align::Left); }},
-        {"Arrange ▸ Align Objects ▸ Centre", {},
+        {"Arrange ▸ Align Objects ▸ Centre",
          [ed] { ed->alignSelection(Editor::Align::HCentre); }},
-        {"Arrange ▸ Align Objects ▸ Right", {},
+        {"Arrange ▸ Align Objects ▸ Right",
          [ed] { ed->alignSelection(Editor::Align::Right); }},
-        {"Arrange ▸ Align Objects ▸ Top", {}, [ed] { ed->alignSelection(Editor::Align::Top); }},
-        {"Arrange ▸ Align Objects ▸ Middle", {},
+        {"Arrange ▸ Align Objects ▸ Top", [ed] { ed->alignSelection(Editor::Align::Top); }},
+        {"Arrange ▸ Align Objects ▸ Middle",
          [ed] { ed->alignSelection(Editor::Align::VCentre); }},
-        {"Arrange ▸ Align Objects ▸ Bottom", {},
+        {"Arrange ▸ Align Objects ▸ Bottom",
          [ed] { ed->alignSelection(Editor::Align::Bottom); }},
-        {"Arrange ▸ Distribute ▸ Horizontally", {}, [ed] { ed->distributeSelection(true); }},
-        {"Arrange ▸ Distribute ▸ Vertically", {}, [ed] { ed->distributeSelection(false); }},
-        {"Arrange ▸ Rotate ▸ 90° left", {},
+        {"Arrange ▸ Distribute ▸ Horizontally", [ed] { ed->distributeSelection(true); }},
+        {"Arrange ▸ Distribute ▸ Vertically", [ed] { ed->distributeSelection(false); }},
+        {"Arrange ▸ Rotate ▸ 90° left",
          [ed] { ed->transformAboutCentre(Geom::rotate(-90), QStringLiteral("Rotate 90° left")); }},
-        {"Arrange ▸ Rotate ▸ 90° right", {},
+        {"Arrange ▸ Rotate ▸ 90° right",
          [ed] { ed->transformAboutCentre(Geom::rotate(90), QStringLiteral("Rotate 90° right")); }},
-        {"Arrange ▸ Rotate ▸ 180°", {},
+        {"Arrange ▸ Rotate ▸ 180°",
          [ed] { ed->transformAboutCentre(Geom::rotate(180), QStringLiteral("Rotate 180°")); }},
-        {"Arrange ▸ Rotate ▸ 30°", {},
+        {"Arrange ▸ Rotate ▸ 30°",
          [ed] { ed->transformAboutCentre(Geom::rotate(30), QStringLiteral("Rotate 30°")); }},
-        {"Arrange ▸ Rotate ▸ 45°", {},
+        {"Arrange ▸ Rotate ▸ 45°",
          [ed] { ed->transformAboutCentre(Geom::rotate(45), QStringLiteral("Rotate 45°")); }},
-        {"Arrange ▸ Rotate ▸ 60°", {},
+        {"Arrange ▸ Rotate ▸ 60°",
          [ed] { ed->transformAboutCentre(Geom::rotate(60), QStringLiteral("Rotate 60°")); }},
-        {"Arrange ▸ Flip ▸ Horizontal", {},
+        {"Arrange ▸ Flip ▸ Horizontal",
          [ed] { ed->transformAboutCentre(Geom::scale(-1, 1), QStringLiteral("Flip Horizontal")); }},
-        {"Arrange ▸ Flip ▸ Vertical", {},
+        {"Arrange ▸ Flip ▸ Vertical",
          [ed] { ed->transformAboutCentre(Geom::scale(1, -1), QStringLiteral("Flip Vertical")); }},
 
-        {"Arrange ▸ Join ▸ Add", {}, [ed] { ed->booleanSelection(Editor::Boolean::Unite); }},
-        {"Arrange ▸ Join ▸ Subtract", {},
+        {"Arrange ▸ Join ▸ Add", [ed] { ed->booleanSelection(Editor::Boolean::Unite); }},
+        {"Arrange ▸ Join ▸ Subtract",
          [ed] { ed->booleanSelection(Editor::Boolean::Subtract); }},
-        {"Arrange ▸ Join ▸ Intersect", {},
+        {"Arrange ▸ Join ▸ Intersect",
          [ed] { ed->booleanSelection(Editor::Boolean::Intersect); }},
-        {"Arrange ▸ Join ▸ Exclude", {},
+        {"Arrange ▸ Join ▸ Exclude",
          [ed] { ed->booleanSelection(Editor::Boolean::Exclude); }},
-        {"Arrange ▸ Join ▸ Divide", {}, [ed] { ed->booleanSelection(Editor::Boolean::Divide); }},
-        {"Arrange ▸ Combine", QKeySequence(Qt::CTRL | Qt::Key_K), [ed] { ed->combineSelection(); }},
-        {"Arrange ▸ Split", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K),
+        {"Arrange ▸ Join ▸ Divide", [ed] { ed->booleanSelection(Editor::Boolean::Divide); }},
+        {"Arrange ▸ Combine", [ed] { ed->combineSelection(); }},
+        {"Arrange ▸ Split",
          [ed] { ed->splitSelection(); }},
-        {"Arrange ▸ Lock", {}, [ed] { ed->setSelectionLocked(true); }},
-        {"Arrange ▸ Unlock All", {}, [ed] { ed->unlockAll(); }},
+        {"Arrange ▸ Lock", [ed] { ed->setSelectionLocked(true); }},
+        {"Arrange ▸ Unlock All", [ed] { ed->unlockAll(); }},
         // No shortcut: Return is how a spin box commits, and a window-level
         // shortcut would take it before the field ever sees it.
-        {"Arrange ▸ Enter Group", {},
+        {"Arrange ▸ Enter Group",
          [this, ed] {
              if (ed->enterGroup())
                  setHint(tr("Entered the group — clicking now selects inside it; "
@@ -798,10 +874,10 @@ void MainWindow::wireMenus()
              else
                  setHint(tr("Enter Group — select a single group first"));
          }},
-        {"Arrange ▸ Move to Layer…", {}, [this] { moveSelectionToLayer(); }},
+        {"Arrange ▸ Move to Layer…", [this] { moveSelectionToLayer(); }},
 
         // ---------------------------------------------------------- insert ---
-        {"Insert ▸ Picture…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I),
+        {"Insert ▸ Picture…",
          [this] {
              const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
              if (paths.isEmpty())
@@ -817,24 +893,24 @@ void MainWindow::wireMenus()
              }
              importPicture(paths.first(), !m_canvas->pictureEmbeds());
          }},
-        {"Insert ▸ Picture from Scanner…", {},
+        {"Insert ▸ Picture from Scanner…",
          [this] {
              // No scanner backend, and pretending otherwise with a dialog that
              // finds nothing would be worse than saying so.
              setHint(tr("Picture from Scanner — no scanner backend in this build "
                         "(FEATURE-PARITY §G)"));
          }},
-        {"Insert ▸ Artistic Text", {},
+        {"Insert ▸ Artistic Text",
          [this] { selectTool(QStringLiteral("artistic-text")); }},
-        {"Insert ▸ Frame Text", {}, [this] { selectTool(QStringLiteral("frame-text")); }},
-        {"Insert ▸ Layer", {},
+        {"Insert ▸ Frame Text", [this] { selectTool(QStringLiteral("frame-text")); }},
+        {"Insert ▸ Layer",
          [this, ed] {
              ed->addLayer();
              const Layer *l = ed->doc().layer();
              setHint(l ? tr("Added layer \"%1\" — new objects land on it").arg(l->name)
                        : tr("Added a layer"));
          }},
-        {"Insert ▸ Frame (Stopframe)", {},
+        {"Insert ▸ Frame (Stopframe)",
          [this, ed] {
              if (ed->doc().mode != Doc::Mode::Stopframe) {
                  setHint(tr("Insert Frame — this document is not a Stopframe animation "
@@ -844,7 +920,7 @@ void MainWindow::wireMenus()
              ed->addFrame();
              setHint(tr("Insert Frame — %1 frames").arg(ed->doc().pages.size()));
          }},
-        {"Insert ▸ Keyframe (Keyframe)", {},
+        {"Insert ▸ Keyframe (Keyframe)",
          [this, ed] {
              if (ed->doc().mode != Doc::Mode::Keyframe) {
                  setHint(tr("Insert Keyframe — this document is not a Keyframe animation "
@@ -854,7 +930,7 @@ void MainWindow::wireMenus()
              ed->addFrame();
              setHint(tr("Insert Keyframe — %1 keyframes").arg(ed->doc().pages.size()));
          }},
-        {"Insert ▸ Slide (Presentation)", {},
+        {"Insert ▸ Slide (Presentation)",
          [this, ed] {
              if (ed->doc().mode != Doc::Mode::Presentation) {
                  setHint(tr("Insert Slide — this document is not a Presentation "
@@ -866,20 +942,20 @@ void MainWindow::wireMenus()
              ed->addSlide(m_canvas->visibleDocRect());
              setHint(tr("Insert Slide — %1 slides").arg(ed->doc().slides.size()));
          }},
-        {"Insert ▸ Page ▸ Insert After", {}, [ed] { ed->addPage(); }},
-        {"Insert ▸ Page ▸ Insert Before", {},
+        {"Insert ▸ Page ▸ Insert After", [ed] { ed->addPage(); }},
+        {"Insert ▸ Page ▸ Insert Before",
          [ed] {
              // Insert after, then swap: one page-insert code path, and the
              // "matches the page you are on" rule stays in one place.
              const int id = ed->addPage();
              ed->movePage(id, -1);
          }},
-        {"Insert ▸ Page ▸ Duplicate", {},
+        {"Insert ▸ Page ▸ Duplicate",
          [ed] {
              if (const Page *p = ed->doc().page())
                  ed->duplicatePage(p->id);
          }},
-        {"Insert ▸ Page ▸ Delete", {},
+        {"Insert ▸ Page ▸ Delete",
          [this, ed] {
              if (ed->doc().activeList().size() < 2) {
                  setHint(tr("Delete Page — a document keeps at least one page"));
@@ -892,12 +968,12 @@ void MainWindow::wireMenus()
                      ed->deletePage(p->id);
              }
          }},
-        {"Insert ▸ Master Page ▸ New", {},
+        {"Insert ▸ Master Page ▸ New",
          [this, ed] {
              ed->addMaster();
              setHint(tr("Added a master page — the Pages panel assigns it"));
          }},
-        {"Insert ▸ Master Page ▸ Delete", {},
+        {"Insert ▸ Master Page ▸ Delete",
          [this, ed] {
              if (ed->doc().masters.isEmpty()) {
                  setHint(tr("Delete Master Page — there are none"));
@@ -908,7 +984,7 @@ void MainWindow::wireMenus()
                      : ed->doc().masters.last().id;
              ed->deleteMaster(id);
          }},
-        {"Insert ▸ Master Page ▸ Edit Masters", {},
+        {"Insert ▸ Master Page ▸ Edit Masters",
          [this, ed] {
              if (ed->doc().masters.isEmpty())
                  ed->addMaster();
@@ -918,12 +994,12 @@ void MainWindow::wireMenus()
          }},
 
         // ---------------------------------------------------------- format ---
-        {"Format ▸ Character…", {}, [this] { characterDialog(); }},
-        {"Format ▸ Paragraph…", {}, [this] { paragraphDialog(); }},
-        {"Format ▸ Bullets and Numbering…", {}, [this] { bulletsDialog(); }},
-        {"Format ▸ Fill…", {}, [this] { chooseFillColour(); }},
-        {"Format ▸ Line…", {}, [this] { chooseLineColour(); }},
-        {"Format ▸ Convert to Picture", {},
+        {"Format ▸ Character…", [this] { characterDialog(); }},
+        {"Format ▸ Paragraph…", [this] { paragraphDialog(); }},
+        {"Format ▸ Bullets and Numbering…", [this] { bulletsDialog(); }},
+        {"Format ▸ Fill…", [this] { chooseFillColour(); }},
+        {"Format ▸ Line…", [this] { chooseLineColour(); }},
+        {"Format ▸ Convert to Picture",
          [this] {
              if (m_editor->selection().isEmpty()) {
                  setHint(tr("Convert to Picture — select something first"));
@@ -968,9 +1044,9 @@ void MainWindow::wireMenus()
                              .arg(img.width())
                              .arg(img.height()));
          }},
-        {"Format ▸ Filter Effects…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F),
+        {"Format ▸ Filter Effects…",
          [this] { openFilterEffects(); }},
-        {"Format ▸ Convert to Curves", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q),
+        {"Format ▸ Convert to Curves",
          [this] {
              const int n = m_editor->convertSelectionToCurves();
              setHint(n ? tr("Convert to Curves — %1 object(s) are now editable curves").arg(n)
@@ -978,71 +1054,77 @@ void MainWindow::wireMenus()
          }},
 
         // §H's warp (FORMATS §29). The three kinds and the two ways out. Each
-        // reports what it did to how many objects, because a warp put on a
-        // group or a picture does nothing at all and has to say so rather than
-        // leave someone clicking it again.
-        {"Format ▸ Warp ▸ Instant 3D", {}, [this] { warpSelection(Doc::Warp::Rotate); }},
-        {"Format ▸ Warp ▸ Perspective", {}, [this] { warpSelection(Doc::Warp::Perspective); }},
-        {"Format ▸ Warp ▸ Envelope", {}, [this] { warpSelection(Doc::Warp::Mesh); }},
-        {"Format ▸ Warp ▸ Convert Warp to Curves", {},
+        // reports what it did to how many objects, because a command that
+        // reached none of the selection has to say so rather than leave
+        // someone clicking it again — which is Convert Warp to Curves on a
+        // group or a picture, the one pair it still skips (§29.12).
+        {"Format ▸ Warp ▸ Instant 3D", [this] { warpSelection(Doc::Warp::Rotate); }},
+        {"Format ▸ Warp ▸ Perspective", [this] { warpSelection(Doc::Warp::Perspective); }},
+        {"Format ▸ Warp ▸ Envelope", [this] { warpSelection(Doc::Warp::Mesh); }},
+        {"Format ▸ Warp ▸ Convert Warp to Curves",
          [this] {
              const int n = m_editor->bakeWarp();
              setHint(n ? tr("Convert Warp to Curves — %1 object(s) baked; the warped outline "
                             "is now the geometry")
                                  .arg(n)
-                       : tr("Convert Warp to Curves — select a warped object first"));
+                       : tr("Convert Warp to Curves — select a warped shape or text object; a "
+                            "group and a picture have no single outline to become curves"));
          }},
-        {"Format ▸ Warp ▸ Reset Warp", {}, [this] { warpSelection(Doc::Warp::None); }},
+        {"Format ▸ Warp ▸ Reset Warp", [this] { warpSelection(Doc::Warp::None); }},
 
         // ----------------------------------------------------------- tools ---
-        {"Tools ▸ Options…", {}, [this] { openPreferences(); }},
-        {"Tools ▸ Create Contour…", {}, [this] { openCreateContour(); }},
+        {"Tools ▸ Options…", [this] { openPreferences(); }},
+        {"Tools ▸ Create Contour…", [this] { openCreateContour(); }},
         // Not DrawPlus's — see §3's menu note and openRoughen().
-        {"Tools ▸ Roughen…", {}, [this] { openRoughen(); }},
+        {"Tools ▸ Roughen…", [this] { openRoughen(); }},
         // g. 135. It needs a blend *and* a curve selected, so the failure is
         // named rather than silent: this is the one menu item whose
         // precondition is two objects of two different kinds.
-        {"Tools ▸ Fit Blend to Curve", {},
+        {"Tools ▸ Fit Blend to Curve",
          [this] {
              if (m_editor->fitBlendToCurve())
                  setHint(tr("Fit Blend to Curve — the blend follows the curve"));
              else
                  setHint(tr("Fit Blend to Curve — select one blend and one line or curve"));
          }},
-        {"Tools ▸ Cutout…", {}, [this] { openCutout(); }},
-        {"Tools ▸ Photo Filters…", {}, [this] { openPhotoFilters(); }},
-        {"Tools ▸ AutoTrace ▸ B/W", {},
+        {"Tools ▸ Cutout…", [this] { openCutout(); }},
+        {"Tools ▸ Photo Filters…", [this] { openPhotoFilters(); }},
+        {"Tools ▸ AutoTrace ▸ B/W",
          [this] { openAutoTrace(QStringLiteral("B/W")); }},
-        {"Tools ▸ AutoTrace ▸ Logo", {},
+        {"Tools ▸ AutoTrace ▸ Logo",
          [this] { openAutoTrace(QStringLiteral("Logo")); }},
-        {"Tools ▸ AutoTrace ▸ Photo", {},
+        {"Tools ▸ AutoTrace ▸ Photo",
          [this] { openAutoTrace(QStringLiteral("Photo")); }},
         // g. 20. Ahead of Measurement Units because the scale is the ratio
         // those units are then read in, which is §3's own order for the row.
-        {"Tools ▸ Drawing Scale…", {}, [this] { openDrawingScale(); }},
-        {"Tools ▸ Measurement Units ▸ Millimetres", {},
+        {"Tools ▸ Drawing Scale…", [this] { openDrawingScale(); }},
+        {"Tools ▸ Measurement Units ▸ Millimetres",
          [ed] { ed->setUnits(Geom::Unit::Mm); }},
-        {"Tools ▸ Measurement Units ▸ Centimetres", {},
+        {"Tools ▸ Measurement Units ▸ Centimetres",
          [ed] { ed->setUnits(Geom::Unit::Cm); }},
-        {"Tools ▸ Measurement Units ▸ Inches", {}, [ed] { ed->setUnits(Geom::Unit::In); }},
-        {"Tools ▸ Measurement Units ▸ Points", {}, [ed] { ed->setUnits(Geom::Unit::Pt); }},
-        {"Tools ▸ Measurement Units ▸ Pixels", {}, [ed] { ed->setUnits(Geom::Unit::Px); }},
+        {"Tools ▸ Measurement Units ▸ Inches", [ed] { ed->setUnits(Geom::Unit::In); }},
+        {"Tools ▸ Measurement Units ▸ Points", [ed] { ed->setUnits(Geom::Unit::Pt); }},
+        {"Tools ▸ Measurement Units ▸ Pixels", [ed] { ed->setUnits(Geom::Unit::Px); }},
 
         // ------------------------------------------------------------ help ---
         // The two guides are opened, not run: Help::open() shows a window and
         // returns, so nothing here goes through studioRunner and there is no
         // exec() for check-dialog-seams.mjs to object to.
-        {"Help ▸ User Guide", {},
+        {"Help ▸ User Guide",
          [this] {
              if (!Help::open(Help::Guide::UserGuide, this))
                  setHint(tr("The User Guide is not in this build"));
          }},
-        {"Help ▸ Quick Start Guide", {},
+        {"Help ▸ Quick Start Guide",
          [this] {
              if (!Help::open(Help::Guide::QuickStart, this))
                  setHint(tr("The Quick Start Guide is not in this build"));
          }},
-        {"Help ▸ About", {},
+        // The one inert item in this row that stopped being inert: it is the
+        // keyboard, so it belongs beside the two guides and not under Options
+        // (UI-SPEC §3.1, FORMATS §38).
+        {"Help ▸ Keyboard Shortcuts…", [this] { openShortcutsDialog(); }},
+        {"Help ▸ About",
          [this] {
              QMessageBox::about(
                      this, tr("About"),
@@ -1063,7 +1145,7 @@ void MainWindow::wireMenus()
         // browser appearing on the build machine; the hint bar carries the
         // result either way, because a menu item that silently did nothing is
         // exactly how this went wrong in the sibling app.
-        {"Help ▸ Buy Me a Coffee ☕", {},
+        {"Help ▸ Buy Me a Coffee ☕",
          [this] {
              const QString url = QString::fromLatin1(Help::kCoffeeUrl);
              if (urlOpener && urlOpener(url))
@@ -1074,17 +1156,33 @@ void MainWindow::wireMenus()
     };
 
     QStringList missing;
-    for (const Binding &b : bindings) {
-        QAction *a = m_actions.value(QString::fromUtf8(b.path));
+    const auto wire = [&](const QString &path, const std::function<void()> &run) {
+        QAction *a = m_actions.value(path);
         if (!a) {
-            missing << QString::fromUtf8(b.path);
-            continue;
+            missing << path;
+            return;
         }
         a->disconnect();
-        if (!b.shortcut.isEmpty())
-            a->setShortcut(b.shortcut);
-        const auto run = b.run;
         connect(a, &QAction::triggered, this, [run] { run(); });
+    };
+    for (const Binding &b : bindings)
+        wire(QString::fromUtf8(b.path), b.run);
+
+    // Edit ▸ Select by Type ▸ comes off selectByTypeRows() here for the same
+    // reason its menu items do in buildMenus(): one table, so a row and its
+    // handler cannot drift apart.
+    for (const auto &row : selectByTypeRows()) {
+        const Doc::NodeType type = row.second;
+        const QString label = row.first;
+        wire(QStringLiteral("Edit ▸ Select by Type ▸ %1").arg(label), [this, ed, type, label] {
+            ed->selectByType(type);
+            const int n = ed->selection().size();
+            // Said out loud, because a type with nothing of it on the page is
+            // otherwise a menu item that clears your selection for no visible
+            // reason.
+            setHint(n ? tr("%1 — %n selected", nullptr, n).arg(label)
+                      : tr("%1 — nothing of that type here").arg(label));
+        });
     }
     if (!missing.isEmpty()) {
         // A handler whose menu path no longer exists is a bug in either the
@@ -1136,6 +1234,10 @@ void MainWindow::wireMenus()
          [this] { return m_canvas->showGrid(); }},
         {"View ▸ Margins", true, [this](bool on) { m_canvas->setShowMargins(on); }},
         {"View ▸ Guides", true, [this](bool on) { m_canvas->setShowGuides(on); }},
+        // §12.2. The item was in the spec with nothing behind it, which is the
+        // one kind of menu bug the census cannot see: it counts the items, not
+        // what they do.
+        {"View ▸ Pasteboard", true, [this](bool on) { m_canvas->setShowPasteboard(on); }},
         {"View ▸ Rulers", true,
          [this](bool on) {
              m_hRuler->setVisible(on);
@@ -1319,6 +1421,10 @@ void MainWindow::wireMenus()
     }
 
     wireDockMenus();
+    // Needs the action table, so it cannot go where rebuildRecentMenu() goes:
+    // File ▸ Restore Last Session is a plain item built from the spec, not a
+    // menu handle the builder hands back.
+    updateSessionAction();
 }
 
 // ------------------------------------------------- the dock's View items ---
@@ -1394,7 +1500,8 @@ void MainWindow::wireDockMenus()
     if (QAction *a = m_actions.value(QStringLiteral("View ▸ Full Screen"))) {
         a->disconnect();
         a->setCheckable(true);
-        a->setShortcut(QKeySequence(Qt::Key_F11));
+        // F11 is in the shortcut map like every other key (§3.1); nothing is
+        // set here, or the map could not move it.
         connect(a, &QAction::toggled, this, [this](bool on) {
             if (on)
                 showFullScreen();
@@ -1404,7 +1511,12 @@ void MainWindow::wireDockMenus()
     }
 
     // §11.3's F4. The chevron on the splitter handle is the other way in.
-    auto *collapseDock = new QShortcut(QKeySequence(Qt::Key_F4), this);
+    //
+    // The sequence comes from the map in applyShortcuts(), so this is built
+    // empty — an empty QShortcut is inert, which is also what the map leaves
+    // behind when somebody clears the row.
+    auto *collapseDock = new QShortcut(this);
+    m_keyShortcuts.insert(QStringLiteral("Window: Collapse Studio"), collapseDock);
     // A floating panel is a window of its own (§11.1), and it is still this
     // application's chrome — F4 has to fold the dock while one has the focus.
     collapseDock->setContext(Qt::ApplicationShortcut);
@@ -1647,8 +1759,11 @@ QWidget *MainWindow::buildStandardToolbar()
             continue;
         }
         QWidget *w = Controls::makeContext(c, bar);
-        if (!c.shortcut.isEmpty())
-            w->setToolTip(QStringLiteral("%1 (%2)").arg(c.label, c.shortcut));
+        // The spec's own `Shortcut` cell is the arrow's menu as often as it is
+        // a key — item 6 reads "arrow: Picture / Animation / Video / Selection"
+        // — so it is the label alone here; applyShortcuts() appends the key
+        // that is actually bound to the item behind the button.
+        w->setToolTip(c.label);
         m_standardControls.insert(c.label, w);
         l->addWidget(w);
     }
@@ -1656,11 +1771,18 @@ QWidget *MainWindow::buildStandardToolbar()
     return bar;
 }
 
-void MainWindow::wireStandardToolbar()
+const QVector<QPair<const char *, const char *>> &MainWindow::standardToolbarMenuPaths()
 {
-    // Every button here is a second way to reach a menu item, so it is wired to
-    // the item rather than to a copy of its code: one behaviour, one place, and
-    // the button inherits the item's enabled state for free.
+    // Every button on §4's bar except Overlays is a second way to reach a menu
+    // item, so it is wired to the item rather than to a copy of its code: one
+    // behaviour, one place, and the button inherits the item's enabled state
+    // for free.
+    //
+    // It is also the only thing in the tree that says *which* item a §4 row's
+    // `Shortcut` cell is a claim about, which is why this is a named function
+    // and not a local: `tools/check-shortcut-parity.mjs` reads it, and that is
+    // what caught items 12 and 13 claiming `Ctrl+Shift+]` and `Ctrl+Shift+[`
+    // while the menu bound `Ctrl+Shift+Up` and `Ctrl+Shift+Down`.
     static const QVector<QPair<const char *, const char *>> toMenu = {
         {"New", "File ▸ New ▸ Drawing"},
         {"Open", "File ▸ Open…"},
@@ -1681,8 +1803,12 @@ void MainWindow::wireStandardToolbar()
         {"Ungroup", "Arrange ▸ Ungroup"},
         {"Options", "Tools ▸ Options…"},
     };
+    return toMenu;
+}
 
-    for (const auto &pair : toMenu) {
+void MainWindow::wireStandardToolbar()
+{
+    for (const auto &pair : standardToolbarMenuPaths()) {
         QWidget *host = m_standardControls.value(QString::fromUtf8(pair.first));
         QAction *action = m_actions.value(QString::fromUtf8(pair.second));
         if (!host || !action)
@@ -1696,6 +1822,120 @@ void MainWindow::wireStandardToolbar()
         b->setEnabled(action->isEnabled());
         connect(action, &QAction::changed, b, [b, action] { b->setEnabled(action->isEnabled()); });
     }
+
+    // §4 item 18 is the one control on this bar that is **not** a second way
+    // to reach a menu item: there is no Overlays menu to point at, because an
+    // overlay is a thing on the page and not a command. So it is wired here,
+    // and it is the only entry below.
+    if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
+        if (auto *b = host->findChild<QAbstractButton *>()) {
+            b->setCheckable(true);
+            // The button toggles the Export Overlay, which g. 165 is about and
+            // which the spec calls the one people use; the arrow chooses.
+            connect(b, &QAbstractButton::toggled, this, [this](bool on) {
+                m_editor->setOverlayVisible(Editor::OverlayKind::Export, on);
+                syncOverlayControls();
+                setHint(on ? tr("Export Overlay — drag it to aim the region, handles resize it")
+                           : tr("Export Overlay hidden — the region it was aimed at is kept"));
+            });
+        }
+        // The arrow's menu is built by Controls::makeContext from the spec's
+        // Values cell, which a standard-toolbar row has not got — so it comes
+        // up with one item named after the control. Replaced with the two the
+        // spec's notes column names.
+        for (auto *arrow : host->findChildren<QToolButton *>()) {
+            if (arrow->objectName() == QLatin1String("splitArrow"))
+                arrow->setMenu(overlaysMenu());
+        }
+        syncOverlayControls();
+    }
+}
+
+// ------------------------------------------------------------- the keyboard ---
+
+void MainWindow::applyShortcuts()
+{
+    // One pass over the map, and the only place in the window a shortcut is
+    // set. That is what makes a rebind a two-line operation — bind, then this —
+    // and it is why the keyboard can be read off `Shortcuts::defaults()`
+    // instead of being gathered back out of forty call sites.
+    QStringList unbound;
+    for (const QString &command : m_shortcuts.commands()) {
+        const QKeySequence key = m_shortcuts.sequence(command);
+        switch (m_shortcuts.kind(command)) {
+        case Shortcuts::Kind::Menu:
+            if (QAction *a = m_actions.value(command))
+                a->setShortcut(key);
+            else
+                unbound << command;
+            break;
+        case Shortcuts::Kind::Tool:
+        case Shortcuts::Kind::Window:
+            if (QShortcut *sc = m_keyShortcuts.value(command))
+                sc->setKey(key);
+            else
+                unbound << command;
+            break;
+        }
+    }
+    if (!unbound.isEmpty()) {
+        // The parity check refuses this at build time; saying it again here is
+        // for the case where the spec and the map agree and the *window* does
+        // not, which no static check can see.
+        qWarning("shortcut commands with nothing to bind to: %s",
+                 qPrintable(unbound.join(QStringLiteral(", "))));
+    }
+
+    // §4's tips and the tool column's, read back off the binding. A tooltip
+    // naming a key is a claim, and a claim copied from the spec goes stale the
+    // moment somebody moves the key — which is a feature this very dialog
+    // ships.
+    const auto tip = [](QWidget *w, const QString &label, const QKeySequence &key) {
+        if (!w)
+            return;
+        w->setToolTip(key.isEmpty() ? label
+                                    : QStringLiteral("%1 (%2)").arg(
+                                              label, key.toString(QKeySequence::NativeText)));
+    };
+    for (const auto &pair : standardToolbarMenuPaths()) {
+        const QString label = QString::fromUtf8(pair.first);
+        QAction *a = m_actions.value(QString::fromUtf8(pair.second));
+        tip(m_standardControls.value(label), label, a ? a->shortcut() : QKeySequence());
+    }
+    for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
+        if (slot.isSeparator)
+            continue;
+        tip(m_toolButtons.value(slot.id), slot.label,
+            m_shortcuts.sequence(QStringLiteral("Tool: %1").arg(slot.label)));
+    }
+}
+
+void MainWindow::openShortcutsDialog()
+{
+    ShortcutsDialog dlg(m_shortcuts, this);
+    if (!studioRunner(&dlg)) {
+        // Cancel leaves the keyboard alone, including the rows that were
+        // rebound inside the dialog and then reconsidered — the dialog edits
+        // its own copy for exactly that reason.
+        setHint(tr("Keyboard Shortcuts — nothing changed"));
+        return;
+    }
+    m_shortcuts = dlg.map();
+    const int moved = m_shortcuts.overrides().size();
+    // Written before it is applied: a window that answers to a key the file
+    // does not know about is a window whose keyboard changes back at the next
+    // launch, and the hint below would have said otherwise.
+    if (!m_shortcuts.save(Shortcuts::path())) {
+        setHint(tr("Keyboard Shortcuts — %1 could not be written, so these keys last "
+                   "until you close the window")
+                        .arg(Shortcuts::path()));
+    } else {
+        setHint(moved == 0
+                        ? tr("Keyboard Shortcuts — every key is back to its default")
+                        : tr("Keyboard Shortcuts — %n key(s) moved from the default", nullptr,
+                             moved));
+    }
+    applyShortcuts();
 }
 
 // ----------------------------------------------------------- tool  column ---
@@ -1764,9 +2004,10 @@ QWidget *MainWindow::buildToolColumn()
         } else {
             b->setText(slot.label.left(2));
         }
-        b->setToolTip(slot.key.isEmpty()
-                          ? slot.label
-                          : QStringLiteral("%1 (%2)").arg(slot.label, slot.key));
+        // The key goes on in applyShortcuts(), off the binding rather than off
+        // the spec's column, so a rebound tool key cannot leave a tip naming
+        // the old one.
+        b->setToolTip(slot.label);
 
         m_toolButtons.insert(slot.id, b);
         b->setProperty("currentTool", current);
@@ -1799,8 +2040,13 @@ QWidget *MainWindow::buildToolColumn()
             selectTool(m_toolButtons.value(slotId)->property("currentTool").toString());
         });
 
-        if (!slot.key.isEmpty()) {
-            auto *sc = new QShortcut(QKeySequence(slot.key), this);
+        // The key is the map's, not the spec's: §5.1's column is the default
+        // and lives in Shortcuts::defaults(), and this is created empty for
+        // applyShortcuts() to sequence. Keyed by the slot's *label*, because
+        // that is what §3.1's sibling table and the dialog's rows are keyed by.
+        {
+            auto *sc = new QShortcut(this);
+            m_keyShortcuts.insert(QStringLiteral("Tool: %1").arg(slot.label), sc);
             connect(sc, &QShortcut::activated, this, [this, slotId] {
                 selectTool(m_toolButtons.value(slotId)->property("currentTool").toString());
             });
@@ -2017,15 +2263,39 @@ QWidget *MainWindow::buildCanvasArea()
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(0);
 
-    auto *corner = new QWidget(area);
-    corner->setObjectName(QStringLiteral("rulerCorner"));
-    corner->setFixedSize(tk("region-ruler"), tk("region-ruler"));
+    m_rulerCorner = new RulerCorner(area);
+    m_rulerCorner->setFixedSize(tk("region-ruler"), tk("region-ruler"));
 
     m_hRuler = new Ruler(Qt::Horizontal, area);
     m_vRuler = new Ruler(Qt::Vertical, area);
     m_canvas = new CanvasView(m_editor, area);
 
-    grid->addWidget(corner, 0, 0);
+    // §12.1's three gestures on the ruler furniture. The rulers report in
+    // global coordinates and know nothing about the canvas; the conversion is
+    // here, which is the same seam onPointerMoved already uses in the other
+    // direction.
+    m_hRuler->onGuideDrag = [this](QPoint at, Qt::KeyboardModifiers m, bool done) {
+        pullGuide(false, at, m, done);
+    };
+    m_vRuler->onGuideDrag = [this](QPoint at, Qt::KeyboardModifiers m, bool done) {
+        pullGuide(true, at, m, done);
+    };
+    const auto rulerContext = [this](QPoint at) {
+        m_rulerMenuAt = at;
+        rulerMenu()->popup(at);
+    };
+    m_hRuler->onContextMenu = rulerContext;
+    m_vRuler->onContextMenu = rulerContext;
+    m_rulerCorner->onDrag = [this](QPoint step) {
+        // The origin follows the pointer: drag the box out onto the page and
+        // the zero mark goes where you took it.
+        const qreal zoom = m_canvas->zoom();
+        if (zoom > 0)
+            setRulerOrigin(m_rulerOrigin + QPointF(step) / zoom);
+    };
+    m_rulerCorner->onReset = [this] { resetRulerOrigin(); };
+
+    grid->addWidget(m_rulerCorner, 0, 0);
     grid->addWidget(m_hRuler, 0, 1);
     grid->addWidget(m_vRuler, 1, 0);
     grid->addWidget(m_canvas, 1, 1);
@@ -2034,6 +2304,20 @@ QWidget *MainWindow::buildCanvasArea()
 
     m_canvas->onResized = [this] { syncRulers(); };
     m_canvas->onHint = [this](const QString &text) { setHint(text); };
+    // §8's Export and §9's: the dialog belongs to the window, and this is the
+    // same `Export ▸ Picture…` the menu runs — which already opens on the
+    // overlay's region, so the row adds a path and not a second behaviour.
+    m_canvas->onExportOverlay = [this] { exportPicture(); };
+    // An overlay becoming the selected thing swaps the §8 row, and the
+    // editor's own selectionChanged cannot say so: the overlay is not in the
+    // editor's selection (CanvasView::overlaySelected).
+    connect(m_canvas, &CanvasView::overlaySelectionChanged, this, [this] {
+        const QString overlay = overlayForSelection();
+        if (overlay != m_overlay) {
+            m_overlay = overlay;
+            rebuildContextToolbar(m_tool);
+        }
+    });
     m_canvas->onPointerMoved = [this](QPoint pos) {
         syncRulers();
         if (pos.x() < 0) {
@@ -2049,9 +2333,13 @@ QWidget *MainWindow::buildCanvasArea()
         const Geom::Unit u = d.units;
         const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
         const int dp = Geom::unitPrecision(u);
+        // Measured from the ruler origin, because the readout and the ruler
+        // numerals are one thing: a cursor saying 40mm beside a ruler whose
+        // 40 is somewhere else is worse than either on its own. An object's
+        // own X/Y stay page-relative — that is what a stored coordinate is.
         m_pointer->setText(QStringLiteral("%1, %2 %3")
-                                   .arg(d.toRuler(doc.x()), 0, 'f', dp)
-                                   .arg(d.toRuler(doc.y()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.x() - m_rulerOrigin.x()), 0, 'f', dp)
+                                   .arg(d.toRuler(doc.y() - m_rulerOrigin.y()), 0, 'f', dp)
                                    .arg(Geom::unitSuffix(u)));
     };
     connect(m_canvas, &CanvasView::zoomChanged, this, [this](qreal z) {
@@ -2075,6 +2363,533 @@ void MainWindow::syncRulers()
     const qreal scale = d.drawingScale.factor();
     m_hRuler->setViewport(vp.zoom, vp.origin.x(), u, page ? page->width : 0, scale);
     m_vRuler->setViewport(vp.zoom, vp.origin.y(), u, page ? page->height : 0, scale);
+    m_hRuler->setOrigin(m_rulerOrigin.x());
+    m_vRuler->setOrigin(m_rulerOrigin.y());
+}
+
+// --------------------------------------------------- overlays (§4 #18) ---
+
+QString MainWindow::overlayChoice() const
+{
+    const Document &d = m_editor->doc();
+    if (d.exportOverlay.visible)
+        return tr("Export Overlay");
+    if (d.printOverlay.visible)
+        return tr("Print Overlay");
+    return tr("None");
+}
+
+void MainWindow::setOverlayChoice(const QString &name)
+{
+    // Exactly one at a time from this control, which is what a three-way drop
+    // means. Both can still be on — the arrow menu's items are independent
+    // toggles — and overlayChoice() then answers with the Export one, which
+    // is the one the button is about.
+    const bool wantExport = name == tr("Export Overlay");
+    const bool wantPrint = name == tr("Print Overlay");
+    m_editor->setOverlayVisible(Editor::OverlayKind::Export, wantExport);
+    m_editor->setOverlayVisible(Editor::OverlayKind::Print, wantPrint);
+    syncOverlayControls();
+    setHint(wantExport || wantPrint
+                    ? tr("%1 — drag it to aim the region, handles resize it").arg(name)
+                    : tr("Overlays — off"));
+}
+
+QMenu *MainWindow::overlaysMenu()
+{
+    if (m_overlaysMenu)
+        return m_overlaysMenu;
+    m_overlaysMenu = new QMenu(this);
+    m_overlaysMenu->setObjectName(QStringLiteral("overlaysMenu"));
+    struct Item
+    {
+        const char *label;
+        Editor::OverlayKind kind;
+    };
+    for (const Item &it : {Item{"Export Overlay", Editor::OverlayKind::Export},
+                           Item{"Print Overlay", Editor::OverlayKind::Print}}) {
+        QAction *a = m_overlaysMenu->addAction(tr(it.label));
+        a->setCheckable(true);
+        const Editor::OverlayKind kind = it.kind;
+        connect(a, &QAction::triggered, this, [this, kind](bool on) {
+            m_editor->setOverlayVisible(kind, on);
+            syncOverlayControls();
+            setHint(on ? tr("%1 — drag it to aim the region, handles resize it")
+                                 .arg(kind == Editor::OverlayKind::Export ? tr("Export Overlay")
+                                                                          : tr("Print Overlay"))
+                       : tr("Overlay hidden — the region it was aimed at is kept"));
+        });
+    }
+    return m_overlaysMenu;
+}
+
+void MainWindow::syncOverlayControls()
+{
+    const Document &d = m_editor->doc();
+    if (m_overlaysMenu) {
+        const QList<QAction *> items = m_overlaysMenu->actions();
+        if (items.size() == 2) {
+            QSignalBlocker b0(items.at(0)), b1(items.at(1));
+            items.at(0)->setChecked(d.exportOverlay.visible);
+            items.at(1)->setChecked(d.printOverlay.visible);
+        }
+    }
+    // The toolbar button is a tgl over the Export Overlay, which the spec
+    // calls "the one people use"; the arrow is how the other one is reached.
+    if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
+        if (auto *b = host->findChild<QAbstractButton *>()) {
+            QSignalBlocker blocked(b);
+            b->setCheckable(true);
+            b->setChecked(d.exportOverlay.visible);
+        }
+    }
+    if (m_contextToolbar) {
+        if (auto *drop =
+                    qobject_cast<QComboBox *>(m_contextToolbar->control(QStringLiteral("Overlays")))) {
+            const QString want = overlayChoice();
+            if (drop->currentText() != want) {
+                QSignalBlocker blocked(drop);
+                drop->setCurrentText(want);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------ rulers, guides (§12.1) ---
+
+void MainWindow::setRulerOrigin(QPointF docPt)
+{
+    if (m_rulerOrigin == docPt)
+        return;
+    m_rulerOrigin = docPt;
+    // Nothing on the page moved. What changed is what the numbers say, and
+    // those live in the rulers and the cursor readout.
+    syncRulers();
+    const Document &d = m_editor->doc();
+    setHint(docPt.isNull()
+                    ? tr("Reset Origin — the rulers measure from the page's top-left again")
+                    : tr("Set Origin Here — the rulers now measure from %1, %2 %3")
+                              .arg(d.toRuler(docPt.x()), 0, 'f', Geom::unitPrecision(d.units))
+                              .arg(d.toRuler(docPt.y()), 0, 'f', Geom::unitPrecision(d.units))
+                              .arg(Geom::unitSuffix(d.units)));
+}
+
+void MainWindow::pullGuide(bool vertical, QPoint globalPos, Qt::KeyboardModifiers mods,
+                           bool finished)
+{
+    const QPoint pos = m_canvas->mapFromGlobal(globalPos);
+    const bool onCanvas = m_canvas->rect().contains(pos);
+    const QPointF doc = m_canvas->viewport().screenToDoc(QPointF(pos));
+    // The same snap rule a guide already on the page gets, Alt included:
+    // a guide that lands on the grid when dragged and not when created
+    // would be two behaviours for one thing.
+    const qreal at = m_canvas->snapGuide(vertical, doc, CanvasView::snapSuspended(mods));
+
+    if (!finished) {
+        m_pullingGuide = onCanvas;
+        m_canvas->setGuidePreview(onCanvas, vertical, at);
+        return;
+    }
+
+    const bool had = m_pullingGuide;
+    m_pullingGuide = false;
+    m_canvas->setGuidePreview(false, vertical, at);
+    if (!onCanvas) {
+        // Taken out and put back. Nothing was ever added, so there is nothing
+        // to undo — which is the point of drawing the drag as a preview.
+        if (had)
+            setHint(tr("Drag into the drawing to place a guide"));
+        return;
+    }
+    m_editor->addGuide(vertical, at);
+    const Document &d = m_editor->doc();
+    setHint(tr("Guide at %1 %2 — drag it to move it, or off the page to delete it")
+                    .arg(d.toRuler(at - (vertical ? m_rulerOrigin.x() : m_rulerOrigin.y())), 0,
+                         'f', Geom::unitPrecision(d.units))
+                    .arg(Geom::unitSuffix(d.units)));
+}
+
+QMenu *MainWindow::rulerMenu()
+{
+    if (m_rulerMenu)
+        return m_rulerMenu;
+
+    m_rulerMenu = new QMenu(this);
+    m_rulerMenu->setObjectName(QStringLiteral("rulerMenu"));
+
+    // g. 18's unit list is the five items Tools ▸ Measurement Units already
+    // owns, and these are the *same* QActions rather than copies of them: two
+    // menus for one setting would be two to keep in step, and reusing them
+    // means the ticks here are already right.
+    QMenu *units = m_rulerMenu->addMenu(tr("Units"));
+    units->setObjectName(QStringLiteral("rulerUnits"));
+    for (const char *path : {"Tools ▸ Measurement Units ▸ Millimetres",
+                             "Tools ▸ Measurement Units ▸ Centimetres",
+                             "Tools ▸ Measurement Units ▸ Inches",
+                             "Tools ▸ Measurement Units ▸ Points",
+                             "Tools ▸ Measurement Units ▸ Pixels"}) {
+        if (QAction *a = m_actions.value(QString::fromUtf8(path)))
+            units->addAction(a);
+    }
+
+    m_rulerMenu->addSeparator();
+    connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
+            [this] { openGuidesManager(); });
+
+    m_rulerMenu->addSeparator();
+    // "Here" is where the menu was opened, which was recorded then rather than
+    // asked of the pointer now: by the time the item is chosen the pointer is
+    // over the menu, which is somewhere else entirely.
+    connect(m_rulerMenu->addAction(tr("Set Origin Here")), &QAction::triggered, this, [this] {
+        const QPoint at = m_canvas->mapFromGlobal(m_rulerMenuAt);
+        setRulerOrigin(m_canvas->viewport().screenToDoc(QPointF(at)));
+    });
+    connect(m_rulerMenu->addAction(tr("Reset Origin")), &QAction::triggered, this,
+            [this] { resetRulerOrigin(); });
+
+    m_rulerMenu->addSeparator();
+    // The same item as View ▸ Rulers, not a second one that could disagree:
+    // this is the one place in the window where a control hides the control
+    // it lives on, so it had better be the real toggle.
+    if (QAction *rulers = m_actions.value(QStringLiteral("View ▸ Rulers"))) {
+        connect(m_rulerMenu->addAction(tr("Hide Rulers")), &QAction::triggered, rulers,
+                [rulers] { rulers->setChecked(false); });
+    }
+    return m_rulerMenu;
+}
+
+bool MainWindow::openGuidesManager()
+{
+    const Page *page = m_editor->doc().page();
+    if (!page) {
+        setHint(tr("Guides Manager — there is no page to put a guide on"));
+        return false;
+    }
+
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("guidesManager"));
+    dialog.setWindowTitle(tr("Guides Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    const Document &d = m_editor->doc();
+    const int dp = Geom::unitPrecision(d.units);
+    auto *table = new QTableWidget(0, 2, &dialog);
+    table->setObjectName(QStringLiteral("guideTable"));
+    table->setHorizontalHeaderLabels(
+            {tr("Direction"), tr("Position (%1)").arg(Geom::unitSuffix(d.units))});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    v->addWidget(table);
+
+    // The rows carry the guide's id in the first cell, so a row that was
+    // already a guide stays the same guide through an edit and does not come
+    // back as a new one — which would renumber every guide in the page every
+    // time this dialog was opened.
+    const auto addRow = [table, dp, &d](bool vertical, qreal at, int id) {
+        const int row = table->rowCount();
+        table->insertRow(row);
+        auto *kind = new QTableWidgetItem(vertical ? tr("Vertical") : tr("Horizontal"));
+        kind->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        kind->setData(Qt::UserRole, id);
+        kind->setData(Qt::UserRole + 1, vertical);
+        table->setItem(row, 0, kind);
+        table->setItem(row, 1,
+                       new QTableWidgetItem(QString::number(d.toRuler(at), 'f', dp)));
+    };
+    for (const Guide &g : page->guides)
+        addRow(g.vertical, g.at, g.id);
+
+    auto *row = new QHBoxLayout;
+    auto *addH = new QPushButton(tr("Add Horizontal"), &dialog);
+    auto *addV = new QPushButton(tr("Add Vertical"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    row->addWidget(addH);
+    row->addWidget(addV);
+    row->addWidget(remove);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // A new guide lands in the middle of the page rather than at zero: a guide
+    // on the page edge is one you cannot see against the edge it is on.
+    const qreal midX = page->width / 2;
+    const qreal midY = page->height / 2;
+    connect(addH, &QPushButton::clicked, &dialog, [addRow, midY] { addRow(false, midY, 0); });
+    connect(addV, &QPushButton::clicked, &dialog, [addRow, midX] { addRow(true, midX, 0); });
+    connect(remove, &QPushButton::clicked, &dialog, [table] {
+        const int row = table->currentRow();
+        if (row >= 0)
+            table->removeRow(row);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    QVector<Guide> wanted;
+    for (int i = 0; i < table->rowCount(); ++i) {
+        const QTableWidgetItem *kind = table->item(i, 0);
+        const QTableWidgetItem *at = table->item(i, 1);
+        if (!kind || !at)
+            continue;
+        bool ok = false;
+        const qreal value = at->text().toDouble(&ok);
+        if (!ok)
+            continue; // a row somebody typed nonsense into is left out, not guessed at
+        Guide g;
+        g.id = kind->data(Qt::UserRole).toInt();
+        g.vertical = kind->data(Qt::UserRole + 1).toBool();
+        g.at = m_editor->doc().fromRuler(value);
+        wanted.push_back(g);
+    }
+    m_editor->setGuides(wanted);
+    setHint(tr("Guides Manager — %1 guide(s) on this page").arg(wanted.size()));
+    return true;
+}
+
+// ------------------------------------------------------- styles (§H, §10.3) ---
+
+bool MainWindow::openStyleManager()
+{
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("styleManager"));
+    dialog.setWindowTitle(tr("Style Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    // Said in the dialog, because it is the one place a user meets the trade
+    // FORMATS §20 makes: there is no "update live" here, and Re-apply is what
+    // stands where it would have been.
+    auto *note = new QLabel(
+            tr("A style is a recipe, not a link: applying one writes its fill, line and "
+               "effects onto the object and records the name. Tick Re-apply to write a "
+               "style back over every object wearing its name."),
+            &dialog);
+    note->setWordWrap(true);
+    v->addWidget(note);
+
+    auto *table = new QTableWidget(0, 4, &dialog);
+    table->setObjectName(QStringLiteral("styleTable"));
+    table->setHorizontalHeaderLabels(
+            {tr("Name"), tr("Subcategory"), tr("Objects"), tr("Re-apply")});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    v->addWidget(table);
+
+    // The rows carry their style off to one side, keyed by a number that
+    // nothing renames: the fill, the stroke and the effect stack are not
+    // editable here, but they have to survive a rename, a re-order and a
+    // duplicate, so they cannot live in the cells. UserRole+1 is the name the
+    // row opened with, which is what makes a rename a rename rather than a
+    // delete and an add.
+    QHash<int, Style> recipes;
+    int nextKey = 0;
+    const Document &doc = m_editor->doc();
+    const auto addRow = [&](const Style &s, const QString &original, int at = -1) {
+        const int row = at < 0 ? table->rowCount() : at;
+        const int key = nextKey++;
+        recipes.insert(key, s);
+        table->insertRow(row);
+        auto *name = new QTableWidgetItem(s.name);
+        name->setData(Qt::UserRole, key);
+        name->setData(Qt::UserRole + 1, original);
+        table->setItem(row, 0, name);
+        table->setItem(row, 1, new QTableWidgetItem(s.subcategory));
+        auto *used = new QTableWidgetItem(QString::number(Styles::wearers(doc, original)));
+        used->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table->setItem(row, 2, used);
+        auto *again = new QTableWidgetItem;
+        again->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+        again->setCheckState(Qt::Unchecked);
+        table->setItem(row, 3, again);
+        return row;
+    };
+    for (const Style &s : doc.styles)
+        addRow(s, s.name);
+    if (table->rowCount() > 0)
+        table->setCurrentCell(0, 0);
+
+    auto *row = new QHBoxLayout;
+    auto *duplicate = new QPushButton(tr("Duplicate"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    auto *up = new QPushButton(tr("Move Up"), &dialog);
+    auto *down = new QPushButton(tr("Move Down"), &dialog);
+    auto *importStyles = new QPushButton(tr("Import…"), &dialog);
+    auto *exportStyles = new QPushButton(tr("Export…"), &dialog);
+    for (QPushButton *b : {duplicate, remove, up, down, importStyles, exportStyles})
+        row->addWidget(b);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // What the table says right now, in its own order, with the names made
+    // unique: two My Styles called the same thing would be two rows one of
+    // which can never be applied, since a style is looked up by name.
+    const auto collect = [&] {
+        QVector<Style> out;
+        QStringList taken;
+        for (int i = 0; i < table->rowCount(); ++i) {
+            const QTableWidgetItem *name = table->item(i, 0);
+            const QTableWidgetItem *sub = table->item(i, 1);
+            if (!name)
+                continue;
+            Style s = recipes.value(name->data(Qt::UserRole).toInt());
+            QString wanted = name->text().trimmed();
+            if (wanted.isEmpty())
+                wanted = tr("My Style %1").arg(i + 1);
+            QString unique = wanted;
+            for (int n = 2; taken.contains(unique); ++n)
+                unique = QStringLiteral("%1 %2").arg(wanted).arg(n);
+            taken << unique;
+            s.name = unique;
+            s.category = QStringLiteral("My Styles");
+            s.subcategory = sub && !sub->text().trimmed().isEmpty()
+                    ? sub->text().trimmed()
+                    : QStringLiteral("Mine");
+            out.push_back(s);
+        }
+        return out;
+    };
+
+    const auto currentRow = [table] {
+        return table->currentRow() >= 0 ? table->currentRow()
+                                        : (table->rowCount() ? 0 : -1);
+    };
+    connect(duplicate, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        const QTableWidgetItem *name = i >= 0 ? table->item(i, 0) : nullptr;
+        if (!name)
+            return;
+        Style copy = recipes.value(name->data(Qt::UserRole).toInt());
+        copy.name = tr("%1 copy").arg(name->text().trimmed());
+        copy.subcategory = table->item(i, 1) ? table->item(i, 1)->text() : copy.subcategory;
+        // A duplicate has no original name: nothing is wearing it yet, so it
+        // is an addition rather than a rename of the row it came from.
+        table->setCurrentCell(addRow(copy, QString(), i + 1), 0);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        if (i >= 0)
+            table->removeRow(i);
+    });
+    const auto move = [&](int delta) {
+        const int i = currentRow();
+        const int to = i + delta;
+        if (i < 0 || to < 0 || to >= table->rowCount())
+            return;
+        // Taking the whole row out and putting it back is the only reordering
+        // QTableWidget offers that keeps each cell's item — and the first
+        // cell's item is where the key and the original name live.
+        QList<QTableWidgetItem *> cells;
+        for (int c = 0; c < table->columnCount(); ++c)
+            cells << table->takeItem(i, c);
+        table->removeRow(i);
+        table->insertRow(to);
+        for (int c = 0; c < cells.size(); ++c)
+            table->setItem(to, c, cells.at(c));
+        table->setCurrentCell(to, 0);
+    };
+    connect(up, &QPushButton::clicked, &dialog, [move] { move(-1); });
+    connect(down, &QPushButton::clicked, &dialog, [move] { move(1); });
+
+    // Import and export are a `.jai` either way, which is why there is no new
+    // format here: a style library *is* a drawing that happens to carry only
+    // styles, so exporting writes one and importing reads the styles out of
+    // any drawing at all — including one somebody sent you.
+    const QString filter = tr("%1 drawing (*.jai)").arg(QString::fromUtf8(App::kName));
+    connect(importStyles, &QPushButton::clicked, &dialog, [&] {
+        const QString path = openChooser(tr("Import Styles"), filter);
+        if (path.isEmpty())
+            return;
+        Document in;
+        QVector<int> ignored;
+        QString error;
+        if (!Jai::load(path, &in, &ignored, &error)) {
+            QMessageBox::critical(&dialog, tr("Could not import styles"), error);
+            return;
+        }
+        if (in.styles.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Import Styles"),
+                                     tr("\"%1\" carries no styles of its own.")
+                                             .arg(QFileInfo(path).fileName()));
+            return;
+        }
+        int added = -1;
+        for (const Style &s : in.styles)
+            added = addRow(s, QString());
+        table->setCurrentCell(added, 0);
+    });
+    connect(exportStyles, &QPushButton::clicked, &dialog, [&] {
+        const QVector<Style> out = collect();
+        if (out.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Export Styles"),
+                                     tr("There are no styles to export."));
+            return;
+        }
+        const QString path = saveChooser(tr("Export Styles"),
+                                         QStringLiteral("styles.jai"), filter);
+        if (path.isEmpty())
+            return;
+        // A blank page rather than no pages: the file has to be openable as
+        // the drawing it claims to be, not a special case the reader knows.
+        Document library = Document::blank();
+        library.title = QStringLiteral("styles");
+        library.styles = out;
+        QString error;
+        if (!Jai::save(path, library, {}, &error))
+            QMessageBox::critical(&dialog, tr("Could not export styles"), error);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    const QVector<Style> wanted = collect();
+    // Which labels move where. A row that opened with a name and leaves with
+    // another is a rename; a name that opened and is no longer on any row is a
+    // delete, and maps to nothing — the objects wearing it keep every pixel
+    // and lose the label, which is what Detach Style already promises.
+    QHash<QString, QString> renames;
+    QStringList survived;
+    QStringList reapply;
+    for (int i = 0; i < table->rowCount() && i < wanted.size(); ++i) {
+        const QTableWidgetItem *name = table->item(i, 0);
+        if (!name)
+            continue;
+        const QString original = name->data(Qt::UserRole + 1).toString();
+        if (!original.isEmpty()) {
+            survived << original;
+            if (original != wanted.at(i).name)
+                renames.insert(original, wanted.at(i).name);
+        }
+        const QTableWidgetItem *again = table->item(i, 3);
+        if (again && again->checkState() == Qt::Checked)
+            reapply << wanted.at(i).name;
+    }
+    for (const Style &s : m_editor->doc().styles) {
+        if (!survived.contains(s.name))
+            renames.insert(s.name, QString());
+    }
+
+    m_editor->applyStyleLibrary(wanted, renames, reapply);
+    m_panels->sync();
+    if (!reapply.isEmpty()) {
+        setHint(tr("Style Manager — %1 style(s), and %2 re-applied over everything "
+                   "wearing its name")
+                        .arg(wanted.size())
+                        .arg(reapply.join(QStringLiteral(", "))));
+    } else {
+        setHint(tr("Style Manager — %1 style(s) in My Styles").arg(wanted.size()));
+    }
+    return true;
 }
 
 // ----------------------------------------------------- status and hint bar ---
@@ -2469,6 +3284,10 @@ bool MainWindow::openFile(const QString &path)
     QStringList warnings;
     if (path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive))
         return importSvg(path);
+    if (Pdf::isPdf(path))
+        return importPdf(path);
+    if (Eps::isEps(path))
+        return importEps(path);
     if (DrawPlus::isDrawPlus(path))
         return importDrawPlus(path);
     if (!Jai::load(path, &d, &selection, &error, &warnings)) {
@@ -2480,6 +3299,7 @@ bool MainWindow::openFile(const QString &path)
     m_canvas->fitPage();
     updateTitle();
     noteRecent(path);
+    noteSession(path);
     setHint(warnings.isEmpty() ? tr("Opened %1").arg(QFileInfo(path).fileName())
                                : tr("Opened %1 — %2")
                                          .arg(QFileInfo(path).fileName(),
@@ -2503,6 +3323,7 @@ bool MainWindow::saveTo(const QString &path)
         m_recovery->clear(0);
     updateTitle();
     noteRecent(path);
+    noteSession(path);
     setHint(tr("Saved %1").arg(QFileInfo(path).fileName()));
     return true;
 }
@@ -2550,7 +3371,19 @@ bool MainWindow::exportPicture()
     }
     PictureExport::Options o = m_exportOptions;
     // The region the Export Overlay last defined is the Selected Area; with no
-    // overlay it is the page, which is also what the dialog opens on.
+    // overlay it is the page, which is also what the dialog opens on. The
+    // overlay wins over whatever the dialog was last left showing, because it
+    // is the one of the two you can see.
+    if (!d.exportOverlay.rect.isNull()) {
+        o.region = d.exportOverlay.rect;
+        // And the dialog opens **on** that region while the overlay is on the
+        // page, rather than on whatever area was last used. An overlay that is
+        // both visible and aimed is somebody saying which part they want; the
+        // way to say "the page" again is the Overlays control's None, which
+        // takes the box off and leaves the area where it was.
+        if (d.exportOverlay.visible)
+            o.area = PictureExport::Area::SelectedArea;
+    }
     if (!o.region.isValid() || o.region.isEmpty())
         o.region = d.page()->rect();
 
@@ -2564,7 +3397,19 @@ bool MainWindow::exportPicture()
 
     const PictureExport::Options chosen = dlg.options();
     const QString suffix = PictureExport::suffix(chosen.format);
-    QString stem = QFileInfo(m_editor->path()).completeBaseName();
+    // g. 166's Export Name is the file name the chooser opens on, which is the
+    // whole of what a name on a region is for: a region you export repeatedly
+    // is one you have already named. The document's own name is the answer
+    // when nobody has typed one — what this offered before the field existed.
+    // Only when the *region* is what is being exported, because a name aimed
+    // at one rectangle has nothing to say about the whole page.
+    // Through the same rule a template's name goes through, because this is
+    // the same problem: a label somebody typed becoming a file name.
+    QString stem = chosen.area == PictureExport::Area::SelectedArea
+            ? Templates::stemFor(d.exportOverlay.name)
+            : QString();
+    if (stem.isEmpty())
+        stem = QFileInfo(m_editor->path()).completeBaseName();
     if (stem.isEmpty())
         stem = QStringLiteral("untitled");
     const QString path = saveChooser(tr("Export as Picture"),
@@ -2740,6 +3585,61 @@ bool MainWindow::importSvg(const QString &path)
     return true;
 }
 
+// The two formats of FORMATS §39. Both are imports and not opens for the same
+// reason importDrawPlus below is: the document in the window came out of a
+// reader that cannot write the file back, so reset() is called with **no
+// path** and the first Save asks where to put it. Ctrl+S must not write a
+// `.jai` over somebody's PDF.
+bool MainWindow::importPdf(const QString &path)
+{
+    Document d;
+    QString error;
+    QStringList warnings;
+    Pdf::Outcome outcome;
+    // Scanning the objects and rendering a page that has to be placed are both
+    // measured in hundreds of milliseconds on a real file, and a frozen window
+    // with no cursor to explain it reads as a crash.
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = Pdf::load(path, &d, Pdf::Options(), &outcome, &error, &warnings);
+    QGuiApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::critical(this, tr("Could not import"), error);
+        return false;
+    }
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+    // Which route each page took comes **first**, ahead of the warnings: it is
+    // the one thing about the import that changes what the document is, and
+    // a placed page and a vector page look identical in the page list.
+    const QString head = outcome.summary().isEmpty()
+            ? tr("Imported %1").arg(QFileInfo(path).fileName())
+            : tr("Imported %1 — %2").arg(QFileInfo(path).fileName(), outcome.summary());
+    setHint(warnings.isEmpty()
+                    ? head
+                    : tr("%1 — %2").arg(head, warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::importEps(const QString &path)
+{
+    Document d;
+    QString error;
+    QStringList warnings;
+    if (!Eps::load(path, &d, &error, &warnings)) {
+        QMessageBox::critical(this, tr("Could not import"), error);
+        return false;
+    }
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    updateTitle();
+    setHint(warnings.isEmpty()
+                    ? tr("Imported %1").arg(QFileInfo(path).fileName())
+                    : tr("Imported %1 — %2")
+                              .arg(QFileInfo(path).fileName(), warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
 // An import and not an open, which is why this is here beside importSvg and
 // not in openFile's body: the drawing in the window came out of a converter
 // (docs/FORMATS.md §32), and reset() is called with **no path** so that Save
@@ -2900,14 +3800,25 @@ bool MainWindow::openPhotoFilters()
             others.push_back(img);
     }
 
-    FilterStudio studio(src, n->pic.filters, others, this);
+    FilterStudio studio(src, n->pic.filters, n->pic.clone, others, this);
     if (!studioRunner(&studio))
         return false;
     const QVector<Filter> stack = studio.stack();
-    m_editor->mutatePicture(tr("Photo Filters"), QString(),
-                            [&stack](Picture &p) { p.filters = stack; });
-    setHint(tr("Photo Filters — %1 filter(s); deleting one gets the original pixels back")
-                    .arg(stack.size()));
+    const QVector<Doc::CloneDab> clone = studio.cloneDabs();
+    // One undo entry for both, because they are one visit to one window.
+    m_editor->mutatePicture(tr("Photo Filters"), QString(), [&stack, &clone](Picture &p) {
+        p.filters = stack;
+        p.clone = clone;
+    });
+    setHint(clone.isEmpty()
+                    ? tr("Photo Filters — %1 filter(s); deleting one gets the original "
+                         "pixels back")
+                              .arg(stack.size())
+                    : tr("Photo Filters — %1 filter(s) and %2 clone dab(s); both are "
+                         "stored over the original pixels, so both are still editable "
+                         "after a reopen")
+                              .arg(stack.size())
+                              .arg(clone.size()));
     return true;
 }
 
@@ -3323,7 +4234,7 @@ void MainWindow::wirePointerGeometry()
 
 void MainWindow::syncPointerGeometry()
 {
-    if (m_syncingRow || !m_contextToolbar)
+    if (m_syncingRow || !m_contextToolbar || !m_rowOwnsGeometry)
         return;
     m_syncingRow = true;
     const Editor::Placement p = m_editor->placement(Editor::Anchor::TopLeft);
@@ -3502,6 +4413,11 @@ void MainWindow::syncToPreferences()
     Scene::setCulling(s.cullOffscreen);
     if (m_canvas)
         m_canvas->update();
+    // §G's Pressure panel shows two of these, and the Options dialog can
+    // change them from the other side, so the panel is told rather than left
+    // to catch up at the next selection change.
+    if (m_panels)
+        m_panels->syncPreferences();
 }
 
 QString MainWindow::autosaveNow()
@@ -3662,8 +4578,73 @@ void MainWindow::rebuildRecentMenu()
     });
 }
 
+// ------------------------------------------- Restore Last Session, g. 16 ---
+
+QStringList MainWindow::sessionFiles() const
+{
+    return Session::load(Session::path()).documents;
+}
+
+void MainWindow::noteSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Session::note(path, Session::path());
+    updateSessionAction();
+}
+
+void MainWindow::forgetSession(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    Session::forget(path, Session::path());
+    updateSessionAction();
+}
+
+void MainWindow::updateSessionAction()
+{
+    QAction *a = menuAction(QStringLiteral("File ▸ Restore Last Session"));
+    if (!a)
+        return;
+    const bool any = !sessionFiles().isEmpty();
+    a->setEnabled(any);
+    // The disabled item still has to say *why*, because a greyed item with no
+    // explanation is indistinguishable from one that is broken. §12.6's hint
+    // bar is where the window answers that everywhere else.
+    a->setStatusTip(any ? tr("Reopen the drawing you were last working on")
+                        : tr("Restore Last Session — there is no saved session yet"));
+}
+
+bool MainWindow::restoreLastSession()
+{
+    const QStringList documents = sessionFiles();
+    if (documents.isEmpty()) {
+        setHint(tr("There is no saved session to restore"));
+        return false;
+    }
+    if (!confirmDiscard())
+        return false;
+    // "This option opens the file you most recently saved" — the head of the
+    // list, which is what Session::note() keeps it sorted by. One document,
+    // not all of them: this window holds one drawing at a time, and the rest
+    // of the list is what File ▸ Open Recent ▸ is for.
+    const QString path = documents.first();
+    if (!openFile(path))
+        return false;
+    setHint(tr("Restored %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
 bool MainWindow::offerStartScreen()
 {
+    // Restoring is tried first and wins, because g. 16 is "instead of
+    // launching the Startup Assistant". An empty session falls through to the
+    // Assistant rather than leaving a blank window with nothing offered: the
+    // preference says what to do when there *is* something to restore, and
+    // answering it with silence when there is not would make a first run with
+    // the box ticked look like a failed launch.
+    if (Prefs::current().restoreLastSession && restoreLastSession())
+        return true;
     // The preference is tested here and not inside showStartScreen(), because
     // File ▸ Start Screen… is somebody asking for the Assistant and the one
     // person who most needs it to open is the one who turned it off and wants
@@ -3671,15 +4652,216 @@ bool MainWindow::offerStartScreen()
     return Prefs::current().showStartScreen && showStartScreen();
 }
 
+QVector<Templates::Entry> MainWindow::templates() const
+{
+    return Templates::all(Templates::directory());
+}
+
+bool MainWindow::newFromTemplate(const Templates::Entry &e)
+{
+    if (!confirmDiscard())
+        return false;
+    Document d;
+    QString error;
+    if (!Templates::document(e, &d, &error)) {
+        QMessageBox::critical(this, tr("Could not use template"), error);
+        return false;
+    }
+    // reset() with **no path**, which is the whole of what makes a template a
+    // template here: the window never adopts the file it came from, so Ctrl+S
+    // out of habit cannot write the drawing over the sample it was made from.
+    // Nor is it noted as a recent or a session document — nobody opened a
+    // drawing, they started one.
+    m_editor->reset(d);
+    m_canvas->fitPage();
+    setHint(tr("New drawing from \"%1\"").arg(e.name));
+    updateTitle();
+    return true;
+}
+
+QString MainWindow::saveAsTemplate(const QString &name)
+{
+    QString wanted = name;
+    if (wanted.isEmpty()) {
+        // The document's own title, which is what the Assistant will show the
+        // row as. Suggested and not imposed: `untitled-1` is a fine file name
+        // and a useless thing to find in a template list.
+        wanted = textChooser(tr("Save As Template"), tr("Template name:"),
+                             m_editor->doc().title);
+        if (wanted.isEmpty())
+            return {};
+    }
+    QString error;
+    const QString path =
+            Templates::save(wanted, m_editor->doc(), Templates::directory(), &error);
+    if (path.isEmpty()) {
+        QMessageBox::critical(this, tr("Could not save template"), error);
+        return {};
+    }
+    // The document in the window is untouched — not renamed, not marked saved,
+    // not given the template's path. Saving a template is a copy out, and a
+    // drawing that came to look saved because a template was written from it
+    // is a drawing somebody will close without saving.
+    setHint(tr("Template \"%1\" saved").arg(QFileInfo(path).completeBaseName()));
+    return path;
+}
+
+namespace {
+
+/** Modality for a surface that is not a window.
+ *
+ *  `QWidget::setWindowModality()` is for windows, and since JAN-536 the welcome
+ *  surface is deliberately not one — `showStartScreen()` says why. So the input
+ *  it ought to be swallowing is swallowed here: anything pointed or typed at
+ *  the window it sits in, unless it is aimed at the surface itself.
+ *
+ *  Scoped to that one window on purpose. The Assistant's own Open… file dialog,
+ *  a combo popup inside it and a message box are each a window of their own and
+ *  have to keep working — a modality that stops Browse answering is not
+ *  modality, it is a hang. */
+class SurfaceModality : public QObject
+{
+public:
+    explicit SurfaceModality(QWidget *surface)
+        : m_surface(surface)
+    {
+        qApp->installEventFilter(this);
+    }
+    ~SurfaceModality() override { qApp->removeEventFilter(this); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::Wheel:
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+        case QEvent::ContextMenu:
+        // Qt blocks a window-manager close on a window a modal dialog is over,
+        // and this has to keep doing that: a window shut from under a nested
+        // event loop leaves the loop running over nothing.
+        case QEvent::Close:
+            break;
+        default:
+            return QObject::eventFilter(watched, event);
+        }
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (!widget || !m_surface)
+            return QObject::eventFilter(watched, event);
+        if (widget->window() != m_surface->window())
+            return QObject::eventFilter(watched, event);
+        if (widget == m_surface || m_surface->isAncestorOf(widget))
+            return QObject::eventFilter(watched, event);
+        return true;
+    }
+
+private:
+    QPointer<QWidget> m_surface;
+};
+
+/** Holds the welcome surface in the middle of its host, and keeps it there
+ *  while the window settles into the size the compositor gives it.
+ *
+ *  The recomputation is the half of "centred" that is easy to leave out. A
+ *  centre worked out once, in `showStartScreen()`, is worked out before the
+ *  toplevel has been configured — the window is at its minimum or at whatever
+ *  Qt laid out first, and the centre of that is not the centre of what Jan ends
+ *  up looking at. A surface placed once would sit up and to the left of the
+ *  middle, which is exactly as off-centre as the thing JAN-509's item 8
+ *  complains about. */
+class WelcomePlacement : public QObject
+{
+public:
+    WelcomePlacement(QWidget *host, QWidget *surface)
+        : m_host(host)
+        , m_surface(surface)
+        , m_want(surface->size())
+    {
+        if (m_host)
+            m_host->installEventFilter(this);
+        place();
+    }
+
+    void place()
+    {
+        if (!m_host || !m_surface)
+            return;
+        m_surface->setGeometry(StartScreen::placeCentred(m_host->size(), m_want,
+                                                         m_surface->minimumSizeHint()));
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_host && event->type() == QEvent::Resize)
+            place();
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QPointer<QWidget> m_host;
+    QPointer<QWidget> m_surface;
+    QSize m_want;
+};
+
+} // namespace
+
 bool MainWindow::showStartScreen()
 {
     const QString filter = QStringLiteral("%1 (*.jai)").arg(QString::fromUtf8(App::kName));
     StartScreen dlg(
-            recentFiles(),
+            recentFiles(), templates(),
             [this, filter] { return openChooser ? openChooser(tr("Open"), filter) : QString(); },
             Prefs::current().showStartScreen, this);
 
+    // JAN-536, applying JAN-509's item 8: *"I noticed the welcome popup isnt
+    // centred any more. Don't like it. Put it back in the centre."*
+    //
+    // Centring it is not a matter of calling `move()`. A Wayland client cannot
+    // position its own toplevels — Qt accepts `move()` on one, applies the size,
+    // silently drops the position and reports success — which is the whole of
+    // JAN-269 and is written out at length on `FloatingPanel` in StudioDock.h.
+    // So a dialog's position is the compositor's to grant, and measured on the
+    // installed build Hyprland was granting it: the surface came back dead
+    // centre of the window, by luck rather than by anything this code did. The
+    // ask is for a surface that is centred *because we centred it*, so the
+    // welcome screen stops being a toplevel and becomes a child of the window's
+    // own central widget, where `setGeometry()` is Qt's arithmetic and owes the
+    // compositor nothing.
+    //
+    // The host is the central widget and so the centre is the **window's**,
+    // which is what item 8 asks for in those words. PAGEdesigner centres its
+    // Assistant on the canvas area instead, and for a reason of its own —
+    // JAN-452 had put the surface there to keep it clear of the page. There is
+    // no such history here and no reason to move what Jan is already looking at
+    // off the middle of the window.
+    //
+    // `studioRunner` still runs it, unchanged: the default is `exec()`, which
+    // on a `Qt::Widget` dialog shows it inside its parent and spins the same
+    // nested loop, and every test that stands in for the runner keeps working.
+    QWidget *host = centralWidget();
+    if (host) {
+        dlg.setWindowFlags(Qt::Widget);
+        dlg.setParent(host);
+        dlg.raise();
+    }
+    // Declared after the flag change, so the size it remembers is the one the
+    // dialog's own constructor chose rather than a child widget's default.
+    WelcomePlacement placement(host, &dlg);
+    // `setWindowModality()` does nothing for a widget that is not a window, and
+    // a welcome screen you can click straight past into the page behind is a
+    // nested event loop waiting to be re-entered.
+    SurfaceModality modal(&dlg);
+
     const bool accepted = studioRunner(&dlg);
+
+    // Out of the host before this stack-allocated dialog goes out of scope, so
+    // the order of destruction is ours rather than the parent's.
+    dlg.hide();
+    dlg.setParent(nullptr);
 
     // Written on both outcomes, and before anything is acted on. Ticking the
     // box and then pressing "Start with a blank page" is the clearest way
@@ -3699,6 +4881,8 @@ bool MainWindow::showStartScreen()
     case StartScreen::Choice::What::NewPage:
         newDocument(choice.page);
         return true;
+    case StartScreen::Choice::What::NewTemplate:
+        return newFromTemplate(choice.templ);
     case StartScreen::Choice::What::OpenFile:
         return openFile(choice.path);
     case StartScreen::Choice::What::ReadGuide:
@@ -3819,6 +5003,17 @@ void MainWindow::rebuildContextToolbar(const QString &toolId)
 
 QString MainWindow::overlayForSelection() const
 {
+    // §8's Export overlay row, ahead of the objects because the overlay
+    // selection and the object selection are exclusive (FORMATS §34.4): while
+    // a region is the selected thing there is nothing in `selection()` for the
+    // rows below to be about. The Print Overlay has no row of its own — §8
+    // names one and not two — so it leaves the row alone.
+    if (m_canvas && m_canvas->overlaySelected()) {
+        return m_canvas->selectedOverlay() == Editor::OverlayKind::Export
+                ? QStringLiteral("export-overlay")
+                : QString();
+    }
+
     const QVector<int> &sel = m_editor->selection();
     if (sel.isEmpty())
         return QString();
@@ -3943,12 +5138,13 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         s.hairline = false;
         canvas->setStrokeStyle(s);
     });
-    // Object opacity — except on the Brush row, where §7.16 #5's Opacity is
-    // the brush's own paint and not the object's. One label, two rows, two
-    // meanings, and the spec says which is which.
-    if (rowTool != QLatin1String("brush"))
+    // Object opacity — except on the Brush and Flood rows, where §7.16 #5's
+    // Opacity is the brush's own paint and §7.13 #6's is the next flood's fill.
+    // One label, three rows, three meanings, and the spec says which is which.
+    if (rowTool != QLatin1String("brush") && rowTool != QLatin1String("flood"))
         onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
-    // §7's Fill Type drop-down, where a row has one: the gradient kinds.
+    // §7's Fill Type drop-down, where a row has one: the gradient kinds, and
+    // §7.14's Vector, which is a tile rather than a ramp.
     if (auto *fillType = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")))) {
         connect(fillType, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
             static const QHash<QString, Doc::Paint::Kind> kinds = {
@@ -3958,6 +5154,45 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                     {QStringLiteral("Radial"), Doc::Paint::Radial},
                     {QStringLiteral("Elliptical"), Doc::Paint::Elliptical},
                     {QStringLiteral("Conical"), Doc::Paint::Conical}};
+            if (name.startsWith(QLatin1String("Vector"), Qt::CaseInsensitive)) {
+                // The pattern the Fill tool opens on; the Swatch panel's Vector
+                // gallery is where another one is chosen.
+                if (const Doc::Pattern *tile =
+                            Patterns::byName(Patterns::builtIn(), Patterns::defaultName())) {
+                    ed->setFillPattern(*tile);
+                    setHint(tr("Vector fill — \"%1\"; Scale, Spacing, Rotation and Recolour "
+                               "are on this row")
+                                    .arg(tile->name));
+                }
+                return;
+            }
+            // §7.14's two pixel fills. Same shape as Vector above — this row
+            // opens the type on one entry and the Swatch panel's gallery is
+            // where another is chosen — and the one difference is where the
+            // definition comes from: a bitmap's pixels have to enter the
+            // document, a plasma's field rides in the paint (FORMATS §§13.13–14).
+            if (name.startsWith(QLatin1String("Bitmap"), Qt::CaseInsensitive)) {
+                const QString texture = Textures::defaultName();
+                const Doc::Bitmap *entry =
+                        Textures::byName(Textures::builtIn(), texture);
+                if (!entry)
+                    return;
+                ed->setFillBitmap(*entry, Textures::pixels(texture));
+                setHint(tr("Bitmap fill — \"%1\"; Scale and Rotation are on this row, and "
+                           "the Swatch panel's Bitmap gallery has eleven more")
+                                .arg(texture));
+                return;
+            }
+            if (name.startsWith(QLatin1String("Plasma"), Qt::CaseInsensitive)) {
+                if (const Doc::Paint *field =
+                            Textures::plasmaByName(Textures::defaultPlasmaName())) {
+                    ed->setFillPlasma(*field);
+                    setHint(tr("Plasma fill — \"%1\"; Scale is on this row, and the Swatch "
+                               "panel's Plasma gallery has eleven more")
+                                    .arg(field->plas.name));
+                }
+                return;
+            }
             for (auto it = kinds.cbegin(); it != kinds.cend(); ++it) {
                 if (name.startsWith(it.key(), Qt::CaseInsensitive)) {
                     ed->setFillGradientKind(it.value());
@@ -3966,6 +5201,71 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
             }
             setHint(tr("Fill Type — \"%1\" is not implemented yet (FEATURE-PARITY §D)").arg(name));
         });
+    }
+
+    // §7.14 #8–#11, the four controls a textured fill has and a ramp has not.
+    // Each edits only the paints that already are one (Editor does that), so
+    // they are harmless on a row whose object is filled with a solid — and #8
+    // and #10 are **one pair of controls over three fill types** rather than a
+    // pair each, which is what the spec's Notes cells describe and what
+    // `Editor::setFillScale`/`setFillRotation` implement (FORMATS §13.13).
+    //
+    // Scoped to the Fill row by name, and that is load-bearing rather than
+    // tidy: `Scale` and `Rotation` are labels the Insert Picture and Crop rows
+    // carry too, and an unscoped lookup wired the *picture's* Scale spin to the
+    // pattern's. Found by theInertPictureControlsAreTheOnesWeSaidTheyAre, which
+    // reads the claimed labels off the bar for exactly this.
+    if (rowTool == QLatin1String("fill")) {
+        // Whether a `spin` row becomes a QSpinBox or a QDoubleSpinBox is the
+        // spec's decision, not this wiring's — Scale and Spacing are whole
+        // percentages, Rotation states tenths of a degree — so this takes
+        // either. Nothing here re-states a range: the builder read it out of
+        // the Values cell, and a second copy would be a second place to be
+        // wrong.
+        const auto fillSpin = [this, bar, ed](const char *label,
+                                              void (Editor::*setter)(qreal), qreal toValue) {
+            QWidget *w = bar->control(QString::fromUtf8(label));
+            if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+                connect(d, &QDoubleSpinBox::valueChanged, this,
+                        [this, ed, setter, toValue](double v) {
+                            if (m_syncingRow)
+                                return;
+                            (ed->*setter)(v * toValue);
+                        });
+            } else if (auto *i = qobject_cast<QSpinBox *>(w)) {
+                connect(i, &QSpinBox::valueChanged, this,
+                        [this, ed, setter, toValue](int v) {
+                            if (m_syncingRow)
+                                return;
+                            (ed->*setter)(v * toValue);
+                        });
+            }
+        };
+        // The spec's Scale and Spacing are percentages and the model's are
+        // multipliers, so this is a conversion and not a copy — the same shape
+        // the Line Width field has.
+        fillSpin("Scale", &Editor::setFillScale, 0.01);
+        fillSpin("Spacing", &Editor::setFillPatternSpacing, 0.01);
+        fillSpin("Rotation", &Editor::setFillRotation, 1.0);
+
+        const auto recolour = [this, bar](const char *member, void (Editor::*setter)(const QColor &)) {
+            auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Recolour"), QString::fromUtf8(member)));
+            if (!b)
+                return;
+            connect(b, &QAbstractButton::clicked, this, [this, b, setter] {
+                const QColor start = b->property("colour").value<QColor>();
+                const QColor c = QColorDialog::getColor(start.isValid() ? start : Qt::black, this,
+                                                        tr("Pattern colour"),
+                                                        QColorDialog::ShowAlphaChannel);
+                if (!c.isValid())
+                    return;
+                b->setProperty("colour", c);
+                (m_editor->*setter)(c);
+            });
+        };
+        recolour("ink", &Editor::setFillPatternInk);
+        recolour("paper", &Editor::setFillPatternPaper);
     }
 
     // --- the object actions of the Pointer row (§7.1) ---
@@ -3984,6 +5284,14 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // preferences" — the document-level row, the one showing when nothing is
     // selected.
     onClick(button("Options"), [this] { openPreferences(); });
+    // §7.1 #8's Overlays drop. Three-way, and it is the *same* state the
+    // standard toolbar's split control shows — one setting with two faces,
+    // not two settings to keep in step.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Overlays")))) {
+        drop->setCurrentText(overlayChoice());
+        connect(drop, &QComboBox::currentTextChanged, this,
+                [this](const QString &name) { setOverlayChoice(name); });
+    }
     // §7.1 #2 and §7.25 #14 — g. 20 reaches the drawing scale from the context
     // toolbar with the Pointer tool selected, and the Dimension row carries
     // the same button because a dimension line is what reads the scale back.
@@ -4010,7 +5318,14 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         connect(lock, &QAbstractButton::toggled, this,
                 [ed](bool on) { ed->setSelectionLocked(on); });
     }
-    wirePointerGeometry();
+    // Not on the Fill row: its only field of these names is §7.14 #10's
+    // Rotation, which is the *pattern's* angle and not the object's. Wiring
+    // both to one spin box made the object turn when the pattern was meant to,
+    // and the sync below then wrote the object's 0° back over the −45 the user
+    // had just typed.
+    m_rowOwnsGeometry = rowTool != QLatin1String("fill");
+    if (m_rowOwnsGeometry)
+        wirePointerGeometry();
 
     // --- the Node tool (§7.2) ---
 
@@ -4050,6 +5365,41 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     onSlide("Smoothness", [canvas](qreal v) { canvas->setPencilSmoothness(v); });
 
+    // --- §C's pressure profile: §7.7 #2 and §7.16 #6, one wiring ---
+    //
+    // The two rows carry the same control and set the same value, exactly as
+    // their Smoothness sliders do (§7.16 #7): both are a statement about the
+    // stroke the next drag will draw, and two that meant the same thing would
+    // be two to keep in step. The Line panel's copy is the *selection's*
+    // profile, which is a different question and is wired there.
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Pressure Profile")))) {
+        // The built-ins *and* the document's My Profiles, which is the merge
+        // `Pressure::names(d)` answers — read when the row is built, exactly
+        // as the Brush row reads the document's brushes through
+        // `Brushes::forCategory` (syncBrushRow). So a curve saved in the
+        // Pressure panel is pickable here, and the row does not have to be
+        // told when one is saved.
+        box->clear();
+        for (const QString &name : Pressure::names(&m_editor->doc()))
+            box->addItem(name);
+        const QString held = canvas->strokeStyle().profile;
+        box->setCurrentIndex(qMax(0, int(Pressure::names(&m_editor->doc()).indexOf(held))));
+        box->setToolTip(tr("Pressure Profile — the width the stroke carries along its length "
+                           "(g. 58). The Pressure panel edits these and saves your own into "
+                           "the document"));
+        connect(box, &QComboBox::currentIndexChanged, this, [this, canvas](int at) {
+            // Row 0 is `None` — the empty name, which is no profile rather
+            // than a flat curve that happens to be 1 everywhere.
+            const QString name =
+                    at <= 0 ? QString() : Pressure::names(&m_editor->doc()).value(at);
+            Doc::Stroke s = canvas->strokeStyle();
+            s.profile = name;
+            canvas->setStrokeStyle(s);
+            setHint(name.isEmpty() ? tr("Pressure Profile — none; the stroke keeps one width")
+                                   : tr("Pressure Profile — %1").arg(name));
+        });
+    }
+
     // --- §7.16's Brush row ---
 
     wireBrushRow(rowTool);
@@ -4060,6 +5410,39 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onClick(button("Lift Stencil"), [canvas] {
         canvas->runObjectBarCommand(QStringLiteral("Lift Stencil"));
     });
+
+    // --- §8's Export overlay row (g. 166) ---
+    // Three of the four go through `runObjectBarCommand` for the reason the
+    // Stencil row above does: §9's own rule is that the bar is a shortcut and
+    // not the only path, so the row and the bar have to be one implementation.
+    // That is also the second path the two Make … Fill commands owed when they
+    // landed (UI-SPEC §9).
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Export Name")))) {
+        const Doc::Overlay &ov = m_editor->doc().exportOverlay;
+        // Set before the connection, so opening the row on a named region does
+        // not record the name it already has as an edit.
+        field->setText(ov.name);
+        field->setPlaceholderText(tr("the drawing's name"));
+        connect(field, &QLineEdit::textEdited, this, [this](const QString &t) {
+            m_editor->setOverlayName(Editor::OverlayKind::Export, t);
+        });
+    }
+    onClick(button("Export"),
+            [canvas] { canvas->runObjectBarCommand(QStringLiteral("Export")); });
+    onClick(button("Make Bitmap Fill"),
+            [canvas] { canvas->runObjectBarCommand(QStringLiteral("Make Bitmap Fill")); });
+    onClick(button("Make Vector Fill"),
+            [canvas] { canvas->runObjectBarCommand(QStringLiteral("Make Vector Fill")); });
+
+    // --- §7.13's Flood row ---
+    wireFloodRow(rowTool);
+    syncFloodRow(); // the row opens showing what the next click will do
+
+    // --- §B's two rows (§7.25, §7.26) ---
+    wireDimensionRow(rowTool);
+    syncDimensionRow();
+    wireConnectorRow(rowTool);
+    syncConnectorRow();
 
     // --- §7.21's Blend row, and §8's Blend group overlay ---
     wireBlendRow();
@@ -4314,24 +5697,32 @@ void MainWindow::wireBrushRow(const QString &rowTool)
         });
     }
 
-    // #6's Pressure Profile reads the Pressure panel, which is §G's work.
-    // Deliberately not wired to the brush's own taper: a taper is a property
-    // of the brush and the same on every stroke drawn with it, so a profile
-    // that silently meant "taper" would be a control that looked like it did
-    // something else (FORMATS §30.9).
-    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Pressure Profile")))) {
-        box->setToolTip(tr("Pressure Profile — the Pressure panel is not implemented yet "
-                           "(FEATURE-PARITY §G). A brush's taper is its own, not a profile "
-                           "(FORMATS §30.9)"));
-    }
+    // #6's Pressure Profile is wired with the Pencil's, because it is the same
+    // control saying the same thing (wireContextRow). Still not the brush's own
+    // taper: a taper is a property of the brush and the same on every stroke
+    // drawn with it, where a profile belongs to the stroke — so the two
+    // multiply rather than one standing in for the other (FORMATS §35.3).
 
-    // #8's Repeat maps a brush *bitmap* along the stroke, and every brush here
-    // is geometry (FORMATS §30.1). It says so rather than doing something else.
+    // #8's Repeat maps a photo brush's bitmap along the stroke (FORMATS
+    // §30.10). It sets the style the next stroke takes, like #4's Width and
+    // #6's Profile beside it, rather than editing the selection — and it is
+    // enabled only while the tool is holding a brush that has a bitmap to map,
+    // which `syncBrushRow` decides because that is where the brush changes.
     if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Repeat")))) {
-        connect(box, &QComboBox::currentTextChanged, this, [this](const QString &name) {
-            setHint(tr("Repeat — \"%1\" maps a brush bitmap along the stroke, and these "
-                       "brushes are geometry (FORMATS §30.1)")
-                            .arg(name));
+        box->clear();
+        for (Doc::BrushRepeat r : Doc::allBrushRepeats())
+            box->addItem(Doc::brushRepeatLabel(r));
+        box->setCurrentIndex(
+                qMax(0, int(Doc::allBrushRepeats().indexOf(canvas->strokeStyle().brushRepeat))));
+        connect(box, &QComboBox::currentIndexChanged, this, [this, canvas](int at) {
+            const QVector<Doc::BrushRepeat> all = Doc::allBrushRepeats();
+            if (at < 0 || at >= all.size())
+                return;
+            Doc::Stroke s = canvas->strokeStyle();
+            s.brushRepeat = all.at(at);
+            canvas->setStrokeStyle(s);
+            setHint(tr("Repeat — %1 maps a photo brush's bitmap along the stroke")
+                            .arg(Doc::brushRepeatLabel(all.at(at))));
         });
     }
 
@@ -4346,6 +5737,22 @@ void MainWindow::syncBrushRow(const QString &category)
         return;
     m_brushCategory = category;
 
+    // #8's Repeat, before the gallery and not after it: it is a statement about
+    // the brush the tool is *holding*, which is not always something in the
+    // category being browsed, and the empty-category path below returns early.
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Repeat")))) {
+        const Doc::BrushDef *held = Brushes::resolve(canvas->brushName(), &m_editor->doc());
+        const bool maps = held && held->isPhoto();
+        box->setEnabled(maps);
+        box->setToolTip(maps ? tr("Repeat — how \"%1\"'s bitmap maps along the stroke "
+                                  "(FORMATS §30.10)")
+                                       .arg(held->name)
+                             : tr("Repeat — maps a photo brush's bitmap along the stroke. "
+                                  "\"%1\" is a nib and a rhythm, so it has none to map "
+                                  "(FORMATS §30.1)")
+                                       .arg(canvas->brushName()));
+    }
+
     auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Brush")));
     if (!gallery)
         return;
@@ -4359,13 +5766,10 @@ void MainWindow::syncBrushRow(const QString &category)
     }
     menu->clear();
     if (shown.isEmpty()) {
-        // An empty category is a real answer for two of the eight, and which
-        // two it is matters: Photo has no brushes because a photo brush stamps
-        // a bitmap, and the other two are empty until the drawing fills them.
-        QAction *why = menu->addAction(
-                m_brushCategory == QLatin1String("Photo")
-                        ? tr("Photo brushes stamp a bitmap — these are geometry")
-                        : tr("Nothing in %1 yet").arg(m_brushCategory));
+        // Two of the eight categories are the document's rather than the
+        // library's, and both are empty until the drawing fills them. The other
+        // six always have brushes in them.
+        QAction *why = menu->addAction(tr("Nothing in %1 yet").arg(m_brushCategory));
         why->setEnabled(false);
         gallery->setText(tr("—"));
         return;
@@ -4390,6 +5794,496 @@ void MainWindow::syncBrushRow(const QString &category)
 }
 
 // ------------------------------------------------------------- blends (§H) ---
+
+void MainWindow::wireFloodRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("flood"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    // Every setting here edits one field of the Flood tool's own options and
+    // nothing in the document: a flood is made by a click, and these decide
+    // what that click will do. There is no selection to keep in step, which is
+    // what makes this the shortest row in the window to wire and the easiest
+    // one to wire to the wrong thing — see the header for the labels it shares.
+    const auto edit = [this, canvas](const std::function<void(Flood::Options &)> &fn) {
+        if (m_syncingRow)
+            return;
+        Flood::Options next = canvas->floodOptions();
+        fn(next);
+        canvas->setFloodOptions(next);
+    };
+    const auto field = [bar](const char *label) {
+        return qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
+    };
+    const auto toggle = [bar](const char *label) {
+        return qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
+    };
+
+    // #1 Tolerance and #6 Opacity are `slide`s, which are fields with a popup.
+    if (auto *edit0 = field("Tolerance")) {
+        connect(edit0, &QLineEdit::textChanged, this, [edit](const QString &text) {
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (ok)
+                edit([v](Flood::Options &o) { o.tolerance = v; });
+        });
+    }
+    // #6's Opacity is the next flood's *fill* opacity, which is the same place
+    // a gradient's own alpha lives (FORMATS §13.2) — so it goes on the paint
+    // the canvas is holding rather than on the selection.
+    if (auto *opacity = field("Opacity")) {
+        connect(opacity, &QLineEdit::textChanged, this, [this, canvas](const QString &text) {
+            if (m_syncingRow)
+                return;
+            bool ok = false;
+            const qreal v = text.toDouble(&ok);
+            if (!ok)
+                return;
+            Doc::Paint p = canvas->fillPaint();
+            p.alpha = qBound(0.0, v / 100.0, 1.0);
+            canvas->setFillPaint(p);
+        });
+    }
+
+    // #2 Feature Size and #3 Inflate / Deflate are whole pixels, so the spec's
+    // builder made them QSpinBoxes. Nothing here re-states a range: the Values
+    // cell is the only place that says what they are.
+    if (auto *spin = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Feature Size")))) {
+        connect(spin, &QSpinBox::valueChanged, this, [edit](int v) {
+            edit([v](Flood::Options &o) { o.featureSize = v; });
+        });
+    }
+    if (auto *spin =
+                qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Inflate / Deflate")))) {
+        connect(spin, &QSpinBox::valueChanged, this, [edit](int v) {
+            edit([v](Flood::Options &o) { o.inflate = v; });
+        });
+    }
+
+    // #4 Sample. The spec's two entries, matched on the one word that differs,
+    // so a build whose spec says "All visible layers" still reads.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Sample")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            const bool all = !name.contains(QStringLiteral("Current"), Qt::CaseInsensitive);
+            edit([all](Flood::Options &o) { o.allLayers = all; });
+        });
+    }
+
+    // #5 Fill. The row's swatch is the *next* flood's colour and deliberately
+    // does not touch the selection — the same division the shape tools draw.
+    if (auto *swatch = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Fill")))) {
+        connect(swatch, &QAbstractButton::clicked, this, [this, canvas, swatch] {
+            const QColor c = swatch->property("colour").value<QColor>();
+            if (!c.isValid())
+                return;
+            canvas->setFillPaint(Doc::Paint::solid(c, canvas->fillPaint().alpha));
+            setHint(tr("Flood — the next flood is %1").arg(c.name()));
+        });
+    }
+
+    // #7 and #8, both `tgl`.
+    if (auto *line = toggle("Apply Line Style")) {
+        line->setCheckable(true);
+        connect(line, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Flood::Options &o) { o.applyLineStyle = on; });
+        });
+    }
+    if (auto *select = toggle("Select on Create")) {
+        select->setCheckable(true);
+        connect(select, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Flood::Options &o) { o.selectOnCreate = on; });
+        });
+    }
+
+    // #9 Clean Curves. The Node row's own command, over the flood the click
+    // just selected (g. 41) — and it says so when there is nothing selected,
+    // because Select on Create is a toggle and that is a reachable state.
+    if (auto *clean = toggle("Clean Curves")) {
+        connect(clean, &QAbstractButton::clicked, this, [this, canvas] {
+            if (!canvas->curveTarget()) {
+                setHint(tr("Clean Curves — select a flood shape first (§7.13 #8)"));
+                return;
+            }
+            canvas->floodClean();
+        });
+    }
+}
+
+void MainWindow::syncFloodRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("flood"))
+        return;
+    const Flood::Options o = m_canvas->floodOptions();
+    m_syncingRow = true;
+    if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Tolerance"))))
+        edit->setText(QString::number(qRound(o.tolerance)));
+    if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Opacity"))))
+        edit->setText(QString::number(qRound(m_canvas->fillPaint().alpha * 100)));
+    if (auto *spin = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Feature Size"))))
+        spin->setValue(qRound(o.featureSize));
+    if (auto *spin = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Inflate / Deflate"))))
+        spin->setValue(qRound(o.inflate));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Sample")))) {
+        for (int i = 0; i < drop->count(); ++i) {
+            if (drop->itemText(i).contains(QStringLiteral("Current"), Qt::CaseInsensitive)
+                != o.allLayers) {
+                drop->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
+    if (auto *line = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Apply Line Style"))))
+        line->setChecked(o.applyLineStyle);
+    if (auto *select = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Select on Create"))))
+        select->setChecked(o.selectOnCreate);
+    m_syncingRow = false;
+}
+
+// ------------------------------------------- §B's two rows (§7.25, §7.26) ---
+
+namespace {
+
+/** A `spin` the spec may have built as either box. The Values cell decides
+ *  which — "0–20 px" is whole pixels and "length" is not — and a row that
+ *  guessed would silently fail to wire half its own controls. */
+void onSpin(QObject *ctx, ContextBar *bar, const char *label,
+            const std::function<void(qreal)> &run)
+{
+    QWidget *w = bar->control(QString::fromUtf8(label));
+    if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+        QObject::connect(d, &QDoubleSpinBox::valueChanged, ctx, [run](double v) { run(v); });
+        return;
+    }
+    if (auto *i = qobject_cast<QSpinBox *>(w))
+        QObject::connect(i, &QSpinBox::valueChanged, ctx, [run](int v) { run(v); });
+}
+
+void setSpin(ContextBar *bar, const char *label, qreal value, const QString &suffix = QString())
+{
+    QWidget *w = bar->control(QString::fromUtf8(label));
+    if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+        if (!suffix.isEmpty())
+            d->setSuffix(QStringLiteral(" ") + suffix);
+        d->setValue(qBound(d->minimum(), value, d->maximum()));
+        return;
+    }
+    if (auto *i = qobject_cast<QSpinBox *>(w)) {
+        if (!suffix.isEmpty())
+            i->setSuffix(QStringLiteral(" ") + suffix);
+        i->setValue(qBound(i->minimum(), qRound(value), i->maximum()));
+    }
+}
+
+/** Fill @a drop with @a items, keeping @a at selected, without the change
+ *  signals the refill would otherwise fire as its own edits. */
+void refill(QComboBox *drop, const QStringList &items, int at)
+{
+    const QSignalBlocker quiet(drop);
+    drop->clear();
+    drop->addItems(items);
+    drop->setCurrentIndex(qBound(0, at, items.size() - 1));
+}
+
+/** The nine arrowheads §7.25 #11 offers and the thirteen §7.26 #5 and #6 do:
+ *  one list, built from `Doc::allArrows` so the row cannot name a head the
+ *  engine does not have. */
+QStringList arrowNames()
+{
+    QStringList out;
+    for (Doc::Arrow a : Doc::allArrows())
+        out << Doc::arrowName(a);
+    return out;
+}
+
+} // namespace
+
+void MainWindow::wireDimensionRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("dimension"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    // Like the Flood row: every control edits the *tool's* record and nothing
+    // in the document, because a dimension line is made by a gesture and these
+    // decide what the next one will say. §7.25 #12–#14 are not here — Line
+    // Colour, Line Width and Drawing Scale are wired once for every row that
+    // declares them (wireContextToolbar).
+    const auto edit = [this, canvas](const std::function<void(Doc::Dimension &)> &fn) {
+        if (m_syncingRow)
+            return;
+        Doc::Dimension next = canvas->dimensionOptions();
+        fn(next);
+        canvas->setDimensionOptions(next);
+    };
+
+    // #1 Sub-tool. One toggle per kind, matched by the spec member against the
+    // engine's own name for it, so the five buttons cannot drift from the five
+    // values `Doc::allDimKinds` has.
+    for (Doc::DimKind kind : Doc::allDimKinds()) {
+        const QString name = Doc::dimKindName(kind);
+        auto *b = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Sub-tool"), name));
+        if (!b)
+            continue;
+        connect(b, &QAbstractButton::clicked, this, [edit, kind, this, name] {
+            edit([kind](Doc::Dimension &o) { o.kind = kind; });
+            setHint(tr("Dimension — %1").arg(name));
+        });
+    }
+
+    // #2 Units. The document's own unit first, as the default the spec states,
+    // then the five. Row 0 is "follow the document" and is a flag rather than a
+    // unit, which is why it is an entry and not a sentinel value.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Units")))) {
+        connect(drop, &QComboBox::currentIndexChanged, this, [edit](int at) {
+            edit([at](Doc::Dimension &o) {
+                o.useDocUnit = at <= 0;
+                if (at > 0)
+                    o.unit = Geom::Unit(at - 1);
+            });
+        });
+    }
+
+    onSpin(this, bar, "Precision",
+           [edit](qreal v) { edit([v](Doc::Dimension &o) { o.precision = qRound(v); }); });
+    if (auto *tgl = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Show units")))) {
+        connect(tgl, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Doc::Dimension &o) { o.showUnits = on; });
+        });
+    }
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Prefix")))) {
+        connect(field, &QLineEdit::textChanged, this, [edit](const QString &t) {
+            edit([t](Doc::Dimension &o) { o.prefix = t; });
+        });
+    }
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Suffix")))) {
+        connect(field, &QLineEdit::textChanged, this, [edit](const QString &t) {
+            edit([t](Doc::Dimension &o) { o.suffix = t; });
+        });
+    }
+
+    // #7 Label position. Matched on the spec's own first word, so "Centre
+    // (break the line)" reads as Centre without the parenthesis having to be
+    // repeated here.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Label position")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            Doc::DimLabelPos pos = Doc::DimLabelPos::Above;
+            if (name.startsWith(QStringLiteral("Centre"), Qt::CaseInsensitive))
+                pos = Doc::DimLabelPos::Centre;
+            else if (name.startsWith(QStringLiteral("Below"), Qt::CaseInsensitive))
+                pos = Doc::DimLabelPos::Below;
+            edit([pos](Doc::Dimension &o) { o.labelPos = pos; });
+        });
+    }
+    onSpin(this, bar, "Label size",
+           [edit](qreal v) { edit([v](Doc::Dimension &o) { o.labelSize = v; }); });
+
+    // #9 and #10 are lengths, so the field is in the document's unit and the
+    // record is in document pixels — a conversion, like Line Width's points.
+    const auto lengthIn = [this](qreal shown) {
+        return Geom::fromUnit(shown, m_editor->doc().units);
+    };
+    onSpin(this, bar, "Extension offset", [edit, lengthIn](qreal v) {
+        edit([v, lengthIn](Doc::Dimension &o) { o.extOffset = lengthIn(v); });
+    });
+    onSpin(this, bar, "Extension overshoot", [edit, lengthIn](qreal v) {
+        edit([v, lengthIn](Doc::Dimension &o) { o.extOvershoot = lengthIn(v); });
+    });
+
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Arrowheads")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            Doc::Arrow a = Doc::Arrow::Arrow;
+            Doc::arrowFromName(name, &a);
+            edit([a](Doc::Dimension &o) { o.arrow = a; });
+        });
+    }
+}
+
+void MainWindow::syncDimensionRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("dimension"))
+        return;
+    const Doc::Dimension o = m_canvas->dimensionOptions();
+    const Geom::Unit unit = m_editor->doc().units;
+    m_syncingRow = true;
+
+    for (Doc::DimKind kind : Doc::allDimKinds()) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Sub-tool"), Doc::dimKindName(kind))))
+            b->setChecked(kind == o.kind);
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Units")))) {
+        QStringList items{tr("Document (%1)").arg(Geom::unitSuffix(unit))};
+        for (int i = 0; i <= int(Geom::Unit::Pc); ++i)
+            items << Geom::unitName(Geom::Unit(i));
+        refill(drop, items, o.useDocUnit ? 0 : int(o.unit) + 1);
+    }
+    setSpin(bar, "Precision", o.precision);
+    if (auto *tgl = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Show units"))))
+        tgl->setChecked(o.showUnits);
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Prefix"))))
+        field->setText(o.prefix);
+    if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Suffix"))))
+        field->setText(o.suffix);
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Label position")))) {
+        refill(drop, {tr("Above"), tr("Centre (break the line)"), tr("Below")}, int(o.labelPos));
+    }
+    setSpin(bar, "Label size", o.labelSize, QStringLiteral("pt"));
+    // The suffix comes from the document, which is what a "length" cell in the
+    // spec means — it states no unit because the unit is not the spec's to say.
+    setSpin(bar, "Extension offset", Geom::toUnit(o.extOffset, unit), Geom::unitSuffix(unit));
+    setSpin(bar, "Extension overshoot", Geom::toUnit(o.extOvershoot, unit),
+            Geom::unitSuffix(unit));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Arrowheads"))))
+        refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.arrow)));
+    m_syncingRow = false;
+}
+
+void MainWindow::wireConnectorRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("connector"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    const auto edit = [this, canvas](const std::function<void(Doc::Connector &)> &fn) {
+        if (m_syncingRow)
+            return;
+        Doc::Connector next = canvas->connectorOptions();
+        fn(next);
+        canvas->setConnectorOptions(next);
+    };
+
+    // #1 Connector Type. The spec's three members are "Straight, Right-angle,
+    // Curved" and so are the engine's three names, which is why this matches on
+    // the name rather than on the position in the group.
+    for (Doc::ConnKind kind : {Doc::ConnKind::Straight, Doc::ConnKind::RightAngle,
+                               Doc::ConnKind::Curved}) {
+        const QString name = Doc::connKindName(kind);
+        auto *b = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Connector Type"), name));
+        if (!b)
+            continue;
+        connect(b, &QAbstractButton::clicked, this, [edit, kind, this, name] {
+            edit([kind](Doc::Connector &o) { o.kind = kind; });
+            setHint(tr("Connector — %1").arg(name));
+        });
+    }
+
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Route around objects")))) {
+        connect(tgl, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](Doc::Connector &o) { o.routeAround = on; });
+        });
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Jump style")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            Doc::JumpStyle j = Doc::JumpStyle::Arc;
+            Doc::jumpStyleFromName(name, &j);
+            edit([j](Doc::Connector &o) { o.jump = j; });
+        });
+    }
+    onSpin(this, bar, "Corner radius",
+           [edit](qreal v) { edit([v](Doc::Connector &o) { o.cornerRadius = v; }); });
+
+    const auto cap = [this, bar, edit](const char *label, bool start) {
+        auto *drop = qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)));
+        if (!drop)
+            return;
+        connect(drop, &QComboBox::currentTextChanged, this, [edit, start](const QString &name) {
+            Doc::Arrow a = Doc::Arrow::None;
+            Doc::arrowFromName(name, &a);
+            edit([a, start](Doc::Connector &o) {
+                if (start)
+                    o.startCap = a;
+                else
+                    o.endCap = a;
+            });
+        });
+    };
+    cap("Start cap", true);
+    cap("End cap", false);
+
+    // #8 Line Style. Solid, Dash and Double, and all three are the *stroke's*
+    // dash pattern rather than a field of their own: a derived node has no pen
+    // for Qt to dash, so `Measure::ribbon` hands the pattern to the stroker and
+    // the dashes become geometry like everything else (FORMATS §37.3).
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [this, canvas](const QString &name) {
+            if (m_syncingRow)
+                return;
+            Doc::Stroke s = canvas->strokeStyle();
+            if (name.startsWith(QStringLiteral("Dash"), Qt::CaseInsensitive))
+                s.dash = {4, 2};
+            else if (name.startsWith(QStringLiteral("Double"), Qt::CaseInsensitive))
+                s.dash = {1, 1};
+            else
+                s.dash.clear();
+            canvas->setStrokeStyle(s);
+        });
+    }
+
+    // #10 Show connection points. The overlay is the one control here that is
+    // about what you can *see* rather than what the next connector will be, so
+    // it goes to the canvas directly.
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Show connection points")))) {
+        connect(tgl, &QAbstractButton::toggled, this,
+                [canvas](bool on) { canvas->setShowConnectionPoints(on); });
+    }
+}
+
+void MainWindow::syncConnectorRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("connector"))
+        return;
+    const Doc::Connector o = m_canvas->connectorOptions();
+    m_syncingRow = true;
+    for (Doc::ConnKind kind : {Doc::ConnKind::Straight, Doc::ConnKind::RightAngle,
+                               Doc::ConnKind::Curved}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Connector Type"), Doc::connKindName(kind))))
+            b->setChecked(kind == o.kind);
+    }
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Route around objects"))))
+        tgl->setChecked(o.routeAround);
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Jump style")))) {
+        refill(drop,
+               {Doc::jumpStyleName(Doc::JumpStyle::None), Doc::jumpStyleName(Doc::JumpStyle::Arc),
+                Doc::jumpStyleName(Doc::JumpStyle::Gap),
+                Doc::jumpStyleName(Doc::JumpStyle::Square)},
+               int(o.jump));
+    }
+    setSpin(bar, "Corner radius", o.cornerRadius, QStringLiteral("px"));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Start cap"))))
+        refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.startCap)));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("End cap"))))
+        refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.endCap)));
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
+        const QVector<qreal> dash = m_canvas->strokeStyle().dash;
+        const int at = dash.isEmpty() ? 0 : (dash.value(0) > 2 ? 1 : 2);
+        refill(drop, {tr("Solid"), tr("Dash"), tr("Double")}, at);
+    }
+    if (auto *tgl = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Show connection points"))))
+        tgl->setChecked(m_canvas->showConnectionPoints());
+    m_syncingRow = false;
+}
 
 void MainWindow::wireBlendRow()
 {
@@ -4548,18 +6442,18 @@ const QVector<QPair<QString, Doc::Warp::Kind>> &warpKindChoices()
 void MainWindow::warpSelection(Doc::Warp::Kind kind)
 {
     if (m_editor->selection().isEmpty()) {
-        setHint(tr("Warp — select a shape or a text object first"));
+        setHint(tr("Warp — select an object first"));
         return;
     }
     const int took = m_editor->setWarpKind(kind);
     if (!took) {
-        // Nothing took it, and the two reasons are different: a group or a
-        // picture cannot be warped at all, and a reset with no warp on had
-        // nothing to undo.
+        // Nothing took it. Every type can be warped since FORMATS §§29.10 and
+        // 29.11, so what is left is an object with no inside to map — a locked
+        // one, or a zero-width one — and a reset with no warp on it to undo.
         setHint(kind == Doc::Warp::None
                         ? tr("Reset Warp — nothing selected is warped")
-                        : tr("Warp — this build warps shapes and text; a group or a picture "
-                             "cannot take one"));
+                        : tr("Warp — nothing selected has an area to map; a locked or "
+                             "zero-sized object cannot take one"));
         return;
     }
     QString name = tr("Reset Warp");
@@ -4646,7 +6540,9 @@ void MainWindow::wireWarpRow()
             setHint(baked ? tr("Convert Warp to Curves — %1 object(s) baked; the warp is now "
                                "the outline")
                                     .arg(baked)
-                          : tr("Convert Warp to Curves — select a warped object first"));
+                          : tr("Convert Warp to Curves — select a warped shape or text "
+                               "object; a group and a picture have no single outline to "
+                               "become curves"));
         });
     }
 }
@@ -4943,6 +6839,80 @@ bool MainWindow::exportSpriteSheet(const QString &path, qreal scale, int columns
                     .arg(r.frameSize.height())
                     .arg(QFileInfo(r.files.last()).fileName()));
     return true;
+}
+
+bool MainWindow::exportVideo(const QString &path, const QString &preset, qreal scale, int fps)
+{
+    AnimExport::Options o;
+    o.scale = scale;
+    o.fps = fps;
+    o.preset = preset;
+    const AnimExport::Result r = AnimExport::video(path, m_editor->doc(), o);
+    if (!r.ok) {
+        QMessageBox::critical(this, tr("Could not export"), r.error);
+        setHint(tr("Video — %1").arg(r.error));
+        return false;
+    }
+    setHint(tr("Exported %1 — %2 frames at %3 fps, %4 × %5%6")
+                    .arg(QFileInfo(path).fileName())
+                    .arg(r.frames)
+                    .arg(fps)
+                    .arg(r.frameSize.width())
+                    .arg(r.frameSize.height())
+                    .arg(r.warnings.isEmpty()
+                                 ? QString()
+                                 : QStringLiteral(" — ") + r.warnings.join(QStringLiteral("; "))));
+    return true;
+}
+
+bool MainWindow::openVideoExport()
+{
+    // Asked before the dialog opens: a preset list and a frame rate are not
+    // worth choosing when there is nothing to encode with, and the honest
+    // answer is one message rather than a dialog that fails on OK.
+    if (AnimExport::encoder().isEmpty()) {
+        const QString why = tr("Video export needs ffmpeg, and this build cannot find one. "
+                               "Install ffmpeg, or set GRAPHICARTIST_FFMPEG to it, or export "
+                               "an Image Sequence and encode that.");
+        QMessageBox::information(this, tr("Export Video"), why);
+        setHint(tr("Video — %1").arg(why));
+        return false;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Export Video"));
+    auto *form = new QFormLayout(&dlg);
+    auto *preset = new QComboBox(&dlg);
+    for (const AnimExport::VideoPreset &p : AnimExport::videoPresets())
+        preset->addItem(p.name);
+    auto *fps = new QSpinBox(&dlg);
+    fps->setRange(1, 60);
+    fps->setValue(25);
+    fps->setSuffix(tr(" fps"));
+    auto *scale = new QSpinBox(&dlg);
+    scale->setRange(10, 400);
+    scale->setValue(100);
+    scale->setSuffix(tr(" %"));
+    form->addRow(tr("Preset"), preset);
+    form->addRow(tr("Frame rate"), fps);
+    form->addRow(tr("Scale"), scale);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+
+    if (!studioRunner || !studioRunner(&dlg))
+        return false;
+
+    const AnimExport::VideoPreset &chosen = AnimExport::videoPreset(preset->currentText());
+    // The chooser's filter and its suggested name both come from the preset, so
+    // picking WebM and being handed "animation.mp4" cannot happen.
+    const QString path = saveChooser(
+            tr("Export Video"), QStringLiteral("animation.") + chosen.suffix,
+            QStringLiteral("%1 (*.%2)").arg(chosen.suffix.toUpper(), chosen.suffix));
+    if (path.isEmpty())
+        return false;
+    return exportVideo(path, chosen.name, scale->value() / 100.0, fps->value());
 }
 
 void MainWindow::wireCameraRow(const QString &rowTool)
@@ -6053,6 +8023,9 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("pen"), tr("Click to place points; Enter finishes, click the first point to "
                                    "close, Escape cancels.")},
         {QStringLiteral("fill"), tr("Click an object to fill it with the current colour.")},
+        {QStringLiteral("flood"),
+         tr("Click an area bounded by lines to flood it. What you get is a real closed "
+            "shape, under the ink that bounded it — Clean Curves tidies its nodes.")},
         {QStringLiteral("colour-picker"), tr("Click anywhere to pick that colour as the fill.")},
         {QStringLiteral("artistic-text"),
          tr("Click to place a line of text and type. Click existing text to edit it; Escape "
