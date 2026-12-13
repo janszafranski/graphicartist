@@ -11658,12 +11658,20 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
         f.write(json);
     };
 
-    // The menu bar's own background is `--surface-chrome`, read at the empty
-    // right-hand end of the row. Off the pixels, because the acceptance this
-    // was opened for is off the pixels of two windows and not off either
+    // The Standard icon bar's own background is `--surface-chrome`, read at the
+    // empty right-hand end of the row. Off the pixels, because the acceptance
+    // this was opened for is off the pixels of two windows and not off either
     // config file.
+    //
+    // It was the **menu bar** that was read here, and JAN-536 stopped that from
+    // being the right widget — the same move the mode case above records: the
+    // menu bar is the window's own field (`--surface-sunken`, L0) now and the
+    // icon bars are two rungs off it. A case left on the menu bar would have
+    // gone green while measuring the one surface JAN-509 did not move.
     const auto chromeInk = [this] {
-        const QImage bar = m_w->menuBar()->grab().toImage();
+        QWidget *standard = regionNamed(m_w, QStringLiteral("standardToolbar"));
+        Q_ASSERT(standard);
+        const QImage bar = standard->grab().toImage();
         const int inset = qRound(10 * bar.devicePixelRatio());
         return bar.pixelColor(bar.width() - inset, bar.height() / 2);
     };
@@ -11671,8 +11679,14 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
     // Whatever filled Qt's palette on this session, standing in for Jan's
     // kdeglobals: #1d2027 is the colour the card was opened over, and it has to
     // be what the window is *not* wearing by the end.
+    // Both roles, not just Window: `--surface-chrome` is a rung *between* the
+    // two now (JAN-536), so a case that pinned only Window would derive its
+    // expected value partly from whatever ink the ambient palette happened to
+    // carry. Black is what Qt's own default palette gives, so this pins the
+    // value this case already measured rather than changing it.
     QPalette platform = desktopWas;
     platform.setColor(QPalette::Window, QColor(QStringLiteral("#1d2027")));
+    platform.setColor(QPalette::WindowText, QColor(Qt::black));
     QApplication::setPalette(platform);
 
     // Follow desktop, through the window, so the shared mode is `auto` — the
@@ -11685,7 +11699,12 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
     // not a preamble: this build must not stop following the desktop where
     // there is no caelestia.
     QVERIFY(!SuiteTheme::applyScheme());
-    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#1d2027"));
+    // The palette's `Window` was the whole answer here before JAN-536. It is
+    // L0 now and the bars are L2, so the claim is that the rung is taken off
+    // *this* desktop's Window: 12% of the way from `#1d2027` to the black ink
+    // pinned above. If the build stopped following the desktop the value would
+    // not be derived from `#1d2027` at all, which is what this case is for.
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#1a1c22"));
     QTRY_VERIFY(near(chromeInk(), tone("surface-chrome")));
     const QColor wasPaintedIn = chromeInk();
 
@@ -11712,16 +11731,19 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
     QCOMPARE(fromTheirFile.color(QPalette::Disabled, QPalette::WindowText).name(),
              theirs.color(QPalette::Disabled, QPalette::WindowText).name());
 
-    // And the window is painted in it. `#0d0d0d` is what `surface-chrome`
-    // resolves to in DRAWmaster on the same scheme, which is the whole of the
+    // And the window is painted in it. `#0d0d0d` is mocha's `surfaceContainer`
+    // — the palette's `Window`, and what `surface-chrome` resolved to in both
+    // builds before JAN-536. The rung is what the two now share: 12% of the way
+    // from `#0d0d0d` to mocha's `onSurface` `#e5e1e7`, the same value and the
+    // same arithmetic the mode case above records. That is the whole of the
     // card: one answer for "Follow desktop" across the collection.
-    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#0d0d0d"));
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#272627"));
     QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
-                 qPrintable(QStringLiteral("the menu bar is %1, not the %2 the rest of the "
+                 qPrintable(QStringLiteral("the Standard bar is %1, not the %2 the rest of the "
                                            "collection reads from the same file")
                                     .arg(chromeInk().name(), tone("surface-chrome").name())));
     QVERIFY2(!near(chromeInk(), wasPaintedIn),
-             "the menu bar is still the colour Qt's own palette gave, so the check above "
+             "the Standard bar is still the colour Qt's own palette gave, so the check above "
              "proved nothing");
     // §3.10 still answers from the baked dark set, picked by the scheme's own
     // Window lightness and not by its name.
@@ -11734,10 +11756,14 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
     // sometimes waits forever on a filesystem that does not report.
     writeScheme(aLightWallpapersScheme());
     m_w->suiteScheme()->check();
-    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#fbebe1"));
+    // The light scheme's own rung: 12% from its `surfaceContainer` `#fbebe1`
+    // toward its `onSurface` `#221a14`. A step toward the ink is a step *darker*
+    // on this polarity, which is why the ladder is written toward the ink and
+    // not toward "darker" — one function answers for both schemes.
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#e1d2c8"));
     QVERIFY(!Tokens::desktopIsDark());
     QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
-                 qPrintable(QStringLiteral("the menu bar is %1: it did not follow the new "
+                 qPrintable(QStringLiteral("the Standard bar is %1: it did not follow the new "
                                            "wallpaper")
                                     .arg(chromeInk().name())));
 
@@ -11747,7 +11773,7 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
     writeScheme(QByteArrayLiteral("{not json"));
     m_w->suiteScheme()->check();
     QTest::qWait(20);
-    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#fbebe1"));
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#e1d2c8"));
 
     // A fixed Light or Dark is still fixed: the palette is what Qt paints the
     // rest of the window with, so it keeps following the desktop, but the
