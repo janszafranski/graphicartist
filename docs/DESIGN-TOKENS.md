@@ -41,20 +41,21 @@ document must agree — if you change one, change the other in the same commit.
 
 All metric tokens are authored at **100% scale (1 CSS px = 1 device px)**.
 
-| Scale | Multiplier | Icon raster | Hairline border | Notes |
-| --- | --- | --- | --- | --- |
-| 100% | 1.00 | 20px | 1px | reference |
-| 125% | 1.25 | 25px | 1px | metrics rounded to nearest even px |
-| 150% | 1.50 | 30px | 2px | |
-| 175% | 1.75 | 35px | 2px | |
-| 200% | 2.00 | 40px | 2px | |
+| Scale | Multiplier | Icon raster | raster ÷ 16 | Strokes on pixel edges | Hairline border | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100% | 1.00 | 20px | 1.25 | neither edge | 1px | reference |
+| 125% | 1.25 | 25px | 1.5625 | neither edge | 1px | metrics rounded to nearest even px |
+| 150% | 1.50 | 30px | 1.875 | neither edge | 2px | |
+| 175% | 1.75 | 35px | 2.1875 | neither edge | 2px | |
+| 200% | 2.00 | 40px | 2.5 | one edge of two | 2px | |
 
 Rules:
 
 - **Icons are SVG on a 16px grid** (`assets/icons/`), authored so every stroke
-  sits on a half-integer coordinate with `stroke-width: 1`. At any integer or
-  1.25/1.5 scale factor the strokes still land on pixel boundaries. See
-  `docs/ICONS.md`.
+  sits on a half-integer coordinate with `stroke-width: 1`. The strokes land on
+  pixel boundaries only at a raster that is a **whole multiple of 16** — see
+  the arithmetic below the table, which is not what this bullet claimed until
+  JAN-500. `docs/ICONS.md`.
 - **Never scale a border.** Borders are drawn with the `--hairline` token, which
   resolves to `1px` below 150% and `2px` at and above it. A 1.5× scaled 1px
   border is the single most common source of blurry desktop chrome.
@@ -76,16 +77,57 @@ Rules:
   for the opposite until JAN-480 and no longer does.
 
 The raster column is **what `px("icon")` produces**, not a set of blessed
-sizes, and since JAN-480 moved `--icon` from 16 to 20 only 100% and 200% land
-on a clean multiple of the 16px grid above (1.25× and 2.5×); 125%, 150% and
-175% render the grid at 1.5625×, 1.875× and 2.1875×, where a half-integer
-stroke coordinate no longer falls on a pixel boundary. That is a crispness cost
-at the three intermediate scales and it is accepted here rather than hidden:
-the 20px box is the readability decision Jan asked for and the one PAGEdesigner
-settled on, and the fix for the raster is to round the *rendered* size to the
-nearest multiple of 4 inside `Icons::pixmap` — 20 / 24 / 28 / 32 / 40, every
-one of them clean — which is a change to the icon renderer and not to this
-table.
+sizes. Which of those rasters is crisp follows from one piece of arithmetic,
+and it is worth writing out because two earlier versions of this section got it
+wrong in a way that looked right.
+
+A `stroke-width: 1` path centred on `x.5` in a 16px viewBox, drawn at size S,
+is scaled by `k = S / 16`. Its centre lands at `k·(x + 0.5)` and it is `k`
+wide, so it covers `[k·x, k·(x+1)]` device pixels. Both of those edges are
+whole pixels only when **`k` is an integer** — that is, only when the raster is
+a whole multiple of 16. At a half-integer `k` (a raster that is an odd multiple
+of 8) one edge lands and the other does not. Anywhere else neither does, and
+the stroke is spread over two or three translucent pixels instead of covering
+one.
+
+So the grid is kept at 16, 32 and 48 and nowhere else, which the table above
+now says. Measured as the share of an icon's ink that comes out fully opaque,
+`std-save` is 97% solid at a 32px raster against 37% at 30 and 40% at 35 — and
+**6% at 20**, against 74% at 16. The default scale is the worst row in the
+table: JAN-480 moving `--icon` from 16 to 20 did not cost three scales Jan
+might never pick, it cost the one he runs. `--icon-sm` kept its 16 and so still
+starts on the grid — it rasters 16 / 20 / 24 / 28 / 32, on the grid at 100% and
+200% and off it in between, which is as well as continuous scaling off a fixed
+grid can do.
+
+Two fixes do **not** work, and are written down here because both are
+plausible:
+
+- **Rounding the raster to the nearest multiple of 4** (20 / 24 / 28 / 32 / 40)
+  was the fix this section prescribed until JAN-500. Multiples of 4 are not
+  multiples of 16: of those five only 32 is on the grid, 24 and 40 land one
+  edge of two, and 20 is the softest raster in the whole range. It buys one
+  scale out of five and costs a 1–3px smaller glyph at the other four.
+- **Rounding region-metric style, to the nearest even integer**, is the same
+  mistake with a smaller step.
+
+What would work, at a cost worth deciding rather than assuming: rounding the
+raster down to a multiple of **8** (16 / 24 / 24 / 32 / 40, all with at most
+one soft edge and two of them with none), which makes the glyph up to 6px
+smaller than its box at 150% and shrinks the 100% icon back to 16px; or
+re-authoring the set on a grid that matches the box, which is one change to
+`tools/build-icons.mjs` (`docs/ICONS.md` §1) and puts 100% and 200% back on the
+grid while leaving the three intermediate scales where they already are. Both
+change how the chrome looks, so neither is taken here. `Icons::pixmap`
+rasterises at the size it is asked for, the box is `px("icon")`, and
+`aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt` in `tst_engine` holds the
+measurement so the multiple-of-4 idea cannot come back as a silent no-op.
+
+Jan's answer on JAN-500 was to **leave it**: nothing here is a regression from
+what is on his machine today, and re-authoring 268 glyphs is a second visual
+change that wants his eyes on a contact sheet rather than a landing alongside a
+chrome pass. So the numbers above are the state of the thing, not a to-do; the
+re-grid is carried as its own card.
 
 ---
 
