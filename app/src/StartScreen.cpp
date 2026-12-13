@@ -15,6 +15,11 @@
 
 namespace {
 
+/** Air between the welcome surface and the edge of the window it sits in, so
+ *  that on a window barely big enough for it the surface is still read as
+ *  something *on* the window rather than as the window's new contents. */
+constexpr int kPlaceMargin = 16;
+
 /** The banner, scaled to the dialog's width. The artwork is 1200 × 320, which
  *  is wider than any sensible dialog, so it is scaled rather than shown at
  *  size — and its height follows from its own aspect ratio rather than from a
@@ -258,6 +263,23 @@ StartScreen::StartScreen(const QStringList &recent, const QVector<Templates::Ent
     // The height is the banner plus the body, and stays resizable.
     setFixedWidth(width);
     resize(width, bannerHeight + Tokens::px(QStringLiteral("start-h")));
+}
+
+QRect StartScreen::placeCentred(const QSize &host, const QSize &want, const QSize &least)
+{
+    const QRect inside(kPlaceMargin, kPlaceMargin, qMax(0, host.width() - 2 * kPlaceMargin),
+                       qMax(0, host.height() - 2 * kPlaceMargin));
+    // What it will actually be, which is not always what it asked for: the
+    // banner fixes the width and the body has a minimum of its own, so a
+    // `want` under `least` in either direction is arithmetic about a size that
+    // can never exist — and a rectangle centred on a height it will not have is
+    // a rectangle centred on nothing.
+    const QSize asked = want.expandedTo(least);
+    const QSize fits(qMin(asked.width(), inside.width()), qMin(asked.height(), inside.height()));
+
+    const int x = qMax(inside.left(), inside.left() + (inside.width() - fits.width()) / 2);
+    const int y = qMax(inside.top(), inside.top() + (inside.height() - fits.height()) / 2);
+    return QRect(QPoint(x, y), fits);
 }
 
 bool StartScreen::showAtStartup() const

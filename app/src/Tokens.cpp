@@ -49,6 +49,44 @@ QColor mix(const QColor &a, const QColor &b, qreal t)
                             a.blueF() + (b.blueF() - a.blueF()) * t);
 }
 
+/** One tone-step, as a fraction of the way from the window to its text colour.
+ *  The same 6% PAGEdesigner's `Flat::ToneStep` uses, and deliberately the same
+ *  number: JAN-509's decisions transfer between the two builds as *rungs*, so a
+ *  rung has to mean one thing. */
+constexpr qreal kToneStep = 0.06;
+
+/** The chrome tone ladder: @a n steps off the desktop's @a window, toward its
+ *  @a ink. L0 is the window's own field; the rungs climb away from it.
+ *
+ *  Toward the ink rather than "darker", because the two are the same direction
+ *  only on a light scheme. On Jan's — dark, matugen off the wallpaper — a step
+ *  toward the ink is a step lighter, which is what makes one ladder answer for
+ *  both polarities. PAGEdesigner's `Flat::step(window, n, ink)` is this
+ *  function and the rungs below are the rungs it settled on in JAN-509:
+ *
+ *   L0  the window's own field, and the second of two rows under the canvas;
+ *   L1  panels and dock bodies;
+ *   L2  **the icon bars**, and every border drawn inside a dock or a tab strip;
+ *   L3  (unused here — `--surface-raised` takes `Base`, which the desktop
+ *       already puts *on top of* Window).
+ *
+ *  Before JAN-536 there was no ladder: `--surface-chrome` and `--surface-panel`
+ *  both took `QPalette::Window` verbatim, so a bar, the dock under it, a block
+ *  heading and the window itself all painted one value — measured `#727272` for
+ *  all four on the installed build. A rung is the whole of what tells them
+ *  apart, because spec R1 says surfaces are told apart by tone and not by a
+ *  drawn line.
+ *
+ *  The two colours are passed in rather than read off a QPalette here, so that
+ *  each row below names `QPalette::Window` in its own body: tools/check-theme.mjs
+ *  checks that a row reads the role it claims, and it checks by reading the
+ *  text of the row. A helper that hid the role would pass the eye and fail the
+ *  guard, which is the right way round. */
+QColor rung(const QColor &window, const QColor &ink, int n)
+{
+    return mix(window, ink, n * kToneStep);
+}
+
 /** One colour token's desktop resolution.
  *
  *  `role` is the QPalette role it borrows, spelled exactly as the §3.9 table
@@ -69,17 +107,37 @@ struct DesktopColour
 
 const DesktopColour kDesktop[] = {
     // --- surfaces ---------------------------------------------------------
-    {"surface-chrome", "Window", [](const QPalette &p, bool) { return p.color(QPalette::Window); }},
-    // The palette has one chrome background, so the dock bodies take it too;
-    // the border between a panel and the toolbar above it is what separated
-    // them in the baked sets anyway.
-    {"surface-panel", "Window", [](const QPalette &p, bool) { return p.color(QPalette::Window); }},
+    // The icon bars, the ruler, a block heading, and every border drawn inside
+    // a dock or a tab strip — one token, so they cannot drift apart (JAN-509's
+    // items 1 and 2 are one edit and not two). L2, the rung JAN-509 settled on
+    // after Jan looked at L3 and asked for the bars a rung back.
+    //
+    // It used to be `QPalette::Window` verbatim, and so did `--surface-panel`
+    // below: a bar, the dock under it and the window were one measured
+    // `#727272`, which is item 1's fault stated in pixels.
+    {"surface-chrome", "Window",
+     [](const QPalette &p, bool) {
+         return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 2);
+     }},
+    // The dock bodies, one rung under the bars. Far enough that the three
+    // Studio groups do not read as one scrolling field, which is what the band
+    // round each group used to be doing on its own.
+    {"surface-panel", "Window",
+     [](const QPalette &p, bool) {
+         return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 1);
+     }},
     {"surface-field", "Base", [](const QPalette &p, bool) { return p.color(QPalette::Base); }},
     // A popup is not a field, but Base is the one surface the desktop puts
     // *on top of* Window, and a flyout's 1px border does the lifting.
     {"surface-raised", "Base", [](const QPalette &p, bool) { return p.color(QPalette::Base); }},
+    // The window's own field, which is L0 exactly rather than a step off it.
+    // That is what makes the *second* of the two rows under the canvas "the
+    // window tone" in item 6's words: the first row is the status bar on the
+    // bars' grey, and two rows in one grey would be one row again.
     {"surface-sunken", "Window",
-     [](const QPalette &p, bool dark) { return step(p.color(QPalette::Window), dark, 106); }},
+     [](const QPalette &p, bool) {
+         return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 0);
+     }},
     {"surface-hover", "Window",
      [](const QPalette &p, bool) {
          return mix(p.color(QPalette::Window), p.color(QPalette::Highlight), 0.12);

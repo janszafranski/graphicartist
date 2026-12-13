@@ -15612,8 +15612,15 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     QVERIFY(!Tokens::desktopIsDark());
 
     // docs/DESIGN-TOKENS.md §3.9, entry by entry.
-    QCOMPARE(hex("surface-chrome"), QStringLiteral("#e9eaf4"));  // Window
-    QCOMPARE(hex("surface-panel"), QStringLiteral("#e9eaf4"));
+    //
+    // The three surfaces off `Window` are rungs on §3.9's tone ladder since
+    // JAN-536 — n steps of 6% from `Window` toward `WindowText` — rather than
+    // `Window` verbatim, which is what two of them used to be. `#e9eaf4` is
+    // still in the window and is still read off `Window`; it is `--surface-
+    // sunken`, the rung the ladder starts on, asserted below.
+    QCOMPARE(hex("surface-chrome"), QStringLiteral("#d5d6e1"));  // Window, L2
+    QCOMPARE(hex("surface-panel"), QStringLiteral("#dfe0ea"));   // L1
+    QCOMPARE(hex("surface-sunken"), QStringLiteral("#e9eaf4"));  // L0 — Window itself
     QCOMPARE(hex("surface-field"), QStringLiteral("#f9f9ff"));   // Base
     QCOMPARE(hex("surface-raised"), QStringLiteral("#f9f9ff"));
     QCOMPARE(hex("text"), QStringLiteral("#424753"));            // WindowText
@@ -15628,11 +15635,19 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     QCOMPARE(hex("border"), QStringLiteral("#bfc2e1"));          // Mid
     QCOMPARE(hex("border-strong"), QStringLiteral("#7c85c9"));   // Dark
 
-    // The derivations: a step away from the surface is *darker* on a light
-    // scheme, and a tinted background is the highlight mixed into the surface
-    // rather than a hex nobody chose.
+    // The derivations. The ladder climbs **toward the ink**, so on a light
+    // scheme the icon bars end up darker than the window's own field — which
+    // is Jan's *"make the icon bars darker grey"* on this polarity, and the
+    // opposite direction on his own. `followTheDesktopFollowsAChangeOfScheme`
+    // asserts the turn. (This read the other way round until JAN-536, when
+    // `--surface-sunken` was a step *away* from a `--surface-chrome` that was
+    // the window itself; now it is the window and the chrome is the step.)
     QVERIFY(Tokens::colour(QStringLiteral("surface-sunken")).lightness()
-            < Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+            > Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+    QVERIFY(Tokens::colour(QStringLiteral("surface-sunken")).lightness()
+            > Tokens::colour(QStringLiteral("surface-panel")).lightness());
+    QVERIFY(Tokens::colour(QStringLiteral("surface-panel")).lightness()
+            > Tokens::colour(QStringLiteral("surface-chrome")).lightness());
     QVERIFY(Tokens::colour(QStringLiteral("accent-press")).lightness()
             < Tokens::colour(QStringLiteral("accent")).lightness());
     const QColor wash = Tokens::colour(QStringLiteral("accent-wash"));
@@ -15728,10 +15743,15 @@ void EngineTest::followTheDesktopFollowsAChangeOfScheme()
     QVERIFY(Tokens::desktopIsDark());
     QCOMPARE(Tokens::value(QStringLiteral("theme-name")), QStringLiteral("dark"));
     QCOMPARE(hex("guide"), QStringLiteral("#ff6a60"));
-    // …and "a step away from the surface" turns round with it: sunken is
-    // lighter than the chrome on a dark scheme, not darker.
+    // …and the tone ladder turns round with it. It climbs toward the ink, and
+    // the ink is now above the window rather than below it, so the icon bars
+    // come out **lighter** than the window's own field where on the light
+    // scheme they came out darker. That is the whole reason the ladder is a mix
+    // toward `WindowText` and not a `darker()`: one rule, both polarities, and
+    // JAN-509's rungs mean the same thing in each.
     QVERIFY(Tokens::colour(QStringLiteral("surface-sunken")).lightness()
-            > Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+            < Tokens::colour(QStringLiteral("surface-chrome")).lightness());
+    QCOMPARE(hex("surface-sunken"), QStringLiteral("#20232b")); // L0 is Window itself
 
     Tokens::clearDesktopPalette();
     Tokens::setTheme(Tokens::Theme::Light);

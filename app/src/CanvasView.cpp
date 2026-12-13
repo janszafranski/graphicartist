@@ -291,11 +291,16 @@ void Ruler::paintEvent(QPaintEvent *)
             p.drawLine(QPointF(0, pos), QPointF(thickness, pos));
     }
 
-    p.setPen(QPen(Tokens::colour(QStringLiteral("border")), 1));
-    if (horizontal)
-        p.drawLine(QPointF(0, thickness - half), QPointF(length, thickness - half));
-    else
-        p.drawLine(QPointF(thickness - half, 0), QPointF(thickness - half, length));
+    // No closing line on the canvas-facing edge. It was `--border`, measured
+    // #575757 under a #727272 ruler on the installed build, and it is the
+    // darker row JAN-509's item 3 removes — the ruler is a chrome bar (item 4)
+    // and this was a line drawn on one.
+    //
+    // Nothing replaces it and nothing has to: what is under the ruler is the
+    // pasteboard, which keeps its own ink (DESIGN-TOKENS §3.10) and is nowhere
+    // near the chrome's rungs — measured #43474b against the bars' grey, a
+    // separation this line was adding nothing to. The page band above keeps
+    // `--surface-raised`; that is the one part of a ruler meant to stand out.
 }
 
 // ------------------------------------------------------------- canvasview ---

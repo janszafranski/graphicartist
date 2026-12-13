@@ -91,6 +91,30 @@ public:
      *  and is the one selected when the dialog opens. */
     static const QVector<Preset> &presets();
 
+    /** Where the welcome surface goes: the **centre** of @a host.
+     *
+     *  @a host is the size of the widget it sits in. @a want is the size it
+     *  would like and @a least the size below which it stops being usable; the
+     *  result is @a want expanded to @a least and then trimmed to the room
+     *  there is, so the rectangle handed back is one the layout can actually
+     *  produce rather than one it will overflow. A surface cannot be laid out
+     *  below its own minimum, so centring on a size it will never have is
+     *  centring on nothing.
+     *
+     *  **A window too small for the Assistant gets the top-left corner**, not a
+     *  negative coordinate. `fits` is already capped at the room inside the
+     *  margin, so the centred origin can only fall short of it when the host is
+     *  smaller than twice the margin, and there the honest answer is "as far in
+     *  as it goes".
+     *
+     *  It is a static taking two sizes because that is what makes it answerable
+     *  without a compositor: the thing this has to be right about — JAN-509's
+     *  item 8, *"put it back in the centre"* — is arithmetic, and the venue it
+     *  used to be decided in was a window manager. See
+     *  `MainWindow::showStartScreen()` for why the surface is a child of the
+     *  window rather than a dialog of its own. */
+    static QRect placeCentred(const QSize &host, const QSize &want, const QSize &least);
+
 private:
     void chooseNew();
     void chooseTemplate();
