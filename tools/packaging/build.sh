@@ -35,11 +35,23 @@ cmake -S /src/app -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release
 # compile the whole of APP_SOURCES each, so building all three is three times
 # the work for two binaries that are never packaged. `tests` asks for them,
 # and tools/package.sh --with-tests is how you ask.
+#
+# `nproc` is the default and not the rule. It is right on a build machine that
+# has nothing else to do, and wrong on Jan's desktop, where the limit is the
+# 16 GB this shares with his session and one cc1plus translation unit was
+# measured at 998 MB (JAN-376, JAN-521). A caller who has to stay inside that
+# says so with CMAKE_BUILD_PARALLEL_LEVEL, which tools/package.sh passes in;
+# `--parallel` on the command line would otherwise override the variable cmake
+# reads, so neither the capacity skill's -j2 nor its --cpus=2 could reach here.
+# nproc also still reports every host core under `--cpus`, which throttles CPU
+# and not the number of compilers resident at once (JAN-520).
 log "compile"
+JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+log "compiling at -j$JOBS"
 if [ "$WANT_TESTS" = 1 ]; then
-    cmake --build /build --parallel "$(nproc)"
+    cmake --build /build --parallel "$JOBS"
 else
-    cmake --build /build --parallel "$(nproc)" --target graphicartist
+    cmake --build /build --parallel "$JOBS" --target graphicartist
 fi
 
 # The version on the tin, checked before anything is wrapped around it: the

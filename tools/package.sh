@@ -13,6 +13,11 @@
 #   tools/package.sh --image         rebuild the toolchain image and stop
 #   tools/package.sh --out DIR       somewhere other than release/
 #
+#   CMAKE_BUILD_PARALLEL_LEVEL=2     how many compilers at once, inside the
+#                                    container. Unset means every core, which
+#                                    is right on a build machine and not on a
+#                                    desktop somebody is using.
+#
 # This is NOT install.sh. install.sh puts the build in app/build/ into
 # ~/.local for the person who compiled it, and is the right tool for a build
 # you made yourself. This makes two files you can hand to a machine that has
@@ -60,7 +65,7 @@ while [ $# -gt 0 ]; do
         --with-tests) WANT_TESTS=1 ;;
         --image) IMAGE_ONLY=1; EXPLICIT=1 ;;
         --out) shift; OUT="$(mkdir -p "${1:?--out needs a directory}" && cd "$1" && pwd)" ;;
-        -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -115,13 +120,28 @@ if [ "$WANT_APPIMAGE" = 1 ]; then TARGETS+=(appimage); fi
 BUILD_ARGS=("${TARGETS[@]}")
 if [ "$WANT_TESTS" = 1 ] && [ "${#TARGETS[@]}" -gt 0 ]; then BUILD_ARGS+=(tests); fi
 
+# A container does not inherit the caller's capacity limit, and on this machine
+# that matters: the compile happens in there, so a `-j2` the caller is holding
+# itself to stops at the `docker run`. Pass it through when it is set, and cap
+# the container's CPU to match so a throttled build is also a slow one rather
+# than eight compilers sharing two cores. Unset is unchanged — a build machine
+# with nothing else running still gets every core (JAN-376, JAN-520).
+DOCKER_CAP=()
+if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL-}" ]; then
+    DOCKER_CAP=(
+        -e "CMAKE_BUILD_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL"
+        --cpus="$CMAKE_BUILD_PARALLEL_LEVEL"
+    )
+fi
+
 if [ "${#TARGETS[@]}" -gt 0 ]; then
-    log "building: ${TARGETS[*]} — $VERSION, in $IMAGE"
+    log "building: ${TARGETS[*]} — $VERSION, in $IMAGE${CMAKE_BUILD_PARALLEL_LEVEL:+ at -j$CMAKE_BUILD_PARALLEL_LEVEL}"
     rm -f "$OUT"/graphicartist_*.deb "$OUT"/just-a-graphicartist-*.AppImage
     docker run --rm \
         -v "$SRC:/src:ro" \
         -v "$OUT:/out" \
         -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+        "${DOCKER_CAP[@]}" \
         "$IMAGE" \
         bash /src/tools/packaging/build.sh "${BUILD_ARGS[@]}"
 fi
