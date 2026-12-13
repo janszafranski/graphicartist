@@ -11343,6 +11343,28 @@ void ShellTest::theIconBarsAreTheirOwnSurfaceAndNothingDarkerIsDrawnOnThem()
              qPrintable(QStringLiteral("the rungs are out of order: %1 %2 %3")
                                 .arg(window.name(), panels.name(), bars.name())));
 
+    // --- and the two surfaces that are *not* on it (JAN-548) ---------------
+    //
+    // `--surface-field` and `--surface-raised` take `QPalette::Base`, which is
+    // not a rung — so they have to *clear* the ladder rather than ride it. On
+    // this scheme `Base` separates on its own and §3.9's lift does not fire;
+    // the assertion is still the one that matters, because the fault it guards
+    // against is a scheme handing back a `Base` that lands on a rung, and the
+    // measurement is the same either way. This is the case that names the
+    // palette if ever nothing can be made to separate.
+    for (const char *token : {"surface-field", "surface-raised"}) {
+        const QColor fill = tone(token);
+        for (const QColor &rung : {window, panels, bars}) {
+            QVERIFY2(dl(fill, rung) >= kToneMinDL,
+                     qPrintable(QStringLiteral("--%1 is %2 and a chrome rung is %3 — dL* %4 "
+                                               "apart, on a palette of %5 / %6")
+                                        .arg(QLatin1String(token), fill.name(), rung.name())
+                                        .arg(dl(fill, rung), 0, 'f', 2)
+                                        .arg(QApplication::palette().color(QPalette::Window).name(),
+                                             QApplication::palette().color(QPalette::Base).name())));
+        }
+    }
+
     QApplication::setPalette(desktopWas);
     Tokens::setTheme(themeWas);
     ModernStyle::reapply();

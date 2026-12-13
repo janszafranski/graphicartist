@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QSet>
 
+#include <cmath>
 #include <iterator>
 
 namespace {
@@ -41,12 +42,25 @@ QColor step(const QColor &c, bool dark, int percent)
 /** @a a with @a t of @a b mixed into it. The one derivation the palette cannot
  *  give us a role for: an accent-tinted *background* — a selected row, a
  *  hovered button — which is the highlight at a fraction of its strength over
- *  the surface it sits on. */
+ *  the surface it sits on.
+ *
+ *  Clamped, because a negative @a t is a real caller rather than a mistake:
+ *  `rung()` below is asked for L(-1) and L(-2) by the field lift, and those
+ *  extrapolate *past* @a a. Qt 6 does not reject an out-of-range
+ *  `fromRgbF` — it quietly builds an `ExtendedRgb` colour instead, and
+ *  `QColor::name()` on one of those renders the channel it was handed rather
+ *  than the colour a screen can show. The clamp is also what "there is no
+ *  headroom this way" looks like from inside: an already-black window asked for
+ *  one step away from its ink hands back black, the lift sees no separation,
+ *  and it tries the other direction. PAGEdesigner's `Flat.cpp` clamps in the
+ *  same place for the same reason. */
 QColor mix(const QColor &a, const QColor &b, qreal t)
 {
-    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t,
-                            a.greenF() + (b.greenF() - a.greenF()) * t,
-                            a.blueF() + (b.blueF() - a.blueF()) * t);
+    const auto channel = [t](qreal from, qreal to) {
+        return qBound(0.0, from + (to - from) * t, 1.0);
+    };
+    return QColor::fromRgbF(channel(a.redF(), b.redF()), channel(a.greenF(), b.greenF()),
+                            channel(a.blueF(), b.blueF()));
 }
 
 /** One tone-step, as a fraction of the way from the window to its text colour.
@@ -67,8 +81,8 @@ constexpr qreal kToneStep = 0.06;
  *   L0  the window's own field, and the second of two rows under the canvas;
  *   L1  panels and dock bodies;
  *   L2  **the icon bars**, and every border drawn inside a dock or a tab strip;
- *   L3  (unused here — `--surface-raised` takes `Base`, which the desktop
- *       already puts *on top of* Window).
+ *   L3+ not worn by any chrome surface, and so what `liftedClearOfTheChrome`
+ *       below reaches for when a scheme's `Base` is no use (JAN-548).
  *
  *  Before JAN-536 there was no ladder: `--surface-chrome` and `--surface-panel`
  *  both took `QPalette::Window` verbatim, so a bar, the dock under it, a block
@@ -85,6 +99,98 @@ constexpr qreal kToneStep = 0.06;
 QColor rung(const QColor &window, const QColor &ink, int n)
 {
     return mix(window, ink, n * kToneStep);
+}
+
+/** The rungs the chrome ladder actually occupies: L0, L1 and L2. */
+constexpr int kChromeRungs = 2;
+
+/** How far off the ladder the lift below will look. The same four as
+ *  PAGEdesigner's `Flat::DeskMaxSteps`: a window at either end of the range
+ *  takes two steps to clear a visible gap, and four is the whole ladder and one
+ *  more. A scheme that cannot separate inside four steps either way is a scheme
+ *  whose ink is the colour of its window. */
+constexpr int kLiftMaxSteps = 4;
+
+/** CIE L* of @a c: 0 for black, 100 for white.
+ *
+ *  A separation between two surfaces is stated in L* and not in sRGB channels,
+ *  because sRGB is not linear in lightness and the ends of the range are where
+ *  that stops being a detail: 13/255 off black is dL* 3.6 and the same 13/255
+ *  off white is dL* 0.5. "`Base` is seven levels off `Window`, that will do"
+ *  is therefore a sentence with no fixed meaning, which is half of why
+ *  JAN-548's fault could sit in a green suite. */
+qreal lstar(const QColor &c)
+{
+    const auto linear = [](qreal channel) {
+        return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
+    };
+    const qreal y = 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF())
+            + 0.0722 * linear(c.blueF());
+    return y > 0.008856 ? 116.0 * std::cbrt(y) - 16.0 : 903.3 * y;
+}
+
+/** How far apart @a a and @a b are in CIE L*. See `lstar`. */
+qreal dl(const QColor &a, const QColor &b)
+{
+    return std::fabs(lstar(a) - lstar(b));
+}
+
+/** Where a step across a large flat chrome field stops being visible.
+ *  PAGEdesigner's `Flat::ToneMinDL`, and the same number for the same reason as
+ *  `kToneStep` is the same 6%: the floor has to mean one thing in both builds.
+ *  tst_shell.cpp measures the installed window against its own copy of it. */
+constexpr qreal kToneMinDL = 2.0;
+
+/** @a candidate if it is a tone of its own against every chrome rung, and the
+ *  nearest rung that is when it is not.
+ *
+ *  This is JAN-548, and it is PAGEdesigner's JAN-461 decision ported to this
+ *  build's ladder. Since JAN-536 no control is outlined at rest, so a field's
+ *  *fill* is the whole of what tells a text box from the panel it sits in — and
+ *  a colour scheme is free to hand back a `Base` equal to its `Window`. Some do.
+ *  When that happens every line edit, combo, spin box, menu, tooltip and flyout
+ *  in the window paints within a whisker of the surface behind it, and until
+ *  the outlines came off the outline was what hid it.
+ *
+ *  Against **every** rung and not just the window's, which is the one place this
+ *  differs from PAGEdesigner's version. There the chrome is L0 and the panels
+ *  L1, so two rungs are the whole ladder a field can sit on; here the bars are
+ *  L2 (§3.9, JAN-536's note on L2-and-not-L3), and a spin box sits in a bar as
+ *  readily as a line edit sits on a panel. A menu is the same test from the
+ *  other side: it opens *over* whichever of the three happens to be under it,
+ *  so the set it has to clear is all of them.
+ *
+ *  One step **away from the ink** first. That is the direction both baked sets
+ *  already take — `--surface-field` is `--grey-000` in §3.3 and `--grey-900` in
+ *  §3.4, lighter and darker than their own panels respectively — and the other
+ *  direction second, for a palette with no headroom that way, which is the same
+ *  two-pass shape `Flat::deskColour` uses. Note that away-from-the-ink's first
+ *  candidate is L(-1) while toward-the-ink's is L(3): L1 and L2 are chrome
+ *  rungs, so they fail their own test by construction. */
+QColor liftedClearOfTheChrome(const QPalette &p, const QColor &candidate)
+{
+    const QColor window = p.color(QPalette::Window);
+    const QColor ink = p.color(QPalette::WindowText);
+
+    const auto separates = [&](const QColor &c) {
+        for (int n = 0; n <= kChromeRungs; ++n)
+            if (dl(c, rung(window, ink, n)) < kToneMinDL)
+                return false;
+        return true;
+    };
+
+    if (separates(candidate))
+        return candidate;
+    for (const int sign : {-1, 1})
+        for (int n = 1; n <= kLiftMaxSteps; ++n)
+            if (const QColor lifted = rung(window, ink, sign * n); separates(lifted))
+                return lifted;
+
+    // No room in either direction: a scheme whose ink is the colour of its
+    // window has no fourth surface to give. Hand the candidate back rather than
+    // an arbitrary rung — it is at least the role the desktop nominated — and
+    // let tst_shell's ladder case name the palette.
+    return candidate;
 }
 
 /** One colour token's desktop resolution.
@@ -126,10 +232,24 @@ const DesktopColour kDesktop[] = {
      [](const QPalette &p, bool) {
          return rung(p.color(QPalette::Window), p.color(QPalette::WindowText), 1);
      }},
-    {"surface-field", "Base", [](const QPalette &p, bool) { return p.color(QPalette::Base); }},
+    // Base, but only while Base is a tone of its own against the ladder — see
+    // `liftedClearOfTheChrome` above for why (JAN-548). The role is unchanged
+    // and so is the answer on a scheme that separates; what the lift removes is
+    // a scheme's freedom to put a text box in the exact colour of the panel
+    // under it.
+    {"surface-field", "Base",
+     [](const QPalette &p, bool) {
+         return liftedClearOfTheChrome(p, p.color(QPalette::Base));
+     }},
     // A popup is not a field, but Base is the one surface the desktop puts
-    // *on top of* Window, and a flyout's 1px border does the lifting.
-    {"surface-raised", "Base", [](const QPalette &p, bool) { return p.color(QPalette::Base); }},
+    // *on top of* Window. Through the same lift, because a menu over a bar is
+    // the fault in its most visible form: a flyout's 1px border was doing the
+    // lifting on its own, and a border is the thing spec R1 says a surface is
+    // *not* told apart by.
+    {"surface-raised", "Base",
+     [](const QPalette &p, bool) {
+         return liftedClearOfTheChrome(p, p.color(QPalette::Base));
+     }},
     // The window's own field, which is L0 exactly rather than a step off it.
     // That is what makes the *second* of the two rows under the canvas "the
     // window tone" in item 6's words: the first row is the status bar on the

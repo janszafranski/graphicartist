@@ -276,8 +276,8 @@ in a diff, so they are held as a check rather than as a memory.
 | --- | --- | --- |
 | `--surface-chrome` | `Window` | **L2** on the tone ladder below — the icon bars, the ruler, a block heading, and every border drawn inside a dock or a tab strip |
 | `--surface-panel` | `Window` | **L1** — panels and dock bodies, one rung under the bars |
-| `--surface-field` | `Base` | as it comes |
-| `--surface-raised` | `Base` | a popup is not a field, but `Base` is the one surface the desktop puts *on top of* `Window`; the flyout's 1px border does the lifting |
+| `--surface-field` | `Base` | as it comes **while it is a tone of its own against every rung of the ladder below** — the nearest rung that is, when it is not (JAN-548) |
+| `--surface-raised` | `Base` | a popup is not a field, but `Base` is the one surface the desktop puts *on top of* `Window`; through the same lift as `--surface-field`, because a menu opens *over* the chrome |
 | `--surface-sunken` | `Window` | **L0** — the window's own field, exactly |
 | `--surface-hover` | `Window` | 12% of `Highlight` mixed in |
 | `--surface-active` | `Window` | 22% of `Highlight` mixed in |
@@ -340,6 +340,53 @@ colours.
 A border drawn *inside* a dock or a tab strip takes `--surface-chrome` itself
 rather than a `--border*` token — it is the same token as the bars, so the two
 cannot drift apart. That is JAN-509's items 1 and 2 being one edit and not two.
+
+#### A field is not on the ladder, so it has to clear it (JAN-548)
+
+`--surface-field` and `--surface-raised` are the two tokens in the table that
+read `Base`, and `Base` is the one surface the desktop puts *on top of*
+`Window` — which is why they take it rather than a rung. But a `QPalette` does
+not promise that `Base` is anywhere in particular. A colour scheme is free to
+hand back a `Base` equal to its own `Window`, or a level or two off it, and some
+do; and since JAN-509 **no control is outlined at rest**, so a field's fill is
+now the whole of what tells a text box from the panel it sits in. When the two
+coincide, every line edit, combo, spin box, menu, tooltip and flyout in the
+window paints within a whisker of the surface behind it — and until the outlines
+came off, the outline was what hid it.
+
+So `Base` is taken **when it separates** and a rung is computed when it does not:
+
+1. `Base`, if it is at least `2.0` in CIE L* from **all three** of L0, L1 and L2.
+2. Otherwise the nearest rung that is, trying **away from the ink** first — L(-1),
+   L(-2) … — which is the direction both baked sets already take, since
+   `--surface-field` is `--grey-000` in §3.3 and `--grey-900` in §3.4, lighter
+   and darker than their own panels respectively.
+3. Otherwise toward the ink — L3, L4. L1 and L2 are skipped because they *are*
+   chrome rungs and fail by construction, so this branch starts at L3, which is
+   where PAGEdesigner puts a popup outright.
+4. Otherwise `Base` after all. A scheme with no room in either direction inside
+   four steps is a scheme whose ink is the colour of its window, and there is no
+   fourth surface to be had off it; the role the desktop nominated is a better
+   answer than an arbitrary rung, and `tst_shell` names the palette.
+
+Three things about it worth keeping straight.
+
+- **`2.0` in L*, not in sRGB levels.** It is PAGEdesigner's `Flat::ToneMinDL`,
+  and it is the same number because a rung is the same thing in both builds.
+  Stating it in channels would not work: 13/255 off black is dL\* 3.6 and the
+  same 13/255 off white is dL\* 0.5, so "`Base` is seven levels off `Window`"
+  is a sentence with no fixed meaning. Jan's own scheme is exactly that case —
+  `#0d0d0d` against `#141414`, seven levels, and **dL\* 2.68**, which clears the
+  floor. It is the margin that is thin, not the separation; the point of the
+  check is that a wallpaper change cannot take it away.
+- **All three rungs, where PAGEdesigner checks two.** Its chrome is L0 and its
+  panels L1, so two rungs are the whole of what a field can sit on there. Here
+  the bars are L2, and a spin box sits in a bar as readily as a line edit sits
+  on a panel. A popup is the same test from the other side: it opens over
+  whichever of the three is under it.
+- **The role does not change.** Both rows still read `QPalette::Base` and the
+  table above still says `Base`; `tools/check-theme.mjs` holds the two tables
+  against each other and would fail if one moved without the other.
 
 **The menu bar is L0 and not L2**, and that is load-bearing rather than a
 detail. A menu bar that moves a rung with the icon bars leaves nothing told
