@@ -81,6 +81,8 @@
 #include <QTest>
 #include <QUndoStack>
 
+#include <cmath>
+
 using namespace Doc;
 
 namespace {
@@ -630,6 +632,7 @@ private slots:
     void anOverlayIsAimedAndKeptAndCropsWhatIsPrinted();
     void aRegionIsNamedAndBecomesAFillThatSurvivesTheSave();
     void followTheDesktopTakesItsChromeFromThePalette();
+    void followTheDesktopLiftsAFieldOffASchemeWhoseBaseIsTheWindow();
     void followTheDesktopFollowsAChangeOfScheme();
     void aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames();
     void cullingChangesWhatIsPaintedAndNotWhatIsDrawn();
@@ -15867,6 +15870,55 @@ QString hex(const char *token)
     return Tokens::colour(QLatin1String(token)).name();
 }
 
+/** CIE L* of a colour: 0 for black, 100 for white.
+ *
+ *  Measured here rather than borrowed from Tokens.cpp on purpose: the thing
+ *  under test resolves tokens with its own copy of this, and a guard that
+ *  shares arithmetic with what it guards cannot catch the arithmetic being
+ *  wrong. tst_shell.cpp keeps a third copy for the installed window.
+ *
+ *  L* and not sRGB channels, because sRGB is not linear in lightness and the
+ *  ends of the range are where that stops being a detail: 13/255 off black is
+ *  dL* 3.6 and the same 13/255 off white is dL* 0.5. */
+double lstar(const QColor &c)
+{
+    const auto linear = [](int channel) {
+        const double v = channel / 255.0;
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    const double y = 0.2126 * linear(c.red()) + 0.7152 * linear(c.green())
+            + 0.0722 * linear(c.blue());
+    return y > 0.008856 ? 116.0 * std::cbrt(y) - 16.0 : 903.3 * y;
+}
+
+double dl(const QColor &a, const QColor &b)
+{
+    return std::fabs(lstar(a) - lstar(b));
+}
+
+/** docs/DESIGN-TOKENS.md §3.9's floor: where a step across a large flat chrome
+ *  field stops being visible. PAGEdesigner's `Flat::ToneMinDL`. */
+constexpr double kToneMinDL = 2.0;
+
+/** How far a token sits from each of §3.9's three chrome rungs, as a sentence
+ *  a failure can print. */
+QString againstTheLadder(const char *token)
+{
+    const QColor c = Tokens::colour(QLatin1String(token));
+    return QStringLiteral("--%1 is %2: dL* %3 off the window, %4 off a panel, %5 off a bar")
+            .arg(QLatin1String(token), c.name())
+            .arg(dl(c, Tokens::colour(QStringLiteral("surface-sunken"))), 0, 'f', 2)
+            .arg(dl(c, Tokens::colour(QStringLiteral("surface-panel"))), 0, 'f', 2)
+            .arg(dl(c, Tokens::colour(QStringLiteral("surface-chrome"))), 0, 'f', 2);
+}
+
+/** @a p with its `Base` set to @a base, and nothing else touched. */
+QPalette withBase(QPalette p, const char *base)
+{
+    p.setColor(QPalette::Base, QColor(QLatin1String(base)));
+    return p;
+}
+
 } // namespace
 
 // JAN-176: "Follow the desktop" was in Preferences, was the default, and did
@@ -15897,8 +15949,19 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     QCOMPARE(hex("surface-chrome"), QStringLiteral("#d5d6e1"));  // Window, L2
     QCOMPARE(hex("surface-panel"), QStringLiteral("#dfe0ea"));   // L1
     QCOMPARE(hex("surface-sunken"), QStringLiteral("#e9eaf4"));  // L0 — Window itself
+    // Base, and still Base: MaterialYouLight's `#f9f9ff` is dL* 5.19 off the
+    // window, 8.71 off a panel and 12.23 off a bar, so JAN-548's lift has
+    // nothing to do here and does nothing. These two literals are the claim
+    // that it is a *conditional* and not a replacement.
     QCOMPARE(hex("surface-field"), QStringLiteral("#f9f9ff"));   // Base
     QCOMPARE(hex("surface-raised"), QStringLiteral("#f9f9ff"));
+    for (const char *token : {"surface-field", "surface-raised"}) {
+        const QColor c = Tokens::colour(QLatin1String(token));
+        for (const char *rung : {"surface-sunken", "surface-panel", "surface-chrome"}) {
+            QVERIFY2(dl(c, Tokens::colour(QLatin1String(rung))) >= kToneMinDL,
+                     qPrintable(againstTheLadder(token)));
+        }
+    }
     QCOMPARE(hex("text"), QStringLiteral("#424753"));            // WindowText
     QCOMPARE(hex("text-muted"), QStringLiteral("#6f7482"));      // PlaceholderText
     QCOMPARE(hex("icon-base"), QStringLiteral("#6f7482"));
@@ -15965,6 +16028,108 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     // says so, rather than refusing to start.
     QCOMPARE(Tokens::themeFromName(QStringLiteral("midnight"), &unknown), Tokens::Theme::Desktop);
     QVERIFY(unknown);
+
+    Tokens::clearDesktopPalette();
+    Tokens::setTheme(Tokens::Theme::Light);
+}
+
+// JAN-548, which is PAGEdesigner's JAN-461 on this build's ladder. The case
+// above says what happens on a scheme whose `Base` is well clear of its
+// `Window`; this one says what happens on one whose `Base` is not, which is a
+// thing a `QPalette` is entirely free to be and which some schemes are.
+//
+// It matters here more than it would have before JAN-536, in two ways that pull
+// together. No control is outlined at rest any more, so a field's *fill* is the
+// whole of what tells a text box from the panel it sits in; and the chrome is
+// now a tone ladder off `Window` while the two `Base` tokens are not on it at
+// all, so a flat `Base` no longer merely makes a field invisible against its
+// panel — it can put it a step the *wrong* way off the bar it sits in.
+//
+// Three palettes, because the resolution has three outcomes and a test that
+// only covered the first would pass on a one-line implementation.
+void EngineTest::followTheDesktopLiftsAFieldOffASchemeWhoseBaseIsTheWindow()
+{
+    QString error;
+    QVERIFY2(Tokens::load(&error), qPrintable(error));
+    Tokens::setTheme(Tokens::Theme::Desktop);
+
+    const auto ladderIsSeparated = [](const char *token) {
+        const QColor c = Tokens::colour(QLatin1String(token));
+        for (const char *rung : {"surface-sunken", "surface-panel", "surface-chrome"}) {
+            if (dl(c, Tokens::colour(QLatin1String(rung))) < kToneMinDL)
+                return false;
+        }
+        return true;
+    };
+
+    // --- 1. away from the ink -----------------------------------------------
+    //
+    // Jan's own scheme with one colour moved and nothing else: `Base` set equal
+    // to `Window`. Before this card both `Base` tokens resolved to `#e9eaf4` —
+    // the window's own rung — so a line edit, a combo, a menu and a tooltip all
+    // painted the exact colour of `--surface-sunken` and a *lighter* colour
+    // than the panel or the bar they sat on.
+    //
+    // L(-1) and not L(1): one step **away from the ink** is the direction both
+    // baked sets already take (§3.3's `--surface-field` is `--grey-000` and
+    // §3.4's is `--grey-900`), and L1 is a chrome rung anyway — it is
+    // `--surface-panel`, so it could not possibly separate from itself.
+    Tokens::setDesktopPalette(withBase(materialYouLight(), "#e9eaf4"));
+    QCOMPARE(hex("surface-sunken"), QStringLiteral("#e9eaf4"));  // L0, untouched
+    QCOMPARE(hex("surface-field"), QStringLiteral("#f3f4fe"));   // L(-1)
+    QCOMPARE(hex("surface-raised"), QStringLiteral("#f3f4fe"));  // the same lift
+    QVERIFY2(ladderIsSeparated("surface-field"), qPrintable(againstTheLadder("surface-field")));
+    QVERIFY2(ladderIsSeparated("surface-raised"), qPrintable(againstTheLadder("surface-raised")));
+    // And on the far side of the window from the chrome, not in among it: the
+    // ladder climbs toward the ink, so on a light scheme a field is the
+    // lightest surface in the window. That is the relationship §3.3 has.
+    QVERIFY2(lstar(Tokens::colour(QStringLiteral("surface-field")))
+                     > lstar(Tokens::colour(QStringLiteral("surface-sunken"))),
+             qPrintable(againstTheLadder("surface-field")));
+
+    // `Base` does not have to *equal* `Window` to be no use, and this is the
+    // sub-case that needs all three rungs rather than PAGEdesigner's two. A
+    // `Base` of `#e2e3ed` is dL* 2.46 off the window — it clears the floor
+    // there — and dL* **1.06** off `--surface-panel`, so it lands on the dock
+    // bodies instead. A check against the window alone would take it.
+    Tokens::setDesktopPalette(withBase(materialYouLight(), "#e2e3ed"));
+    QCOMPARE(hex("surface-field"), QStringLiteral("#f3f4fe"));
+    QVERIFY2(ladderIsSeparated("surface-field"), qPrintable(againstTheLadder("surface-field")));
+
+    // --- 2. and toward it, when there is no room the other way --------------
+    //
+    // A pure-white window has nowhere lighter to go: L(-1) and L(-2) both clamp
+    // back to `#ffffff`, which is the window itself. So the second pass runs
+    // and takes the first rung on the other side that is not already chrome —
+    // L3, which is where PAGEdesigner puts a popup outright.
+    QPalette white;
+    white.setColor(QPalette::Window, QColor(QStringLiteral("#ffffff")));
+    white.setColor(QPalette::WindowText, QColor(QStringLiteral("#000000")));
+    white.setColor(QPalette::Base, QColor(QStringLiteral("#ffffff")));
+    Tokens::setDesktopPalette(white);
+    QCOMPARE(hex("surface-sunken"), QStringLiteral("#ffffff"));  // L0
+    QCOMPARE(hex("surface-panel"), QStringLiteral("#f0f0f0"));   // L1
+    QCOMPARE(hex("surface-chrome"), QStringLiteral("#e0e0e0"));  // L2
+    QCOMPARE(hex("surface-field"), QStringLiteral("#d1d1d1"));   // L3
+    QVERIFY2(ladderIsSeparated("surface-field"), qPrintable(againstTheLadder("surface-field")));
+
+    // --- 3. a scheme with no fourth surface in it ---------------------------
+    //
+    // Ink the colour of the window: every rung is `#808080`, the whole ladder
+    // has collapsed, and there is no separation to be had in either direction
+    // inside four steps. `Base` comes back unchanged rather than an arbitrary
+    // rung — it is at least the role the desktop nominated — and this is an
+    // assertion that the lift *terminates* on such a palette instead of
+    // running off the end of the ladder or handing back something out of
+    // gamut. A window like this has worse problems than its fields.
+    QPalette flat;
+    flat.setColor(QPalette::Window, QColor(QStringLiteral("#808080")));
+    flat.setColor(QPalette::WindowText, QColor(QStringLiteral("#828282")));
+    flat.setColor(QPalette::Base, QColor(QStringLiteral("#808080")));
+    Tokens::setDesktopPalette(flat);
+    QCOMPARE(hex("surface-field"), QStringLiteral("#808080"));
+    QCOMPARE(hex("surface-raised"), QStringLiteral("#808080"));
+    QVERIFY(!ladderIsSeparated("surface-field"));
 
     Tokens::clearDesktopPalette();
     Tokens::setTheme(Tokens::Theme::Light);
