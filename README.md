@@ -163,6 +163,10 @@ interchange.
 - `docs/CLEAN-ROOM.md` — the rules every contributor follows. Read first.
 - `docs/STACK.md` — why the app is native Qt and not a web application.
 - `docs/FEATURE-PARITY.md` — the full parity checklist we are building against.
+- `docs/PYTHON-GAP-AUDIT.md` — the other direction: what the Python `apps/draw`
+  build could do that this one cannot, measured from its menu tree. Parity
+  counts forwards from X8; this counts backwards from what Jan had before
+  `install.sh --replace-draw` took the menu name.
 - `docs/UI-SPEC.md` — what the app looks like, region by region and control by
   control, including the context-toolbar contents for every tool.
 - `docs/DESIGN-TOKENS.md` — colour, type, spacing and metric tokens, light and
