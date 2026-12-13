@@ -491,6 +491,7 @@ private slots:
     void theIconBarsAreTheirOwnSurfaceAndNothingDarkerIsDrawnOnThem();
     void theWelcomeSurfaceIsAChildOfTheWindowAndOpensInItsMiddle();
     void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
+    void followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
@@ -578,6 +579,13 @@ void ShellTest::initTestCase()
     // that was checking something else.
     qputenv("GRAPHICARTIST_SUITE_THEME_FILE",
             m_sandbox.filePath(QStringLiteral("justapps/theme.json")).toUtf8());
+    // The desktop's own scheme file, pointed at a path that does not exist, for
+    // the other half of that reason (JAN-311): the window follows this file
+    // too, so on Jan's machine matugen rewriting it part way through the run
+    // would repaint the window under a case that was measuring something else.
+    // Absent is the state every machine without caelestia is in, and the one
+    // every case here but `followDesktopIs...` is written for.
+    qputenv("JUSTA_SCHEME_FILE", m_sandbox.filePath(QStringLiteral("caelestia.json")).toUtf8());
     Prefs::setCurrent(Prefs::Settings());
 
     QString error;
@@ -11596,6 +11604,218 @@ void ShellTest::theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections()
     else
         SuiteTheme::write(sharedWas);
     m_w->suiteTheme()->check();
+    m_w->applyPreferences(before);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+}
+
+namespace {
+
+/** Jan's desktop as caelestia actually writes it, trimmed to the roles §3.9's
+ *  table reads: the `colours` spelling, and no leading `#` on a value. These
+ *  are the bytes `~/.local/state/caelestia/scheme.json` had on 2026-12-04, so
+ *  `catppuccinMocha()` above is what this file has to come out as. */
+QByteArray jansSchemeAsCaelestiaWritesIt()
+{
+    return QByteArrayLiteral(R"({"name": "catppuccin", "flavour": "mocha", "mode": "dark",
+        "colours": {
+            "background": "000000", "onBackground": "e5e1e7",
+            "surface": "000000", "surfaceBright": "1a1a1a",
+            "surfaceContainerLow": "0a0a0a", "surfaceContainer": "0d0d0d",
+            "surfaceContainerHigh": "141414", "surfaceContainerHighest": "1c1c1c",
+            "onSurface": "e5e1e7", "onSurfaceVariant": "c8c5d1",
+            "outline": "918f9a", "outlineVariant": "47464f", "shadow": "000000",
+            "primary": "c2c1ff", "onPrimary": "2a2a60",
+            "secondary": "c6c4e0", "tertiary": "f5b2e0", "error": "ffb4ab"
+        }})");
+}
+
+/** A light wallpaper's scheme, by the same route: matugen's output as the
+ *  suite's own `tools/fixtures/scheme-light.json` carries it, which is what
+ *  their `check-theme.py --live` drives from. A fixture of ours would exercise
+ *  the mechanism just as well and would be nobody's desktop. */
+QByteArray aLightWallpapersScheme()
+{
+    return QByteArrayLiteral(R"({"name": "matugen", "mode": "light",
+        "colours": {
+            "background": "fff8f5", "surface": "fff8f5", "surfaceBright": "fff8f5",
+            "surfaceContainerLow": "fff1e8", "surfaceContainer": "fbebe1",
+            "surfaceContainerHigh": "f5e5db", "surfaceContainerHighest": "efe0d6",
+            "onSurface": "221a14", "onSurfaceVariant": "51443b",
+            "outline": "847469", "outlineVariant": "d6c3b6",
+            "primary": "88511d", "onPrimary": "ffffff"
+        }})");
+}
+
+} // namespace
+
+// JAN-311, and the half of JAN-256 that sharing the mode did not close. With
+// the shared file saying `auto`, DRAWmaster and a just a... GRAPHICartist
+// window side by side were both dark and visibly not the same dark: "the
+// desktop" was
+// caelestia's `scheme.json` there and `QGuiApplication::palette()` here, which
+// on Jan's session is `~/.config-ii/kdeglobals` — `#0d0d0d` against `#1d2027`,
+// both matugen's output from the same wallpaper, neither of them wrong.
+//
+// So three claims, in the running window: the chrome is painted in the colour
+// their file gives, that colour is read by their table, and a new wallpaper
+// still arrives without a restart — now through the scheme file as well as
+// through Qt's palette event.
+void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    const Tokens::Theme themeWas = Tokens::theme();
+    const QPalette desktopWas = QApplication::palette();
+    const QString sharedWas = SuiteTheme::read();
+    const QByteArray schemeFileWas = qgetenv("JUSTA_SCHEME_FILE");
+
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("scheme.json"));
+    qputenv("JUSTA_SCHEME_FILE", file.toUtf8());
+    const auto writeScheme = [&file](const QByteArray &json) {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(json);
+    };
+
+    // The Standard icon bar's own background is `--surface-chrome`, read at the
+    // empty right-hand end of the row. Off the pixels, because the acceptance
+    // this was opened for is off the pixels of two windows and not off either
+    // config file.
+    //
+    // It was the **menu bar** that was read here, and JAN-536 stopped that from
+    // being the right widget — the same move the mode case above records: the
+    // menu bar is the window's own field (`--surface-sunken`, L0) now and the
+    // icon bars are two rungs off it. A case left on the menu bar would have
+    // gone green while measuring the one surface JAN-509 did not move.
+    const auto chromeInk = [this] {
+        QWidget *standard = regionNamed(m_w, QStringLiteral("standardToolbar"));
+        Q_ASSERT(standard);
+        const QImage bar = standard->grab().toImage();
+        const int inset = qRound(10 * bar.devicePixelRatio());
+        return bar.pixelColor(bar.width() - inset, bar.height() / 2);
+    };
+
+    // Whatever filled Qt's palette on this session, standing in for Jan's
+    // kdeglobals: #1d2027 is the colour the card was opened over, and it has to
+    // be what the window is *not* wearing by the end.
+    // Both roles, not just Window: `--surface-chrome` is a rung *between* the
+    // two now (JAN-536), so a case that pinned only Window would derive its
+    // expected value partly from whatever ink the ambient palette happened to
+    // carry. Black is what Qt's own default palette gives, so this pins the
+    // value this case already measured rather than changing it.
+    QPalette platform = desktopWas;
+    platform.setColor(QPalette::Window, QColor(QStringLiteral("#1d2027")));
+    platform.setColor(QPalette::WindowText, QColor(Qt::black));
+    QApplication::setPalette(platform);
+
+    // Follow desktop, through the window, so the shared mode is `auto` — the
+    // state the acceptance names.
+    m_w->setTheme(QString());
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Desktop);
+
+    // No scheme file is still Qt's palette. That is the fallback and it is the
+    // ordinary case on every machine that is not Jan's, so it is a claim and
+    // not a preamble: this build must not stop following the desktop where
+    // there is no caelestia.
+    QVERIFY(!SuiteTheme::applyScheme());
+    // The palette's `Window` was the whole answer here before JAN-536. It is
+    // L0 now and the bars are L2, so the claim is that the rung is taken off
+    // *this* desktop's Window: 12% of the way from `#1d2027` to the black ink
+    // pinned above. If the build stopped following the desktop the value would
+    // not be derived from `#1d2027` at all, which is what this case is for.
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#1a1c22"));
+    QTRY_VERIFY(near(chromeInk(), tone("surface-chrome")));
+    const QColor wasPaintedIn = chromeInk();
+
+    // Now there is one, and it is Jan's.
+    writeScheme(jansSchemeAsCaelestiaWritesIt());
+    QVERIFY(SuiteTheme::applyScheme());
+
+    // Their table, role for role: the palette built from their file is the one
+    // the case above hand-mapped out of the same scheme. A mapping that
+    // resolved Window from `background` would pass every other check here and
+    // paint the window #000000.
+    const QPalette fromTheirFile = SuiteTheme::schemePalette();
+    const QPalette theirs = catppuccinMocha();
+    const QPalette::ColorRole mapped[] = {
+        QPalette::Window,    QPalette::WindowText,      QPalette::Base,
+        QPalette::Text,      QPalette::AlternateBase,   QPalette::Button,
+        QPalette::ButtonText, QPalette::Highlight,      QPalette::HighlightedText,
+        QPalette::PlaceholderText, QPalette::Mid,       QPalette::Dark,
+    };
+    for (QPalette::ColorRole role : mapped) {
+        QCOMPARE(fromTheirFile.color(QPalette::Active, role).name(),
+                 theirs.color(QPalette::Active, role).name());
+    }
+    QCOMPARE(fromTheirFile.color(QPalette::Disabled, QPalette::WindowText).name(),
+             theirs.color(QPalette::Disabled, QPalette::WindowText).name());
+
+    // And the window is painted in it. `#0d0d0d` is mocha's `surfaceContainer`
+    // — the palette's `Window`, and what `surface-chrome` resolved to in both
+    // builds before JAN-536. The rung is what the two now share: 12% of the way
+    // from `#0d0d0d` to mocha's `onSurface` `#e5e1e7`, the same value and the
+    // same arithmetic the mode case above records. That is the whole of the
+    // card: one answer for "Follow desktop" across the collection.
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#272627"));
+    QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
+                 qPrintable(QStringLiteral("the Standard bar is %1, not the %2 the rest of the "
+                                           "collection reads from the same file")
+                                    .arg(chromeInk().name(), tone("surface-chrome").name())));
+    QVERIFY2(!near(chromeInk(), wasPaintedIn),
+             "the Standard bar is still the colour Qt's own palette gave, so the check above "
+             "proved nothing");
+    // §3.10 still answers from the baked dark set, picked by the scheme's own
+    // Window lightness and not by its name.
+    QVERIFY(Tokens::desktopIsDark());
+    QCOMPARE(tone("page").name(), QStringLiteral("#ffffff"));
+
+    // A new wallpaper. matugen replaces the file by rename, which is why the
+    // follower watches the directory as well; check() rather than waiting on
+    // the watcher, because a case that waited on one would be a case that
+    // sometimes waits forever on a filesystem that does not report.
+    writeScheme(aLightWallpapersScheme());
+    m_w->suiteScheme()->check();
+    // The light scheme's own rung: 12% from its `surfaceContainer` `#fbebe1`
+    // toward its `onSurface` `#221a14`. A step toward the ink is a step *darker*
+    // on this polarity, which is why the ladder is written toward the ink and
+    // not toward "darker" — one function answers for both schemes.
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#e1d2c8"));
+    QVERIFY(!Tokens::desktopIsDark());
+    QTRY_VERIFY2(near(chromeInk(), tone("surface-chrome")),
+                 qPrintable(QStringLiteral("the Standard bar is %1: it did not follow the new "
+                                           "wallpaper")
+                                    .arg(chromeInk().name())));
+
+    // A file that is not a scheme must not drag an open window anywhere: it
+    // arrives through the watcher exactly like a real change, and a half-written
+    // one is what a rename-in-progress looks like.
+    writeScheme(QByteArrayLiteral("{not json"));
+    m_w->suiteScheme()->check();
+    QTest::qWait(20);
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#e1d2c8"));
+
+    // A fixed Light or Dark is still fixed: the palette is what Qt paints the
+    // rest of the window with, so it keeps following the desktop, but the
+    // chrome is the baked set someone asked for.
+    m_w->setTheme(QStringLiteral("dark"));
+    writeScheme(jansSchemeAsCaelestiaWritesIt());
+    m_w->suiteScheme()->check();
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#272d33"));
+    QCOMPARE(QApplication::palette().color(QPalette::Window).name(), QStringLiteral("#0d0d0d"));
+
+    // Back to what this case found, for the pixel cases after it.
+    qunsetenv("JUSTA_SCHEME_FILE");
+    if (!schemeFileWas.isEmpty())
+        qputenv("JUSTA_SCHEME_FILE", schemeFileWas);
+    if (sharedWas.isNull())
+        QFile::remove(SuiteTheme::path());
+    else
+        SuiteTheme::write(sharedWas);
+    m_w->suiteTheme()->check();
+    QApplication::setPalette(desktopWas);
     m_w->applyPreferences(before);
     Tokens::setTheme(themeWas);
     ModernStyle::reapply();

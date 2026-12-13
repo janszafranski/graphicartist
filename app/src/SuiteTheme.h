@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QPalette>
 #include <QString>
 
 class QFileSystemWatcher;
@@ -21,14 +22,16 @@ class QTimer;
 //    correct in the abstract and would silently stop sharing the file on a
 //    machine that moves its data root — which is the entire point of the
 //    change. So this expands the same path they do.
-//  · **The mode is shared; the palette is not.** "auto" / "Follow desktop"
-//    means "read the desktop's colours", and the two builds do not read the
-//    same thing for "the desktop": the suite builds a QPalette from
-//    `~/.local/state/caelestia/scheme.json`, and this build takes
-//    `QGuiApplication::palette()`. Both are matugen's output from the same
-//    wallpaper and both are dark, but they are not the same colours — JAN-256
-//    measured `#0d0d0d` against `#1d2027`. Sharing the mode does not close
-//    that; see `docs/DESIGN-TOKENS.md` §3.9.
+//  · **The palette is shared too, and through a second file.** "auto" /
+//    "Follow desktop" means "read the desktop's colours", and sharing the
+//    *mode* did not make the two builds read the same thing for "the desktop":
+//    the suite built a QPalette from `~/.local/state/caelestia/scheme.json`
+//    and this build took `QGuiApplication::palette()`, which in Jan's session
+//    comes from `~/.config-ii/kdeglobals` — `#0d0d0d` against `#1d2027`, both
+//    matugen's output from the same wallpaper, neither wrong, not the same
+//    dark (measured on JAN-256, closed by JAN-311). So the scheme file is
+//    read here as well, by the same table, and put on the application:
+//    `schemePath`, `schemePalette`, `applyScheme` below.
 //  · **The file is the home of the setting; our `theme` preference is its
 //    shadow.** `preferences.json` still carries `theme` (FORMATS §25.2), so
 //    `load(write(s)) == s` is still a test and a machine with no suite
@@ -65,6 +68,47 @@ bool write(const QString &pref);
  *  from another application could overturn is not an override. */
 void pinForThisRun();
 bool isPinned();
+
+/** The file the desktop writes its live scheme into: `$JUSTA_SCHEME_FILE`,
+ *  else `$XDG_STATE_HOME/caelestia/scheme.json`, else
+ *  `~/.local/state/caelestia/scheme.json`.
+ *
+ *  Resolved exactly as `theme_scheme_path()` in `apps/draw/draw.py` resolves
+ *  it, environment variable included — the override is theirs, not a test hook
+ *  of ours, and it is how a light scheme gets tried on without touching Jan's
+ *  desktop settings. caelestia and matugen regenerate this file from the
+ *  wallpaper, so it is the one thing on the machine that knows the polarity
+ *  *and* the colours. */
+QString schemePath();
+
+/** That file as a QPalette, built role by role by the table the seven Python
+ *  applications build theirs from (`THEME_ROLES` there, `kScheme[]` here) —
+ *  which is what makes "Follow desktop" one answer across the collection
+ *  rather than eight.
+ *
+ *  @a found is false, and the palette a default-constructed one, when there is
+ *  no readable scheme with a window colour in it. That is the ordinary case on
+ *  every machine that is not Jan's, and it is not a fault: the caller leaves
+ *  `QGuiApplication::palette()` alone, which is where this build read the
+ *  desktop from before JAN-311 and still does where no scheme file exists. */
+QPalette schemePalette(bool *found = nullptr);
+
+/** Put that palette on the running application, if there is one.
+ *
+ *  `Tokens` resolves the Desktop theme's colours from
+ *  `QGuiApplication::palette()` on every lookup (Tokens.h), so this is the
+ *  whole of it: there is nothing to push into the tokens, Qt announces the
+ *  change with `QEvent::ApplicationPaletteChange`, and `ModernStyle` already
+ *  repaints the chrome when it hears one. Setting the palette rather than only
+ *  the tokens is also what keeps the two in step — anything Qt draws itself
+ *  would otherwise still be wearing the platform's colours inside a window
+ *  painted in the desktop's.
+ *
+ *  @returns true when the application is now wearing the desktop's scheme,
+ *  including when it already was — a palette rebuilt from an unchanged file is
+ *  a different QPalette object, and setting it would raise the palette-change
+ *  event and rebuild the whole stylesheet for nothing. */
+bool applyScheme();
 
 /** Watches the shared file and says when the mode in it has moved.
  *
@@ -108,6 +152,36 @@ private:
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_settle = nullptr;
     QString m_seen;
+};
+
+/** Watches the desktop's scheme file and keeps the application's palette equal
+ *  to it, which is `Follower` one file along.
+ *
+ *  Watched the same way and for the same reason — path plus directory,
+ *  re-watched on every wake, 120ms settle — and here the rename is matugen's
+ *  rather than ours: a new wallpaper replaces `scheme.json` by
+ *  write-to-temp-and-rename, so the inode being watched is gone after the
+ *  first change and a path watch alone would follow one wallpaper and then go
+ *  deaf. The suite's own `_ThemeFollower._rewatch` does exactly this.
+ *
+ *  `QEvent::ApplicationPaletteChange` is not a substitute and is not made
+ *  redundant either: it is the portal's path, the one that works on a desktop
+ *  that publishes the setting and on Windows and macOS, and it is what
+ *  repaints the chrome once this has set the palette. */
+class SchemeFollower : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit SchemeFollower(QObject *parent = nullptr);
+
+    /** Re-read now rather than waiting out the settle timer. The test uses it,
+     *  for the reason `Follower::check` does. */
+    void check();
+
+private:
+    QFileSystemWatcher *m_watcher = nullptr;
+    QTimer *m_settle = nullptr;
 };
 
 } // namespace SuiteTheme
