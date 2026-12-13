@@ -1,7 +1,7 @@
 # What the Python build does and this one does not
 
-`./install.sh --replace-draw` takes the plain applications-menu name — `just
-a... GRAPHICartist` — over from the Python build in
+`./install.sh --replace-draw` takes the plain applications-menu name —
+`just a... GRAPHICartist` — over from the Python build in
 `just-a-collection-of-apps/apps/draw/` and hides that build's entry. From that
 moment the app Jan opens from his menu is this one, and anything the Python
 build could do that this one cannot is a thing that **disappeared from his
@@ -127,7 +127,7 @@ site's `note` for this app says so for that reason, where PAGEdesigner's can say
 ## Where this came from
 
 Measured by Staff Manager on 2026-12-13 for **JAN-523** (the site's
-GRAPHICartist page flipping to the rebuild), because that card's own
+just a... GRAPHICartist page flipping to the rebuild), because that card's own
 prerequisite was this document and it did not exist. The sweep is above so the
 next person re-runs it rather than trusting it. The seeded rows — Startup
 Assistant, the guides, the 64 typefaces, Roughen, PhotoLab, Edit in PAINTcanvas
