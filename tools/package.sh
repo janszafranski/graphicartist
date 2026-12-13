@@ -18,6 +18,13 @@
 #                                    runs on is memory-bound, not CPU-bound.
 #                                    A build machine with nothing else on it
 #                                    can raise it, and is right to.
+#   GRAPHICARTIST_BUILD_CPUSET=LIST  which of this machine's cores the build
+#                                    container may run on. Default 0,1, or
+#                                    0-(N-1) when CMAKE_BUILD_PARALLEL_LEVEL=N,
+#                                    so the count and the placement agree. Set
+#                                    it empty to not confine the build at all:
+#                                    right on a build machine, wrong on a
+#                                    desktop somebody else is using.
 #
 # This is NOT install.sh. install.sh puts the build in app/build/ into
 # ~/.local for the person who compiled it, and is the right tool for a build
@@ -163,7 +170,7 @@ while [ $# -gt 0 ]; do
         --with-tests) WANT_TESTS=1 ;;
         --image) IMAGE_ONLY=1; EXPLICIT=1 ;;
         --out) shift; OUT="$(mkdir -p "${1:?--out needs a directory}" && cd "$1" && pwd)" ;;
-        -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,27p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "unknown option: $1" ;;
     esac
     shift
@@ -228,9 +235,59 @@ if [ -n "${CMAKE_BUILD_PARALLEL_LEVEL-}" ]; then
     BUILD_ENV=( -e "CMAKE_BUILD_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL" )
 fi
 
+# ---------------------------------------------------------------------------
+# ...and where those compilers run, which is a different question from how many.
+# The number above is said by build.sh and honoured; nothing so far decides
+# which cores it is said on, so two compilers in the container are free to be
+# scheduled across all eight and to compete with whatever else is on the
+# machine rather than staying out of its way. The capacity skill's prescription
+# for a container build is `--cpuset-cpus=0,1`, which `guarded-build.sh
+# --docker` injects — but this script issues its own `docker run`, so the
+# wrapper never composes the arguments and it has to say it itself (JAN-558).
+#
+# Belt and braces rather than a hole: with build.sh saying 2, a missing cpuset
+# costs core affinity, not an eight-compiler build.
+#
+# A cpuset and NOT `--cpus`. Both cap CPU and only one of them is visible from
+# inside, so only one of them can cap how many compilers a script in there
+# starts. Measured 2026-12-13 on this 8-core box (JAN-545):
+#
+#   docker run --rm --cpus=2          debian:trixie nproc   8
+#   docker run --rm --cpuset-cpus=0,1 debian:trixie nproc   2
+#
+# `--cpus` is a CFS quota: eight compilers still start, they just share two
+# cores' worth of time at unchanged RSS, and the binding limit on this machine
+# is memory. Throttling CPU does not reduce RSS. That is what the closed
+# PR #14 got wrong (JAN-552).
+#
+# Unconditional, because the default IS the cap — PR #14's other mistake was
+# gating it behind `[ -n "$CMAKE_BUILD_PARALLEL_LEVEL" ]`, which nothing in the
+# repo sets before calling this script, so the flag was dead in the only case
+# that mattered. Derived from CMAKE_BUILD_PARALLEL_LEVEL where that is set so
+# the count and the placement cannot disagree, and clamped to the cores this
+# machine actually has, because docker refuses a cpuset naming one it does not.
+# ---------------------------------------------------------------------------
+cpuset_default=0,1
+case "${CMAKE_BUILD_PARALLEL_LEVEL-}" in
+    ''|0|*[!0-9]*) ;;
+    *)
+        jobs_cores=$CMAKE_BUILD_PARALLEL_LEVEL
+        host_cores=$(nproc)
+        if [ "$jobs_cores" -gt "$host_cores" ]; then jobs_cores=$host_cores; fi
+        if [ "$jobs_cores" = 1 ]; then cpuset_default=0; else cpuset_default="0-$((jobs_cores - 1))"; fi
+        ;;
+esac
+BUILD_CPUSET=${GRAPHICARTIST_BUILD_CPUSET-$cpuset_default}
+CPU_ARGS=()
+if [ -n "$BUILD_CPUSET" ]; then
+    CPU_ARGS=( --cpuset-cpus="$BUILD_CPUSET" )
+else
+    warn "GRAPHICARTIST_BUILD_CPUSET is empty: the build container is not confined to any cores."
+fi
+
 if [ "${#TARGETS[@]}" -gt 0 ]; then
     take_build_lock
-    log "building: ${TARGETS[*]} — $VERSION, in $IMAGE${CMAKE_BUILD_PARALLEL_LEVEL:+ at -j$CMAKE_BUILD_PARALLEL_LEVEL}"
+    log "building: ${TARGETS[*]} — $VERSION, in $IMAGE${CMAKE_BUILD_PARALLEL_LEVEL:+ at -j$CMAKE_BUILD_PARALLEL_LEVEL}${BUILD_CPUSET:+ on cpus $BUILD_CPUSET}"
     rm -f "$OUT"/graphicartist_*.deb "$OUT"/just-a-graphicartist-*.AppImage
     # 9<&- because the lock belongs to the open file description and children
     # inherit it, so a child outliving us would hold the machine-wide lock with
@@ -239,6 +296,7 @@ if [ "${#TARGETS[@]}" -gt 0 ]; then
         -v "$SRC:/src:ro" \
         -v "$OUT:/out" \
         -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+        "${CPU_ARGS[@]}" \
         "${BUILD_ENV[@]}" \
         "$IMAGE" \
         bash /src/tools/packaging/build.sh "${BUILD_ARGS[@]}" 9<&-
