@@ -10964,6 +10964,23 @@ void ShellTest::aScrollBarIsALineUntilItIsPointedAt()
 void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
 {
     const QPalette desktopWas = QApplication::palette();
+    const Tokens::Theme themeWas = Tokens::theme();
+
+    // The scheme this case starts from, said out loud instead of inherited. It
+    // captures the baked Light set and compares back to it twice, so it has to
+    // be ON Light — and it never asked to be. In the full suite it happened to
+    // follow a case that left it there and passed; run on its own it asserted
+    // against whatever sheet it opened on, and failed at the first QTRY_ below
+    // because switching to Desktop from Desktop changes nothing. Measured both
+    // ways on JAN-451, which is what found it.
+    //
+    // The tokens resolve synchronously and only the sheet is coalesced, so the
+    // wait is for the sheet to catch the tokens up — not for a literal, which
+    // would be a second copy of the Light set living in the test.
+    Tokens::setTheme(Tokens::Theme::Light);
+    ModernStyle::reapply();
+    QTRY_VERIFY(qApp->styleSheet().contains(tone("surface-chrome").name()));
+
     const QString bakedLight = qApp->styleSheet();
     QVERIFY(!bakedLight.isEmpty());
 
@@ -11007,8 +11024,21 @@ void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
     QCOMPARE(qApp->styleSheet(), bakedLight);
     QCOMPARE(tone("surface-chrome"), QColor(QStringLiteral("#f2f4f6")));
 
+    // And the scheme put back as well as the palette, which is the half that
+    // was missing. This case walks the window through three schemes and used to
+    // leave it on the last one, so every case after it inherited Light — and an
+    // icon that was *rendered* before the switch keeps its old tones until it
+    // is next built (DESIGN-TOKENS §3.9: reapply() re-renders the buttons that
+    // carry an `iconId` and nothing else). A later case that compares a chevron
+    // it photographed early against the one rebuilt by a click is then
+    // comparing across a scheme change. That passed only because the suite
+    // happened to start on Desktop, which offscreen is light enough for the two
+    // tones to coincide; starting it on dark made it fail, five hundred lines
+    // away from the case that caused it.
     QApplication::setPalette(desktopWas);
-    QTest::qWait(20);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTRY_VERIFY(qApp->styleSheet().contains(tone("surface-chrome").name()));
 }
 
 namespace {
