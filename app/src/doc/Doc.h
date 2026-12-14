@@ -645,6 +645,12 @@ struct TextBody
     // --- OnPath only. ---
     qreal pathStart = 0; // 0–1 along the path's length
     bool pathAbove = true;
+    /** What this text was before it went on the curve, so Detach Text from
+     *  Path has somewhere to go back to. Text *created* on a path has no
+     *  earlier life, which is why the default is `Artistic` and not a fifth
+     *  "unknown" value. The node's `w × h` is kept across the fit when this is
+     *  `Frame` or `InShape`: a frame has a box to come back to. */
+    Flow pathFrom = Artistic;
 
     bool operator==(const TextBody &o) const;
     bool operator!=(const TextBody &o) const { return !(*this == o); }
@@ -662,6 +668,14 @@ struct TextBody
 
 QString textFlowName(TextBody::Flow f);
 bool textFlowFromName(const QString &name, TextBody::Flow *out);
+/** The flows whose node carries a `w × h` box of its own — a frame, and shape
+ *  text, which falls back to one when its container has gone. Fit Text to Path
+ *  keeps that box across the fit so Detach Text from Path can give it back;
+ *  artistic text has none to keep. */
+inline bool textFlowHasBox(TextBody::Flow f)
+{
+    return f == TextBody::Frame || f == TextBody::InShape;
+}
 QString textFitName(TextBody::Fit f);
 bool textFitFromName(const QString &name, TextBody::Fit *out);
 QString textAlignName(ParaFmt::Align a);

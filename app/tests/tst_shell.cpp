@@ -412,6 +412,7 @@ private slots:
     void theTextRowDrivesTheCharacterFormatting();
     void aTextSelectionIsFormattedOnItsOwn();
     void textRidesAPresetPathFromTheRow();
+    void textComesBackOffItsPathAndStaysOff();
     void theCharacterDialogAndEditTextWindowAreWired();
     void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
     void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
@@ -1534,8 +1535,11 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // JAN-605 added View ▸ Grid Spacing…, the 118th and the fourth: it is the
     // Python build's item rather than X8's, which keeps its grid settings under
     // Tools ▸ Options…, and this build's grid is document state and not a
-    // preference (docs/PYTHON-GAP-AUDIT.md, UI-SPEC §12.3).
-    QCOMPARE(items, 118);
+    // preference (docs/PYTHON-GAP-AUDIT.md, UI-SPEC §12.3). JAN-606 added
+    // Format ▸ Detach Text from Path, the 119th and the fifth, from the same
+    // audit: the inverse of §7.28 #15, under the name the Python build gives
+    // it.
+    QCOMPARE(items, 119);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -6250,6 +6254,72 @@ void ShellTest::textRidesAPresetPathFromTheRow()
         spread = qMax(spread, qAbs(s.angle - laid.lines.first().segments.first().angle));
     QVERIFY2(spread > 15, "text on an arch must follow it");
     shot(m_w, QStringLiteral("45-text-on-a-path"));
+}
+
+void ShellTest::textComesBackOffItsPathAndStaysOff()
+{
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(120, 260)).toPoint());
+    QTest::keyClicks(m_w->canvas(), QStringLiteral("on and off again"));
+    QTest::keyClick(m_w->canvas(), Qt::Key_Escape);
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY(id);
+
+    // Disabled, not hidden, on text that is not on a path — and saying why.
+    QAction *item = m_w->menuAction(QStringLiteral("Format ▸ Detach Text from Path"));
+    QVERIFY2(item, "Format ▸ Detach Text from Path must be an item in the menu");
+    QVERIFY2(!item->isEnabled(), "nothing is on a path yet, so there is nothing to detach");
+    QVERIFY(item->statusTip().contains(QStringLiteral("on a path")));
+
+    m_w->editor()->setSelection({id});
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    qApp->processEvents();
+    QAction *arch = m_w->contextToolbar()->action(QStringLiteral("Preset Text Paths"),
+                                                  QStringLiteral("arch"));
+    QVERIFY(arch);
+    arch->trigger();
+    qApp->processEvents();
+    QCOMPARE(int(Doc::find(m_w->editor()->doc(), id)->text.flow), int(Doc::TextBody::OnPath));
+    QVERIFY2(item->isEnabled(), "text on a path is exactly when the item applies");
+
+    // §7.28 #15's arrow offers the way back off as well as the way on, so the
+    // pair are found in the same place.
+    QAction *fromTheRow = m_w->contextToolbar()->action(QStringLiteral("Preset Text Paths"),
+                                                        QStringLiteral("detach"));
+    QVERIFY2(fromTheRow, "the row must offer Detach beside the presets");
+    QVERIFY(fromTheRow->isEnabled());
+
+    item->trigger();
+    qApp->processEvents();
+    const Doc::Node *off = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY(off);
+    QCOMPARE(int(off->text.flow), int(Doc::TextBody::Artistic));
+    QCOMPARE(m_w->editor()->undoStack()->undoText(), QStringLiteral("Detach Text from Path"));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Detach"), Qt::CaseInsensitive),
+             qPrintable(m_w->hintText()));
+    QVERIFY2(!item->isEnabled(), "and now there is nothing to detach again");
+
+    // Ordinary text: TextLayout takes its non-path branch, so no glyph is
+    // turned by a curve any more.
+    const TextLayout::Laid laid = TextLayout::layout(*off, &m_w->editor()->doc());
+    QCOMPARE(laid.lines.size(), 1);
+    for (const TextLayout::Segment &s : laid.lines.first().segments)
+        QCOMPARE(s.angle, 0.0);
+    shot(m_w, QStringLiteral("45b-text-detached-from-its-path"));
+
+    // And it is still detached in the morning: the undo stack goes with the
+    // session, so the assertion that matters is the one through the file.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("detached.jai"));
+    QVERIFY(m_w->saveTo(path));
+    m_w->editor()->reset(Doc::Document::blank());
+    QVERIFY(m_w->openFile(path));
+    const Doc::Node *reopened = Doc::find(m_w->editor()->doc(), id);
+    QVERIFY2(reopened, "the text object must come back");
+    QCOMPARE(int(reopened->text.flow), int(Doc::TextBody::Artistic));
 }
 
 void ShellTest::theCharacterDialogAndEditTextWindowAreWired()

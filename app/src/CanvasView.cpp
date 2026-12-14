@@ -4530,9 +4530,16 @@ bool CanvasView::applyTextPathPreset(const QString &preset)
     // One undo entry: the flow and the baseline are one change, and stepping
     // back through half of it would leave a text node with no path.
     m_editor->mutateTextNode(id, QStringLiteral("Text Path"), [&cmds](Node &t) {
+        // What to go back to when Detach takes it off again, recorded on the
+        // way in only — a second preset must not record `OnPath` as the thing
+        // the text used to be. A frame's box rides along with it; artistic
+        // text has none, and a size that means nothing on a path is zeroed.
+        if (t.text.flow != TextBody::OnPath)
+            t.text.pathFrom = t.text.flow;
         t.text.flow = TextBody::OnPath;
         t.cmds = cmds;
-        t.w = t.h = 0;
+        if (!textFlowHasBox(t.text.pathFrom))
+            t.w = t.h = 0;
     });
     update();
     return true;

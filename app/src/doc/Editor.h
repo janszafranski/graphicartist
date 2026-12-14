@@ -479,8 +479,17 @@ public:
      *  which becomes the text node's own baseline. */
     bool fitTextToPath();
 
+    /** The inverse, and the reason the fit is not a one-way door: @a id — or
+     *  the first selected text on a path — becomes ordinary text again, where
+     *  the glyphs already are. The curve stays on the node; what goes is the
+     *  text's riding of it. One undo entry, "Detach Text from Path". */
+    bool detachTextFromPath(int id = 0);
+
     /** The first selected text object, or 0. */
     int firstSelectedText() const;
+    /** The first selected unlocked text object that is on a path, or 0 —
+     *  which is exactly when Detach Text from Path is offered. */
+    int firstSelectedTextOnPath() const;
 
     // --------------------------------------------------------- pictures ---
     // UI-SPEC §7.30, §7.20 and §8's Picture overlay. Everything here goes

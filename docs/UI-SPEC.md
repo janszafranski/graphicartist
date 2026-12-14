@@ -173,7 +173,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
 | **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Grid Spacing… · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
-| **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
+| **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · Detach Text from Path · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
 | **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
 | **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
@@ -1091,10 +1091,30 @@ Sub-tool selection lives on this toolbar, exactly as the guide describes
 | 13 | Line Colour | `swatch` | C | colour | current | colour comes from the Colour or Swatch panel (g. 61) |
 | 14 | Fill | `swatch` | C | fill | current | |
 | | `sep` | | | | | |
-| 15 | Preset Text Paths | `split` | D | arch, arc, circle, wave | none | the button fits the text to a curve selected alongside it; the arrow picks a preset instead (g. 64) |
+| 15 | Preset Text Paths | `split` | D | arch, arc, circle, wave, detach | none | the button fits the text to a curve selected alongside it; the arrow picks a preset instead (g. 64), and detaches the text from the curve again |
 | 16 | Text Fitting | `drop` | D | None, Shrink to fit, Grow to fit | None | |
 | 17 | Edit Text window | `btn` | D | — | — | (g. 62) |
 | 18 | Convert to Curves | `btn` | D | — | — | (g. 63) |
+
+**Fitting text to a curve has an inverse, and it is `Detach Text from Path`.**
+§7.28 #15's button turns the curve selected alongside the text into the text's
+own baseline, and that used to be a one-way door: nothing in the window put the
+flow back, so a drawing closed with text on a curve had it on that curve for
+good — undo is the session's, not the file's. The last item on #15's arrow and
+`Format ▸ Detach Text from Path` are the same command, and they sit where the
+fit does so the pair are found together.
+
+It gives the text back the kind it had *before* the curve — artistic text to
+artistic text, a frame to a frame with the box it brought, which is why the fit
+keeps `w × h` rather than zeroing it. The glyphs stay **where they are laid
+out**, not where they sat before the fit: an inverse should look like nothing
+moved, and a command that also shifted the text would be a second edit wearing
+the first one's name. The curve on the node is not thrown away — the text
+simply stops riding it, which is what the Python app does too — and the fields
+that only mean something on a path are cleared, because a `pathStart` dragged
+half way along and left behind is what makes the *next* fit start in the wrong
+place. One undo entry, `Detach Text from Path`. The item is **disabled, not
+hidden**, when the selection is not a text object on a path.
 
 ### 7.29 Frame Text
 

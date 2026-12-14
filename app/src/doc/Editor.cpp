@@ -1823,13 +1823,29 @@ bool Editor::fitTextToPath()
         const QTransform into = ok ? Geom::mul(inv, p->t) : p->t;
         QVector<PathCmd> cmds = copy.cmds;
         for (PathCmd &c : cmds) {
-            c.c1 = into.map(c.c1);
-            c.c2 = into.map(c.c2);
+            // Only the points the command has. Mapping `c1`/`c2` on an 'M' or
+            // an 'L' put the transform's own offset into two fields nothing
+            // reads and the `.jai` does not carry — which the file format then
+            // reported as a drawing that did not reopen as the one that was
+            // saved, because `PathCmd` compares all three points.
+            if (c.k == 'C') {
+                c.c1 = into.map(c.c1);
+                c.c2 = into.map(c.c2);
+            }
             c.p = into.map(c.p);
         }
         t->cmds = cmds;
+        // Where to go back to when the text comes off again (§7.28 #15's
+        // Detach). Only on the way *in*: re-fitting a text that is already on
+        // a curve must not record `OnPath` as the thing it used to be.
+        if (t->text.flow != TextBody::OnPath)
+            t->text.pathFrom = t->text.flow;
         t->text.flow = TextBody::OnPath;
-        t->w = t->h = 0;
+        // A frame keeps its box across the fit, because Detach gives it back.
+        // Artistic text has no box, and a number that means nothing on a path
+        // is better zeroed than left to be read by mistake.
+        if (!textFlowHasBox(t->text.pathFrom))
+            t->w = t->h = 0;
 
         // The curve itself is consumed: leaving it behind would put an
         // invisible duplicate under the text.
@@ -1839,6 +1855,61 @@ bool Editor::fitTextToPath()
             page.layers[ref.layer].children.remove(ref.path.first());
         }
         sel = {textId};
+        done = true;
+    });
+    return done;
+}
+
+int Editor::firstSelectedTextOnPath() const
+{
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (n && n->type == NodeType::Text && n->text.flow == TextBody::OnPath && !n->locked)
+            return id;
+    }
+    return 0;
+}
+
+bool Editor::detachTextFromPath(int id)
+{
+    if (!id)
+        id = firstSelectedTextOnPath();
+    const Node *on = find(m_state.doc, id);
+    if (!on || on->type != NodeType::Text || on->text.flow != TextBody::OnPath || on->locked)
+        return false;
+
+    bool done = false;
+    apply(tr("Detach Text from Path"), QString(), [&](Document &d, QVector<int> &sel) {
+        Node *t = find(d, id);
+        if (!t)
+            return;
+        // Where the ink is *now*, before the flow changes under it. Detaching
+        // is the inverse of the fit and not a second transformation: the
+        // glyphs keep the place they were laid out at, which is what makes it
+        // look like nothing moved rather than like the text jumping back to
+        // wherever it sat before the curve.
+        const QRectF was = TextLayout::outline(*t, &d).boundingRect();
+
+        // Back to what it was before the curve. Artistic unless a frame went
+        // on, in which case `w × h` — kept across the fit — is its box again.
+        t->text.flow = t->text.pathFrom;
+        // Every field the curve put into service stops applying (Doc.h's
+        // "OnPath only"), and clearing them is not tidiness: a `pathStart` the
+        // user had dragged along would otherwise still be there on a second
+        // fit, which would start the text half way down the new curve.
+        t->text.pathFrom = TextBody::Artistic;
+        t->text.pathStart = 0;
+        t->text.pathAbove = true;
+        // `cmds` is left alone. The curve itself stays — the text just stops
+        // riding it — and it is what a re-fit overwrites wholesale.
+        reflowText(d, id);
+
+        const QRectF now = TextLayout::outline(*t, &d).boundingRect();
+        if (!was.isNull() && !now.isNull()) {
+            const QPointF by = was.center() - now.center();
+            t->t = Geom::mul(t->t, Geom::translate(by.x(), by.y()));
+        }
+        sel = {id};
         done = true;
     });
     return done;

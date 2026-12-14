@@ -55,7 +55,9 @@ of the match rather than gaps:
   where their counterparts are listed.
 
 That leaves **27 items to account for**: 23 are vocabulary, and 4 were real — of
-which one, `View ▸ Grid Spacing…`, has since been carried across, leaving 3.
+which two, `View ▸ Grid Spacing…` and `Detach Text from Path`, have since been
+carried across, leaving 2.
+
 This build is written against X8's menu tree and the Python build against its
 own shorthand, so the same behaviour has two names. Each of the 23 is
 discounted by hand below with the thing it is in this build — a count on its
@@ -77,20 +79,20 @@ Last run **2026-12-13 against `origin/main` (`2e484d0`)**. On 2026-12-02 the
 same sweep read 34 of 78; the difference is P5–P9 landing, not the method
 changing.
 
-## The four that were real, of which three still are
+## The four that were real, of which two still are
 
-One of the four has been carried across since this audit was taken, and it is
-moved rather than deleted: a row that vanishes is a row nobody can check against
-what it used to say.
+Two of the four have been carried across since this audit was taken, and they
+are moved rather than deleted: a row that vanishes is a row nobody can check
+against what it used to say.
 
 | Python `draw.py` | carried by | what landed |
 | --- | --- | --- |
 | `View ▸ Grid Spacing…` | **JAN-605**, commit `9608d29` | `View ▸ Grid Spacing…`, and the same item on either ruler's context menu beside `Guides Manager…`. Spacing and divisions in the document's own unit, applied through `Editor::setGrid` as **one** undo entry, `Grid Spacing`. That setter had exactly two callers in the tree and both were tests, which is what this row reported; it has a menu item now, and `setGridVisible` beside it is still an aid and still makes no entry (UI-SPEC §12.3, FORMATS §24.1). The grid is still **document** state and not a preference — `Tools ▸ Options…` gained no grid row, for `Prefs.h:16-24`'s reason, "because a drawing you send someone has to arrive measured the way you drew it". Held up by `ShellTest::gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave`, which drives the running window: Cancel changes nothing, OK repaints the canvas on the new spacing, **a node dragged with Snap to Grid on lands on the new division** — the half of this that a dialog alone would not have delivered — and the value comes back off a `.jai`. |
+| `Arrange/Text ▸ Detach Text from Path` | **JAN-606** | `Format ▸ Detach Text from Path`, and the same command as the last item on §7.28 #15's own arrow, so the fit and the way back out are found in the same two places. This row reported a **one-way door**: `Fit Text to Path` was the only write of `TextBody::OnPath` that was a change of mind rather than node creation, nothing wrote `flow` back, and the only way off a curve was an undo that goes with the session. `Editor::detachTextFromPath` is the inverse — one undo entry, enabled only on unlocked text whose flow is `OnPath` and greyed with a reason otherwise. It puts the text back to the kind it had before the curve (`TextBody::pathFrom`, in the `.jai`, so a frame comes back a frame with the box the fit kept for it), leaves the glyphs **where they are laid out** rather than where they sat before the fit, clears the fields that only mean something on a path — a `pathStart` left behind is what starts the *next* fit in the wrong place — and leaves the curve on the node, as the Python build leaves its path behind. Held up by `EngineTest::detachingTextFromAPathIsTheInverseOfFittingIt`, two more engine cases for the `.jai` round trip and for a frame, and `ShellTest::textComesBackOffItsPathAndStaysOff`, which drives the running window and reopens the saved file. Two older faults fell out of asking for the round trip: a text node's `commands` were written on its *flow* rather than on whether it had any, and the fit mapped `c1`/`c2` on `'M'` and `'L'` commands into fields the file does not carry — so **no drawing anybody had fitted text in reopened byte for byte**. (`Format ▸ Graphic Style ▸ Detach Style` is a different Detach and not this one.) |
 
 | Python `draw.py` | state here | why |
 | --- | --- | --- |
 | `File ▸ Edit in PAINTcanvas…`, and the same item on `Picture` | **not carried** | Deferred on JAN-160, reason in that thread. No dead menu item was left behind — `paintcanvas` matches nothing in `app/src`, `spec` or `data`. Cutout and the Photo Filters studio are this build's own; an editor of your choosing is not the same thing. |
-| `Arrange/Text ▸ Detach Text from Path` | **no inverse** | `Fit Text to Path` is here (`doc/Editor.cpp:1810`, setting `TextBody::OnPath` at `:1831`). Nothing sets `flow` back off `OnPath`: the only other writes are node *creation* — `Artistic` and `Frame` in `CanvasView.cpp:4118,4122`, `InShape` at `:4175` — so text put on a curve comes off by undoing, and the undo goes with the session. (`Format ▸ Graphic Style ▸ Detach Style` is a different Detach and not this one.) |
 | `View ▸ Clear Guides` | **one at a time** | Guides are here in full, and so is managing them: the Guides Manager (`MainWindow.cpp:2553`) adds, repositions and deletes, and a guide dragged off the page is deleted by X8's own gesture. Emptying the page is one row at a time. A convenience, listed because the rule is that nothing goes missing quietly. |
 
 ## One difference that is not a loss but changes what a reader should do
