@@ -436,7 +436,11 @@ ctest --test-dir app/build --output-on-failure   # or tools/run-app.sh --check
 
 Set `GRAPHICARTIST_SHOT_DIR` and it photographs each state it drives the window
 through, popups composited in, so the assertions can be looked at as well as
-read. Without the variable it writes nothing.
+read. Without the variable it writes nothing. `GRAPHICARTIST_SHOT_THEME=dark`
+(or `light`) picks the scheme those frames are taken in, which matters when they
+are going somewhere — the website publishes one of them. Unset, the suite starts
+on §3.9's Desktop default exactly as it always has, and offscreen that is Qt's
+own light palette.
 
 It runs under `QT_QPA_PLATFORM=offscreen` and takes about two seconds, so there
 is no reason not to run it on every change.
