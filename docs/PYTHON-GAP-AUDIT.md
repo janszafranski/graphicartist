@@ -54,7 +54,8 @@ of the match rather than gaps:
   the four preset rows that fold into the single `Add Envelope` row below,
   where their counterparts are listed.
 
-That leaves **27 items to account for**: 23 are vocabulary, and 4 are real.
+That leaves **27 items to account for**: 23 are vocabulary, and 4 were real — of
+which one, `View ▸ Grid Spacing…`, has since been carried across, leaving 3.
 This build is written against X8's menu tree and the Python build against its
 own shorthand, so the same behaviour has two names. Each of the 23 is
 discounted by hand below with the thing it is in this build — a count on its
@@ -76,12 +77,19 @@ Last run **2026-12-13 against `origin/main` (`2e484d0`)**. On 2026-12-02 the
 same sweep read 34 of 78; the difference is P5–P9 landing, not the method
 changing.
 
-## The four that are real
+## The four that were real, of which three still are
+
+One of the four has been carried across since this audit was taken, and it is
+moved rather than deleted: a row that vanishes is a row nobody can check against
+what it used to say.
+
+| Python `draw.py` | carried by | what landed |
+| --- | --- | --- |
+| `View ▸ Grid Spacing…` | **JAN-605**, commit `9608d29` | `View ▸ Grid Spacing…`, and the same item on either ruler's context menu beside `Guides Manager…`. Spacing and divisions in the document's own unit, applied through `Editor::setGrid` as **one** undo entry, `Grid Spacing`. That setter had exactly two callers in the tree and both were tests, which is what this row reported; it has a menu item now, and `setGridVisible` beside it is still an aid and still makes no entry (UI-SPEC §12.3, FORMATS §24.1). The grid is still **document** state and not a preference — `Tools ▸ Options…` gained no grid row, for `Prefs.h:16-24`'s reason, "because a drawing you send someone has to arrive measured the way you drew it". Held up by `ShellTest::gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave`, which drives the running window: Cancel changes nothing, OK repaints the canvas on the new spacing, **a node dragged with Snap to Grid on lands on the new division** — the half of this that a dialog alone would not have delivered — and the value comes back off a `.jai`. |
 
 | Python `draw.py` | state here | why |
 | --- | --- | --- |
 | `File ▸ Edit in PAINTcanvas…`, and the same item on `Picture` | **not carried** | Deferred on JAN-160, reason in that thread. No dead menu item was left behind — `paintcanvas` matches nothing in `app/src`, `spec` or `data`. Cutout and the Photo Filters studio are this build's own; an editor of your choosing is not the same thing. |
-| `View ▸ Grid Spacing…` | **no way in** | `Doc::Grid` carries `spacing` and `divisions`. `io/Jai.cpp:1718-1719` reads them off the file (default 18.898px / 5) and `:1397-1398` writes them back, `CanvasView.cpp:1075-1094` paints them, and `render/Snapping.cpp:37-39` steps the snap by `spacing / divisions`. `Editor::setGrid` exists (`doc/Editor.cpp:4443`) and is called from `tst_engine.cpp:14311-14316` and `tst_shell.cpp:2714` — **the tests, and nothing else**. There is no dialog, and `Tools ▸ Options…` has no grid row: `Prefs::Settings` carries a new-document default for `units` but no grid field at all, and `Prefs.h:16-24` says why — the grid is document state, "because a drawing you send someone has to arrive measured the way you drew it". The design decision is sound and the consequence is still that a drawing opens on the spacing it was saved with and there is no way to change it. |
 | `Arrange/Text ▸ Detach Text from Path` | **no inverse** | `Fit Text to Path` is here (`doc/Editor.cpp:1810`, setting `TextBody::OnPath` at `:1831`). Nothing sets `flow` back off `OnPath`: the only other writes are node *creation* — `Artistic` and `Frame` in `CanvasView.cpp:4118,4122`, `InShape` at `:4175` — so text put on a curve comes off by undoing, and the undo goes with the session. (`Format ▸ Graphic Style ▸ Detach Style` is a different Detach and not this one.) |
 | `View ▸ Clear Guides` | **one at a time** | Guides are here in full, and so is managing them: the Guides Manager (`MainWindow.cpp:2553`) adds, repositions and deletes, and a guide dragged off the page is deleted by X8's own gesture. Emptying the page is one row at a time. A convenience, listed because the rule is that nothing goes missing quietly. |
 

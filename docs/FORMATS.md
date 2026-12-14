@@ -2859,8 +2859,8 @@ is what a person loses if the application is wrong about it.
 
 | Kind | Example | Undo entry | Dirty |
 | --- | --- | --- | --- |
-| **An edit** | anything that changes the artwork, a page, a layer, a style, a slide's timing, the page size | one | yes |
-| **An aid, or where you were** | the grid, the snapping flags, the measurement units, the active page, the active layer, onion skinning | none | **yes** |
+| **An edit** | anything that changes the artwork, a page, a layer, a style, a slide's timing, the page size, the grid's spacing | one | yes |
+| **An aid, or where you were** | whether the grid is *shown*, the snapping flags, the measurement units, the active page, the active layer, onion skinning | none | **yes** |
 | **View state** | the zoom, the scroll, the current tool, Edit All Layers, the active slide | none | no |
 
 The middle row is the defect §K found. Those fields are all written by
@@ -2870,6 +2870,14 @@ last *edit*, not the turn. But the window asked `!undoStack()->isClean()` for
 its dirty flag, so changing the units or turning on the grid changed the bytes
 on disk while the title bar went on saying the document was clean. Close the
 window and the change was gone, with no prompt.
+
+The grid sits across the top two rows and `Editor` has two setters for that
+reason. Whether it is **shown** is an aid, like the snapping flags beside it:
+Ctrl+Z after turning it on should take back your last edit, not the switch. Its
+**spacing and divisions** are not — they are the measurement the drawing is laid
+out against and the step `Snapping::collect` moves by, so changing them moves
+the next thing you drag, and `View ▸ Grid Spacing…`'s two fields are therefore
+one entry called `Grid Spacing` (UI-SPEC §12.3, JAN-605).
 
 `Editor::touch()` is the second source of dirtiness, and `isDirty()` is the
 union. The bottom row is not dirtied *because* it is not written — which is

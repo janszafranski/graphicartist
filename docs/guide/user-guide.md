@@ -330,7 +330,13 @@ page's layers are painted under the page's own.
   whatever the right button does in the tool you are in, so the Zoom tool still
   zooms out on a right-click.
 - **Rulers, guides and the grid** — all under **View ▸**. Drag a guide off a
-  ruler. The grid has a spacing and a number of divisions.
+  ruler. The grid has a spacing and a number of divisions, and
+  **View ▸ Grid Spacing…** is where you set them, in the document's own unit —
+  also on either ruler's context menu, beside Guides Manager…. Divisions is the
+  one worth knowing about: objects snap every spacing ÷ divisions, so a drawing
+  can be laid out on 5mm squares and still snap every millimetre. Like snapping,
+  the grid lives in the *document*, so a drawing you send someone arrives
+  measured the way you drew it.
 - **Snapping** — to the grid, to guides, to objects and to page edges and
   centres, each switchable under **View ▸**, with a radius set in
   **Tools ▸ Options…**. Snapping lives in the *document*, so a drawing arrives
@@ -413,8 +419,10 @@ and every Preferences page can be reached from the keyboard.
 `Ctrl+Z` and `Ctrl+Y`, across **everything** — tool drags, panel edits, dialogs,
 the lot. A continuous control's whole sweep is one undo entry rather than one
 per value, so dragging a slider does not fill the history. A change that is
-saved but is not an edit — the units, the grid, which page you are on — marks
-the document as changed rather than being thrown away silently.
+saved but is not an edit — the units, whether the grid is *shown*, which page
+you are on — marks the document as changed rather than being thrown away
+silently. What the grid is *measured in* is an edit, so **Grid Spacing…** is one
+undo entry like any other.
 
 How many entries are kept is in **Tools ▸ Options…**; each one is a whole
 document snapshot, so it is a memory budget rather than a preference about

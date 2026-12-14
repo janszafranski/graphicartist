@@ -398,6 +398,14 @@ public:
      *  behind. Runs through studioRunner like every other modal. */
     bool openGuidesManager();
 
+    /** §12.3's Grid Spacing…, from View ▸ and from either ruler's context menu,
+     *  where it sits beside Guides Manager… because the two are the same kind
+     *  of thing and a reader looking for one will look where the other is.
+     *  Spacing and divisions in the document's own unit, applied through
+     *  Editor::setGrid on OK as one undo entry. Returns false when the dialog
+     *  was cancelled or left the grid as it was. */
+    bool openGridSpacing();
+
     /** The ruler context menu, already built and populated. Not shown — the
      *  caller pops it up, and the test reads it. */
     QMenu *rulerMenu();

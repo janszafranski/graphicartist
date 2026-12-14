@@ -20,6 +20,7 @@
 #include "DrawingScaleDialog.h"
 #include "ExportUi.h"
 #include "Fonts.h"
+#include "GridSpacingDialog.h"
 #include "Help.h"
 #include "PrintUi.h"
 #include "Recent.h"
@@ -340,6 +341,7 @@ private slots:
     void aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument();
     void aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo();
     void theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge();
+    void gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave();
     void theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
@@ -1529,7 +1531,11 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // Buy Me a Coffee ☕ on JAN-128, the 116th and the second. JAN-253 added
     // View ▸ Appearance ▸, the 117th and the third — the three modes inside it
     // are not counted here, for the same reason File ▸ Mode ▸'s four are not.
-    QCOMPARE(items, 117);
+    // JAN-605 added View ▸ Grid Spacing…, the 118th and the fourth: it is the
+    // Python build's item rather than X8's, which keeps its grid settings under
+    // Tools ▸ Options…, and this build's grid is document state and not a
+    // preference (docs/PYTHON-GAP-AUDIT.md, UI-SPEC §12.3).
+    QCOMPARE(items, 118);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -2817,8 +2823,8 @@ void ShellTest::theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnE
     // §12.1's list, in §12.1's order.
     QCOMPARE(labels,
              QStringList({QStringLiteral("Units"), QStringLiteral("Guides Manager…"),
-                          QStringLiteral("Set Origin Here"), QStringLiteral("Reset Origin"),
-                          QStringLiteral("Hide Rulers")}));
+                          QStringLiteral("Grid Spacing…"), QStringLiteral("Set Origin Here"),
+                          QStringLiteral("Reset Origin"), QStringLiteral("Hide Rulers")}));
 
     // g. 18's unit list is the five items Tools ▸ Measurement Units owns, and
     // the *same* QActions — not copies, which would be five more ticks to keep
@@ -3024,6 +3030,222 @@ void ShellTest::theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnE
     reset();
 }
 
+// §12.3's Grid Spacing…, which is the dialog `Doc::Grid` waited for: the file
+// format carried a spacing and a division count, the canvas painted them and
+// the snap stepped by them, and `Editor::setGrid` was called by this suite and
+// by nothing else in the tree — so a drawing opened on whatever it was saved
+// with and there was no way to change it (JAN-605).
+//
+// Four things, and the third is the one a dialog-shaped reading of the feature
+// would miss: Cancel changes nothing, OK changes the grid and the canvas paints
+// it, **a node dragged with Snap to Grid on lands on the new division**, and the
+// value survives a save and a reopen.
+void ShellTest::gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    ed->markSaved();
+
+    const Doc::Grid opened = ed->doc().grid;
+    QCOMPARE(opened.divisions, 5); // the default FORMATS gives a blank document
+    const int entries = ed->undoStack()->count();
+
+    QAction *item = m_w->menuAction(QStringLiteral("View ▸ Grid Spacing…"));
+    QVERIFY2(item, "View ▸ Grid Spacing… is not in the menu bar");
+
+    // ------------------------------------------------------------ Cancel ---
+    // Set both fields and then refuse. A dialog that wrote as it went would
+    // land here and nowhere else.
+    const auto old = m_w->studioRunner;
+    QString readout;
+    m_w->studioRunner = [&readout](QDialog *dlg) {
+        auto *d = qobject_cast<GridSpacingDialog *>(dlg);
+        if (!d)
+            return false;
+        readout = d->readout();
+        d->setSpacing(12);
+        d->setDivisions(2);
+        shotDialog(d, QStringLiteral("97-grid-spacing-dialog"));
+        return false;
+    };
+    item->trigger();
+    qApp->processEvents();
+    QVERIFY2(ed->doc().grid == opened, "Cancel on the Grid Spacing dialog changed the grid");
+    QCOMPARE(ed->undoStack()->count(), entries);
+    QVERIFY2(!ed->isDirty(), "Cancel on the Grid Spacing dialog dirtied the document");
+
+    // It opened on the document's own grid, in the document's own unit, and
+    // said the snap step rather than leaving it to be worked out: 18.898px is
+    // 5.0mm, cut into 5, so objects snap every 1.00mm.
+    QCOMPARE(m_w->editor()->doc().units, Geom::Unit::Mm);
+    QVERIFY2(readout.contains(QStringLiteral("5.0 mm")), qPrintable(readout));
+    QVERIFY2(readout.contains(QStringLiteral("1.00 mm")), qPrintable(readout));
+
+    // ----------------------------------------- OK with nothing touched ---
+    // 5.0mm read back out of the box is 18.8976px, not the 18.898px the
+    // document holds — so a dialog that always retyped the spacing would make
+    // an undo entry out of being opened and OK'd, which is the one thing a
+    // reader would blame on the engine and not on the dialog.
+    m_w->studioRunner = [](QDialog *dlg) {
+        return qobject_cast<GridSpacingDialog *>(dlg) != nullptr;
+    };
+    QVERIFY2(!m_w->openGridSpacing(), "OK with nothing touched reported a change");
+    QVERIFY2(ed->doc().grid == opened, "OK with nothing touched rewrote the spacing");
+    QCOMPARE(ed->undoStack()->count(), entries);
+
+    // --------------------------------------------- OK, and one entry back ---
+    // The grid is switched on first, so this also proves `visible` travels
+    // through the dialog untouched: it is View ▸ Grid's and not this field's.
+    // At 1:1, where `paintGrid` draws both of the spacings this case sets —
+    // below 4px apart it draws neither and the two frames would match.
+    canvas->setShowGrid(true);
+    canvas->setZoom(1.0);
+    qApp->processEvents();
+    QVERIFY(ed->doc().grid.visible);
+    const Doc::Grid shown = ed->doc().grid; // `opened` with the grid switched on
+    const QImage fiveMillimetres = canvas->grab().toImage();
+
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *d = qobject_cast<GridSpacingDialog *>(dlg);
+        if (!d)
+            return false;
+        d->setSpacing(10); // 10mm between the major lines
+        d->setDivisions(2);
+        return true;
+    };
+    QVERIFY(m_w->openGridSpacing());
+    qApp->processEvents();
+    QVERIFY2(qAbs(ed->doc().grid.spacing - Geom::fromUnit(10, Geom::Unit::Mm)) < 0.01,
+             qPrintable(QString::number(ed->doc().grid.spacing)));
+    QCOMPARE(ed->doc().grid.divisions, 2);
+    QVERIFY2(ed->doc().grid.visible, "the dialog switched the grid off behind View ▸ Grid's back");
+    QVERIFY(m_w->hintText().contains(QStringLiteral("Grid Spacing")));
+
+    // The canvas paints the new spacing. Nothing else about the drawing moved,
+    // so a frame identical to the old one is a grid that did not change.
+    const QImage tenMillimetres = canvas->grab().toImage();
+    QVERIFY2(tenMillimetres != fiveMillimetres,
+             "the canvas painted the same grid after the spacing changed");
+    shot(m_w, QStringLiteral("97-grid-spacing"));
+
+    // One entry for a dialog's worth of fields, and Ctrl+Z puts the grid back.
+    QCOMPARE(ed->undoStack()->count(), entries + 1);
+    QCOMPARE(ed->undoStack()->undoText(), QStringLiteral("Grid Spacing"));
+    ed->undoStack()->undo();
+    QVERIFY2(ed->doc().grid == shown, "undoing Grid Spacing did not put the grid back");
+    ed->undoStack()->redo();
+
+    // --------------------------------------------------- the snap step ---
+    // The half of this that a dialog alone would not deliver. The same drop,
+    // twice, onto the same document point, with nothing changed between them
+    // but the Divisions field — once on a grid whose nearest line is out of
+    // reach, and once on a grid that has a line two pixels away.
+    //
+    // Pixels, exactly 1:1 with the document and the origin on the page corner,
+    // so a screen pixel is a document pixel and the rounding in and out of
+    // QPoint cannot move a node by enough to matter.
+    ed->setUnits(Geom::Unit::Px);
+    canvas->showDocRect(QRectF(0, 0, canvas->width(), canvas->height()));
+    qApp->processEvents();
+    QCOMPARE(canvas->zoom(), 1.0);
+    QVERIFY2(canvas->width() > 300 && canvas->height() > 250,
+             "the canvas is too small at 1:1 for a shape at 260,210 to be on it");
+
+    // The shape is drawn with snapping *off*, so its corner is at 50,50 and not
+    // wherever the grid of the moment would have put it — the press that starts
+    // the node drag has to land on the node.
+    stopSnapping(ed);
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(50, 50)), screenFor(QPointF(260, 210)));
+    const int id = Doc::allIds(ed->doc()).first();
+    QCOMPARE(ed->convertSelectionToCurves(), 1);
+    QVERIFY(m_w->selectTool(QStringLiteral("node")));
+    QCOMPARE(canvas->curveTarget(), id);
+
+    Doc::Snap snap;
+    snap.enabled = true;
+    snap.toGrid = true;
+    snap.toGuides = false;
+    snap.toObjects = false;
+    snap.toPage = false; // or the page edges would catch what the grid did not
+    ed->setSnap(snap);
+
+    const auto nodeAt = [&](int index) {
+        const Doc::Node *n = Doc::find(ed->doc(), id);
+        const QVector<QPointF> anchors = Curve::anchorPoints(Curve::fromCmds(n->cmds));
+        return Doc::worldTransform(ed->doc(), id).map(anchors.at(index));
+    };
+    const auto setGridFromTheDialog = [this](qreal spacing, int divisions) {
+        m_w->studioRunner = [spacing, divisions](QDialog *dlg) {
+            auto *d = qobject_cast<GridSpacingDialog *>(dlg);
+            if (!d)
+                return false;
+            d->setSpacing(spacing);
+            d->setDivisions(divisions);
+            return true;
+        };
+        return m_w->openGridSpacing();
+    };
+
+    // 100px apart and undivided: the lines are at 0, 100, 200 and a drop at 123
+    // is 23 away from the nearest, well past the 7px snap radius.
+    QVERIFY(setGridFromTheDialog(100, 1));
+    drag(canvas, screenFor(QPointF(50, 50)), screenFor(QPointF(123, 123)));
+    qApp->processEvents();
+    QVERIFY2(!canvas->nodeSelection().isEmpty(), "the press did not grab a node");
+    const QPointF loose = nodeAt(canvas->nodeSelection().first());
+    QVERIFY2(QLineF(loose, QPointF(123, 123)).length() < 1.0,
+             qPrintable(QStringLiteral("an undivided 100px grid caught a drop at 123,123 and "
+                                       "put the node at %1,%2")
+                                .arg(loose.x())
+                                .arg(loose.y())));
+
+    // The same grid cut into four, which is the only thing that changes. 125 is
+    // now a line and it is two pixels from the drop.
+    ed->undoStack()->undo(); // the node back to where it was dragged from
+    QVERIFY(setGridFromTheDialog(100, 4));
+    QCOMPARE(ed->doc().grid.divisions, 4);
+    drag(canvas, screenFor(QPointF(50, 50)), screenFor(QPointF(123, 123)));
+    qApp->processEvents();
+    QVERIFY2(!canvas->nodeSelection().isEmpty(), "the press did not grab a node");
+    const QPointF caught = nodeAt(canvas->nodeSelection().first());
+    QVERIFY2(QLineF(caught, QPointF(125, 125)).length() < 1.0,
+             qPrintable(QStringLiteral("the snap step did not follow the dialog: on a 100/4 grid "
+                                       "a drop at 123,123 landed at %1,%2 and not on 125,125")
+                                .arg(caught.x())
+                                .arg(caught.y())));
+
+    // --------------------------------------------- a save and a reopen ---
+    // `.jai` already carries both fields, so this is an assertion and not new
+    // I/O — and it is the assertion the feature is for, since a spacing that
+    // did not come back would be a dialog you had to use again every time.
+    const Doc::Grid wanted = ed->doc().grid;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("grid.jai"));
+    QVERIFY(m_w->saveTo(path));
+    ed->reset(Doc::Document::blank());
+    QVERIFY2(!(ed->doc().grid == wanted), "a blank document already had the saved grid");
+    QVERIFY(m_w->openFile(path));
+    QVERIFY2(ed->doc().grid == wanted,
+             qPrintable(QStringLiteral("the reopened drawing's grid is %1px in %2, not %3px in %4")
+                                .arg(ed->doc().grid.spacing)
+                                .arg(ed->doc().grid.divisions)
+                                .arg(wanted.spacing)
+                                .arg(wanted.divisions)));
+
+    // ------------------------------------- and the other way to reach it ---
+    // The ruler's context menu carries the *same* QAction, so the two cannot
+    // drift; `theRulerMenuManagesGuides…` holds the list against §12.1's order.
+    QMenu *ruler = m_w->rulerMenu();
+    QVERIFY(ruler);
+    QVERIFY2(ruler->actions().contains(item),
+             "the ruler context menu does not carry View ▸ Grid Spacing…'s own item");
+
+    m_w->studioRunner = old;
+    reset();
+}
 
 // §4 item 18, through the window: the standard toolbar's split control, the
 // rectangle it puts on the page, and the two things that read it.
