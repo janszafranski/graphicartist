@@ -4,7 +4,7 @@
 #
 #   tools/shoot-on-session.sh <out.png> [--config DIR] [--bin PATH]
 #                                       [--class NAME] [--env K=V] [--cases]
-#                                       [--output NAME] [-- app args]
+#                                       [--output NAME] [--keys SEQ] [-- app args]
 #
 #   --config DIR   GRAPHICARTIST_CONFIG_DIR for the launched application, so a
 #                  fixture layout can be restored without touching the real
@@ -23,6 +23,15 @@
 #                  headless is 1920x1080 and cannot be resized from here, so
 #                  this is the only way to photograph at Jan's 3440 x 1440.
 #                  A borrowed output is left behind, not removed.
+#   --keys SEQ     keys to send to the window, with wtype, after it has settled
+#                  and before the shutter. Comma-separated; each item is a
+#                  wtype key name (`alt+v`, `Down`, `Escape`). This is the only
+#                  way to photograph a MENU rather than a menu bar: a dropped
+#                  menu is a grab, so the state has to be driven, and the
+#                  binary has no flag that opens one. `--keys alt+v` is
+#                  View ▸ open, which is how "the item is on the menu" gets
+#                  answered off the installed binary instead of off a unit
+#                  test that links the same sources (JAN-610).
 #   -- ...         everything after `--` is passed to the application, e.g.
 #                  `-- --sample` to photograph a window with a drawing in it.
 #
@@ -68,6 +77,7 @@ SUITE=""
 CLASS="graphicartist"
 ENVS=()
 USE=""
+KEYS=""
 APPARGS=()
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # $HOME in an agent run is a sandbox, not /home/jan. JAN-78 is the five
@@ -84,14 +94,16 @@ while [ $# -gt 0 ]; do
         --env)    ENVS+=("$2"); shift 2 ;;
         --cases)  SUITE="$here/app/build/tst_shell"; shift ;;
         --output) USE="$2"; shift 2 ;;
+        --keys)   KEYS="$2"; shift 2 ;;
         --)       shift; APPARGS=("$@"); break ;;
         -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) OUT="$1"; shift ;;
     esac
 done
-[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--class NAME] [--env K=V] [--cases] [--output NAME] [-- app args]" >&2; exit 2; }
+[ -n "$OUT" ] || { echo "usage: shoot-on-session.sh <out.png> [--config DIR] [--bin PATH] [--class NAME] [--env K=V] [--cases] [--output NAME] [--keys SEQ] [-- app args]" >&2; exit 2; }
 [ -x "$BIN" ] || { echo "no such binary: $BIN" >&2; exit 2; }
 command -v grim >/dev/null || { echo "grim is not installed; no way to capture the output" >&2; exit 2; }
+[ -z "$KEYS" ] || command -v wtype >/dev/null || { echo "wtype is not installed; --keys cannot drive the window" >&2; exit 2; }
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
@@ -217,5 +229,32 @@ sleep 4
 # The count is the assertion JAN-269 is about: floats live INSIDE the window,
 # so four of them still means one toplevel, not five.
 echo "toplevels of class $CLASS: $(count_clients)"
+# A menu is a grab on the window that owns it, not a toplevel of its own, so
+# the count above is still 1 with one dropped open and --keys does not disturb
+# that assertion. Focus is already on this window — it is the only client on a
+# headless output we just made — but say so rather than assume it, because a
+# keystroke that lands somewhere else is indistinguishable from an item that is
+# not on the menu, and that is the mistake this option exists to avoid.
+if [ -n "$KEYS" ]; then
+    focused=$(j activewindow | pick '.get("class","")')
+    [ "$focused" = "$CLASS" ] || { echo "REFUSING TO TYPE: focus is on '$focused', not $CLASS." >&2; exit 3; }
+    IFS=',' read -r -a keyseq <<< "$KEYS"
+    for k in "${keyseq[@]}"; do
+        # alt+v -> press alt, key v, release alt. wtype needs -M before and -m
+        # after: without the -m the modifier stays down for the next item in the
+        # sequence, and `alt+v,Down` then arrows with alt held.
+        IFS='+' read -r -a parts <<< "$k"
+        key="${parts[-1]}"
+        mods=("${parts[@]:0:${#parts[@]}-1}")
+        args=()
+        for m in ${mods[@]+"${mods[@]}"}; do args+=(-M "$m"); done
+        args+=(-k "$key")
+        for m in ${mods[@]+"${mods[@]}"}; do args+=(-m "$m"); done
+        echo "key: $k"
+        wtype "${args[@]}"
+        sleep 1
+    done
+    sleep 1
+fi
 grim -o "$HL" "$OUT"
 echo "wrote $OUT"
