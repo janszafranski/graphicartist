@@ -75,11 +75,38 @@
 #   bash install-source-guard.sh --guard  <source dir> [payload dir...]
 #   bash install-source-guard.sh --record <source dir> <payload dir>
 #   bash install-source-guard.sh --describe <source dir>
+#
+# Either way the caller is expected to set INSTALL_SOURCE_SCOPE to the paths it
+# copies — see below for why, and what happens when it does not.
 
 # Set to anything to skip the guard for one deliberate install. The flag the
 # installers spell `--force` sets this, so the shell path and the cmake path —
 # which has no flags to pass — have one escape between them rather than two.
 : "${INSTALL_SOURCE_GUARD_FORCE:=}"
+
+# The paths this installer actually copies, one per line, each read from the
+# repository root. Empty — the default — means the whole repository.
+#
+# It exists because the whole repository is the wrong question in a repository
+# that holds more than one application. `install_source_describe` below asks
+# whether the tree is clean, the answer goes into the stamp as `state:`, and
+# `--check` turns a dirty state into "the files are not necessarily that
+# commit's". Asked of the whole repository that sentence is false far more often
+# than it is true: measured on JAN-488, `draw`, `paint` and `pagecreator` were
+# installed from `main` at f4003c5, every installed file in all three was
+# byte-identical to f4003c5, and all three stamps said `uncommitted changes` —
+# because `apps/collectionofapps/collectionofapps.py` had live work in it, which
+# none of the three copies. Seven applications and work in flight somewhere
+# nearly always means no application can reach a clean `--check`, and a guard
+# that always reports a problem is one the eye learns to skip.
+#
+# An environment variable rather than a parameter because the two callers are
+# not alike: a shell installer sources this file and sets it, and the
+# `cmake --install` path reaches the command below through `install(CODE)` and
+# has no way to pass arguments — the same reason INSTALL_SOURCE_GUARD_FORCE is
+# one. Unset is the behaviour this file shipped with, which is also the right
+# answer for a repository that is a single application.
+: "${INSTALL_SOURCE_SCOPE:=}"
 
 ISG_STAMP_NAME=".installed-from"
 
@@ -93,6 +120,11 @@ _isg_die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 #: tarball, or a machine with no git. That is not an error: those are real ways
 #: to install this software, and the guard has nothing to say about them.
 #:
+#: ISG_DIRTY is asked of INSTALL_SOURCE_SCOPE when that is set, and of the whole
+#: repository when it is not. The commit and the branch are properties of the
+#: checkout and are unaffected either way: `--branch` prints its headers whether
+#: or not a pathspec follows.
+#:
 #: One `git status` rather than three commands, because the commit, the branch
 #: and whether the tree is clean all come out of `--porcelain=v2 --branch`.
 #: Worth the small awkwardness: this runs seven times over for a suite
@@ -102,7 +134,22 @@ install_source_describe() { # install_source_describe <source dir>
 
     command -v git >/dev/null 2>&1 || return 1
     local status line
-    status="$(git -C "$1" status --porcelain=v2 --branch 2>/dev/null)" || return 1
+    local -a scope=()
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        # `:/` is git's "from the top of the working tree" pathspec, so a caller
+        # spells the path it copies once and does not also have to know which
+        # directory inside the checkout this function was handed.
+        scope+=(":/$line")
+    done <<EOF
+$INSTALL_SOURCE_SCOPE
+EOF
+
+    if [ "${#scope[@]}" -gt 0 ]; then
+        status="$(git -C "$1" status --porcelain=v2 --branch -- "${scope[@]}" 2>/dev/null)" || return 1
+    else
+        status="$(git -C "$1" status --porcelain=v2 --branch 2>/dev/null)" || return 1
+    fi
 
     while IFS= read -r line; do
         case "$line" in
@@ -113,7 +160,9 @@ install_source_describe() { # install_source_describe <source dir>
             # counts because an installer copies files, not commits — an
             # uncommitted asset lands on the machine just as happily as a
             # committed one, and the stamp would otherwise call that install
-            # a commit it is not.
+            # a commit it is not. That argument holds inside a scope exactly as
+            # it held across the whole tree, which is why the scope narrows
+            # which paths are looked at and not which kinds of entry count.
             ?*) ISG_DIRTY=1 ;;
         esac
     done <<EOF
