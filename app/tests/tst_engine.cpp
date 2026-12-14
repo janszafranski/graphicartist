@@ -14312,7 +14312,13 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              s.radius = 13;
              e.setSnap(s);
          }},
-        {"setGrid", DirtyOnly,
+        // Undoable where setGridVisible above it is not, and §12.3's dialog is
+        // why the two parted company: the tick is whether the grid is *shown*,
+        // which is an aid, where the spacing and the divisions are the step
+        // `Snapping::collect` moves by — change them and the next thing you
+        // drag lands somewhere else. One entry for a dialog's worth of fields,
+        // like setGuides (FORMATS §24.1).
+        {"setGrid", Undoable,
          [](Editor &e) {
              Grid g;
              g.spacing = 30;

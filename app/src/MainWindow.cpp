@@ -9,6 +9,7 @@
 #include "DrawingScaleDialog.h"
 #include "Fonts.h"
 #include "FxDialog.h"
+#include "GridSpacingDialog.h"
 #include "Help.h"
 #include "IconLoader.h"
 #include "ModernStyle.h"
@@ -808,6 +809,9 @@ void MainWindow::wireMenus()
         {"View ▸ Fit Width", [this] { m_canvas->fitWidth(); }},
         {"View ▸ Actual Size",
          [this] { m_canvas->setZoom(1.0); }},
+        // §12.3. Beside View ▸ Grid rather than under Tools ▸ Options… because
+        // the grid is document state and not a preference (Prefs.h).
+        {"View ▸ Grid Spacing…", [this] { openGridSpacing(); }},
 
         // --------------------------------------------------------- arrange ---
         {"Arrange ▸ Bring to Front",
@@ -2535,6 +2539,13 @@ QMenu *MainWindow::rulerMenu()
     m_rulerMenu->addSeparator();
     connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
             [this] { openGuidesManager(); });
+    // §12.3's dialog, beside §12.1's: both are the numeric way in to something
+    // you otherwise aim by hand on the canvas, and a reader who found one here
+    // will come back here for the other. The *same* QAction as View ▸ Grid
+    // Spacing…, for the unit list's reason above — one item cannot drift from
+    // itself.
+    if (QAction *spacing = m_actions.value(QStringLiteral("View ▸ Grid Spacing…")))
+        m_rulerMenu->addAction(spacing);
 
     m_rulerMenu->addSeparator();
     // "Here" is where the menu was opened, which was recorded then rather than
@@ -7067,6 +7078,29 @@ bool MainWindow::openDrawingScale()
                                 .arg(s.doc, 0, 'f', 2)
                                 .arg(s.real, 0, 'f', 2)
                       : tr("Drawing Scale — 1:1; the rulers measure the page itself"));
+    return true;
+}
+
+bool MainWindow::openGridSpacing()
+{
+    const Geom::Unit u = m_editor->doc().units;
+    GridSpacingDialog dlg(m_editor->doc().grid, u, this);
+    if (!studioRunner(&dlg))
+        return false;
+    const Doc::Grid g = dlg.grid();
+    if (g == m_editor->doc().grid)
+        return false;
+    m_editor->setGrid(g);
+    // The canvas repaints off Editor::changed like any other edit, so there is
+    // nothing to ask it for here. What is worth saying is the step, because the
+    // grid may well be switched off — the spacing is still what the snap moves
+    // by, and that is the half of this a dialog-shaped reading of it misses.
+    const int dp = Geom::unitPrecision(u);
+    setHint(tr("Grid Spacing — %1 %2 in %3, so objects snap every %4 %2")
+                    .arg(Geom::toUnit(g.spacing, u), 0, 'f', dp)
+                    .arg(Geom::unitSuffix(u))
+                    .arg(g.divisions)
+                    .arg(Geom::toUnit(g.spacing, u) / qMax(1, g.divisions), 0, 'f', dp + 1));
     return true;
 }
 

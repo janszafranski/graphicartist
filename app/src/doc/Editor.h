@@ -994,8 +994,12 @@ public:
     void setGridVisible(bool on);
     void setGuidesVisible(bool on);
     void setSnap(const Doc::Snap &s);
-    void setGrid(const Doc::Grid &g);
     void setUnits(Geom::Unit u);
+    /** View ▸ Grid Spacing…'s two fields, as **one** undo entry — the one
+     *  member of the group above that is an edit and not an aid. Whether the
+     *  grid is *shown* is setGridVisible; what it is measured in is the step
+     *  the snap moves by, so changing it moves the next thing you drag. */
+    void setGrid(const Doc::Grid &g);
     /** g. 20's drawing scale. One of these rather than an artwork edit because
      *  it moves nothing: it changes what a measurement says. */
     void setDrawingScale(const Doc::DrawingScale &s);

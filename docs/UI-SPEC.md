@@ -171,7 +171,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | --- | --- |
 | **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · Mode ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · — · Preview in Browser · — · Exit |
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
-| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
+| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Grid Spacing… · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
 | **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
 | **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
@@ -1598,8 +1598,8 @@ tabs, floating panel positions and sizes, and toolbar visibility.
 numeral, minor every 5, fine every 1 above 200% zoom.
 
 - Drag from a ruler to create a guide (g. 19).
-- Right-click a ruler: the unit list (g. 18), Guides Manager…, Set Origin Here,
-  Reset Origin, Hide Rulers.
+- Right-click a ruler: the unit list (g. 18), Guides Manager…, Grid Spacing…
+  (§12.3), Set Origin Here, Reset Origin, Hide Rulers.
 - Drag the corner box to move the origin; double-click it to reset.
 - A marker on each ruler tracks the pointer position.
 - Ruler units and page units diverge when a drawing scale is set (g. 20); the
@@ -1674,6 +1674,22 @@ is the only reading that is any use: you reach for it because the thing you are
 dragging has caught on something, and that is after you started dragging. It
 takes the dashed lines with it, because a dynamic guide drawn while nothing is
 snapping is a line claiming a catch that did not happen.
+
+**`View ▸ Grid Spacing…`** is what the table's "every 5th" is set from. Two
+fields, in the document's own unit: **Spacing** between the major lines and
+**Divisions** each of those is cut into, defaulting to 5mm and 5. The second is
+the one that matters most and is the easiest to miss, because the snap step is
+`spacing / divisions` — so a drawing can be laid out on 5mm squares and still
+snap every millimetre — and the dialog's own sentence says the step rather than
+leaving it to be worked out. The same item is on either ruler's context menu,
+beside Guides Manager… (§12.1): they are the same kind of thing, and a reader
+looking for one will look where the other is.
+
+The grid is **document** state and not a preference, so it is not under
+Tools ▸ Options… — a drawing you send someone has to arrive measured the way you
+drew it. The two fields are therefore **one undo entry**, `Grid Spacing`, where
+View ▸ Grid's tick is not: whether the grid is *shown* is an aid, and what it is
+measured in is the step the next drag will move by.
 
 ### 12.4 On-canvas furniture
 

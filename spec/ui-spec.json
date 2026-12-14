@@ -578,6 +578,12 @@
         },
         {
           "kind": "item",
+          "label": "Grid Spacing…",
+          "id": "grid-spacing",
+          "ref": null
+        },
+        {
+          "kind": "item",
           "label": "Margins",
           "id": "margins",
           "ref": null
@@ -8091,7 +8097,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 177,
+    "menuItems": 178,
     "shortcuts": 53,
     "tools": 32,
     "controls": 311,

@@ -4442,11 +4442,13 @@ void Editor::setSnap(const Snap &s)
 
 void Editor::setGrid(const Grid &g)
 {
-    if (m_state.doc.grid == g)
-        return;
-    m_state.doc.grid = g;
-    touch();
-    Q_EMIT changed();
+    // One entry for a dialog's worth of fields, like setGuides — and an entry
+    // at all, unlike setGridVisible beside it, because this is not the aid: the
+    // spacing and the divisions are the measurement the drawing is laid out
+    // against and the step `Snapping::collect` moves by, so changing them moves
+    // the next thing you drag (FORMATS §24.1).
+    apply(QStringLiteral("Grid Spacing"), QString(),
+          [&](Document &d, QVector<int> &) { d.grid = g; });
 }
 
 void Editor::setUnits(Geom::Unit u)
