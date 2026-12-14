@@ -190,7 +190,10 @@ qreal loadPerCore()
 
 /** With GRAPHICARTIST_SHOT_DIR set, the test photographs the states it drives
  *  the window through, so a person can look at what the assertions checked.
- *  Unset, it does nothing and the test is pure. */
+ *  Unset, it does nothing and the test is pure.
+ *
+ *  GRAPHICARTIST_SHOT_THEME picks the scheme those frames are taken in — see
+ *  initTestCase(). */
 void shot(QWidget *w, const QString &name, const QList<QWidget *> &popups);
 
 /** One popup, which is every case but the submenu one: a menu and the submenu
@@ -592,6 +595,22 @@ void ShellTest::initTestCase()
     QVERIFY2(Tokens::load(&error), qPrintable(error));
     QVERIFY2(UiSpec::load(&error), qPrintable(error));
     QVERIFY2(Controls::loadIconMap(&error), qPrintable(error));
+    // GRAPHICARTIST_SHOT_THEME, for the frames this suite photographs and the
+    // website then publishes (JAN-451). §3.9's default is Desktop, and offscreen
+    // there is no platform theme to follow, so a shot run lands on Qt's own
+    // light palette while every other window on the site is dark. Unset — which
+    // is every ordinary run, and CI — changes nothing: the theme stays Desktop
+    // exactly as before. The cases that care about a particular scheme set and
+    // restore their own either way, so this only moves the one they start from.
+    if (const QString shotTheme = qEnvironmentVariable("GRAPHICARTIST_SHOT_THEME").trimmed();
+        !shotTheme.isEmpty()) {
+        bool unknown = false;
+        const Tokens::Theme t = Tokens::themeFromName(shotTheme, &unknown);
+        QVERIFY2(!unknown, qPrintable(QStringLiteral("GRAPHICARTIST_SHOT_THEME=\"%1\" is not "
+                                                     "light, dark or desktop")
+                                              .arg(shotTheme)));
+        Tokens::setTheme(t);
+    }
     Icons::themeChanged();
     // Before the window, exactly as main() does it: the text row's font list
     // is filled once, from QFontDatabase, while the row is being built — so a
