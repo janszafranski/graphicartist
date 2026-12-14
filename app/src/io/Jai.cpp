@@ -589,6 +589,11 @@ QJsonObject textBodyJson(const TextBody &b)
             o.insert(QStringLiteral("pathStart"), b.pathStart);
         if (!b.pathAbove)
             o.insert(QStringLiteral("pathAbove"), false);
+        // What Detach Text from Path takes it back to. Written only when it is
+        // not the default, so a file whose text was always artistic says
+        // exactly the bytes it did before.
+        if (b.pathFrom != TextBody::Artistic)
+            o.insert(QStringLiteral("pathFrom"), textFlowName(b.pathFrom));
     }
     return o;
 }
@@ -629,6 +634,9 @@ TextBody textBodyFrom(const QJsonObject &o)
     b.shape = idValue(o.value(QStringLiteral("shape")).toString());
     b.pathStart = o.value(QStringLiteral("pathStart")).toDouble(0);
     b.pathAbove = o.value(QStringLiteral("pathAbove")).toBool(true);
+    // Absent in every file written before Detach existed, and in every file
+    // whose text was artistic before the fit: the default stands.
+    textFlowFromName(o.value(QStringLiteral("pathFrom")).toString(), &b.pathFrom);
     return b;
 }
 
@@ -1046,8 +1054,22 @@ QJsonObject nodeJson(const Node &n)
             o.insert(QStringLiteral("w"), n.w);
             o.insert(QStringLiteral("h"), n.h);
         }
-        if (n.text.flow == TextBody::OnPath)
+        // Any curve the node carries, not only the one it is riding. A text on
+        // a path *is* its baseline, and a text that has been detached from one
+        // keeps it — Detach Text from Path takes the text off the curve and
+        // does not throw the curve away — so the condition is "has a curve"
+        // rather than "is on a curve". Written on the flow alone, a reopened
+        // drawing was not the one that had been saved. Every text created the
+        // ordinary way has no commands and writes none, as before.
+        if (!n.cmds.isEmpty())
             o.insert(QStringLiteral("commands"), cmdsJson(n.cmds));
+        // A frame that went on a curve kept its box, and Detach gives it back:
+        // write it, or the way out of the curve lasts only until the drawing is
+        // saved.
+        if (n.text.flow == TextBody::OnPath && textFlowHasBox(n.text.pathFrom)) {
+            o.insert(QStringLiteral("w"), n.w);
+            o.insert(QStringLiteral("h"), n.h);
+        }
         o.insert(QStringLiteral("fill"), paintJson(n.fill));
         o.insert(QStringLiteral("stroke"), strokeJson(n.stroke));
         break;

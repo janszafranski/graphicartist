@@ -438,6 +438,9 @@ private slots:
     void shapeTextOverflowsIntoALinkedFrameAndSurvivesItsShape();
     void paragraphAlignmentMovesTheLines();
     void textOnAPathRidesTheCurve();
+    void detachingTextFromAPathIsTheInverseOfFittingIt();
+    void aDetachedTextSurvivesTheJaiRoundTripAndCanBeFittedAgain();
+    void aFrameFittedToAPathComesBackAsAFrame();
     void textRoundTripsThroughJai();
     void textRoundTripsThroughSvgAsRealText();
     void convertingTextToCurvesKeepsTheShape();
@@ -4543,6 +4546,183 @@ void EngineTest::textOnAPathRidesTheCurve()
     // The characters run along the curve in order.
     for (int i = 1; i < segs.size(); ++i)
         QCOMPARE(segs.at(i).start, segs.at(i - 1).start + 1);
+}
+
+namespace {
+
+/** A curve for text to ride, in page space. */
+Node curveNode(QPointF from, QPointF to, qreal rise)
+{
+    Node n;
+    n.type = NodeType::Path;
+    n.name = QStringLiteral("Curve");
+    const qreal third = (to.x() - from.x()) / 3;
+    n.cmds = {cmd('M', from),
+              cubic(QPointF(from.x() + third, from.y() - rise),
+                    QPointF(to.x() - third, to.y() - rise), to)};
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::solid(Qt::black);
+    n.stroke.width = 1;
+    return n;
+}
+
+/** Where the ink of @a id actually is, in page space. Not `localBounds()`: a
+ *  text node on a path measures its curve as well as its glyphs, so the box
+ *  shrinks on detaching even when not one glyph has moved. */
+QPointF inkCentre(const Document &d, int id)
+{
+    const Node *n = find(d, id);
+    return worldTransform(d, id).map(TextLayout::outline(*n, &d).boundingRect().center());
+}
+
+} // namespace
+
+void EngineTest::detachingTextFromAPathIsTheInverseOfFittingIt()
+{
+    Editor ed;
+    Node t = textNode(QStringLiteral("around the bend"));
+    t.t = Geom::translate(100, 200);
+    const int textId = ed.addNode(t, QStringLiteral("Text"));
+    const int pathId = ed.addNode(curveNode(QPointF(100, 260), QPointF(400, 260), 90),
+                                  QStringLiteral("Curve"));
+
+    ed.setSelection({textId, pathId});
+    QVERIFY(ed.fitTextToPath());
+    QCOMPARE(int(find(ed.doc(), textId)->text.flow), int(TextBody::OnPath));
+    const QPointF riding = inkCentre(ed.doc(), textId);
+
+    const int entries = ed.undoStack()->count();
+    QVERIFY(ed.detachTextFromPath());
+    // One entry, labelled as the command and not as the fields it moved.
+    QCOMPARE(ed.undoStack()->count(), entries + 1);
+    QCOMPARE(ed.undoStack()->undoText(), QStringLiteral("Detach Text from Path"));
+
+    const Node *off = find(ed.doc(), textId);
+    QVERIFY(off);
+    QCOMPARE(int(off->text.flow), int(TextBody::Artistic));
+    QCOMPARE(int(off->text.pathFrom), int(TextBody::Artistic));
+    QCOMPARE(off->text.pathStart, 0.0);
+    QVERIFY(off->text.pathAbove);
+    QVERIFY2(!off->cmds.isEmpty(), "the curve itself stays; the text stops riding it");
+
+    // Ordinary text again: TextLayout takes its non-path branch, so the body
+    // is one line of words rather than one segment per character at its own
+    // angle.
+    const TextLayout::Laid laid = TextLayout::layout(*off, &ed.doc());
+    QCOMPARE(laid.lines.size(), 1);
+    QVERIFY2(laid.lines.first().segments.size() < off->text.length(),
+             "detached text is laid out as runs, not one segment per glyph");
+    for (const TextLayout::Segment &s : laid.lines.first().segments)
+        QCOMPARE(s.angle, 0.0);
+
+    // And it stayed where it was laid out. The ink cannot land in exactly the
+    // same box — a straight baseline is not an arch — but its centre must not
+    // move, because a detach that also shifted the text would be a second
+    // transformation wearing the inverse's name.
+    const QPointF now = inkCentre(ed.doc(), textId);
+    QVERIFY2(nearly(now, riding, 1.0),
+             qPrintable(QStringLiteral("the ink moved from %1,%2 to %3,%4")
+                                .arg(riding.x())
+                                .arg(riding.y())
+                                .arg(now.x())
+                                .arg(now.y())));
+
+    // The one undo entry is the whole of it, in both directions.
+    ed.undoStack()->undo();
+    QCOMPARE(int(find(ed.doc(), textId)->text.flow), int(TextBody::OnPath));
+    ed.undoStack()->redo();
+    QCOMPARE(int(find(ed.doc(), textId)->text.flow), int(TextBody::Artistic));
+
+    // Nothing to detach from a text that is not on a path, and no undo entry
+    // for the attempt.
+    const int after = ed.undoStack()->count();
+    QVERIFY(!ed.detachTextFromPath());
+    QCOMPARE(ed.undoStack()->count(), after);
+}
+
+void EngineTest::aDetachedTextSurvivesTheJaiRoundTripAndCanBeFittedAgain()
+{
+    Editor ed;
+    Node t = textNode(QStringLiteral("on and off again"));
+    t.t = Geom::translate(80, 180);
+    const int textId = ed.addNode(t, QStringLiteral("Text"));
+    const int pathId = ed.addNode(curveNode(QPointF(80, 240), QPointF(380, 240), 70),
+                                  QStringLiteral("Curve"));
+    ed.setSelection({textId, pathId});
+    QVERIFY(ed.fitTextToPath());
+    {
+        // The text *on* the curve reopens identical too. It did not: the fit
+        // mapped `c1`/`c2` on the 'M' as well as on the curves, and those two
+        // fields are not in the file — so the first drawing anybody fitted
+        // text in was a drawing that did not come back byte for byte.
+        QString err;
+        Document fitted;
+        QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &fitted, nullptr, &err), qPrintable(err));
+        QVERIFY2(fitted == ed.doc(), "a text fitted to a path must reopen identical");
+    }
+    // Dragged along the curve, so the second fit has something stale to find.
+    ed.mutateTextNode(textId, QStringLiteral("Path start"),
+                      [](Node &n) { n.text.pathStart = 0.5; });
+    QVERIFY(ed.detachTextFromPath());
+
+    // Through the file: io/Jai.cpp branches on OnPath in both directions, so
+    // this is the assertion that the inverse reached the drawing and not only
+    // the model in memory.
+    QString error;
+    QStringList warnings;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings),
+             qPrintable(error));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+    const Node *reopened = find(back, textId);
+    QVERIFY(reopened);
+    QCOMPARE(int(reopened->text.flow), int(TextBody::Artistic));
+    QVERIFY2(!reopened->cmds.isEmpty(), "the curve stays with the text through the file too");
+    QVERIFY2(back == ed.doc(), "a detached text must reopen identical");
+
+    // And on again, to a curve of its own: a `pathStart` left behind by the
+    // first fit would start this one half way along.
+    const int secondId = ed.addNode(curveNode(QPointF(80, 480), QPointF(380, 480), 40),
+                                    QStringLiteral("Curve 2"));
+    ed.setSelection({textId, secondId});
+    QVERIFY(ed.fitTextToPath());
+    const Node *again = find(ed.doc(), textId);
+    QCOMPARE(int(again->text.flow), int(TextBody::OnPath));
+    QCOMPARE(again->text.pathStart, 0.0);
+    QVERIFY(TextLayout::layout(*again, &ed.doc()).lines.first().segments.size() > 1);
+}
+
+void EngineTest::aFrameFittedToAPathComesBackAsAFrame()
+{
+    Editor ed;
+    Node f = frameNode(QStringLiteral("a box of words"), 180, 90);
+    f.t = Geom::translate(60, 120);
+    const int frameId = ed.addNode(f, QStringLiteral("Frame Text"));
+    const int pathId = ed.addNode(curveNode(QPointF(60, 300), QPointF(360, 300), 60),
+                                  QStringLiteral("Curve"));
+    ed.setSelection({frameId, pathId});
+    QVERIFY(ed.fitTextToPath());
+
+    const Node *on = find(ed.doc(), frameId);
+    QCOMPARE(int(on->text.flow), int(TextBody::OnPath));
+    QCOMPARE(int(on->text.pathFrom), int(TextBody::Frame));
+    // The box comes along, because Detach gives it back — and it comes along
+    // through the file as well, or the way out would last only until the
+    // drawing was saved.
+    QCOMPARE(on->w, 180.0);
+    QCOMPARE(on->h, 90.0);
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error), qPrintable(error));
+    QCOMPARE(int(find(back, frameId)->text.pathFrom), int(TextBody::Frame));
+    QCOMPARE(find(back, frameId)->w, 180.0);
+
+    QVERIFY(ed.detachTextFromPath());
+    const Node *off = find(ed.doc(), frameId);
+    QCOMPARE(int(off->text.flow), int(TextBody::Frame));
+    QCOMPARE(int(off->text.pathFrom), int(TextBody::Artistic));
+    QCOMPARE(off->w, 180.0);
+    QCOMPARE(off->h, 90.0);
 }
 
 void EngineTest::textRoundTripsThroughJai()
@@ -13989,6 +14169,13 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          }},
         {"fitTextToPath", Undoable, [](Editor &e) { QVERIFY(e.fitTextToPath()); },
          [&](Editor &e) { e.setSelection({b.textId, b.pathId}); }},
+        {"detachTextFromPath", Undoable, [](Editor &e) { QVERIFY(e.detachTextFromPath()); },
+         [&](Editor &e) {
+             // The fit leaves the text selected, which is the selection the
+             // inverse reads.
+             e.setSelection({b.textId, b.pathId});
+             QVERIFY(e.fitTextToPath());
+         }},
 
         // ----------------------------------------------------- pictures ---
         {"insertImage", Undoable,

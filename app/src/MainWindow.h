@@ -681,6 +681,15 @@ private:
     /** §7.28 #17's Edit Text window: the whole object as plain text, for when
      *  typing on the canvas is the wrong tool for the job. */
     void editTextWindow();
+    /** The text object this window would detach from its curve — the one being
+     *  edited, else the first selected one that is on a path — or 0 when
+     *  there is none, which is when the command is disabled. */
+    int textOnPathId() const;
+    /** §7.28 #15's inverse, from the menu item and from the row's arrow. */
+    void detachTextFromPath();
+    /** Enable `Format ▸ Detach Text from Path` only on text that is on a path;
+     *  disabled and saying why, never hidden. */
+    void syncDetachTextAction();
     /** Format ▸ Character… and Format ▸ Paragraph…. */
     void characterDialog();
     void paragraphDialog();

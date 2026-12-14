@@ -872,6 +872,12 @@
           "ref": null
         },
         {
+          "kind": "item",
+          "label": "Detach Text from Path",
+          "id": "detach-text-from-path",
+          "ref": null
+        },
+        {
           "kind": "sep"
         },
         {
@@ -5938,7 +5944,7 @@
       "state": null,
       "coversMembers": false,
       "extendsPrevious": null,
-      "intro": null,
+      "intro": "**Fitting text to a curve has an inverse, and it is `Detach Text from Path`.** §7.28 #15's button turns the curve selected alongside the text into the text's own baseline, and that used to be a one-way door: nothing in the window put the flow back, so a drawing closed with text on a curve had it on that curve for good — undo is the session's, not the file's. The last item on #15's arrow and `Format ▸ Detach Text from Path` are the same command, and they sit where the fit does so the pair are found together. It gives the text back the kind it had *before* the curve — artistic text to artistic text, a frame to a frame with the box it brought, which is why the fit keeps `w × h` rather than zeroing it. The glyphs stay **where they are laid out**, not where they sat before the fit: an inverse should look like nothing moved, and a command that also shifted the text would be a second edit wearing the first one's name. The curve on the node is not thrown away — the text simply stops riding it, which is what the Python app does too — and the fields that only mean something on a path are cleared, because a `pathStart` dragged half way along and left behind is what makes the *next* fit start in the wrong place. One undo entry, `Detach Text from Path`. The item is **disabled, not hidden**, when the selection is not a text object on a path.",
       "controls": [
         {
           "kind": "control",
@@ -6141,10 +6147,10 @@
           "type": "split",
           "count": 1,
           "zone": "D",
-          "values": "arch, arc, circle, wave",
+          "values": "arch, arc, circle, wave, detach",
           "default": "none",
           "defaultStated": true,
-          "notes": "the button fits the text to a curve selected alongside it; the arrow picks a preset instead (g. 64)",
+          "notes": "the button fits the text to a curve selected alongside it; the arrow picks a preset instead (g. 64), and detaches the text from the curve again",
           "selectionOnly": false
         },
         {
@@ -8097,7 +8103,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 178,
+    "menuItems": 179,
     "shortcuts": 53,
     "tools": 32,
     "controls": 311,

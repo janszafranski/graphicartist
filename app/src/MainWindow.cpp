@@ -453,6 +453,7 @@ MainWindow::MainWindow(QWidget *parent)
         syncEffectsRow();
         syncWarpRow();
         syncViewToggles();
+        syncDetachTextAction();
         m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
@@ -470,6 +471,10 @@ MainWindow::MainWindow(QWidget *parent)
         syncBlendRow();
         syncWarpRow();
         updateStatus();
+        // Fitting text to a curve is the one edit that changes which commands
+        // apply without changing the selection, so its inverse is re-read here
+        // as well as on every edit.
+        syncDetachTextAction();
         m_panels->sync();
     });
     // §K: one recovery session per window, and the autosave timer that feeds
@@ -496,6 +501,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     updateTitle();
     updateStatus();
+    // A window that has just opened has nothing selected, and a selection-only
+    // command is enabled until something says otherwise.
+    syncDetachTextAction();
 }
 
 // ------------------------------------------------------------------ menus ---
@@ -1048,6 +1056,10 @@ void MainWindow::wireMenus()
                              .arg(img.width())
                              .arg(img.height()));
          }},
+        // §7.28 #15's inverse. It lives beside the other text items here and
+        // last on the row's own arrow, so the fit and the way back out are
+        // found in the same two places.
+        {"Format ▸ Detach Text from Path", [this] { detachTextFromPath(); }},
         {"Format ▸ Filter Effects…",
          [this] { openFilterEffects(); }},
         {"Format ▸ Convert to Curves",
@@ -7640,6 +7652,13 @@ void MainWindow::wireTextRow(const QString &rowTool)
             });
         }
     }
+    // The last item on the same arrow is the way back off the curve, so the
+    // row offers the pair rather than only the door in. The menu item is the
+    // other way to it; both run the same command.
+    if (auto *a = bar->action(QStringLiteral("Preset Text Paths"), QStringLiteral("detach"))) {
+        a->setText(tr("Detach Text from Path"));
+        connect(a, &QAction::triggered, this, [this] { detachTextFromPath(); });
+    }
     if (auto *box = combo("Text Fitting")) {
         connect(box, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
             if (m_syncingRow)
@@ -7809,7 +7828,48 @@ void MainWindow::syncTextRow()
             }
         }
     }
+    // #15's Detach item follows the same rule as the menu item it duplicates:
+    // greyed on anything that is not text riding a curve, never hidden.
+    if (QAction *detach =
+                bar->action(QStringLiteral("Preset Text Paths"), QStringLiteral("detach")))
+        detach->setEnabled(textOnPathId() != 0);
     m_syncingRow = false;
+}
+
+int MainWindow::textOnPathId() const
+{
+    // The object being typed into counts even when it is not in the selection,
+    // which is how every other control on §7.28's row reads the node.
+    const int id = m_canvas->textNode() ? m_canvas->textNode()
+                                        : m_editor->firstSelectedTextOnPath();
+    const Doc::Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    const bool onPath = n && n->type == Doc::NodeType::Text
+            && n->text.flow == Doc::TextBody::OnPath && !n->locked;
+    return onPath ? id : 0;
+}
+
+void MainWindow::detachTextFromPath()
+{
+    const int id = textOnPathId();
+    if (!id) {
+        setHint(tr("Detach Text from Path — select a text object that is on a path"));
+        return;
+    }
+    m_editor->detachTextFromPath(id);
+    setHint(tr("Detached — ordinary text again, where it was sitting on the curve"));
+}
+
+void MainWindow::syncDetachTextAction()
+{
+    QAction *a = menuAction(QStringLiteral("Format ▸ Detach Text from Path"));
+    if (!a)
+        return;
+    const bool on = textOnPathId() != 0;
+    a->setEnabled(on);
+    // A greyed item still has to say why, as File ▸ Restore Last Session does:
+    // disabled with no explanation reads as broken.
+    a->setStatusTip(on ? tr("Take the text off its curve and leave it where it is")
+                       : tr("Detach Text from Path — select a text object that is on a path"));
 }
 
 void MainWindow::editTextWindow()

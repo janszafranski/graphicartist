@@ -235,6 +235,13 @@ weight, alignment, leading, tracking, case.
 **Fit text to a path** puts a line of type along a selected curve, or along one
 of four preset arcs. The text stays text: you can keep editing it.
 
+**Format ▸ Detach Text from Path** is the way back out, and it is also the last
+item on the same arrow the presets are on. The type goes back to being ordinary
+text — a frame goes back to being a frame, with the box it had — and it stays
+exactly where it was sitting on the curve, so nothing appears to move. It is
+one undo entry, and it is greyed unless what you have selected is text on a
+path.
+
 A text object's outline *is* a path, which is why gradients, aligned strokes,
 the whole effect stack and **Tools ▸ Create Contour…** all work on type exactly
 as they work on a shape, rather than being four text-shaped special cases.

@@ -1287,7 +1287,8 @@ bool TextBody::operator==(const TextBody &o) const
             && qFuzzyCompare(gutter + 1, o.gutter + 1) && qFuzzyCompare(inset + 1, o.inset + 1)
             && vAlign == o.vAlign && wrap == o.wrap && next == o.next && prev == o.prev
             && shape == o.shape
-            && qFuzzyCompare(pathStart + 1, o.pathStart + 1) && pathAbove == o.pathAbove;
+            && qFuzzyCompare(pathStart + 1, o.pathStart + 1) && pathAbove == o.pathAbove
+            && pathFrom == o.pathFrom;
 }
 
 QString TextBody::plain() const
