@@ -2919,6 +2919,17 @@ whether the thing being dragged is already drawn for you: a slider's value has
 to go through the model to be seen, so it merges, while a guide is one line the
 canvas can draw itself.
 
+The guides also carry the plainest case of the rule this section exists for.
+`View ▸ Clear Guides` is **one** command on `Editor` and not a loop over
+`removeGuide`, because a loop would be N entries for an action a person asked
+for once — the same reasoning that gives §12.1's Guides Manager a single
+`setGuides`, with the difference that here there is no dialog to make the point
+obvious. And it does nothing at all on a page with no guides, rather than
+landing an entry whose undo restores nothing: `apply()` would catch that on its
+own, since it refuses a snapshot identical to the one before it, but
+`clearGuides` answers `false` for it so the window can say why instead of
+appearing to work (UI-SPEC §12.1, JAN-607).
+
 ### 24.3 The census
 
 `EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot` runs every mutating

@@ -4351,6 +4351,18 @@ void Editor::setGuides(const QVector<Guide> &guides)
     });
 }
 
+bool Editor::clearGuides()
+{
+    const Page *p = m_state.doc.page();
+    if (!p || p->guides.isEmpty())
+        return false;
+    apply(QStringLiteral("Clear Guides"), QString(), [](Document &d, QVector<int> &) {
+        if (Page *page = d.page())
+            page->guides.clear();
+    });
+    return true;
+}
+
 void Editor::removeGuide(int id)
 {
     apply(QStringLiteral("Delete Guide"), QString(), [&](Document &d, QVector<int> &) {

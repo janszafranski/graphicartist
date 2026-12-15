@@ -171,7 +171,7 @@ column, right-aligned shortcut text in `--text-muted`.
 | --- | --- |
 | **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · Mode ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · — · Preview in Browser · — · Exit |
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
-| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Dynamic Guides · Grid · Grid Spacing… · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
+| **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Clear Guides · Dynamic Guides · Grid · Grid Spacing… · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
 | **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · Detach Text from Path · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
 | **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
@@ -1618,8 +1618,8 @@ tabs, floating panel positions and sizes, and toolbar visibility.
 numeral, minor every 5, fine every 1 above 200% zoom.
 
 - Drag from a ruler to create a guide (g. 19).
-- Right-click a ruler: the unit list (g. 18), Guides Manager…, Grid Spacing…
-  (§12.3), Set Origin Here, Reset Origin, Hide Rulers.
+- Right-click a ruler: the unit list (g. 18), Guides Manager…, Clear Guides,
+  Grid Spacing… (§12.3), Set Origin Here, Reset Origin, Hide Rulers.
 - Drag the corner box to move the origin; double-click it to reset.
 - A marker on each ruler tracks the pointer position.
 - Ruler units and page units diverge when a drawing scale is set (g. 20); the
@@ -1651,6 +1651,20 @@ way. `Guides Manager…` is the numeric way in: the page's guides in ruler units
 with Add, the position editable in place, and Delete, applied through
 `Editor::setGuides` as a single entry, because a dialog that applied row by row
 is a dialog whose Cancel is the only way back.
+
+**`View ▸ Clear Guides`** empties the page in one action, which the Guides
+Manager cannot: deleting the page's guides there is one row at a time. It is
+`Editor::clearGuides` and therefore **one** undo entry, `Clear Guides` — a loop
+over `removeGuide` would leave one entry per guide, so taking back the one
+thing that was asked for would be one press per guide. It is **greyed on a page
+with no guides**, so it cannot commit an entry that undoes nothing, and the
+engine refuses the same case a second time, because a greyed item is a
+convenience and not a guarantee. It does **not** ask first: it is one `Ctrl+Z`
+away, and nothing else undoable in this window asks either. It sits on `View`
+beside the `Guides` tick for the same reason `Grid Spacing…` sits beside
+`Grid`'s, and on either ruler's context menu beside `Guides Manager…` — the
+*same* `QAction` in both places, like the unit list and `Grid Spacing…`, so one
+copy cannot stay live while the other greys out.
 
 **`Set Origin Here` / `Reset Origin` and the corner box move the rulers, not
 the drawing.** The origin is *view* state and is owned by the window, not by

@@ -957,6 +957,14 @@ public:
      *  guide with no id is a new one and is given one here, so the dialog can
      *  hand back rows it invented without minting ids of its own. */
     void setGuides(const QVector<Doc::Guide> &guides);
+    /** §12.1's View ▸ Clear Guides: every guide on the page gone as **one**
+     *  entry, `Clear Guides`. A loop over removeGuide would make one entry per
+     *  guide, so Undo afterwards would be one press per guide and not the one
+     *  press that undoes the one thing that was asked for. @returns false when
+     *  there is no page or no guide on it, leaving the stack untouched — an
+     *  empty entry is worse than no entry, since Undo would then appear to do
+     *  nothing. */
+    bool clearGuides();
 
     /** §4 item 18's two overlays (g. 165). Which one a call is about. */
     enum class OverlayKind { Export, Print };

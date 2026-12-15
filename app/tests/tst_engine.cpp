@@ -14478,6 +14478,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              g.at = 111;
              e.setGuides({g});
          }},
+        // §12.1's View ▸ Clear Guides. One entry for the whole page, for
+        // setGuides' reason: a loop over removeGuide would make Undo one press
+        // per guide. The fixture's page already has a guide on it, so this is
+        // the case where it does something; the empty-page case is
+        // ShellTest::clearGuidesEmptiesThePageInOneUndoEntry's.
+        {"clearGuides", Undoable, [](Editor &e) { QVERIFY(e.clearGuides()); }},
         // §4 item 18. The rectangle is artwork — somebody aimed it and it is
         // in the file — and whether it is *shown* is an aid, like the grid.
         {"setOverlay", Undoable,
