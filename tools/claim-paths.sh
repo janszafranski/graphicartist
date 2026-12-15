@@ -45,13 +45,59 @@
 # is working on, and the two of them are the same mistake.
 set -euo pipefail
 
-# No `cd` to the script's own directory, unlike the rest of tools/. This script
-# is also installed into the shared .git directory by tools/install-githooks.sh,
-# so that a checkout on a branch predating it can still be told what holds a
-# path; from there `dirname $0/..` is the main worktree rather than the caller's.
-# Everything here comes from git and from $PWD instead.
+# Two of the two things here come from different places, and that is the point.
+# `top` — what the paths on the command line are relative to — comes from the
+# caller's cwd, because the caller's worktree is what those paths mean.
+# `claims_dir` comes from *this script's own* repository, because that is the
+# registry its claims belong in and the only one this repository's pre-commit
+# hook reads.
+#
+# Taking both from cwd was the JAN-611 fault. The two app repositories share most
+# of their path names — app/src/MainWindow.cpp, docs/UI-SPEC.md, spec/ui-spec.json
+# — so a run sitting in the pagedesigner checkout, invoking graphicartist's
+# tools/claim-paths.sh by path, filed graphicartist's claims into pagedesigner's
+# registry: fifteen pagedesigner paths locked against a run that never touched
+# them, and the files it was really editing left with no guard at all. Both
+# halves switch themselves off that way, because a run that claims nothing is
+# also exempt from the hook's "staged outside your own claim" check. Silently,
+# and in the dangerous direction.
+#
+# Still no `cd` to the script's own directory, unlike the rest of tools/: this
+# script is also installed into the shared .git directory by
+# tools/install-githooks.sh, so that a checkout on a branch predating it can
+# still be told what holds a path, and from there `dirname $0/..` is the main
+# worktree rather than the caller's. A git *dir* does not have that problem —
+# `rev-parse` run from inside a .git directory still answers for its own
+# repository — so one lookup covers both of the script's homes.
+self_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+script_git_dir="$(git -C "$self_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+cwd_git_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+
+# Refuse rather than guess. Every worktree of one repository shares a common dir,
+# so linked worktrees agree here and only a genuinely different repository trips
+# this — which is exactly the case where carrying on writes the claim into a
+# registry nobody will read it from.
+refuse_foreign_repo() {
+    printf '%s: refusing — this claim would not land in its own repository.\n\n' "${0##*/}" >&2
+    printf '    this script belongs to   %s\n' "${script_git_dir:-<not a git repository>}" >&2
+    printf '    you are standing in      %s\n' "${cwd_git_dir:-<not a git repository>}" >&2
+    cat >&2 <<'EOF'
+
+A claim protects something only if it lands in the registry that repository's
+pre-commit hook reads. Written anywhere else it locks paths nobody is editing
+and leaves the ones you are editing unguarded, with no error on either side.
+
+Run the claim script belonging to the repository you are working in, from a
+checkout of that repository.
+EOF
+    exit 2
+}
+
+[ -n "$script_git_dir" ] && [ -n "$cwd_git_dir" ] || refuse_foreign_repo
+[ "$(realpath -m -- "$script_git_dir")" = "$(realpath -m -- "$cwd_git_dir")" ] || refuse_foreign_repo
+
 top="$(git rev-parse --show-toplevel)"
-claims_dir="$(git rev-parse --path-format=absolute --git-common-dir)/paperclip-claims"
+claims_dir="$script_git_dir/paperclip-claims"
 
 # A claim this old is from a run that is not coming back. Runs here last
 # minutes to an hour; a full build is 45-60 of them, so the window is generous
