@@ -566,6 +566,12 @@
         },
         {
           "kind": "item",
+          "label": "Clear Guides",
+          "id": "clear-guides",
+          "ref": null
+        },
+        {
+          "kind": "item",
           "label": "Dynamic Guides",
           "id": "dynamic-guides",
           "ref": null
@@ -8103,7 +8109,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 179,
+    "menuItems": 180,
     "shortcuts": 53,
     "tools": 32,
     "controls": 311,

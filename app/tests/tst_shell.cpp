@@ -342,6 +342,7 @@ private slots:
     void aGuideComesOffARulerOntoThePageAndOffThePageAgainToGo();
     void theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge();
     void gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave();
+    void clearGuidesEmptiesThePageInOneEntryAndGreysWithNoneToClear();
     void theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
@@ -1538,8 +1539,10 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // preference (docs/PYTHON-GAP-AUDIT.md, UI-SPEC §12.3). JAN-606 added
     // Format ▸ Detach Text from Path, the 119th and the fifth, from the same
     // audit: the inverse of §7.28 #15, under the name the Python build gives
-    // it.
-    QCOMPARE(items, 119);
+    // it. JAN-607 added View ▸ Clear Guides, the 120th and the sixth, from the
+    // same audit again: X8 empties a page from the Guides Manager one row at a
+    // time, and this is the one action that does the lot (UI-SPEC §12.1).
+    QCOMPARE(items, 120);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -2827,8 +2830,9 @@ void ShellTest::theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnE
     // §12.1's list, in §12.1's order.
     QCOMPARE(labels,
              QStringList({QStringLiteral("Units"), QStringLiteral("Guides Manager…"),
-                          QStringLiteral("Grid Spacing…"), QStringLiteral("Set Origin Here"),
-                          QStringLiteral("Reset Origin"), QStringLiteral("Hide Rulers")}));
+                          QStringLiteral("Clear Guides"), QStringLiteral("Grid Spacing…"),
+                          QStringLiteral("Set Origin Here"), QStringLiteral("Reset Origin"),
+                          QStringLiteral("Hide Rulers")}));
 
     // g. 18's unit list is the five items Tools ▸ Measurement Units owns, and
     // the *same* QActions — not copies, which would be five more ticks to keep
@@ -3248,6 +3252,88 @@ void ShellTest::gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave(
              "the ruler context menu does not carry View ▸ Grid Spacing…'s own item");
 
     m_w->studioRunner = old;
+    reset();
+}
+
+// §12.1's View ▸ Clear Guides — the last of docs/PYTHON-GAP-AUDIT.md's four
+// real gaps (JAN-607). Guides and the managing of them were already here in
+// full; what was missing was emptying a page in one action, which the Guides
+// Manager does one row at a time.
+//
+// The substance is the **entry count**, and it is asserted off the stack rather
+// than looked at: the naive implementation is a loop over Editor::removeGuide,
+// which clears the page just as well and leaves one entry per guide behind, so
+// taking back the one thing that was asked for would be one Ctrl+Z per guide.
+// Four things: greyed with nothing to clear, the page empties, **one** entry
+// and one undo brings every guide back, and the cleared page survives a save.
+void ShellTest::clearGuidesEmptiesThePageInOneEntryAndGreysWithNoneToClear()
+{
+    reset();
+    Editor *ed = m_w->editor();
+
+    QAction *item = m_w->menuAction(QStringLiteral("View ▸ Clear Guides"));
+    QVERIFY2(item, "View ▸ Clear Guides is not in the menu bar");
+
+    // ------------------------------------------ greyed with none to clear ---
+    // A window that has just opened has to know this already: greying only on
+    // the first change signal would leave the item live until something else
+    // was edited.
+    QVERIFY2(ed->doc().page(), "a blank drawing has no page");
+    QVERIFY(ed->doc().page()->guides.isEmpty());
+    QVERIFY2(!item->isEnabled(), "Clear Guides is live on a page with no guides");
+    QVERIFY2(!item->statusTip().isEmpty(), "a greyed item has to say why it is greyed");
+
+    // The engine refuses the same case on its own, so a bug in the greying
+    // cannot land an entry that undoes nothing: greying is a convenience and
+    // the guarantee has to be below it.
+    const int clean = ed->undoStack()->count();
+    QVERIFY2(!ed->clearGuides(), "clearGuides acted on a page with no guides");
+    QCOMPARE(ed->undoStack()->count(), clean);
+
+    // ---------------------------------------------- three guides, one act ---
+    QVERIFY(ed->addGuide(false, 120));
+    QVERIFY(ed->addGuide(true, 200));
+    QVERIFY(ed->addGuide(false, 300));
+    QCOMPARE(ed->doc().page()->guides.size(), 3);
+    QVERIFY2(item->isEnabled(), "Clear Guides is greyed on a page with three guides on it");
+
+    const int before = ed->undoStack()->count();
+    item->trigger();
+    QVERIFY2(ed->doc().page()->guides.isEmpty(),
+             qPrintable(QStringLiteral("%1 guide(s) survived Clear Guides")
+                                .arg(ed->doc().page()->guides.size())));
+    QCOMPARE(ed->undoStack()->count(), before + 1);
+    QCOMPARE(ed->undoStack()->undoText(), QStringLiteral("Clear Guides"));
+    // No confirmation, so the hint is where the way back is named.
+    QVERIFY(m_w->hintText().contains(QStringLiteral("Ctrl+Z")));
+    QVERIFY2(!item->isEnabled(), "Clear Guides stayed live on the page it had just emptied");
+
+    // -------------------------------------------------- one Ctrl+Z, all back ---
+    ed->undoStack()->undo();
+    QCOMPARE(ed->doc().page()->guides.size(), 3);
+    QVERIFY2(item->isEnabled(), "Clear Guides did not come back with the guides");
+
+    // ------------------------------------------------- and it stays cleared ---
+    item->trigger();
+    QVERIFY(ed->doc().page()->guides.isEmpty());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("cleared.jai"));
+    QVERIFY(m_w->saveTo(path));
+    ed->reset(Doc::Document::blank());
+    QVERIFY(m_w->openFile(path));
+    QVERIFY2(ed->doc().page() && ed->doc().page()->guides.isEmpty(),
+             "the reopened drawing brought the cleared guides back");
+
+    // ------------------------------------- and the other way to reach it ---
+    // The ruler's context menu carries the *same* QAction, so one copy cannot
+    // stay live while the other greys out; `theRulerMenuManagesGuides…` holds
+    // the list against §12.1's order.
+    QMenu *ruler = m_w->rulerMenu();
+    QVERIFY(ruler);
+    QVERIFY2(ruler->actions().contains(item),
+             "the ruler context menu does not carry View ▸ Clear Guides' own item");
+
     reset();
 }
 

@@ -454,6 +454,11 @@ MainWindow::MainWindow(QWidget *parent)
         syncWarpRow();
         syncViewToggles();
         syncDetachTextAction();
+        // Making a guide, deleting one, opening a file or undoing past any of
+        // that changes whether there is anything to clear, and none of it moves
+        // the selection — so this belongs on the edit signal and not on
+        // selectionChanged, where the detach item also sits.
+        syncClearGuidesAction();
         m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
@@ -502,8 +507,11 @@ MainWindow::MainWindow(QWidget *parent)
     updateTitle();
     updateStatus();
     // A window that has just opened has nothing selected, and a selection-only
-    // command is enabled until something says otherwise.
+    // command is enabled until something says otherwise. A new drawing has no
+    // guides on it either, and Clear Guides must be greyed before the first
+    // edit rather than after it.
     syncDetachTextAction();
+    syncClearGuidesAction();
 }
 
 // ------------------------------------------------------------------ menus ---
@@ -820,6 +828,9 @@ void MainWindow::wireMenus()
         // §12.3. Beside View ▸ Grid rather than under Tools ▸ Options… because
         // the grid is document state and not a preference (Prefs.h).
         {"View ▸ Grid Spacing…", [this] { openGridSpacing(); }},
+        // §12.1. Beside View ▸ Guides' tick for the same reason Grid Spacing…
+        // is beside View ▸ Grid's: the aid and the command that acts on it.
+        {"View ▸ Clear Guides", [this] { clearGuides(); }},
 
         // --------------------------------------------------------- arrange ---
         {"Arrange ▸ Bring to Front",
@@ -2551,6 +2562,13 @@ QMenu *MainWindow::rulerMenu()
     m_rulerMenu->addSeparator();
     connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
             [this] { openGuidesManager(); });
+    // The *same* QAction as View ▸ Clear Guides, not a second one: this item
+    // greys out on a page with no guides, and two copies of it would be two
+    // things to grey. It goes next to the Manager because that is where
+    // somebody who wants the guides gone has just been looking, and the
+    // Manager is exactly what makes emptying the page tedious.
+    if (QAction *clear = m_actions.value(QStringLiteral("View ▸ Clear Guides")))
+        m_rulerMenu->addAction(clear);
     // §12.3's dialog, beside §12.1's: both are the numeric way in to something
     // you otherwise aim by hand on the canvas, and a reader who found one here
     // will come back here for the other. The *same* QAction as View ▸ Grid
@@ -2672,6 +2690,38 @@ bool MainWindow::openGuidesManager()
     m_editor->setGuides(wanted);
     setHint(tr("Guides Manager — %1 guide(s) on this page").arg(wanted.size()));
     return true;
+}
+
+bool MainWindow::clearGuides()
+{
+    const Page *page = m_editor->doc().page();
+    // Counted before the edit, because afterwards there is nothing to count
+    // and the hint is the only thing that says how much went.
+    const int had = page ? int(page->guides.size()) : 0;
+    if (!m_editor->clearGuides()) {
+        setHint(tr("Clear Guides — there are no guides on this page"));
+        return false;
+    }
+    // No confirmation, by design: it is one Ctrl+Z away, and nothing else
+    // undoable in this window asks first either. So the hint is where the way
+    // back is named.
+    setHint(tr("Cleared — %n guide(s) off this page; Ctrl+Z puts them all back at once",
+               nullptr, had));
+    return true;
+}
+
+void MainWindow::syncClearGuidesAction()
+{
+    QAction *a = menuAction(QStringLiteral("View ▸ Clear Guides"));
+    if (!a)
+        return;
+    const Page *page = m_editor->doc().page();
+    const bool any = page && !page->guides.isEmpty();
+    a->setEnabled(any);
+    // A greyed item still has to say why, as Format ▸ Detach Text from Path
+    // does: disabled with no explanation reads as broken.
+    a->setStatusTip(any ? tr("Remove every guide on this page in one step")
+                        : tr("Clear Guides — there are no guides on this page"));
 }
 
 // ------------------------------------------------------- styles (§H, §10.3) ---

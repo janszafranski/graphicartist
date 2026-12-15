@@ -337,7 +337,11 @@ page's layers are painted under the page's own.
   whatever the right button does in the tool you are in, so the Zoom tool still
   zooms out on a right-click.
 - **Rulers, guides and the grid** — all under **View ▸**. Drag a guide off a
-  ruler. The grid has a spacing and a number of divisions, and
+  ruler; drag it on the canvas to move it, or off the page to delete it.
+  **Guides Manager…** on either ruler's context menu is the numeric way in, and
+  **View ▸ Clear Guides** takes every guide off the page in one step — one
+  `Ctrl+Z` brings them all back, which is why it does not ask first. The grid
+  has a spacing and a number of divisions, and
   **View ▸ Grid Spacing…** is where you set them, in the document's own unit —
   also on either ruler's context menu, beside Guides Manager…. Divisions is the
   one worth knowing about: objects snap every spacing ÷ divisions, so a drawing
