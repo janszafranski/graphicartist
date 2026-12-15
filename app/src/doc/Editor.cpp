@@ -4366,6 +4366,22 @@ void Editor::removeGuide(int id)
     });
 }
 
+bool Editor::clearGuides()
+{
+    const Page *p = m_state.doc.page();
+    if (!p || p->guides.isEmpty())
+        return false;
+    // One entry, not one per guide: a loop over removeGuide would leave as many
+    // undo steps as the page had guides, and Undo after "empty the page" has to
+    // be one press — the same reason setGuides applies a dialog's worth of rows
+    // at once (§12.1, FORMATS §24.1).
+    apply(QStringLiteral("Clear Guides"), QString(), [](Document &d, QVector<int> &) {
+        if (Page *page = d.page())
+            page->guides.clear();
+    });
+    return true;
+}
+
 void Editor::setOverlay(OverlayKind kind, const QRectF &rect)
 {
     apply(kind == OverlayKind::Export ? QStringLiteral("Export Overlay")

@@ -454,6 +454,11 @@ MainWindow::MainWindow(QWidget *parent)
         syncWarpRow();
         syncViewToggles();
         syncDetachTextAction();
+        // Guides are page state, so only an edit can change whether there are
+        // any — adding one, dragging one off the page, the manager, this item
+        // itself, an undo of any of them. Not on selectionChanged: a guide is
+        // not selectable and clicking about cannot make one appear.
+        syncClearGuidesAction();
         m_panels->sync();
     });
     connect(m_editor, &Editor::selectionChanged, this, [this] {
@@ -504,6 +509,9 @@ MainWindow::MainWindow(QWidget *parent)
     // A window that has just opened has nothing selected, and a selection-only
     // command is enabled until something says otherwise.
     syncDetachTextAction();
+    // A page that has just opened may well *have* guides — they come off the
+    // `.jai` — so this one is read rather than assumed either way.
+    syncClearGuidesAction();
 }
 
 // ------------------------------------------------------------------ menus ---
@@ -820,6 +828,10 @@ void MainWindow::wireMenus()
         // §12.3. Beside View ▸ Grid rather than under Tools ▸ Options… because
         // the grid is document state and not a preference (Prefs.h).
         {"View ▸ Grid Spacing…", [this] { openGridSpacing(); }},
+        // §12.1. On View ▸ rather than inside the Guides Manager, because it is
+        // not an edit to the list — it is the list gone, and the manager is
+        // where you go to change guides one at a time.
+        {"View ▸ Clear Guides", [this] { clearGuides(); }},
 
         // --------------------------------------------------------- arrange ---
         {"Arrange ▸ Bring to Front",
@@ -2551,6 +2563,14 @@ QMenu *MainWindow::rulerMenu()
     m_rulerMenu->addSeparator();
     connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
             [this] { openGuidesManager(); });
+    // §12.1's Clear Guides, beside the manager it is the one-action form of:
+    // the manager is where guides are changed a row at a time, and this is the
+    // whole page at once. The *same* QAction as View ▸ Clear Guides, which is
+    // also what keeps it greyed in step on a page with no guides — a second
+    // action here would want its own sync and would be the one that got
+    // forgotten.
+    if (QAction *clear = m_actions.value(QStringLiteral("View ▸ Clear Guides")))
+        m_rulerMenu->addAction(clear);
     // §12.3's dialog, beside §12.1's: both are the numeric way in to something
     // you otherwise aim by hand on the canvas, and a reader who found one here
     // will come back here for the other. The *same* QAction as View ▸ Grid
@@ -2672,6 +2692,32 @@ bool MainWindow::openGuidesManager()
     m_editor->setGuides(wanted);
     setHint(tr("Guides Manager — %1 guide(s) on this page").arg(wanted.size()));
     return true;
+}
+
+void MainWindow::clearGuides()
+{
+    const Page *page = m_editor->doc().page();
+    const int had = page ? page->guides.size() : 0;
+    // No confirmation: it is one Ctrl+Z away, and nothing else undoable in this
+    // window asks before deleting. The item is greyed on a page with no guides,
+    // so reaching here with none is a keyboard route the grey did not cover.
+    if (!m_editor->clearGuides()) {
+        setHint(tr("Clear Guides — there are no guides on this page"));
+        return;
+    }
+    setHint(tr("Cleared — %n guide(s) gone, one Undo brings them back", nullptr, had));
+}
+
+void MainWindow::syncClearGuidesAction()
+{
+    QAction *a = menuAction(QStringLiteral("View ▸ Clear Guides"));
+    if (!a)
+        return;
+    const Page *page = m_editor->doc().page();
+    const bool any = page && !page->guides.isEmpty();
+    a->setEnabled(any);
+    a->setStatusTip(any ? tr("Take every guide off this page, in one undo entry")
+                        : tr("Clear Guides — there are no guides on this page"));
 }
 
 // ------------------------------------------------------- styles (§H, §10.3) ---

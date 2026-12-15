@@ -398,6 +398,12 @@ public:
      *  behind. Runs through studioRunner like every other modal. */
     bool openGuidesManager();
 
+    /** §12.1's View ▸ Clear Guides, and the same item on either ruler's context
+     *  menu beside Guides Manager… — emptying the page in one action, where the
+     *  manager empties it one row at a time. No confirmation: it is one undo
+     *  away, like every other undoable deletion here. */
+    void clearGuides();
+
     /** §12.3's Grid Spacing…, from View ▸ and from either ruler's context menu,
      *  where it sits beside Guides Manager… because the two are the same kind
      *  of thing and a reader looking for one will look where the other is.
@@ -690,6 +696,10 @@ private:
     /** Enable `Format ▸ Detach Text from Path` only on text that is on a path;
      *  disabled and saying why, never hidden. */
     void syncDetachTextAction();
+    /** Enable `View ▸ Clear Guides` only on a page that has guides, so it
+     *  cannot be a no-op that commits an empty undo step; disabled and saying
+     *  why, never hidden, as Detach Text from Path is. */
+    void syncClearGuidesAction();
     /** Format ▸ Character… and Format ▸ Paragraph…. */
     void characterDialog();
     void paragraphDialog();

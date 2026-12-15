@@ -14478,6 +14478,8 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              g.at = 111;
              e.setGuides({g});
          }},
+        // One entry for a page's worth of guides — §12.1's View ▸ Clear Guides.
+        {"clearGuides", Undoable, [](Editor &e) { e.clearGuides(); }},
         // §4 item 18. The rectangle is artwork — somebody aimed it and it is
         // in the file — and whether it is *shown* is an aid, like the grid.
         {"setOverlay", Undoable,
