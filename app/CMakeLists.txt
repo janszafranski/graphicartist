@@ -145,6 +145,7 @@ set(APP_SOURCES
     src/Templates.h src/Templates.cpp
     src/Fonts.h src/Fonts.cpp
     src/Help.h src/Help.cpp
+    src/PaintCanvas.h src/PaintCanvas.cpp
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp

@@ -13,6 +13,7 @@
 #include "Help.h"
 #include "IconLoader.h"
 #include "ModernStyle.h"
+#include "PaintCanvas.h"
 #include "Panels.h"
 #include "Prefs.h"
 #include "PrefsDialog.h"
@@ -90,6 +91,7 @@
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPolygonF>
+#include <QProcess>
 #include <QSet>
 #include <QSlider>
 #include <QSplitter>
@@ -405,6 +407,13 @@ MainWindow::MainWindow(QWidget *parent)
         return ok ? text.trimmed() : QString();
     };
     urlOpener = [](const QString &url) { return Help::openExternal(url); };
+    // Detached, and with no handle kept, for Help::openExternal's reason: the
+    // editor outlives us if the drawing is closed with the picture still open,
+    // and waiting on it would freeze this window behind a process we do not
+    // own.
+    appLauncher = [](const QString &exe, const QStringList &args) {
+        return QProcess::startDetached(exe, args);
+    };
 
     // Before the menus: View ▸ Workspace ▸ lists the user's saved layouts as
     // well as the four built-ins, and the submenu is filled as it is built.
@@ -782,6 +791,12 @@ void MainWindow::wireMenus()
         {"File ▸ Print/PDF Preview…", [this] { openPrintPreview(); }},
         {"File ▸ Print…", [this] { printDocument(); }},
         {"File ▸ Publish PDF…", [this] { publishPdf(); }},
+        // Not DrawPlus's — see §3's menu note. It is on Tools ▸ as well, where
+        // the Python build's Picture-menu copy of it landed, and both go
+        // through the one method: unlike Grid Spacing… and Clear Guides there
+        // is nothing here to grey out, so two items answering to one handler
+        // is the whole of what "the same item twice" needs to mean.
+        {"File ▸ Edit in PAINTcanvas…", [this] { editInPaintCanvas(); }},
         {"File ▸ Exit", [this] { close(); }},
 
         // ------------------------------------------------------------ edit ---
@@ -1122,6 +1137,9 @@ void MainWindow::wireMenus()
          [this] { openAutoTrace(QStringLiteral("Logo")); }},
         {"Tools ▸ AutoTrace ▸ Photo",
          [this] { openAutoTrace(QStringLiteral("Photo")); }},
+        // The Python build's Picture-menu copy of the File item above: last in
+        // the picture group, where that menu keeps it.
+        {"Tools ▸ Edit in PAINTcanvas…", [this] { editInPaintCanvas(); }},
         // g. 20. Ahead of Measurement Units because the scale is the ratio
         // those units are then read in, which is §3's own order for the row.
         {"Tools ▸ Drawing Scale…", [this] { openDrawingScale(); }},
@@ -3413,6 +3431,53 @@ bool MainWindow::exportPng(const QString &path, qreal dpi)
                     .arg(dpi)
                     .arg(img.width())
                     .arg(img.height()));
+    return true;
+}
+
+bool MainWindow::editInPaintCanvas()
+{
+    // Asked before anything is written, for openVideoExport()'s reason: a PNG
+    // in the shared pictures folder is not worth leaving behind when there is
+    // nothing to open it with, and the honest answer is one message rather
+    // than an export whose last step fails.
+    const QString exe = PaintCanvas::command();
+    if (exe.isEmpty()) {
+        const QString why = tr("just a... PAINTcanvas isn't installed yet. Install it from "
+                               "the \"just a... CREATORsuite\" launcher.");
+        QMessageBox::information(this, tr("Edit in PAINTcanvas"), why);
+        setHint(tr("Edit in PAINTcanvas — %1").arg(why));
+        return false;
+    }
+
+    const QString dir = PaintCanvas::picturesDir();
+    if (dir.isEmpty()) {
+        setHint(tr("Edit in PAINTcanvas — could not make the shared pictures folder"));
+        return false;
+    }
+    // The drawing's own name, or `drawing` for one that has never been saved —
+    // `draw.py`'s own choice, and the reason the PNG is recognisable in
+    // PAINTcanvas's title bar rather than being `untitled.png` every time.
+    const QString base = m_editor->path().isEmpty()
+            ? QStringLiteral("drawing")
+            : QFileInfo(m_editor->path()).completeBaseName();
+    const QString png = QDir(dir).filePath(base + QStringLiteral(".png"));
+
+    // 96 dpi: page pixels one for one (CanvasView::renderPage divides by 96),
+    // which is the size the Python build rasterises at. exportPng() says why
+    // when it fails, and the launch is after it rather than beside it, so a
+    // failed write cannot open PAINTcanvas on a file that is not there.
+    if (!exportPng(png, 96))
+        return false;
+
+    if (!appLauncher || !appLauncher(exe, {png})) {
+        setHint(tr("Edit in PAINTcanvas — exported %1, but %2 would not start")
+                        .arg(QFileInfo(png).fileName(), exe));
+        return false;
+    }
+    // One-way, and said so: nothing watches this file, so an edit made over
+    // there does not come back here and the hint must not imply that it will.
+    setHint(tr("Opened %1 in PAINTcanvas for raster editing — the drawing here is unchanged")
+                    .arg(QFileInfo(png).fileName()));
     return true;
 }
 
