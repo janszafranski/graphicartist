@@ -320,6 +320,7 @@ private slots:
     void everyRowLaysOutWithoutOverlapping();
     void collapsedControlsAreReachableFromTheChevron();
     void everyControlInTheWindowHasAGlyph();
+    void everyControlInTheWindowHasAHintThatSaysSomething();
     void aRunOfButtonsShowsADifferentGlyphPerMember();
     void everyRowInTheIconMapResolves();
     void aWindowThatJustOpenedHasNothingToSave();
@@ -607,6 +608,7 @@ void ShellTest::initTestCase()
     QVERIFY2(Tokens::load(&error), qPrintable(error));
     QVERIFY2(UiSpec::load(&error), qPrintable(error));
     QVERIFY2(Controls::loadIconMap(&error), qPrintable(error));
+    QVERIFY2(Controls::loadHintMap(&error), qPrintable(error));
     // GRAPHICARTIST_SHOT_THEME, for the frames this suite photographs and the
     // website then publishes (JAN-451). §3.9's default is Desktop, and offscreen
     // there is no platform theme to follow, so a shot run lands on Qt's own
@@ -1898,6 +1900,66 @@ void ShellTest::everyControlInTheWindowHasAGlyph()
              qPrintable(QStringLiteral("%1 control(s) fell back to initials: %2")
                                 .arg(gaps.size())
                                 .arg(gaps.join(QStringLiteral("; ")))));
+}
+
+void ShellTest::everyControlInTheWindowHasAHintThatSaysSomething()
+{
+    // Jan, 16 December: "there are no (or very little) hints on hover in the
+    // apps… remember to add them whenever something new is added."
+    //
+    // The first half of that was already half-true here and the measurement
+    // that said otherwise was counting the wrong thing. Every generated
+    // control has always had *a* tooltip, because makeContext() composed one
+    // out of the spec — but it composed "<Label> — <Values> · default <x>",
+    // and a hint that opens by repeating the name of the control you are
+    // already pointing at is the complaint, not the fix. So this asserts the
+    // useful property rather than the countable one: a hint exists, and it
+    // says something the label did not.
+    //
+    // The second half is why it is a test. A control added to docs/UI-SPEC.md
+    // with no row in data/control-hints.json fails here, which is a mechanism;
+    // remembering is not.
+    buildEverySurface(m_w);
+
+    const QStringList unhinted = Controls::unhintedLabels();
+    QVERIFY2(unhinted.isEmpty(),
+             qPrintable(QStringLiteral("%1 control(s) were built with no authored hint. Add a "
+                                       "row to data/control-hints.json for each, or an entry "
+                                       "under \"noHint\" saying why it needs none: %2")
+                                .arg(unhinted.size())
+                                .arg(unhinted.join(QStringLiteral("; ")))));
+
+    const QStringList taut = Controls::tautologicalHints();
+    QVERIFY2(taut.isEmpty(),
+             qPrintable(QStringLiteral("%1 hint(s) only restate their label: %2")
+                                .arg(taut.size())
+                                .arg(taut.join(QStringLiteral("; ")))));
+
+    // The data file being complete is not the same claim as the widgets
+    // carrying the hint, and only the second one is what a person hovers.
+    // Checked on the leaves: a row container holds the spec label too, and it
+    // is the button inside it that shows the tooltip.
+    QStringList bare;
+    for (QWidget *w : m_w->findChildren<QWidget *>()) {
+        const QString label = w->property("specLabel").toString();
+        if (label.isEmpty())
+            continue;
+        const bool interactive = qobject_cast<QAbstractButton *>(w)
+                || qobject_cast<QComboBox *>(w) || qobject_cast<QAbstractSpinBox *>(w)
+                || qobject_cast<QLineEdit *>(w) || qobject_cast<QAbstractSlider *>(w);
+        if (!interactive)
+            continue;
+        const QString tip = w->toolTip();
+        if (tip.isEmpty() || tip.compare(label, Qt::CaseInsensitive) == 0)
+            bare << QStringLiteral("%1 (%2)").arg(label, QString::fromLatin1(w->metaObject()->className()));
+    }
+    bare.removeDuplicates();
+    bare.sort();
+    QVERIFY2(bare.isEmpty(),
+             qPrintable(QStringLiteral("%1 interactive control(s) show nothing but their own "
+                                       "name on hover: %2")
+                                .arg(bare.size())
+                                .arg(bare.join(QStringLiteral("; ")))));
 }
 
 void ShellTest::aRunOfButtonsShowsADifferentGlyphPerMember()

@@ -53,7 +53,8 @@ set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(SPEC_FILES
     ${REPO_ROOT}/spec/ui-spec.json
     ${REPO_ROOT}/spec/tokens.json
-    ${REPO_ROOT}/data/control-icons.json)
+    ${REPO_ROOT}/data/control-icons.json
+    ${REPO_ROOT}/data/control-hints.json)
 
 foreach(f ${SPEC_FILES})
     if(NOT EXISTS ${f})

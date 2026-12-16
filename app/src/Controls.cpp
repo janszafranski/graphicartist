@@ -44,6 +44,15 @@ QHash<QString, QHash<QString, QString>> g_radioRunsByMember; // run -> member ->
 QStringList g_textAlign;
 QSet<QString> g_unmapped;
 
+// data/control-hints.json, read the same way and keyed the same way. The
+// exempt set is deliberately separate from a missing row: "this control wants
+// no sentence" and "nobody has written one yet" are two different states and
+// only one of them is a gap.
+QHash<QString, QString> g_hintByLabel;
+QHash<QString, QString> g_hintExempt; // label key -> the reason given
+QSet<QString> g_unhinted;
+QSet<QString> g_tautological;
+
 int tk(const char *name)
 {
     return Tokens::px(QLatin1String(name));
@@ -150,12 +159,13 @@ bool needsLabel(const UiSpec::Control &c)
                                                 QRegularExpression::CaseInsensitiveOption));
 }
 
-/** The key a control label is looked up under, applied to both sides of the
- *  map so the two can never disagree. The spec's convention is that a command
+/** The key a control label is looked up under in the icon map and the hint
+ *  map, applied to both sides of each so the two can never disagree. The
+ *  spec's convention is that a command
  *  opening a dialog ends in an ellipsis — "Create Contour…", "Layer
  *  Properties…", "Page Manager…". That is punctuation on the label, not a
  *  different command, so it is not a second row in the file. */
-QString iconMapKey(const QString &label)
+QString labelKey(const QString &label)
 {
     QString key = label.toLower();
     while (!key.isEmpty()
@@ -163,6 +173,86 @@ QString iconMapKey(const QString &label)
                || key.endsWith(QLatin1Char(' '))))
         key.chop(1);
     return key;
+}
+
+/** Does @a hint do anything the label did not already do?
+ *
+ *  Two shapes count. The obvious one is a hint that *is* the label — "Fill
+ *  Type" on *Fill Type*. The one that actually shipped is a hint that opens
+ *  with the label and then only runs the value list on after it, "Fill Type —
+ *  None, Solid, Linear…", which reads as informative and is not: the first
+ *  thing a reader needs is what the setting is *for*.
+ *
+ *  So the test is the label followed by a *separator*, not the label followed
+ *  by anything. Rejecting every hint that merely begins with the label's
+ *  letters would throw out the good ones too — "Open a drawing already saved
+ *  on this computer" opens with the word *Open* because that is the verb, and
+ *  under a plain prefix rule the one-letter label *H* would condemn "How tall
+ *  the selection is" on its first character. */
+bool restatesLabel(const QString &label, const QString &hint)
+{
+    static const QRegularExpression space(QStringLiteral("\\s+"));
+    const QString l = label.toLower().simplified();
+    const QString h = hint.toLower().simplified();
+    if (l.isEmpty() || h.isEmpty())
+        return true;
+    if (h == l)
+        return true;
+    if (!h.startsWith(l))
+        return false;
+
+    // What follows the label. Prose carries on in words; the auto-composed
+    // string this replaced carried on with a dash or a middot.
+    const QString rest = h.mid(l.size()).trimmed();
+    if (rest.isEmpty())
+        return true;
+    static const QString separators = QStringLiteral("—–-:·,;|/");
+    return separators.contains(rest.at(0));
+}
+
+/** The hover hint for one spec control: what it does, then what it takes.
+ *
+ *  The authored sentence comes first and the spec's own Values / default /
+ *  Notes cells follow it, so "0–200 pt · default 1 pt" is still there for
+ *  anyone who wants the range. With no authored row the control keeps the old
+ *  label-first string — a half-useful hint beats a blank one — and the label is
+ *  recorded, which is what makes a newly specified control fail the suite
+ *  instead of shipping a hint that only repeats its own name. */
+QString hintFor(const UiSpec::Control &c)
+{
+    const QString key = labelKey(c.label);
+    const QString authored = g_hintByLabel.value(key);
+    if (authored.isEmpty() && !g_hintExempt.contains(key) && !c.label.isEmpty())
+        g_unhinted.insert(c.label);
+    else if (!authored.isEmpty() && restatesLabel(c.label, authored))
+        g_tautological.insert(QStringLiteral("%1 — \"%2\"").arg(c.label, authored));
+
+    QStringList bits{authored.isEmpty() ? c.label : authored};
+    if (!c.values.isEmpty())
+        bits << QStringLiteral("— %1").arg(clean(c.values));
+    if (!c.defaultValue.isEmpty())
+        bits << QStringLiteral("· default %1").arg(clean(c.defaultValue));
+    if (!c.notes.isEmpty())
+        bits << QStringLiteral("· %1").arg(clean(c.notes));
+    return bits.join(QLatin1Char(' '));
+}
+
+/** The hint for a control that is *not* generated from the spec — §12.5's
+ *  status bar builds its own buttons, so there is no UiSpec::Control to read a
+ *  Values cell off. Same map, same gap report; the label is the fallback, as
+ *  it has always been. */
+QString chromeHint(const QString &label)
+{
+    const QString key = labelKey(label);
+    const QString authored = g_hintByLabel.value(key);
+    if (authored.isEmpty()) {
+        if (!g_hintExempt.contains(key) && !label.isEmpty())
+            g_unhinted.insert(label);
+        return label;
+    }
+    if (restatesLabel(label, authored))
+        g_tautological.insert(QStringLiteral("%1 — \"%2\"").arg(label, authored));
+    return authored;
 }
 
 QString initials(const QString &label)
@@ -283,8 +373,13 @@ QWidget *makeSlide(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         // can retarget it without rebuilding the control.
         edit->setProperty("slideMin", specLo);
         edit->setProperty("slideMax", specHi);
-        if (n > 1)
-            edit->setToolTip(QStringLiteral("%1 — %2").arg(members.value(i), clean(c.values)));
+        // Set for every slide, not only for a run of them. makeContext()
+        // *returns* makeSlide()'s widget rather than reaching into it, so the
+        // tooltip it composed never arrived here and a single `slide` — which
+        // is most of them, Opacity in ten context toolbars among them — showed
+        // nothing at all on the one part of the control a person points at.
+        edit->setToolTip(n > 1 ? QStringLiteral("%1 — %2").arg(members.value(i), hintFor(c))
+                               : hintFor(c));
 
         if (!unit.isEmpty()) {
             auto *u = new QLabel(unit, edit);
@@ -300,7 +395,7 @@ QWidget *makeSlide(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         arrow->setObjectName(QStringLiteral("slideArrow"));
         arrow->setFixedSize(tk("btn-split"), tk("ctl-h"));
         arrow->setArrowType(Qt::DownArrow);
-        arrow->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        arrow->setToolTip(hintFor(c));
 
         QObject::connect(arrow, &QToolButton::clicked, arrow, [arrow, edit] {
             const int lo = edit->property("slideMin").toInt();
@@ -394,7 +489,7 @@ bool loadIconMap(QString *error)
     for (auto it = byLabel.constBegin(); it != byLabel.constEnd(); ++it) {
         if (it.key().startsWith(QLatin1Char('$')))
             continue;
-        g_byLabel.insert(iconMapKey(it.key()), it.value().toString());
+        g_byLabel.insert(labelKey(it.key()), it.value().toString());
     }
 
     const QJsonObject runs = root.value(QStringLiteral("radioRuns")).toObject();
@@ -403,13 +498,13 @@ bool loadIconMap(QString *error)
             QStringList icons;
             for (const QJsonValue &v : it.value().toArray())
                 icons << v.toString();
-            g_radioRunsInOrder.insert(iconMapKey(it.key()), icons);
+            g_radioRunsInOrder.insert(labelKey(it.key()), icons);
         } else if (it.value().isObject()) {
             QHash<QString, QString> members;
             const QJsonObject o = it.value().toObject();
             for (auto m = o.constBegin(); m != o.constEnd(); ++m)
-                members.insert(iconMapKey(m.key()), m.value().toString());
-            g_radioRunsByMember.insert(iconMapKey(it.key()), members);
+                members.insert(labelKey(m.key()), m.value().toString());
+            g_radioRunsByMember.insert(labelKey(it.key()), members);
         }
     }
 
@@ -426,7 +521,54 @@ bool loadIconMap(QString *error)
 
 QString iconForLabel(const QString &label)
 {
-    return g_byLabel.value(iconMapKey(label));
+    return g_byLabel.value(labelKey(label));
+}
+
+bool loadHintMap(QString *error)
+{
+    QFile f(QStringLiteral(":/data/control-hints.json"));
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("data/control-hints.json is not embedded in this binary");
+        return false;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    // Walked with the iterator, for the same reason loadIconMap is: the keys
+    // here are control labels too, and "convert to bézier" is one of them.
+    const QJsonObject byLabel = root.value(QStringLiteral("byLabel")).toObject();
+    for (auto it = byLabel.constBegin(); it != byLabel.constEnd(); ++it) {
+        if (it.key().startsWith(QLatin1Char('$')))
+            continue;
+        g_hintByLabel.insert(labelKey(it.key()), it.value().toString());
+    }
+
+    const QJsonObject exempt = root.value(QStringLiteral("noHint")).toObject();
+    for (auto it = exempt.constBegin(); it != exempt.constEnd(); ++it) {
+        if (it.key().startsWith(QLatin1Char('$')))
+            continue;
+        g_hintExempt.insert(labelKey(it.key()), it.value().toString());
+    }
+
+    if (g_hintByLabel.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("data/control-hints.json has no byLabel map");
+        return false;
+    }
+    return true;
+}
+
+QString hintForLabel(const QString &label)
+{
+    return g_hintByLabel.value(labelKey(label));
+}
+
+QStringList exemptHintLabels()
+{
+    QStringList out;
+    for (auto it = g_hintExempt.constBegin(); it != g_hintExempt.constEnd(); ++it)
+        out << QStringLiteral("%1 — %2").arg(it.key(), it.value());
+    out.sort();
+    return out;
 }
 
 QStringList mappedIconIds()
@@ -442,7 +584,7 @@ QStringList mappedIconIds()
 
 QStringList radioIcons(const QString &label, const QStringList &members)
 {
-    const QString run = iconMapKey(label);
+    const QString run = labelKey(label);
     QStringList out;
 
     if (g_radioRunsInOrder.contains(run)) {
@@ -461,7 +603,7 @@ QStringList radioIcons(const QString &label, const QStringList &members)
     // The run names the three; the other five fall through to their own rows.
     const QHash<QString, QString> byMember = g_radioRunsByMember.value(run);
     for (const QString &m : members) {
-        const QString fromRun = byMember.value(iconMapKey(m));
+        const QString fromRun = byMember.value(labelKey(m));
         out << (fromRun.isEmpty() ? iconForLabel(m) : fromRun);
     }
     return out;
@@ -523,9 +665,16 @@ QStringList memberNames(const UiSpec::Control &c)
 QToolButton *glyph(const QString &label, const QString &iconId, bool checkable, int side,
                    QWidget *parent)
 {
-    return tag(glyphButton(label, iconId.isEmpty() ? iconForLabel(label) : iconId, checkable,
-                           parent, QString(), side),
-               label);
+    auto *b = tag(glyphButton(label, iconId.isEmpty() ? iconForLabel(label) : iconId, checkable,
+                              parent, QString(), side),
+                  label);
+    // glyphButton() seats the label as a placeholder for the generated
+    // controls, whose caller overwrites it with the spec-composed string. The
+    // status bar has no such caller, so it kept the placeholder: eleven
+    // buttons on the strip a person uses most — the page arrows, Zoom In,
+    // Grid, Snap — said nothing but their own name.
+    b->setToolTip(chromeHint(label));
+    return b;
 }
 
 QFrame *separator(Qt::Orientation o, QWidget *parent)
@@ -554,16 +703,7 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
 {
     const QString t = c.type;
     const int n = qMax(1, c.count);
-    const QString tip = [&c] {
-        QStringList bits{c.label};
-        if (!c.values.isEmpty())
-            bits << QStringLiteral("— %1").arg(clean(c.values));
-        if (!c.defaultValue.isEmpty())
-            bits << QStringLiteral("· default %1").arg(clean(c.defaultValue));
-        if (!c.notes.isEmpty())
-            bits << QStringLiteral("· %1").arg(clean(c.notes));
-        return bits.join(QLatin1Char(' '));
-    }();
+    const QString tip = hintFor(c);
 
     if (t == QLatin1String("label")) {
         // Tagged like every other control: a `label` is read-only, not
@@ -857,7 +997,7 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
     // one is.
     if (t == QLatin1String("grid") && panel == QStringLiteral("Stencils")) {
         auto *grid = new StencilGrid(panelCellSize(c), parent);
-        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        grid->setToolTip(hintFor(c));
         return tag(grid, c.label);
     }
 
@@ -866,7 +1006,7 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
     // the same reason the Styles and Stencils ones are.
     if (t == QLatin1String("grid") && panel == QStringLiteral("Brushes")) {
         auto *grid = new BrushGrid(panelCellSize(c), parent);
-        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        grid->setToolTip(hintFor(c));
         return tag(grid, c.label);
     }
 
@@ -874,19 +1014,19 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
     // the only one in the window you can drag out of and drop onto (g. 52–53).
     if (t == QLatin1String("grid") && panel == QStringLiteral("Gallery")) {
         auto *grid = new DesignGrid(panelCellSize(c), parent);
-        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        grid->setToolTip(hintFor(c));
         return tag(grid, c.label);
     }
 
     if (t == QLatin1String("grid") && panel == QStringLiteral("Styles")) {
         auto *grid = new StyleGrid(panelCellSize(c), parent);
-        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        grid->setToolTip(hintFor(c));
         return tag(grid, c.label);
     }
 
     if (t == QLatin1String("grid")) {
         auto *grid = new PaintGrid(panelCellSize(c), parent);
-        grid->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        grid->setToolTip(hintFor(c));
         grid->setMinimumHeight(panelCellSize(c) + 2);
         return tag(grid, c.label);
     }
@@ -898,7 +1038,7 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
         || t == QLatin1String("compound")) {
         auto *w = new QLabel(QStringLiteral("%1 · %2").arg(c.label, t), parent);
         w->setObjectName(QStringLiteral("placeholder"));
-        w->setToolTip(QStringLiteral("%1 — %2").arg(c.label, clean(c.values)));
+        w->setToolTip(hintFor(c));
         w->setAlignment(Qt::AlignCenter);
         const int h = t == QLatin1String("curve")      ? 96
                       : t == QLatin1String("strip")    ? 64
@@ -947,6 +1087,20 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
 QStringList unmappedLabels()
 {
     QStringList out(g_unmapped.cbegin(), g_unmapped.cend());
+    out.sort();
+    return out;
+}
+
+QStringList unhintedLabels()
+{
+    QStringList out(g_unhinted.cbegin(), g_unhinted.cend());
+    out.sort();
+    return out;
+}
+
+QStringList tautologicalHints()
+{
+    QStringList out(g_tautological.cbegin(), g_tautological.cend());
     out.sort();
     return out;
 }
