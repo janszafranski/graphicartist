@@ -24,6 +24,24 @@ bool loadIconMap(QString *error);
 /** Icon id for a control label, or empty if the set has no icon for it. */
 QString iconForLabel(const QString &label);
 
+/** Reads data/control-hints.json: one authored sentence per control label
+ *  saying what the control *does*.
+ *
+ *  Every generated control has always had *a* tooltip, composed from the spec
+ *  as "<Label> — <Values> · default <Default>". That is the gap JAN-723 is
+ *  about: on a control labelled *Fill Type* a hint that opens with the words
+ *  "Fill Type" tells a reader nothing they could not see. The authored
+ *  sentence replaces that opening clause; the Values and default cells stay on
+ *  as a second clause, which is worth having once you know what the number is
+ *  for. */
+bool loadHintMap(QString *error);
+
+/** The authored hint for a control label, or empty when nobody wrote one. */
+QString hintForLabel(const QString &label);
+
+/** Labels the hint file deliberately exempts, with the reason it gives. */
+QStringList exemptHintLabels();
+
 /** Every icon id data/control-icons.json names, from all three of its maps.
  *  A row naming a glyph nobody drew is a control that silently falls back to
  *  initials, so the test holds this set against the icon set itself. */
@@ -66,5 +84,17 @@ QWidget *contextSeparator(QWidget *parent);
 
 /** Labels that got no icon, for the coverage report. */
 QStringList unmappedLabels();
+
+/** Labels that were built with no authored hint, for the coverage report.
+ *  Populated as the window is built, exactly as unmappedLabels() is, so it
+ *  reports the controls a person can actually hover rather than every row the
+ *  spec happens to contain. */
+QStringList unhintedLabels();
+
+/** Labels whose authored hint only restates the label — "Fill Type" on *Fill
+ *  Type*, or a hint that opens with the label and adds nothing. A hint like
+ *  that passes a non-empty check and still fails the reader, so it is counted
+ *  separately rather than not at all. */
+QStringList tautologicalHints();
 
 } // namespace Controls
