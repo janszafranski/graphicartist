@@ -169,12 +169,12 @@ column, right-aligned shortcut text in `--text-muted`.
 
 | Menu | Contents |
 | --- | --- |
-| **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · Mode ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · — · Preview in Browser · — · Exit |
+| **File** | New ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · Open… · Open Recent ▸ · Restore Last Session (g. 16) · Close · Save · Save As… · Save As Template… · — · Start Screen… (g. 10) · — · Import ▸ (SVG, PDF, EPS, Picture…) · Export ▸ (Picture…, Animated GIF…, Video…, Image Sequence…, Sprite Sheet…, Flash SWF…) · Publish PDF… · — · Print/PDF Preview… · Print… · Page Setup… · Mode ▸ (Drawing, Stopframe Animation, Keyframe Animation, Presentation) · — · Preview in Browser · — · Edit in PAINTcanvas… · — · Exit |
 | **Edit** | Undo · Redo · — · Cut · Copy · Paste · Paste in Place · Paste Format · Paste Special… · Delete · — · Select All · Deselect · Invert Selection (g. 26) · Select by Type ▸ · — · Find Object… (g. 87) |
 | **View** | Zoom In · Zoom Out · Zoom to Selection · Fit Page · Fit Width · Actual Size · Zoom ▸ (25–4000%) · — · Rulers · Guides · Clear Guides · Dynamic Guides · Grid · Grid Spacing… · Margins · Pasteboard · — · Snap to Grid · Snap to Guides · Snap to Objects · — · Toolbars ▸ · Studio ▸ (one item per panel) · Bottom Dock · Hint Bar · — · Workspace ▸ (Default, Drawing, Animation, Presentation, Save Current…, Manage…) · Full Screen · — · Appearance ▸ (Follow desktop, Light, Dark) |
 | **Insert** | Picture… (g. 114) · Picture from Scanner… · — · Artistic Text · Frame Text · — · Page ▸ (Insert Before, Insert After, Duplicate, Delete) · Master Page ▸ (New, Delete, Edit Masters) · — · Layer · — · Frame (Stopframe) · Keyframe (Keyframe) · Slide (Presentation) |
 | **Format** | Character… · Paragraph… · Bullets and Numbering… · Text Style ▸ · Detach Text from Path · — · Fill… · Line… · Transparency… · Graphic Style ▸ · Filter Effects… · Warp ▸ (Instant 3D, Perspective, Envelope, Convert Warp to Curves, Reset Warp) · — · Convert to Curves (g. 48) · Convert to Picture · — · Default Properties ▸ (Update from Selection, Reset) |
-| **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
+| **Tools** | Create Contour… (g. 78) · Roughen… · Transform… (g. 73) · Fit Blend to Curve (g. 135) · — · Cutout… (g. 115) · Photo Filters… (g. 118) · AutoTrace ▸ (B/W, Logo, Photo) (g. 121) · Edit in PAINTcanvas… · — · Drawing Scale… (g. 20) · Measurement Units ▸ · — · Options… |
 | **Arrange** | Bring to Front · Forward One · Back One · Send to Back · — · Align Objects ▸ · Distribute ▸ · — · Group · Ungroup · Enter Group · — · Join ▸ (Add, Subtract, Intersect, Exclude, Divide) (g. 75) · Combine · Split · — · Rotate ▸ (90° left, 90° right, 180°, 30°, 45°, 60°, Custom…) · Flip ▸ (Horizontal, Vertical) · — · Move to Layer… (g. 87) · Lock · Unlock All |
 | **Window** | New Window · Cascade · Tile Horizontally · Tile Vertically · — · (list of open drawings) |
 | **Help** | User Guide · Quick Start Guide · Keyboard Shortcuts… · — · Tutorials · Release Notes · — · About · — · Buy Me a Coffee ☕ |
@@ -241,6 +241,40 @@ picked in one of theirs repaints this one without a restart (JAN-256, tokens
 §3.9). The menu's tick and the hint bar say which — the hint names the
 application the change came from when it came from another one, because a window
 that appears to have changed its own colours is a window nobody trusts.
+
+**`Edit in PAINTcanvas…` is the fourth**, and it is in the row twice for the
+same reason it is twice in the Python DRAWmaster this application replaces
+(JAN-160, JAN-712): `draw.py` puts it last on `File` and last on its `Picture`
+menu, and the picture commands of that menu are `Tools ▸ Cutout…`,
+`Photo Filters…` and `AutoTrace ▸` here. Both items answer to the one handler,
+`MainWindow::editInPaintCanvas`; unlike `Grid Spacing…` and `Clear Guides`,
+which are literally the same `QAction` on a menu and a ruler because one of
+them greys out, this command has no state to disagree about and never greys.
+There is no canvas context menu in this build to put a third copy on, and
+`docs/PYTHON-GAP-AUDIT.md` reports the Python item on `File` and `Picture`
+rather than on a canvas menu.
+
+It is **one-way, and that is the feature rather than a shortfall of it**:
+`draw.py`'s own docstring says "a vector drawing can't re-absorb an edited
+bitmap". The drawing is rasterised to a PNG in `~/Pictures/just a...` — the
+shared folder the collection's applications write pictures to, and
+`$GRAPHICARTIST_PICTURES_DIR` overrides it so a test and a side-by-side build
+get their own — and PAINTcanvas is started on that file, detached. Nothing
+watches the PNG, nothing writes it back, and there is **no undo entry**, because
+nothing re-enters the document. PAGEdesigner's `Edit in PAINTcanvas` is a
+round trip with a courier file and a write-back watch; this one deliberately is
+not, and the two are not the same feature under one name.
+
+In File it is last before `Exit`, behind its own separator, for the reason
+`Buy Me a Coffee ☕` is last in Help: X8's row with one thing appended, not a
+row reordered around a new item. `paint` is resolved the way
+`DrawPlus::converter()` resolves `drawcreator` — `$GRAPHICARTIST_PAINTCANVAS`
+first and absolutely, then the PATH, then `~/.local/bin/paint`
+(`app/src/PaintCanvas.*`) — and not installed is one named message saying which
+launcher installs it, before anything is exported, rather than a dialog that
+fails on OK. The launch goes through `MainWindow::appLauncher`, a replaceable
+seam for `urlOpener`'s reason: nothing blocks here, but a test that drove the
+item for real would start PAINTcanvas on the build machine.
 
 `File ▸ Start Screen…` is the **Startup Assistant** (`app/src/StartScreen.*`),
 which is also what the application opens with unless the preference says

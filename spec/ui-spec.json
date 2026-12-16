@@ -390,6 +390,15 @@
         },
         {
           "kind": "item",
+          "label": "Edit in PAINTcanvas…",
+          "id": "edit-in-paintcanvas",
+          "ref": null
+        },
+        {
+          "kind": "sep"
+        },
+        {
+          "kind": "item",
           "label": "Exit",
           "id": "exit",
           "ref": null
@@ -1053,6 +1062,12 @@
             }
           ],
           "ref": "g. 121"
+        },
+        {
+          "kind": "item",
+          "label": "Edit in PAINTcanvas…",
+          "id": "edit-in-paintcanvas",
+          "ref": null
         },
         {
           "kind": "sep"
@@ -8109,7 +8124,7 @@
   },
   "counts": {
     "menus": 9,
-    "menuItems": 180,
+    "menuItems": 182,
     "shortcuts": 53,
     "tools": 32,
     "controls": 311,

@@ -22,6 +22,7 @@
 #include "Fonts.h"
 #include "GridSpacingDialog.h"
 #include "Help.h"
+#include "PaintCanvas.h"
 #include "PrintUi.h"
 #include "Recent.h"
 #include "Session.h"
@@ -343,6 +344,7 @@ private slots:
     void theRulerMenuManagesGuidesAndMovesTheOriginAndThePasteboardHasAnEdge();
     void gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave();
     void clearGuidesEmptiesThePageInOneEntryAndGreysWithNoneToClear();
+    void editInPaintcanvasHandsThePageOverFromEitherMenuAndSaysWhenThereIsNothingToHandItTo();
     void theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt();
     void theBundledTypefacesAreRegisteredAndInTheFontPicker();
 
@@ -586,6 +588,12 @@ void ShellTest::initTestCase()
     // that was checking something else.
     qputenv("GRAPHICARTIST_SUITE_THEME_FILE",
             m_sandbox.filePath(QStringLiteral("justapps/theme.json")).toUtf8());
+    // `Edit in PAINTcanvas…` rasterises into the shared `~/Pictures/just a...`,
+    // which is a real folder on the machine running this and belongs to
+    // whoever that is. Pointed at the sandbox for the theme file's reason: a
+    // test suite must not leave pictures in somebody's picture library.
+    qputenv("GRAPHICARTIST_PICTURES_DIR",
+            m_sandbox.filePath(QStringLiteral("pictures")).toUtf8());
     // The desktop's own scheme file, pointed at a path that does not exist, for
     // the other half of that reason (JAN-311): the window follows this file
     // too, so on Jan's machine matugen rewriting it part way through the run
@@ -1542,7 +1550,11 @@ void ShellTest::menusOpenAndMatchTheSpec()
     // it. JAN-607 added View ▸ Clear Guides, the 120th and the sixth, from the
     // same audit again: X8 empties a page from the Guides Manager one row at a
     // time, and this is the one action that does the lot (UI-SPEC §12.1).
-    QCOMPARE(items, 120);
+    // JAN-712 added `Edit in PAINTcanvas…` **twice** — File's 121st and Tools'
+    // 122nd, the seventh and eighth that are not X8's — which is the last row
+    // of that audit and the one shape in it the Python build puts on two menus
+    // (UI-SPEC §3). Two items and one handler, because nothing here greys out.
+    QCOMPARE(items, 122);
 
     // And one of them actually opens when clicked.
     QMenu *file = bar.first()->menu();
@@ -3334,6 +3346,126 @@ void ShellTest::clearGuidesEmptiesThePageInOneEntryAndGreysWithNoneToClear()
     QVERIFY2(ruler->actions().contains(item),
              "the ruler context menu does not carry View ▸ Clear Guides' own item");
 
+    reset();
+}
+
+void ShellTest::editInPaintcanvasHandsThePageOverFromEitherMenuAndSaysWhenThereIsNothingToHandItTo()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+
+    // Both entry points, which is what §3 asks for: the Python build has this
+    // on File and on its Picture menu, and the picture commands of that menu
+    // are under Tools ▸ here.
+    QAction *fromFile = m_w->menuAction(QStringLiteral("File ▸ Edit in PAINTcanvas…"));
+    QAction *fromTools = m_w->menuAction(QStringLiteral("Tools ▸ Edit in PAINTcanvas…"));
+    QVERIFY2(fromFile, "File ▸ Edit in PAINTcanvas… is not in the menu bar");
+    QVERIFY2(fromTools, "Tools ▸ Edit in PAINTcanvas… is not in the menu bar");
+
+    // Something on the page: the thing handed over is a picture of a drawing,
+    // and a case that exported a blank page would not notice if it were not.
+    canvas->setFillPaint(Doc::Paint::solid(QColor(Qt::blue)));
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(0, 0)), screenFor(QPointF(400, 400)));
+    QVERIFY(!Doc::allIds(ed->doc()).isEmpty());
+
+    // The launch is captured rather than made. MainWindow::appLauncher exists
+    // for exactly this: the real one starts PAINTcanvas on the build machine.
+    const auto oldLauncher = m_w->appLauncher;
+    QString launched;
+    QStringList launchedWith;
+    int launches = 0;
+    m_w->appLauncher = [&](const QString &exe, const QStringList &args) {
+        launched = exe;
+        launchedWith = args;
+        ++launches;
+        return true;
+    };
+
+    const QString pictures = PaintCanvas::picturesDir();
+    QVERIFY2(!pictures.isEmpty(), "the sandboxed pictures folder could not be made");
+    const QString png = QDir(pictures).filePath(QStringLiteral("drawing.png"));
+    QFile::remove(png);
+
+    // ------------------------------------------------- not installed at all ---
+    // Named at something that is not executable, which is what "no PAINTcanvas"
+    // means to PaintCanvas::command() — and not simply unset, because a machine
+    // with the Python collection installed has a real `paint` on its PATH and
+    // this case must read the same on both.
+    qputenv("GRAPHICARTIST_PAINTCANVAS",
+            m_sandbox.filePath(QStringLiteral("bin/not-installed")).toUtf8());
+    QVERIFY(PaintCanvas::command().isEmpty());
+    const int undoBefore = ed->undoStack()->count();
+    m_expectedModals << QStringLiteral("Edit in PAINTcanvas");
+    fromFile->trigger();
+    qApp->processEvents();
+    QCOMPARE(launches, 0);
+    QVERIFY2(!QFileInfo::exists(png),
+             "a drawing was exported for an editor that is not installed");
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("isn't installed yet")),
+             qPrintable(m_w->hintText()));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("CREATORsuite")),
+             qPrintable(m_w->hintText()));
+
+    // ------------------------------------------------------ installed, File ---
+    const QString stub = m_sandbox.filePath(QStringLiteral("bin/paint"));
+    QVERIFY(QDir().mkpath(QFileInfo(stub).absolutePath()));
+    {
+        QFile f(stub);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("#!/bin/sh\nexit 0\n");
+    }
+    QVERIFY(QFile::setPermissions(stub, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    qputenv("GRAPHICARTIST_PAINTCANVAS", stub.toUtf8());
+    QCOMPARE(PaintCanvas::command(), stub);
+
+    fromFile->trigger();
+    qApp->processEvents();
+    QCOMPARE(launches, 1);
+    QCOMPARE(launched, stub);
+    QCOMPARE(launchedWith, QStringList{png});
+    QVERIFY2(QFileInfo::exists(png), qPrintable(m_w->hintText()));
+    const QImage handed(png);
+    QVERIFY2(!handed.isNull(), "the file handed over is not a readable picture");
+    // 96 dpi, so the PNG is the page one pixel per document pixel — A4 is
+    // 794 × 1123, as `exportProducesAPictureOfThePage` measures it.
+    QCOMPARE(handed.width(), 794);
+    QCOMPARE(handed.height(), 1123);
+    QCOMPARE(handed.pixelColor(200, 200), QColor(Qt::blue));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("PAINTcanvas")),
+             qPrintable(m_w->hintText()));
+
+    // One-way. Nothing re-enters the document, so there is no undo entry for
+    // this and the drawing is not touched — which is the whole difference
+    // between this and PAGEdesigner's round trip.
+    QCOMPARE(ed->undoStack()->count(), undoBefore);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("unchanged")),
+             qPrintable(m_w->hintText()));
+
+    // ----------------------------------------------------- and from Tools ▸ ---
+    QVERIFY(QFile::remove(png));
+    fromTools->trigger();
+    qApp->processEvents();
+    QCOMPARE(launches, 2);
+    QCOMPARE(launchedWith, QStringList{png});
+    QVERIFY2(QFileInfo::exists(png), qPrintable(m_w->hintText()));
+
+    // ------------------------------------- named after the drawing it is of ---
+    // `drawing.png` above because the document is untitled; a saved one keeps
+    // its own name, so the picture is recognisable in PAINTcanvas rather than
+    // being the same file every time.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(m_w->saveTo(dir.filePath(QStringLiteral("badger.jai"))));
+    fromTools->trigger();
+    qApp->processEvents();
+    QCOMPARE(launches, 3);
+    QCOMPARE(launchedWith, QStringList{QDir(pictures).filePath(QStringLiteral("badger.png"))});
+    QVERIFY(QFileInfo::exists(launchedWith.first()));
+
+    m_w->appLauncher = oldLauncher;
+    qunsetenv("GRAPHICARTIST_PAINTCANVAS");
     reset();
 }
 

@@ -12,7 +12,7 @@ DrawPlus X8 is built", counting forwards from the X8 user guide; this answers
 "what did the swap cost", counting backwards from the Python build's own menu
 tree. The two are different questions and the second one has no entry in the
 first: a feature the Python build grew that X8 never had (the Buy Me a Coffee
-item, the PAINTcanvas round trip) is not a parity line, and would be lost with
+item, the hand-off to PAINTcanvas) is not a parity line, and would be lost with
 nothing red anywhere.
 
 It is also what the site's feature page reads. `NATIVE_FEATURES["draw"]
@@ -54,9 +54,8 @@ of the match rather than gaps:
   the four preset rows that fold into the single `Add Envelope` row below,
   where their counterparts are listed.
 
-That leaves **27 items to account for**: 23 are vocabulary, and 4 were real — of
-which two, `View ▸ Grid Spacing…` and `Detach Text from Path`, have since been
-carried across, leaving 2.
+That leaves **27 items to account for**: 23 are vocabulary, and 4 were real —
+all four of which have since been carried across, leaving **none**.
 
 This build is written against X8's menu tree and the Python build against its
 own shorthand, so the same behaviour has two names. Each of the 23 is
@@ -79,10 +78,10 @@ Last run **2026-12-13 against `origin/main` (`2e484d0`)**. On 2026-12-02 the
 same sweep read 34 of 78; the difference is P5–P9 landing, not the method
 changing.
 
-## The four that were real, of which one still is
+## The four that were real, and are not any more
 
-Three of the four have been carried across since this audit was taken, and they
-are moved rather than deleted: a row that vanishes is a row nobody can check
+All four have been carried across since this audit was taken, and they are
+moved rather than deleted: a row that vanishes is a row nobody can check
 against what it used to say.
 
 | Python `draw.py` | carried by | what landed |
@@ -90,10 +89,7 @@ against what it used to say.
 | `View ▸ Grid Spacing…` | **JAN-605**, commit `9608d29` | `View ▸ Grid Spacing…`, and the same item on either ruler's context menu beside `Guides Manager…`. Spacing and divisions in the document's own unit, applied through `Editor::setGrid` as **one** undo entry, `Grid Spacing`. That setter had exactly two callers in the tree and both were tests, which is what this row reported; it has a menu item now, and `setGridVisible` beside it is still an aid and still makes no entry (UI-SPEC §12.3, FORMATS §24.1). The grid is still **document** state and not a preference — `Tools ▸ Options…` gained no grid row, for `Prefs.h:16-24`'s reason, "because a drawing you send someone has to arrive measured the way you drew it". Held up by `ShellTest::gridSpacingChangesTheGridTheSnapStepFollowsItAndItSurvivesASave`, which drives the running window: Cancel changes nothing, OK repaints the canvas on the new spacing, **a node dragged with Snap to Grid on lands on the new division** — the half of this that a dialog alone would not have delivered — and the value comes back off a `.jai`. |
 | `Arrange/Text ▸ Detach Text from Path` | **JAN-606** | `Format ▸ Detach Text from Path`, and the same command as the last item on §7.28 #15's own arrow, so the fit and the way back out are found in the same two places. This row reported a **one-way door**: `Fit Text to Path` was the only write of `TextBody::OnPath` that was a change of mind rather than node creation, nothing wrote `flow` back, and the only way off a curve was an undo that goes with the session. `Editor::detachTextFromPath` is the inverse — one undo entry, enabled only on unlocked text whose flow is `OnPath` and greyed with a reason otherwise. It puts the text back to the kind it had before the curve (`TextBody::pathFrom`, in the `.jai`, so a frame comes back a frame with the box the fit kept for it), leaves the glyphs **where they are laid out** rather than where they sat before the fit, clears the fields that only mean something on a path — a `pathStart` left behind is what starts the *next* fit in the wrong place — and leaves the curve on the node, as the Python build leaves its path behind. Held up by `EngineTest::detachingTextFromAPathIsTheInverseOfFittingIt`, two more engine cases for the `.jai` round trip and for a frame, and `ShellTest::textComesBackOffItsPathAndStaysOff`, which drives the running window and reopens the saved file. Two older faults fell out of asking for the round trip: a text node's `commands` were written on its *flow* rather than on whether it had any, and the fit mapped `c1`/`c2` on `'M'` and `'L'` commands into fields the file does not carry — so **no drawing anybody had fitted text in reopened byte for byte**. (`Format ▸ Graphic Style ▸ Detach Style` is a different Detach and not this one.) |
 | `View ▸ Clear Guides` | **JAN-607** | `View ▸ Clear Guides`, beside `View ▸ Guides`' tick, and the same item on either ruler's context menu beside `Guides Manager…` — the *same* `QAction` in both places, like `Grid Spacing…`, so one copy cannot stay live while the other greys out. This row reported that guides and the managing of them were here in full and that **emptying a page was one row of the Guides Manager at a time**; `Editor::clearGuides` is the one action that does the lot. The substance of it is the **entry count** and not the clearing: a loop over `Editor::removeGuide` empties the page just as well and leaves one entry per guide behind, so Ctrl+Z after it would be one press per guide instead of the one press that takes back the one thing that was asked for. It is **greyed on a page with no guides** so it cannot commit an entry that undoes nothing, and the engine refuses that case independently, because greying is a convenience and the guarantee has to sit below it. No confirmation: it is one Ctrl+Z away and nothing else undoable in this window asks first, so the hint bar is where the way back is named. Held up by `ShellTest::clearGuidesEmptiesThePageInOneEntryAndGreysWithNoneToClear`, which drives the running window — three guides, one trigger, **`undoStack()->count()` up by exactly one**, one undo brings all three back, and the cleared page comes back cleared off a `.jai` — and by the `clearGuides` row of `EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot` (UI-SPEC §12.1, FORMATS §24.1). |
-
-| Python `draw.py` | state here | why |
-| --- | --- | --- |
-| `File ▸ Edit in PAINTcanvas…`, and the same item on `Picture` | **not carried** | Deferred on JAN-160, reason in that thread. No dead menu item was left behind — `paintcanvas` matches nothing in `app/src`, `spec` or `data`. Cutout and the Photo Filters studio are this build's own; an editor of your choosing is not the same thing. |
+| `File ▸ Edit in PAINTcanvas…`, and the same item on `Picture` | **JAN-712** (carrying JAN-608) | `File ▸ Edit in PAINTcanvas…`, last before `Exit` behind its own separator, and the same command on `Tools ▸` after `AutoTrace ▸` — which is where that menu's picture commands are here, the Python build keeping its copy last on `Picture`. Both go through `MainWindow::editInPaintCanvas`. The row said this was "the one item of the seventy-six that is a capability rather than a rename" and the deferral said the hand-off design was undecided; **reading `draw.py` is what settled it, by finding there was no round trip to design.** Its own docstring: "a vector drawing can't re-absorb an edited bitmap". So the whole feature is resolve `paint`, rasterise the page into the shared `~/Pictures/just a...`, start it detached, say so — **no courier file, no watch on the PNG, no write-back, no embedded-vs-linked branch and no undo entry**, because nothing re-enters the document. PAGEdesigner's `Edit in PAINTcanvas` is the round trip and this deliberately is not it; the two are not one feature under one name. Not installed is one named message saying which launcher installs it, said **before** anything is written, and an export that fails warns and does not launch. `paint` resolves the way `DrawPlus::converter()` resolves `drawcreator` (`app/src/PaintCanvas.*`), the launch goes through `MainWindow::appLauncher` for `urlOpener`'s reason, and `exportPng` — which until now had no caller outside a test — is what rasterises. Held up by `ShellTest::editInPaintcanvasHandsThePageOverFromEitherMenuAndSaysWhenThereIsNothingToHandItTo`, which drives the running window: both items, the A4-sized PNG with the drawing in it, **`undoStack()->count()` unchanged**, the saved drawing's own name on the file, and the not-installed path exporting nothing at all. The shared-recents writer `draw.py` calls on the way past (`_justapps_recent('paint', path)`) is **not** carried — see the commit message and `Recent.h:14-17` (UI-SPEC §3). |
 
 ## One difference that is not a loss but changes what a reader should do
 
@@ -142,7 +138,13 @@ prerequisite was this document and it did not exist. The sweep is above so the
 next person re-runs it rather than trusting it. The seeded rows — Startup
 Assistant, the guides, the 64 typefaces, Roughen, PhotoLab, Edit in PAINTcanvas
 — came measured on 2026-12-02 and were re-measured on 2026-12-12 against
-`origin/jan136-export-overlay`.
+`origin/jan136-export-overlay`. The PAINTcanvas row's own deferral, which this
+document carried from 2026-12-02 to 2026-12-16 as "deferred on JAN-160, reason
+in that thread", was **lifted on JAN-712** and the row is in the carried table
+above. The deferral was for a hand-off design that was undecided; the reason it
+could be lifted is that reading `draw.py` settled the design by finding there
+was almost none to decide — it is one-way, twenty lines, and every piece it
+needs was already in this tree.
 
 Re-run and corrected on JAN-556 before committing, against `origin/main`
 (`2e484d0`), which is four commits past the `5e286d4` the sweep was taken on.

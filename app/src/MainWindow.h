@@ -207,6 +207,20 @@ public:
      *  cancelled, or the selection had no outline to perturb. */
     bool openRoughen();
 
+    /** `File ▸ Edit in PAINTcanvas…`, and the same action on `Tools ▸` —
+     *  another of JAN-160's deferrals, lifted on JAN-712, so it carries no
+     *  guide reference either.
+     *
+     *  Rasterises the drawing into `PaintCanvas::picturesDir()` at 96 dpi and
+     *  starts PAINTcanvas on the PNG, detached. **One-way**: nothing watches
+     *  the file, nothing writes back, and there is no undo entry, because
+     *  nothing re-enters the document (UI-SPEC §3).
+     *
+     *  Returns false, with the reason in the hint bar, when PAINTcanvas is not
+     *  installed — said before anything is written — when the export failed,
+     *  or when the launch did not take. */
+    bool editInPaintCanvas();
+
     /** Tools ▸ Drawing Scale… (g. 20), and the Drawing Scale button on §7.1's
      *  Pointer row, which is the way in the guide describes. Returns false
      *  when the dialog was cancelled or left the scale as it was. Needs no
@@ -247,13 +261,19 @@ public:
     std::function<QString(const QString &title, const QString &label,
                           const QString &initial)> textChooser;
 
-    /** How the window hands a URL to the desktop — Help ▸ Buy Me a Coffee ☕,
-     *  and the only thing in the chrome that leaves the application.
+    /** How the window hands a URL to the desktop — Help ▸ Buy Me a Coffee ☕.
      *
      *  A seam for a different reason from the choosers above: nothing blocks
      *  here, but the real behaviour launches a web browser, and a test that
      *  drove the menu item would launch one on the build machine. */
     std::function<bool(const QString &url)> urlOpener;
+
+    /** How the window starts another application on a file — `Edit in
+     *  PAINTcanvas…`, the second of the two things in the chrome that leave
+     *  this one. A seam for urlOpener's reason, not the choosers': nothing
+     *  blocks, but a test that drove the item for real would start PAINTcanvas
+     *  on the build machine. */
+    std::function<bool(const QString &exe, const QStringList &args)> appLauncher;
 
     // -------------------------------------------- saved layouts (§11.5) ---
 
