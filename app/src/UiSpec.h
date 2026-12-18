@@ -83,6 +83,15 @@ struct MenuItem
     QString id;
     QString ref;
     QVector<MenuItem> items;
+
+    /** A hover hint supplied by whoever generated this item, for the members
+     *  that are *content* rather than commands — a style out of the library, a
+     *  Studio panel, a file in Open Recent. Those cannot have a row in
+     *  data/control-hints.json: the list changes while the application is
+     *  running, and the ones that do not would be a second copy of the style
+     *  library kept in step by hand. Empty on everything read from the spec,
+     *  which is a command and gets its authored sentence by label. */
+    QString hint;
 };
 
 struct Menu

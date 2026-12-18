@@ -53,6 +53,25 @@ QHash<QString, QString> g_hintExempt; // label key -> the reason given
 QSet<QString> g_unhinted;
 QSet<QString> g_tautological;
 
+// Menu items are counted apart from controls, because "a control in the window
+// has no hint" and "a menu item has no hint" are fixed in the same file but
+// read by two different cases, and a failure that names the wrong surface
+// sends the next person to the wrong place.
+QSet<QString> g_unhintedMenuItems;
+
+// Menu items keyed by their full path, consulted before the label.
+//
+// Most menu items can share the control's row — *Group* the toolbar button and
+// *Arrange ▸ Group* are one command, and 46 of the 170 menu labels already had
+// a sentence written for the control of the same name. But a label is not a
+// unique key in a menu tree, and eight of them here name genuinely different
+// commands: *Drawing* alone is File ▸ New ▸ Drawing, File ▸ Mode ▸ Drawing,
+// View ▸ Workspace ▸ Drawing and View ▸ Toolbars ▸ Drawing — start a document,
+// change this document's kind, rearrange the panels, and show a toolbar. No
+// one sentence is true of those four, so the ones that clash are keyed by
+// where they are instead.
+QHash<QString, QString> g_hintByMenuPath;
+
 int tk(const char *name)
 {
     return Tokens::px(QLatin1String(name));
@@ -542,6 +561,13 @@ bool loadHintMap(QString *error)
         g_hintByLabel.insert(labelKey(it.key()), it.value().toString());
     }
 
+    const QJsonObject byMenuPath = root.value(QStringLiteral("byMenuPath")).toObject();
+    for (auto it = byMenuPath.constBegin(); it != byMenuPath.constEnd(); ++it) {
+        if (it.key().startsWith(QLatin1Char('$')))
+            continue;
+        g_hintByMenuPath.insert(labelKey(it.key()), it.value().toString());
+    }
+
     const QJsonObject exempt = root.value(QStringLiteral("noHint")).toObject();
     for (auto it = exempt.constBegin(); it != exempt.constEnd(); ++it) {
         if (it.key().startsWith(QLatin1Char('$')))
@@ -560,6 +586,29 @@ bool loadHintMap(QString *error)
 QString hintForLabel(const QString &label)
 {
     return g_hintByLabel.value(labelKey(label));
+}
+
+QString menuHint(const QString &path, const QString &label)
+{
+    const QString key = labelKey(label);
+    QString authored = g_hintByMenuPath.value(labelKey(path));
+    if (authored.isEmpty())
+        authored = g_hintByLabel.value(key);
+    if (authored.isEmpty()) {
+        if (!g_hintExempt.contains(key) && !label.isEmpty())
+            g_unhintedMenuItems.insert(path);
+        return QString();
+    }
+    if (restatesLabel(label, authored))
+        g_tautological.insert(QStringLiteral("%1 — \"%2\"").arg(path, authored));
+    return authored;
+}
+
+QStringList unhintedMenuItems()
+{
+    QStringList out(g_unhintedMenuItems.cbegin(), g_unhintedMenuItems.cend());
+    out.sort();
+    return out;
 }
 
 QStringList exemptHintLabels()
