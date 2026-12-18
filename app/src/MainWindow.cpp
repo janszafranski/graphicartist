@@ -187,6 +187,42 @@ QVector<UiSpec::MenuItem> items(const QStringList &labels)
     return out;
 }
 
+/** Let a menu show its items' hover hints at all.
+ *
+ *  `QMenu::toolTipsVisible` is **false** by default, and with it false
+ *  QMenu::event() drops the ToolTip event without looking at the action under
+ *  the pointer. So an action can carry a perfectly good hint and a person
+ *  hovering it still sees nothing — which is how JAN-728's second fault hid
+ *  behind its first: had the missing tooltips been added on their own, not one
+ *  of them would have appeared, and a test asserting the strings were set
+ *  would have passed anyway. Every menu this window builds goes through here,
+ *  and ShellTest::everyMenuItemSaysWhatItDoesAndQtWillShowIt holds that. */
+void showHintsOnHover(QMenu *menu)
+{
+    menu->setToolTipsVisible(true);
+}
+
+/** Put the hover hint on one menu action.
+ *
+ *  A generated item brings its own (UiSpec::MenuItem::hint) because its label
+ *  is content and cannot be in a hand-written file. Everything read from the
+ *  spec is a command, and takes the sentence authored for its label in
+ *  data/control-hints.json — the same row the toolbar button of the same name
+ *  reads, because *Group* the button and *Arrange ▸ Group* are one command.
+ *
+ *  When there is no hint nothing is set, rather than the label being used as
+ *  its own hint. Two reasons, and they agree: a box that repeats the name of
+ *  the item you are already pointing at is the JAN-723 defect, and QMenu only
+ *  pops a tooltip for an *explicitly* set one — QAction::toolTip() falls back
+ *  to text(), but QMenu reads the stored tooltip and hides on empty, so an
+ *  unset hint renders as nothing rather than as a redundant box. */
+void hintAction(QAction *a, const QString &path, const UiSpec::MenuItem &item)
+{
+    const QString tip = item.hint.isEmpty() ? Controls::menuHint(path, item.label) : item.hint;
+    if (!tip.isEmpty())
+        a->setToolTip(tip);
+}
+
 /** Edit ▸ Select by Type ▸ (§3) — one row per `Doc::NodeType`, under the names
  *  the rest of the window uses for them. UI-SPEC leaves the submenu's members
  *  open on purpose: a list there would be a second place to keep in step with
@@ -216,8 +252,17 @@ QVector<UiSpec::MenuItem> graphicStyleMenu()
     const QVector<Doc::Style> all = Styles::builtIn();
     for (const QString &category : Styles::categories(all)) {
         UiSpec::MenuItem sub{QStringLiteral("submenu"), category, category, {}, {}};
+        // These two hints are composed rather than authored because the labels
+        // are the style library, not commands: a row per style in
+        // data/control-hints.json is the hand-kept second copy the comment at
+        // the `graphic-style` entry below exists to avoid.
+        sub.hint = QObject::tr("Ready-made %1 looks you can drop on the selection")
+                           .arg(category.toLower());
         for (const Doc::Style &s : Styles::inCategory(all, category))
-            sub.items.push_back({QStringLiteral("item"), s.name, s.name, {}, {}});
+            sub.items.push_back({QStringLiteral("item"), s.name, s.name, {}, {},
+                                 QObject::tr("Give the selection the %1 look — fill, line and "
+                                             "effects in one go")
+                                         .arg(s.name)});
         out.push_back(sub);
     }
     out.push_back({QStringLiteral("sep"), {}, {}, {}, {}});
@@ -575,6 +620,7 @@ void MainWindow::buildMenus()
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
         QMenu *menu = menuBar()->addMenu(withAccelerator(m.label, taken));
+        showHintsOnHover(menu);
 
         const auto addItems = [&](QMenu *into, const QVector<UiSpec::MenuItem> &list,
                                   const QString &prefix, auto &&self) -> void {
@@ -587,6 +633,8 @@ void MainWindow::buildMenus()
 
                 if (item.kind == QLatin1String("submenu")) {
                     QMenu *sub = into->addMenu(item.label);
+                    showHintsOnHover(sub);
+                    hintAction(sub->menuAction(), path, item);
                     QVector<UiSpec::MenuItem> members = item.items;
 
                     // Open Recent ▸ is neither a list in the spec nor a rule
@@ -613,7 +661,10 @@ void MainWindow::buildMenus()
                         members.clear();
                         for (const QString &name : m_studio ? m_studio->panelNames()
                                                             : QStringList())
-                            members.push_back({QStringLiteral("item"), name, name, {}, {}});
+                            members.push_back({QStringLiteral("item"), name, name, {}, {},
+                                               tr("Show or hide the %1 panel down the right-hand "
+                                                  "side of the window")
+                                                       .arg(name)});
                     } else if (generated.contains(item.id)) {
                         members = generated.value(item.id);
                     }
@@ -627,6 +678,7 @@ void MainWindow::buildMenus()
                 }
 
                 QAction *a = into->addAction(item.label);
+                hintAction(a, path, item);
                 if (!item.ref.isEmpty())
                     a->setStatusTip(QStringLiteral("%1 — user guide %2").arg(path, item.ref));
                 connect(a, &QAction::triggered, this, inert(path));
@@ -1601,18 +1653,31 @@ void MainWindow::rebuildWorkspaceMenu()
         QAction *a = m_workspaceMenu->addAction(name);
         a->setCheckable(true);
         a->setChecked(name == m_workspaceName);
-        if (Workspace::builtIns().contains(name))
+        // A layout name is content — the user's own saved ones are in here too
+        // — so the hint is composed from what picking it does, the same way
+        // the Studio panels and the style library are done.
+        if (Workspace::builtIns().contains(name)) {
             a->setStatusTip(tr("A built-in layout — saving over it makes a copy"));
+            a->setToolTip(tr("Lay the panels and toolbars out for %1 work; saving over this "
+                             "built-in layout makes a copy")
+                                  .arg(name.toLower()));
+        } else {
+            a->setToolTip(tr("Go back to the panel and toolbar layout you saved as %1").arg(name));
+        }
         connect(a, &QAction::triggered, this, [this, name] { applyWorkspace(name); });
         m_actions.insert(QStringLiteral("View ▸ Workspace ▸ %1").arg(name), a);
     }
     m_workspaceMenu->addSeparator();
 
     QAction *save = m_workspaceMenu->addAction(tr("Save Current…"));
+    save->setToolTip(Controls::menuHint(QStringLiteral("View ▸ Workspace ▸ Save Current…"),
+                                        QStringLiteral("Save Current…")));
     connect(save, &QAction::triggered, this, [this] { saveWorkspace(QString()); });
     m_actions.insert(QStringLiteral("View ▸ Workspace ▸ Save Current…"), save);
 
     QAction *manage = m_workspaceMenu->addAction(tr("Manage…"));
+    manage->setToolTip(Controls::menuHint(QStringLiteral("View ▸ Workspace ▸ Manage…"),
+                                          QStringLiteral("Manage…")));
     connect(manage, &QAction::triggered, this, [this] { openManageWorkspaces(); });
     m_actions.insert(QStringLiteral("View ▸ Workspace ▸ Manage…"), manage);
 }

@@ -39,6 +39,33 @@ bool loadHintMap(QString *error);
 /** The authored hint for a control label, or empty when nobody wrote one. */
 QString hintForLabel(const QString &label);
 
+/** The hover hint for one menu item at @a path ("Arrange ▸ Rotate ▸ 90° left"),
+ *  labelled @a label.
+ *
+ *  Two keys, in order. `byMenuPath` wins where it has a row, because a label is
+ *  not unique in a menu tree: *Drawing* is four unrelated commands here and
+ *  *Delete* three. Everything else falls back to the control's own row in
+ *  `byLabel`, which is the common case and the point — *Group* the toolbar
+ *  button and *Arrange ▸ Group* are one command and want one sentence, and 46
+ *  of the 170 menu labels already had one written for the control of the same
+ *  name before this card. labelKey() drops the ellipsis a dialog-opening item
+ *  carries, so "Save As…" finds "save as".
+ *
+ *  Empty when nobody authored one, and the path is recorded. Returning the
+ *  label instead would be the JAN-723 defect with extra steps: a menu item
+ *  whose hover text is its own name is worse than no hover text, because it
+ *  pops a box over the menu to say nothing. The empty return leaves the action
+ *  with no tooltip at all, which Qt renders as nothing and
+ *  ShellTest::everyMenuItemSaysWhatItDoesAndQtWillShowIt renders as a
+ *  failure. */
+QString menuHint(const QString &path, const QString &label);
+
+/** Menu item paths that were built with no authored hint, for the guardrail.
+ *  Paths rather than labels, because the path is what you add a row for when
+ *  the label turns out to be one of the ambiguous ones. Separate from
+ *  unhintedLabels() so a failure names the surface it is about. */
+QStringList unhintedMenuItems();
+
 /** Labels the hint file deliberately exempts, with the reason it gives. */
 QStringList exemptHintLabels();
 
