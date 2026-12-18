@@ -441,10 +441,49 @@ void Editor::transformSelection(const QTransform &world)
     });
 }
 
+void Editor::transformSelectionAbout(const QTransform &linear, QPointF fixed, bool perObject)
+{
+    // One object is not a multiple selection, and g. 68 is about multiple
+    // selections. On one, "about its own centre" is resize-from-centre, which
+    // g. 69 gives to Ctrl.
+    if (!perObject || m_baseline.size() < 2) {
+        transformSelection(Geom::about(linear, fixed));
+        return;
+    }
+    const QHash<int, QTransform> baseline = m_baseline;
+    apply(m_gestureName, m_gestureKey, [&](Document &d, QVector<int> &) {
+        for (auto it = baseline.cbegin(); it != baseline.cend(); ++it) {
+            Node *n = find(d, it.key());
+            if (!n || n->locked)
+                continue;
+            const QTransform p = parentTransform(d, it.key());
+            // The object's own centre, built out of the *baseline* transform
+            // rather than read back with worldBounds(): by the second frame of
+            // a drag the document already carries the previous frame's
+            // transform, and a centre read off that would compound. Local
+            // bounds do not move with n->t, so they can be read live.
+            const QRectF local = warpChainFor(d, it.key()).mapRect(n->localBounds());
+            if (local.isNull())
+                continue;
+            const QTransform baseWorld = Geom::mul(p, it.value());
+            const QTransform world = Geom::about(linear, baseWorld.map(local.center()));
+            n->t = Geom::mul(p.inverted(), Geom::mul(world, Geom::mul(p, it.value())));
+        }
+    });
+}
+
 void Editor::endGesture()
 {
     m_baseline.clear();
     m_gestureKey.clear();
+}
+
+void Editor::setSmartSizing(bool on)
+{
+    if (m_smartSizing == on)
+        return;
+    m_smartSizing = on;
+    Q_EMIT smartSizingChanged(on);
 }
 
 void Editor::nudgeSelection(const QTransform &world, const QString &what,
@@ -456,6 +495,15 @@ void Editor::nudgeSelection(const QTransform &world, const QString &what,
     // its line-weight correction land as one undo entry rather than two.
     m_gestureKey = mergeKey;
     transformSelection(world);
+    endGesture();
+}
+
+void Editor::nudgeSelectionAbout(const QTransform &linear, QPointF fixed, const QString &what,
+                                 const QString &mergeKey)
+{
+    beginGesture(what);
+    m_gestureKey = mergeKey;
+    transformSelectionAbout(linear, fixed, m_smartSizing);
     endGesture();
 }
 
@@ -3306,7 +3354,7 @@ void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWei
     // One key per call, so the two halves of this resize merge with each other
     // and not with the next resize the user asks for.
     const QString key = QStringLiteral("placement-size-%1").arg(++m_gestureSeq);
-    nudgeSelection(Geom::about(m, now.pos), tr("Resize"), key);
+    nudgeSelectionAbout(m, now.pos, tr("Resize"), key);
 
     // The geometric mean, so a non-uniform resize does not pick an axis.
     const qreal factor = std::sqrt(qAbs(sx * sy));
@@ -3347,7 +3395,7 @@ void Editor::setPlacementRotation(qreal degrees, Anchor anchor)
     const qreal delta = degrees - now.rotation;
     if (qAbs(delta) < 1e-9)
         return;
-    nudgeSelection(Geom::about(Geom::rotate(delta), now.pos), tr("Rotate"));
+    nudgeSelectionAbout(Geom::rotate(delta), now.pos, tr("Rotate"));
 }
 
 void Editor::setPlacementSkew(qreal degrees, Anchor anchor)
@@ -3370,7 +3418,7 @@ void Editor::setPlacementSkew(qreal degrees, Anchor anchor)
     if (!ok)
         return;
     const QTransform m = Geom::mul(frame, Geom::mul(delta, inv));
-    nudgeSelection(Geom::about(m, now.pos), tr("Shear"));
+    nudgeSelectionAbout(m, now.pos, tr("Shear"));
 }
 
 // -------------------------------------------------------------- clipboard ---

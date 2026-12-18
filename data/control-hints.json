@@ -60,7 +60,7 @@
     "lock aspect": "Keep width and height in proportion, so changing one changes the other",
     "rotation": "How far the selection is turned from upright",
     "shear": "How far the selection is slanted out of square",
-    "smart sizing": "Resize a smart shape by its own rules instead of simply stretching it",
+    "smart sizing": "Resize and rotate several objects about their own centres, so they keep their places instead of moving with the box",
     "scale line weights": "Thicken and thin outlines along with the object as it is resized",
     "scale effects": "Grow and shrink shadows, blurs and glows along with the object",
     "align": "Line the selected objects up against one edge, or on a shared centre",

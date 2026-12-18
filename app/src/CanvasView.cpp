@@ -1416,6 +1416,11 @@ qreal CanvasView::snapGuide(bool vertical, QPointF docPt, bool suspended) const
     return r.snappedY ? r.point.y() : plain;
 }
 
+bool CanvasView::smartSizingFor(Qt::KeyboardModifiers mods) const
+{
+    return m_editor->smartSizing() != bool(mods & Qt::AltModifier);
+}
+
 int CanvasView::guideAt(QPointF screenPt) const
 {
     const Document &d = m_editor->doc();
@@ -2654,9 +2659,27 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
 
         // One world transform against the drag baseline: the result depends
         // only on where the pointer is now, so there is no accumulated drift.
-        const QTransform local = Geom::about(Geom::scale(sx, sy), pivot);
-        m_editor->transformSelection(
-                Geom::mul(m_frame.world, Geom::mul(local, m_frame.world.inverted())));
+        //
+        // Said as a linear change and the point it is about, rather than as the
+        // one matrix the two multiply out to, because that is the pair Smart
+        // Sizing needs — the same linear change about each object's own centre
+        // instead of about the pivot (g. 68). The two are the same transform
+        // when it is off: M·T(p)·S·T(−p)·M⁻¹ is about(M_linear·S·M_linear⁻¹,
+        // M(p)) for any affine M (FORMATS §2).
+        const QTransform frameLinear(m_frame.world.m11(), m_frame.world.m12(),
+                                     m_frame.world.m21(), m_frame.world.m22(), 0, 0);
+        bool linearOk = false;
+        const QTransform frameLinearInv = frameLinear.inverted(&linearOk);
+        if (!linearOk)
+            return;
+        const QTransform linear =
+                Geom::mul(frameLinear, Geom::mul(Geom::scale(sx, sy), frameLinearInv));
+        const bool smart = smartSizingFor(e->modifiers());
+        m_editor->transformSelectionAbout(linear, m_frame.world.map(pivot), smart);
+        if (smart && m_editor->selection().size() > 1)
+            hint(QStringLiteral("Smart Sizing — %1% × %2%, each object about its own centre")
+                         .arg(qAbs(sx) * 100, 0, 'f', 0)
+                         .arg(qAbs(sy) * 100, 0, 'f', 0));
         return;
     }
 
@@ -2667,8 +2690,12 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         qreal deg = qRadiansToDegrees(a1 - a0);
         if (shift)
             deg = std::round(deg / 15.0) * 15.0;
-        m_editor->transformSelection(Geom::about(Geom::rotate(deg), centre));
-        hint(QStringLiteral("Rotate — %1°").arg(deg, 0, 'f', 1));
+        const bool smart = smartSizingFor(e->modifiers());
+        m_editor->transformSelectionAbout(Geom::rotate(deg), centre, smart);
+        hint(smart && m_editor->selection().size() > 1
+                     ? QStringLiteral("Smart Sizing — %1°, each object about its own centre")
+                               .arg(deg, 0, 'f', 1)
+                     : QStringLiteral("Rotate — %1°").arg(deg, 0, 'f', 1));
         return;
     }
 

@@ -5521,6 +5521,33 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         connect(lock, &QAbstractButton::toggled, this,
                 [ed](bool on) { ed->setSelectionLocked(on); });
     }
+    // §7.2 #8, §7.4 #9 and §8's multiple-selection overlay carry one label
+    // between them, and it is one state: the spec describes it twice because
+    // there are two halves to look at — the resize half on g. 68 and the
+    // "rotates each object about its own centre" half on g. 69 — and the
+    // implementation is the single rule both halves come out of, which is
+    // Editor::transformSelectionAbout. One lookup therefore serves all three
+    // rows, exactly as Drawing Scale's does.
+    //
+    // Alt is not wired here. It is a live modifier on the gesture, not a second
+    // way to press this button, so the canvas reads it per move event
+    // (CanvasView::smartSizingFor) and the toggle keeps saying what the
+    // persistent setting is.
+    if (auto *smart = button("Smart Sizing")) {
+        smart->setChecked(ed->smartSizing());
+        connect(smart, &QAbstractButton::toggled, this, [this, ed](bool on) {
+            ed->setSmartSizing(on);
+            setHint(on ? tr("Smart Sizing on — resize and rotate a multiple selection about "
+                            "each object's own centre; hold Alt to invert it for one drag")
+                       : tr("Smart Sizing off — the selection transforms as one"));
+        });
+        // The state outlives the row, and three rows show it, so a change from
+        // anywhere reaches whichever button is on screen. Scoped to the button:
+        // the row is rebuilt on every selection change and the connection has
+        // to go with the widget it updates.
+        connect(ed, &Editor::smartSizingChanged, smart,
+                [smart](bool on) { QSignalBlocker b(smart); smart->setChecked(on); });
+    }
     // Not on the Fill row: its only field of these names is §7.14 #10's
     // Rotation, which is the *pattern's* angle and not the object's. Wiring
     // both to one spin box made the object turn when the pattern was meant to,

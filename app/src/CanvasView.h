@@ -206,6 +206,17 @@ public:
      *  thing you are dragging has already caught on something. */
     static bool snapSuspended(Qt::KeyboardModifiers mods) { return mods & Qt::AltModifier; }
 
+    /** §7.2 #8 / §7.4 #9's Smart Sizing as it applies to *this* gesture: the
+     *  row's toggle, with `Alt` inverting it — "Choose Smart Sizing from the
+     *  context toolbar (or hold down the Alt key)" (g. 68), and the spec's own
+     *  "Alt also toggles it", which is why holding Alt while the toggle is on
+     *  turns it off again rather than doing nothing.
+     *
+     *  Read per move event for the same reason `snapSuspended` is, and it does
+     *  not collide with it: the drags that snap are Move, Create and the two
+     *  guide drags, and resize and rotate are not among them. */
+    bool smartSizingFor(Qt::KeyboardModifiers mods) const;
+
     /** The active tool, as a spec tool id. Unknown ids leave the canvas inert
      *  rather than guessing at a behaviour. */
     void setTool(const QString &toolId);

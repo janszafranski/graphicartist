@@ -375,7 +375,7 @@ Scale is deliberately **not** here: it is chapter A's box and already ticked.
 
 - [x] Copy/paste/cut/delete, paste in place, paste format (p. 66) — Paste Special is not in
 - [x] Resize with/without proportion, scale line weights and effects option (p. 67) — the effects half landed with §H; Scale effects divides the stack's length parameters back out (FORMATS §19.5)
-- [x] Rotate, shear, flip; proportional multi-object transform (p. 68, 73) — shear is x-shear only; see `docs/FORMATS.md` §14.3
+- [x] Rotate, shear, flip; proportional multi-object transform (p. 68, 73) — shear is x-shear only; see `docs/FORMATS.md` §14.3. **The "proportional multi-object transform" half is Smart Sizing, and this box was ticked for two phases with nothing behind it** (JAN-621): the control was in UI-SPEC twice, in the icon map, in the hint map — with a hint describing Smart *Shapes* — and `grep -rin 'smart.\?siz' app/src` found nothing. It is in now, as one state read two ways: the gesture's linear change about each object's own centre rather than about the selection's fixed point, with `Alt` inverting the toggle for the length of one drag (FORMATS §14.3). What is still out is g. 68's **key object** — the proportions come off the selection frame, and picking a nested object to drag by instead needs a second handle frame. Evidence is `ShellTest::smartSizingResizesAndRotatesEachObjectWhereItStands` and `altInvertsSmartSizingForTheLengthOfOneDrag`
 - [x] Group / ungroup / enter group
 - [x] Align and distribute panel (p. 81)
 - [x] Z-order: front/back/forward/backward (p. 82)

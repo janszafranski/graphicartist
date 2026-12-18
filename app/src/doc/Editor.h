@@ -164,11 +164,39 @@ public:
     void transformSelection(const QTransform &world);
     void endGesture();
 
+    /** A scale, rotation or shear of the selection, said as the pair Smart
+     *  Sizing needs: @a linear is the change in world space about the origin,
+     *  and @a fixed is the point it is actually about. Off, this is exactly
+     *  `transformSelection(Geom::about(linear, fixed))`.
+     *
+     *  On, the same linear change is applied about *each object's own centre*
+     *  instead — so the centres do not move, the objects keep their relative
+     *  positions, and a rotation turns each one where it stands (g. 68–69).
+     *  Ignored on a selection of one: there, "about its own centre" would mean
+     *  resizing from the centre, which is g. 69's Ctrl and a different thing.
+     *
+     *  @a perObject is passed rather than read off smartSizing() because Alt
+     *  inverts it for the length of one drag, and that is the canvas's to say. */
+    void transformSelectionAbout(const QTransform &linear, QPointF fixed, bool perObject);
+
     /** A one-shot world transform on the selection, its own undo entry — or
      *  merged with whatever shares @a mergeKey, for an edit that needs a second
      *  pass over the nodes to be complete. */
     void nudgeSelection(const QTransform &world, const QString &what,
                         const QString &mergeKey = QString());
+
+    /** `transformSelectionAbout` as a one-shot, for the context rows' W/H,
+     *  Rotation and Shear fields: they scale, rotate and shear the selection
+     *  too, and §7.2 puts the toggle on the same row as them. */
+    void nudgeSelectionAbout(const QTransform &linear, QPointF fixed, const QString &what,
+                             const QString &mergeKey = QString());
+
+    /** §7.2 #8 / §7.4 #9's Smart Sizing, and §8's multiple-selection overlay —
+     *  one state read by all three rows and by the canvas. Not document state:
+     *  it is a statement about how the next gesture behaves, like the pen's
+     *  creation mode, so it is not saved with the drawing. */
+    bool smartSizing() const { return m_smartSizing; }
+    void setSmartSizing(bool on);
 
     /** Edit one node's own geometry. The node tool is the one place that is
      *  allowed to touch geometry rather than the transform: moving a point of a
@@ -1026,6 +1054,10 @@ public:
 Q_SIGNALS:
     void changed();
     void selectionChanged();
+    /** So the three rows that carry the Smart Sizing toggle agree about it —
+     *  §7.2, §7.4 and §8's multiple-selection overlay can all be on screen in
+     *  turn, and a row rebuilt later has to open showing the state. */
+    void smartSizingChanged(bool on);
 
 private:
     friend class SnapshotCommand;
@@ -1069,7 +1101,8 @@ private:
     int m_gestureSeq = 0;
     QVector<Doc::Node> m_clipboard;
     QVector<int> m_groupContext;
-    bool m_touched = false; // see touch()
+    bool m_smartSizing = false; // §7.2 #8's default is off
+    bool m_touched = false;     // see touch()
     QString m_runKey;       // see EditRun
     int m_undoLimit = 200;  // see setUndoLimit(); the stack has to be empty
 };

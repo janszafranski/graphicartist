@@ -292,8 +292,17 @@ int controlCount(const UiSpec::ContextToolbar &t)
 void drag(QWidget *w, QPointF from, QPointF to, Qt::KeyboardModifiers mods = {}, int steps = 6)
 {
     QTest::mousePress(w, Qt::LeftButton, mods, from.toPoint());
-    for (int i = 1; i <= steps; ++i)
-        QTest::mouseMove(w, (from + (to - from) * (qreal(i) / steps)).toPoint());
+    for (int i = 1; i <= steps; ++i) {
+        const QPointF at = from + (to - from) * (qreal(i) / steps);
+        // Not QTest::mouseMove: it has no overload that carries modifiers, and
+        // a hand holding Alt holds it through the moves and not only at the
+        // press. Every live modifier in the canvas — Shift's constrain, §12.3's
+        // snap suspension, g. 68's Smart Sizing — is read per *move* event, so
+        // a drag whose moves were bare would exercise none of them.
+        QMouseEvent move(QEvent::MouseMove, at, w->mapToGlobal(at), Qt::NoButton,
+                         Qt::LeftButton, mods);
+        qApp->sendEvent(w, &move);
+    }
     QTest::mouseRelease(w, Qt::LeftButton, mods, to.toPoint());
     qApp->processEvents();
 }
@@ -361,6 +370,9 @@ private slots:
     void clickSelectsAndDragMoves();
     void dragAHandleToResize();
     void theRotationGripRotates();
+    void smartSizingResizesAndRotatesEachObjectWhereItStands();
+    void altInvertsSmartSizingForTheLengthOfOneDrag();
+    void theInertTransformRowControlsAreTheOnesWeSaidTheyAre();
     void marqueeSelectsAndDeleteRemoves();
     void altClickDigsDownThroughOverlappingObjects();
     void altDragLassosRoundWhatARectangleCouldNotTake();
@@ -4188,6 +4200,9 @@ void ShellTest::reset()
     // ramped, measuring something no one had set up.
     m_w->canvas()->setFillPaint(CanvasView::defaultFill());
     m_w->canvas()->setStrokeStyle(Doc::Stroke());
+    // §7.2 #8's Smart Sizing, for the same reason: it is a statement about the
+    // next gesture, so it outlives the document a case was working on.
+    m_w->editor()->setSmartSizing(false);
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
@@ -4405,6 +4420,256 @@ void ShellTest::theRotationGripRotates()
     QVERIFY(qAbs(n->w - 200) < 2);
     QVERIFY(qAbs(n->h - 100) < 2);
     shot(m_w, QStringLiteral("14-rotated-by-the-grip"));
+}
+
+namespace {
+
+/** Two 100x100 squares side by side, 200 apart, both selected — the smallest
+ *  thing that is a *multiple* selection and whose answer differs between the
+ *  two modes by more than rounding. Returns their ids, left one first. */
+QVector<int> twoSquaresSideBySide(MainWindow *w)
+{
+    CanvasView *canvas = w->canvas();
+    Editor *ed = w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+    w->selectTool(QStringLiteral("square"));
+    drag(canvas, w->canvas()->viewport().docToScreen(QPointF(100, 100)),
+         w->canvas()->viewport().docToScreen(QPointF(200, 200)));
+    drag(canvas, w->canvas()->viewport().docToScreen(QPointF(300, 100)),
+         w->canvas()->viewport().docToScreen(QPointF(400, 200)));
+    w->selectTool(QStringLiteral("pointer"));
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    ed->setSelection(ids);
+    qApp->processEvents();
+    return ids;
+}
+
+QPointF centreOf(const Doc::Document &d, int id)
+{
+    return Doc::worldBounds(d, id).center();
+}
+
+} // namespace
+
+void ShellTest::smartSizingResizesAndRotatesEachObjectWhereItStands()
+{
+    // §7.2 #8 / §7.4 #9, g. 68-69, and Serif's own tutorial for it: with Smart
+    // Sizing on, a multiple selection scales, rotates and shears about each
+    // object's *own* centre, so the objects keep their relative positions
+    // instead of being carried along by the bounding box.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    QVector<int> ids = twoSquaresSideBySide(m_w);
+    QCOMPARE(ids.size(), 2);
+    QCOMPARE(ed->selection().size(), 2);
+
+    // The control is on the row the spec says it is on, and pressing it is what
+    // turns the mode on — not a setter the test calls behind the window's back.
+    QVERIFY2(m_w->contextToolbar()->controlLabels().contains(QStringLiteral("Smart Sizing")),
+             "Smart Sizing is missing from the multiple-selection row");
+    auto *toggle = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Smart Sizing")));
+    QVERIFY(toggle);
+    QVERIFY2(toggle->isCheckable(), "a `tgl` has to be checkable");
+    QVERIFY2(!ed->smartSizing(), "§7.2 #8's default is off");
+
+    // --- off first, so the two modes are measured against each other ---
+
+    Handles::Frame frame = Handles::frameFor(ed->doc(), ed->selection());
+    QVERIFY(frame.valid);
+    QPointF se = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::SE);
+    const QPointF wasRight = centreOf(ed->doc(), ids.at(1));
+    drag(canvas, se, screenFor(QPointF(700, 200))); // 300 wide -> 600 wide
+    QVERIFY2(QLineF(wasRight, centreOf(ed->doc(), ids.at(1))).length() > 100,
+             "with Smart Sizing off the far object must be carried out by the box");
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // --- on, by clicking the control ---
+
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(ed->smartSizing(), "clicking the toggle did not turn Smart Sizing on");
+
+    const QPointF leftCentre = centreOf(ed->doc(), ids.at(0));
+    const QPointF rightCentre = centreOf(ed->doc(), ids.at(1));
+    // Each square's *own* width: the two are drawn by dragging, so they land on
+    // screen pixels and are the same size only to within one of those. Dividing
+    // both by the first one's width would measure that difference and call it a
+    // disagreement about the proportions.
+    const qreal wasLeft = Doc::worldBounds(ed->doc(), ids.at(0)).width();
+    const qreal wasRightWidth = Doc::worldBounds(ed->doc(), ids.at(1)).width();
+
+    frame = Handles::frameFor(ed->doc(), ed->selection());
+    QVERIFY(frame.valid);
+    se = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::SE);
+    drag(canvas, se, screenFor(QPointF(700, 200))); // the same drag again
+
+    // Each object grew; neither moved.
+    for (int i = 0; i < 2; ++i) {
+        const QPointF want = i == 0 ? leftCentre : rightCentre;
+        const QPointF now = centreOf(ed->doc(), ids.at(i));
+        QVERIFY2(QLineF(want, now).length() < 2,
+                 qPrintable(QStringLiteral("object %1's centre moved from %2,%3 to %4,%5")
+                                    .arg(i)
+                                    .arg(want.x())
+                                    .arg(want.y())
+                                    .arg(now.x())
+                                    .arg(now.y())));
+    }
+    const qreal grewLeft = Doc::worldBounds(ed->doc(), ids.at(0)).width() / wasLeft;
+    const qreal grewRight = Doc::worldBounds(ed->doc(), ids.at(1)).width() / wasRightWidth;
+    QVERIFY2(grewLeft > 1.5,
+             qPrintable(QStringLiteral("the dragged box grew 2x, the object %1x").arg(grewLeft)));
+    // "All objects will be changed using the same proportions" (g. 69).
+    QVERIFY2(qAbs(grewLeft - grewRight) < 0.02,
+             qPrintable(QStringLiteral("%1x and %2x are not the same proportions")
+                                .arg(grewLeft)
+                                .arg(grewRight)));
+    shot(m_w, QStringLiteral("13b-smart-sizing-resize"));
+
+    // --- and the rotate half (g. 69), which is the same state read again ---
+
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY(ed->smartSizing()); // undo is the document's, not the mode's
+    QVERIFY(m_w->selectTool(QStringLiteral("rotate")));
+    ed->setSelection(ids);
+    qApp->processEvents();
+    // The Rotate row carries the same label, and it is the same state behind it.
+    auto *onRotateRow = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Smart Sizing")));
+    QVERIFY2(onRotateRow, "§7.4 #9's Smart Sizing is missing from the Rotate row");
+    QVERIFY2(onRotateRow->isChecked(), "the Rotate row opened disagreeing with the Pointer row");
+
+    frame = Handles::frameFor(ed->doc(), ed->selection());
+    const QPointF grip = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::Rotate);
+    const QPointF pivot = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::None);
+    const QPointF quarter = pivot + QPointF(grip.y() - pivot.y(), -(grip.x() - pivot.x()));
+    drag(canvas, grip, quarter);
+
+    for (int i = 0; i < 2; ++i) {
+        const Geom::Decomposed d = Geom::decompose(Doc::worldTransform(ed->doc(), ids.at(i)));
+        QVERIFY2(qAbs(qAbs(d.rotation) - 90) < 6,
+                 qPrintable(QStringLiteral("object %1 turned %2°, expected about 90")
+                                    .arg(i)
+                                    .arg(d.rotation)));
+        const QPointF want = i == 0 ? leftCentre : rightCentre;
+        const QPointF now = centreOf(ed->doc(), ids.at(i));
+        QVERIFY2(QLineF(want, now).length() < 2,
+                 qPrintable(QStringLiteral("object %1 was swung round the selection's centre, "
+                                           "from %2,%3 to %4,%5")
+                                    .arg(i)
+                                    .arg(want.x())
+                                    .arg(want.y())
+                                    .arg(now.x())
+                                    .arg(now.y())));
+    }
+    shot(m_w, QStringLiteral("14b-smart-sizing-rotate"));
+}
+
+void ShellTest::altInvertsSmartSizingForTheLengthOfOneDrag()
+{
+    // "Choose Smart Sizing from the context toolbar (or hold down the Alt
+    // key)" (g. 68), and §7.2 #8's "Alt also toggles it" — so Alt inverts the
+    // toggle rather than only turning it on, and it does so for the drag and
+    // not for good.
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    const QVector<int> ids = twoSquaresSideBySide(m_w);
+    QCOMPARE(ids.size(), 2);
+    QVERIFY(!ed->smartSizing());
+
+    const QPointF rightCentre = centreOf(ed->doc(), ids.at(1));
+    const qreal wasWidth = Doc::worldBounds(ed->doc(), ids.at(0)).width();
+
+    // Toggle off, Alt held: smart.
+    Handles::Frame frame = Handles::frameFor(ed->doc(), ed->selection());
+    QPointF se = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::SE);
+    drag(canvas, se, screenFor(QPointF(700, 200)), Qt::AltModifier);
+    QVERIFY2(QLineF(rightCentre, centreOf(ed->doc(), ids.at(1))).length() < 2,
+             "Alt on its own did not turn Smart Sizing on for the drag");
+    QVERIFY2(Doc::worldBounds(ed->doc(), ids.at(0)).width() > wasWidth * 1.5,
+             "the object did not grow");
+    // The setting itself is untouched — Alt is a modifier, not a second button.
+    QVERIFY2(!ed->smartSizing(), "Alt changed the persistent setting");
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // Toggle on, Alt held: back to one transform about the box, so the far
+    // object is carried out again. This is the half that "also toggles it"
+    // asks for and that "also turns it on" would get wrong.
+    ed->setSmartSizing(true);
+    qApp->processEvents();
+    frame = Handles::frameFor(ed->doc(), ed->selection());
+    se = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::SE);
+    drag(canvas, se, screenFor(QPointF(700, 200)), Qt::AltModifier);
+    QVERIFY2(QLineF(rightCentre, centreOf(ed->doc(), ids.at(1))).length() > 100,
+             "Alt did not invert the toggle — it was on, so the drag should have been plain");
+    ed->setSmartSizing(false);
+}
+
+void ShellTest::theInertTransformRowControlsAreTheOnesWeSaidTheyAre()
+{
+    // The inert census covers nine Studio panels, the text rows and the picture
+    // rows — and not the context rows, which is why §7.2's Smart Sizing could
+    // sit in the spec, in the icon map and in the hint map with nothing behind
+    // it and the 77/78 count still looked complete (JAN-621). This extends it
+    // to the two transform rows. Read off the bar, not from a hand-kept list.
+    reset();
+    const QVector<int> ids = twoSquaresSideBySide(m_w);
+    QCOMPARE(ids.size(), 2);
+
+    QStringList inert;
+    for (const QString &tool : {QStringLiteral("pointer"), QStringLiteral("rotate")}) {
+        QVERIFY(m_w->selectTool(tool));
+        m_w->editor()->setSelection(ids);
+        qApp->processEvents();
+        const QStringList claimed = m_w->contextToolbar()->claimedLabels();
+        for (const QString &label : m_w->contextToolbar()->controlLabels()) {
+            if (!claimed.contains(label) && !inert.contains(label))
+                inert.push_back(label);
+        }
+    }
+    inert.sort();
+    QVERIFY2(!inert.contains(QStringLiteral("Smart Sizing")),
+             "Smart Sizing is on the row and nothing is behind it");
+    QStringList want = {
+            // §7.4's own fields, which §F has no model for yet: Angle, the
+            // movable centre of rotation (g. 74), Constrain, Copy on transform,
+            // the preset angles and Reset Transform.
+            QStringLiteral("Angle"), QStringLiteral("Centre X"), QStringLiteral("Centre Y"),
+            QStringLiteral("Constrain"), QStringLiteral("Copy on transform"),
+            QStringLiteral("Mode"), QStringLiteral("Preset angles"),
+            QStringLiteral("Reset Centre"), QStringLiteral("Reset Transform"),
+            QStringLiteral("Shear X"), QStringLiteral("Shear Y"),
+            // §7.2's three, which the *Transform panel* owns — the row's copies
+            // are read by wirePointerGeometry's own arithmetic rather than by a
+            // lookup, so they never reach claimedLabels().
+            QStringLiteral("Lock aspect"), QStringLiteral("Scale effects"),
+            QStringLiteral("Scale line weights"),
+            // The third thing this newly-covered surface turned up, after Smart
+            // Sizing here and §7.26's Double on JAN-613: §8's multiple-selection
+            // overlay appends Align and Distribute to *whatever* row is showing,
+            // and the overlay's copies carry no member names — the spec gives
+            // them as bare `radio`×6 and `btn`×2 — so `control("Align", "left")`
+            // cannot find them. On the Pointer row that is harmless, because
+            // §7.2's own Align is found first and is the one on screen; on the
+            // Rotate row the overlay's copies are the only ones there and they
+            // do nothing. Pinned here rather than fixed with Smart Sizing: the
+            // fix is a spec edit that names the members, and it belongs on its
+            // own card.
+            QStringLiteral("Align"), QStringLiteral("Distribute")};
+    want.sort();
+    QVERIFY2(inert == want,
+             qPrintable(QStringLiteral("the transform rows' inert controls are [%1], "
+                                       "expected [%2]")
+                                .arg(inert.join(QStringLiteral(" | ")),
+                                     want.join(QStringLiteral(" | ")))));
 }
 
 void ShellTest::marqueeSelectsAndDeleteRemoves()

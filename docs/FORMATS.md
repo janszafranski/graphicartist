@@ -1279,6 +1279,58 @@ two separate resizes would merge into one as well.
 is an x-shear composed with a rotation — there is nothing to store it in and
 nothing to read it back out of. The field is built, disabled, and says so.
 
+#### Smart Sizing — one state, two halves
+
+The X8 guide gives Smart Sizing two pages and UI-SPEC lists it twice with two
+different descriptions (§7.2 #8 "scale/rotate/shear a multiple selection
+proportionally", §7.4 #9 "rotates each object about its own centre"). It is
+**one** state read twice, and the rule both halves come out of is a single
+sentence: apply the gesture's linear change about **each object's own centre**
+instead of about the selection's fixed point.
+
+That is why the entry point is a *pair* rather than a matrix.
+`Editor::transformSelectionAbout(linear, fixed, perObject)` takes the linear
+change and the point it is about separately, because off and on differ only in
+which point that is:
+
+- **off** — `transformSelection(about(linear, fixed))`, one world transform for
+  the whole selection, as it always was.
+- **on** — `about(linear, cᵢ)` per object, with `cᵢ` the object's own world
+  centre built from the **gesture baseline** and not read back out of the
+  document: by the second frame of a drag the document already carries the
+  previous frame's transform, and a centre read off that compounds.
+
+Splitting the drag into that pair is not a rewrite of the resize arithmetic:
+for any affine `M`, `M · T(p) · S · T(−p) · M⁻¹` equals `about(M_linear · S ·
+M_linear⁻¹, M(p))`, so the composed matrix is unchanged when the mode is off.
+
+Two consequences worth stating:
+
+- **A selection of one is left alone.** "About its own centre" on one object is
+  resize-from-centre, which the guide gives to `Ctrl` — a different control. So
+  the mode needs two objects before it changes anything.
+- **The numeric fields honour it too.** W/H, Rotation and Shear scale, rotate
+  and shear the selection exactly as the drags do, and §7.2 puts the toggle on
+  the same row as them, so they go through the same entry point. With the mode
+  on, typing `W = 200` on a multiple selection scales every object by
+  `200 / boxWidth` about its own centre — the objects take the proportion, and
+  the box does not end up 200 wide. That is the feature, not a rounding error.
+
+**`Alt` is a live modifier, not a second button.** The guide's "(or hold down
+the Alt key)" and the spec's "Alt also toggles it" together mean it *inverts*
+the toggle: on plus `Alt` is a plain transform again. `CanvasView::smartSizingFor`
+reads it per move event, for the same reason §12.3's snap suspension is read
+there, and the toggle on the row keeps showing the persistent setting. It does
+not collide with §12.3: the drags that snap are Move, Create and the two guide
+drags, and resize and rotate are not among them.
+
+**Not in:** g. 68's key object — "DrawPlus will pick a particular object for
+smart sizing, but you can change it … resize using the selected object's nodes
+within your bounding box". The proportions here come off the selection frame,
+which is the same arithmetic with that frame as the key object; picking a
+*nested* object to drag instead needs a second handle frame inside the first,
+and that is a separate piece of work.
+
 ### 14.4 Align and distribute
 
 One arithmetic, five reference boxes (`Editor::Relative`): the selection's own
