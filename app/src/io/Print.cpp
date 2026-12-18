@@ -82,8 +82,10 @@ bool nodeUsesPixels(const Node &n, const Document *d)
         return true;
     // A pattern fill is in here with the two pixel fills because the renderer
     // draws all three through a `QBrush` texture — the tile is vector artwork,
-    // and what lands in the file is the tile rasterised.
-    if (n.fill.isBitmap() || n.fill.isPlasma() || n.fill.isPattern())
+    // and what lands in the file is the tile rasterised. §13.16's four are here
+    // for exactly that reason and no other: Qt has no gradient that can express
+    // them, so `Paint::brush()` renders them and hands back a texture too.
+    if (n.fill.isBitmap() || n.fill.isPlasma() || n.fill.isPattern() || n.fill.isSampled())
         return true;
     if (Brushes::isPhotoStroke(n, d))
         return true;

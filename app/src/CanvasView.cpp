@@ -568,12 +568,31 @@ bool CanvasView::gradientHandles(QPointF *from, QPointF *to) const
     const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
     if (!n)
         return false;
+    // A patch has corners and no axis, and drawing one between `from` and `to`
+    // would be two handles that move nothing.
+    if (n->fill.isPatch())
+        return false;
     const QRectF b = n->localBounds();
     if (b.width() <= 0 || b.height() <= 0)
         return false;
     *from = screenAt(gradientDocAt(n->fill.from));
     *to = screenAt(gradientDocAt(n->fill.to));
     return true;
+}
+
+QVector<QPointF> CanvasView::gradientCorners() const
+{
+    const int id = gradientTarget();
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n || !n->fill.isPatch())
+        return {};
+    const QRectF b = n->localBounds();
+    if (b.width() <= 0 || b.height() <= 0)
+        return {};
+    QVector<QPointF> out;
+    for (const QPointF &c : n->fill.corners)
+        out.push_back(screenAt(gradientDocAt(c)));
+    return out;
 }
 
 // --------------------------------------------------------------- pictures ---
@@ -1782,6 +1801,29 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawRect(QRectF(gTo.x() - 4, gTo.y() - 4, 8, 8));
     }
 
+    // §13.16's patch fills instead of an axis: the fill path, and a handle per
+    // corner **filled with that corner's own colour**, because which colour sits
+    // where is the only question a four-colour fill raises.
+    if (const QVector<QPointF> corners = gradientCorners(); corners.size() >= 3) {
+        const Node *n = Doc::find(m_editor->doc(), gradientTarget());
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 3));
+        p->drawPolygon(QPolygonF(corners));
+        p->setPen(QPen(accent, 1.4));
+        p->drawPolygon(QPolygonF(corners));
+        const QColor edge = Tokens::colour(QStringLiteral("handle-stroke"));
+        for (int i = 0; i < corners.size(); ++i) {
+            const qreal t = corners.size() > 1 ? qreal(i) / (corners.size() - 1) : 0.0;
+            p->setPen(QPen(edge, 1.2));
+            // The stop's colour and not its `effective()`: a corner the
+            // Transparency panel has taken to clear is still a handle, and an
+            // invisible one would be a handle you cannot find.
+            p->setBrush(n ? n->fill.rampAt(t).colour : accent);
+            p->drawEllipse(corners.at(i), 4.5, 4.5);
+        }
+    }
+
     if (m_drag == Drag::Freehand && m_freehand.size() > 1) {
         p->setRenderHint(QPainter::Antialiasing, true);
         QPolygonF poly;
@@ -2001,12 +2043,30 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
                 return;
             }
         }
+        // And a patch's corners, for the same reason: they are how its fill path
+        // is picked up again.
+        const QVector<QPointF> corners = gradientCorners();
+        for (int i = 0; i < corners.size(); ++i) {
+            if (QLineF(pos, corners.at(i)).length() > 7)
+                continue;
+            m_drag = Drag::GradientCorner;
+            m_gradientCorner = i;
+            return;
+        }
 
         const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
         if (id) {
             m_editor->setSelection({id});
             m_editor->setFill(m_fill);
-            if (m_fill.isGradient()) {
+            if (m_fill.isPatch()) {
+                // Nothing to aim from a single drag — a patch is three corners
+                // or more, so the gesture that edits one is dragging them, and
+                // the handles this click just put on screen are where that
+                // starts.
+                hint(QStringLiteral("Fill — applied the %1 fill; drag its corner handles to "
+                                    "aim it")
+                             .arg(Doc::paintKindName(m_fill.kind)));
+            } else if (m_fill.isGradient()) {
                 // Dragging after the click aims the ramp, from where the
                 // pointer went down to where it comes up.
                 m_drag = Drag::GradientTo;
@@ -2799,6 +2859,17 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
                      .arg(from.y(), 0, 'f', 2)
                      .arg(to.x(), 0, 'f', 2)
                      .arg(to.y(), 0, 'f', 2));
+        update();
+        return;
+    }
+
+    case Drag::GradientCorner: {
+        const QPointF u = gradientUnitAt(doc);
+        m_editor->setFillPatchCorner(m_gradientCorner, u);
+        hint(QStringLiteral("Fill — corner %1 at %2,%3")
+                     .arg(m_gradientCorner + 1)
+                     .arg(u.x(), 0, 'f', 2)
+                     .arg(u.y(), 0, 'f', 2));
         update();
         return;
     }

@@ -238,8 +238,15 @@ public:
     int gradientTarget() const;
 
     /** The axis's two ends in widget coordinates, for the handles and for the
-     *  test. Returns false when there is no gradient to show. */
+     *  test. Returns false when there is no gradient to show — and for the three
+     *  patch kinds, which have a fill *path* and no axis: those answer
+     *  `gradientCorners` instead. */
     bool gradientHandles(QPointF *from, QPointF *to) const;
+
+    /** A patch fill's corners in widget coordinates, in the order the paint
+     *  carries them, so handle *i* is stop *i*'s colour. Empty for every other
+     *  kind (FORMATS §13.16). */
+    QVector<QPointF> gradientCorners() const;
 
     /** The style new shapes are created with, and what the Fill tool applies. */
     Doc::Paint fillPaint() const { return m_fill; }
@@ -583,6 +590,9 @@ private:
         PenHandle,
         GradientFrom,
         GradientTo,
+        /** §13.16: one corner of a three-colour, four-colour or mesh fill's own
+         *  path. `m_gradientCorner` says which. */
+        GradientCorner,
         TextSelect,
         /** §7.21's drag: from the object under the press to the object under
          *  the release, drawing a dashed line as it goes (g. 135). */
@@ -797,6 +807,7 @@ private:
     bool m_handleIsOut = false;
     Curve::Kind m_handleKind = Curve::Kind::Sharp;
     QVector<QPointF> m_dragAnchors; // anchor positions at pointer-down
+    int m_gradientCorner = -1;      // which patch corner Drag::GradientCorner moves
     QPointF m_panOrigin;
     bool m_spaceDown = false;
 

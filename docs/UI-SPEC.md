@@ -1364,6 +1364,8 @@ strip above it, which is the part of a collapsed group that stays on screen
 
 Automatic gradients (Linear, Radial, Elliptical, Conical) track the object's
 current colour (g. 103) and are the first four cells of the Gradient category.
+The other four of g. 102's list — Square, Three Colour, Four Colour and Mesh —
+track it the same way and are the four cells after them.
 
 #### Line — group 1, 196px
 

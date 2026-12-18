@@ -343,6 +343,10 @@ void Panels::rebuildSwatchGrid()
         const QColor base = active.kind == Paint::None ? QColor(0x3f, 0x8e, 0xf0)
                                                        : active.effective();
         QVector<Paint> cells = Palettes::automaticGradients(base);
+        // Then the four of g. 102's list that are not automatic gradients —
+        // Square's iso-contour and the three patch kinds — so every fill type
+        // §7.14 #1 offers is reachable from the panel and not only from the row.
+        cells += Palettes::gradientShapes(base);
         // Then the same four between each palette colour and white, so the
         // category is a palette rather than four cells.
         for (const Paint &solid : Palettes::paints(m_palette, documentColours(m_editor->doc()))) {

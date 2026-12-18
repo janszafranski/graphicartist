@@ -240,6 +240,16 @@ QJsonObject paintJson(const Paint &p)
     o.insert(QStringLiteral("stops"), stops);
     o.insert(QStringLiteral("from"), QJsonArray{p.from.x(), p.from.y()});
     o.insert(QStringLiteral("to"), QJsonArray{p.to.x(), p.to.y()});
+    // §13.16's three patch kinds, whose fill path is a list of corners and not
+    // an axis. Written only when there is one, so nothing else in the format
+    // gains a field — and the axis above still goes out, unread, for the same
+    // two-pairs-of-numbers-to-save-a-branch reason a plasma's does.
+    if (!p.corners.isEmpty()) {
+        QJsonArray corners;
+        for (const QPointF &c : p.corners)
+            corners.append(QJsonArray{c.x(), c.y()});
+        o.insert(QStringLiteral("corners"), corners);
+    }
     return o;
 }
 
@@ -312,6 +322,17 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
     }
     p.from = pointFrom(o.value(QStringLiteral("from")), p.from);
     p.to = pointFrom(o.value(QStringLiteral("to")), p.to);
+    for (const QJsonValue &v : o.value(QStringLiteral("corners")).toArray())
+        p.corners.push_back(pointFrom(v, QPointF()));
+    if (p.isPatch() && p.corners.size() < 3) {
+        // Two corners are not a fill path. §4's rule again: degrade to the solid
+        // the paint already carries rather than inventing a third corner, which
+        // is also what a patch written by a build that only knew about `from`
+        // and `to` would arrive as.
+        p.kind = Paint::Solid;
+        p.stops.clear();
+        p.corners.clear();
+    }
     return p;
 }
 

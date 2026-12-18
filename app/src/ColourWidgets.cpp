@@ -1007,6 +1007,15 @@ QVector<Paint> automaticGradients(const QColor &base)
             Paint::gradient(Paint::Conical, base, other)};
 }
 
+QVector<Paint> gradientShapes(const QColor &base)
+{
+    const QColor other = base.lighter(185);
+    return {Paint::gradient(Paint::Square, base, other),
+            Paint::gradient(Paint::ThreeColour, base, other),
+            Paint::gradient(Paint::FourColour, base, other),
+            Paint::gradient(Paint::Mesh, base, other)};
+}
+
 QVector<Paint> transparencyRamps()
 {
     // The cells are previews: the colour shown is a neutral, because what the

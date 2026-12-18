@@ -181,12 +181,20 @@ struct Writer
 
         // A shading fills its clip, so the path becomes the clip and the
         // shading is painted through it. Axial and radial are ShadingType 2
-        // and 3; the other two kinds have no PostScript equivalent.
+        // and 3; the other five kinds have no PostScript equivalent.
+        //
+        // ShadingType 4 and 6 — a free-form triangle mesh and a Coons patch —
+        // could in principle carry §13.16's three patch fills, and this writer
+        // emits neither: it writes ShadingType 2 and 3 and nothing else, so the
+        // gap is the same one the pattern fills have, and the warning names the
+        // kind rather than claiming to be it. Square has no shading type at all,
+        // any more than conical does.
         const bool axial = n.fill.kind == Paint::Linear;
         const bool radial = n.fill.kind == Paint::Radial || n.fill.kind == Paint::Elliptical;
         if (!axial && !radial) {
-            say(QStringLiteral("a conical gradient has no PostScript shading and was written as "
-                               "its first colour"));
+            say(QStringLiteral("a %1 gradient has no PostScript shading in this writer and was "
+                               "written as its first colour")
+                        .arg(paintKindName(n.fill.kind)));
             body += colour(n.fill.effective()) + pathOps(world) + fillOp;
             return;
         }

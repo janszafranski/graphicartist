@@ -2459,6 +2459,21 @@ void Editor::setFillGradientAxis(QPointF from, QPointF to)
                    });
 }
 
+void Editor::setFillPatchCorner(int index, QPointF at)
+{
+    if (index < 0)
+        return;
+    styleSelection(QStringLiteral("Fill path"), QStringLiteral("fill-corner"),
+                   [index, at](Node &n) {
+                       // Only a paint that *has* that corner: the Fill tool
+                       // edits one node's path and the selection may hold a
+                       // three-colour fill and a mesh at once.
+                       if (!n.fill.isPatch() || index >= n.fill.corners.size())
+                           return;
+                       n.fill.corners[index] = at;
+                   });
+}
+
 void Editor::setFillPattern(const Doc::Pattern &tile)
 {
     if (tile.elements.isEmpty())

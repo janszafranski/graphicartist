@@ -674,7 +674,7 @@ and a file round-trip with nothing to recompute, and it maps 1:1 onto SVG's
 endpoints — has to be transformed on every edit and gets out of step the first
 time it is missed.
 
-Four kinds, and what the axis means for each:
+Five kinds read it, and this is what it means for each:
 
 | Kind | `from` | `to` |
 | --- | --- | --- |
@@ -682,10 +682,14 @@ Four kinds, and what the axis means for each:
 | `Radial` | the centre | sets the radius; circular |
 | `Elliptical` | the centre | the corner of the bounding ellipse |
 | `Conical` | the centre | sets the start angle |
+| `Square` | the centre | sets the half-side **and** turns the square |
 
 `Elliptical` is a circular gradient left in bounding-box space and squashed by
 Qt's `QGradient::ObjectMode`, which is also exactly what SVG's
 `objectBoundingBox` radial gradient does on a box that is not square.
+
+`ThreeColour`, `FourColour` and `Mesh` read **neither**: their fill path is
+`Paint::corners`, in the same units. §13.16 is where that lives.
 
 **Consequence worth stating:** a degenerate box — a flat line, a zero-height
 shape — has no bounding box to be relative to, so `Paint::brush()` falls back
@@ -770,7 +774,8 @@ differs from the default, so an unchanged document's bytes are unchanged.
 
 ```jsonc
 "fill": {
-  // none | solid | pattern | bitmap | plasma | linear | radial | elliptical | conical
+  // none | solid | pattern | bitmap | plasma
+  // linear | radial | elliptical | conical | square | three-colour | four-colour | mesh
   "kind": "linear",
   "colour": "#3f8ef0",         // a gradient still writes one: see below
   "alpha": 0.9,
@@ -778,6 +783,12 @@ differs from the default, so an unchanged document's bytes are unchanged.
             { "at": 1, "colour": "#f09e3f", "alpha": 0.25 }],
   "from": [0.2, 0.3],
   "to":   [0.85, 0.65],
+  // kinds "three-colour", "four-colour" and "mesh" only — §13.16. The fill
+  // path, in the same bounding-box units as `from` and `to` above, which those
+  // three do not read. Written only when there is one, so nothing else in the
+  // format gains a field; corner *i* wears stop *i*'s colour.
+  "corners": [[0, 0], [0.5, 0], [1, 0], [1, 0.5],
+              [1, 1], [0.5, 1], [0, 1], [0, 0.5]],
   // kind "pattern" only — §7.14's Vector fill, §13.11. The tile travels with
   // the paint, so this is the whole definition and not a reference.
   "pattern": {
@@ -824,8 +835,9 @@ Two §4 rules carry through:
   refusing the file. A gradient that arrives with fewer than two stops is not a
   gradient and degrades to the solid it already carries; a pattern with no
   elements is not a pattern; a bitmap with no asset key is not a bitmap; a
-  plasma with fewer than two stops has nothing to colour its field. All four
-  fall back to `colour`, which is why every one of them writes one.
+  plasma with fewer than two stops has nothing to colour its field; a patch with
+  fewer than three corners has no fill path. All five fall back to `colour`,
+  which is why every one of them writes one.
 
 ### 13.9 SVG, coming in
 
@@ -858,9 +870,9 @@ were the third name on this list and the last of §D's brush box, are in as well
 they stamp a bitmap, and §30.10 is where that exception lives and why. The
 **Flood tool** has landed too — §13.15, the one thing in this section that works
 on pixels because a crossing of two curves gives it nothing else to work on.
-§7.14's fill-type list is complete apart from Square, Three Colour, Four Colour
-and Mesh, which are gradient *shapes* rather than fill types and are still a
-stated gap on the row.
+§7.14's fill-type list is now **complete**: Square, Three Colour, Four Colour
+and Mesh were the last four, and they were last because they are the four Qt has
+no gradient for — §13.16 is what they came to.
 
 The **Transparency tool** is still not in, and it is the only tool §D owns that
 is not: a transparency *gradient* is in and is the same object as a colour one
@@ -1185,6 +1197,109 @@ on Create, Clean Curves — each meaning something else over there, which is why
 collision is what that costs when it is not.
 
 ---
+
+### 13.16 Four gradients Qt has none for: a square contour and three fill paths
+
+g. 102 names seven gradient types — "linear, radial, elliptical, conical,
+square, three colour, and four colour" — and g. 92 adds the **mesh** fill,
+"like gradient fills but with a more complex fill path". Four of those eight
+arrived last, and the reason they were last is the reason they share a section:
+`QGradient` has exactly three shapes, and none of them is any of these.
+
+**The distinction that shapes the work.** This is not "a linear ramp with three
+stops" — `Paint::stops` always took any number. `Square` is still a 1D ramp but
+with a *square* iso-contour; Three Colour, Four Colour and Mesh interpolate
+across a **2D fill path**, where every other gradient here runs along a 1D axis.
+So the four split two ways, and both halves end up rendered rather than handed
+to Qt — `Paint::isSampled()` is that set, and `Paint::brush()` answers it with a
+texture over the object's bounding box.
+
+**Square is the Chebyshev twin of Radial.** `from` is the centre and `to` gives
+the half-side, both in bounding-box units, and the ramp runs out to
+max(|x−cx|, |y−cy|) rather than to the distance. It is a *true* square in the
+node's local units — Radial's true circle, under a different metric — and not
+Elliptical's circle squashed by the box. The one handle also carries an
+**angle**, which a radial handle does not: the square turns with it, so the
+single control says both things a square has to be told.
+
+**The three patch kinds are one interpolation over three corner counts.**
+`Paint::corners` is the fill path in bounding-box units — three for a triangle,
+four for a quad, eight for a mesh (the box's corners and its edge midpoints) —
+and the colour at a point is **mean value coordinates** of the corner colours.
+One function for all three, which is the whole reason it is one section:
+
+- over a triangle the weights *are* barycentric coordinates, so Three Colour is
+  exactly the triangle g. 102 prints;
+- over four they are a smooth quad with no diagonal crease, which two triangles
+  would have had;
+- over any number from three up they are the mesh.
+
+They are also defined **outside** the polygon, which Three Colour needs: a
+triangle does not reach the corners of the box, and the honest answer there is
+the same ramp carried on rather than a hard edge. Weights can go negative out
+there, so the extrapolated colour is clamped per channel rather than
+renormalised — the channel that ran out is the one to hold, and scaling all four
+would shift the hue of a colour that was only a little over.
+
+tan(α/2) is taken as cross/(r₁r₂ + dot) and not through `atan2`: the identity is
+exact and the inner loop is then one square root per corner instead of a square
+root and an arc tangent. Two limits are exact rather than approached — a point
+*on* a corner is that corner's colour, and a point on an edge is that edge's own
+interpolation — because both are where the weights divide by nothing.
+
+**"Mesh" here is an N-corner patch, and that is our reading.** DrawPlus's mesh
+tool shows a lattice you drag; the guide's one sentence about it says only "a
+more complex fill path". An N-corner path *is* that sentence, and it is what
+makes mesh the same code as the other two rather than a second engine with Coons
+sub-patches in it. An interior control point is what this does not do, and it is
+the thing that would need the other engine.
+
+**The colours are `Paint::stops`, again.** Corner *i* wears the ramp sampled at
+*i* / (n−1), which is where `Paint::gradient` puts stop *i* — the §13.14
+decision applied once more, and for the third time it is what lets the Colour
+panel, the Transparency panel, `rampStops()`, the `.jai` writer and the SVG note
+all mean the right thing with nothing to keep in step. Changing to a patch kind
+therefore *samples* a ramp already in hand rather than copying it: nine stops on
+a three-colour fill would be six nobody can see.
+
+**Where each export lands, and why it is a different answer each time.**
+
+| | what it gets | why |
+| --- | --- | --- |
+| `.jai` | exact | `corners` is a list of pairs; §13.8 |
+| SVG, patch | `<pattern>` of pixels over the box, with a warning | SVG 1.1 has no mesh element and no 2D fill path at all; SVG 2's `<meshgradient>` was never shipped by a renderer worth writing for |
+| SVG, `Square` | `radialGradient` about the same centre, plus `data-kind` and `data-axis` | §13.9's bargain: a visible approximation, not a silent one |
+| EPS | the first colour, naming the kind | this writer emits ShadingType 2 and 3 and nothing else; a patch would want 4 or 6 |
+| PDF / print | the raster, counted with the pixel fills | `Print::nodeUsesPixels` — a CMYK profile cannot reach it, §22.7 |
+
+The SVG `<pattern>` is `patternUnits="objectBoundingBox"` over the whole box
+with a `viewBox`, where a bitmap's and a plasma's are `userSpaceOnUse` at the
+origin. That difference is the whole difference between a tile and a patch: a
+tile repeats from the node's local origin, a patch *is* the bounding box. It is
+also what makes the def shareable — the corners are in box units, so twenty
+objects wearing the same patch write one `<pattern>`.
+
+`data-patch-corners` and `data-patch-stops` make it lossless for us: the corners
+and the ramp are the whole fill, so our own reader rebuilds it from the
+attributes and never looks at the `<image>` — exactly what §13.14 does with a
+plasma's seed. `data-axis` exists for one kind and one reason: `cx`/`cy`/`r`
+carry a square's centre and half-side but not its angle.
+
+**Soft spots, stated.**
+
+- The raster is capped at **1024 pixels** on its longest side, lower than a
+  plasma tile's 4096 and for the opposite reason: a plasma tile is small and
+  repeated, so detail is cheap and worth buying, where one of these covers a
+  whole object and is *smooth* — there is no detail in it that 1024 loses. A
+  shape bigger than that is painted from an upsampled raster, and whether that
+  is smoothed is the painter's `SmoothPixmapTransform` rather than ours.
+- The corner colours are interpolated **non-premultiplied**, so a corner taken
+  to clear bleeds its RGB into its neighbours. The plasma's ramp table has had
+  the same property since §13.14 and for the same reason; it is visible only
+  between a transparent stop and an opaque one.
+- §7.14 #14's **Reset Path** would have its most obvious meaning on these four
+  and is not implemented for any fill type, patch or otherwise. Neither is #7's
+  Spread. Both are still open on the row.
 
 ## 14. Objects, layers and pages
 
