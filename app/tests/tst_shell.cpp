@@ -32,6 +32,7 @@
 #include "StartScreen.h"
 #include "Templates.h"
 #include "io/Jai.h"
+#include "doc/Doubles.h"
 #include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "render/Scene.h"
@@ -426,6 +427,7 @@ private slots:
     void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
     void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
     void everyControlOnTheDimensionAndConnectorRowsIsWired();
+    void theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike();
     void theFrameRowsColumnsAndInsetReachTheFrame();
 
     // Pictures and raster — §G.
@@ -15401,6 +15403,125 @@ void ShellTest::everyControlOnTheDimensionAndConnectorRowsIsWired()
     show->setChecked(true);
 
     shot(m_w, QStringLiteral("51-dimension-row"));
+}
+
+// §10.3's fifth base line style and §7.26 #8's third, which are the same style
+// reached from two places — and were two different wrongs. The panel's Double
+// announced itself inert; the connector row's wrote `{1, 1}`, one on and one
+// off, which is a *dotted* line under a control labelled Double, and
+// `syncConnectorRow` guessed the style back out of the dash array so the round
+// trip was self-consistent and still wrong (JAN-613).
+//
+// The case above says every control on the row is wired to *something*. This
+// one says #8 is wired to what its labels claim, which is the measurement that
+// would have caught it.
+void ShellTest::theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    const int id = drawARectangle(QRectF(80, 80, 200, 120));
+    QVERIFY(id);
+    m_w->studio()->showPanel(QStringLiteral("Line"));
+    ed->setSelection({id});
+    qApp->processEvents();
+
+    const auto lineStyle = [this](const char *member) {
+        return qobject_cast<QAbstractButton *>(
+                panelControl(QStringLiteral("Line"), QStringLiteral("Line Style"),
+                             QString::fromUtf8(member)));
+    };
+    QAbstractButton *dashed = lineStyle("Dash");
+    QAbstractButton *doubled = lineStyle("Double");
+    QAbstractButton *solid = lineStyle("Solid");
+    QVERIFY2(dashed && doubled && solid, "§10.3's Line Style radio is missing a member");
+    auto *variations = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Style variations")));
+    QVERIFY2(variations, "§10.3's Style variations drop-down is not there");
+
+    // Dash first, so that what Double clears is something that was actually on
+    // the stroke rather than a default.
+    dashed->click();
+    qApp->processEvents();
+    QVERIFY(!Doc::find(ed->doc(), id)->stroke.dash.isEmpty());
+    QCOMPARE(variations->count(), int(Doc::Dashes::presets().size()));
+
+    doubled->click();
+    qApp->processEvents();
+    const Doc::Stroke after = Doc::find(ed->doc(), id)->stroke;
+    QVERIFY2(after.doubleGap > 0, "Line Style ▸ Double left the stroke single");
+    QVERIFY2(after.dash.isEmpty(), "Double kept the dash pattern it replaced");
+    QVERIFY2(after.brush.isEmpty(), "Double left a brush on the stroke");
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    // The one drop-down the spec gives variations to is now showing the
+    // double-line options rather than the dash patterns — "shown only for the
+    // relevant style" (§10.3, g. 99).
+    QCOMPARE(variations->count(), int(Doubles::presets().size()));
+    QCOMPARE(variations->currentText(), Doubles::presets().at(Doubles::defaultPreset()).name);
+
+    // And a pick in it moves the two strokes apart rather than setting a dash
+    // pattern on a stroke that no longer has a pen.
+    const int other = Doubles::defaultPreset() == 0 ? 1 : 0;
+    variations->setCurrentIndex(other);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.doubleGap, Doubles::presets().at(other).gap);
+    QVERIFY(Doc::find(ed->doc(), id)->stroke.dash.isEmpty());
+
+    // It draws, and it draws the thing it is named for: read off the one call
+    // the canvas, the SVG, the EPS and the printer all make. Widened first so
+    // that the gap is a few pixels across rather than two thirds of one — the
+    // gap is a multiple of the width, and a 1pt rule's is sub-pixel.
+    ed->setStrokeWidth(6);
+    qApp->processEvents();
+    const QPainterPath ink = Scene::strokeInk(*Doc::find(ed->doc(), id), &ed->doc());
+    QVERIFY2(!ink.isEmpty(), "Double asked the pen for a single stroke");
+    // The node's own space: the rectangle is 200×120 from its origin, so the
+    // middle of its top edge — the line the pair straddles — is (100, 0).
+    QVERIFY2(!ink.contains(QPointF(100, 0)),
+             "there is ink on the outline itself, so this is one stroke and not two");
+    QVERIFY(ink.contains(QPointF(100, 3)));
+    QVERIFY(ink.contains(QPointF(100, -3)));
+
+    // Solid puts the pen back, the dash patterns with it.
+    solid->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.doubleGap, 0.0);
+    QCOMPARE(variations->count(), int(Doc::Dashes::presets().size()));
+
+    // ---- and the same style from the connector row, §7.26 #8 ----
+    QVERIFY(m_w->selectTool(QStringLiteral("connector")));
+    qApp->processEvents();
+    const auto styleDrop = [this] {
+        return qobject_cast<QComboBox *>(
+                m_w->contextToolbar()->control(QStringLiteral("Line Style")));
+    };
+    QComboBox *row = styleDrop();
+    QVERIFY2(row, "§7.26 #8 is not on the connector row");
+    QCOMPARE(row->count(), 3);
+
+    row->setCurrentText(QStringLiteral("Dash"));
+    qApp->processEvents();
+    QVERIFY(!canvas->strokeStyle().dash.isEmpty());
+    QCOMPARE(canvas->strokeStyle().doubleGap, 0.0);
+
+    row->setCurrentText(QStringLiteral("Double"));
+    qApp->processEvents();
+    const Doc::Stroke rowStyle = canvas->strokeStyle();
+    QVERIFY2(rowStyle.doubleGap > 0, "the connector row's Double left the stroke single");
+    QVERIFY2(rowStyle.dash.isEmpty(),
+             "the connector row's Double is still a dash pattern — dots under a Double label");
+
+    // Read back off the field each style sets rather than guessed out of the
+    // dash array, which is the half of the old bug that made it invisible.
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    qApp->processEvents();
+    QVERIFY(m_w->selectTool(QStringLiteral("connector")));
+    qApp->processEvents();
+    row = styleDrop();
+    QVERIFY(row);
+    QCOMPARE(row->currentText(), QStringLiteral("Double"));
 }
 
 QTEST_MAIN(ShellTest)

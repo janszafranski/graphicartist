@@ -177,6 +177,7 @@ set(APP_SOURCES
     src/doc/Patterns.h src/doc/Patterns.cpp
     src/doc/Textures.h src/doc/Textures.cpp
     src/doc/Pressure.h src/doc/Pressure.cpp
+    src/doc/Doubles.h src/doc/Doubles.cpp
     src/doc/Gallery.h src/doc/Gallery.cpp
     src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Raster.h src/doc/Raster.cpp

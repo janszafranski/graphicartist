@@ -4,6 +4,7 @@
 
 #include "doc/Blend.h"
 #include "doc/Brushes.h"
+#include "doc/Doubles.h"
 #include "doc/Effects.h"
 #include "doc/Pressure.h"
 #include "doc/Raster.h"
@@ -174,8 +175,11 @@ QRectF paintedBounds(const Node &n, const Document *d, const Doc::WarpChain &cha
     const bool arrows = n.stroke.startArrow != Arrow::None || n.stroke.endArrow != Arrow::None;
     // A brush reaches further than its width: a scatter brush throws stamps
     // clear of the spine, and a long nib rotated across it sticks out by its
-    // length rather than by its width (FORMATS §30.4).
-    const qreal pad = qMax(sw, Brushes::reachFor(n, d)) + (arrows ? sw * 4 : 0.0) + 1.0;
+    // length rather than by its width (FORMATS §30.4). A double line reaches
+    // further for the plainer reason that its outer stroke starts where a
+    // single one would have ended (§30.11).
+    const qreal pad = qMax(qMax(sw, Brushes::reachFor(n, d)), Doubles::reachFor(n.stroke, sw))
+            + (arrows ? sw * 4 : 0.0) + 1.0;
     return r.adjusted(-pad, -pad, pad, pad);
 }
 
@@ -464,9 +468,12 @@ bool hitsGeometry(const Node &n, QPointF local, qreal tol, const Document *d,
     // brushes are the argument: their ink *is* a scatter of specks with gaps
     // between them, and a hit test that demanded one would leave most of a
     // stroke you can plainly see unclickable. The spine is what you drew, so
-    // the region around it is what you reach for.
-    const qreal halfWidth =
-            qMax((n.stroke.hairline ? 1.0 : n.stroke.width) / 2, Brushes::reachFor(n, d));
+    // the region around it is what you reach for. A double line widens it the
+    // same way and for a simpler reason: the gap between the two strokes is
+    // empty, and you still grabbed the line by it (§30.11).
+    const qreal nominal = n.stroke.hairline ? 1.0 : n.stroke.width;
+    const qreal halfWidth = qMax(qMax(nominal / 2, Brushes::reachFor(n, d)),
+                                 Doubles::reachFor(n.stroke, nominal));
     const qreal edge = tol + halfWidth;
 
     // §H's warp, ahead of the per-type shortcuts below. Each of those answers
@@ -603,8 +610,16 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
 
 QPainterPath strokeInk(const Node &n, const QPainterPath &spine, const Document *d)
 {
-    const QPainterPath brush = Brushes::outlineFor(n, spine, d);
-    return brush.isEmpty() ? Pressure::outlineFor(n, spine, d) : brush;
+    if (const QPainterPath brush = Brushes::outlineFor(n, spine, d); !brush.isEmpty())
+        return brush;
+    if (const QPainterPath profiled = Pressure::outlineFor(n, spine, d); !profiled.isEmpty())
+        return profiled;
+    // §10.3's Double, third and last (FORMATS §30.11). Last because the Line
+    // Style radio is a choice between seven and the three before it already
+    // clear each other, so a stroke carrying both a brush and a gap arrived
+    // from a file rather than from the panel — and a brush is the more
+    // specific claim of the two.
+    return Doubles::outlineFor(n, spine);
 }
 
 QPainterPath strokeInk(const Node &n, const Document *d)

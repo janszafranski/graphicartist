@@ -390,6 +390,12 @@ QJsonObject strokeJson(const Stroke &s)
     // *this* stroke's length and not about the brush (FORMATS §30.10).
     if (s.brushRepeat != Doc::BrushRepeat::Stretch)
         o.insert(QStringLiteral("brushRepeat"), Doc::brushRepeatName(s.brushRepeat));
+    // §10.3's Double, as the gap between the pair in multiples of the width —
+    // a number and not a preset name, for the same reason `dash` is a pattern
+    // and not one: a build whose options table has changed still draws the gap
+    // the drawing was made with (FORMATS §30.11).
+    if (s.doubleGap > 0)
+        o.insert(QStringLiteral("doubleGap"), s.doubleGap);
     return o;
 }
 
@@ -418,6 +424,7 @@ Stroke strokeFrom(const QJsonObject &o)
     // the file (§4) — the same terms as the nib, the arrowhead and the
     // alignment above.
     Doc::brushRepeatFromName(o.value(QStringLiteral("brushRepeat")).toString(), &s.brushRepeat);
+    s.doubleGap = qMax(0.0, o.value(QStringLiteral("doubleGap")).toDouble(0.0));
     return s;
 }
 

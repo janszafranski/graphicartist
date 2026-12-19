@@ -846,16 +846,18 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-Line Style's **Double**, which is two parallel strokes and not one brushed one,
-and **blend modes** (the document model has no blend field, so the Colour
-panel's drop-down is inert and says so).
+**Blend modes** (the document model has no blend field, so the Colour panel's
+drop-down is inert and says so).
 
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
 Edge Effect, graphic styles and pressure profiles have all since landed, and so
 now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
 pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
 were the third name on this list and the last of §D's brush box, are in as well:
-they stamp a bitmap, and §30.10 is where that exception lives and why. The
+they stamp a bitmap, and §30.10 is where that exception lives and why. Line
+Style's **Double** has gone from this list too: it was the last of §10.3's seven
+still open, and §30.11 is the geometry it came to and why it was never the brush
+engine's to do. The
 **Flood tool** has landed too — §13.15, the one thing in this section that works
 on pixels because a crossing of two curves gives it nothing else to work on.
 §7.14's fill-type list is complete apart from Square, Three Colour, Four Colour
@@ -4007,8 +4009,10 @@ choice between seven alternatives, so picking Solid after Brush Stroke has to
 put the pen back; a brush that quietly outlived the style that set it would be
 a stroke nothing in the panel could explain.
 
-**Double** stays open. It is two parallel strokes rather than one brushed one,
-so it is genuinely not this engine's to do.
+**Double** was the fourth and is not this engine's: two parallel strokes is not
+one brushed one, and no nib makes two of anything. It has its own geometry now —
+§30.11 — and that section is the argument for why it was right to leave it out
+of this one rather than bend a nib into it.
 
 ### 30.8 What the Brushes panel's Add can honestly mean
 
@@ -4194,6 +4198,87 @@ Every one of the four gets an answer rather than a silent approximation.
 - A photo brush's **tone is not re-read from a `.dpp`** and never will be:
   §30's rule about not importing Serif's format is `docs/CLEAN-ROOM.md`'s, not
   this section's.
+
+### 30.11 Double, the one line style that is not a brush
+
+§30.7 closed three of the four line styles that were open by noticing they were
+one mechanism. **Double** was the fourth, and it stayed open through that pass
+for a stated reason: two parallel strokes is not one brushed one, and no nib
+makes two of anything. It is in now, as its own geometry in `Doubles.cpp`.
+
+The guide gives it as one of the five base styles — "No line, Solid, Dash,
+**Double**, and Calligraphic styles can be applied to freeform lines, and
+outlines of shapes, images and artistic text alike" (g. 98) — and as one of the
+two with variations of its own: "for a Dash or **Double** line style, additional
+dash patterns and **double line options** can be selected" (g. 99).
+
+**The model is a gap and nothing else.** `Stroke::doubleGap` is the clear space
+between the pair, in multiples of the width, and 0 is a single stroke. In
+multiples of the width for the reason `dash` is: a double hairline and a double
+12pt rule then read as the same style rather than as one pair touching and one
+pair far apart. A length and not a preset index, so a build whose options table
+has changed still draws the gap the drawing was made with — the rule §35.1 took
+for a profile's samples and §13.13 for a bitmap's pixels, one more time.
+
+**The options are ours.** The guide says there are double line options and does
+not say what they are, so `Doubles::presets()` is four gaps of our choosing, on
+exactly the footing the brush library (§30.2) and the pressure profiles (§35)
+are on. What the guide gives is the shape of the feature: one drop-down beside
+the style that has variations, which is why §10.3's single `Style variations`
+control switches lists rather than a second drop-down appearing.
+
+**The geometry is two stroker passes.** The pair is the set of points whose
+distance from the spine falls between half the gap and half the gap plus the
+width — which is one pass at `gap + 2·width` with another at `gap` taken back
+out of it, both flat-capped. The alternative was offsetting the curve by ±gap/2
+and stroking each result; it was not taken because offsetting a **closed**
+outline — a rectangle, an ellipse, a glyph — folds on itself at every concave
+corner, and an offsetter that survives those is a boolean operation with extra
+steps. Qt's stroker already survives them.
+
+**The inner pass is added reversed, not subtracted**, and that is a correctness
+choice rather than a micro-optimisation. `QPainterPath::subtracted` returns an
+**even-odd** path; `Svg.cpp` writes `fill-rule: nonzero` for stroke ink outright,
+because a scatter brush's stamps overlap and the overlap has to read as ink
+(§30.1). A pair built by subtraction therefore draws correctly on the canvas and
+**exports as one filled slab with the gap closed up** — right in the window and
+wrong in the file, which is the connector row's fault in a different costume and
+no easier to spot. Adding the inner band reversed under a winding rule makes the
+winding number 1 between the strokes and 0 in the gap, so the ink is correct
+under the rule every consumer here already assumes. It also does no boolean
+clipping at all, which on a glyph or a long freeform spine is the expensive and
+the fragile half of the work. The two forms were measured equal on a straight
+line, a closed rectangle and a hairpin before the choice was made.
+
+Two consequences of that, both deliberate and both visible:
+
+- **The ends are butted**, square to the spine, whatever the Cap radio says. A
+  double line's ends are the ends of a *pair*; a round cap applied to the region
+  rather than to each stroke turns the two ends into one U-turn.
+  `Measure::ribbon` has always taken the same position about derived geometry,
+  for the same reason. Join and mitre limit *are* honoured — a corner is a
+  corner on both strokes at once.
+- **Double and Dash are exclusive.** Two parallel dashed strokes whose dashes do
+  not line up is not a style anything in the panel could explain, and the Line
+  Style radio is a choice between seven in any case. Every style setter clears
+  the other two mechanisms; a file carrying both is drawn as a double line and
+  the dash is ignored.
+
+**One ink, one chokepoint.** The pair comes out as a filled path, like a brush's
+and a profile's and for §30.1's reasons, and it comes out of `Scene::strokeInk`
+— so the canvas, the SVG, the EPS, the PDF, the printer, `paintedBounds` and the
+hit test all got it from the same place and none of them was edited. A stroke
+carrying a brush *and* a gap draws the brush: a brush is the more specific
+claim, and it can only have arrived from a file.
+
+**The connector row got it from the other end.** §7.26 #8's Solid / Dash /
+Double are *derived* geometry — a connector has no pen for Qt to dash or to
+double — so all three are built in `Measure::ribbon` and ride in
+`Node::path()` (§37.3). That row's Double used to write `dash = {1, 1}`: one on,
+one off, a **dotted** line under a control labelled Double, and
+`syncConnectorRow` read the style back by guessing from the dash array
+(`dash.value(0) > 2`), so the round trip was self-consistent and still wrong.
+Both halves are gone: the row sets the gap, and the row reads the gap.
 
 ---
 

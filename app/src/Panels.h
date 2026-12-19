@@ -181,6 +181,17 @@ private:
     QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
     QColor m_picked = QColor(0x3f, 0x8e, 0xf0);
     int m_dashPreset = 2; // "Dash", the one the Dash line style applies
+    /** And the same for the other style §10.3 gives variations to: which of
+     *  `Doubles::presets()` the Double line style applies, remembered so that
+     *  leaving Double and coming back returns to the gap that was chosen
+     *  rather than to the default one. */
+    int m_doublePreset = 1; // "Even", the gap the Double line style applies
+    /** Which of the two lists `Style variations` is currently showing — the
+     *  dash patterns or the double-line options. The spec has one drop-down
+     *  meaning whatever the chosen style gives variations to ("shown only for
+     *  the relevant style", §10.3), so which list is up is the one thing a
+     *  pick in it cannot work out for itself. */
+    bool m_doubleVariations = false;
 
     // Align and Transform state. These are panel settings rather than document
     // state — a different workspace could remember them, the drawing does not.

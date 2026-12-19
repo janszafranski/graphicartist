@@ -11,6 +11,7 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
+#include "doc/Doubles.h"
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Gallery.h"
@@ -105,6 +106,45 @@ QPixmap dashPreview(const QVector<qreal> &pattern)
     p.setPen(pen);
     p.drawLine(1, 6, 55, 6);
     return pm;
+}
+
+/** The same cell for a double-line option: the two strokes the gap puts either
+ *  side of the line a dash preview draws, at the same 2px the dash cells use so
+ *  that the two lists read as the same drop-down. */
+QPixmap doublePreview(qreal gap)
+{
+    QPixmap pm(56, 12);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(Tokens::colour(QStringLiteral("text")), 2, Qt::SolidLine, Qt::FlatCap));
+    // `gap` is in multiples of the width, and the width here is the cell's 2px.
+    const qreal off = (gap * 2 + 2) / 2;
+    p.drawLine(QLineF(1, 6 - off, 55, 6 - off));
+    p.drawLine(QLineF(1, 6 + off, 55, 6 + off));
+    return pm;
+}
+
+/** §10.3's one `Style variations` drop-down, refilled for whichever style is
+ *  up: the eight dash patterns, or the four double-line options. The spec has
+ *  it "shown only for the relevant style" and there is only one of it, so
+ *  switching the list is what switching the style has to do.
+ *
+ *  Silent, because this runs from a style pick as well as from a sync and a
+ *  refill that re-applied its own first row would undo the pick that caused
+ *  it. */
+void fillVariations(QComboBox *box, bool doubles, int at)
+{
+    const QSignalBlocker quiet(box);
+    box->clear();
+    if (doubles) {
+        for (const Doubles::Preset &preset : Doubles::presets())
+            box->addItem(doublePreview(preset.gap), preset.name);
+    } else {
+        for (const Doc::Dashes::Preset &preset : Doc::Dashes::presets())
+            box->addItem(dashPreview(preset.pattern), preset.name);
+    }
+    box->setCurrentIndex(qBound(0, at, box->count() - 1));
 }
 
 /** A complete `#RRGGBB`, and nothing shorter.
@@ -1048,61 +1088,83 @@ void Panels::wire(const QString &panel, QWidget *body)
     }
 
     if (panel == QLatin1String("Line")) {
-        // Line Style. Four of the seven are brush and effect work that does not
-        // exist yet; they say so instead of doing something else.
-        // The three pen styles clear §D's brush as well. A line style is a
+        // Line Style. All seven do their own thing now: three pen styles, three
+        // brush styles (FORMATS §30.7) and Double, which is neither and is its
+        // own geometry (§30.11).
+        //
+        // Every one of them clears the other two mechanisms. A line style is a
         // choice between seven alternatives, so picking Solid after Brush
-        // Stroke has to put the pen back — otherwise the brush would quietly
-        // outlive the style that set it.
+        // Stroke has to put the pen back and picking Dash after Double has to
+        // take the second stroke away — otherwise a style would quietly outlive
+        // the one that replaced it.
+        //
+        // Which list `Style variations` shows follows the style too, since the
+        // spec has one drop-down "shown only for the relevant style".
+        const auto showVariations = [this](bool doubles) {
+            m_doubleVariations = doubles;
+            if (auto *box = qobject_cast<QComboBox *>(
+                        control(QStringLiteral("Line"), QStringLiteral("Style variations"))))
+                fillVariations(box, doubles, doubles ? m_doublePreset : m_dashPreset);
+        };
         onPick("Line Style", "None", [this, ed] {
             ed->setStrokePaint(Paint::none());
             Stroke s = m_canvas->strokeStyle();
             s.paint = Paint::none();
             m_canvas->setStrokeStyle(s);
         });
-        onPick("Line Style", "Solid", [this, ed] {
+        onPick("Line Style", "Solid", [this, ed, showVariations] {
             ed->mutateStroke(tr("Solid line"), QString(), [](Stroke &s) {
                 s.dash.clear();
                 s.brush.clear();
+                s.doubleGap = 0;
                 if (s.paint.kind == Paint::None)
                     s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
             });
             Stroke s = m_canvas->strokeStyle();
             s.dash.clear();
             s.brush.clear();
+            s.doubleGap = 0;
             m_canvas->setStrokeStyle(s);
+            showVariations(false);
         });
-        onPick("Line Style", "Dash", [this, ed] {
+        onPick("Line Style", "Dash", [this, ed, showVariations] {
             const QVector<qreal> pattern =
                     Doc::Dashes::presets().at(qBound(1, m_dashPreset, 7)).pattern;
             ed->mutateStroke(tr("Dashed line"), QString(), [pattern](Stroke &s) {
                 s.dash = pattern;
                 s.brush.clear();
+                s.doubleGap = 0;
             });
             Stroke s = m_canvas->strokeStyle();
             s.dash = pattern;
             s.brush.clear();
+            s.doubleGap = 0;
             m_canvas->setStrokeStyle(s);
+            showVariations(false);
         });
         // Three of the remaining four are brush strokes, and a brush stroke is
         // what §D's engine makes: Calligraphic is a flat nib held at a fixed
         // angle, Edge Effect is a deckle, and Brush Stroke is whatever brush
         // the Brush tool is holding. One mechanism, three entry points
         // (FORMATS §30.7).
-        const auto applyBrush = [this, ed](const QString &style, const QString &brush) {
+        const auto applyBrush = [this, ed, showVariations](const QString &style,
+                                                           const QString &brush) {
             ed->mutateStroke(tr("%1 line").arg(style), QString(), [brush](Stroke &s) {
                 s.brush = brush;
                 s.dash.clear(); // a dash is the pen's, and the pen is not drawing
+                s.doubleGap = 0; // and so is the second stroke of a pair
                 if (s.paint.kind == Paint::None)
                     s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
             });
             Stroke s = m_canvas->strokeStyle();
             s.brush = brush;
             s.dash.clear();
+            s.doubleGap = 0;
             m_canvas->setStrokeStyle(s);
             m_canvas->setBrush(brush);
             hint(tr("%1 — the \"%2\" brush; the Brushes panel has the rest").arg(style, brush));
             rebuildBrushGallery();
+            showVariations(false);
         };
         onPick("Line Style", "Calligraphic",
                [applyBrush] { applyBrush(tr("Calligraphic"), QStringLiteral("Calligraphy Flat")); });
@@ -1110,23 +1172,54 @@ void Panels::wire(const QString &panel, QWidget *body)
                [applyBrush] { applyBrush(tr("Edge Effect"), QStringLiteral("Rough Edge")); });
         onPick("Line Style", "Brush Stroke",
                [this, applyBrush] { applyBrush(tr("Brush Stroke"), m_canvas->brushName()); });
-        // Double is two parallel strokes rather than one brushed one, so it is
-        // genuinely not this engine's to do, and says so.
-        onPick("Line Style", "Double", [this] {
-            hint(tr("Line Style — Double is not implemented yet (FEATURE-PARITY §D)"));
+        // And Double, the seventh: two parallel strokes with a gap, which is
+        // neither a pen style nor a brush and is its own geometry
+        // (FORMATS §30.11). It clears the brush for the reason above and the
+        // dash because the two are exclusive — a pair of dashed strokes whose
+        // dashes do not line up is not a line style anything in this panel
+        // could explain.
+        onPick("Line Style", "Double", [this, ed, showVariations] {
+            const qreal gap = Doubles::presets()
+                                      .at(qBound(0, m_doublePreset,
+                                                 int(Doubles::presets().size()) - 1))
+                                      .gap;
+            ed->mutateStroke(tr("Double line"), QString(), [gap](Stroke &s) {
+                s.doubleGap = gap;
+                s.dash.clear();
+                s.brush.clear();
+                if (s.paint.kind == Paint::None)
+                    s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+            });
+            Stroke s = m_canvas->strokeStyle();
+            s.doubleGap = gap;
+            s.dash.clear();
+            s.brush.clear();
+            m_canvas->setStrokeStyle(s);
+            showVariations(true);
         });
 
         if (auto *variations = combo("Style variations")) {
             claim(panel, QStringLiteral("Style variations"));
-            variations->clear();
-            for (const Doc::Dashes::Preset &preset : Doc::Dashes::presets())
-                variations->addItem(dashPreview(preset.pattern), preset.name);
             variations->setIconSize(QSize(56, 12));
             variations->setFixedWidth(150);
-            variations->setCurrentIndex(m_dashPreset);
+            fillVariations(variations, m_doubleVariations,
+                           m_doubleVariations ? m_doublePreset : m_dashPreset);
             connect(variations, &QComboBox::currentIndexChanged, this, [this, ed](int at) {
-                if (m_syncing)
+                if (m_syncing || at < 0)
                     return;
+                // One drop-down, two lists. Which one is up decides what a pick
+                // in it means, and the style handlers above are what put it
+                // there (§10.3).
+                if (m_doubleVariations) {
+                    m_doublePreset = at;
+                    const qreal gap = Doubles::presets().at(at).gap;
+                    ed->mutateStroke(tr("Double line options"), QString(),
+                                     [gap](Stroke &s) { s.doubleGap = gap; });
+                    Stroke s = m_canvas->strokeStyle();
+                    s.doubleGap = gap;
+                    m_canvas->setStrokeStyle(s);
+                    return;
+                }
                 m_dashPreset = at;
                 const QVector<qreal> pattern = Doc::Dashes::presets().at(at).pattern;
                 ed->mutateStroke(tr("Dash pattern"), QString(),
@@ -1417,6 +1510,7 @@ void Panels::wire(const QString &panel, QWidget *body)
                                      [brush](Stroke &s) {
                                          s.brush = brush;
                                          s.dash.clear();
+                                         s.doubleGap = 0;
                                          if (s.paint.kind == Paint::None)
                                              s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
                                      });
@@ -2656,7 +2750,25 @@ void Panels::sync()
         showArrow("End cap", stroke.endArrow);
         if (auto *variations = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Style variations")))) {
-            variations->setCurrentIndex(Doc::Dashes::indexOf(stroke.dash));
+            // Which of the two lists is up follows the *selection* and not only
+            // the last pick: select a double-lined object and the drop-down has
+            // to be showing the gaps, or picking a row in it would set a dash
+            // pattern on a stroke that has no pen (§10.3).
+            const bool doubles = Doubles::isDouble(stroke);
+            const int at = doubles ? Doubles::indexOf(stroke.doubleGap)
+                                   : Doc::Dashes::indexOf(stroke.dash);
+            if (doubles != m_doubleVariations) {
+                m_doubleVariations = doubles;
+                fillVariations(variations, doubles, at);
+            } else {
+                // Refilled only when the list has to change. Eight preview
+                // pixmaps per sync, for a drop-down that already holds the
+                // right eight, would be a repaint's worth of work per
+                // selection change.
+                variations->setCurrentIndex(at);
+            }
+            if (doubles)
+                m_doublePreset = at;
         }
         if (auto *pressure = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Pressure profile")))) {
