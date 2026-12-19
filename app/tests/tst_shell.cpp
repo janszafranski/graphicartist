@@ -78,6 +78,7 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QContextMenuEvent>
+#include <QMouseEvent>
 #include <QWheelEvent>
 #include <QHoverEvent>
 #include <QSplitter>
@@ -292,8 +293,18 @@ int controlCount(const UiSpec::ContextToolbar &t)
 void drag(QWidget *w, QPointF from, QPointF to, Qt::KeyboardModifiers mods = {}, int steps = 6)
 {
     QTest::mousePress(w, Qt::LeftButton, mods, from.toPoint());
-    for (int i = 1; i <= steps; ++i)
-        QTest::mouseMove(w, (from + (to - from) * (qreal(i) / steps)).toPoint());
+    for (int i = 1; i <= steps; ++i) {
+        const QPointF at = from + (to - from) * (qreal(i) / steps);
+        // Not QTest::mouseMove: it has no overload that carries modifiers, and
+        // a hand holding Alt holds it through the moves and not only at the
+        // press. The modifiers that are read per *move* event — Shift's
+        // constrain, §12.3's snap suspension — would be exercised by none of
+        // these otherwise, so a case that passed one would be measuring the
+        // press and the release alone.
+        QMouseEvent move(QEvent::MouseMove, at, w->mapToGlobal(at), Qt::NoButton, Qt::LeftButton,
+                         mods);
+        qApp->sendEvent(w, &move);
+    }
     QTest::mouseRelease(w, Qt::LeftButton, mods, to.toPoint());
     qApp->processEvents();
 }

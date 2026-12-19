@@ -1279,6 +1279,74 @@ two separate resizes would merge into one as well.
 is an x-shear composed with a rotation — there is nothing to store it in and
 nothing to read it back out of. The field is built, disabled, and says so.
 
+#### Smart Sizing — one state, one rule, three declarations
+
+UI-SPEC declares the toggle three times (§7.2 #8, §7.4 #9, and §8's Multiple
+selection overlay) with a different description each time, and the X8 guide
+gives it two pages. It is **one** state, and one rule covers every reading of
+it: apply the gesture's change **per object, about that object's own box**,
+instead of once about the selection's. "Resize multiple objects simultaneously
+while their relative positions remain unchanged" (p. 68) and "rotates each
+object about its own centre" (§7.4 #9) are the same sentence measured on two
+different gestures.
+
+So the spread is the parameter, not the transform. `Editor::Spread` is `Whole`
+or `Each`; `transformSelectionEach(world)` calls `world` once per object with
+that object's axis-aligned world box **as it stood at `beginGesture()`**,
+baselined for the same reason the transforms are — by the second frame of a drag
+the document already carries the first frame's transform, and a box read back
+out of it compounds. Handing back one matrix for every box is exactly
+`transformSelection`, and that is how it is implemented, so `Whole` and `Each`
+cannot drift apart.
+
+Which point each gesture holds still is the gesture's own answer, and the guide
+gives all three:
+
+| Gesture | `Whole` holds still | `Each` holds still |
+| --- | --- | --- |
+| Resize | the anchor on the frame — the handle's opposite corner for a drag, the top-left for the row | that same anchor **on each object's own box** — so those corners do not move at all and the gaps between objects are the gaps they were |
+| Rotate | the frame's centre for the grip, the row's anchor for the field | each object's own centre |
+| Shear | the row's anchor | each object's own centre |
+
+**One object makes the two identical** — its own box *is* the selection frame —
+which is why nothing has to count the selection. The dashed frame is the one
+place that does check: it is only drawn for a multiple selection, because
+promising a difference where there is none is worse than saying nothing.
+
+**`Alt` is the momentary way in, and it toggles rather than forces.** "Enabled
+from the context toolbar, or by holding Alt before a normal resize" — the
+guide's own *before*, and the reason `latchSmartDrag()` reads it at the press and
+leaves it alone for the rest of the gesture, unlike §12.3's Alt which is re-read
+per move event. A resize that changed what it meant halfway through would also
+have to decide what to do with the half it had already applied, and the baseline
+the drag re-bases from every frame is the press. Alt is free to mean this here:
+§12.3's Alt suspends snapping and g. 24's steps down through the stack, and
+neither a scale nor a rotate drag consults either.
+
+**`Ctrl` is scoped to resizing.** "Ctrl while smart sizing scales each object
+about its own centre, and this modifier applies to resizing only, not to rotating
+or shearing" — so it is latched beside the mode and consulted only by
+`Drag::Scale`. On the Rotate tool §7.4 #10 has already spent Ctrl on Copy on
+transform, which is the same answer from the other direction.
+
+**The numeric fields honour it too.** W/H, Rotation and Shear are the typed way
+to do what the handles and the grip do by hand, and §7.2 puts the toggle on the
+same row as them, so they take their spread from it (`nudgeSelectionEach`, for
+the rows that have no gesture to baseline). A toggle that changed only the drag
+would be a toggle that means two things.
+
+**Connectors update on release** because they are re-derived inside the same
+`Editor::apply` snapshot that moved the boxes (§B) — derived geometry falls out
+of the edit rather than being left behind by it, so one undo takes the whole
+smart resize *and* the re-routing back.
+
+**Not in:** g. 68's key object — "DrawPlus will pick a particular object for
+smart sizing, but you can change it … resize using the selected object's nodes
+within your bounding box". The proportions here come off the selection frame,
+which is the same arithmetic with that frame as the key object; picking a
+*nested* object to drag by instead needs a second handle frame inside the first,
+and that is a separate piece of work.
+
 ### 14.4 Align and distribute
 
 One arithmetic, five reference boxes (`Editor::Relative`): the selection's own
