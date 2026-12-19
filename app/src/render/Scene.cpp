@@ -1,6 +1,7 @@
 #include "Scene.h"
 
 #include "Arrows.h"
+#include "Composite.h"
 
 #include "doc/Blend.h"
 #include "doc/Brushes.h"
@@ -58,6 +59,34 @@ QRectF paintedExtent(QPainter *p)
     // One pixel of slack, so a node whose edge lands exactly on the boundary
     // is kept rather than argued about in floating point.
     return extent.isEmpty() ? QRectF() : extent.adjusted(-1, -1, 1, 1);
+}
+
+/** Whether anything in @a n's subtree composites with what is beneath it, and
+ *  so needs a backdrop to read. Asked once per page rather than per node: the
+ *  off-screen surface it decides on is the page's, and a drawing with no blend
+ *  mode anywhere must not pay for one. */
+bool blendsAnywhere(const Node &n)
+{
+    if (n.blendMode != BlendMode::Normal)
+        return true;
+    for (const Node &c : n.children) {
+        if (blendsAnywhere(c))
+            return true;
+    }
+    return false;
+}
+
+bool blendsAnywhere(const Page &pg)
+{
+    for (const Layer &l : pg.layers) {
+        if (!l.visible)
+            continue;
+        for (const Node &n : l.children) {
+            if (blendsAnywhere(n))
+                return true;
+        }
+    }
+    return false;
 }
 
 /** How many device pixels one of @a p's current logical units is about to
@@ -186,10 +215,18 @@ QRectF paintedBounds(const Node &n, const Document *d, const Doc::WarpChain &cha
 
 namespace {
 
-/** §H's effect stack. The node is rasterised once into a padded offscreen
- *  layer, the stack is run over it, and the result is composited back in base
- *  space — which is why the whole thing is one wrapper rather than a change to
- *  every paint call.
+/** §H's effect stack, and §10.3's Blend Mode. The node is rasterised once into
+ *  a padded offscreen layer, the stack is run over it, and the result is
+ *  composited back in base space — which is why the whole thing is one wrapper
+ *  rather than a change to every paint call.
+ *
+ *  The two share this path because a blend mode needs exactly what an effect
+ *  needs: the object as finished pixels, separate from the page, before it
+ *  meets the page. Compositing the fill and the stroke through the mode
+ *  individually — which is what setting the mode on the painter would do —
+ *  would blend an inside-aligned stroke against its *own* fill and call it the
+ *  backdrop. A blend mode is a statement about the object against the drawing,
+ *  and the layer is what makes "the object" a thing there is one of.
  *
  *  Two decisions worth knowing:
  *
@@ -229,19 +266,25 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     // will allocate. Drawing the object without its effects is wrong, but it is
     // the kind of wrong you can see and recover from; a failed allocation is
     // not.
-    constexpr qint64 kMaxPixels = 64ll * 1024 * 1024;
-    if (qint64(pixels.width()) * pixels.height() > kMaxPixels) {
+    //
+    // The blend mode goes with them, and has to: it is the other reason this
+    // function was entered, so a fallback that cleared only the effects would
+    // come straight back in here and keep coming.
+    const auto bareNode = [&n] {
         Node bare = n;
         bare.effects.clear();
-        paintOne(p, bare, base, opacity, d, nullptr, chain);
+        bare.blendMode = BlendMode::Normal;
+        return bare;
+    };
+    constexpr qint64 kMaxPixels = 64ll * 1024 * 1024;
+    if (qint64(pixels.width()) * pixels.height() > kMaxPixels) {
+        paintOne(p, bareNode(), base, opacity, d, nullptr, chain);
         return;
     }
 
     QImage layer(pixels, QImage::Format_ARGB32_Premultiplied);
     if (layer.isNull()) {
-        Node bare = n;
-        bare.effects.clear();
-        paintOne(p, bare, base, opacity, d, nullptr, chain);
+        paintOne(p, bareNode(), base, opacity, d, nullptr, chain);
         return;
     }
     layer.setDevicePixelRatio(dpr);
@@ -251,8 +294,7 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
         QPainter lp(&layer);
         lp.setRenderHint(QPainter::Antialiasing, true);
         lp.setRenderHint(QPainter::TextAntialiasing, true);
-        Node bare = n;
-        bare.effects.clear();
+        Node bare = bareNode();
         // The object's own opacity is applied to the *composite*, not inside
         // the layer: a half-transparent object fades with its shadow rather
         // than showing its shadow through itself.
@@ -268,8 +310,8 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
 
     p->save();
     p->setWorldTransform(QTransform(), false);
-    p->setOpacity(opacity * qBound(0.0, n.opacity, 1.0));
-    p->drawImage(QPointF(box.topLeft()), layer);
+    Composite::blit(p, QPointF(box.topLeft()), layer, opacity * qBound(0.0, n.opacity, 1.0),
+                    n.blendMode);
     p->restore();
 }
 
@@ -309,7 +351,8 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
             return;
         }
     }
-    if (Fx::active(n.effects)) {
+    // Either reason to need the object as its own pixels first (FORMATS §13.17).
+    if (Fx::active(n.effects) || n.blendMode != BlendMode::Normal) {
         paintEffects(p, n, base, opacity, d, chain);
         return;
     }
@@ -672,21 +715,107 @@ void paintPage(QPainter *p, const Document &d, const Page &page, const QTransfor
     const QTransform host = Geom::mul(p->worldTransform(), base);
     // Computed once per page rather than once per node: it is a property of
     // the painter, and it needs the world transform taken out of the way.
-    const QRectF extent = g_culling ? paintedExtent(p) : QRectF();
+    const QRectF extent = paintedExtent(p);
+    const QRectF cull = g_culling ? extent : QRectF();
     g_culled = 0;
     g_considered = 0;
-    const auto layers = [&](const Page &src) {
-        for (const Layer &l : src.layers) {
-            if (!l.visible)
-                continue;
-            for (const Node &n : l.children)
-                paintOne(p, n, host, 1.0, &d, &extent);
-        }
-    };
+
     // The master is underneath, which is the whole point of one.
-    if (const Page *m = d.masterById(page.master))
-        layers(*m);
-    layers(page);
+    const Page *master = d.masterById(page.master);
+    const auto walk = [&](QPainter *into, const QTransform &at, const QRectF &region) {
+        const auto layers = [&](const Page &src) {
+            for (const Layer &l : src.layers) {
+                if (!l.visible)
+                    continue;
+                for (const Node &n : l.children)
+                    paintOne(into, n, at, 1.0, &d, &region);
+            }
+        };
+        if (master)
+            layers(*master);
+        layers(page);
+    };
+
+    // §10.3's Blend Mode is a function of the pixels already underneath, so a
+    // page that blends is composed into an off-screen surface and blitted in a
+    // single pass. Two things make that necessary rather than tidy.
+    //
+    // **A widget cannot be read back.** `CanvasView::paintEvent` paints straight
+    // onto the widget, so on the canvas there is no backdrop to sample at all.
+    //
+    // **And the artwork is an isolated group** — which is why this happens even
+    // when the surface *could* be read. The caller decides what is behind the
+    // artwork: `renderPage` in the test suite fills white, the canvas has
+    // already drawn the page and the furniture, a transparent PNG export has
+    // filled nothing. Sampling whatever that happens to be would make Screen
+    // against white paper and Screen against nothing two different pictures of
+    // the same drawing, and the promise at the top of this file is that what
+    // you export is what you saw. `paintArtwork` is artwork only — step 5 of
+    // FORMATS §9's frame, where the page fill is step 3 — so the artwork
+    // composites against itself on a transparent surface and that surface goes
+    // over the paper. It is also what the reference application does: a blend
+    // mode blends with other objects, not with the page.
+    //
+    // A drawing with no blend mode anywhere never allocates any of this.
+    //
+    // And neither does a **vector** target. Composing onto a printer or a PDF
+    // writer would turn a page of curves into one big image because one object
+    // on it blends, which is a far worse trade than the blend is worth — and it
+    // is not this function's call to make. `Print::nodeUsesTransparency` counts
+    // a blend mode, so a published page is either flattened deliberately, at a
+    // stated resolution and reported, or written source-over (FORMATS §13.17).
+    const QPaintDevice *dev = p->device();
+    const bool vectorTarget = dev && dev->devType() == QInternal::Printer;
+    if (!extent.isEmpty() && !vectorTarget
+        && (blendsAnywhere(page) || (master && blendsAnywhere(*master)))) {
+        const qreal dpr = dev && dev->devicePixelRatioF() > 0 ? dev->devicePixelRatioF() : 1.0;
+        const QSize pixels(int(std::ceil(extent.width() * dpr)),
+                           int(std::ceil(extent.height() * dpr)));
+        // The same ceiling, and for the same reason, as the effect layer's: a
+        // surface the machine will not allocate must cost the blend mode, not
+        // the artwork. Falling through draws the page source-over.
+        constexpr qint64 kMaxPixels = 64ll * 1024 * 1024;
+        if (pixels.width() >= 1 && pixels.height() >= 1
+            && qint64(pixels.width()) * pixels.height() <= kMaxPixels) {
+            QImage surface(pixels, QImage::Format_ARGB32_Premultiplied);
+            if (!surface.isNull()) {
+                surface.setDevicePixelRatio(dpr);
+                surface.fill(Qt::transparent);
+                {
+                    QPainter sp(&surface);
+                    for (QPainter::RenderHint hint :
+                         {QPainter::Antialiasing, QPainter::TextAntialiasing,
+                          QPainter::SmoothPixmapTransform})
+                        sp.setRenderHint(hint, p->testRenderHint(hint));
+                    // `paintOne` replaces the world transform rather than
+                    // concatenating onto it, so the ratio Qt installed for the
+                    // surface has to be put back by hand — exactly as the
+                    // effect layer does it.
+                    const QTransform into = Geom::mul(
+                            Geom::scale(dpr, dpr),
+                            Geom::mul(Geom::translate(-extent.x(), -extent.y()), host));
+                    // The culling rect has to go through the *same* two steps.
+                    // `paintOne` measures a node through `into`, so on a 2×
+                    // screen its boxes come out in the surface's device pixels
+                    // while `cull` is still in the host's logical ones — and a
+                    // cull rect half the size it should be culls artwork that
+                    // is on the page.
+                    const QRectF region = cull.isEmpty()
+                            ? QRectF()
+                            : QTransform::fromScale(dpr, dpr)
+                                      .mapRect(cull.translated(-extent.topLeft()));
+                    walk(&sp, into, region);
+                }
+                p->save();
+                p->setWorldTransform(QTransform(), false);
+                p->drawImage(extent.topLeft(), surface);
+                p->restore();
+                return;
+            }
+        }
+    }
+
+    walk(p, host, cull);
 }
 
 void paintArtwork(QPainter *p, const Document &d, const QTransform &base)

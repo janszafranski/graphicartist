@@ -1080,6 +1080,10 @@ QJsonObject nodeJson(const Node &n)
         o.insert(QStringLiteral("locked"), true);
     if (!qFuzzyCompare(n.opacity, 1.0))
         o.insert(QStringLiteral("opacity"), n.opacity);
+    // §10.3's Blend Mode, written by name rather than by index — the drop-down
+    // may grow a mode and must not renumber the sixteen already in files.
+    if (n.blendMode != Doc::BlendMode::Normal)
+        o.insert(QStringLiteral("blendMode"), Doc::blendModeName(n.blendMode));
 
     switch (n.type) {
     case NodeType::Rect:
@@ -1298,6 +1302,15 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
     n.visible = o.value(QStringLiteral("visible")).toBool(true);
     n.locked = o.value(QStringLiteral("locked")).toBool(false);
     n.opacity = o.value(QStringLiteral("opacity")).toDouble(1.0);
+    // An unknown mode leaves the node Normal and says so, rather than opening
+    // the drawing silently composited a way nobody chose. A file from a later
+    // build with a seventeenth mode is the case this is for.
+    if (const QString mode = o.value(QStringLiteral("blendMode")).toString(); !mode.isEmpty()) {
+        if (!Doc::blendModeFromName(mode, &n.blendMode) && warnings)
+            warnings->append(QStringLiteral("an object used the unknown blend mode \"%1\" and "
+                                            "opened as Normal")
+                                     .arg(mode));
+    }
 
     switch (t) {
     case NodeType::Rect:

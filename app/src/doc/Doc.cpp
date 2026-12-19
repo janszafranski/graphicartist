@@ -1825,7 +1825,8 @@ Node Node::wearing(const ObjectKey &k) const
 bool Node::operator==(const Node &o) const
 {
     if (id != o.id || type != o.type || name != o.name || t != o.t || visible != o.visible
-        || locked != o.locked || !qFuzzyCompare(opacity + 1, o.opacity + 1))
+        || locked != o.locked || !qFuzzyCompare(opacity + 1, o.opacity + 1)
+        || blendMode != o.blendMode)
         return false;
     if (fill != o.fill || stroke != o.stroke || clip != o.clip)
         return false;
@@ -2153,6 +2154,42 @@ QStringList easingAttributes()
             QStringLiteral("Scale"),     QStringLiteral("Rotation"),
             QStringLiteral("Skew"),      QStringLiteral("Colour"),
             QStringLiteral("Transparency")};
+}
+
+QStringList blendModeNames()
+{
+    // UI-SPEC §10.3's Colour panel Blend Mode drop, in its order. The guide
+    // itself only counts them ("Normal + 15 modes", g. 97) and sends the reader
+    // to DrawPlus Help for the list; these are the fifteen the Serif
+    // applications share, which is also the PDF/CSS compositing set.
+    return {QStringLiteral("Normal"),       QStringLiteral("Multiply"),
+            QStringLiteral("Screen"),       QStringLiteral("Overlay"),
+            QStringLiteral("Darken"),       QStringLiteral("Lighten"),
+            QStringLiteral("Colour Dodge"), QStringLiteral("Colour Burn"),
+            QStringLiteral("Hard Light"),   QStringLiteral("Soft Light"),
+            QStringLiteral("Difference"),   QStringLiteral("Exclusion"),
+            QStringLiteral("Hue"),          QStringLiteral("Saturation"),
+            QStringLiteral("Colour"),       QStringLiteral("Luminosity")};
+}
+
+QString blendModeName(BlendMode m)
+{
+    return blendModeNames().value(int(m), QStringLiteral("Normal"));
+}
+
+bool blendModeFromName(const QString &name, BlendMode *out)
+{
+    const int at = blendModeNames().indexOf(name);
+    if (at < 0)
+        return false;
+    if (out)
+        *out = BlendMode(at);
+    return true;
+}
+
+bool blendModeSeparable(BlendMode m)
+{
+    return m < BlendMode::Hue;
 }
 
 bool Easing::operator==(const Easing &o) const

@@ -405,6 +405,7 @@ private slots:
     // Fills, lines and colour — the Studio panels doing real work.
     void theColourPanelPaintsTheSelection();
     void theSwatchPanelAppliesSolidsAndGradients();
+    void theBlendModeDropDownCompositesTheSelection();
     void theSwatchPanelsVectorCategoryIsAPatternLibrary();
     void thePaletteMenuMakesPalettesThatOutliveTheWindow();
     void theFillRowsPatternKnobsDriveTheSelection();
@@ -5487,6 +5488,65 @@ void ShellTest::theSwatchPanelAppliesSolidsAndGradients()
     shot(m_w, QStringLiteral("21-swatch-panel-gradients"));
 }
 
+void ShellTest::theBlendModeDropDownCompositesTheSelection()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+
+    auto *blend = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Colour"), QStringLiteral("Blend Mode")));
+    QVERIFY(blend);
+
+    // Sixteen, in the spec's order, and the spec is the source: UI-SPEC §10.3
+    // names them rather than counting them, so a mode added to one and not the
+    // other shows up here.
+    QCOMPARE(blend->count(), Doc::blendModeNames().size());
+    for (int i = 0; i < blend->count(); ++i)
+        QCOMPARE(blend->itemText(i), Doc::blendModeNames().at(i));
+    QCOMPARE(blend->currentText(), QStringLiteral("Normal"));
+
+    // Choosing one puts it on the selected object.
+    blend->setCurrentText(QStringLiteral("Multiply"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Multiply);
+
+    // Including the four Qt has no composition mode for, which are the ones a
+    // half-finished implementation would have quietly dropped.
+    blend->setCurrentText(QStringLiteral("Luminosity"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Luminosity);
+
+    // It is one undo entry per choice, not one per repaint.
+    m_w->editor()->undo();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Multiply);
+    m_w->editor()->redo();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Luminosity);
+
+    // And the drop-down reads off the selection rather than remembering what
+    // was last chosen: a second rectangle has no mode, so clicking it has to
+    // move the control back to Normal.
+    const int plain = drawARectangle(QRectF(360, 100, 120, 80));
+    QVERIFY(plain);
+    ed->setSelection({plain});
+    qApp->processEvents();
+    QCOMPARE(blend->currentText(), QStringLiteral("Normal"));
+
+    ed->setSelection({id});
+    qApp->processEvents();
+    QCOMPARE(blend->currentText(), QStringLiteral("Luminosity"));
+
+    // Two objects that disagree show Normal rather than one of the two.
+    ed->setSelection({id, plain});
+    qApp->processEvents();
+    QCOMPARE(blend->currentText(), QStringLiteral("Normal"));
+
+    shot(m_w, QStringLiteral("21-colour-panel-blend-mode"));
+}
+
 void ShellTest::theSwatchPanelsVectorCategoryIsAPatternLibrary()
 {
     reset();
@@ -6794,7 +6854,9 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
     qApp->processEvents();
 
     const QMap<QString, QStringList> expected = {
-            {QStringLiteral("Colour"), {QStringLiteral("Blend Mode")}},
+            // "Blend Mode" was inert until §D's compositing landed (FORMATS
+            // §13.17); it now runs through Editor::setBlendMode.
+            {QStringLiteral("Colour"), {}},
             // "Palette menu" was inert until a palette had somewhere to live
             // (FORMATS §40.1); all five of its commands now run, and
             // thePaletteMenuMakesPalettesThatOutliveTheWindow drives them.

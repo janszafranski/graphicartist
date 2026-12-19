@@ -100,6 +100,14 @@ bool nodeUsesTransparency(const Node &n)
 {
     if (n.opacity < 1.0 || !n.effects.isEmpty())
         return true;
+    // §10.3's Blend Mode counts, and has to. Neither PDF/X nor Qt's 1.4 writer
+    // carries one, so a blended page that was *not* flattened would publish
+    // source-over — the one page in the file that does not look like the
+    // drawing. Flattening renders it through the scene walk, which composites
+    // it properly (FORMATS §13.16), and `publishPdf` already reports every
+    // page it flattened, so this stays visible rather than silent.
+    if (n.blendMode != Doc::BlendMode::Normal)
+        return true;
     if (paintHasAlpha(n.fill) || paintHasAlpha(n.stroke.paint))
         return true;
     if (n.pic.feather > 0 || !n.pic.mask.isEmpty())
