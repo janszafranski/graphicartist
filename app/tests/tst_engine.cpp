@@ -15487,6 +15487,7 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) { e.setStrokePaint(Paint::solid(QColor(0x80, 0x10, 0x90))); }},
         {"setStrokeWidth", Undoable, [](Editor &e) { e.setStrokeWidth(6.5); }},
         {"setOpacity", Undoable, [](Editor &e) { e.setOpacity(0.4); }},
+        {"setBlendMode", Undoable, [](Editor &e) { e.setBlendMode(Doc::BlendMode::Multiply); }},
         {"mutateStroke", Undoable,
          [](Editor &e) {
              e.mutateStroke(QStringLiteral("Dash"), QString(), [](Stroke &s) { s.dash = {3, 2}; });
