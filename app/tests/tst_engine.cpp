@@ -14,10 +14,12 @@
 #include "doc/Brushes.h"
 #include "doc/Curve.h"
 #include "doc/Doc.h"
+#include "doc/Doubles.h"
 #include "doc/Effects.h"
 #include "doc/Gallery.h"
 #include "doc/Measure.h"
 #include "doc/Pressure.h"
+#include "doc/Replicate.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Raster.h"
@@ -26,6 +28,7 @@
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Shapes.h"
+#include "doc/ShapeBuild.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
 #include "io/AnimExport.h"
@@ -210,7 +213,7 @@ Document kitchenSink()
     gradients.name = QStringLiteral("Gradients");
     int at = 0;
     for (Paint::Kind kind :
-         {Paint::Linear, Paint::Radial, Paint::Elliptical, Paint::Conical}) {
+         {Paint::Linear, Paint::Radial, Paint::Elliptical, Paint::Conical, Paint::Square}) {
         Node g = rect(at * 60, 700, 50, 50);
         g.id = d.takeId();
         g.fill = Paint::gradient(kind, QColor(0x3f, 0x8e, 0xf0), QColor(0xf0, 0x9e, 0x3f));
@@ -219,6 +222,19 @@ Document kitchenSink()
         g.fill.alpha = 0.9;
         g.fill.stops.insert(1, Stop{0.45, QColor(0x20, 0xc0, 0x80), 0.25});
         g.stroke.paint = Paint::gradient(Paint::Linear, Qt::black, Qt::white);
+        ++at;
+        gradients.children << g;
+    }
+    // And the three whose fill path is corners rather than an axis (§13.16),
+    // each with a corner dragged off the default so the round trip has to carry
+    // the path and not just the kind.
+    at = 0;
+    for (Paint::Kind kind : {Paint::ThreeColour, Paint::FourColour, Paint::Mesh}) {
+        Node g = rect(at * 60, 770, 50, 50);
+        g.id = d.takeId();
+        g.fill = Paint::gradient(kind, QColor(0x3f, 0x8e, 0xf0), QColor(0xf0, 0x9e, 0x3f));
+        g.fill.corners[1] = QPointF(0.15, 0.4);
+        g.fill.alpha = 0.8;
         ++at;
         gradients.children << g;
     }
@@ -340,6 +356,7 @@ private slots:
 
     // curves and nodes
     void curveCommandsRoundTripThroughAnchors();
+    void simplifyKeepsEveryCornerOfAClosedOutline();
     void closedSubpathsDoNotGrowAnAnchor();
     void insertingANodeDoesNotMoveTheCurve();
     void deletingANodeKeepsTheOuterHandles();
@@ -458,6 +475,7 @@ private slots:
     void theCutoutMaskKeepsWhatTheKeepBrushTouched();
     void theCutoutFeatherTurnsTheMaskEdgeIntoARamp();
     void theCloneBrushCopiesPixelsAndIsStoredAsDabs();
+    void redEyeAndSpotRepairAreStoredAsDabsAndTouchOnlyWhatTheyShould();
     void picturesRoundTripThroughJaiWithTheirAssets();
     void anEmbeddedPictureIsStoredOnceHoweverOftenItIsPlaced();
     void picturesRoundTripThroughSvgAsImages();
@@ -491,6 +509,8 @@ private slots:
 
     // ------------------------------------------------------- blends (§H) ---
     void aBlendStoresTwoObjectsAndGeneratesTheRest();
+    void aReplicationGeneratesItsCopiesAndReleaseBakesThem();
+    void theReplicateBoundaryReadsAsCountsOrAsSpacing();
     void blendStepsRunBetweenTheTwoObjects();
     void theTwoProfilesDriveDifferentThings();
     void differentShapesMorphTheirOutlines();
@@ -524,6 +544,12 @@ private slots:
     void bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
     void aBitmapAndAPlasmaAreBothRightAtEightHundredPercent();
 
+    // ------------------- the four gradients Qt has no gradient for (§13.16) ---
+    void everyGradientKindGOneOhTwoNamesRoundTripsByName();
+    void aSquareRampHasSquareIsoContoursAndAPatchInterpolatesItsCorners();
+    void changingTheFillTypeKeepsTheAxisOrThePathWhenItStillMeansSomething();
+    void patchFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
+
     // ------------------------------------------------- the Flood tool (§7.13) ---
     void aFloodIsTheAreaBetweenCrossingLinesAndComesOutARealShape();
     void aFloodsFourSettingsEachChangeExactlyOneThing();
@@ -545,6 +571,10 @@ private slots:
     void aProfileIsANameAndAnUnresolvedOneIsThePenAgain();
     void aSavedProfileRidesInTheDocumentAndOverridesItsPreset();
     void tiltWidensAStrokeAndOnlyWhenItIsTurnedOn();
+
+    // ------------------------------------------ the Double line style (§D) ---
+    void doubleIsTwoParallelStrokesWithAnEmptyGapBetweenThem();
+    void aDoubleLineIsOneInkAndItSurvivesTheFileAndAClosedOutline();
 
     // -------------------------------------------- the design gallery (§C) ---
     void everyBuiltInDesignIsArtworkInsideItsOwnUnitBox();
@@ -1441,6 +1471,52 @@ void EngineTest::curveCommandsRoundTripThroughAnchors()
     poly << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0)) << cmd('L', QPointF(10, 10))
          << cmd('Z');
     QCOMPARE(Curve::toCmds(Curve::fromCmds(poly)), poly);
+}
+
+void EngineTest::simplifyKeepsEveryCornerOfAClosedOutline()
+{
+    // A closed subpath's **last** anchor used to be dropped unconditionally,
+    // whatever the tolerance: the ring was measured as a chain that stopped at
+    // it, and `rdp` only ever keeps anchors strictly between its two endpoints.
+    // On a traced flood that is one node out of hundreds and nobody saw it. On
+    // §7.12's weld of two rectangles into an L it was a missing corner, and the
+    // outline closed diagonally across the shape (JAN-799).
+    //
+    // The L, as Shape Builder builds it: a 220×140 body with a 160×60 tail off
+    // its right-hand side, which is eight corners and not one of them is
+    // redundant.
+    QVector<Curve::Sub> l(1);
+    l[0].closed = true;
+    for (const QPointF &p : {QPointF(160, 200), QPointF(380, 200), QPointF(380, 240),
+                             QPointF(500, 240), QPointF(500, 300), QPointF(380, 300),
+                             QPointF(380, 340), QPointF(160, 340)}) {
+        Curve::Anchor a;
+        a.p = p;
+        l[0].anchors.push_back(a);
+    }
+    const QVector<Curve::Sub> cleaned = Curve::simplify(l, 0.5);
+    QCOMPARE(cleaned.size(), 1);
+    QCOMPARE(cleaned.first().anchors.size(), 8);
+    QVERIFY(cleaned.first().closed);
+    // The corner that went missing, named, so a regression says which one.
+    QVERIFY2(Curve::anchorPoints(cleaned).contains(QPointF(160, 340)),
+             "the closing corner of a closed outline was dropped");
+
+    // And it still simplifies what is genuinely redundant: the same ring with a
+    // point halfway along every edge comes back as the eight corners.
+    QVector<Curve::Sub> padded(1);
+    padded[0].closed = true;
+    const QVector<QPointF> corners = Curve::anchorPoints(l);
+    for (int i = 0; i < corners.size(); ++i) {
+        Curve::Anchor a;
+        a.p = corners.at(i);
+        padded[0].anchors.push_back(a);
+        Curve::Anchor mid;
+        mid.p = (corners.at(i) + corners.at((i + 1) % corners.size())) / 2;
+        padded[0].anchors.push_back(mid);
+    }
+    QCOMPARE(padded.first().anchors.size(), 16);
+    QCOMPARE(Curve::simplify(padded, 0.5).first().anchors.size(), 8);
 }
 
 void EngineTest::closedSubpathsDoNotGrowAnAnchor()
@@ -5523,6 +5599,121 @@ void EngineTest::theCloneBrushCopiesPixelsAndIsStoredAsDabs()
              "a picture with no dabs wrote a clone field");
 }
 
+void EngineTest::redEyeAndSpotRepairAreStoredAsDabsAndTouchOnlyWhatTheyShould()
+{
+    // g. 121's other two retouch tools. Each stands on one claim and it is the
+    // claim that is measured here rather than "the pixels changed": red-eye
+    // touches *only what is red*, and spot-repair fills from the ring around
+    // itself, which is why it has no source to pick.
+    QImage src(80, 40, QImage::Format_ARGB32);
+    src.fill(QColor(0xd8, 0xb0, 0x98)); // skin
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xe8, 0x20, 0x18)); // a red pupil on the left
+        p.drawEllipse(QRectF(10, 10, 12, 12));
+        p.setBrush(QColor(0x7a, 0x4a, 0x3a)); // a brown blemish on the right
+        p.drawEllipse(QRectF(54, 14, 10, 10));
+    }
+
+    Doc::RetouchDab eye;
+    eye.kind = Doc::RetouchDab::RedEye;
+    eye.at = QPointF(16, 16);
+    eye.radius = 10; // deliberately larger than the pupil — see below
+    QImage out = src;
+    Raster::applyRetouch(&out, {eye});
+    QVERIFY2(QColor(out.pixel(16, 16)).red() < 120,
+             qPrintable(QStringLiteral("the pupil is still red: %1")
+                                .arg(QColor(out.pixel(16, 16)).name())));
+    // It comes out dark *grey*, not flat black: the target is the average of
+    // the two channels that were not the problem, so the other two are left
+    // exactly as they were and a highlight on the pupil stays a highlight.
+    QCOMPARE(QColor(out.pixel(16, 16)).green(), QColor(src.pixel(16, 16)).green());
+    QCOMPARE(QColor(out.pixel(16, 16)).blue(), QColor(src.pixel(16, 16)).blue());
+    // And this is the whole usability of the tool: the dab's radius covers skin
+    // as well as pupil, and the skin is untouched, because red has to
+    // *dominate* before anything happens. A brush that desaturated what it
+    // covered would take the eyelashes with the pupil.
+    QCOMPARE(out.pixel(16, 24), src.pixel(16, 24));
+    QCOMPARE(out.pixel(5, 5), src.pixel(5, 5));
+
+    // A dab that finds no red is not stored and changes nothing — the studio
+    // says so rather than leaving a no-op to be discovered.
+    QVERIFY(Raster::redEyePixels(src, eye) > 0);
+    Doc::RetouchDab nowhere = eye;
+    nowhere.at = QPointF(40, 20); // bare skin
+    QCOMPARE(Raster::redEyePixels(src, nowhere), 0);
+    QImage untouched = src;
+    Raster::applyRetouch(&untouched, {nowhere});
+    QCOMPARE(untouched, src);
+
+    Doc::RetouchDab spot;
+    spot.kind = Doc::RetouchDab::SpotRepair;
+    spot.at = QPointF(59, 19);
+    spot.radius = 7; // the blemish is 10px across, so the ring is all skin
+    QImage healed = src;
+    Raster::applyRetouch(&healed, {spot});
+    const QColor filled(healed.pixel(59, 19));
+    QVERIFY2(qAbs(filled.red() - 0xd8) < 24 && qAbs(filled.green() - 0xb0) < 24
+                     && qAbs(filled.blue() - 0x98) < 24,
+             qPrintable(QStringLiteral("the blemish was filled with %1, not with the skin "
+                                       "around it")
+                                .arg(filled.name())));
+    QCOMPARE(healed.pixel(5, 5), src.pixel(5, 5));
+
+    // Stored, not painted. The same bargain the clone dabs make, so the same
+    // two things are true: the photograph is untouched and a reopened one
+    // carries the dabs.
+    Document d = Document::blank();
+    Picture pic;
+    pic.asset = Raster::storeImage(&d, src);
+    pic.pixelSize = src.size();
+    pic.retouch = {eye, spot};
+
+    Raster::clearCache();
+    const QImage shown = Raster::processed(&d, pic, QSizeF(80, 40));
+    QVERIFY(QColor(shown.pixel(16, 16)).red() < 120);
+    Picture cleared = pic;
+    cleared.retouch.clear();
+    Raster::clearCache();
+    QCOMPARE(Raster::processed(&d, cleared, QSizeF(80, 40)).pixel(16, 16), src.pixel(16, 16));
+    // Which also means the dabs are in the digest, or the two would share a
+    // cache entry and the line above would be measuring the line before it.
+    QVERIFY(pic.digest() != cleared.digest());
+
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 80;
+    n.h = 40;
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, nullptr), qPrintable(error));
+    const Node *reopened = find(back, n.id);
+    QVERIFY(reopened);
+    QCOMPARE(reopened->pic.retouch.size(), 2);
+    QCOMPARE(reopened->pic.retouch.at(0).kind, Doc::RetouchDab::RedEye);
+    QCOMPARE(reopened->pic.retouch.at(1).kind, Doc::RetouchDab::SpotRepair);
+    QVERIFY2(reopened->pic == pic, "a reopened picture must carry the same retouch dabs");
+
+    // A picture with no retouch writes no key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Document plain = Document::blank();
+    plain.assets = d.assets;
+    Node p2 = n;
+    p2.pic = cleared;
+    plain.pages[0].layers[0].children.push_back(p2);
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain, {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"retouch\""),
+             "a picture with no retouch dabs wrote a retouch field");
+}
+
 void EngineTest::picturesRoundTripThroughJaiWithTheirAssets()
 {
     QTemporaryDir dir;
@@ -6785,6 +6976,196 @@ void EngineTest::aBlendStoresTwoObjectsAndGeneratesTheRest()
     QCOMPARE(blendNode(b)->blend.steps, 1);
     b.ed.setBlendSteps(9999);
     QCOMPARE(blendNode(b)->blend.steps, 200);
+}
+
+namespace {
+
+/** One rectangle wrapped in a replication, with its group id. Separate from the
+ *  blend helper above because the two features share a shape and not a
+ *  fixture: a blend needs two objects and a replication needs exactly one. */
+struct Replicated
+{
+    Editor ed;
+    int objectId = 0;
+    int groupId = 0;
+};
+
+void makeReplication(Replicated &r, int columns, int rows, qreal w = 100, qreal h = 50)
+{
+    Node a = rect(0, 0, w, h);
+    a.fill = Paint::solid(Qt::red);
+    a.stroke.paint = Paint::none();
+    r.objectId = r.ed.addNode(a, QStringLiteral("A"));
+    Replicate settings;
+    settings.columns = columns;
+    settings.rows = rows;
+    r.groupId = r.ed.createReplicate(r.objectId, settings);
+}
+
+const Node *replicationNode(const Replicated &r)
+{
+    return find(r.ed.doc(), r.groupId);
+}
+
+} // namespace
+
+void EngineTest::aReplicationGeneratesItsCopiesAndReleaseBakesThem()
+{
+    // §7.23 (g. 71–72). The copies are **generated and nowhere in the
+    // document**, which is the whole of the guide's own claim for this tool —
+    // "at any time, return to the replicated objects to add or remove copies".
+    // So what is asserted is the generation and the bake, not a count of
+    // children.
+    Replicated r;
+    makeReplication(r, 3, 2);
+    QVERIFY(r.groupId);
+    const Node *g = replicationNode(r);
+    QVERIFY(g);
+    QVERIFY(g->isReplicate());
+
+    // One child — the original, still the object you can select and restyle —
+    // and five generated copies, which is 3 × 2 minus the original's own cell.
+    QCOMPARE(g->children.size(), 1);
+    QCOMPARE(g->children.at(0).id, r.objectId);
+    QVector<Node> copies = replicateCopies(*g);
+    QCOMPARE(copies.size(), 5);
+    for (const Node &c : copies) {
+        QCOMPARE(c.id, 0);  // not in the document, so not selectable
+        QVERIFY(c.locked);  // and nothing can take hold of one
+    }
+
+    // Spacing 0 abuts them, because the spacing is the gap *between*
+    // neighbours and the pitch carries the cell. A pitch control would have
+    // stacked every copy on the original at this default.
+    QVERIFY2(nearly(centreOf(copies.at(0)).x(), 150, 0.01),
+             qPrintable(QStringLiteral("the first copy is at x=%1, wanted 150")
+                                .arg(centreOf(copies.at(0)).x())));
+    QVERIFY(nearly(centreOf(copies.at(0)).y(), 25, 0.01));
+    // Column-major reading order, so copy 2 is the start of the second row.
+    QVERIFY(nearly(centreOf(copies.at(2)).x(), 50, 0.01));
+    QVERIFY(nearly(centreOf(copies.at(2)).y(), 75, 0.01));
+    // The copies are the original: same fill, because they are it.
+    QCOMPARE(copies.at(0).fill.colour, QColor(Qt::red));
+
+    // Spacing moves the lattice and nothing else.
+    r.ed.setSelection({r.groupId});
+    r.ed.setReplicateSpacing(10, 4);
+    g = replicationNode(r);
+    copies = replicateCopies(*g);
+    QVERIFY(nearly(centreOf(copies.at(0)).x(), 160, 0.01));
+    QVERIFY(nearly(centreOf(copies.at(2)).y(), 79, 0.01));
+
+    // Bounds take the copies in **without generating them** (FORMATS §41.2):
+    // three cells and two gaps across, two cells and one gap down.
+    const QRectF box = g->localBounds();
+    QVERIFY2(nearly(box.width(), 320, 0.01),
+             qPrintable(QStringLiteral("bounds are %1 wide, wanted 320").arg(box.width())));
+    QVERIFY(nearly(box.height(), 104, 0.01));
+
+    // The angle turns the **lattice** and not the copies — the difference
+    // between g. 71's grid of upright stars and a pinwheel. So the first copy
+    // leaves the original's own column and is still 100 × 50.
+    r.ed.setReplicateAngle(90);
+    g = replicationNode(r);
+    copies = replicateCopies(*g);
+    QVERIFY2(nearly(centreOf(copies.at(0)).x(), 50, 0.01),
+             qPrintable(QStringLiteral("a turned lattice moved the copy sideways to x=%1")
+                                .arg(centreOf(copies.at(0)).x())));
+    QVERIFY(nearly(qAbs(centreOf(copies.at(0)).y() - 25), 110, 0.01));
+    const QRectF copyBox = copies.at(0).t.mapRect(copies.at(0).localBounds());
+    QVERIFY2(nearly(copyBox.width(), 100, 0.01) && nearly(copyBox.height(), 50, 0.01),
+             "the angle must turn the lattice, not the copies on it");
+    r.ed.setReplicateAngle(0);
+
+    // g. 72's second drag edits rather than wrapping: a replication handed back
+    // to createReplicate comes back as itself.
+    QCOMPARE(r.ed.createReplicate(r.groupId, Replicate()), r.groupId);
+
+    // Release bakes, and it is the only thing that does. Group result is on by
+    // default, so the copies land in the group the replication was.
+    r.ed.setSelection({r.groupId});
+    QCOMPARE(r.ed.releaseReplicate(), 5);
+    const Node *baked = find(r.ed.doc(), r.groupId);
+    QVERIFY(baked);
+    QVERIFY(!baked->isReplicate());
+    QCOMPARE(baked->children.size(), 6);
+    for (const Node &c : baked->children) {
+        QVERIFY2(c.id != 0, "a released copy is an object like any other");
+        QVERIFY(!c.locked);
+    }
+    QVERIFY(replicateCopies(*baked).isEmpty());
+
+    // And Group result off scatters them into the layer instead (§7.23 #7),
+    // which is the only thing that toggle is read for.
+    Replicated loose;
+    makeReplication(loose, 4, 1, 40, 40);
+    loose.ed.setSelection({loose.groupId});
+    loose.ed.setReplicateGroupResult(false);
+    QCOMPARE(loose.ed.releaseReplicate(), 3);
+    QVERIFY2(!find(loose.ed.doc(), loose.groupId),
+             "with Group result off the group goes with the replication");
+    QCOMPARE(allIds(loose.ed.doc()).size(), 4);
+
+    // A replication of one object is still a replication — which is what makes
+    // the tool's first boundary drag an edit rather than a creation — and it
+    // generates nothing.
+    Replicated single;
+    makeReplication(single, 1, 1);
+    QVERIFY(replicationNode(single)->isReplicate());
+    QVERIFY(replicateCopies(*replicationNode(single)).isEmpty());
+}
+
+void EngineTest::theReplicateBoundaryReadsAsCountsOrAsSpacing()
+{
+    // g. 72 drags one replication's corner handle in both modes, so the two
+    // readings are one equation solved for different unknowns. If they could
+    // disagree, dragging in Spacing mode and dragging in Replicate mode would
+    // put the last copy's far edge in two different places.
+    Replicated r;
+    makeReplication(r, 1, 1);
+    const Node *g = replicationNode(r);
+    QVERIFY(g);
+
+    int columns = 0;
+    int rows = 0;
+    // 3.5 cells wide holds three whole copies: a copy appears when there is
+    // room for the whole of it and not before.
+    replicateCountsFor(*g, QRectF(0, 0, 350, 50), &columns, &rows);
+    QCOMPARE(columns, 3);
+    QCOMPARE(rows, 1);
+    // Dragged back onto the original it leaves exactly the original, which is
+    // the one object a replication cannot be without.
+    replicateCountsFor(*g, QRectF(0, 0, 100, 50), &columns, &rows);
+    QCOMPARE(columns, 1);
+    replicateCountsFor(*g, QRectF(0, 0, 20, 10), &columns, &rows);
+    QCOMPARE(columns, 1);
+    QCOMPARE(rows, 1);
+    // Rows come off the same box in the other direction.
+    replicateCountsFor(*g, QRectF(0, 0, 100, 160), &columns, &rows);
+    QCOMPARE(rows, 3);
+
+    // Spacing mode on the same box, with the counts that box produced: the
+    // gaps that make three columns fill 350px are (350 − 3 × 100) / 2.
+    r.ed.setSelection({r.groupId});
+    r.ed.setReplicateCounts(3, 1);
+    g = replicationNode(r);
+    qreal h = -1;
+    qreal v = -1;
+    replicateSpacingFor(*g, QRectF(0, 0, 350, 50), &h, &v);
+    QVERIFY2(nearly(h, 25, 0.01), qPrintable(QStringLiteral("h spacing came out %1").arg(h)));
+    QCOMPARE(v, 0.0); // one row has no gap to set
+
+    // The round trip: feed that spacing back and the boundary gives the same
+    // counts. This is the property the two functions exist to keep.
+    r.ed.setReplicateSpacing(h, 0);
+    g = replicationNode(r);
+    replicateCountsFor(*g, QRectF(0, 0, 350, 50), &columns, &rows);
+    QCOMPARE(columns, 3);
+
+    // Never negative: the guide's "adjusts the distance between the shapes" has
+    // no reading in which the copies overlap, and §7.23 #4 says ≥0 out loud.
+    replicateSpacingFor(*g, QRectF(0, 0, 50, 50), &h, &v);
+    QCOMPARE(h, 0.0);
 }
 
 void EngineTest::blendStepsRunBetweenTheTwoObjects()
@@ -8661,6 +9042,304 @@ void EngineTest::aBitmapAndAPlasmaAreBothRightAtEightHundredPercent()
 }
 
 
+// ---------- the four gradients Qt has no gradient for (FORMATS §13.16) ---
+
+namespace {
+
+/** The colour at @a u, @a v of @a paint's own raster over a unit box — what the
+ *  canvas, the exports and the printer all paint it from. */
+QColor sampledAt(const Paint &paint, qreal u, qreal v)
+{
+    const QImage img = paint.sampled(QRectF(0, 0, 1, 1), 64);
+    const int x = qBound(0, int(u * img.width()), img.width() - 1);
+    const int y = qBound(0, int(v * img.height()), img.height() - 1);
+    return img.convertToFormat(QImage::Format_ARGB32).pixelColor(x, y);
+}
+
+/** Whether @a a and @a b are the same colour to within @a slack per channel —
+ *  a rendered field is interpolated, so an exact compare would be a test of the
+ *  rounding and not of the fill. */
+bool sameColour(const QColor &a, const QColor &b, int slack = 6)
+{
+    return qAbs(a.red() - b.red()) <= slack && qAbs(a.green() - b.green()) <= slack
+            && qAbs(a.blue() - b.blue()) <= slack;
+}
+
+} // namespace
+
+void EngineTest::everyGradientKindGOneOhTwoNamesRoundTripsByName()
+{
+    // The file format writes names and not enum positions (§13.8), so a kind
+    // whose name does not come back is a kind a saved drawing loses. g. 102's
+    // seven gradients and g. 92's mesh, by the names §7.14 #1 offers.
+    const QVector<QPair<QString, Paint::Kind>> list = {
+            {QStringLiteral("linear"), Paint::Linear},
+            {QStringLiteral("radial"), Paint::Radial},
+            {QStringLiteral("elliptical"), Paint::Elliptical},
+            {QStringLiteral("conical"), Paint::Conical},
+            {QStringLiteral("square"), Paint::Square},
+            {QStringLiteral("three-colour"), Paint::ThreeColour},
+            {QStringLiteral("four-colour"), Paint::FourColour},
+            {QStringLiteral("mesh"), Paint::Mesh}};
+    for (const auto &entry : list) {
+        QCOMPARE(paintKindName(entry.second), entry.first);
+        Paint::Kind back = Paint::Solid;
+        QVERIFY2(paintKindFromName(entry.first, &back), qPrintable(entry.first));
+        QCOMPARE(back, entry.second);
+        // All eight are gradients, which `isGradient()` answers by position in
+        // the list — so the four that were appended have to be above Linear.
+        Paint p;
+        p.kind = entry.second;
+        QVERIFY2(p.isGradient(), qPrintable(entry.first));
+        QVERIFY(!p.isPattern() && !p.isBitmap() && !p.isPlasma() && !p.isTextured());
+    }
+    // And the three fills that carry stops without being ramps are still below
+    // it, which is the whole reason that test is a comparison.
+    for (Paint::Kind kind : {Paint::Pattern, Paint::Bitmap, Paint::Plasma}) {
+        Paint p;
+        p.kind = kind;
+        QVERIFY(!p.isGradient());
+    }
+}
+
+void EngineTest::aSquareRampHasSquareIsoContoursAndAPatchInterpolatesItsCorners()
+{
+    const QColor a(0x20, 0x40, 0xc0);
+    const QColor b(0xf0, 0xc0, 0x20);
+
+    // --- Square: the ramp runs out to a square contour, which is the whole of
+    // what distinguishes it from Radial. Two points at the same **Chebyshev**
+    // distance from the centre are the same colour, where a circular ramp would
+    // have put the one off the axis a quarter of the ramp further out.
+    const Paint square = Paint::gradient(Paint::Square, a, b);
+    QVERIFY(square.isGradient());
+    QVERIFY(square.isSampled());
+    QVERIFY(!square.isPatch());
+    QCOMPARE(square.from, QPointF(0.5, 0.5));
+    QVERIFY(sameColour(sampledAt(square, 0.5, 0.5), a));
+    QVERIFY2(sameColour(sampledAt(square, 0.8, 0.5), sampledAt(square, 0.8, 0.2), 8),
+             "the square ramp's diagonal is not its edge — it is a circle");
+    // And that is a claim about the *contour*: a quarter of the ramp is plainly
+    // visible over the distance the circle would have moved the second point, so
+    // the equality above is not two samples of a flat fill.
+    QVERIFY2(!sameColour(sampledAt(square, 0.8, 0.5), sampledAt(square, 0.95, 0.5), 8),
+             "the square ramp does not visibly change over a quarter of itself");
+
+    // --- a patch: each corner is its own stop's colour, exactly, because mean
+    // value coordinates are barycentric at a vertex.
+    for (Paint::Kind kind : {Paint::ThreeColour, Paint::FourColour, Paint::Mesh}) {
+        const Paint p = Paint::gradient(kind, a, b);
+        QVERIFY(p.isPatch());
+        QVERIFY(p.isSampled());
+        QCOMPARE(p.corners.size(), Paint::defaultCornerCount(kind));
+        QCOMPARE(p.stops.size(), p.corners.size());
+        QCOMPARE(p.stops.first().colour.rgb(), a.rgb());
+        QCOMPARE(p.stops.last().colour.rgb(), b.rgb());
+        for (int i = 0; i < p.corners.size(); ++i) {
+            const QPointF c = p.corners.at(i);
+            // A corner is on the box's edge, so the pixel *at* it is half a
+            // pixel outside; nudged in by one so there is a pixel to read.
+            const qreal u = qBound(0.02, c.x(), 0.98);
+            const qreal v = qBound(0.02, c.y(), 0.98);
+            QVERIFY2(sameColour(sampledAt(p, u, v), p.stops.at(i).colour, 24),
+                     qPrintable(QStringLiteral("%1 corner %2 is not its own colour")
+                                        .arg(paintKindName(kind))
+                                        .arg(i)));
+        }
+    }
+
+    // Over a *triangle* the weights are barycentric, so the centroid is the
+    // mean of the three corners and not merely something between them.
+    const Paint tri = Paint::gradient(Paint::ThreeColour, a, b);
+    const QColor mid = sampledAt(tri, 0.5, 2.0 / 3.0);
+    const auto meanOf = [&tri](int ch) {
+        qreal sum = 0;
+        for (const Stop &s : tri.stops)
+            sum += ch == 0 ? s.colour.red() : ch == 1 ? s.colour.green() : s.colour.blue();
+        return sum / tri.stops.size();
+    };
+    QVERIFY2(qAbs(mid.red() - meanOf(0)) <= 10 && qAbs(mid.green() - meanOf(1)) <= 10
+                     && qAbs(mid.blue() - meanOf(2)) <= 10,
+             qPrintable(QStringLiteral("the triangle's centroid is %1, not the mean of its "
+                                       "corners")
+                                .arg(mid.name())));
+
+    // Two corners is not a fill path: it degrades to the solid it carries rather
+    // than painting a guess, which is the answer a one-stop gradient gets.
+    Paint broken = tri;
+    broken.corners.removeLast();
+    QVERIFY(broken.sampled(QRectF(0, 0, 1, 1), 16).isNull());
+    QCOMPARE(broken.brush(QRectF(0, 0, 10, 10)).style(), Qt::SolidPattern);
+
+    // And all four are textures on the page rather than fills that gave up
+    // somewhere between the brush and the paint.
+    Document d = Document::blank();
+    for (Paint::Kind kind :
+         {Paint::Square, Paint::ThreeColour, Paint::FourColour, Paint::Mesh}) {
+        const Paint p = Paint::gradient(kind, a, b);
+        QCOMPARE(p.brush(QRectF(0, 0, 60, 60)).style(), Qt::TexturePattern);
+        QVERIFY2(lumaSpan(renderFill(p, d, QSize(60, 60))) > 0.02,
+                 qPrintable(QStringLiteral("a %1 fill painted flat").arg(paintKindName(kind))));
+    }
+}
+
+void EngineTest::changingTheFillTypeKeepsTheAxisOrThePathWhenItStillMeansSomething()
+{
+    const QColor a(0x20, 0x40, 0xc0);
+
+    // Square is in the centred family, so an axis dragged on a radial ramp
+    // still means the same thing — and a linear one's does not.
+    Paint radial = Paint::gradient(Paint::Radial, a, Qt::white);
+    radial.from = QPointF(0.3, 0.4);
+    radial.to = QPointF(0.8, 0.2);
+    QCOMPARE(radial.asGradient(Paint::Square).from, QPointF(0.3, 0.4));
+    QCOMPARE(radial.asGradient(Paint::Square).to, QPointF(0.8, 0.2));
+    Paint linear = Paint::gradient(Paint::Linear, a, Qt::white);
+    linear.from = QPointF(0.1, 0.1);
+    QCOMPARE(linear.asGradient(Paint::Square).from, QPointF(0.5, 0.5));
+
+    // A fill path survives a change between two patch kinds of the same size and
+    // not otherwise: three points are not a mesh.
+    Paint quad = Paint::gradient(Paint::FourColour, a, Qt::white);
+    quad.corners[2] = QPointF(0.7, 0.9);
+    QCOMPARE(quad.asGradient(Paint::Mesh).corners.size(), 8);
+    QCOMPARE(quad.asGradient(Paint::Mesh).corners, Paint::defaultCorners(Paint::Mesh));
+    Paint sameSize = quad;
+    sameSize.kind = Paint::FourColour;
+    QCOMPARE(sameSize.asGradient(Paint::FourColour).corners.at(2), QPointF(0.7, 0.9));
+
+    // A ramp arriving at a patch is *sampled* at the corners, so every corner
+    // has a colour of its own and the first one is still the object's.
+    Paint many = Paint::gradient(Paint::Linear, a, Qt::white);
+    many.stops.insert(1, Stop{0.5, QColor(Qt::red), 1.0});
+    const Paint mesh = many.asGradient(Paint::Mesh);
+    QCOMPARE(mesh.stops.size(), 8);
+    QCOMPARE(mesh.stops.first().colour.rgb(), a.rgb());
+    // Eight samples of a three-stop ramp are not the three stops, so the claim
+    // is that the colour in the middle is not *lost*: the corner nearest the
+    // middle of the ramp is nearer that colour than either end.
+    const QColor middle = mesh.stops.at(3).colour;
+    const auto apart = [](const QColor &x, const QColor &y) {
+        return qAbs(x.red() - y.red()) + qAbs(x.green() - y.green())
+                + qAbs(x.blue() - y.blue());
+    };
+    QVERIFY2(apart(middle, QColor(Qt::red)) < apart(middle, a)
+                     && apart(middle, QColor(Qt::red)) < apart(middle, QColor(Qt::white)),
+             qPrintable(QStringLiteral("the mid-ramp colour was lost: corner 4 came out %1")
+                                .arg(middle.name())));
+
+    // Collapsing a patch to a solid keeps the colour the object was showing,
+    // the same way collapsing a ramp does.
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 60, 60), QStringLiteral("Box"));
+    ed.setSelection({id});
+    ed.setFillGradientKind(Paint::ThreeColour);
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.kind, Paint::ThreeColour);
+    const QColor showing = Doc::find(ed.doc(), id)->fill.rampStops().first().colour;
+    ed.setFillGradientKind(Paint::Solid);
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.kind, Paint::Solid);
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.colour.rgb(), showing.rgb());
+
+    // And the Fill tool's corner drag edits one corner and leaves the rest.
+    ed.setFillGradientKind(Paint::FourColour);
+    ed.setFillPatchCorner(1, QPointF(0.33, 0.66));
+    const Paint after = Doc::find(ed.doc(), id)->fill;
+    QCOMPARE(after.corners.at(1), QPointF(0.33, 0.66));
+    QCOMPARE(after.corners.at(0), Paint::defaultCorners(Paint::FourColour).at(0));
+    // A corner the paint has not got is not invented.
+    ed.setFillPatchCorner(99, QPointF(0.1, 0.1));
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.corners.size(), 4);
+}
+
+void EngineTest::patchFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport()
+{
+    Document d = Document::blank();
+    Node n = rect(0, 0, 120, 80);
+    n.id = d.takeId();
+    n.fill = Paint::gradient(Paint::Mesh, QColor(0x11, 0x22, 0x33), QColor(0xee, 0xdd, 0xcc));
+    n.fill.corners[3] = QPointF(0.72, 0.41);
+    n.fill.alpha = 0.8;
+    Node sq = rect(140, 0, 80, 80);
+    sq.id = d.takeId();
+    sq.fill = Paint::gradient(Paint::Square, QColor(Qt::cyan), QColor(Qt::magenta));
+    sq.fill.from = QPointF(0.45, 0.55);
+    sq.fill.to = QPointF(0.9, 0.7); // a turned square, which `cx`/`cy`/`r` cannot say
+    d.pages[0].layers[0].children << n << sq;
+
+    // --- `.jai`: the corners are the fill path, so they are written and read.
+    QString error;
+    QStringList readWarnings;
+    const QByteArray jai = Jai::write(d, {});
+    QVERIFY(!jai.isEmpty());
+    Document back;
+    QVERIFY2(Jai::read(jai, &back, nullptr, &error, &readWarnings), qPrintable(error));
+    const QVector<int> ids = allIds(back);
+    QCOMPARE(ids.size(), 2);
+    QCOMPARE(find(back, ids.at(0))->fill.kind, Paint::Mesh);
+    QCOMPARE(find(back, ids.at(0))->fill.corners, n.fill.corners);
+    QCOMPARE(find(back, ids.at(1))->fill.kind, Paint::Square);
+    QVERIFY(nearly(find(back, ids.at(1))->fill.to, QPointF(0.9, 0.7), 1e-5));
+
+    // A patch that arrives with two corners is not a patch — §4's rule, and the
+    // shape a file hand-edited or written by a build that only knew about the
+    // axis would arrive as.
+    Document thin = Document::blank();
+    Node short3 = rect(0, 0, 40, 40);
+    short3.id = thin.takeId();
+    short3.fill = Paint::gradient(Paint::ThreeColour, QColor(Qt::red), QColor(Qt::blue));
+    short3.fill.corners.removeLast();
+    thin.pages[0].layers[0].children << short3;
+    Document degraded;
+    QVERIFY2(Jai::read(Jai::write(thin, {}), &degraded, nullptr, &error, &readWarnings),
+             qPrintable(error));
+    QCOMPARE(find(degraded, allIds(degraded).at(0))->fill.kind, Paint::Solid);
+
+    // --- SVG: no element for any of them, so the patch goes out as a
+    // `<pattern>` of pixels over the object's own box and the writer says so,
+    // and the square goes out as the radial approximation with a note.
+    QStringList warnings;
+    const QByteArray svg = Svg::write(d, &warnings);
+    QVERIFY2(svg.contains("patternUnits=\"objectBoundingBox\""), svg.constData());
+    QVERIFY2(svg.contains("data-patch-corners"), svg.constData());
+    QVERIFY2(svg.contains("data-kind=\"square\""), svg.constData());
+    QVERIFY2(warnings.join(QLatin1Char('\n')).contains(QLatin1String("mesh")),
+             qPrintable(warnings.join(QLatin1Char('\n'))));
+    Document fromSvg;
+    QVERIFY2(Svg::read(svg, &fromSvg, &error, &warnings), qPrintable(error));
+    const QVector<int> svgIds = allIds(fromSvg);
+    QCOMPARE(svgIds.size(), 2);
+    QCOMPARE(find(fromSvg, svgIds.at(0))->fill.kind, Paint::Mesh);
+    const QVector<QPointF> readCorners = find(fromSvg, svgIds.at(0))->fill.corners;
+    QCOMPARE(readCorners.size(), n.fill.corners.size());
+    for (int i = 0; i < readCorners.size(); ++i)
+        QVERIFY(nearly(readCorners.at(i), n.fill.corners.at(i), 1e-5));
+    QCOMPARE(find(fromSvg, svgIds.at(1))->fill.kind, Paint::Square);
+    QVERIFY(nearly(find(fromSvg, svgIds.at(1))->fill.to, QPointF(0.9, 0.7), 1e-4));
+
+    // Two objects on the same patch are one `<pattern>`, which is what putting
+    // the corners in bounding-box units buys.
+    Document shared = Document::blank();
+    for (int i = 0; i < 4; ++i) {
+        Node same = rect(i * 30, 0, 20, 20);
+        same.id = shared.takeId();
+        same.fill = n.fill;
+        shared.pages[0].layers[0].children << same;
+    }
+    const QByteArray many = Svg::write(shared);
+    QCOMPARE(many.count("<pattern"), 1);
+    QCOMPARE(many.count("url(#pat1)"), 4);
+
+    // --- EPS has no shading type for any of the four, and names which it was
+    // rather than claiming to be it.
+    QStringList epsWarnings;
+    const QByteArray eps = Eps::write(d, QRectF(0, 0, 240, 80), &epsWarnings);
+    QVERIFY(!eps.isEmpty());
+    const QString said = epsWarnings.join(QLatin1Char('\n'));
+    QVERIFY2(said.contains(QLatin1String("mesh")), qPrintable(said));
+    QVERIFY2(said.contains(QLatin1String("square")), qPrintable(said));
+}
+
+
 // ------------------------------------------------------ the Flood tool (§7.13) ---
 
 namespace {
@@ -10083,6 +10762,202 @@ void EngineTest::tiltWidensAStrokeAndOnlyWhenItIsTurnedOn()
     const Prefs::Settings back = Prefs::read(Prefs::write(s), &fixed);
     QVERIFY(fixed.isEmpty());
     QVERIFY(back.tilt);
+}
+
+// ------------------------------------------------------ the Double style ---
+// FORMATS §30.11. Two parallel strokes with a gap, which is neither a pen
+// setting nor a brush — the fifth of the guide's five base line styles (g. 98)
+// and the last of §D's seven to land.
+//
+// `spine()` above is the measuring tool again: across the stroke is y, along it
+// is x, so the pair's geometry can be written as a handful of numbers.
+
+void EngineTest::doubleIsTwoParallelStrokesWithAnEmptyGapBetweenThem()
+{
+    // The options table is ours, as the brush library and the profiles are, so
+    // what has to hold of it is that it is a table of *gaps*: each positive,
+    // because 0 is what every other style leaves behind, and each distinct,
+    // because a row you cannot tell from its neighbour wastes a pick.
+    const QVector<Doubles::Preset> all = Doubles::presets();
+    QVERIFY2(all.size() >= 2, "a drop-down with one row in it is not a drop-down");
+    QSet<QString> seen;
+    for (int i = 0; i < all.size(); ++i) {
+        const Doubles::Preset &p = all.at(i);
+        QVERIFY2(!p.name.isEmpty(), "an option with no name cannot be chosen");
+        QVERIFY2(!seen.contains(p.name), qPrintable(p.name));
+        seen.insert(p.name);
+        QVERIFY2(p.gap > 0, qPrintable(QStringLiteral("%1 has no gap, which is a single stroke")
+                                               .arg(p.name)));
+        // The drop-down shows a row for a gap, so every row has to be findable
+        // from the gap it stands for.
+        QCOMPARE(Doubles::indexOf(p.gap), i);
+    }
+    QVERIFY(Doubles::defaultPreset() >= 0 && Doubles::defaultPreset() < int(all.size()));
+    // A gap no row has — an older table's, a hand-edited file's — reads as the
+    // nearest row rather than as "not a double line" (Doubles.h).
+    QCOMPARE(Doubles::indexOf(all.last().gap * 10), int(all.size()) - 1);
+    QCOMPARE(Doubles::indexOf(0.0), 0);
+
+    // A stroke with no gap is a single one, and asks the pen for it.
+    Doc::Stroke s;
+    s.width = 4;
+    QVERIFY(!Doubles::isDouble(s));
+    QVERIFY(Doubles::outline(spine(200), s, 4).isEmpty());
+    QCOMPARE(Doubles::reachFor(s, 4), 0.0);
+
+    // Two widths of clear space between two 4px strokes: the gap runs from
+    // y = -4 to y = +4 and each stroke from there to y = ±8.
+    s.doubleGap = 2;
+    QVERIFY(Doubles::isDouble(s));
+    const QPainterPath ink = Doubles::outline(spine(200), s, 4);
+    QVERIFY(!ink.isEmpty());
+    QVERIFY2(!ink.contains(QPointF(100, 0)), "the gap has ink in it, which makes it one stroke");
+    QVERIFY(ink.contains(QPointF(100, 6)));
+    QVERIFY(ink.contains(QPointF(100, -6)));
+    QVERIFY2(!ink.contains(QPointF(100, 10)), "the pair is wider than the gap and two widths");
+    const QRectF box = ink.boundingRect();
+    QVERIFY(nearly(box.top(), -8, 0.01));
+    QVERIFY(nearly(box.bottom(), 8, 0.01));
+    // Butted ends: the pair stops where the spine does, square to it, and does
+    // not reach past either end the way a round or a square cap would.
+    QVERIFY(nearly(box.left(), 0, 0.01));
+    QVERIFY(nearly(box.right(), 200, 0.01));
+    QCOMPARE(Doubles::reachFor(s, 4), 8.0);
+
+    // The gap is in multiples of the width, as a dash pattern is, so the same
+    // option on a thicker line is the same style rather than a tighter one.
+    const QPainterPath thick = Doubles::outline(spine(200), s, 8);
+    QVERIFY(nearly(thick.boundingRect().height(), 32, 0.02));
+    QVERIFY2(!thick.contains(QPointF(100, 0)), "a wider pen filled the gap in");
+
+    // A wider gap moves the strokes apart without widening them: the ink in a
+    // column across the stroke is two bars of the width asked for, whatever
+    // the gap.
+    Doc::Stroke wide = s;
+    wide.doubleGap = 3.5;
+    const QPainterPath apart = Doubles::outline(spine(200), wide, 4);
+    QVERIFY(apart.contains(QPointF(100, 9)));
+    QVERIFY2(!apart.contains(QPointF(100, 6)), "the wider gap kept the strokes where they were");
+
+    // Ink, on the terms every other ink in this engine is on: one path read
+    // with a winding rule (FORMATS §30.1). Load-bearing and not tidy, and this
+    // line has already earned its place — the first cut of `Doubles::outline`
+    // built the pair with `QPainterPath::subtracted`, which hands back an
+    // *even-odd* path, and then forced the winding rule on afterwards, which
+    // filled the gap straight back in. This assertion and the one above it
+    // caught that together, which is the point of asserting both: the rule the
+    // path carries, and that the path is right when read under it. `Svg.cpp`
+    // writes `fill-rule: nonzero` for stroke ink outright, so an even-odd pair
+    // would have drawn as two strokes and exported as one slab.
+    QCOMPARE(ink.fillRule(), Qt::WindingFill);
+    QPainterPath hairpin;
+    hairpin.moveTo(0, 0);
+    hairpin.lineTo(200, 0);
+    hairpin.lineTo(0, 2);
+    const QPainterPath folded = Doubles::outline(hairpin, s, 4);
+    QVERIFY2(!folded.isEmpty(), "a hairpin cancelled itself out");
+    QVERIFY(folded.boundingRect().width() > 190);
+}
+
+void EngineTest::aDoubleLineIsOneInkAndItSurvivesTheFileAndAClosedOutline()
+{
+    // The renderer asks one function what ink a stroke lays down, and Double is
+    // the third answer it can give. Measured through `Scene::strokeInk` rather
+    // than through `Doubles::outline`, because that is the call the canvas, the
+    // SVG, the EPS and the printer each make (Scene.h).
+    Editor ed;
+    Node n = rect(0, 0, 120, 60);
+    n.stroke.width = 3;
+    n.stroke.doubleGap = Doubles::presets().at(Doubles::defaultPreset()).gap;
+    const int id = ed.addNode(n, QStringLiteral("Double"));
+    const QPainterPath ink = Scene::strokeInk(*find(ed.doc(), id), &ed.doc());
+    QVERIFY2(!ink.isEmpty(), "a double line asked the pen for its stroke");
+
+    // A closed outline doubles into two rings rather than folding on itself,
+    // which is the case an offset-the-curve implementation gets wrong: the
+    // rectangle's own edge is in the gap, and there is ink either side of it.
+    QVERIFY2(!ink.contains(QPointF(60, 0)), "the outline itself has ink on it");
+    QVERIFY(ink.contains(QPointF(60, -3)));
+    QVERIFY(ink.contains(QPointF(60, 3)));
+
+    // A brush and a profile are the other two answers, and there is only ever
+    // one ink per stroke: a stroke carrying both arrived from a file, and the
+    // brush is the more specific claim (Scene::strokeInk).
+    Node brushed = *find(ed.doc(), id);
+    brushed.stroke.brush = Brushes::builtIn().first().name;
+    QVERIFY(Scene::strokeInk(brushed, &ed.doc()) != ink);
+    QVERIFY(Scene::strokeInk(brushed, &ed.doc())
+            == Brushes::outlineFor(brushed, brushed.path(), &ed.doc()));
+
+    // No paint is no line, whatever the style says — the rule §10.3's `No line`
+    // depends on.
+    Node unpainted = *find(ed.doc(), id);
+    unpainted.stroke.paint = Paint::none();
+    QVERIFY(Scene::strokeInk(unpainted, &ed.doc()).isEmpty());
+
+    // The gap rides in the file as a number, so a build whose options table has
+    // changed still draws the drawing's own gap (FORMATS §30.11).
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr),
+             qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.doubleGap, n.stroke.doubleGap);
+    QVERIFY(Scene::strokeInk(*find(back, id), &back) == ink);
+
+    // And an ordinary stroke writes no gap key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"doubleGap\""),
+             "an ordinary drawing wrote a doubleGap field");
+
+    // A connector is the other half of §7.26 #8, and it is *derived* geometry:
+    // it has no pen, so its Double is built where its Dash already was — inside
+    // `Measure`, into the outline `Node::path()` hands out. One style, one
+    // mechanism, which is the thing that stopped the connector row drawing
+    // dots under a control labelled Double (JAN-613).
+    Document cd = Document::blank();
+    cd.pages[0].layers[0].children.clear();
+    Node from = rect(100, 100, 80, 40);
+    from.id = cd.takeId();
+    Node to = rect(500, 100, 80, 40);
+    to.id = cd.takeId();
+    cd.pages[0].layers[0].children << from << to;
+
+    Connector c;
+    c.kind = ConnKind::Straight;
+    c.from = Pin{from.id, 1, QPointF()};
+    c.to = Pin{to.id, 3, QPointF()};
+    c.startCap = Arrow::None;
+    c.endCap = Arrow::None;
+    Doc::Stroke style;
+    style.width = 4;
+    const Node single = Measure::connectorNode(cd, c, style);
+    style.doubleGap = 2;
+    const Node pair = Measure::connectorNode(cd, c, style);
+    QVERIFY(pair.path() != single.path());
+
+    // Measured on the route itself rather than at a guessed midpoint: the spine
+    // runs through those points by construction, so a point halfway along the
+    // longest leg is on the line whatever the ports worked out to be.
+    const QVector<QPointF> legs = Measure::route(cd, single);
+    QVERIFY(legs.size() >= 2);
+    int at = 1;
+    qreal longest = -1;
+    for (int i = 1; i < legs.size(); ++i) {
+        const qreal len = QLineF(legs.at(i - 1), legs.at(i)).length();
+        if (len > longest) {
+            longest = len;
+            at = i;
+        }
+    }
+    QVERIFY2(longest > 40, "the route is too short to measure a gap on");
+    const QPointF on = (legs.at(at - 1) + legs.at(at)) / 2;
+    QVERIFY2(single.path().contains(on), "the single connector is not on its own route");
+    QVERIFY2(!pair.path().contains(on),
+             "the connector's Double has ink down the middle, where the gap should be");
 }
 
 // --------------------------------------------------------- design gallery ---
@@ -13881,11 +14756,23 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     const std::function<void(Editor &)> blended = [&](Editor &e) {
         e.createBlend(b.rectId, b.ellipseId, Doc::Blend());
     };
+    // Five of the replicate rows need a replication to act on, and creating one
+    // leaves it selected — exactly as `blended` above does.
+    const std::function<void(Editor &)> replicated = [&](Editor &e) {
+        e.createReplicate(b.rectId, Doc::Replicate());
+    };
     // Two of the warp rows need a warp to act on, and the perspective is the
     // one with control points in it to move.
     const std::function<void(Editor &)> warped = [&](Editor &e) {
         e.setSelection({b.rectId});
         e.setWarpKind(Doc::Warp::Perspective);
+    };
+    // §7.12's split and its Release both need a shape that was built from more
+    // than one region. The rectangle and the ellipse do not touch, so an Add
+    // leaves exactly that: one node holding two of them.
+    int welded = 0;
+    const std::function<void(Editor &)> weld = [&](Editor &e) {
+        welded = e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).value(0);
     };
 
     const QVector<Census> table = {
@@ -13982,6 +14869,24 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({b.rectId, b.ellipseId});
              e.combineSelection();
          }},
+        // §7.12's Shape Builder. The join takes its operands by id rather than
+        // from the selection, which is what the tool hands it; the other two
+        // then need something built to take apart, and `welded` carries the id
+        // from the setup into the row.
+        {"shapeBuilderJoin", Undoable,
+         [&](Editor &e) {
+             QVERIFY(!e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).isEmpty());
+         }},
+        {"shapeBuilderSplit", Undoable,
+         [&](Editor &e) {
+             QVERIFY(welded);
+             QVERIFY(!e.shapeBuilderSplit(welded, QPointF(60, 70), ShapeBuild::Options())
+                              .isEmpty());
+         },
+         weld},
+        {"releaseShapeBuilder", Undoable, [](Editor &e) { QCOMPARE(e.releaseShapeBuilder(), 2); },
+         weld},
+
         {"createContour", Undoable,
          [](Editor &e) {
              Editor::Contour c;
@@ -14015,6 +14920,29 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({e.selection().value(0), b.pathId});
          }},
         {"releaseBlend", Undoable, [](Editor &e) { QVERIFY(e.releaseBlend() > 0); }, blended},
+
+        // ------------------------------------------------- replications ---
+        // §7.23, and the same five rows a blend has for the same reason: each
+        // one is a field on one node, with the copies generated on the way to
+        // the screen, so the file diff for a 200-column replication is six
+        // numbers.
+        {"createReplicate", Undoable,
+         [&](Editor &e) { QVERIFY(e.createReplicate(b.rectId, Doc::Replicate()) > 0); }},
+        {"setReplicateCounts", Undoable, [](Editor &e) { e.setReplicateCounts(4, 3); },
+         replicated},
+        {"setReplicateSpacing", Undoable, [](Editor &e) { e.setReplicateSpacing(7, 5); },
+         replicated},
+        {"setReplicateAngle", Undoable, [](Editor &e) { e.setReplicateAngle(22); }, replicated},
+        {"setReplicateGroupResult", Undoable,
+         [](Editor &e) { e.setReplicateGroupResult(false); }, replicated},
+        {"releaseReplicate", Undoable, [](Editor &e) { QVERIFY(e.releaseReplicate() > 0); },
+         [&](Editor &e) {
+             // Release needs copies to bake, so this one asks for more than the
+             // 1 × 1 the others are happy with.
+             Doc::Replicate r;
+             r.columns = 3;
+             e.createReplicate(b.rectId, r);
+         }},
 
         // -------------------------------------------------------- warps ---
         // Every one of these is one field on one node, which is why the file
@@ -14353,6 +15281,9 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"setFillGradientAxis", Undoable,
          [](Editor &e) { e.setFillGradientAxis(QPointF(0.1, 0.2), QPointF(0.8, 0.9)); },
          [](Editor &e) { e.setFillGradientKind(Paint::Linear); }},
+        {"setFillPatchCorner", Undoable,
+         [](Editor &e) { e.setFillPatchCorner(1, QPointF(0.25, 0.75)); },
+         [](Editor &e) { e.setFillGradientKind(Paint::FourColour); }},
         {"applyTransparencyRamp", Undoable,
          [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
         {"clearTransparency", Undoable, [](Editor &e) { e.clearTransparency(); },
@@ -14477,6 +15408,10 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"duplicatePage", Undoable, [&](Editor &e) { e.duplicatePage(b.page1); }},
         {"deletePage", Undoable, [&](Editor &e) { e.deletePage(b.page2); }},
         {"movePage", Undoable, [&](Editor &e) { e.movePage(b.page1, 1); }},
+        // Page Manager's two, and the reason they exist rather than a loop over
+        // the three above: one entry for the whole run (FORMATS §14.8).
+        {"insertPages", Undoable, [](Editor &e) { QVERIFY(e.insertPages(1, 4) == 4); }},
+        {"deletePages", Undoable, [](Editor &e) { QVERIFY(e.deletePages(1, 2) > 0); }},
         {"renamePage", Undoable,
          [&](Editor &e) { e.renamePage(b.page1, QStringLiteral("Renamed Page")); }},
         {"setActivePage", DirtyOnly, [](Editor &e) { e.setActivePage(1); }},

@@ -1235,12 +1235,22 @@ tool. Each is at most six controls, because they are additive.
 | **Group** | Enter Group `btn` · Ungroup `btn` · Objects `label` (count) |
 | **Multiple selection** | Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl` |
 | **Blend group** | Blend Steps `spin` · Reverse `btn` · Fit to Curve `btn` · Release `btn` |
-| **Replicate group** | Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn` |
+| **Replicate group** | Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · H Spacing `spin` · V Spacing `spin` · Release `btn` |
 | **Stencil** | Lift Stencil `btn` (g. 138) · Opacity `slide` |
 | **Warped object** | Warp `drop` (None, Instant 3D, Perspective, Envelope) · Envelope `drop` (Envelope, Arch, Arch Down, Bulge, Pinch, Flag, Fisheye) · Rotate `spin`×2 (X, Y) · Distance `spin` (1.0…50.0 box widths) · Convert Warp to Curves `btn` |
 | **Export overlay** | Export Name `text` (g. 166) · Export `btn` · Make Bitmap Fill `btn` · Make Vector Fill `btn` |
 | **Dimension line** | the §7.25 row, minus the sub-tool group |
 | **Curve / shape** | Close Curve `btn` · Convert to Curves `btn` · Create Contour `btn` · Join `split` (Add, Subtract, Intersect, Exclude, Divide) |
+
+The **Replicate group** row writes its two spacing fields out as `H Spacing`
+and `V Spacing` rather than as one `Spacing ×2`, which is the only place this
+table spells a pair apart. Two reasons, and both are about the row being
+suppressible: an overlay is only appended when its controls are *not* already
+on screen — §7.23's own row carries all six under the Replicate tool, exactly
+as §7.21's carries the Blend group's four — and a `×2` with no member names in
+the parentheses generates two fields that cannot be told apart by label, so the
+second would be a control nothing could reach. The names are §7.23's, so the
+subset relation the suppression rests on holds by construction.
 
 ---
 
@@ -1268,9 +1278,12 @@ for the same selection**, because it is a shortcut, not the only path. Group,
 Ungroup and Enter Group are in Arrange; Lift Stencil, Release and Spacing are
 in their own §8 overlays.
 
-One is not, and it is named here rather than left as a rule quietly broken:
-**Replicate** appears on the bar and nowhere else, because it belongs to the
-Replicate tool, which is not in — so the second path is owed when it lands.
+That rule now holds for every button on the bar, and the last one to owe it was
+**Replicate**: it belonged to the Replicate tool, which was not in, so the bar
+was the only place it existed. §7.23's row landed with it and its Mode radio is
+the second path — for **Spacing** as well, which is the same control's other
+member. A radio member is a thing you press, so it counts; the test that keeps
+this honest reads the member values as well as the control labels.
 
 **Make Bitmap Fill** and **Make Vector Fill** were on that list until the
 Export Overlay became selectable: they are now also on §8's Export overlay row
@@ -1364,6 +1377,8 @@ strip above it, which is the part of a collapsed group that stays on screen
 
 Automatic gradients (Linear, Radial, Elliptical, Conical) track the object's
 current colour (g. 103) and are the first four cells of the Gradient category.
+The other four of g. 102's list — Square, Three Colour, Four Colour and Mesh —
+track it the same way and are the four cells after them.
 
 #### Line — group 1, 196px
 
@@ -1844,7 +1859,7 @@ OK/Cancel footer.
 | Studio | Entry | Key controls |
 | --- | --- | --- |
 | **Cutout** | picture context toolbar (g. 115) | Output Type `drop` (alpha-edged / vector-cropped) · Keep Brush · Discard Brush · Brush Size `slide` · Grow Tolerance `slide` · Feather `slide` · Erase · Restore · Preview · Reset · Undo (g. 117) |
-| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · the clone brush's own Brush Size `slide`, Opacity `slide`, Undo Dab and Clear Clone · Images strip (g. 118) |
+| **Photo Filters** | picture context toolbar (g. 118) | filter tabs (Favourites / Adjustments / Effects) · filter thumbnails · Trial Zone · Commit · the filter stack with per-filter enable/reset/delete · retouch tools: red-eye, spot repair, clone (g. 121) · the retouch group's shared Brush Size `slide`, Opacity `slide`, Undo Dab and Clear Retouch · Images strip (g. 118) |
 | **AutoTrace** | picture context toolbar (g. 123) | profile (B/W, Logo, Photo) · per-profile sliders · colour palette (Logo) · preview (Photo) · Trace · Adjust ▸ Merge/Fill/Node · Accept |
 | **Print/PDF Preview** | File menu (g. 156) | Printer toolbar (printer `drop`, Print, Publish PDF) · Margins toolbar · Imposition toolbar with Imposition Mode `drop` · page marks toggles · page navigation · Close Preview |
 

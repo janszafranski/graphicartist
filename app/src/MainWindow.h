@@ -189,6 +189,11 @@ public:
     bool openFrameProperties();
     bool openSlideProperties();
 
+    /** The Pages panel's `Page Manager…`: the bulk insert/delete dialog
+     *  (FORMATS §14.8). Runs through studioRunner like every other modal, so a
+     *  test can drive it. False when it was cancelled or had nothing to do. */
+    bool openPageManager();
+
     /** File ▸ Export ▸ Animated GIF… / Image Sequence… / Sprite Sheet…. Each
      *  takes the path and renders the document's own frames; @a scale is 1 for
      *  the page at 96dpi. */
@@ -691,6 +696,13 @@ private:
      *  from the selection, which no other row does. */
     void wireTextRow(const QString &rowTool);
     void syncTextRow();
+    /** §7.28 #7's menu, filled from the features the font under the caret
+     *  **actually offers** — which is a property of that font, so the menu is
+     *  built when it opens and not when the row is. */
+    void rebuildOpenTypeMenu(QMenu *menu);
+    /** Turn one OpenType feature on or off over the caret's run, the selection,
+     *  or the style the next text object will take. */
+    void setOpenTypeFeature(const QString &tag, bool on);
     /** §7.31's row. Kept apart from wireContextToolbar() for the same reason
      *  the text rows are: its three Parameter sliders are retargeted from the
      *  chosen effect's schema every time the selection or the choice changes,
@@ -727,11 +739,24 @@ private:
     void wireConnectorRow(const QString &rowTool);
     void syncConnectorRow();
 
+    /** §7.12's row. Its own function for the reason the Flood row has one:
+     *  three of its eight labels — Mode, Result, Fill — are labels another row
+     *  carries, and all three mean something else over there. Scoping by row is
+     *  what keeps them apart. */
+    void wireShapeBuilderRow(const QString &rowTool);
+    void syncShapeBuilderRow();
+
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen
      *  whenever a blend is selected, whatever tool that is. */
     void wireBlendRow();
     void syncBlendRow();
+    /** §7.23's Replicate row, and §8's Replicate group overlay — one function
+     *  for both, because the overlay is a label-subset of the row and the two
+     *  must not grow two implementations. */
+    void wireReplicateRow();
+    void syncReplicateRow();
+
     void warpSelection(Doc::Warp::Kind kind);
     void wireWarpRow();
     void syncWarpRow();

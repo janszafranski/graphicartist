@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Effects.h"
+#include "OpenType.h"
 #include "Warp.h"
 #include "geom/Geom.h"
 
@@ -281,7 +282,27 @@ struct Paint
     // Bitmap and Plasma sit below Linear for exactly that reason — they are
     // fills, not ramps. A plasma uses `stops` all the same, which is why
     // isGradient() has to be the position in this list and not "has stops".
-    enum Kind { None, Solid, Pattern, Bitmap, Plasma, Linear, Radial, Elliptical, Conical };
+    //
+    // The four after Conical are the rest of g. 102's list, and they arrived
+    // last because they are the ones Qt has no gradient for: Square is a ramp
+    // with a square iso-contour, and the three patch kinds interpolate across a
+    // 2D fill path rather than along a 1D axis (FORMATS §13.16). Appending them
+    // is what keeps isGradient() a comparison.
+    enum Kind {
+        None,
+        Solid,
+        Pattern,
+        Bitmap,
+        Plasma,
+        Linear,
+        Radial,
+        Elliptical,
+        Conical,
+        Square,
+        ThreeColour,
+        FourColour,
+        Mesh
+    };
 
     Kind kind = Solid;
     QColor colour = QColor(0x3f, 0x8e, 0xf0); // Solid
@@ -300,13 +321,52 @@ struct Paint
     //   Radial      from is the centre; |to − from| the radius, circular.
     //   Elliptical  from is the centre; to the corner of the bounding ellipse.
     //   Conical     from is the centre; to sets the start angle.
+    //   Square      from is the centre; |to − from| the half-side, and the
+    //               handle's angle turns the square with it.
+    //
+    // The three patch kinds read neither: their fill path is `corners` below.
     QPointF from = QPointF(0, 0.5);
     QPointF to = QPointF(1, 0.5);
+
+    /** The 2D fill path of ThreeColour, FourColour and Mesh, in the same
+     *  bounding-box units as `from` and `to` — three corners, four, or a patch
+     *  of any number from three up. Corner `i` takes its colour from the ramp
+     *  sampled at `i / (n - 1)`, so `stops` stays the one colour list every
+     *  panel, writer and reader already edits (FORMATS §13.16). Empty for other
+     *  kind, and a patch that arrives with fewer than three degrades to the
+     *  solid it carries, the way a one-stop gradient does. */
+    QVector<QPointF> corners;
 
     bool isGradient() const { return kind >= Linear; }
     bool isPattern() const { return kind == Pattern; }
     bool isBitmap() const { return kind == Bitmap; }
     bool isPlasma() const { return kind == Plasma; }
+
+    /** The ramp kinds whose `from` is a *centre* rather than the start of the
+     *  axis — which is what decides whether an axis already dragged still means
+     *  the same thing after a change of kind. */
+    bool isCentred() const
+    {
+        return kind == Radial || kind == Elliptical || kind == Conical || kind == Square;
+    }
+
+    /** The three kinds whose fill path is `corners`: g. 102's three- and
+     *  four-colour fills and g. 92's mesh. */
+    bool isPatch() const { return kind == ThreeColour || kind == FourColour || kind == Mesh; }
+
+    /** The gradients `brush()` has to **render** rather than hand to Qt, because
+     *  Qt's three gradients cannot express them. They therefore read
+     *  `pixelsPerUnit` where every other ramp is resolution-free, and the
+     *  printer counts them with the pixel fills (FORMATS §13.16). */
+    bool isSampled() const { return kind == Square || isPatch(); }
+
+    /** How many corners @a k's default fill path has — three for a triangle,
+     *  four for a quad, and eight for a mesh (the box's corners and its edge
+     *  midpoints). Zero for everything that is not a patch. */
+    static int defaultCornerCount(Kind k);
+
+    /** @a k's default fill path, in bounding-box units. */
+    static QVector<QPointF> defaultCorners(Kind k);
 
     /** The three fills that are neither a flat colour nor a ramp, and the set
      *  §7.14 #8's Scale applies to. #10's Rotation is the first two of them —
@@ -336,8 +396,14 @@ struct Paint
      *  same shape `gradient()` builds, because a plasma's colours *are* stops. */
     static Paint plasma(const Doc::Plasma &field, const QColor &a, const QColor &b);
 
-    /** A two-stop gradient of @a kind between @a a and @a b, with the axis the
-     *  spec's automatic gradients use for that kind. */
+    /** The colour the ramp shows at @a t in 0–1 — the one place the stop list
+     *  is interpolated, so a patch corner and a rendered pixel cannot disagree
+     *  about what the ramp says. */
+    Stop rampAt(qreal t) const;
+
+    /** A gradient of @a kind between @a a and @a b, with the axis — or the fill
+     *  path — the spec's automatic gradients use for that kind. Two stops for a
+     *  ramp; one per corner for a patch, spread evenly between @a a and @a b. */
     static Paint gradient(Kind kind, const QColor &a, const QColor &b);
 
     /** The spec's "automatic gradients track the object's current colour"
@@ -383,8 +449,9 @@ struct Paint
      *  the page thumbnails cannot disagree about what a gradient looks like.
      *
      *  @a pixelsPerUnit is how many device pixels one document unit is about to
-     *  become, and a pattern and a plasma read it — a gradient is
-     *  resolution-free, and a bitmap has a resolution of its own that the
+     *  become, and a pattern, a plasma and the four `isSampled()` ramps read it
+     *  — Qt's own three gradients are resolution-free, and a bitmap has a
+     *  resolution of its own that the
      *  painter's matrix scales. The renderer takes it off the painter's own
      *  matrix, so a tile is as crisp at 800% as at 100% and no coarser than it
      *  has to be at 25%. The default of 1 is right for everything that paints a
@@ -397,6 +464,15 @@ struct Paint
      *  not understand the kind would show too. */
     QBrush brush(const QRectF &bounds, qreal pixelsPerUnit = 1.0,
                  const Document *d = nullptr) const;
+
+    /** The pixels `brush()` paints an `isSampled()` kind from, over @a bounds at
+     *  @a pixelsPerUnit. A null image for every other kind.
+     *
+     *  Public for one caller: SVG has no element for any of these four, so the
+     *  writer puts the same raster in a `<pattern>` over the object's own box
+     *  and says so — the answer §13.14 already settled for the plasma — and it
+     *  has to be *these* pixels and not a second opinion about them. */
+    QImage sampled(const QRectF &bounds, qreal pixelsPerUnit = 1.0) const;
 };
 
 QString paintKindName(Paint::Kind k);
@@ -495,6 +571,22 @@ struct Stroke
      *  (FORMATS §30.10). */
     BrushRepeat brushRepeat = BrushRepeat::Stretch;
 
+    /** §10.3's **Double** line style: the clear gap between the two parallel
+     *  strokes, in multiples of the width, or 0 for a single one
+     *  (FORMATS §30.11).
+     *
+     *  A length and not a flag, because the gap *is* the guide's "double line
+     *  options" (g. 99) — and in multiples of the width for the same reason
+     *  `dash` is, so a double hairline and a double 12pt rule read as the same
+     *  style rather than as one pair touching and one pair far apart.
+     *
+     *  Exclusive with `dash`: two parallel dashed strokes whose dashes do not
+     *  line up is not a line style anything in the panel could explain, and the
+     *  Line Style radio is a choice between seven in any case. The setters
+     *  clear the other, and the geometry ignores `dash` if a file arrives with
+     *  both. */
+    qreal doubleGap = 0;
+
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
 };
@@ -549,6 +641,12 @@ struct CharFmt
 
     /** §7.28 #9, in thousandths of an em so the value survives a size change. */
     qreal tracking = 0;
+
+    /** §7.28 #7 — the OpenType features this run asks the font for, as
+     *  four-character tags. Starts as the set a font applies unasked
+     *  (`OpenType::byDefault()`), so dropping a tag from it is how "no
+     *  ligatures here" is said; see doc/OpenType.h. */
+    QStringList features = OpenType::byDefault();
 
     bool operator==(const CharFmt &o) const;
     bool operator!=(const CharFmt &o) const { return !(*this == o); }
@@ -757,6 +855,37 @@ struct CloneDab
     bool operator!=(const CloneDab &o) const { return !(*this == o); }
 };
 
+/** One dab of g. 121's other two retouch tools, in source-image pixels.
+ *
+ *  Stored rather than painted, on exactly the terms `CloneDab` above is, and
+ *  for the same reason: retouching is the one thing in section G that would
+ *  normally have to edit pixels, and it does not here. A dab is a kind, a
+ *  point, a radius and a strength — nothing else about either tool is an
+ *  instruction, so nothing else is kept.
+ *
+ *  One record for both tools and not two, because they differ in what they do
+ *  to the pixels under them and in nothing else. Two structs would have been
+ *  two file formats, two replay loops and two ways to drop a dab. */
+struct RetouchDab
+{
+    /** `RedEye` pulls a dominant red channel down to the green/blue average;
+     *  `SpotRepair` fills the disc from the ring just outside it. FORMATS
+     *  §16.5 has both, with the reason each is the right shape for its tool. */
+    enum Kind { RedEye, SpotRepair };
+    Kind kind = RedEye;
+    QPointF at;
+    qreal radius = 12;
+    /** How much of the correction lands, 0–1 — the studio's Opacity slider,
+     *  which all three retouch tools share. */
+    qreal strength = 1.0;
+
+    bool operator==(const RetouchDab &o) const;
+    bool operator!=(const RetouchDab &o) const { return !(*this == o); }
+};
+
+QString retouchKindName(RetouchDab::Kind k);
+bool retouchKindFromName(const QString &name, RetouchDab::Kind *out);
+
 /** A placed raster image. The node's `w` × `h` is the frame it occupies on the
  *  page, exactly as for a rect, so every transform, alignment and placement
  *  operation in the application already works on one. */
@@ -794,6 +923,11 @@ struct Picture
      *  source: a dab names a pixel of the photograph, and cropping must not
      *  move what it names. */
     QVector<CloneDab> clone;
+
+    /** g. 121's Red-eye and Spot-repair dabs, over the source and replayed
+     *  immediately after the clone dabs — same place in the pipeline, same
+     *  reason it is a list and not pixels. */
+    QVector<RetouchDab> retouch;
 
     QVector<Filter> filters;
 
@@ -896,6 +1030,55 @@ struct Blend
 
 QString blendSpaceName(Blend::Space s);
 bool blendSpaceFromName(const QString &name, Blend::Space *out);
+
+/** §7.23's replicate group (g. 71–72), as a field on a group holding the one
+ *  object being repeated.
+ *
+ *  The copies are **generated on the way to the screen and never stored**, for
+ *  the reason written out on `Blend` above: the guide's whole claim for this
+ *  tool is that you can "at any time, return to the replicated objects to add
+ *  or remove copies", which a one-off duplicate cannot do. Changing the column
+ *  count is then an edit to one integer, the original stays the object you can
+ *  still restyle and reshape, and every copy follows it. Release is what bakes
+ *  them, and it is the only thing that does.
+ *
+ *  The copies are **translations of the original and nothing else**. The guide
+ *  gives this tool one direction control — "rotate the boundary box to set the
+ *  direction in which duplicates of your selection will be made" — so `angle`
+ *  turns the *lattice*, not the copies on it; g. 71's flag of upright stars is
+ *  what that looks like. Anything that also turned each copy would be the Clone
+ *  Selection tool of §7.24, which has its own Rotate per copy and is a
+ *  different feature on the same flyout. */
+struct Replicate
+{
+    /** Whether this group is a replication. False on every ordinary group,
+     *  which is what keeps the field free in the file and in `operator==`. */
+    bool on = false;
+
+    int columns = 1; // §7.23 #2's 1–200, the original's own column included
+    int rows = 1;    // #3, likewise
+
+    /** #4 and #5, in document pixels and never negative: the gap *between*
+     *  neighbours, which is what the guide's "controllable inter-object
+     *  spacing" says and is why 0 abuts the copies edge to edge rather than
+     *  stacking them on top of each other. The pitch is therefore the
+     *  original's own width or height plus this. */
+    qreal hSpacing = 0;
+    qreal vSpacing = 0;
+
+    /** #6, in degrees: the direction the copies run in. */
+    qreal angle = 0;
+
+    /** #7 Group result. Read by Release and by nothing else, because until
+     *  Release there is nothing to group or not group — the copies are
+     *  generated and the original is already inside a group. On, Release leaves
+     *  one group holding the original and its copies; off, it scatters them
+     *  into the layer the group was in. */
+    bool group = true;
+
+    bool operator==(const Replicate &o) const;
+    bool operator!=(const Replicate &o) const { return !(*this == o); }
+};
 
 /** §H's stencil (g. 136), as a field on a path node.
  *
@@ -1299,6 +1482,11 @@ struct Node
      *  node type, and on a group that does not hold exactly two children. */
     Blend blend;
 
+    /** §7.23's replication, when this group is one (g. 71). Ignored on every
+     *  other node type, and on a group that does not hold exactly the one
+     *  object being repeated. */
+    Replicate replicate;
+
     /** §H's stencil, when this path is one (g. 136). Ignored on every other
      *  node type. */
     Stencil stencil;
@@ -1364,6 +1552,16 @@ struct Node
      *  switched on, with exactly the two objects a blend is between. */
     bool isBlend() const;
 
+    /** True when this node is a replication the generator can actually run: a
+     *  group, switched on, holding exactly the one object being repeated.
+     *
+     *  One child and not several for the reason the guide gives in step 1 —
+     *  "remember to size the object to be replicated", and, for the spacing
+     *  mode, "ensure that the replicated objects are selected and grouped".
+     *  Several objects are grouped first and the group is what repeats, which
+     *  is one rule rather than two and makes the cell a box somebody can see. */
+    bool isReplicate() const;
+
     /** True when this node is a stencil: a path, switched on, with a card and
      *  at least one opening cut in it. */
     bool isStencil() const;
@@ -1386,6 +1584,26 @@ struct Node
  *  are not in the document, cannot be selected and are never written to a
  *  file. Release is the one operation that turns them into real objects. */
 QVector<Node> blendSteps(const Node &group);
+
+/** §7.23's generated copies, back to front, in the group's own local space —
+ *  the original's own cell excluded, since the original is a real child.
+ *
+ *  Declared here and defined in Replicate.cpp for the reason `blendSteps` is,
+ *  and the nodes come back on the same terms: id 0, locked, not in the document
+ *  and never written to a file. Empty for anything that is not a replication. */
+QVector<Node> replicateCopies(const Node &group);
+
+/** The box every copy of @a group lies in, in the group's own local space, or a
+ *  null rectangle when it is not a replication.
+ *
+ *  Separate from `replicateCopies` and **not** written in terms of it, which is
+ *  the one place this feature cannot copy `Blend`: `localBounds()` is asked for
+ *  on every hit-test, every marquee and every paint, and §7.23 allows 200
+ *  columns by 200 rows. Generating 40 000 nodes to measure a rectangle would
+ *  make bounds the most expensive call in the application. Every copy is a
+ *  translation of one box by a lattice offset, so the four corner cells bound
+ *  all of them exactly — see FORMATS §41.2. */
+QRectF replicateBox(const Node &group);
 
 /** One entry of the Gallery panel's grid — FORMATS §36.
  *

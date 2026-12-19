@@ -240,6 +240,16 @@ QJsonObject paintJson(const Paint &p)
     o.insert(QStringLiteral("stops"), stops);
     o.insert(QStringLiteral("from"), QJsonArray{p.from.x(), p.from.y()});
     o.insert(QStringLiteral("to"), QJsonArray{p.to.x(), p.to.y()});
+    // §13.16's three patch kinds, whose fill path is a list of corners and not
+    // an axis. Written only when there is one, so nothing else in the format
+    // gains a field — and the axis above still goes out, unread, for the same
+    // two-pairs-of-numbers-to-save-a-branch reason a plasma's does.
+    if (!p.corners.isEmpty()) {
+        QJsonArray corners;
+        for (const QPointF &c : p.corners)
+            corners.append(QJsonArray{c.x(), c.y()});
+        o.insert(QStringLiteral("corners"), corners);
+    }
     return o;
 }
 
@@ -312,6 +322,17 @@ Paint paintFrom(const QJsonObject &o, const Paint &fallback)
     }
     p.from = pointFrom(o.value(QStringLiteral("from")), p.from);
     p.to = pointFrom(o.value(QStringLiteral("to")), p.to);
+    for (const QJsonValue &v : o.value(QStringLiteral("corners")).toArray())
+        p.corners.push_back(pointFrom(v, QPointF()));
+    if (p.isPatch() && p.corners.size() < 3) {
+        // Two corners are not a fill path. §4's rule again: degrade to the solid
+        // the paint already carries rather than inventing a third corner, which
+        // is also what a patch written by a build that only knew about `from`
+        // and `to` would arrive as.
+        p.kind = Paint::Solid;
+        p.stops.clear();
+        p.corners.clear();
+    }
     return p;
 }
 
@@ -390,6 +411,12 @@ QJsonObject strokeJson(const Stroke &s)
     // *this* stroke's length and not about the brush (FORMATS §30.10).
     if (s.brushRepeat != Doc::BrushRepeat::Stretch)
         o.insert(QStringLiteral("brushRepeat"), Doc::brushRepeatName(s.brushRepeat));
+    // §10.3's Double, as the gap between the pair in multiples of the width —
+    // a number and not a preset name, for the same reason `dash` is a pattern
+    // and not one: a build whose options table has changed still draws the gap
+    // the drawing was made with (FORMATS §30.11).
+    if (s.doubleGap > 0)
+        o.insert(QStringLiteral("doubleGap"), s.doubleGap);
     return o;
 }
 
@@ -418,6 +445,7 @@ Stroke strokeFrom(const QJsonObject &o)
     // the file (§4) — the same terms as the nib, the arrowhead and the
     // alignment above.
     Doc::brushRepeatFromName(o.value(QStringLiteral("brushRepeat")).toString(), &s.brushRepeat);
+    s.doubleGap = qMax(0.0, o.value(QStringLiteral("doubleGap")).toDouble(0.0));
     return s;
 }
 
@@ -510,6 +538,12 @@ QJsonObject charFmtJson(const CharFmt &f)
         o.insert(QStringLiteral("script"), scriptName(f.script));
     if (!qFuzzyIsNull(f.tracking))
         o.insert(QStringLiteral("tracking"), f.tracking);
+    // §7.28 #7. Written only when the run asks for something other than what a
+    // font does unasked — so the common case costs no bytes, and a file from
+    // before this existed reads back as that same default rather than as "no
+    // features at all", which would turn every ligature off on reopening.
+    if (f.features != OpenType::byDefault())
+        o.insert(QStringLiteral("features"), QJsonArray::fromStringList(f.features));
     return o;
 }
 
@@ -523,6 +557,19 @@ CharFmt charFmtFrom(const QJsonObject &o)
     underlineFromName(o.value(QStringLiteral("underline")).toString(), &f.underline);
     scriptFromName(o.value(QStringLiteral("script")).toString(), &f.script);
     f.tracking = o.value(QStringLiteral("tracking")).toDouble(0);
+    if (o.contains(QStringLiteral("features"))) {
+        // Only tags this build knows, and in the table's order: a list written
+        // by a later version comes back as the features this one can actually
+        // ask a font for, rather than as tags nothing would ever apply.
+        QStringList asked;
+        for (const QJsonValue &v : o.value(QStringLiteral("features")).toArray())
+            asked << v.toString();
+        f.features.clear();
+        for (const OpenType::Feature &one : OpenType::features()) {
+            if (asked.contains(one.tag))
+                f.features << one.tag;
+        }
+    }
     return f;
 }
 
@@ -712,6 +759,16 @@ QJsonObject pictureJson(const Picture &p)
         }
         o.insert(QStringLiteral("clone"), dabs);
     }
+    // The same shape with a name in front: which of the two tools laid a retouch
+    // dab down is the one thing about it that is not a number (FORMATS §16.5).
+    if (!p.retouch.isEmpty()) {
+        QJsonArray dabs;
+        for (const RetouchDab &t : p.retouch) {
+            dabs.append(QJsonArray{Doc::retouchKindName(t.kind), t.at.x(), t.at.y(), t.radius,
+                                   t.strength});
+        }
+        o.insert(QStringLiteral("retouch"), dabs);
+    }
     if (!p.filters.isEmpty()) {
         QJsonArray fs;
         for (const Filter &f : p.filters)
@@ -747,6 +804,22 @@ Picture pictureFrom(const QJsonObject &o)
         c.radius = qMax(0.5, a.at(4).toDouble(1));
         c.opacity = qBound(0.0, a.at(5).toDouble(1), 1.0);
         p.clone.push_back(c);
+    }
+    for (const QJsonValue &v : o.value(QStringLiteral("retouch")).toArray()) {
+        const QJsonArray a = v.toArray();
+        if (a.size() != 5)
+            continue; // dropped, not guessed at — the same rule as a clone dab
+        RetouchDab t;
+        // A kind that is neither of the two is dropped for the reason a dab
+        // that is four numbers is: a retouch nobody can name is a retouch
+        // nothing can replay, and guessing would put the wrong tool's edit on
+        // somebody's photograph.
+        if (!Doc::retouchKindFromName(a.at(0).toString(), &t.kind))
+            continue;
+        t.at = QPointF(a.at(1).toDouble(), a.at(2).toDouble());
+        t.radius = qMax(0.5, a.at(3).toDouble(12));
+        t.strength = qBound(0.0, a.at(4).toDouble(1), 1.0);
+        p.retouch.push_back(t);
     }
     for (const QJsonValue &v : o.value(QStringLiteral("filters")).toArray())
         p.filters.push_back(filterFrom(v.toObject()));
@@ -1095,6 +1168,18 @@ QJsonObject nodeJson(const Node &n)
                 b.insert(QStringLiteral("path"), cmdsJson(n.blend.path));
             o.insert(QStringLiteral("blend"), b);
         }
+        // §7.23, on the same terms: only written when the group is a
+        // replication, so every ordinary group and every blend writes exactly
+        // the bytes it did before (FORMATS §41.5).
+        if (n.replicate.on) {
+            o.insert(QStringLiteral("replicate"),
+                     QJsonObject{{QStringLiteral("columns"), n.replicate.columns},
+                                 {QStringLiteral("rows"), n.replicate.rows},
+                                 {QStringLiteral("hSpacing"), n.replicate.hSpacing},
+                                 {QStringLiteral("vSpacing"), n.replicate.vSpacing},
+                                 {QStringLiteral("angle"), n.replicate.angle},
+                                 {QStringLiteral("group"), n.replicate.group}});
+        }
         break;
     case NodeType::Dimension:
         // The record, and **not** the outline. `commands` is derived from these
@@ -1277,6 +1362,21 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
             if (n.children.size() != 2 && warnings) {
                 warnings->append(QStringLiteral("a blend with %1 object(s) rather than two opened "
                                                 "as an ordinary group")
+                                         .arg(n.children.size()));
+            }
+        }
+        if (o.contains(QStringLiteral("replicate"))) {
+            const QJsonObject r = o.value(QStringLiteral("replicate")).toObject();
+            n.replicate.on = true;
+            n.replicate.columns = qBound(1, r.value(QStringLiteral("columns")).toInt(1), 200);
+            n.replicate.rows = qBound(1, r.value(QStringLiteral("rows")).toInt(1), 200);
+            n.replicate.hSpacing = qMax(0.0, r.value(QStringLiteral("hSpacing")).toDouble());
+            n.replicate.vSpacing = qMax(0.0, r.value(QStringLiteral("vSpacing")).toDouble());
+            n.replicate.angle = qBound(-180.0, r.value(QStringLiteral("angle")).toDouble(), 180.0);
+            n.replicate.group = r.value(QStringLiteral("group")).toBool(true);
+            if (n.children.size() != 1 && warnings) {
+                warnings->append(QStringLiteral("a replication of %1 object(s) rather than one "
+                                                "opened as an ordinary group")
                                          .arg(n.children.size()));
             }
         }

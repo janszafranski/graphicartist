@@ -3,6 +3,7 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Editor.h"
+#include "doc/ShapeBuild.h"
 #include "render/Flood.h"
 #include "render/Handles.h"
 #include "render/Snapping.h"
@@ -192,6 +193,11 @@ public:
      *  the same reason `onHint` is one — the test sets it to count the asks. */
     std::function<void()> onExportOverlay;
 
+    /** §7.23 #1's Mode, changed from the object bar rather than from the row:
+     *  the two rows that show it have to follow, and the canvas does not know
+     *  where they are. Same arrangement as onExportOverlay above. */
+    std::function<void()> onReplicateModeChanged;
+
     /** Where a guide dragged to @a docPt should actually land, on its own axis
      *  only — a vertical guide has no y to catch on. One definition, because
      *  the window asks it for a guide coming off a ruler and the canvas asks
@@ -264,8 +270,15 @@ public:
     int gradientTarget() const;
 
     /** The axis's two ends in widget coordinates, for the handles and for the
-     *  test. Returns false when there is no gradient to show. */
+     *  test. Returns false when there is no gradient to show — and for the three
+     *  patch kinds, which have a fill *path* and no axis: those answer
+     *  `gradientCorners` instead. */
     bool gradientHandles(QPointF *from, QPointF *to) const;
+
+    /** A patch fill's corners in widget coordinates, in the order the paint
+     *  carries them, so handle *i* is stop *i*'s colour. Empty for every other
+     *  kind (FORMATS §13.16). */
+    QVector<QPointF> gradientCorners() const;
 
     /** The style new shapes are created with, and what the Fill tool applies. */
     Doc::Paint fillPaint() const { return m_fill; }
@@ -508,6 +521,34 @@ public:
     void setBlendSettings(const Doc::Blend &b) { m_blend = b; }
     Doc::Blend blendSettings() const { return m_blend; }
 
+    // ------------------------------------------------- the shape builder ---
+
+    /** §7.12's settings, held the way the Flood tool's and §B's are: they decide
+     *  what the *next* gesture will make, and what it makes is an ordinary
+     *  object from the moment it exists.
+     *
+     *  #6's Line Colour and #7's Fill are not set through here — they are the
+     *  canvas's own current defaults, and are copied into the options when a
+     *  gesture runs so that "Current defaults" means the swatches as they are
+     *  now rather than as they were when the row was built. */
+    void setShapeBuilderOptions(const ShapeBuild::Options &o) { m_shapeBuild = o; }
+    ShapeBuild::Options shapeBuilderOptions() const { return m_shapeBuild; }
+
+    // ----------------------------------------------------- the replicate ---
+
+    /** §7.23's settings, as the Replicate tool's defaults, on exactly the
+     *  division `setBlendSettings` above describes. */
+    void setReplicateSettings(const Doc::Replicate &r) { m_replicate = r; }
+    Doc::Replicate replicateSettings() const { return m_replicate; }
+
+    /** §7.23 #1's Mode, which is tool state and not document state: g. 72 is
+     *  explicit that one replication is dragged in both modes, so the mode
+     *  cannot live on the group. True is Spacing, false is Replicate — and it
+     *  starts false, because "when you select the Replicate tool, it is always
+     *  started in Replicate mode". */
+    void setReplicateSpacingMode(bool on) { m_replicateSpacing = on; }
+    bool replicateSpacingMode() const { return m_replicateSpacing; }
+
     // ---------------------------------------------------- node operations ---
     // The Node tool's context toolbar (§7.2) and the tests drive these. They
     // all act on the selected nodes of the first selected path, and they all go
@@ -593,7 +634,8 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector
+        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector,
+        ShapeBuilder, Replicate
     };
     enum class Drag {
         None,
@@ -614,10 +656,17 @@ private:
         PenHandle,
         GradientFrom,
         GradientTo,
+        /** §13.16: one corner of a three-colour, four-colour or mesh fill's own
+         *  path. `m_gradientCorner` says which. */
+        GradientCorner,
         TextSelect,
         /** §7.21's drag: from the object under the press to the object under
          *  the release, drawing a dashed line as it goes (g. 135). */
         BlendTo,
+        /** §7.12's drag: structurally BlendTo, and the dashed line it draws is
+         *  the same line. What is at the far end differs — a blend keeps both
+         *  objects and puts a group round them, a weld consumes them. */
+        ShapeBuildTo,
         /** §H: one control point of a perspective quad or an envelope net. */
         WarpPoint,
         /** §H: Instant 3D's centre grip — sideways swings the object, up and
@@ -638,9 +687,20 @@ private:
         /** §7.26: from the connection point under the press to the one under
          *  the release. Structurally §7.21's BlendTo, and deliberately so —
          *  "drag from one object to another" is one gesture with two readings. */
-        ConnectorTo
+        ConnectorTo,
+        /** §7.23: g. 71 step 4's "drag a corner handle on the boundary box".
+         *  The box runs from the replicated object's top-left corner to the
+         *  pointer, and which of the two things it means — how many copies, or
+         *  how far apart — is the tool's mode and not the gesture. */
+        ReplicateBoundary
     };
 
+
+    /** §7.12 #1 with `Alt` applied (g. 76). Read at the moment a gesture
+     *  commits rather than when it started, so letting go of Alt part way
+     *  through a drag changes what the release will do — which is what
+     *  "inverts" means for a modifier that is not latched. */
+    ShapeBuild::Mode effectiveShapeBuildMode(Qt::KeyboardModifiers mods) const;
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
     QPointF screenAt(QPointF doc) const { return m_vp.docToScreen(doc); }
@@ -825,6 +885,16 @@ private:
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
     Flood::Options m_flood;  // the Flood tool's settings; see setFloodOptions
     int m_blendFrom = 0;     // the object a blend drag started on
+    // §7.23. The settings are the next replication's; the mode is the tool's
+    // and belongs to neither (see setReplicateSpacingMode).
+    Doc::Replicate m_replicate;
+    bool m_replicateSpacing = false;
+    int m_replicateOn = 0;   // the object or group a boundary drag is reshaping
+
+    // §7.12. Two fields, for the same reason the blend has two: the settings
+    // outlive the gesture, the object the press landed on does not.
+    ShapeBuild::Options m_shapeBuild;
+    int m_shapeBuildFrom = 0;
 
     // §B. The two records hold everything but the pins; the gesture holds those.
     Doc::Dimension m_dimOptions;
@@ -848,6 +918,7 @@ private:
     bool m_handleIsOut = false;
     Curve::Kind m_handleKind = Curve::Kind::Sharp;
     QVector<QPointF> m_dragAnchors; // anchor positions at pointer-down
+    int m_gradientCorner = -1;      // which patch corner Drag::GradientCorner moves
     QPointF m_panOrigin;
     bool m_spaceDown = false;
 

@@ -6,6 +6,7 @@
 #include "doc/Brushes.h"
 #include "doc/Gallery.h"
 #include "doc/Measure.h"
+#include "doc/Replicate.h"
 #include "doc/Shapes.h"
 #include "doc/Textures.h"
 #include "doc/TextLayout.h"
@@ -429,6 +430,8 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("crop"), Mode::Crop},
         {QStringLiteral("presentation-camera"), Mode::Camera},
         {QStringLiteral("blend"), Mode::Blend},
+        {QStringLiteral("shape-builder"), Mode::ShapeBuilder},
+        {QStringLiteral("replicate"), Mode::Replicate},
         {QStringLiteral("dimension"), Mode::Dimension},
         {QStringLiteral("connector"), Mode::Connector},
     };
@@ -463,8 +466,10 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Crop:
     case Mode::Camera:
     case Mode::Blend:
+    case Mode::ShapeBuilder:
     case Mode::Dimension:
     case Mode::Connector:
+    case Mode::Replicate:
         setCursor(Qt::CrossCursor);
         break;
     case Mode::Text:
@@ -498,6 +503,16 @@ void CanvasView::setStrokeStyle(const Stroke &s)
 void CanvasView::setBrush(const QString &name)
 {
     m_brush = name;
+}
+
+// ----------------------------------------- the Shape Builder (§7.12) ---
+
+ShapeBuild::Mode CanvasView::effectiveShapeBuildMode(Qt::KeyboardModifiers mods) const
+{
+    if (!(mods & Qt::AltModifier))
+        return m_shapeBuild.mode;
+    return m_shapeBuild.mode == ShapeBuild::Mode::Add ? ShapeBuild::Mode::Subtract
+                                                      : ShapeBuild::Mode::Add;
 }
 
 QString CanvasView::brushName() const
@@ -569,12 +584,31 @@ bool CanvasView::gradientHandles(QPointF *from, QPointF *to) const
     const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
     if (!n)
         return false;
+    // A patch has corners and no axis, and drawing one between `from` and `to`
+    // would be two handles that move nothing.
+    if (n->fill.isPatch())
+        return false;
     const QRectF b = n->localBounds();
     if (b.width() <= 0 || b.height() <= 0)
         return false;
     *from = screenAt(gradientDocAt(n->fill.from));
     *to = screenAt(gradientDocAt(n->fill.to));
     return true;
+}
+
+QVector<QPointF> CanvasView::gradientCorners() const
+{
+    const int id = gradientTarget();
+    const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+    if (!n || !n->fill.isPatch())
+        return {};
+    const QRectF b = n->localBounds();
+    if (b.width() <= 0 || b.height() <= 0)
+        return {};
+    QVector<QPointF> out;
+    for (const QPointF &c : n->fill.corners)
+        out.push_back(screenAt(gradientDocAt(c)));
+    return out;
 }
 
 // --------------------------------------------------------------- pictures ---
@@ -833,6 +867,12 @@ QString CanvasView::objectBarSelection() const
         return QStringLiteral("Stencil");
     if (n->isBlend())
         return QStringLiteral("Blend group");
+    // Ahead of the plain Group row, like the blend above and for the same
+    // reason: a replication *is* a group, so without the check it would offer
+    // Enter Group — which reaches inside a replication whose copies are not
+    // there to be entered.
+    if (n->isReplicate())
+        return QStringLiteral("Replicate group");
     if (n->type == NodeType::Group)
         return QStringLiteral("Group");
     return QString();
@@ -927,6 +967,22 @@ void CanvasView::runObjectBarCommand(const QString &label, Qt::KeyboardModifiers
         return;
     }
     if (label == QLatin1String("Ungroup")) {
+        // On a replication this cannot be the plain ungroup, and that is not a
+        // nicety. g. 72's own procedure for deleting individual copies is
+        // "select the replicated group, on the object toolbar select Ungroup,
+        // click to select individual objects and press Delete" — and the copies
+        // are *generated*, so a plain ungroup would hand back the one original
+        // and silently throw the other thirty-nine away. It bakes first and
+        // then ungroups, under one EditRun so that one press is one undo.
+        if (n && n->isReplicate()) {
+            const Editor::EditRun one(m_editor, QStringLiteral("replicate/ungroup"));
+            const int made = m_editor->releaseReplicate();
+            m_editor->ungroupSelection();
+            hint(QStringLiteral("Ungroup — %1 copy/copies are now objects you can select and "
+                                "delete one at a time")
+                         .arg(made));
+            return;
+        }
         m_editor->ungroupSelection();
         hint(QStringLiteral("Ungroup — %1 object(s) are loose again")
                      .arg(m_editor->selection().size()));
@@ -956,8 +1012,39 @@ void CanvasView::runObjectBarCommand(const QString &label, Qt::KeyboardModifiers
         return;
     }
     if (label == QLatin1String("Release")) {
-        const int made = m_editor->releaseBlend();
-        hint(QStringLiteral("Release — %1 generated step(s) are now real objects").arg(made));
+        // Three places put a Release on screen — §7.21's row, §7.23's row and
+        // the two §8 overlays — and it bakes two different kinds of generated
+        // artwork. Which one is the *selection's* answer and not the row's, so
+        // every one of them dispatches here rather than wiring a Release each.
+        // Asked of the whole selection and not of `n`, because a row's Release
+        // acts on all of it where the bar only ever shows for one object.
+        if (m_editor->selectedReplicate()) {
+            const int made = m_editor->releaseReplicate();
+            hint(QStringLiteral("Release — %1 generated copy/copies are now real objects")
+                         .arg(made));
+            return;
+        }
+        if (m_editor->selectedBlend()) {
+            const int made = m_editor->releaseBlend();
+            hint(QStringLiteral("Release — %1 generated step(s) are now real objects")
+                         .arg(made));
+            return;
+        }
+        hint(QStringLiteral("Release — select a blend or a replication first"));
+        return;
+    }
+    // §7.23 #1's two modes, which g. 72 puts on this bar: they switch what the
+    // next boundary drag means and change nothing in the document, so there is
+    // nothing here to undo.
+    if (label == QLatin1String("Replicate") || label == QLatin1String("Spacing")) {
+        const bool spacing = label == QLatin1String("Spacing");
+        setReplicateSpacingMode(spacing);
+        if (onReplicateModeChanged)
+            onReplicateModeChanged();
+        hint(spacing ? QStringLiteral("Spacing — drag a corner handle to set the gaps between "
+                                      "the copies")
+                     : QStringLiteral("Replicate — drag a corner handle to add or remove "
+                                      "copies"));
         return;
     }
     // g. 166's three, on the Export overlay's bar and in §8's row for the same
@@ -982,10 +1069,9 @@ void CanvasView::runObjectBarCommand(const QString &label, Qt::KeyboardModifiers
         makeVectorFillFromOverlay();
         return;
     }
-    // Replicate and Spacing. The row that carries them cannot be reached yet —
-    // there are no replicate groups in this build — so this is the honest
-    // branch rather than a dead one, and it names the section that owns the
-    // gap.
+    // Every label the spec puts on this bar is handled above. A new row in
+    // spec/ui-spec.json with a button nothing here knows says so rather than
+    // appearing to have worked.
     hint(QStringLiteral("%1 — specified in UI-SPEC §9, not implemented yet").arg(label));
 }
 
@@ -1639,7 +1725,33 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawPath(m_vp.matrix().map(lassoPath()));
     }
 
-    if (m_drag == Drag::BlendTo) {
+    if (m_drag == Drag::ReplicateBoundary) {
+        // §12.4's "Replicate boundary": a dashed accent box with corner
+        // handles (g. 71). Drawn from the replicated object's own top-left
+        // corner, because that is the corner the lattice counts from — a box
+        // drawn from wherever the press landed would not be the box the release
+        // is about to measure.
+        const Node *g = Doc::find(m_editor->doc(), m_replicateOn);
+        const QRectF cell = g && g->isReplicate() ? Doc::replicateCell(*g)
+                                                 : Doc::worldBounds(m_editor->doc(),
+                                                                    {m_replicateOn});
+        const QRectF box = Geom::mapRect(m_vp.matrix(),
+                                         QRectF(cell.topLeft(), m_dragDoc).normalized());
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 3));
+        p->drawRect(box);
+        p->setPen(QPen(accent, 1.5, Qt::DashLine));
+        p->drawRect(box);
+        p->setPen(QPen(accent, 1));
+        p->setBrush(Tokens::colour(QStringLiteral("handle-fill")));
+        for (const QPointF &corner : {box.topLeft(), box.topRight(), box.bottomLeft(),
+                                      box.bottomRight()})
+            p->drawRect(QRectF(corner.x() - 3.5, corner.y() - 3.5, 7, 7));
+        p->restore();
+        return;
+    }
+
+    if (m_drag == Drag::BlendTo || m_drag == Drag::ShapeBuildTo) {
         // g. 135's dashed line. Drawn to the pointer rather than to the object
         // under it, so that a drag which is not yet over anything looks
         // unfinished — which it is.
@@ -1779,6 +1891,29 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawEllipse(gFrom, 4.5, 4.5);
         // The far end is square, so the two are told apart at a glance.
         p->drawRect(QRectF(gTo.x() - 4, gTo.y() - 4, 8, 8));
+    }
+
+    // §13.16's patch fills instead of an axis: the fill path, and a handle per
+    // corner **filled with that corner's own colour**, because which colour sits
+    // where is the only question a four-colour fill raises.
+    if (const QVector<QPointF> corners = gradientCorners(); corners.size() >= 3) {
+        const Node *n = Doc::find(m_editor->doc(), gradientTarget());
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setBrush(Qt::NoBrush);
+        p->setPen(QPen(Qt::white, 3));
+        p->drawPolygon(QPolygonF(corners));
+        p->setPen(QPen(accent, 1.4));
+        p->drawPolygon(QPolygonF(corners));
+        const QColor edge = Tokens::colour(QStringLiteral("handle-stroke"));
+        for (int i = 0; i < corners.size(); ++i) {
+            const qreal t = corners.size() > 1 ? qreal(i) / (corners.size() - 1) : 0.0;
+            p->setPen(QPen(edge, 1.2));
+            // The stop's colour and not its `effective()`: a corner the
+            // Transparency panel has taken to clear is still a handle, and an
+            // invisible one would be a handle you cannot find.
+            p->setBrush(n ? n->fill.rampAt(t).colour : accent);
+            p->drawEllipse(corners.at(i), 4.5, 4.5);
+        }
     }
 
     if (m_drag == Drag::Freehand && m_freehand.size() > 1) {
@@ -2005,12 +2140,30 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
                 return;
             }
         }
+        // And a patch's corners, for the same reason: they are how its fill path
+        // is picked up again.
+        const QVector<QPointF> corners = gradientCorners();
+        for (int i = 0; i < corners.size(); ++i) {
+            if (QLineF(pos, corners.at(i)).length() > 7)
+                continue;
+            m_drag = Drag::GradientCorner;
+            m_gradientCorner = i;
+            return;
+        }
 
         const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
         if (id) {
             m_editor->setSelection({id});
             m_editor->setFill(m_fill);
-            if (m_fill.isGradient()) {
+            if (m_fill.isPatch()) {
+                // Nothing to aim from a single drag — a patch is three corners
+                // or more, so the gesture that edits one is dragging them, and
+                // the handles this click just put on screen are where that
+                // starts.
+                hint(QStringLiteral("Fill — applied the %1 fill; drag its corner handles to "
+                                    "aim it")
+                             .arg(Doc::paintKindName(m_fill.kind)));
+            } else if (m_fill.isGradient()) {
                 // Dragging after the click aims the ramp, from where the
                 // pointer went down to where it comes up.
                 m_drag = Drag::GradientTo;
@@ -2146,6 +2299,50 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         m_editor->setSelection({id});
         m_drag = Drag::BlendTo;
         hint(QStringLiteral("Blend — drag to the object to blend into"));
+        return;
+    }
+
+    if (m_mode == Mode::ShapeBuilder) {
+        // Both of §7.12's gestures start on an object — the drag because it has
+        // to have something to weld, the click because it has to have something
+        // to cut. So a press on bare paper is refused once here rather than
+        // twice on release.
+        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+        if (!n || n->locked) {
+            hint(QStringLiteral("Shape Builder — start on a shape: drag to another to join "
+                                "them, or click to split one"));
+            return;
+        }
+        m_shapeBuildFrom = id;
+        m_editor->setSelection({id});
+        m_drag = Drag::ShapeBuildTo;
+        hint(QStringLiteral("Shape Builder — %1. Drag to a second shape, or let go here to "
+                            "split this one.")
+                     .arg(ShapeBuild::modeName(effectiveShapeBuildMode(e->modifiers()))));
+        return;
+    }
+
+    if (m_mode == Mode::Replicate) {
+        // g. 71 step 4: the drag starts on the object being replicated, or on a
+        // replication already there — "select the Replicate Tool and click the
+        // group" is how g. 72 adds and removes copies. A press on empty paper is
+        // neither, so it says so rather than arming a drag that cannot finish.
+        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+        if (!n || n->locked) {
+            hint(QStringLiteral("Replicate — start the drag on the object to replicate"));
+            return;
+        }
+        m_replicateOn = id;
+        m_editor->setSelection({id});
+        m_pressDoc = doc;
+        m_dragDoc = doc;
+        m_drag = Drag::ReplicateBoundary;
+        hint(m_replicateSpacing
+                     ? QStringLiteral("Spacing — drag out the boundary box to set the gaps")
+                     : QStringLiteral("Replicate — drag out the boundary box to fill it with "
+                                      "copies"));
         return;
     }
 
@@ -2514,9 +2711,17 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         update();
         return;
 
+    case Drag::ReplicateBoundary:
+        // A rectangle from the replicated object's own corner to the pointer,
+        // so where the pointer is is the only thing the move has to keep.
+        m_dragDoc = doc;
+        update();
+        return;
+
     case Drag::Marquee:
     case Drag::ZoomMarquee:
     case Drag::BlendTo:
+    case Drag::ShapeBuildTo:
         update();
         return;
 
@@ -2853,6 +3058,17 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         return;
     }
 
+    case Drag::GradientCorner: {
+        const QPointF u = gradientUnitAt(doc);
+        m_editor->setFillPatchCorner(m_gradientCorner, u);
+        hint(QStringLiteral("Fill — corner %1 at %2,%3")
+                     .arg(m_gradientCorner + 1)
+                     .arg(u.x(), 0, 'f', 2)
+                     .arg(u.y(), 0, 'f', 2));
+        update();
+        return;
+    }
+
     case Drag::None:
         break;
     }
@@ -3068,6 +3284,104 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         break;
     }
 
+    case Drag::ShapeBuildTo: {
+        const int from = m_shapeBuildFrom;
+        m_shapeBuildFrom = 0;
+        const QPointF at = docAt(pos);
+        const int to = Scene::hitTest(m_editor->doc(), at, 4, m_vp.zoom);
+
+        // The two swatches, read now rather than when the row was built, so
+        // "Current defaults" means the defaults as they are.
+        ShapeBuild::Options opt = m_shapeBuild;
+        opt.mode = effectiveShapeBuildMode(e->modifiers());
+        opt.fill = m_fill;
+        opt.stroke = m_stroke;
+        const QString mode = ShapeBuild::modeName(opt.mode);
+
+        // A click — or a drag that came back to where it started, or one that
+        // never left the shape it began on — is the *split*. Anything else is
+        // the weld, and that needs a second shape at the far end.
+        if (!moved || to == from) {
+            const QVector<int> made = m_editor->shapeBuilderSplit(from, at, opt);
+            if (made.isEmpty()) {
+                hint(QStringLiteral("Shape Builder — nothing crosses this shape to split it "
+                                    "along; drag to another shape to join them"));
+                break;
+            }
+            hint(opt.mode == ShapeBuild::Mode::Subtract
+                         ? QStringLiteral("Shape Builder — Subtract: the region under the "
+                                          "pointer is gone, %1 left")
+                                   .arg(made.size())
+                         : QStringLiteral("Shape Builder — Add: split into %1 shape(s)")
+                                   .arg(made.size()));
+            break;
+        }
+        if (!to) {
+            hint(QStringLiteral("Shape Builder — the drag has to end on a second shape, or "
+                                "finish where it started to split this one"));
+            break;
+        }
+        const QVector<int> made = m_editor->shapeBuilderJoin(from, to, opt);
+        if (made.isEmpty()) {
+            hint(QStringLiteral("Shape Builder — the two shapes have to be on the same layer "
+                                "and unlocked"));
+            break;
+        }
+        hint(QStringLiteral("Shape Builder — %1, %2, style from %3%4")
+                     .arg(mode, ShapeBuild::resultName(opt.result).toLower(),
+                          ShapeBuild::styleName(opt.style).toLower(),
+                          opt.keepOriginals ? QStringLiteral("; the originals are still there")
+                                            : QString()));
+        break;
+    }
+
+    case Drag::ReplicateBoundary: {
+        const int on = m_replicateOn;
+        m_replicateOn = 0;
+        if (!on)
+            break;
+        // The object is wrapped first and measured afterwards, because the cell
+        // the counting is against is the original's box *inside the group* —
+        // and because createReplicate answers with the group's own id when the
+        // artwork is a replication already, which is g. 72's second drag.
+        const int group = m_editor->createReplicate(on, m_replicate);
+        if (!group) {
+            hint(QStringLiteral("Replicate — the object has to be unlocked and loose in its "
+                                "layer"));
+            break;
+        }
+        const Node *g = Doc::find(m_editor->doc(), group);
+        if (!g || !g->isReplicate())
+            break;
+        // A top-level group's own transform is the identity (createReplicate
+        // keeps it so, exactly as Group and Blend do) and a layer has none, so
+        // the group's local space and the document's are one space here — which
+        // is what lets the boundary the pointer dragged be handed straight to
+        // the lattice.
+        const QRectF boundary = QRectF(Doc::replicateCell(*g).topLeft(), docAt(pos)).normalized();
+        if (m_replicateSpacing) {
+            qreal h = 0;
+            qreal v = 0;
+            Doc::replicateSpacingFor(*g, boundary, &h, &v);
+            m_editor->setReplicateSpacing(h, v);
+            hint(QStringLiteral("Spacing — %1 × %2 px between the copies")
+                         .arg(qRound(h))
+                         .arg(qRound(v)));
+        } else {
+            int columns = 1;
+            int rows = 1;
+            Doc::replicateCountsFor(*g, boundary, &columns, &rows);
+            m_editor->setReplicateCounts(columns, rows);
+            hint(QStringLiteral("Replicate — %1 column(s) × %2 row(s), %3 cop(y/ies)")
+                         .arg(columns)
+                         .arg(rows)
+                         .arg(columns * rows - 1));
+        }
+        if (onReplicateModeChanged)
+            onReplicateModeChanged(); // the rows follow the counts this just set
+        break;
+    }
+
     case Drag::Create: {
         const QRectF box = QRectF(m_pressDoc, m_dragDoc).normalized();
         if (m_mode == Mode::Camera) {
@@ -3187,6 +3501,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                 n.stroke.hairline = false;
                 n.stroke.width = m_brushWidth;
                 n.stroke.dash.clear(); // a dash is the pen's, and the pen is not drawing
+                n.stroke.doubleGap = 0; // and a pair of them is two pens, not a brush
                 if (n.stroke.paint.kind == Paint::None)
                     n.stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
                 n.stroke.paint.alpha = m_brushOpacity;
@@ -3608,10 +3923,11 @@ void CanvasView::updateCursorShape(QPointF pos)
         setCursor(pinAt(docAt(pos)).node ? Qt::DragLinkCursor : Qt::CrossCursor);
         return;
     }
-    if (m_mode == Mode::Blend) {
+    if (m_mode == Mode::Blend || m_mode == Mode::ShapeBuilder) {
         // g. 134 step 4: "hover over the object to display the Blend cursor".
         // The change of cursor is the only thing that says the tool needs an
-        // object to start from before you press.
+        // object to start from before you press. §7.12 needs one for the same
+        // reason and so says the same thing.
         const int id = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
         setCursor(id ? Qt::DragLinkCursor : Qt::CrossCursor);
         return;

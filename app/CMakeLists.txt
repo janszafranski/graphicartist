@@ -160,6 +160,7 @@ set(APP_SOURCES
     src/RoughenDialog.h src/RoughenDialog.cpp
     src/DrawingScaleDialog.h src/DrawingScaleDialog.cpp
     src/GridSpacingDialog.h src/GridSpacingDialog.cpp
+    src/PageManagerDialog.h src/PageManagerDialog.cpp
     src/ShortcutsDialog.h src/ShortcutsDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
     src/PrefsDialog.h src/PrefsDialog.cpp
@@ -170,6 +171,7 @@ set(APP_SOURCES
     src/doc/Doc.h src/doc/Doc.cpp
     src/doc/Anim.h src/doc/Anim.cpp
     src/doc/Blend.h src/doc/Blend.cpp
+    src/doc/Replicate.h src/doc/Replicate.cpp
     src/doc/Warp.h src/doc/Warp.cpp
     src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Stencils.h src/doc/Stencils.cpp
@@ -177,10 +179,13 @@ set(APP_SOURCES
     src/doc/Patterns.h src/doc/Patterns.cpp
     src/doc/Textures.h src/doc/Textures.cpp
     src/doc/Pressure.h src/doc/Pressure.cpp
+    src/doc/Doubles.h src/doc/Doubles.cpp
     src/doc/Gallery.h src/doc/Gallery.cpp
     src/doc/Curve.h src/doc/Curve.cpp
+    src/doc/ShapeBuild.h src/doc/ShapeBuild.cpp
     src/doc/Raster.h src/doc/Raster.cpp
     src/doc/Trace.h src/doc/Trace.cpp
+    src/doc/OpenType.h src/doc/OpenType.cpp
     src/doc/TextLayout.h src/doc/TextLayout.cpp
     src/doc/Shapes.h src/doc/Shapes.cpp
     src/doc/Measure.h src/doc/Measure.cpp

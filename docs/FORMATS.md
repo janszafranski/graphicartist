@@ -674,7 +674,7 @@ and a file round-trip with nothing to recompute, and it maps 1:1 onto SVG's
 endpoints — has to be transformed on every edit and gets out of step the first
 time it is missed.
 
-Four kinds, and what the axis means for each:
+Five kinds read it, and this is what it means for each:
 
 | Kind | `from` | `to` |
 | --- | --- | --- |
@@ -682,10 +682,14 @@ Four kinds, and what the axis means for each:
 | `Radial` | the centre | sets the radius; circular |
 | `Elliptical` | the centre | the corner of the bounding ellipse |
 | `Conical` | the centre | sets the start angle |
+| `Square` | the centre | sets the half-side **and** turns the square |
 
 `Elliptical` is a circular gradient left in bounding-box space and squashed by
 Qt's `QGradient::ObjectMode`, which is also exactly what SVG's
 `objectBoundingBox` radial gradient does on a box that is not square.
+
+`ThreeColour`, `FourColour` and `Mesh` read **neither**: their fill path is
+`Paint::corners`, in the same units. §13.16 is where that lives.
 
 **Consequence worth stating:** a degenerate box — a flat line, a zero-height
 shape — has no bounding box to be relative to, so `Paint::brush()` falls back
@@ -770,7 +774,8 @@ differs from the default, so an unchanged document's bytes are unchanged.
 
 ```jsonc
 "fill": {
-  // none | solid | pattern | bitmap | plasma | linear | radial | elliptical | conical
+  // none | solid | pattern | bitmap | plasma
+  // linear | radial | elliptical | conical | square | three-colour | four-colour | mesh
   "kind": "linear",
   "colour": "#3f8ef0",         // a gradient still writes one: see below
   "alpha": 0.9,
@@ -778,6 +783,12 @@ differs from the default, so an unchanged document's bytes are unchanged.
             { "at": 1, "colour": "#f09e3f", "alpha": 0.25 }],
   "from": [0.2, 0.3],
   "to":   [0.85, 0.65],
+  // kinds "three-colour", "four-colour" and "mesh" only — §13.16. The fill
+  // path, in the same bounding-box units as `from` and `to` above, which those
+  // three do not read. Written only when there is one, so nothing else in the
+  // format gains a field; corner *i* wears stop *i*'s colour.
+  "corners": [[0, 0], [0.5, 0], [1, 0], [1, 0.5],
+              [1, 1], [0.5, 1], [0, 1], [0, 0.5]],
   // kind "pattern" only — §7.14's Vector fill, §13.11. The tile travels with
   // the paint, so this is the whole definition and not a reference.
   "pattern": {
@@ -824,8 +835,9 @@ Two §4 rules carry through:
   refusing the file. A gradient that arrives with fewer than two stops is not a
   gradient and degrades to the solid it already carries; a pattern with no
   elements is not a pattern; a bitmap with no asset key is not a bitmap; a
-  plasma with fewer than two stops has nothing to colour its field. All four
-  fall back to `colour`, which is why every one of them writes one.
+  plasma with fewer than two stops has nothing to colour its field; a patch with
+  fewer than three corners has no fill path. All five fall back to `colour`,
+  which is why every one of them writes one.
 
 ### 13.9 SVG, coming in
 
@@ -846,21 +858,23 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-Line Style's **Double**, which is two parallel strokes and not one brushed one,
-and **blend modes** (the document model has no blend field, so the Colour
-panel's drop-down is inert and says so).
+**Blend modes** (the document model has no blend field, so the Colour panel's
+drop-down is inert and says so).
 
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
 Edge Effect, graphic styles and pressure profiles have all since landed, and so
 now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
 pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
 were the third name on this list and the last of §D's brush box, are in as well:
-they stamp a bitmap, and §30.10 is where that exception lives and why. The
+they stamp a bitmap, and §30.10 is where that exception lives and why. Line
+Style's **Double** has gone from this list too: it was the last of §10.3's seven
+still open, and §30.11 is the geometry it came to and why it was never the brush
+engine's to do. The
 **Flood tool** has landed too — §13.15, the one thing in this section that works
 on pixels because a crossing of two curves gives it nothing else to work on.
-§7.14's fill-type list is complete apart from Square, Three Colour, Four Colour
-and Mesh, which are gradient *shapes* rather than fill types and are still a
-stated gap on the row.
+§7.14's fill-type list is now **complete**: Square, Three Colour, Four Colour
+and Mesh were the last four, and they were last because they are the four Qt has
+no gradient for — §13.16 is what they came to.
 
 The **Transparency tool** is still not in, and it is the only tool §D owns that
 is not: a transparency *gradient* is in and is the same object as a colour one
@@ -1186,6 +1200,109 @@ collision is what that costs when it is not.
 
 ---
 
+### 13.16 Four gradients Qt has none for: a square contour and three fill paths
+
+g. 102 names seven gradient types — "linear, radial, elliptical, conical,
+square, three colour, and four colour" — and g. 92 adds the **mesh** fill,
+"like gradient fills but with a more complex fill path". Four of those eight
+arrived last, and the reason they were last is the reason they share a section:
+`QGradient` has exactly three shapes, and none of them is any of these.
+
+**The distinction that shapes the work.** This is not "a linear ramp with three
+stops" — `Paint::stops` always took any number. `Square` is still a 1D ramp but
+with a *square* iso-contour; Three Colour, Four Colour and Mesh interpolate
+across a **2D fill path**, where every other gradient here runs along a 1D axis.
+So the four split two ways, and both halves end up rendered rather than handed
+to Qt — `Paint::isSampled()` is that set, and `Paint::brush()` answers it with a
+texture over the object's bounding box.
+
+**Square is the Chebyshev twin of Radial.** `from` is the centre and `to` gives
+the half-side, both in bounding-box units, and the ramp runs out to
+max(|x−cx|, |y−cy|) rather than to the distance. It is a *true* square in the
+node's local units — Radial's true circle, under a different metric — and not
+Elliptical's circle squashed by the box. The one handle also carries an
+**angle**, which a radial handle does not: the square turns with it, so the
+single control says both things a square has to be told.
+
+**The three patch kinds are one interpolation over three corner counts.**
+`Paint::corners` is the fill path in bounding-box units — three for a triangle,
+four for a quad, eight for a mesh (the box's corners and its edge midpoints) —
+and the colour at a point is **mean value coordinates** of the corner colours.
+One function for all three, which is the whole reason it is one section:
+
+- over a triangle the weights *are* barycentric coordinates, so Three Colour is
+  exactly the triangle g. 102 prints;
+- over four they are a smooth quad with no diagonal crease, which two triangles
+  would have had;
+- over any number from three up they are the mesh.
+
+They are also defined **outside** the polygon, which Three Colour needs: a
+triangle does not reach the corners of the box, and the honest answer there is
+the same ramp carried on rather than a hard edge. Weights can go negative out
+there, so the extrapolated colour is clamped per channel rather than
+renormalised — the channel that ran out is the one to hold, and scaling all four
+would shift the hue of a colour that was only a little over.
+
+tan(α/2) is taken as cross/(r₁r₂ + dot) and not through `atan2`: the identity is
+exact and the inner loop is then one square root per corner instead of a square
+root and an arc tangent. Two limits are exact rather than approached — a point
+*on* a corner is that corner's colour, and a point on an edge is that edge's own
+interpolation — because both are where the weights divide by nothing.
+
+**"Mesh" here is an N-corner patch, and that is our reading.** DrawPlus's mesh
+tool shows a lattice you drag; the guide's one sentence about it says only "a
+more complex fill path". An N-corner path *is* that sentence, and it is what
+makes mesh the same code as the other two rather than a second engine with Coons
+sub-patches in it. An interior control point is what this does not do, and it is
+the thing that would need the other engine.
+
+**The colours are `Paint::stops`, again.** Corner *i* wears the ramp sampled at
+*i* / (n−1), which is where `Paint::gradient` puts stop *i* — the §13.14
+decision applied once more, and for the third time it is what lets the Colour
+panel, the Transparency panel, `rampStops()`, the `.jai` writer and the SVG note
+all mean the right thing with nothing to keep in step. Changing to a patch kind
+therefore *samples* a ramp already in hand rather than copying it: nine stops on
+a three-colour fill would be six nobody can see.
+
+**Where each export lands, and why it is a different answer each time.**
+
+| | what it gets | why |
+| --- | --- | --- |
+| `.jai` | exact | `corners` is a list of pairs; §13.8 |
+| SVG, patch | `<pattern>` of pixels over the box, with a warning | SVG 1.1 has no mesh element and no 2D fill path at all; SVG 2's `<meshgradient>` was never shipped by a renderer worth writing for |
+| SVG, `Square` | `radialGradient` about the same centre, plus `data-kind` and `data-axis` | §13.9's bargain: a visible approximation, not a silent one |
+| EPS | the first colour, naming the kind | this writer emits ShadingType 2 and 3 and nothing else; a patch would want 4 or 6 |
+| PDF / print | the raster, counted with the pixel fills | `Print::nodeUsesPixels` — a CMYK profile cannot reach it, §22.7 |
+
+The SVG `<pattern>` is `patternUnits="objectBoundingBox"` over the whole box
+with a `viewBox`, where a bitmap's and a plasma's are `userSpaceOnUse` at the
+origin. That difference is the whole difference between a tile and a patch: a
+tile repeats from the node's local origin, a patch *is* the bounding box. It is
+also what makes the def shareable — the corners are in box units, so twenty
+objects wearing the same patch write one `<pattern>`.
+
+`data-patch-corners` and `data-patch-stops` make it lossless for us: the corners
+and the ramp are the whole fill, so our own reader rebuilds it from the
+attributes and never looks at the `<image>` — exactly what §13.14 does with a
+plasma's seed. `data-axis` exists for one kind and one reason: `cx`/`cy`/`r`
+carry a square's centre and half-side but not its angle.
+
+**Soft spots, stated.**
+
+- The raster is capped at **1024 pixels** on its longest side, lower than a
+  plasma tile's 4096 and for the opposite reason: a plasma tile is small and
+  repeated, so detail is cheap and worth buying, where one of these covers a
+  whole object and is *smooth* — there is no detail in it that 1024 loses. A
+  shape bigger than that is painted from an upsampled raster, and whether that
+  is smoothed is the painter's `SmoothPixmapTransform` rather than ours.
+- The corner colours are interpolated **non-premultiplied**, so a corner taken
+  to clear bleeds its RGB into its neighbours. The plasma's ramp table has had
+  the same property since §13.14 and for the same reason; it is visible only
+  between a transparent stop and an opaque one.
+- §7.14 #14's **Reset Path** would have its most obvious meaning on these four
+  and is not implemented for any fill type, patch or otherwise. Neither is #7's
+  Spread. Both are still open on the row.
+
 ## 14. Objects, layers and pages
 
 Section E of `FEATURE-PARITY.md`. The model already had `Page` and `Layer` from
@@ -1401,13 +1518,52 @@ file should not decide that the next person to open it is editing masters.
 ### 14.7 What §E still does not do
 
 - **Paste Special** — only plain Paste, Paste in Place and Paste Format exist.
-- **Page Manager**, the bulk insert/delete dialog. The Pages panel's button says
-  so rather than looking as if it works.
 - **Layer Properties** is a rename. Paper texture has nothing behind it.
 - **Reordering by drag** in the Layers and Pages panels. The layer panel's menu
   has Move Up/Down; pages move from `Insert ▸ Page` and the panel menu.
 - **Scale effects**, because there are no effects yet.
 - A master is assigned per page, and there is no per-layer master.
+
+### 14.8 Page Manager
+
+The Pages panel's `Page Manager…` is the **many-at-once** dialog and nothing
+else. Adding, duplicating and deleting one page are the panel's own three
+buttons; the guide gives this dialog its own two jobs and names one of the tabs
+out loud: "you can also add one or more pages before or after a currently
+selected page; you can also copy objects from a chosen page", and "on Page
+Manager's Delete Page tab, specify the number of pages to delete and the page
+after which pages should be deleted."
+
+So: two tabs of three controls each, and the dialog **answers with a plan rather
+than editing the document** — the same arrangement GridSpacingDialog and
+DrawingScaleDialog have, so Cancel leaves nothing behind.
+
+`Editor::insertPages` and `Editor::deletePages` are the two operations, and each
+is **one undo entry for the whole run**. That is the point of having them at all:
+calling `addPage` nine times would put nine entries on the stack, so undoing a
+mistyped "insert 9" would be nine presses.
+
+Three rules they hold that the single-page commands also hold, in one place
+rather than two:
+
+- **A drawing keeps at least one page.** A delete asking for more pages than
+  there are takes what it can and the dialog's readout says how many that is,
+  rather than the request being refused.
+- **They work on `activeList()`**, so Page Manager manages master pages when the
+  panel is showing masters, with no second code path.
+- **A new page inherits the size, margins and master of the page it is inserted
+  beside**, which is what `addPage` already does from the active page.
+
+`copyFrom` runs the same id reassignment `duplicatePage` does — fresh node and
+layer ids, then text chains relinked across the copy — because two pages holding
+objects with the same ids is a document no part of this application can reason
+about.
+
+The guide's delete control, read literally, cannot reach page 1: it names "the
+page after which pages should be deleted" and the first page has nothing before
+it. The picker therefore begins with **the start of the drawing**, which is the
+same sentence with an empty left-hand side, and is the difference between the
+tab being able to delete the first three pages and not.
 
 ## 15. Text
 
@@ -1444,8 +1600,15 @@ TextBody {
 ```
 
 - `CharFmt` is family, size in points, bold, italic, underline (none / single /
-  double / thick), script (baseline / super / sub) and tracking in thousandths
-  of an em. A run is a stretch of characters sharing one.
+  double / thick), script (baseline / super / sub), tracking in thousandths
+  of an em, and `features` — the OpenType tags this run asks the font for
+  (§7.28 #7). A run is a stretch of characters sharing one.
+- **`features` starts as the set a font applies unasked** — `liga`, `calt`,
+  `clig` — so dropping a tag from it is how "no ligatures here" is said, and
+  `OpenType::apply()` turns a default-on tag that is absent *explicitly* off.
+  It is written to the file only when it differs from that default, which is
+  also what makes a `.jai` from before the feature reopen drawing exactly as it
+  did: an absent key is the default and not "no features at all".
 - `ParaFmt` is align, leading percent, space before and after, left indent,
   list level and bullet kind.
 - **The flow decides what the rest of the node means.** For `Frame`, `w × h` is
@@ -1548,9 +1711,7 @@ option we set three calls earlier.
 
 ### 15.7 What §F still does not do
 
-- **OpenType features** (§7.28 #7) — ligatures, alternates, figures, fractions.
-  The control is there and says so.
-- **Wrap around objects** (§7.29 #23). Same.
+- **Wrap around objects** (§7.29 #23). The control is there and says so.
 - **Pouring an existing text object into a shape.** The door the guide gives
   for shape text is the tool on the shape (§15.8); converting a frame story
   into a shape story afterwards is not a command here.
@@ -1791,13 +1952,46 @@ rather than clamped — clamping would smear the edge row across the dab and loo
 like a bug. `Picture::digest()` includes the dabs, so two copies of one
 photograph that differ only in their retouch do not share a cache entry.
 
+**Red-eye and Spot-repair are the same bargain.** g. 121's retouching is exactly
+three tools — "Red-eye tool, to remove red eye from a human subject;
+Spot-repair tool, to remove blemishes from human skin and material surfaces;
+Clone Selection Tool, to erase objects from a photo or to repair damage like
+scratches, marks and tears" — and all three are now in, as `Doc::RetouchDab`
+replayed by `Raster::applyRetouch` immediately after the clone dabs. A retouch
+dab is a *kind*, a point, a radius and a strength; nothing else about either tool
+is stored, because nothing else about either tool is an instruction.
+
+- **Red-eye only touches pixels that are actually red.** Inside the disc it asks
+  whether red dominates both other channels by a margin, and only then pulls the
+  red channel down to the green/blue average. The test is what makes the tool
+  usable at all: a brush that desaturated everything it touched would take the
+  eyelashes and the skin with the pupil, so the radius can be sloppy — which is
+  how a one-click retouch tool has to behave. A dab that finds no red leaves the
+  photograph alone, and says so in the footer rather than looking as if it
+  worked.
+- **Spot-repair fills from the ring around the dab.** The mean colour of the
+  annulus just outside the radius is blended into the interior with the same
+  soft edge the clone dab has. That is the honest description of what the tool
+  does to a blemish — it *removes* local detail and replaces it with the skin or
+  the surface around it — and it is why there is no source to pick: the "from"
+  of a spot repair is the neighbourhood, which is the whole difference between
+  it and the clone brush.
+- **These two sample the running image, where a clone dab samples the
+  snapshot**, and the difference is deliberate rather than an inconsistency. A
+  clone dab's source can lie inside what earlier dabs already painted, so
+  sampling the running result would make the stored list order-dependent in a
+  way the file cannot express. A spot repair's source is the ring *outside* the
+  disc it is about to fill, so two overlapping dabs chain the way a person
+  dragging across a blemish expects, and a red-eye dab reads only the pixel it
+  is recolouring.
+
 ### 16.6 Caching, and what is derived
 
 Three things are **derived, not stored**, for the same reason node types and
 text overflow are (§12.1, §15.1): state that is computed cannot go stale.
 
-- the processed pixels — source, clone dabs, mask, crop, feather and the
-  enabled filters, in that order;
+- the processed pixels — source, clone dabs, retouch dabs, mask, crop, feather
+  and the enabled filters, in that order;
 - the natural size, from `pixelSize` and `dpi`;
 - a picture's hit-test outline, which is just its frame.
 
@@ -1820,7 +2014,11 @@ unmasked, unfiltered, unretouched picture writes three keys. Clone dabs are
 written as **flat arrays of six numbers**, not an object each: a clone stroke is
 hundreds of dabs, and an object per dab would be most of the file for a feature
 that is a list of points. A dab that does not read as six numbers is dropped
-rather than guessed at.
+rather than guessed at. Retouch dabs are the same shape with a name in front —
+`["red-eye", x, y, radius, strength]` — because which of the two tools laid a
+dab down is the one thing about it that is not a number, and a dab whose name is
+neither of the two is dropped for the reason a six-number dab that is five
+numbers is.
 
 **SVG out.** A picture becomes an `<image>` carrying the **processed** pixels
 as a data URI, not the source. SVG has no way to express our filter stack, and
@@ -1842,11 +2040,6 @@ moment you zoom to 200%.
 
 ### 16.9 What §G still does not do
 
-- **Red-eye and Spot Repair**, the other two retouch tools of g. 121. They are
-  listed in the studio's tool column and inert, and the studio's footer says
-  so when one of them is picked rather than leaving it to be discovered. The
-  clone brush is in (§16.5), and the mechanism it uses — a list of dabs stored
-  over the source — is what either of those would be built on.
 - **Per-layer and per-page picture resolution** on export — everything exports
   at the document's own scale.
 
@@ -4075,8 +4268,10 @@ choice between seven alternatives, so picking Solid after Brush Stroke has to
 put the pen back; a brush that quietly outlived the style that set it would be
 a stroke nothing in the panel could explain.
 
-**Double** stays open. It is two parallel strokes rather than one brushed one,
-so it is genuinely not this engine's to do.
+**Double** was the fourth and is not this engine's: two parallel strokes is not
+one brushed one, and no nib makes two of anything. It has its own geometry now —
+§30.11 — and that section is the argument for why it was right to leave it out
+of this one rather than bend a nib into it.
 
 ### 30.8 What the Brushes panel's Add can honestly mean
 
@@ -4262,6 +4457,87 @@ Every one of the four gets an answer rather than a silent approximation.
 - A photo brush's **tone is not re-read from a `.dpp`** and never will be:
   §30's rule about not importing Serif's format is `docs/CLEAN-ROOM.md`'s, not
   this section's.
+
+### 30.11 Double, the one line style that is not a brush
+
+§30.7 closed three of the four line styles that were open by noticing they were
+one mechanism. **Double** was the fourth, and it stayed open through that pass
+for a stated reason: two parallel strokes is not one brushed one, and no nib
+makes two of anything. It is in now, as its own geometry in `Doubles.cpp`.
+
+The guide gives it as one of the five base styles — "No line, Solid, Dash,
+**Double**, and Calligraphic styles can be applied to freeform lines, and
+outlines of shapes, images and artistic text alike" (g. 98) — and as one of the
+two with variations of its own: "for a Dash or **Double** line style, additional
+dash patterns and **double line options** can be selected" (g. 99).
+
+**The model is a gap and nothing else.** `Stroke::doubleGap` is the clear space
+between the pair, in multiples of the width, and 0 is a single stroke. In
+multiples of the width for the reason `dash` is: a double hairline and a double
+12pt rule then read as the same style rather than as one pair touching and one
+pair far apart. A length and not a preset index, so a build whose options table
+has changed still draws the gap the drawing was made with — the rule §35.1 took
+for a profile's samples and §13.13 for a bitmap's pixels, one more time.
+
+**The options are ours.** The guide says there are double line options and does
+not say what they are, so `Doubles::presets()` is four gaps of our choosing, on
+exactly the footing the brush library (§30.2) and the pressure profiles (§35)
+are on. What the guide gives is the shape of the feature: one drop-down beside
+the style that has variations, which is why §10.3's single `Style variations`
+control switches lists rather than a second drop-down appearing.
+
+**The geometry is two stroker passes.** The pair is the set of points whose
+distance from the spine falls between half the gap and half the gap plus the
+width — which is one pass at `gap + 2·width` with another at `gap` taken back
+out of it, both flat-capped. The alternative was offsetting the curve by ±gap/2
+and stroking each result; it was not taken because offsetting a **closed**
+outline — a rectangle, an ellipse, a glyph — folds on itself at every concave
+corner, and an offsetter that survives those is a boolean operation with extra
+steps. Qt's stroker already survives them.
+
+**The inner pass is added reversed, not subtracted**, and that is a correctness
+choice rather than a micro-optimisation. `QPainterPath::subtracted` returns an
+**even-odd** path; `Svg.cpp` writes `fill-rule: nonzero` for stroke ink outright,
+because a scatter brush's stamps overlap and the overlap has to read as ink
+(§30.1). A pair built by subtraction therefore draws correctly on the canvas and
+**exports as one filled slab with the gap closed up** — right in the window and
+wrong in the file, which is the connector row's fault in a different costume and
+no easier to spot. Adding the inner band reversed under a winding rule makes the
+winding number 1 between the strokes and 0 in the gap, so the ink is correct
+under the rule every consumer here already assumes. It also does no boolean
+clipping at all, which on a glyph or a long freeform spine is the expensive and
+the fragile half of the work. The two forms were measured equal on a straight
+line, a closed rectangle and a hairpin before the choice was made.
+
+Two consequences of that, both deliberate and both visible:
+
+- **The ends are butted**, square to the spine, whatever the Cap radio says. A
+  double line's ends are the ends of a *pair*; a round cap applied to the region
+  rather than to each stroke turns the two ends into one U-turn.
+  `Measure::ribbon` has always taken the same position about derived geometry,
+  for the same reason. Join and mitre limit *are* honoured — a corner is a
+  corner on both strokes at once.
+- **Double and Dash are exclusive.** Two parallel dashed strokes whose dashes do
+  not line up is not a style anything in the panel could explain, and the Line
+  Style radio is a choice between seven in any case. Every style setter clears
+  the other two mechanisms; a file carrying both is drawn as a double line and
+  the dash is ignored.
+
+**One ink, one chokepoint.** The pair comes out as a filled path, like a brush's
+and a profile's and for §30.1's reasons, and it comes out of `Scene::strokeInk`
+— so the canvas, the SVG, the EPS, the PDF, the printer, `paintedBounds` and the
+hit test all got it from the same place and none of them was edited. A stroke
+carrying a brush *and* a gap draws the brush: a brush is the more specific
+claim, and it can only have arrived from a file.
+
+**The connector row got it from the other end.** §7.26 #8's Solid / Dash /
+Double are *derived* geometry — a connector has no pen for Qt to dash or to
+double — so all three are built in `Measure::ribbon` and ride in
+`Node::path()` (§37.3). That row's Double used to write `dash = {1, 1}`: one on,
+one off, a **dotted** line under a control labelled Double, and
+`syncConnectorRow` read the style back by guessing from the dash array
+(`dash.value(0) > 2`), so the round trip was self-consistent and still wrong.
+Both halves are gone: the row sets the gap, and the row reads the gap.
 
 ---
 
@@ -5911,3 +6187,148 @@ each, named for the command. A pass through the Palette Manager is **one**
 entry however many rows it moved, like the Style Manager's, and OK on an
 untouched dialog is no entry at all — an undo that undoes nothing is a press of
 Ctrl+Z that appears to do nothing.
+
+---
+
+## 41. Replications
+
+UI-SPEC §7.23's Replicate tool (g. 71–72), which the guide lists among X8's own
+new features: "the new **Replicate Tool** creates copies of selected objects
+directly on the page in repeating columns and rows, with controllable
+inter-object spacing. At any time, return to the replicated objects to add or
+remove copies."
+
+That last sentence is the whole specification. A feature that stamped out copies
+and forgot would satisfy the first sentence and none of the second, so this is
+**§27's shape with different arithmetic** rather than a third pattern: a group
+carrying a record, copies generated on the way to the screen, and one command
+that bakes. Everything §27.4 says about a blend's steps is true word for word of
+a replication's copies, and the places that had to learn about them are the same
+five places — the renderer, hit-testing, bounds, the two vector writers.
+
+### 41.1 The lattice
+
+A replication is a **group holding exactly the one object being repeated**,
+carrying a `Doc::Replicate`. One child and not several because the guide asks for
+it twice: "remember to size the object to be replicated", and, for the spacing
+mode, "ensure that the replicated objects are selected and grouped". Several
+objects are grouped first and the group is what repeats — one rule instead of
+two, and it makes the *cell* a box a person can see.
+
+The cell is the original's own box inside the group, and the **pitch** is the
+cell plus the spacing:
+
+```
+pitchX = cell.width()  + hSpacing
+pitchY = cell.height() + vSpacing
+offset(c, r) = rotate(angle) · (c · pitchX, r · pitchY)
+```
+
+Three decisions are in those three lines.
+
+- **The spacing is the gap between neighbours, not the pitch.** "Controllable
+  inter-object spacing" is the guide's own phrase, and it is why §7.23's default
+  of 0 abuts the copies edge to edge instead of stacking every copy on the
+  original. The pitch has to carry the cell for that to be true.
+- **The angle turns the lattice and not the copies.** The tool has one direction
+  control — "rotate the boundary box to set the direction in which duplicates of
+  your selection will be made" — and g. 71's flag is a grid of *upright* stars.
+  Turning each copy as well would be §7.24's Clone Selection tool, which has its
+  own Rotate per copy and is a different feature on the same flyout.
+- **Cell (0,0) is the original.** It is a real child with a real id, so
+  `replicateCopies` generates `columns × rows − 1` nodes and `columns = rows = 1`
+  generates none. A replication of one object is still a replication — that is
+  what makes the first drag of the boundary box an edit rather than a creation.
+
+### 41.2 Bounds are computed, not generated
+
+This is the one place a replication cannot copy §27. `Node::localBounds()` is
+asked on every hit-test, every marquee and every paint, a blend has at most 200
+steps, and §7.23 allows **200 columns by 200 rows**. Generating 40 000 nodes to
+measure a rectangle would make bounds the most expensive call in the
+application.
+
+It does not have to. Every copy is one box translated by a lattice offset, and
+every offset is a convex combination of the four *corner* cells' offsets — so
+the union of the cell box over the four corners contains the union over all of
+them, **exactly** and not approximately. `Doc::replicateBox` is four rectangles
+whatever the counts are, and it is declared in `Doc.h` beside `blendSteps` so
+the scene graph can ask for it without knowing how a lattice is laid out.
+
+The generated copies themselves are still `columns × rows − 1` nodes per paint,
+and a 200×200 replication is genuinely slow to draw. That is the instruction the
+person typed; the limit is the spec's and is not quietly tightened here.
+
+### 41.3 The two modes are one gesture
+
+g. 72 is explicit that one replication is dragged in both modes — "on the object
+toolbar of the replicated objects, select Spacing", then "drag one of the
+group's bounding box corner handles". So the mode is **tool state and not
+document state**: it lives on the canvas, it starts in Replicate ("when you
+select the Replicate tool, it is always started in Replicate mode"), and it is
+not written to the file.
+
+Both modes read the same dragged box, measured from the original's own top-left
+corner and turned back by −angle into the lattice's frame. The two readings are
+one equation solved for different unknowns, which is what stops a drag in one
+mode disagreeing with a drag in the other about where the last copy's far edge
+is:
+
+```
+boundary = count · cell + (count − 1) · spacing
+  Replicate mode:  count   = floor((boundary − cell) / pitch) + 1
+  Spacing mode:    spacing = (boundary − count · cell) / (count − 1)
+```
+
+`floor` and not `round`, because the guide's handle drag is "making the boundary
+area smaller to reduce the amount of replicated objects" — a copy appears when
+there is room for the whole of it and not before, and a boundary dragged back
+onto the original leaves exactly the original.
+
+The `floor` is taken with a tolerance of **a hundredth of the pitch**, so that a
+boundary of exactly *n* pitches answers *n* and not *n−1*. Without it that case
+turns on whether `(boundary − cell) / pitch` lands a hair above or below an
+integer, which for a lattice laid out by repeated addition is not something a
+caller can predict. A hundredth of the pitch is well under anything a hand can
+aim at, so it settles the exact-multiple case without moving where a copy
+appears.
+
+What the tolerance does **not** do is make a dragged boundary exact. The
+boundary comes from a pointer, so it goes out to an integer screen pixel and
+comes back through the zoom a fraction off — and so does the cell, when the
+original was itself drawn with a tool. Aiming at a cell edge can still land
+either side of it. That is a property of the drag and not of this arithmetic,
+which is why the shell's own case for the tool drags to the middle of the band
+it means rather than to its edge.
+
+### 41.4 Release, and what Group result means
+
+`Release` (§7.23 #8) is the only command that makes artwork. The copies take
+real ids, stop being locked, and **§7.23 #7's Group result decides where they
+land**: on, they stay in the group the replication was, which is what Release
+does to a blend and for the same reason; off, they are scattered into the layer
+carrying the group's own transform, exactly as Ungroup scatters children.
+
+That toggle is read by Release and by nothing else, and the reason is worth
+stating: until Release there is nothing to group or not group, because the
+original is already inside a group and the copies do not exist. A reading in
+which it governed the live replication would have had to mean "ungroup the
+thing that is holding the artwork together", which is not a state this can be
+in.
+
+`Ungroup` on §9's bar is the guide's other way out — "to delete individual
+replicated objects: select the replicated group, on the object toolbar select
+Ungroup" — and it is the ordinary Ungroup, which drops the replication with the
+group and leaves the original loose.
+
+### 41.5 The file
+
+`replicate` is written only on a group that is one, so every ordinary group and
+every blend writes exactly the bytes it wrote before this section and an older
+file reads unchanged. The keys are `columns`, `rows`, `hSpacing`, `vSpacing`,
+`angle` and `group`. Each is clamped on the way in to the range §7.23 states, so
+a file claiming 5 000 columns opens as 200 rather than as a hang.
+
+A `replicate` on a group that does not hold exactly one object opens as an
+ordinary group and says so in the warnings. `Node::isReplicate()` is that check
+in one place, so nothing downstream repeats it.

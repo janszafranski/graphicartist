@@ -192,6 +192,12 @@ QVector<QColor> documentColours(const Doc::Document &d);
 /** The four automatic gradients of §10.3, tracking @a base. */
 QVector<Doc::Paint> automaticGradients(const QColor &base);
 
+/** The rest of g. 102's list — Square, Three Colour, Four Colour and Mesh —
+ *  tracking @a base the same way. Kept apart from `automaticGradients` rather
+ *  than appended to it because §10.3 names *four* automatic gradients and says
+ *  they are the category's first four cells; these follow them. */
+QVector<Doc::Paint> gradientShapes(const QColor &base);
+
 /** The transparency gallery: ramps from opaque to clear and back. */
 QVector<Doc::Paint> transparencyRamps();
 

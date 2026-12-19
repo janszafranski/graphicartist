@@ -4,6 +4,7 @@
 #include "doc/Brushes.h"
 #include "doc/Curve.h"
 #include "doc/Raster.h"
+#include "doc/Replicate.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "render/Arrows.h"
@@ -103,6 +104,15 @@ QString paintKey(const Paint &p)
              << num(p.plas.tile.width()) << num(p.plas.tile.height())
              << QString::number(p.plas.octaves) << num(p.plas.roughness)
              << (p.plas.ridged ? QStringLiteral("r") : QStringLiteral("f"));
+    }
+    if (p.isPatch()) {
+        // And a patch's is its fill path. The stops are already above, and the
+        // corners are in bounding-box units — which is what lets two objects
+        // wearing the same three-colour fill share one def, exactly as two on
+        // the same linear ramp do.
+        bits << QStringLiteral("patch");
+        for (const QPointF &c : p.corners)
+            bits << num(c.x()) << num(c.y());
     }
     if (p.isPattern()) {
         // A pattern's identity is its tile *and* its four knobs: a brick at
@@ -232,11 +242,25 @@ void collectDefs(const Node &n, Defs *defs)
                 collectDefs(c, defs);
             return;
         }
+        // §7.23's copies, likewise: a copy of a gradient-filled star needs the
+        // gradient, and the original's own def is not enough — each copy is
+        // written as its own element.
+        if (n.isReplicate()) {
+            for (const Node &c : replicatePaintList(n))
+                collectDefs(c, defs);
+            return;
+        }
         for (const Node &c : n.children)
             collectDefs(c, defs);
         return;
     }
-    if (n.fill.isGradient() && n.type != NodeType::Line)
+    // A patch is a gradient here and a `<pattern>` in the file: SVG 1.1 has no
+    // element for a 2D fill path, so it goes out as the same raster the canvas
+    // paints (FORMATS §13.16). The test is before `isGradient()` because a patch
+    // answers both.
+    if (n.fill.isPatch() && n.type != NodeType::Line)
+        defs->pattern(n.fill);
+    else if (n.fill.isGradient() && n.type != NodeType::Line)
         defs->gradient(n.fill);
     // All three textured kinds go out as a `<pattern>`, which is also all SVG
     // has to offer any of them: a tile of paths for a vector pattern, a tile
@@ -245,7 +269,9 @@ void collectDefs(const Node &n, Defs *defs)
         defs->pattern(n.fill);
     if (n.stroke.paint.kind == Paint::None)
         return;
-    if (n.stroke.paint.isGradient())
+    if (n.stroke.paint.isPatch())
+        defs->pattern(n.stroke.paint);
+    else if (n.stroke.paint.isGradient())
         defs->gradient(n.stroke.paint);
     if (n.stroke.paint.isTextured())
         defs->pattern(n.stroke.paint);
@@ -262,6 +288,11 @@ void writeGradient(QXmlStreamWriter *w, const QString &id, const Paint &p)
     // Conical has no SVG equivalent at all. Writing it as a linear ramp along
     // the same axis is a visible approximation rather than a silent one: the
     // colours and the direction survive, the sweep does not. FORMATS §13.
+    //
+    // Square is the same bargain the other way up: a radial ramp about the same
+    // centre, whose circle is the square's own inscribed circle, so the colours
+    // and the size survive and the corners round off. `data-kind` carries the
+    // kind back, which is what makes both lossless for this reader.
     w->writeStartElement(linear || p.kind == Paint::Conical ? QStringLiteral("linearGradient")
                                                             : QStringLiteral("radialGradient"));
     w->writeAttribute(QStringLiteral("id"), id);
@@ -278,6 +309,15 @@ void writeGradient(QXmlStreamWriter *w, const QString &id, const Paint &p)
         w->writeAttribute(QStringLiteral("r"), num(qMax(r, 1e-6)));
     }
     w->writeAttribute(QStringLiteral("data-kind"), paintKindName(p.kind));
+    if (p.kind == Paint::Square) {
+        // The one kind whose axis does not survive the element it is written
+        // as: `cx`/`cy`/`r` carry the centre and the half-side, and a square's
+        // handle carries an *angle* as well. Four numbers rather than lose it.
+        w->writeAttribute(QStringLiteral("data-axis"),
+                          QStringLiteral("%1 %2 %3 %4")
+                                  .arg(num(p.from.x()), num(p.from.y()), num(p.to.x()),
+                                       num(p.to.y())));
+    }
     for (const Stop &s : p.stops) {
         w->writeStartElement(QStringLiteral("stop"));
         w->writeAttribute(QStringLiteral("offset"), num(s.at));
@@ -547,8 +587,85 @@ void writePlasmaPattern(QXmlStreamWriter *w, const QString &id, const Paint &pai
              {QStringLiteral("data-plasma-stops"), ramp.join(QLatin1Char('|'))}});
 }
 
-/** Whichever of the three a paint is. One entry point, so the `<defs>` loop
- *  does not have to know there are three. */
+/** Two device pixels per bounding-box unit is meaningless — a box is one unit
+ *  across — so a patch states its raster as a side instead: 256 pixels over the
+ *  object's own box, in both directions, whatever size the object is.
+ *
+ *  That is the one number this export has to pick, for the plasma's reason
+ *  (there is no source resolution to be faithful to) and with a different
+ *  answer, because a patch is *smooth*: there is no grain in it that 256 would
+ *  lose, where a plasma's whole content is grain. */
+constexpr int kPatchRaster = 256;
+
+/** §7.14's Three Colour, Four Colour and Mesh fills (FORMATS §13.16).
+ *
+ *  SVG 1.1 has no mesh element and no element for any 2D fill path — SVG 2's
+ *  `<meshgradient>` was never shipped by a renderer worth writing for — so this
+ *  takes the answer §13.14 settled for the plasma and takes it for the same
+ *  reason: an `<image>` of what the canvas actually paints is more faithful than
+ *  a linear ramp that would look wrong, and the warning says which it is.
+ *
+ *  The one difference from the two pixel fills is the units. A bitmap and a
+ *  plasma tile the plane from the object's local origin, so their `<pattern>`
+ *  is `userSpaceOnUse` at x=0,y=0; a patch *is* the bounding box, so this one is
+ *  `objectBoundingBox` over the whole of it with a `viewBox` to scale the image
+ *  into. That is also what makes the def shareable: the corners are in box
+ *  units, so twenty objects wearing the same patch are one `<pattern>`.
+ *
+ *  `data-patch-*` is what makes it lossless for us — the corners and the ramp
+ *  are the whole fill, so our own reader rebuilds it and re-renders it at
+ *  whatever zoom it is asked for, exactly as it does a plasma. */
+void writePatchPattern(QXmlStreamWriter *w, const QString &id, const Paint &paint,
+                       QStringList *warnings)
+{
+    QStringList ramp;
+    for (const Stop &st : paint.rampStops()) {
+        ramp << QStringLiteral("%1 %2 %3")
+                        .arg(num(st.at), st.colour.name(QColor::HexRgb), num(st.alpha));
+    }
+    QStringList corners;
+    for (const QPointF &c : paint.corners)
+        corners << QStringLiteral("%1 %2").arg(num(c.x()), num(c.y()));
+    if (warnings) {
+        *warnings << QStringLiteral("a %1 fill has no SVG 1.1 element, so it was written as a "
+                                    "<pattern> of pixels %2 across the object's own box; it "
+                                    "reopens here exactly and scales like an image elsewhere")
+                             .arg(Doc::paintKindName(paint.kind))
+                             .arg(kPatchRaster);
+    }
+
+    w->writeStartElement(QStringLiteral("pattern"));
+    w->writeAttribute(QStringLiteral("id"), id);
+    w->writeAttribute(QStringLiteral("patternUnits"), QStringLiteral("objectBoundingBox"));
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("width"), QStringLiteral("1"));
+    w->writeAttribute(QStringLiteral("height"), QStringLiteral("1"));
+    w->writeAttribute(QStringLiteral("viewBox"), QStringLiteral("0 0 1 1"));
+    w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+    w->writeAttribute(QStringLiteral("data-kind"), Doc::paintKindName(paint.kind));
+    w->writeAttribute(QStringLiteral("data-patch-corners"), corners.join(QLatin1Char('|')));
+    w->writeAttribute(QStringLiteral("data-patch-stops"), ramp.join(QLatin1Char('|')));
+
+    w->writeStartElement(QStringLiteral("image"));
+    w->writeAttribute(QStringLiteral("x"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("y"), QStringLiteral("0"));
+    w->writeAttribute(QStringLiteral("width"), QStringLiteral("1"));
+    w->writeAttribute(QStringLiteral("height"), QStringLiteral("1"));
+    w->writeAttribute(QStringLiteral("preserveAspectRatio"), QStringLiteral("none"));
+    // `alpha` is on the element as `fill-opacity` already, the same reason
+    // `writePixelPattern` leaves it out of a bitmap's pixels — folding it here
+    // as well would square it.
+    Paint opaque = paint;
+    opaque.alpha = 1.0;
+    w->writeAttribute(QStringLiteral("href"),
+                      dataUri(opaque.sampled(QRectF(0, 0, 1, 1), kPatchRaster)));
+    w->writeEndElement();
+    w->writeEndElement();
+}
+
+/** Whichever of the four a paint is. One entry point, so the `<defs>` loop does
+ *  not have to know there are four. */
 void writeTexture(QXmlStreamWriter *w, const QString &id, const Paint &paint,
                   const Document *doc, QStringList *warnings)
 {
@@ -556,6 +673,8 @@ void writeTexture(QXmlStreamWriter *w, const QString &id, const Paint &paint,
         writeBitmapPattern(w, id, paint, doc, warnings);
     else if (paint.isPlasma())
         writePlasmaPattern(w, id, paint, warnings);
+    else if (paint.isPatch())
+        writePatchPattern(w, id, paint, warnings);
     else
         writePattern(w, id, paint);
 }
@@ -598,6 +717,10 @@ void writeMarker(QXmlStreamWriter *w, const QString &id, Arrow a, const QColor &
 
 QString paintRef(const Paint &p, Defs *defs)
 {
+    // A patch first, for `collectDefs`'s reason: it is a gradient here and a
+    // `<pattern>` in the file.
+    if (p.isPatch())
+        return QStringLiteral("url(#%1)").arg(defs->pattern(p));
     if (p.isGradient())
         return QStringLiteral("url(#%1)").arg(defs->gradient(p));
     if (p.isTextured())
@@ -1140,6 +1263,11 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         if (n.isBlend()) {
             for (const Node &c : blendPaintList(n))
                 writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
+        } else if (n.isReplicate()) {
+            // §7.23, for the same reason: `children` is the original alone, and
+            // a file with one star where the page had forty is not the page.
+            for (const Node &c : replicatePaintList(n))
+                writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
         } else {
             for (const Node &c : n.children)
                 writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
@@ -1592,6 +1720,59 @@ Paint readPixelPattern(QXmlStreamReader *r, const QXmlStreamAttributes &at, Docu
     return Paint::bitmap(b, fallback);
 }
 
+/** A `<pattern>` of ours carrying one of §13.16's three patch fills. Rebuilt
+ *  from the note and never from the `<image>`, for the plasma's reason: the
+ *  corners and the ramp *are* the fill, so it re-renders at whatever zoom it is
+ *  next asked for rather than coming back as a picture of itself. */
+Paint readPatchPattern(const QXmlStreamAttributes &at)
+{
+    Paint probe;
+    probe.kind = Paint::ThreeColour;
+    paintKindFromName(at.value(QStringLiteral("data-kind")).toString(), &probe.kind);
+    if (!probe.isPatch())
+        return Paint::none();
+    const Paint::Kind kind = probe.kind;
+
+    QVector<QPointF> corners;
+    const QStringList written = at.value(QStringLiteral("data-patch-corners"))
+                                        .toString()
+                                        .split(QLatin1Char('|'), Qt::SkipEmptyParts);
+    for (const QString &entry : written) {
+        const QStringList bits = entry.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (bits.size() == 2)
+            corners.push_back(QPointF(bits.at(0).toDouble(), bits.at(1).toDouble()));
+    }
+    // Fewer than three corners is not a fill path, and there is nothing here to
+    // degrade *to* — the colour the `<pattern>` would have fallen back to is in
+    // the stops below, so the paint is built first and dropped if they are
+    // missing too.
+    QVector<Stop> stops;
+    for (const QString &entry : at.value(QStringLiteral("data-patch-stops"))
+                                        .toString()
+                                        .split(QLatin1Char('|'), Qt::SkipEmptyParts)) {
+        const QStringList bits = entry.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (bits.size() != 3)
+            continue;
+        Stop s;
+        s.at = bits.at(0).toDouble();
+        s.colour = QColor(bits.at(1));
+        if (!s.colour.isValid())
+            s.colour = Qt::black;
+        s.alpha = qBound(0.0, bits.at(2).toDouble(), 1.0);
+        stops.push_back(s);
+    }
+    if (stops.size() < 2)
+        return Paint::none();
+    if (corners.size() < 3)
+        return Paint::solid(stops.first().colour);
+
+    Paint out = Paint::gradient(kind, stops.first().colour, stops.last().colour);
+    out.corners = corners;
+    out.stops = stops;
+    out.colour = stops.first().colour;
+    return out;
+}
+
 QMap<QString, Paint> readPatterns(const QByteArray &bytes, Document *d, QStringList *warnings)
 {
     QMap<QString, Paint> out;
@@ -1604,6 +1785,18 @@ QMap<QString, Paint> readPatterns(const QByteArray &bytes, Document *d, QStringL
         const QXmlStreamAttributes at = r.attributes();
         const QString id = at.value(QStringLiteral("id")).toString();
         const bool ours = at.hasAttribute(QStringLiteral("data-pattern-tile"));
+
+        // §13.16's three patch fills, which are the one kind of `<pattern>`
+        // rebuilt from attributes alone — so unlike the two below this does not
+        // walk to the element's end, and the `<image>` the writer left for other
+        // renderers is simply skipped by the loop.
+        if (at.hasAttribute(QStringLiteral("data-patch-corners"))) {
+            if (!id.isEmpty()) {
+                if (Paint p = readPatchPattern(at); p.kind != Paint::None)
+                    out.insert(id, p);
+            }
+            continue;
+        }
 
         // §7.14's two pixel fills come back in here too, because they went out
         // as a `<pattern>` as well. Each is its own note and its own early
@@ -1776,12 +1969,23 @@ QMap<QString, Paint> readGradients(const QByteArray &bytes, QStringList *warning
                     || at.hasAttribute(QStringLiteral("x2"));
         }
         // Our own writer leaves a note saying what the ramp really was, so a
-        // conical gradient survives our own round-trip even though SVG has no
-        // way to express one.
-        Paint::Kind declared = rec.kind;
-        if (paintKindFromName(at.value(QStringLiteral("data-kind")).toString(), &declared)
-            && declared >= Paint::Linear)
-            rec.kind = declared;
+        // conical and a square gradient survive our own round-trip even though
+        // SVG has no way to express either. A *patch* kind is refused here: it
+        // never goes out as a gradient element, and a `data-kind` claiming one
+        // on a `<radialGradient>` would arrive with no corners to paint.
+        Paint declared;
+        declared.kind = rec.kind;
+        if (paintKindFromName(at.value(QStringLiteral("data-kind")).toString(), &declared.kind)
+            && declared.isGradient() && !declared.isPatch())
+            rec.kind = declared.kind;
+        const QStringList axis = at.value(QStringLiteral("data-axis"))
+                                         .toString()
+                                         .split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (rec.kind == Paint::Square && axis.size() == 4) {
+            rec.from = QPointF(axis.at(0).toDouble(), axis.at(1).toDouble());
+            rec.to = QPointF(axis.at(2).toDouble(), axis.at(3).toDouble());
+            rec.coordsSet = true;
+        }
 
         const QString end = tag;
         while (!r.atEnd()) {
