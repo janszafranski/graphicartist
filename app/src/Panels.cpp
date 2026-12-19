@@ -11,6 +11,7 @@
 #include "UiSpec.h"
 #include "doc/Editor.h"
 #include "doc/Brushes.h"
+#include "doc/Doubles.h"
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Gallery.h"
@@ -33,6 +34,7 @@
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QToolButton>
 
 using Doc::Arrow;
@@ -107,6 +109,45 @@ QPixmap dashPreview(const QVector<qreal> &pattern)
     return pm;
 }
 
+/** The same cell for a double-line option: the two strokes the gap puts either
+ *  side of the line a dash preview draws, at the same 2px the dash cells use so
+ *  that the two lists read as the same drop-down. */
+QPixmap doublePreview(qreal gap)
+{
+    QPixmap pm(56, 12);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(Tokens::colour(QStringLiteral("text")), 2, Qt::SolidLine, Qt::FlatCap));
+    // `gap` is in multiples of the width, and the width here is the cell's 2px.
+    const qreal off = (gap * 2 + 2) / 2;
+    p.drawLine(QLineF(1, 6 - off, 55, 6 - off));
+    p.drawLine(QLineF(1, 6 + off, 55, 6 + off));
+    return pm;
+}
+
+/** §10.3's one `Style variations` drop-down, refilled for whichever style is
+ *  up: the eight dash patterns, or the four double-line options. The spec has
+ *  it "shown only for the relevant style" and there is only one of it, so
+ *  switching the list is what switching the style has to do.
+ *
+ *  Silent, because this runs from a style pick as well as from a sync and a
+ *  refill that re-applied its own first row would undo the pick that caused
+ *  it. */
+void fillVariations(QComboBox *box, bool doubles, int at)
+{
+    const QSignalBlocker quiet(box);
+    box->clear();
+    if (doubles) {
+        for (const Doubles::Preset &preset : Doubles::presets())
+            box->addItem(doublePreview(preset.gap), preset.name);
+    } else {
+        for (const Doc::Dashes::Preset &preset : Doc::Dashes::presets())
+            box->addItem(dashPreview(preset.pattern), preset.name);
+    }
+    box->setCurrentIndex(qBound(0, at, box->count() - 1));
+}
+
 /** A complete `#RRGGBB`, and nothing shorter.
  *
  *  The Hex field carries an input mask, so halfway through typing it holds
@@ -147,46 +188,6 @@ void showText(QLineEdit *field, const QString &text)
     if (haveOld && haveNew && qAbs(oldValue - newValue) < 0.005)
         return;
     field->setText(text);
-}
-
-/** Colours actually used in the drawing, bottom to top, each once — the
- *  Document Palette of §10.3. */
-QVector<QColor> documentColours(const Doc::Document &d)
-{
-    QVector<QColor> out;
-    const auto note = [&out](const Paint &p) {
-        if (p.kind == Paint::None)
-            return;
-        const auto add = [&out](const QColor &c) {
-            for (const QColor &seen : out) {
-                if (seen.rgb() == c.rgb())
-                    return;
-            }
-            out.push_back(c);
-        };
-        if (p.isGradient()) {
-            for (const Doc::Stop &s : p.stops)
-                add(s.colour);
-        } else {
-            add(p.colour);
-        }
-    };
-    std::function<void(const Doc::Node &)> walk = [&](const Doc::Node &n) {
-        if (n.type == Doc::NodeType::Group) {
-            for (const Doc::Node &c : n.children)
-                walk(c);
-            return;
-        }
-        note(n.fill);
-        note(n.stroke.paint);
-    };
-    if (const Doc::Page *page = d.page()) {
-        for (const Doc::Layer &l : page->layers) {
-            for (const Doc::Node &n : l.children)
-                walk(n);
-        }
-    }
-    return out;
 }
 
 } // namespace
@@ -348,8 +349,9 @@ void Panels::rebuildSwatchGrid()
         // §7.14 #1 offers is reachable from the panel and not only from the row.
         cells += Palettes::gradientShapes(base);
         // Then the same four between each palette colour and white, so the
-        // category is a palette rather than four cells.
-        for (const Paint &solid : Palettes::paints(m_palette, documentColours(m_editor->doc()))) {
+        // category is a palette rather than four cells — over the palette on
+        // show, one of yours as readily as a built-in.
+        for (const Paint &solid : currentPalette().paints) {
             cells.push_back(Paint::gradient(Paint::Linear, solid.colour, solid.colour.lighter(185)));
             cells.push_back(Paint::gradient(Paint::Elliptical, solid.colour, solid.colour.lighter(185)));
         }
@@ -415,14 +417,55 @@ void Panels::rebuildSwatchGrid()
                      .arg(m_swatchCategory));
         return;
     }
-    if (m_palette == QLatin1String("My Palette")) {
-        QVector<Paint> cells;
-        for (const QColor &c : m_mine)
-            cells.push_back(Paint::solid(c));
-        grid->setPaints(cells);
-        return;
+    // One path for a palette of yours and a built-in alike, because
+    // currentPalette() has already resolved which (FORMATS §40.1). The previews
+    // are there because a palette can hold a §7.14 bitmap fill, whose pixels
+    // live in the document and which a cell therefore cannot draw on its own
+    // (FORMATS §13.13); `bitmapPreview` is null for every other paint.
+    const Doc::Palette shown = currentPalette();
+    QVector<QImage> previews;
+    previews.reserve(shown.paints.size());
+    for (const Paint &p : shown.paints)
+        previews.push_back(bitmapPreview(p));
+    grid->setPaints(shown.paints, previews);
+}
+
+const Doc::Palette *Panels::myPalette(const QString &name) const
+{
+    for (const Doc::Palette &p : m_editor->doc().palettes) {
+        if (p.name == name)
+            return &p;
     }
-    grid->setPaints(Palettes::paints(m_palette, documentColours(m_editor->doc())));
+    return nullptr;
+}
+
+QString Panels::uniquePaletteName(const QString &wanted, const QString &except) const
+{
+    QStringList taken = Palettes::names();
+    for (const Doc::Palette &p : m_editor->doc().palettes) {
+        if (p.name != except)
+            taken << p.name;
+    }
+    const QString base = wanted.isEmpty() ? tr("My Palette") : wanted;
+    QString out = base;
+    for (int n = 2; taken.contains(out); ++n)
+        out = QStringLiteral("%1 %2").arg(base).arg(n);
+    return out;
+}
+
+Doc::Palette Panels::currentPalette() const
+{
+    if (const Doc::Palette *mine = myPalette(m_palette))
+        return *mine;
+    // A built-in, computed now: the Document Palette from the drawing itself,
+    // the rest generated. Handed back as a Palette rather than a paint list so
+    // that Duplicate and Export… can treat the two kinds alike — duplicating
+    // Standard RGB gives you an editable copy of it, which is the cheapest way
+    // the guide's "create your own palettes" is ever used.
+    Doc::Palette out;
+    out.name = m_palette;
+    out.paints = Palettes::paints(m_palette, Palettes::documentColours(m_editor->doc()));
+    return out;
 }
 
 void Panels::fillSwatchPalettes()
@@ -446,8 +489,40 @@ void Panels::fillSwatchPalettes()
         items = Textures::plasmaCategories();
         current = m_plasmaCategory;
     } else {
-        items = Palettes::names() << QStringLiteral("My Palette");
+        // The built-ins this application computes or generates, then the
+        // document's own, under their categories (FORMATS §40.3). `categories`
+        // is parallel to `items` and empty for an entry that needs no heading
+        // above it, which is how the two lists stay in step through the
+        // separators below.
+        items = Palettes::names();
+        QStringList categories(items.size());
+        QString heading;
+        m_paletteKeys.clear();
+        for (const Doc::Palette &p : m_editor->doc().palettes) {
+            items << p.name;
+            categories << (p.category == heading ? QString() : p.category);
+            heading = p.category;
+            m_paletteKeys << p.name + QLatin1Char('/') + p.category;
+        }
         current = m_palette;
+
+        const QSignalBlocker quiet(box);
+        box->clear();
+        for (int i = 0; i < items.size(); ++i) {
+            if (!categories.at(i).isEmpty()) {
+                box->insertSeparator(box->count());
+                // The heading is a disabled row rather than a bare line,
+                // because "palette categories" is the guide's own term for
+                // them and a line names nothing.
+                box->addItem(categories.at(i));
+                auto *model = qobject_cast<QStandardItemModel *>(box->model());
+                if (QStandardItem *row = model ? model->item(box->count() - 1) : nullptr)
+                    row->setEnabled(false);
+            }
+            box->addItem(items.at(i));
+        }
+        box->setCurrentText(current);
+        return;
     }
     // Blocked, because clear() emits currentTextChanged and would otherwise
     // write the first item back over the selection being restored.
@@ -457,9 +532,20 @@ void Panels::fillSwatchPalettes()
     box->setCurrentText(current);
 }
 
+void Panels::showPalette(const QString &name)
+{
+    // The three things that have to agree about which palette is up: the field,
+    // the drop-down and the grid. One function, because the five Palette menu
+    // commands each move all three and a command that moved two would leave the
+    // panel showing a palette it is not editing.
+    m_palette = name;
+    fillSwatchPalettes();
+    rebuildSwatchGrid();
+}
+
 void Panels::rebuildMyPalette()
 {
-    if (m_palette == QLatin1String("My Palette"))
+    if (myPalette(m_palette))
         rebuildSwatchGrid();
 }
 
@@ -1013,13 +1099,61 @@ void Panels::wire(const QString &panel, QWidget *body)
                                               : m_canvas->strokeStyle().paint;
             if (active.kind == Paint::None)
                 return;
-            m_mine.push_back(active.effective());
-            m_palette = QStringLiteral("My Palette");
-            if (auto *box = qobject_cast<QComboBox *>(
-                        control(QStringLiteral("Swatch"), QStringLiteral("Palette"))))
-                box->setCurrentText(m_palette);
-            rebuildSwatchGrid();
-            hint(tr("My Palette — %1 swatch(es)").arg(m_mine.size()));
+            // Into the palette on show when that one is yours, and into "My
+            // Palette" when it is a built-in — which is the same reach the
+            // button has always had, except that the palette it reaches is now
+            // in the document and therefore outlives the window (FORMATS §40.1).
+            Doc::Palette target;
+            if (const Doc::Palette *shown = myPalette(m_palette)) {
+                target = *shown;
+            } else if (const Doc::Palette *fallback = myPalette(tr("My Palette"))) {
+                // The one you already have, and *not* a fresh empty one of the
+                // same name: `addPalette` replaces by name, so that would have
+                // emptied My Palette on the first Add made from a built-in.
+                target = *fallback;
+            } else {
+                target.name = tr("My Palette");
+            }
+            // The paint, not `effective()`: Add adds the swatch the Fill pair is
+            // holding, and flattening a gradient to its first colour would be a
+            // different swatch from the one on the button.
+            target.paints.push_back(active);
+            m_editor->addPalette(target, tr("Add Swatch"));
+            showPalette(target.name);
+            hint(tr("%1 — %n swatch(es)", nullptr, target.paints.size()).arg(target.name));
+        });
+        onPick("Add / Delete / Rename", "Rename", [this] {
+            if (m_swatchCategory != QLatin1String("Solid")
+                && m_swatchCategory != QLatin1String("Gradient")) {
+                hint(tr("Rename — the %1 categories are a library, not a list of yours")
+                             .arg(m_swatchCategory));
+                return;
+            }
+            const Doc::Palette *mine = myPalette(m_palette);
+            if (!mine) {
+                hint(tr("Rename — \"%1\" is one of ours; the Palette menu's Duplicate makes a "
+                        "copy you can rename")
+                             .arg(m_palette));
+                return;
+            }
+            const QString from = mine->name;
+            const QString to = textChooser
+                    ? textChooser(tr("Rename Palette"), tr("Palette name"), from).trimmed()
+                    : QString();
+            if (to.isEmpty() || to == from)
+                return;
+            // Through the library rather than as a delete and an add, so a
+            // rename is one undo entry and keeps the palette's place in the
+            // drop-down.
+            const QString unique = uniquePaletteName(to, from);
+            QVector<Doc::Palette> all = m_editor->doc().palettes;
+            for (Doc::Palette &p : all) {
+                if (p.name == from)
+                    p.name = unique;
+            }
+            m_editor->applyPaletteLibrary(all, tr("Rename Palette"));
+            showPalette(unique);
+            hint(tr("Palette — \"%1\" is now \"%2\"").arg(from, m_palette));
         });
         onPick("Add / Delete / Rename", "Delete", [this] {
             if (m_swatchCategory == QLatin1String("Vector")) {
@@ -1042,71 +1176,165 @@ void Panels::wire(const QString &panel, QWidget *body)
                              .arg(m_swatchCategory));
                 return;
             }
-            if (m_mine.isEmpty())
+            const Doc::Palette *mine = myPalette(m_palette);
+            if (!mine) {
+                hint(tr("Delete — \"%1\" is one of ours, not a palette of yours")
+                             .arg(m_palette));
                 return;
-            m_mine.removeLast();
+            }
+            if (mine->paints.isEmpty()) {
+                // An empty palette of yours: the thing to delete is the palette,
+                // and the Palette Manager is where that is done — said here
+                // rather than done here, because a button labelled Delete under
+                // a grid deletes a swatch.
+                hint(tr("Delete — \"%1\" is empty; the Palette Manager deletes the palette "
+                        "itself")
+                             .arg(mine->name));
+                return;
+            }
+            Doc::Palette shorter = *mine;
+            shorter.paints.removeLast();
+            m_editor->addPalette(shorter, tr("Delete Swatch"));
             rebuildMyPalette();
-            hint(tr("My Palette — %1 swatch(es)").arg(m_mine.size()));
+            hint(tr("%1 — %n swatch(es)", nullptr, shorter.paints.size()).arg(shorter.name));
         });
+        if (auto *b = qobject_cast<QToolButton *>(
+                    control(panel, QStringLiteral("Palette menu")))) {
+            claim(panel, QStringLiteral("Palette menu"));
+            auto *menu = new QMenu(b);
+            connect(menu->addAction(tr("New Palette")), &QAction::triggered, this, [this] {
+                const QString asked = textChooser
+                        ? textChooser(tr("New Palette"), tr("Palette name"),
+                                      tr("My Palette %1")
+                                              .arg(m_editor->doc().palettes.size() + 1))
+                                  .trimmed()
+                        : QString();
+                if (asked.isEmpty())
+                    return;
+                Doc::Palette fresh;
+                fresh.name = uniquePaletteName(asked);
+                m_editor->addPalette(fresh);
+                showPalette(fresh.name);
+                hint(tr("New Palette — \"%1\" is empty; Add puts the Fill swatch in it, and it "
+                        "travels with the drawing")
+                             .arg(fresh.name));
+            });
+            connect(menu->addAction(tr("Duplicate")), &QAction::triggered, this, [this] {
+                // A built-in duplicates too, and that is the point: this is how
+                // a palette of yours starts from Standard RGB rather than from
+                // nothing (FORMATS §40.4).
+                Doc::Palette copy = currentPalette();
+                copy.name = uniquePaletteName(tr("%1 copy").arg(copy.name));
+                copy.category = QStringLiteral("Mine");
+                m_editor->addPalette(copy, tr("Duplicate Palette"));
+                showPalette(copy.name);
+                hint(tr("Duplicate — \"%1\", %n swatch(es), and this one is yours to edit",
+                        nullptr, copy.paints.size())
+                             .arg(copy.name));
+            });
+            QAction *in = menu->addAction(tr("Import…"));
+            in->setToolTip(tr("Read the palettes out of another drawing"));
+            connect(in, &QAction::triggered, this, [this] {
+                if (onImportPalettes)
+                    onImportPalettes();
+            });
+            QAction *out = menu->addAction(tr("Export…"));
+            out->setToolTip(tr("Write the palette on show to a drawing of its own"));
+            connect(out, &QAction::triggered, this, [this] {
+                if (onExportPalette)
+                    onExportPalette(currentPalette());
+            });
+            QAction *manager = menu->addAction(tr("Palette Manager…"));
+            manager->setToolTip(tr("Rename, delete, duplicate, re-order, import and export "
+                                   "your own palettes"));
+            connect(manager, &QAction::triggered, this, [this] {
+                if (onPaletteManager)
+                    onPaletteManager();
+            });
+            b->setMenu(menu);
+            b->setPopupMode(QToolButton::InstantPopup);
+        }
         rebuildSwatchGrid();
     }
 
     if (panel == QLatin1String("Line")) {
-        // Line Style. Four of the seven are brush and effect work that does not
-        // exist yet; they say so instead of doing something else.
-        // The three pen styles clear §D's brush as well. A line style is a
+        // Line Style. All seven do their own thing now: three pen styles, three
+        // brush styles (FORMATS §30.7) and Double, which is neither and is its
+        // own geometry (§30.11).
+        //
+        // Every one of them clears the other two mechanisms. A line style is a
         // choice between seven alternatives, so picking Solid after Brush
-        // Stroke has to put the pen back — otherwise the brush would quietly
-        // outlive the style that set it.
+        // Stroke has to put the pen back and picking Dash after Double has to
+        // take the second stroke away — otherwise a style would quietly outlive
+        // the one that replaced it.
+        //
+        // Which list `Style variations` shows follows the style too, since the
+        // spec has one drop-down "shown only for the relevant style".
+        const auto showVariations = [this](bool doubles) {
+            m_doubleVariations = doubles;
+            if (auto *box = qobject_cast<QComboBox *>(
+                        control(QStringLiteral("Line"), QStringLiteral("Style variations"))))
+                fillVariations(box, doubles, doubles ? m_doublePreset : m_dashPreset);
+        };
         onPick("Line Style", "None", [this, ed] {
             ed->setStrokePaint(Paint::none());
             Stroke s = m_canvas->strokeStyle();
             s.paint = Paint::none();
             m_canvas->setStrokeStyle(s);
         });
-        onPick("Line Style", "Solid", [this, ed] {
+        onPick("Line Style", "Solid", [this, ed, showVariations] {
             ed->mutateStroke(tr("Solid line"), QString(), [](Stroke &s) {
                 s.dash.clear();
                 s.brush.clear();
+                s.doubleGap = 0;
                 if (s.paint.kind == Paint::None)
                     s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
             });
             Stroke s = m_canvas->strokeStyle();
             s.dash.clear();
             s.brush.clear();
+            s.doubleGap = 0;
             m_canvas->setStrokeStyle(s);
+            showVariations(false);
         });
-        onPick("Line Style", "Dash", [this, ed] {
+        onPick("Line Style", "Dash", [this, ed, showVariations] {
             const QVector<qreal> pattern =
                     Doc::Dashes::presets().at(qBound(1, m_dashPreset, 7)).pattern;
             ed->mutateStroke(tr("Dashed line"), QString(), [pattern](Stroke &s) {
                 s.dash = pattern;
                 s.brush.clear();
+                s.doubleGap = 0;
             });
             Stroke s = m_canvas->strokeStyle();
             s.dash = pattern;
             s.brush.clear();
+            s.doubleGap = 0;
             m_canvas->setStrokeStyle(s);
+            showVariations(false);
         });
         // Three of the remaining four are brush strokes, and a brush stroke is
         // what §D's engine makes: Calligraphic is a flat nib held at a fixed
         // angle, Edge Effect is a deckle, and Brush Stroke is whatever brush
         // the Brush tool is holding. One mechanism, three entry points
         // (FORMATS §30.7).
-        const auto applyBrush = [this, ed](const QString &style, const QString &brush) {
+        const auto applyBrush = [this, ed, showVariations](const QString &style,
+                                                           const QString &brush) {
             ed->mutateStroke(tr("%1 line").arg(style), QString(), [brush](Stroke &s) {
                 s.brush = brush;
                 s.dash.clear(); // a dash is the pen's, and the pen is not drawing
+                s.doubleGap = 0; // and so is the second stroke of a pair
                 if (s.paint.kind == Paint::None)
                     s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
             });
             Stroke s = m_canvas->strokeStyle();
             s.brush = brush;
             s.dash.clear();
+            s.doubleGap = 0;
             m_canvas->setStrokeStyle(s);
             m_canvas->setBrush(brush);
             hint(tr("%1 — the \"%2\" brush; the Brushes panel has the rest").arg(style, brush));
             rebuildBrushGallery();
+            showVariations(false);
         };
         onPick("Line Style", "Calligraphic",
                [applyBrush] { applyBrush(tr("Calligraphic"), QStringLiteral("Calligraphy Flat")); });
@@ -1114,23 +1342,54 @@ void Panels::wire(const QString &panel, QWidget *body)
                [applyBrush] { applyBrush(tr("Edge Effect"), QStringLiteral("Rough Edge")); });
         onPick("Line Style", "Brush Stroke",
                [this, applyBrush] { applyBrush(tr("Brush Stroke"), m_canvas->brushName()); });
-        // Double is two parallel strokes rather than one brushed one, so it is
-        // genuinely not this engine's to do, and says so.
-        onPick("Line Style", "Double", [this] {
-            hint(tr("Line Style — Double is not implemented yet (FEATURE-PARITY §D)"));
+        // And Double, the seventh: two parallel strokes with a gap, which is
+        // neither a pen style nor a brush and is its own geometry
+        // (FORMATS §30.11). It clears the brush for the reason above and the
+        // dash because the two are exclusive — a pair of dashed strokes whose
+        // dashes do not line up is not a line style anything in this panel
+        // could explain.
+        onPick("Line Style", "Double", [this, ed, showVariations] {
+            const qreal gap = Doubles::presets()
+                                      .at(qBound(0, m_doublePreset,
+                                                 int(Doubles::presets().size()) - 1))
+                                      .gap;
+            ed->mutateStroke(tr("Double line"), QString(), [gap](Stroke &s) {
+                s.doubleGap = gap;
+                s.dash.clear();
+                s.brush.clear();
+                if (s.paint.kind == Paint::None)
+                    s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+            });
+            Stroke s = m_canvas->strokeStyle();
+            s.doubleGap = gap;
+            s.dash.clear();
+            s.brush.clear();
+            m_canvas->setStrokeStyle(s);
+            showVariations(true);
         });
 
         if (auto *variations = combo("Style variations")) {
             claim(panel, QStringLiteral("Style variations"));
-            variations->clear();
-            for (const Doc::Dashes::Preset &preset : Doc::Dashes::presets())
-                variations->addItem(dashPreview(preset.pattern), preset.name);
             variations->setIconSize(QSize(56, 12));
             variations->setFixedWidth(150);
-            variations->setCurrentIndex(m_dashPreset);
+            fillVariations(variations, m_doubleVariations,
+                           m_doubleVariations ? m_doublePreset : m_dashPreset);
             connect(variations, &QComboBox::currentIndexChanged, this, [this, ed](int at) {
-                if (m_syncing)
+                if (m_syncing || at < 0)
                     return;
+                // One drop-down, two lists. Which one is up decides what a pick
+                // in it means, and the style handlers above are what put it
+                // there (§10.3).
+                if (m_doubleVariations) {
+                    m_doublePreset = at;
+                    const qreal gap = Doubles::presets().at(at).gap;
+                    ed->mutateStroke(tr("Double line options"), QString(),
+                                     [gap](Stroke &s) { s.doubleGap = gap; });
+                    Stroke s = m_canvas->strokeStyle();
+                    s.doubleGap = gap;
+                    m_canvas->setStrokeStyle(s);
+                    return;
+                }
                 m_dashPreset = at;
                 const QVector<qreal> pattern = Doc::Dashes::presets().at(at).pattern;
                 ed->mutateStroke(tr("Dash pattern"), QString(),
@@ -1421,6 +1680,7 @@ void Panels::wire(const QString &panel, QWidget *body)
                                      [brush](Stroke &s) {
                                          s.brush = brush;
                                          s.dash.clear();
+                                         s.doubleGap = 0;
                                          if (s.paint.kind == Paint::None)
                                              s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
                                      });
@@ -2613,6 +2873,33 @@ void Panels::sync()
             || m_swatchCategory == QLatin1String("Gradient") || computedTexture))
         rebuildSwatchGrid();
 
+    // And a palette of yours is document state, so undo can take one away or
+    // put one back under the panel while it is open (FORMATS §40.1) — which the
+    // drop-down has to notice, or it goes on offering a palette that is no
+    // longer there. Only while the colour palettes are the ones on show: with a
+    // texture category up this drop-down is carrying that library's categories
+    // and has nothing to say about palettes.
+    if (m_wired.contains(QStringLiteral("Swatch"))
+        && (m_swatchCategory == QLatin1String("Solid")
+            || m_swatchCategory == QLatin1String("Gradient"))) {
+        QStringList keys;
+        for (const Doc::Palette &p : m_editor->doc().palettes)
+            keys << p.name + QLatin1Char('/') + p.category;
+        if (keys != m_paletteKeys) {
+            // The palette on show may be the one that just went: fall back to
+            // the computed one rather than to a name nothing can resolve, which
+            // would draw a generated ramp under a heading that is not there.
+            if (!myPalette(m_palette) && !Palettes::names().contains(m_palette))
+                m_palette = QStringLiteral("Document Palette");
+            fillSwatchPalettes();
+            rebuildSwatchGrid();
+        } else if (myPalette(m_palette)) {
+            // Same palettes, possibly different swatches in them — an undone
+            // Add is exactly that.
+            rebuildSwatchGrid();
+        }
+    }
+
     if (m_wired.contains(QStringLiteral("Colour"))) {
         const QString colour = QStringLiteral("Colour");
         if (auto *body = qobject_cast<ColourBody *>(
@@ -2660,7 +2947,25 @@ void Panels::sync()
         showArrow("End cap", stroke.endArrow);
         if (auto *variations = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Style variations")))) {
-            variations->setCurrentIndex(Doc::Dashes::indexOf(stroke.dash));
+            // Which of the two lists is up follows the *selection* and not only
+            // the last pick: select a double-lined object and the drop-down has
+            // to be showing the gaps, or picking a row in it would set a dash
+            // pattern on a stroke that has no pen (§10.3).
+            const bool doubles = Doubles::isDouble(stroke);
+            const int at = doubles ? Doubles::indexOf(stroke.doubleGap)
+                                   : Doc::Dashes::indexOf(stroke.dash);
+            if (doubles != m_doubleVariations) {
+                m_doubleVariations = doubles;
+                fillVariations(variations, doubles, at);
+            } else {
+                // Refilled only when the list has to change. Eight preview
+                // pixmaps per sync, for a drop-down that already holds the
+                // right eight, would be a repaint's worth of work per
+                // selection change.
+                variations->setCurrentIndex(at);
+            }
+            if (doubles)
+                m_doublePreset = at;
         }
         if (auto *pressure = qobject_cast<QComboBox *>(
                     control(line, QStringLiteral("Pressure profile")))) {

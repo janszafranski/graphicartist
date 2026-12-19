@@ -858,16 +858,18 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-Line Style's **Double**, which is two parallel strokes and not one brushed one,
-and **blend modes** (the document model has no blend field, so the Colour
-panel's drop-down is inert and says so).
+**Blend modes** (the document model has no blend field, so the Colour panel's
+drop-down is inert and says so).
 
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
 Edge Effect, graphic styles and pressure profiles have all since landed, and so
 now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
 pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
 were the third name on this list and the last of §D's brush box, are in as well:
-they stamp a bitmap, and §30.10 is where that exception lives and why. The
+they stamp a bitmap, and §30.10 is where that exception lives and why. Line
+Style's **Double** has gone from this list too: it was the last of §10.3's seven
+still open, and §30.11 is the geometry it came to and why it was never the brush
+engine's to do. The
 **Flood tool** has landed too — §13.15, the one thing in this section that works
 on pixels because a crossing of two curves gives it nothing else to work on.
 §7.14's fill-type list is now **complete**: Square, Three Colour, Four Colour
@@ -4122,8 +4124,10 @@ choice between seven alternatives, so picking Solid after Brush Stroke has to
 put the pen back; a brush that quietly outlived the style that set it would be
 a stroke nothing in the panel could explain.
 
-**Double** stays open. It is two parallel strokes rather than one brushed one,
-so it is genuinely not this engine's to do.
+**Double** was the fourth and is not this engine's: two parallel strokes is not
+one brushed one, and no nib makes two of anything. It has its own geometry now —
+§30.11 — and that section is the argument for why it was right to leave it out
+of this one rather than bend a nib into it.
 
 ### 30.8 What the Brushes panel's Add can honestly mean
 
@@ -4309,6 +4313,87 @@ Every one of the four gets an answer rather than a silent approximation.
 - A photo brush's **tone is not re-read from a `.dpp`** and never will be:
   §30's rule about not importing Serif's format is `docs/CLEAN-ROOM.md`'s, not
   this section's.
+
+### 30.11 Double, the one line style that is not a brush
+
+§30.7 closed three of the four line styles that were open by noticing they were
+one mechanism. **Double** was the fourth, and it stayed open through that pass
+for a stated reason: two parallel strokes is not one brushed one, and no nib
+makes two of anything. It is in now, as its own geometry in `Doubles.cpp`.
+
+The guide gives it as one of the five base styles — "No line, Solid, Dash,
+**Double**, and Calligraphic styles can be applied to freeform lines, and
+outlines of shapes, images and artistic text alike" (g. 98) — and as one of the
+two with variations of its own: "for a Dash or **Double** line style, additional
+dash patterns and **double line options** can be selected" (g. 99).
+
+**The model is a gap and nothing else.** `Stroke::doubleGap` is the clear space
+between the pair, in multiples of the width, and 0 is a single stroke. In
+multiples of the width for the reason `dash` is: a double hairline and a double
+12pt rule then read as the same style rather than as one pair touching and one
+pair far apart. A length and not a preset index, so a build whose options table
+has changed still draws the gap the drawing was made with — the rule §35.1 took
+for a profile's samples and §13.13 for a bitmap's pixels, one more time.
+
+**The options are ours.** The guide says there are double line options and does
+not say what they are, so `Doubles::presets()` is four gaps of our choosing, on
+exactly the footing the brush library (§30.2) and the pressure profiles (§35)
+are on. What the guide gives is the shape of the feature: one drop-down beside
+the style that has variations, which is why §10.3's single `Style variations`
+control switches lists rather than a second drop-down appearing.
+
+**The geometry is two stroker passes.** The pair is the set of points whose
+distance from the spine falls between half the gap and half the gap plus the
+width — which is one pass at `gap + 2·width` with another at `gap` taken back
+out of it, both flat-capped. The alternative was offsetting the curve by ±gap/2
+and stroking each result; it was not taken because offsetting a **closed**
+outline — a rectangle, an ellipse, a glyph — folds on itself at every concave
+corner, and an offsetter that survives those is a boolean operation with extra
+steps. Qt's stroker already survives them.
+
+**The inner pass is added reversed, not subtracted**, and that is a correctness
+choice rather than a micro-optimisation. `QPainterPath::subtracted` returns an
+**even-odd** path; `Svg.cpp` writes `fill-rule: nonzero` for stroke ink outright,
+because a scatter brush's stamps overlap and the overlap has to read as ink
+(§30.1). A pair built by subtraction therefore draws correctly on the canvas and
+**exports as one filled slab with the gap closed up** — right in the window and
+wrong in the file, which is the connector row's fault in a different costume and
+no easier to spot. Adding the inner band reversed under a winding rule makes the
+winding number 1 between the strokes and 0 in the gap, so the ink is correct
+under the rule every consumer here already assumes. It also does no boolean
+clipping at all, which on a glyph or a long freeform spine is the expensive and
+the fragile half of the work. The two forms were measured equal on a straight
+line, a closed rectangle and a hairpin before the choice was made.
+
+Two consequences of that, both deliberate and both visible:
+
+- **The ends are butted**, square to the spine, whatever the Cap radio says. A
+  double line's ends are the ends of a *pair*; a round cap applied to the region
+  rather than to each stroke turns the two ends into one U-turn.
+  `Measure::ribbon` has always taken the same position about derived geometry,
+  for the same reason. Join and mitre limit *are* honoured — a corner is a
+  corner on both strokes at once.
+- **Double and Dash are exclusive.** Two parallel dashed strokes whose dashes do
+  not line up is not a style anything in the panel could explain, and the Line
+  Style radio is a choice between seven in any case. Every style setter clears
+  the other two mechanisms; a file carrying both is drawn as a double line and
+  the dash is ignored.
+
+**One ink, one chokepoint.** The pair comes out as a filled path, like a brush's
+and a profile's and for §30.1's reasons, and it comes out of `Scene::strokeInk`
+— so the canvas, the SVG, the EPS, the PDF, the printer, `paintedBounds` and the
+hit test all got it from the same place and none of them was edited. A stroke
+carrying a brush *and* a gap draws the brush: a brush is the more specific
+claim, and it can only have arrived from a file.
+
+**The connector row got it from the other end.** §7.26 #8's Solid / Dash /
+Double are *derived* geometry — a connector has no pen for Qt to dash or to
+double — so all three are built in `Measure::ribbon` and ride in
+`Node::path()` (§37.3). That row's Double used to write `dash = {1, 1}`: one on,
+one off, a **dotted** line under a control labelled Double, and
+`syncConnectorRow` read the style back by guessing from the dash array
+(`dash.value(0) > 2`), so the round trip was self-consistent and still wrong.
+Both halves are gone: the row sets the gap, and the row reads the gap.
 
 ---
 
@@ -5847,3 +5932,114 @@ modern EPS carries one — cairo's does not. So: named, and not taken.
 
 **Writing either format from here.** The EPS writer is §23.6's and the PDF
 writer is Qt's. Neither has anything to do with this section.
+
+---
+
+## 40. Palettes
+
+UI-SPEC §10.3's Swatch panel — its `Palette` drop-down, its Add / Delete /
+Rename buttons and its Palette menu's five commands.
+`Doc::Palette` in `app/src/doc/Doc.h`, the read side in
+`app/src/ColourWidgets.cpp` (`namespace Palettes`), the commands in
+`app/src/Panels.cpp` and `MainWindow::openPaletteManager`.
+
+There are **two kinds of palette in this application**, and keeping them apart
+is what the rest of this section is about:
+
+| | Where it comes from | Who owns it |
+| --- | --- | --- |
+| Document Palette | computed from the drawing, every time it is shown | nobody — it is a view of the artwork |
+| Standard RGB, Standard CMYK, Greys, Themed — Warm, Themed — Cool | generated by `Palettes::paints` | this application |
+| yours | `Document::palettes` | the drawing |
+
+`Palettes::names()` is the middle two rows; the Swatch panel shows that list
+and then the document's own, under their categories.
+
+### 40.1 A palette of yours rides in the document
+
+`Document::palettes`, not `Prefs`. This was a real decision with a precedent on
+each side — the guide's "you can even create your own palettes and palette
+categories" (g. 93–94) reads as per-machine state — and it went the way every
+other "mine" list in this tree has gone: `styles` (§20.1), `stencils`,
+`brushes`, `profiles` (§35), `patterns` (§13.11) and `designs` (§36.4) are all
+carried by the drawing.
+
+The deciding precedent is **§36.4**, because it is the closest analogue and it
+took this side *against* the guide's own wording: g. 53 says a design of yours
+is "made available in any DrawPlus drawing", and My Designs rides in the
+document anyway, for the reason that keeps coming up — a drawing you send
+someone arrives with what it was made from, and there is no hidden per-machine
+store for it to vanish into. A palette mixed for a drawing is that same kind of
+thing.
+
+What carries the other half of the guide's sentence — a palette of yours
+reaching *another* drawing — is **Export… and Import…** (§40.5), which is an
+explicit move you can see rather than invisible state. That is the whole trade,
+and it is the same one §20 makes for styles.
+
+**What this replaced.** My Palette used to be a `QVector<QColor>` on the panel
+object. It was not in the document, not in preferences, and it **died with the
+window**: the Add button's swatches were gone on the next launch and were never
+in an undo entry. Moving the list here is what makes Add, Delete and Rename
+ordinary edits.
+
+### 40.2 A swatch is a reference, and `collectAssets` knows it
+
+A palette holds `Doc::Paint`, not `QColor`, because Add adds whatever the Fill
+swatch is holding — a gradient, a pattern or a §7.14 bitmap fill as readily as
+a colour, which is also what the guide's figure means by a gradient palette.
+
+A bitmap fill names an asset rather than carrying pixels (§13.13), so a palette
+entry is a reference into `Document::assets` and `collectAssets()` counts it as
+one — on exactly the terms a style's bitmap fill (§20) and a photo brush
+(§30.10) are counted. Without that, adding a bitmap swatch to a palette and
+saving would hand back a grey cell.
+
+### 40.3 The name is a label and nothing resolves it
+
+Unlike `Node::style`, **no object records which palette a colour came from**.
+So a rename is just a new name — it cannot leave a wearer behind, which is why
+`Editor::applyPaletteLibrary` needs no rename map where `applyStyleLibrary`
+does. The one thing a name has to be is **unique across both lists**: a palette
+of yours called "Standard RGB" would shadow one of ours in the drop-down, and
+two of yours under one name would be one palette nothing could reach. Both the
+panel and the Manager make names unique on the way in.
+
+`Palette::category` is the guide's "palette categories", carried per palette
+like `Style::category` rather than as a second list, and it is a heading in the
+drop-down rather than a second axis of state.
+
+### 40.4 Duplicate works on a built-in, deliberately
+
+Duplicating "Standard RGB" resolves it and stores the result as a palette of
+yours. That is the cheapest way the guide's "create your own palettes" is ever
+used — you start from a palette that exists and edit it — and it is the reason
+`Panels::currentPalette()` hands back a `Doc::Palette` for a built-in as well as
+for one of yours. The copy's category is always `Mine`: a copy of ours is not
+ours.
+
+### 40.5 Import and Export are a `.jai`, and there is no new format
+
+A palette library is a drawing that happens to carry only palettes, exactly as
+a style library is (§20). So Export… writes a blank-page `Document` whose
+`palettes` is the one you were looking at, and Import… reads the `palettes` out
+of any drawing at all — including one somebody sent you.
+
+Nothing of anybody else's is read or written. A documented third-party swatch
+format would have been *legal* to read (`docs/CLEAN-ROOM.md` allows published
+formats), but it would have been a second format to keep in step for no gain,
+and shipping somebody's palette **data** is forbidden either way.
+
+**One difference from Import Styles**, and it is the only place these two part
+company: a drawing that carries no palettes of its own is not a failure here.
+Its colours *are* a palette — that is the whole of what the Document Palette
+means — so they come in under the file's own name. A drawing that carries no
+styles has nothing equivalent to fall back on.
+
+### 40.6 One undo entry per command
+
+New Palette, Duplicate, Add swatch, Delete swatch and Rename are one entry
+each, named for the command. A pass through the Palette Manager is **one**
+entry however many rows it moved, like the Style Manager's, and OK on an
+untouched dialog is no entry at all — an undo that undoes nothing is a press of
+Ctrl+Z that appears to do nothing.

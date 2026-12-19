@@ -307,7 +307,8 @@ int main(int argc, char **argv)
     }
 
     QString error;
-    if (!Tokens::load(&error) || !UiSpec::load(&error) || !Controls::loadIconMap(&error)) {
+    if (!Tokens::load(&error) || !UiSpec::load(&error) || !Controls::loadIconMap(&error)
+        || !Controls::loadHintMap(&error)) {
         err() << QStringLiteral("fatal: %1\n").arg(error) << Qt::flush;
         return 2;
     }

@@ -1,6 +1,7 @@
 #include "Measure.h"
 
 #include "Curve.h"
+#include "Doubles.h"
 #include "TextLayout.h"
 #include "geom/Geom.h"
 #include "render/Arrows.h"
@@ -72,11 +73,19 @@ QPainterPath headAt(Arrow a, qreal width, QPointF at, qreal radians)
 
 /** @a spine turned into the filled ribbon that is actually drawn, honouring the
  *  stroke's dash pattern — which is how §7.26 #8's Dash is expressed, since a
- *  derived node has no pen for Qt to dash. */
+ *  derived node has no pen for Qt to dash.
+ *
+ *  #8's **Double** is expressed here too, and for exactly the same reason: it is
+ *  two parallel ribbons rather than one, built by `Doubles::outline` so that the
+ *  connector row and the Line panel cannot disagree about what Double looks
+ *  like (FORMATS §30.11). The two are exclusive, which is why this is an
+ *  `else` and not a second pass — a double line is not a dash pattern. */
 QPainterPath ribbon(const QPainterPath &spine, const Stroke &style)
 {
     if (spine.isEmpty())
         return QPainterPath();
+    if (Doubles::isDouble(style))
+        return Doubles::outline(spine, style, ribbonWidth(style));
     QPainterPathStroker stroker;
     stroker.setWidth(ribbonWidth(style));
     stroker.setCapStyle(Qt::FlatCap);

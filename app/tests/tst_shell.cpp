@@ -32,6 +32,7 @@
 #include "StartScreen.h"
 #include "Templates.h"
 #include "io/Jai.h"
+#include "doc/Doubles.h"
 #include "doc/Gallery.h"
 #include "doc/Pressure.h"
 #include "render/Scene.h"
@@ -60,6 +61,7 @@
 #include "Studios.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
+#include "doc/ShapeBuild.h"
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Styles.h"
@@ -100,6 +102,7 @@
 #include <QTextBrowser>
 #include <QLabel>
 #include <QMenu>
+#include <QHelpEvent>
 #include <QMenuBar>
 #include <QApplication>
 #include <QPixmap>
@@ -122,11 +125,13 @@
 #include <QTest>
 #include <QThread>
 #include <QToolButton>
+#include <QToolTip>
 #include <QProxyStyle>
 #include <QRegularExpression>
 #include <QStyle>
 
 #include <cmath>
+#include <functional>
 #include <QCheckBox>
 #include <QVBoxLayout>
 #include <QUndoStack>
@@ -320,6 +325,9 @@ private slots:
     void everyRowLaysOutWithoutOverlapping();
     void collapsedControlsAreReachableFromTheChevron();
     void everyControlInTheWindowHasAGlyph();
+    void everyControlInTheWindowHasAHintThatSaysSomething();
+    void everyMenuItemSaysWhatItDoesAndQtWillShowIt();
+    void aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem();
     void aRunOfButtonsShowsADifferentGlyphPerMember();
     void everyRowInTheIconMapResolves();
     void aWindowThatJustOpenedHasNothingToSave();
@@ -384,6 +392,7 @@ private slots:
     void theColourPanelPaintsTheSelection();
     void theSwatchPanelAppliesSolidsAndGradients();
     void theSwatchPanelsVectorCategoryIsAPatternLibrary();
+    void thePaletteMenuMakesPalettesThatOutliveTheWindow();
     void theFillRowsPatternKnobsDriveTheSelection();
     void theSwatchPanelsBitmapAndPlasmaCategoriesAreTextureLibraries();
     void theFillRowsBitmapAndPlasmaTypesFillTheSelection();
@@ -392,6 +401,8 @@ private slots:
     void theFillToolAimsAGradientOnTheCanvas();
     void everyFillTypeTheRowOffersIsAFillAndTheCanvasAimsAPatch();
     void theFloodToolClicksAnAreaAndItsRowDrivesTheClick();
+    void theShapeBuilderJoinsTwoShapesAndSplitsOne();
+    void everyControlOnTheShapeBuilderRowIsWired();
     void aGradientFillRendersAsARampOnTheCanvas();
     void thePanelsFollowTheSelection();
     void theInertPanelControlsAreTheOnesWeSaidTheyAre();
@@ -421,6 +432,7 @@ private slots:
     void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
     void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
     void everyControlOnTheDimensionAndConnectorRowsIsWired();
+    void theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike();
     void theFrameRowsColumnsAndInsetReachTheFrame();
 
     // Pictures and raster — §G.
@@ -608,6 +620,7 @@ void ShellTest::initTestCase()
     QVERIFY2(Tokens::load(&error), qPrintable(error));
     QVERIFY2(UiSpec::load(&error), qPrintable(error));
     QVERIFY2(Controls::loadIconMap(&error), qPrintable(error));
+    QVERIFY2(Controls::loadHintMap(&error), qPrintable(error));
     // GRAPHICARTIST_SHOT_THEME, for the frames this suite photographs and the
     // website then publishes (JAN-451). §3.9's default is Desktop, and offscreen
     // there is no platform theme to follow, so a shot run lands on Qt's own
@@ -1008,7 +1021,6 @@ void ShellTest::everyToolIsReachableByClick()
                         QStringLiteral("presentation-camera"),
                         QStringLiteral("replicate"),
                         QStringLiteral("shadow"),
-                        QStringLiteral("shape-builder"),
                         QStringLiteral("transparency")};
     want.sort();
     QCOMPARE(claimsUnimplemented, want);
@@ -1899,6 +1911,224 @@ void ShellTest::everyControlInTheWindowHasAGlyph()
              qPrintable(QStringLiteral("%1 control(s) fell back to initials: %2")
                                 .arg(gaps.size())
                                 .arg(gaps.join(QStringLiteral("; ")))));
+}
+
+void ShellTest::everyControlInTheWindowHasAHintThatSaysSomething()
+{
+    // Jan, 16 December: "there are no (or very little) hints on hover in the
+    // apps… remember to add them whenever something new is added."
+    //
+    // The first half of that was already half-true here and the measurement
+    // that said otherwise was counting the wrong thing. Every generated
+    // control has always had *a* tooltip, because makeContext() composed one
+    // out of the spec — but it composed "<Label> — <Values> · default <x>",
+    // and a hint that opens by repeating the name of the control you are
+    // already pointing at is the complaint, not the fix. So this asserts the
+    // useful property rather than the countable one: a hint exists, and it
+    // says something the label did not.
+    //
+    // The second half is why it is a test. A control added to docs/UI-SPEC.md
+    // with no row in data/control-hints.json fails here, which is a mechanism;
+    // remembering is not.
+    buildEverySurface(m_w);
+
+    const QStringList unhinted = Controls::unhintedLabels();
+    QVERIFY2(unhinted.isEmpty(),
+             qPrintable(QStringLiteral("%1 control(s) were built with no authored hint. Add a "
+                                       "row to data/control-hints.json for each, or an entry "
+                                       "under \"noHint\" saying why it needs none: %2")
+                                .arg(unhinted.size())
+                                .arg(unhinted.join(QStringLiteral("; ")))));
+
+    const QStringList taut = Controls::tautologicalHints();
+    QVERIFY2(taut.isEmpty(),
+             qPrintable(QStringLiteral("%1 hint(s) only restate their label: %2")
+                                .arg(taut.size())
+                                .arg(taut.join(QStringLiteral("; ")))));
+
+    // The data file being complete is not the same claim as the widgets
+    // carrying the hint, and only the second one is what a person hovers.
+    // Checked on the leaves: a row container holds the spec label too, and it
+    // is the button inside it that shows the tooltip.
+    QStringList bare;
+    for (QWidget *w : m_w->findChildren<QWidget *>()) {
+        const QString label = w->property("specLabel").toString();
+        if (label.isEmpty())
+            continue;
+        const bool interactive = qobject_cast<QAbstractButton *>(w)
+                || qobject_cast<QComboBox *>(w) || qobject_cast<QAbstractSpinBox *>(w)
+                || qobject_cast<QLineEdit *>(w) || qobject_cast<QAbstractSlider *>(w);
+        if (!interactive)
+            continue;
+        const QString tip = w->toolTip();
+        if (tip.isEmpty() || tip.compare(label, Qt::CaseInsensitive) == 0)
+            bare << QStringLiteral("%1 (%2)").arg(label, QString::fromLatin1(w->metaObject()->className()));
+    }
+    bare.removeDuplicates();
+    bare.sort();
+    QVERIFY2(bare.isEmpty(),
+             qPrintable(QStringLiteral("%1 interactive control(s) show nothing but their own "
+                                       "name on hover: %2")
+                                .arg(bare.size())
+                                .arg(bare.join(QStringLiteral("; ")))));
+}
+
+/** Walk the whole menu bar, menus and submenus alike, visiting every action
+ *  once. @a visit is given the action and the path it sits at, so a failure can
+ *  name "Insert ▸ Page ▸ Delete" rather than "Delete", of which there are
+ *  three. Submenu handles are visited too: a submenu is a thing you hover. */
+void walkMenus(QMenuBar *bar, const std::function<void(QAction *, const QString &, QMenu *)> &visit)
+{
+    const std::function<void(QMenu *, const QString &)> into = [&](QMenu *menu,
+                                                                   const QString &prefix) {
+        for (QAction *a : menu->actions()) {
+            if (a->isSeparator())
+                continue;
+            const QString path = QStringLiteral("%1 ▸ %2").arg(prefix, a->text());
+            visit(a, path, menu);
+            if (QMenu *sub = a->menu())
+                into(sub, path);
+        }
+    };
+    for (QAction *top : bar->actions()) {
+        if (QMenu *menu = top->menu())
+            // The accelerator ampersand is put on the *menu bar* titles, not on
+            // the items, and it is not part of any path this names.
+            into(menu, QString(top->text()).remove(QLatin1Char('&')));
+    }
+}
+
+void ShellTest::everyMenuItemSaysWhatItDoesAndQtWillShowIt()
+{
+    // The companion to everyControlInTheWindowHasAHintThatSaysSomething, for
+    // the surface that case does not reach. JAN-724 shipped hints for the
+    // controls and left the menus with none at all: buildMenus() added every
+    // item with addAction(item.label) and set only a status tip, so ~160 items
+    // over nine menus had nothing to show on hover.
+    //
+    // Two assertions, because the card is two faults and either one alone
+    // leaves a person hovering a menu item and seeing nothing:
+    //
+    //   1. the action carries a hint, and one that says more than its name;
+    //   2. the menu it sits in will *show* a hint at all.
+    //
+    // (2) is the one that would have been missed. QMenu::toolTipsVisible is
+    // false by default, and with it false QMenu::event() throws the ToolTip
+    // event away without reading the action under the pointer. So every
+    // tooltip in (1) could be set correctly and not one of them would appear —
+    // which is why aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem()
+    // exists underneath this and drives a real hover.
+    buildEverySurface(m_w);
+
+    const QStringList unhinted = Controls::unhintedMenuItems();
+    QVERIFY2(unhinted.isEmpty(),
+             qPrintable(QStringLiteral("%1 menu item(s) were built with no authored hint. Add a "
+                                       "row to data/control-hints.json — under \"byLabel\" when "
+                                       "the label means one thing everywhere, under "
+                                       "\"byMenuPath\" when it does not: %2")
+                                .arg(unhinted.size())
+                                .arg(unhinted.join(QStringLiteral("; ")))));
+
+    QStringList bare;
+    QStringList wontShow;
+    int checked = 0;
+    walkMenus(m_w->menuBar(), [&](QAction *a, const QString &path, QMenu *in) {
+        // A disabled "(none)" placeholder is the absence of items, not an item.
+        if (!a->isEnabled())
+            return;
+        ++checked;
+        if (!in->toolTipsVisible())
+            wontShow << path;
+        // QAction::toolTip() falls back to text(), and QMenu reads the stored
+        // one — so asking the action is not enough to know a hint was set.
+        // Compare against the label and treat equality as unset, which catches
+        // both the never-set case and a hint that only repeats the item.
+        const QString tip = a->toolTip();
+        if (tip.isEmpty() || tip.compare(a->text(), Qt::CaseInsensitive) == 0)
+            bare << path;
+    });
+
+    QVERIFY2(bare.isEmpty(),
+             qPrintable(QStringLiteral("%1 menu item(s) show nothing but their own name on "
+                                       "hover: %2")
+                                .arg(bare.size())
+                                .arg(bare.join(QStringLiteral("; ")))));
+    QVERIFY2(wontShow.isEmpty(),
+             qPrintable(QStringLiteral("%1 menu item(s) carry a hint in a menu that will not "
+                                       "show one — QMenu::setToolTipsVisible(true) is missing "
+                                       "where that menu is built: %2")
+                                .arg(wontShow.size())
+                                .arg(wontShow.join(QStringLiteral("; ")))));
+
+    // Without this the case passes an empty window. The spec has ~160 items
+    // over nine menus; the floor is low enough not to need editing every time
+    // one is added and high enough that a menu bar that failed to build fails
+    // here instead.
+    QVERIFY2(checked > 150,
+             qPrintable(QStringLiteral("only %1 menu items were checked, so this proves nothing")
+                                .arg(checked)));
+}
+
+void ShellTest::aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem()
+{
+    // JAN-724 §4 asked for this one specifically, and JAN-728 is the reason it
+    // was right to ask: the tooltip strings being set is not the same claim as
+    // Qt putting one on the screen, and the gap between those two claims is
+    // exactly where setToolTipsVisible sat unnoticed. A case asserting
+    // `action->toolTip() == "…"` passes in a build where no hint has ever been
+    // visible to anybody.
+    //
+    // So this drives the real path: open a menu, rest the pointer on an item,
+    // and require that a tooltip window exists afterwards with the item's hint
+    // in it. QMenu answers QEvent::ToolTip by calling QToolTip::showText, and
+    // only when toolTipsVisible is set; with it unset QToolTip::text() comes
+    // back empty here and the case fails.
+    QMenu *file = m_w->menuBar()->actions().first()->menu();
+    QVERIFY(file);
+    file->popup(m_w->mapToGlobal(QPoint(8, 40)));
+    QVERIFY2(QTest::qWaitFor([file] { return file->isVisible(); }, 2000),
+             "the File menu did not open");
+
+    QAction *save = nullptr;
+    for (QAction *a : file->actions()) {
+        if (a->text() == QLatin1String("Save")) {
+            save = a;
+            break;
+        }
+    }
+    QVERIFY2(save, "File ▸ Save is not on the File menu any more");
+    const QString expected = save->toolTip();
+    QVERIFY2(!expected.isEmpty() && expected != save->text(),
+             "File ▸ Save carries no hint to show");
+
+    const QRect item = file->actionGeometry(save);
+    QVERIFY(item.isValid());
+    QHelpEvent hover(QEvent::ToolTip, item.center(), file->mapToGlobal(item.center()));
+    QApplication::sendEvent(file, &hover);
+
+    // The tooltip is its own top-level window, so it is findable rather than
+    // inferable — and being able to find it is the whole proof.
+    QWidget *tip = nullptr;
+    for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (w->isVisible() && w->inherits("QTipLabel"))
+            tip = w;
+    }
+    QVERIFY2(tip,
+             qPrintable(QStringLiteral("resting on File ▸ Save put no tooltip window on screen. "
+                                       "The hint is set (\"%1\"), so this is "
+                                       "QMenu::setToolTipsVisible(true) missing, not a missing "
+                                       "hint")
+                                .arg(expected)));
+    QCOMPARE(QToolTip::text(), expected);
+
+    // And a picture of it: the menu open, with the hint standing over the item
+    // it belongs to. Qt's grab() cannot prove a compositor placed the window,
+    // but it does prove the tooltip is a real widget with real geometry next to
+    // a real menu, which is what "the hint appears" means here.
+    shot(m_w, QStringLiteral("jan728-menu-hint-on-hover"), QList<QWidget *>{file, tip});
+
+    QToolTip::hideText();
+    file->close();
 }
 
 void ShellTest::aRunOfButtonsShowsADifferentGlyphPerMember()
@@ -3964,6 +4194,10 @@ void ShellTest::reset()
     // ramped, measuring something no one had set up.
     m_w->canvas()->setFillPaint(CanvasView::defaultFill());
     m_w->canvas()->setStrokeStyle(Doc::Stroke());
+    // §7.12's five settings outlive a document for the same reason the paint
+    // does, so a case that left Mode on Subtract would hand that to the next
+    // one and every weld after it would come out as a hole.
+    m_w->canvas()->setShapeBuilderOptions(ShapeBuild::Options());
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
@@ -5312,6 +5546,215 @@ void ShellTest::theSwatchPanelsVectorCategoryIsAPatternLibrary()
     QVERIFY(palette->findText(QStringLiteral("Brick")) < 0);
 }
 
+// §10.3's Palette menu — all five commands, and the finding that made the card:
+// "My Palette" was a QVector<QColor> on the panel object, so a palette could not
+// outlive the window. It is `Document::palettes` now (FORMATS §40.1), which is
+// what makes every assertion about undo and about the file below possible at
+// all.
+void ShellTest::thePaletteMenuMakesPalettesThatOutliveTheWindow()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 140, 220, 150));
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+
+    auto *grid = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
+    auto *drop = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    auto *b = qobject_cast<QToolButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette menu")));
+    QVERIFY(grid);
+    QVERIFY(drop);
+    QVERIFY2(b, "the Swatch panel has no Palette menu button");
+    QVERIFY2(b->menu(), "the Palette menu button has no menu on it — the control is still inert");
+
+    // The five commands UI-SPEC §10.3 names, in the order it names them.
+    QStringList commands;
+    for (QAction *a : b->menu()->actions())
+        commands << a->text();
+    QCOMPARE(commands,
+             QStringList({QStringLiteral("New Palette"), QStringLiteral("Duplicate"),
+                          QStringLiteral("Import…"), QStringLiteral("Export…"),
+                          QStringLiteral("Palette Manager…")}));
+    const auto command = [b](const QString &prefix) -> QAction * {
+        for (QAction *a : b->menu()->actions()) {
+            if (a->text().startsWith(prefix))
+                return a;
+        }
+        return nullptr;
+    };
+
+    // --- New Palette. Named through textChooser, which is why this case can
+    // drive it at all: the real prompt is a modal nobody would answer.
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("Ocean");
+    };
+    const int before = ed->undoStack()->index();
+    command(QStringLiteral("New Palette"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Ocean"));
+    QCOMPARE(drop->currentText(), QStringLiteral("Ocean"));
+    QCOMPARE(grid->count(), 0);
+    QCOMPARE(ed->undoStack()->index(), before + 1);
+
+    // --- Add, which is the button that used to write into a vector that died
+    // with the window. The swatch it adds is the Fill swatch of the pair.
+    m_w->canvas()->setFillPaint(Doc::Paint::solid(QColor(0x20, 0x60, 0xC0)));
+    auto *add = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Add / Delete / Rename"),
+                         QStringLiteral("Add")));
+    QVERIFY2(add, "the Swatch panel has no Add button");
+    QTest::mouseClick(add, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.first().paints.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().paints.first().colour.rgb(),
+             QColor(0x20, 0x60, 0xC0).rgb());
+    QCOMPARE(grid->count(), 1);
+    // And it is an edit like any other, which the panel-local list could never
+    // have been.
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY(ed->doc().palettes.first().paints.isEmpty());
+    QCOMPARE(grid->count(), 0);
+    ed->undoStack()->redo();
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+
+    // --- Duplicate, of a palette of yours and then of a built-in: the second is
+    // how a palette of yours starts from Standard RGB rather than from nothing.
+    command(QStringLiteral("Duplicate"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 2);
+    QCOMPARE(ed->doc().palettes.at(1).name, QStringLiteral("Ocean copy"));
+    QCOMPARE(ed->doc().palettes.at(1).paints.size(), 1);
+    QCOMPARE(drop->currentText(), QStringLiteral("Ocean copy"));
+    drop->setCurrentText(QStringLiteral("Greys"));
+    qApp->processEvents();
+    command(QStringLiteral("Duplicate"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 3);
+    QCOMPARE(ed->doc().palettes.at(2).name, QStringLiteral("Greys copy"));
+    QCOMPARE(ed->doc().palettes.at(2).paints.size(), 11); // the eleven greys
+    // A copy of a built-in is *yours*, so the panel's own Rename reaches it.
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("Greyscale");
+    };
+    auto *rename = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Add / Delete / Rename"),
+                         QStringLiteral("Rename")));
+    QVERIFY2(rename, "the Swatch panel has no Rename button");
+    QTest::mouseClick(rename, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.at(2).name, QStringLiteral("Greyscale"));
+    QCOMPARE(drop->currentText(), QStringLiteral("Greyscale"));
+    // The built-in it was copied from is untouched and still on the drop-down.
+    QVERIFY(drop->findText(QStringLiteral("Greys")) >= 0);
+
+    // --- Export…, then Import… back into a drawing that has none. A palette
+    // library is a `.jai`, like a style library, so the round trip is the
+    // document format's own.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("ocean.jai"));
+    m_w->saveChooser = [&file](const QString &, const QString &, const QString &) {
+        return file;
+    };
+    drop->setCurrentText(QStringLiteral("Ocean"));
+    qApp->processEvents();
+    command(QStringLiteral("Export…"))->trigger();
+    qApp->processEvents();
+    QVERIFY2(QFileInfo::exists(file), "Export… wrote no file");
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    reset();
+    ed = m_w->editor();
+    QVERIFY(ed->doc().palettes.isEmpty());
+    m_w->openChooser = [&file](const QString &, const QString &) { return file; };
+    command(QStringLiteral("Import…"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Ocean"));
+    QCOMPARE(ed->doc().palettes.first().paints.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().paints.first().colour.rgb(),
+             QColor(0x20, 0x60, 0xC0).rgb());
+
+    // --- Palette Manager…: a rename and a category, applied in one undo entry
+    // on OK, with Cancel leaving nothing behind. Driven through studioRunner
+    // like every other modal in this window.
+    QAction *manager = command(QStringLiteral("Palette Manager…"));
+    QVERIFY(manager);
+    QVERIFY2(!manager->toolTip().contains(QStringLiteral("not implemented")),
+             qPrintable(manager->toolTip()));
+    int rows = -1;
+    QString swatches;
+    m_w->studioRunner = [&rows, &swatches](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("paletteManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("paletteTable"));
+        if (!t)
+            return false;
+        rows = t->rowCount();
+        swatches = t->item(0, 2) ? t->item(0, 2)->text() : QString();
+        t->item(0, 0)->setText(QStringLiteral("Cancelled"));
+        return false; // Cancel
+    };
+    manager->trigger();
+    qApp->processEvents();
+    QCOMPARE(rows, 1);
+    QCOMPARE(swatches, QStringLiteral("1")); // the Swatches column counts them
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Ocean"));
+
+    const int entries = ed->undoStack()->index();
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("paletteManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("paletteTable"));
+        QPushButton *dup = dialogButton(dlg, QStringLiteral("Duplicate"));
+        if (!t || !dup)
+            return false;
+        t->setCurrentCell(0, 0);
+        dup->click();
+        t->item(0, 0)->setText(QStringLiteral("Harbour"));
+        t->item(0, 1)->setText(QStringLiteral("Studio"));
+        return true; // OK
+    };
+    manager->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 2);
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Harbour"));
+    QCOMPARE(ed->doc().palettes.first().category, QStringLiteral("Studio"));
+    QCOMPARE(ed->doc().palettes.at(1).name, QStringLiteral("Ocean copy"));
+    // A dialogful of edits is one undo entry.
+    QCOMPARE(ed->undoStack()->index(), entries + 1);
+
+    // The category is a heading in the drop-down, which is the guide's "palette
+    // categories" being visible rather than merely stored.
+    QVERIFY(drop->findText(QStringLiteral("Harbour")) >= 0);
+    QVERIFY2(drop->findText(QStringLiteral("Studio")) >= 0,
+             "the drop-down shows no heading for the palette's category");
+
+    // And the whole point: it is in the document, so it survives the file.
+    const QString saved = dir.filePath(QStringLiteral("drawing.jai"));
+    QString error;
+    QVERIFY2(Jai::save(saved, ed->doc(), {}, &error), qPrintable(error));
+    Doc::Document back;
+    QVector<int> ignored;
+    QVERIFY2(Jai::load(saved, &back, &ignored, &error), qPrintable(error));
+    QCOMPARE(back.palettes.size(), ed->doc().palettes.size());
+    QVERIFY2(back.palettes == ed->doc().palettes, "a palette did not survive the file");
+
+    // Photographed with a palette of yours up rather than with whatever was
+    // selected last, so the shot is evidence of the feature: the name in the
+    // drop-down, its swatch in the grid, and the Palette menu beneath.
+    drop->setCurrentText(QStringLiteral("Harbour"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+    shot(m_w, QStringLiteral("21b-swatch-palette-menu"));
+}
+
 void ShellTest::theFillRowsPatternKnobsDriveTheSelection()
 {
     reset();
@@ -5944,6 +6387,312 @@ void ShellTest::theFloodToolClicksAnAreaAndItsRowDrivesTheClick()
     QVERIFY(m_w->hintText().contains(QStringLiteral("nothing to flood")));
 }
 
+// --------------------------------------- §7.12's Shape Builder (JAN-799) ---
+//
+// The tool had a key bound at `Shortcuts.cpp:133`, a row of eight controls at
+// UI-SPEC §7.12, an icon at `ICONS.md:171` and a row in FEATURE-PARITY's
+// section B — and no entry in `CanvasView`'s Mode at all. Four records agreed
+// it existed and the application did not have it, which is why this case drives
+// the window rather than the Editor: the gap was never in the geometry.
+//
+// The gesture is the one in *Serif DrawPlus X6/X8 Tutorial - QuickShape Cartoon*
+// (`H2CvFsQwdZs`): drag a line from the tail into the body to join two shapes,
+// then click once over the top half of a fin to split it, watching both changes
+// land on the Layers tab.
+void ShellTest::theShapeBuilderJoinsTwoShapesAndSplitsOne()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    // The body and the tail, overlapping, as the tutorial draws them.
+    const int body = drawARectangle(QRectF(160, 200, 220, 140));
+    const int tail = drawARectangle(QRectF(340, 240, 160, 60));
+    QVERIFY(body && tail);
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+
+    // `Shortcuts.cpp:133`'s U reaches it. Pressing the key is
+    // `everyShortcutSelectsItsTool`'s job and not this case's: it runs before
+    // any popup has taken the window's activation away, and whether a shortcut
+    // fires at all depends on this being the active window (see
+    // aTextEditDeclinesTheToolShortcuts). Activating it here to press U would
+    // leave the suite's activation changed for every case after this one, which
+    // is a side effect no case should have.
+    //
+    // So what is asked here is the half that census cannot see. It presses U
+    // and checks the *button* — which was already checked before this card,
+    // with no tool behind it. This asks that the binding is still U and that
+    // the slot it checks selects a tool that works, which is the rest of this
+    // case.
+    QCOMPARE(m_w->shortcuts().sequence(QStringLiteral("Tool: Shape Builder")),
+             QKeySequence(QStringLiteral("U")));
+    ed->clearSelection();
+    QVERIFY(m_w->selectTool(QStringLiteral("shape-builder")));
+    QCOMPARE(canvas->tool(), QStringLiteral("shape-builder"));
+    QVERIFY(m_w->toolButton(QStringLiteral("shape-builder"))->isChecked());
+
+    // And it no longer admits to being unimplemented. Leaving that hint on a
+    // tool that works is the exact mistake Filter Effects made through §H.
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    // Hovering an object shows the same cursor the Blend tool's hover does,
+    // which is the only thing on screen that says a gesture has to start on one.
+    QTest::mouseMove(canvas, screenFor(QPointF(470, 270)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->cursor().shape(), Qt::DragLinkCursor);
+    QTest::mouseMove(canvas, screenFor(QPointF(600, 620)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->cursor().shape(), Qt::CrossCursor);
+
+    // A drag that starts on bare paper is refused where it starts, not on
+    // release: there is nothing to weld and nothing to cut.
+    drag(canvas, screenFor(QPointF(600, 620)), screenFor(QPointF(260, 260)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("start on a shape")),
+             qPrintable(m_w->hintText()));
+
+    // The drag: from the tail into the body. Two shapes in, one shape out.
+    drag(canvas, screenFor(QPointF(470, 270)), screenFor(QPointF(200, 260)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    const int welded = ed->selection().value(0);
+    QVERIFY(welded);
+    const Doc::Node *made = Doc::find(ed->doc(), welded);
+    QVERIFY(made);
+    QCOMPARE(made->type, Doc::NodeType::Path);
+    // One region covering both rectangles, so Add really united them rather
+    // than putting one path node round two separate outlines.
+    QCOMPARE(ShapeBuild::regions(made->path()).size(), 1);
+    // And the L has all eight of its corners. #5's Clean result ran over this
+    // outline, and `Curve::simplify` used to drop the last anchor of a closed
+    // subpath unconditionally — which here was the bottom-left corner, leaving
+    // the outline to close diagonally across the body (JAN-799). Asked as a
+    // point that is inside the real shape and outside the diagonal one, because
+    // that is what the fault *looked* like rather than how it was counted.
+    QVERIFY2(made->path().contains(QPointF(180, 330)),
+             "the weld's bottom-left corner is missing — see Curve::simplify");
+    const QRectF box = Doc::worldBounds(ed->doc(), welded);
+    QVERIFY2(qAbs(box.left() - 160) < tol(2) && qAbs(box.top() - 200) < tol(2)
+                     && qAbs(box.right() - 500) < tol(2) && qAbs(box.bottom() - 340) < tol(2),
+             qPrintable(QStringLiteral("the weld came out %1,%2 %3×%4")
+                                .arg(box.x()).arg(box.y()).arg(box.width()).arg(box.height())));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Shape Builder")),
+             qPrintable(m_w->hintText()));
+    shot(m_w, QStringLiteral("98-shape-builder-joined"));
+
+    // One undo entry for the whole gesture, and it gives both operands back
+    // rather than leaving half a weld behind.
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY(Doc::find(ed->doc(), body));
+    QVERIFY(Doc::find(ed->doc(), tail));
+    ed->undoStack()->redo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+
+    // Now the fin: drawn over the body, sticking out past its top edge, so the
+    // body's outline crosses it and there are two regions to see.
+    const int fin = drawARectangle(QRectF(220, 140, 80, 120));
+    QVERIFY(fin);
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+
+    // One click over the top half of the fin — the part outside the body — and
+    // the fin is two objects.
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(260, 170)).toPoint());
+    qApp->processEvents();
+    // Named, because a count that comes out wrong says nothing about *which*
+    // regions the cut found and that is the only interesting part of a split.
+    const auto census = [&] {
+        QStringList out;
+        for (int id : Doc::allIds(ed->doc())) {
+            const QRectF r = Doc::worldBounds(ed->doc(), id);
+            out << QStringLiteral("#%1 %2,%3 %4×%5")
+                           .arg(id).arg(qRound(r.x())).arg(qRound(r.y()))
+                           .arg(qRound(r.width())).arg(qRound(r.height()));
+        }
+        return out.join(QStringLiteral("; "));
+    };
+    QVERIFY2(Doc::allIds(ed->doc()).size() == 3, qPrintable(census()));
+    QVERIFY2(!Doc::find(ed->doc(), fin), "the fin should have been replaced by its two regions");
+    QVERIFY(Doc::find(ed->doc(), welded)); // the body is untouched by a split
+
+    // And what comes out selected is the half under the pointer, because that
+    // is what the click was about.
+    QCOMPARE(ed->selection().size(), 1);
+    const QRectF half = Doc::worldBounds(ed->doc(), ed->selection().first());
+    QVERIFY2(qAbs(half.top() - 140) < tol(2) && qAbs(half.bottom() - 200) < tol(2),
+             qPrintable(QStringLiteral("the clicked half came out %1..%2 vertically")
+                                .arg(half.top()).arg(half.bottom())));
+    shot(m_w, QStringLiteral("99-shape-builder-split"));
+
+    // A click on a shape with nothing over it is not a failed split, it is a
+    // shape — and it says so rather than looking broken.
+    reset();
+    const int lone = drawARectangle(QRectF(200, 200, 160, 120));
+    QVERIFY(lone);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                      screenFor(QPointF(280, 260)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), 1);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("nothing crosses this shape")),
+             qPrintable(m_w->hintText()));
+}
+
+// §7.12's eight controls, each one reaching the thing it names — and `Alt`
+// inverting #1, which is the one behaviour on this row that no control shows.
+void ShellTest::everyControlOnTheShapeBuilderRowIsWired()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->selectTool(QStringLiteral("shape-builder")));
+    ContextBar *bar = m_w->contextToolbar();
+    QVERIFY(bar);
+
+    // The row is the spec's row: every label §7.12 names is on it.
+    const QStringList labels = bar->controlLabels();
+    for (const char *want : {"Mode", "Result", "Take style from", "Keep originals",
+                             "Clean result", "Line Colour", "Fill", "Release"}) {
+        QVERIFY2(labels.contains(QLatin1String(want)),
+                 qPrintable(QStringLiteral("§7.12's \"%1\" is not on the row: [%2]")
+                                    .arg(QLatin1String(want), labels.join(QStringLiteral(", ")))));
+    }
+
+    // And it opens on the spec's defaults rather than on whatever the struct
+    // happened to be initialised to.
+    const ShapeBuild::Options opened = canvas->shapeBuilderOptions();
+    QCOMPARE(opened.mode, ShapeBuild::Mode::Add);
+    QCOMPARE(opened.result, ShapeBuild::Result::Single);
+    QCOMPARE(opened.style, ShapeBuild::StyleFrom::Topmost);
+    QCOMPARE(opened.keepOriginals, false);
+    QCOMPARE(opened.cleanResult, true);
+    auto *add = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Mode"), QStringLiteral("Add")));
+    QVERIFY(add);
+    QVERIFY2(add->isChecked(), "#1 opens on Add");
+
+    // #1 Mode, by its own member label.
+    auto *subtract = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Mode"), QStringLiteral("Subtract")));
+    QVERIFY(subtract);
+    subtract->click();
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().mode, ShapeBuild::Mode::Subtract);
+
+    // #2 and #3, the two drop-downs.
+    auto *result = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Result")));
+    QVERIFY(result);
+    QCOMPARE(result->currentText(), ShapeBuild::resultName(ShapeBuild::Result::Single));
+    result->setCurrentText(ShapeBuild::resultName(ShapeBuild::Result::Separate));
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().result, ShapeBuild::Result::Separate);
+
+    auto *style = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")));
+    QVERIFY(style);
+    style->setCurrentText(ShapeBuild::styleName(ShapeBuild::StyleFrom::Bottommost));
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().style, ShapeBuild::StyleFrom::Bottommost);
+
+    // #4 and #5, the two toggles.
+    auto *keep = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Keep originals")));
+    QVERIFY(keep);
+    keep->setChecked(true);
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().keepOriginals, true);
+    auto *clean = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clean result")));
+    QVERIFY(clean);
+    clean->setChecked(false);
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().cleanResult, false);
+
+    // #4 on, for real: the two operands are still there afterwards and the
+    // result is a third object on top of them. Two different fills, so #3's
+    // "Bottom-most" below is a real claim rather than a vacuous one.
+    const QColor low(0x2c, 0x7a, 0xa8);
+    const QColor high(0xe2, 0x6a, 0x2c);
+    canvas->setFillPaint(Doc::Paint::solid(low));
+    const int lower = drawARectangle(QRectF(160, 200, 180, 140));
+    canvas->setFillPaint(Doc::Paint::solid(high));
+    const int upper = drawARectangle(QRectF(260, 240, 180, 60));
+    QVERIFY(lower && upper);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    // Mode is Subtract and Result is Separate, both set above.
+    drag(canvas, screenFor(QPointF(200, 260)), screenFor(QPointF(420, 270)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
+    QVERIFY(Doc::find(ed->doc(), lower));
+    QVERIFY(Doc::find(ed->doc(), upper));
+    // Subtract takes the *upper* region out of the lower one whichever end the
+    // drag started at, so what is left is the part of the lower rectangle that
+    // the upper one does not cover.
+    const int cut = ed->selection().value(0);
+    QVERIFY(cut);
+    const QRectF left = Doc::worldBounds(ed->doc(), cut);
+    QVERIFY2(qAbs(left.left() - 160) < tol(2) && left.right() < 345,
+             qPrintable(QStringLiteral("Subtract left %1,%2 %3×%4")
+                                .arg(left.x()).arg(left.y()).arg(left.width())
+                                .arg(left.height())));
+    // #3 Bottom-most: the result wears the lower operand's fill and not the
+    // upper one's, which is what Topmost would have given it.
+    QCOMPARE(Doc::find(ed->doc(), cut)->fill.colour.rgb(), low.rgb());
+
+    // #1's note: Alt inverts the mode while it is held, so the same drag under
+    // Alt is an Add. On a fresh pair rather than on the three objects above —
+    // the gesture welds whatever is under the press, and the subtract left a
+    // third object lying over the first one.
+    ed->reset(Doc::Document::blank()); // not ShellTest::reset: the row's settings have to survive
+    canvas->fitPage();
+    drawARectangle(QRectF(160, 200, 180, 140));
+    drawARectangle(QRectF(260, 240, 180, 60));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    QCOMPARE(canvas->shapeBuilderOptions().mode, ShapeBuild::Mode::Subtract);
+    drag(canvas, screenFor(QPointF(200, 260)), screenFor(QPointF(420, 270)),
+         Qt::AltModifier);
+    // Keep originals is still on, so the Add is a third object covering both.
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
+    const QRectF united = Doc::worldBounds(ed->doc(), ed->selection().value(0));
+    QVERIFY2(qAbs(united.left() - 160) < tol(2) && qAbs(united.right() - 440) < tol(2),
+             qPrintable(QStringLiteral("Alt-Add came out %1..%2 horizontally")
+                                .arg(united.left()).arg(united.right())));
+
+    // #6 and #7, the two swatches. Both are the *defaults* a result taking
+    // "Current defaults" will wear, which is the division the Flood row's own
+    // Fill swatch draws — so they are on the row and go to the canvas, not to
+    // the selection.
+    for (const char *label : {"Line Colour", "Fill"}) {
+        auto *swatch = qobject_cast<QAbstractButton *>(bar->control(QLatin1String(label)));
+        QVERIFY2(swatch, label);
+    }
+
+    // #8 Release: a built shape back into one object per region. Built here
+    // with Result on Separate deliberately *off*, so there is a single node
+    // holding two regions for Release to take apart.
+    reset();
+    ShapeBuild::Options single;
+    canvas->setShapeBuilderOptions(single);
+    const int a = drawARectangle(QRectF(160, 200, 120, 100));
+    const int z = drawARectangle(QRectF(400, 200, 120, 100));
+    QVERIFY(a && z);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    // The two do not touch, so Add leaves one node holding two regions.
+    drag(canvas, screenFor(QPointF(200, 240)), screenFor(QPointF(440, 240)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    const int both = ed->selection().value(0);
+    QCOMPARE(ShapeBuild::regions(Doc::find(ed->doc(), both)->path()).size(), 2);
+
+    auto *release = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Release")));
+    QVERIFY(release);
+    release->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Release")), qPrintable(m_w->hintText()));
+    // And it is one undo entry, like every other operation here.
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+}
+
 void ShellTest::aGradientFillRendersAsARampOnTheCanvas()
 {
     reset();
@@ -6021,7 +6770,10 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
 
     const QMap<QString, QStringList> expected = {
             {QStringLiteral("Colour"), {QStringLiteral("Blend Mode")}},
-            {QStringLiteral("Swatch"), {QStringLiteral("Palette menu")}},
+            // "Palette menu" was inert until a palette had somewhere to live
+            // (FORMATS §40.1); all five of its commands now run, and
+            // thePaletteMenuMakesPalettesThatOutliveTheWindow drives them.
+            {QStringLiteral("Swatch"), {}},
             // "Pressure profile" was inert until §C's profile library landed
             // (FORMATS §35.1); it now runs through Editor::mutateStroke.
             {QStringLiteral("Line"), {}},
@@ -15250,6 +16002,125 @@ void ShellTest::everyControlOnTheDimensionAndConnectorRowsIsWired()
     show->setChecked(true);
 
     shot(m_w, QStringLiteral("51-dimension-row"));
+}
+
+// §10.3's fifth base line style and §7.26 #8's third, which are the same style
+// reached from two places — and were two different wrongs. The panel's Double
+// announced itself inert; the connector row's wrote `{1, 1}`, one on and one
+// off, which is a *dotted* line under a control labelled Double, and
+// `syncConnectorRow` guessed the style back out of the dash array so the round
+// trip was self-consistent and still wrong (JAN-613).
+//
+// The case above says every control on the row is wired to *something*. This
+// one says #8 is wired to what its labels claim, which is the measurement that
+// would have caught it.
+void ShellTest::theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    const int id = drawARectangle(QRectF(80, 80, 200, 120));
+    QVERIFY(id);
+    m_w->studio()->showPanel(QStringLiteral("Line"));
+    ed->setSelection({id});
+    qApp->processEvents();
+
+    const auto lineStyle = [this](const char *member) {
+        return qobject_cast<QAbstractButton *>(
+                panelControl(QStringLiteral("Line"), QStringLiteral("Line Style"),
+                             QString::fromUtf8(member)));
+    };
+    QAbstractButton *dashed = lineStyle("Dash");
+    QAbstractButton *doubled = lineStyle("Double");
+    QAbstractButton *solid = lineStyle("Solid");
+    QVERIFY2(dashed && doubled && solid, "§10.3's Line Style radio is missing a member");
+    auto *variations = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Line"), QStringLiteral("Style variations")));
+    QVERIFY2(variations, "§10.3's Style variations drop-down is not there");
+
+    // Dash first, so that what Double clears is something that was actually on
+    // the stroke rather than a default.
+    dashed->click();
+    qApp->processEvents();
+    QVERIFY(!Doc::find(ed->doc(), id)->stroke.dash.isEmpty());
+    QCOMPARE(variations->count(), int(Doc::Dashes::presets().size()));
+
+    doubled->click();
+    qApp->processEvents();
+    const Doc::Stroke after = Doc::find(ed->doc(), id)->stroke;
+    QVERIFY2(after.doubleGap > 0, "Line Style ▸ Double left the stroke single");
+    QVERIFY2(after.dash.isEmpty(), "Double kept the dash pattern it replaced");
+    QVERIFY2(after.brush.isEmpty(), "Double left a brush on the stroke");
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    // The one drop-down the spec gives variations to is now showing the
+    // double-line options rather than the dash patterns — "shown only for the
+    // relevant style" (§10.3, g. 99).
+    QCOMPARE(variations->count(), int(Doubles::presets().size()));
+    QCOMPARE(variations->currentText(), Doubles::presets().at(Doubles::defaultPreset()).name);
+
+    // And a pick in it moves the two strokes apart rather than setting a dash
+    // pattern on a stroke that no longer has a pen.
+    const int other = Doubles::defaultPreset() == 0 ? 1 : 0;
+    variations->setCurrentIndex(other);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.doubleGap, Doubles::presets().at(other).gap);
+    QVERIFY(Doc::find(ed->doc(), id)->stroke.dash.isEmpty());
+
+    // It draws, and it draws the thing it is named for: read off the one call
+    // the canvas, the SVG, the EPS and the printer all make. Widened first so
+    // that the gap is a few pixels across rather than two thirds of one — the
+    // gap is a multiple of the width, and a 1pt rule's is sub-pixel.
+    ed->setStrokeWidth(6);
+    qApp->processEvents();
+    const QPainterPath ink = Scene::strokeInk(*Doc::find(ed->doc(), id), &ed->doc());
+    QVERIFY2(!ink.isEmpty(), "Double asked the pen for a single stroke");
+    // The node's own space: the rectangle is 200×120 from its origin, so the
+    // middle of its top edge — the line the pair straddles — is (100, 0).
+    QVERIFY2(!ink.contains(QPointF(100, 0)),
+             "there is ink on the outline itself, so this is one stroke and not two");
+    QVERIFY(ink.contains(QPointF(100, 3)));
+    QVERIFY(ink.contains(QPointF(100, -3)));
+
+    // Solid puts the pen back, the dash patterns with it.
+    solid->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.doubleGap, 0.0);
+    QCOMPARE(variations->count(), int(Doc::Dashes::presets().size()));
+
+    // ---- and the same style from the connector row, §7.26 #8 ----
+    QVERIFY(m_w->selectTool(QStringLiteral("connector")));
+    qApp->processEvents();
+    const auto styleDrop = [this] {
+        return qobject_cast<QComboBox *>(
+                m_w->contextToolbar()->control(QStringLiteral("Line Style")));
+    };
+    QComboBox *row = styleDrop();
+    QVERIFY2(row, "§7.26 #8 is not on the connector row");
+    QCOMPARE(row->count(), 3);
+
+    row->setCurrentText(QStringLiteral("Dash"));
+    qApp->processEvents();
+    QVERIFY(!canvas->strokeStyle().dash.isEmpty());
+    QCOMPARE(canvas->strokeStyle().doubleGap, 0.0);
+
+    row->setCurrentText(QStringLiteral("Double"));
+    qApp->processEvents();
+    const Doc::Stroke rowStyle = canvas->strokeStyle();
+    QVERIFY2(rowStyle.doubleGap > 0, "the connector row's Double left the stroke single");
+    QVERIFY2(rowStyle.dash.isEmpty(),
+             "the connector row's Double is still a dash pattern — dots under a Double label");
+
+    // Read back off the field each style sets rather than guessed out of the
+    // dash array, which is the half of the old bug that made it invisible.
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    qApp->processEvents();
+    QVERIFY(m_w->selectTool(QStringLiteral("connector")));
+    qApp->processEvents();
+    row = styleDrop();
+    QVERIFY(row);
+    QCOMPARE(row->currentText(), QStringLiteral("Double"));
 }
 
 QTEST_MAIN(ShellTest)

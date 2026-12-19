@@ -1230,7 +1230,7 @@ bool Stroke::operator==(const Stroke &o) const
             && cap == o.cap && join == o.join && qFuzzyCompare(mitre + 1, o.mitre + 1)
             && dash == o.dash && startArrow == o.startArrow && endArrow == o.endArrow
             && align == o.align && brush == o.brush && profile == o.profile
-            && brushRepeat == o.brushRepeat;
+            && brushRepeat == o.brushRepeat && qFuzzyCompare(doubleGap + 1, o.doubleGap + 1);
 }
 
 bool BrushDef::operator==(const BrushDef &o) const
@@ -2270,7 +2270,7 @@ bool Document::operator==(const Document &o) const
             && pages == o.pages && masters == o.masters && editingMaster == o.editingMaster
             && assets == o.assets && styles == o.styles && stencils == o.stencils
             && brushes == o.brushes && profiles == o.profiles && patterns == o.patterns
-            && bitmaps == o.bitmaps && designs == o.designs
+            && palettes == o.palettes && bitmaps == o.bitmaps && designs == o.designs
             && mode == o.mode && anim == o.anim
             && slides == o.slides && slideRatio == o.slideRatio;
 }
@@ -2294,6 +2294,11 @@ bool Style::operator==(const Style &o) const
             && setsFill == o.setsFill && setsStroke == o.setsStroke
             && setsEffects == o.setsEffects && fill == o.fill && stroke == o.stroke
             && effects == o.effects;
+}
+
+bool Palette::operator==(const Palette &o) const
+{
+    return name == o.name && category == o.category && paints == o.paints;
 }
 
 void Document::collectAssets()
@@ -2331,6 +2336,14 @@ void Document::collectAssets()
             note(s.fill);
         if (s.setsStroke)
             note(s.stroke.paint);
+    }
+    // And a swatch in one of your palettes, on exactly those terms: the swatch
+    // *is* the reference (FORMATS §40.2), so a bitmap fill kept in a palette
+    // keeps its pixels while it is in the palette — otherwise adding one to a
+    // palette and saving would hand back a grey cell.
+    for (const Palette &p : palettes) {
+        for (const Paint &paint : p.paints)
+            note(paint);
     }
     // And a photo brush in My Brushes, on exactly the terms a style's bitmap
     // fill is kept on (§30.10): the brush is the reference, so its pixels stay

@@ -113,7 +113,21 @@ QVector<int> survivors(const QVector<QPointF> &pts, qreal tol, bool closed)
             }
             keep.push_back(far);
             rdp(pts, 0, far, tol, &keep);
-            rdp(pts, far, pts.size() - 1, tol, &keep);
+            // The second chain runs from `far` *round to the start again*, and
+            // the closing anchor has to be in the list it is measured against.
+            // It used to end at `pts.size() - 1`, and `rdp` only ever keeps
+            // anchors strictly between its two endpoints — so the last anchor
+            // of a closed subpath was dropped **unconditionally**, whatever the
+            // tolerance. On a traced flood that is one node out of hundreds and
+            // nobody saw it; on §7.12's weld of two rectangles into an L it was
+            // a missing corner, and the outline closed diagonally across the
+            // shape (JAN-799).
+            QVector<QPointF> ring = pts.mid(far);
+            ring.push_back(pts.at(0));
+            QVector<int> tail;
+            rdp(ring, 0, ring.size() - 1, tol, &tail);
+            for (int i : tail)
+                keep.push_back(far + i);
         } else {
             keep.push_back(pts.size() - 1);
             rdp(pts, 0, pts.size() - 1, tol, &keep);

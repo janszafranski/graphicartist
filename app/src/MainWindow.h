@@ -140,6 +140,36 @@ public:
      *  behind. Runs through studioRunner like every other modal. */
     bool openStyleManager();
 
+    // ------------------------------------------------- palettes (§10.3) ---
+
+    /** §10.3's Palette Manager…, from the Swatch panel's Palette menu: the
+     *  document's My Palettes in a table with the name and category edited in
+     *  place, Duplicate, Delete, Move Up/Down and Import…/Export….
+     *
+     *  Here for the reason Style Manager… is here — a panel does not open a
+     *  window of its own — and applied in one go through
+     *  `Editor::applyPaletteLibrary` on OK, so a dialogful of edits is one undo
+     *  entry and Cancel leaves nothing behind. Runs through studioRunner. */
+    bool openPaletteManager();
+
+    /** Palette menu ▸ Import…: the palettes out of another drawing, added to
+     *  this one's. Asks for the path through `openChooser`.
+     *
+     *  A drawing that carries no palettes of its own is not a failure — its
+     *  *colours* are a palette, which is exactly what the Document Palette
+     *  means, so they come in under the file's name. That is the one case where
+     *  this differs from Import Styles, and it differs because a palette can be
+     *  computed from a drawing and a style cannot (FORMATS §40.5).
+     *
+     *  @returns false when it was cancelled or the file could not be read. */
+    bool importPalettes();
+
+    /** Palette menu ▸ Export…: @a palette as a drawing that carries only it.
+     *  Asks for the path through `saveChooser`. The palette arrives already
+     *  resolved to its paints, so exporting a built-in or the Document Palette
+     *  writes the swatches it was showing. */
+    bool exportPalette(const Doc::Palette &palette);
+
     // ----------------------------------------------------- animation (§I) ---
     // UI-SPEC §14's modes, §10.3's five bottom-dock panels and File ▸ Export ▸.
 
@@ -696,6 +726,13 @@ private:
     void syncDimensionRow();
     void wireConnectorRow(const QString &rowTool);
     void syncConnectorRow();
+
+    /** §7.12's row. Its own function for the reason the Flood row has one:
+     *  three of its eight labels — Mode, Result, Fill — are labels another row
+     *  carries, and all three mean something else over there. Scoping by row is
+     *  what keeps them apart. */
+    void wireShapeBuilderRow(const QString &rowTool);
+    void syncShapeBuilderRow();
 
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen

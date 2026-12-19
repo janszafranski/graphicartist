@@ -906,6 +906,44 @@ void PaintGrid::pick(int index)
 
 namespace Palettes {
 
+QVector<QColor> documentColours(const Doc::Document &d)
+{
+    QVector<QColor> out;
+    const auto note = [&out](const Paint &p) {
+        if (p.kind == Paint::None)
+            return;
+        const auto add = [&out](const QColor &c) {
+            for (const QColor &seen : out) {
+                if (seen.rgb() == c.rgb())
+                    return;
+            }
+            out.push_back(c);
+        };
+        if (p.isGradient()) {
+            for (const Doc::Stop &s : p.stops)
+                add(s.colour);
+        } else {
+            add(p.colour);
+        }
+    };
+    std::function<void(const Doc::Node &)> walk = [&](const Doc::Node &n) {
+        if (n.type == Doc::NodeType::Group) {
+            for (const Doc::Node &c : n.children)
+                walk(c);
+            return;
+        }
+        note(n.fill);
+        note(n.stroke.paint);
+    };
+    if (const Doc::Page *page = d.page()) {
+        for (const Doc::Layer &l : page->layers) {
+            for (const Doc::Node &n : l.children)
+                walk(n);
+        }
+    }
+    return out;
+}
+
 QStringList names()
 {
     return {QStringLiteral("Document Palette"), QStringLiteral("Standard RGB"),

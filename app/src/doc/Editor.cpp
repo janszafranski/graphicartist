@@ -756,6 +756,243 @@ void Editor::splitSelection()
     });
 }
 
+// --------------------------------------------- §7.12's Shape Builder ---
+
+QVector<int> Editor::shapeBuilderJoin(int pressId, int releaseId, const ShapeBuild::Options &o)
+{
+    if (pressId <= 0 || releaseId <= 0 || pressId == releaseId)
+        return {};
+    QVector<int> made;
+    apply(tr("Shape Builder"), QString(), [&](Document &d, QVector<int> &sel) {
+        const Node *a = find(d, pressId);
+        const Node *b = find(d, releaseId);
+        if (!a || !b || a->locked || b->locked)
+            return;
+        if (a->type == NodeType::Group || b->type == NodeType::Group)
+            return;
+        // A dimension line or a connector is refused for the reason Doc.h gives
+        // for every other reshaping command: its outline is derived from what it
+        // measures, so a welded one would stop agreeing with it.
+        if (isDerived(a->type) || isDerived(b->type))
+            return;
+        // Both in the same parent, which is the rule createBlend holds and for
+        // the same reason: a result that replaces both operands needs one place
+        // to land, and hit-testing only ever hands this tool top-level objects.
+        const NodeRef ra = locate(d, pressId);
+        const NodeRef rb = locate(d, releaseId);
+        if (!ra.isValid() || !rb.isValid() || !sameParent(ra, rb))
+            return;
+
+        int ia = -1, ib = -1;
+        QVector<Node> *list = parentList(d, pressId, &ia);
+        parentList(d, releaseId, &ib);
+        if (!list || ia < 0 || ib < 0)
+            return;
+
+        // Bottom-most first. Subtract takes the upper region out of the lower
+        // one and #3's two "whose style" entries are stated in stacking order,
+        // so which end of the drag was the press decides nothing — which is what
+        // lets Alt invert the mode halfway through a drag.
+        const int bottomId = ia < ib ? pressId : releaseId;
+        const int topId = ia < ib ? releaseId : pressId;
+        const QPainterPath bottom = worldTransform(d, bottomId).map(find(d, bottomId)->path());
+        const QPainterPath top = worldTransform(d, topId).map(find(d, topId)->path());
+        if (bottom.isEmpty() || top.isEmpty())
+            return;
+        const QPainterPath result = ShapeBuild::combine(bottom, top, o.mode);
+        if (result.isEmpty())
+            return; // Subtract took the whole of the lower shape away
+
+        const QVector<QPainterPath> pieces = o.result == ShapeBuild::Result::Separate
+                ? ShapeBuild::regions(result)
+                : QVector<QPainterPath>{result};
+        if (pieces.isEmpty())
+            return;
+
+        // #3. `CurrentDefaults` has no node behind it — #6 and #7's swatches
+        // are in the options, which is where the caller put them.
+        const Node *style = nullptr;
+        switch (o.style) {
+        case ShapeBuild::StyleFrom::Topmost:
+            style = find(d, topId);
+            break;
+        case ShapeBuild::StyleFrom::Bottommost:
+            style = find(d, bottomId);
+            break;
+        case ShapeBuild::StyleFrom::CurrentDefaults:
+            break;
+        }
+        Node proto;
+        proto.type = NodeType::Path;
+        proto.name = tr("Shape Builder");
+        if (style) {
+            proto.fill = style->fill;
+            proto.stroke = style->stroke;
+            proto.opacity = style->opacity;
+        } else {
+            proto.fill = o.fill;
+            proto.stroke = o.stroke;
+        }
+
+        // Where it lands: the lower operand's own slot, so a weld does not jump
+        // to the front of the layer on its way into existence. With #4 on, the
+        // operands are still there and the result goes above the upper one —
+        // below it, the thing the gesture just made would be invisible.
+        int at = qMin(ia, ib);
+        if (o.keepOriginals) {
+            at = qMax(ia, ib) + 1;
+        } else {
+            list->removeAt(qMax(ia, ib));
+            list->removeAt(qMin(ia, ib));
+        }
+        at = qBound(0, at, list->size());
+        for (const QPainterPath &piece : pieces) {
+            Node n = proto;
+            // World geometry under the identity, for the reason the booleans
+            // bake theirs: two differently transformed outlines have no shared
+            // local space to express the result in.
+            n.cmds = ShapeBuild::toCmds(piece, o.cleanResult);
+            if (n.cmds.isEmpty())
+                continue;
+            n.evenOdd = piece.fillRule() == Qt::OddEvenFill;
+            n.id = d.takeId();
+            list->insert(at++, n);
+            made.push_back(n.id);
+        }
+        sel = made;
+    });
+    return made;
+}
+
+QVector<int> Editor::shapeBuilderSplit(int id, QPointF at, const ShapeBuild::Options &o)
+{
+    if (id <= 0)
+        return {};
+    QVector<int> made;
+    apply(tr("Shape Builder"), QString(), [&](Document &d, QVector<int> &sel) {
+        const Node *src = find(d, id);
+        if (!src || src->locked || src->type == NodeType::Group || isDerived(src->type))
+            return;
+        const QPainterPath world = worldTransform(d, id).map(src->path());
+        if (world.isEmpty())
+            return;
+
+        // The knife: every other drawn object beside it that its outline
+        // actually crosses. Annotation is not artwork, so a dimension line
+        // lying over the shape is not an edge of it.
+        const NodeRef home = locate(d, id);
+        QPainterPath knife;
+        for (int other : allIds(d)) {
+            if (other == id)
+                continue;
+            const Node *n = find(d, other);
+            if (!n || n->type == NodeType::Group || isDerived(n->type))
+                continue;
+            if (!sameParent(locate(d, other), home))
+                continue;
+            const QPainterPath p = worldTransform(d, other).map(n->path());
+            if (p.isEmpty() || !p.intersects(world))
+                continue;
+            knife.addPath(p);
+        }
+
+        // Inside the knife and outside it, each taken apart into regions. With
+        // no neighbour over it the shape's own outlines are still a knife of a
+        // kind — a Combine result, or anything else holding two regions, comes
+        // apart here with nothing else on the page.
+        QVector<QPainterPath> pieces;
+        if (knife.isEmpty()) {
+            pieces = ShapeBuild::regions(world);
+        } else {
+            pieces = ShapeBuild::regions(world.subtracted(knife));
+            pieces += ShapeBuild::regions(world.intersected(knife));
+        }
+        if (pieces.size() < 2)
+            return;
+
+        int index = -1;
+        QVector<Node> *list = parentList(d, id, &index);
+        if (!list || index < 0)
+            return;
+
+        // Built fresh rather than copied: a Picture's outline is its frame, and
+        // a copy would be a path node still carrying the pixels.
+        Node proto;
+        proto.type = NodeType::Path;
+        proto.name = src->name;
+        proto.fill = src->fill;
+        proto.stroke = src->stroke;
+        proto.opacity = src->opacity;
+
+        list->removeAt(index);
+        int slot = index;
+        int clicked = 0;
+        for (const QPainterPath &piece : pieces) {
+            // Subtract drops the region under the click. That is the whole of
+            // what #1 means to a click, and it is the same thing it means to a
+            // drag: the upper region goes away.
+            const bool under = piece.contains(at);
+            if (under && o.mode == ShapeBuild::Mode::Subtract)
+                continue;
+            Node n = proto;
+            n.cmds = ShapeBuild::toCmds(piece, o.cleanResult);
+            if (n.cmds.isEmpty())
+                continue;
+            n.evenOdd = piece.fillRule() == Qt::OddEvenFill;
+            n.id = d.takeId();
+            list->insert(slot++, n);
+            made.push_back(n.id);
+            if (under)
+                clicked = n.id;
+        }
+        // The piece under the pointer is what the click was about, so it is
+        // what comes out selected — the Layers tab then shows the split *and*
+        // which half you asked for.
+        sel = clicked ? QVector<int>{clicked} : made;
+    });
+    return made;
+}
+
+int Editor::releaseShapeBuilder()
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return 0;
+    int made = 0;
+    apply(tr("Release"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<int> result;
+        for (int id : ids) {
+            const Node *src = find(d, id);
+            int index = -1;
+            QVector<Node> *list = src ? parentList(d, id, &index) : nullptr;
+            // Local geometry and the node keeps its own transform, unlike the
+            // two gestures above: Release takes one object apart where it
+            // stands, so there is nothing to bake.
+            const QVector<QPainterPath> pieces =
+                    src && !src->locked && src->type == NodeType::Path
+                    ? ShapeBuild::regions(src->path())
+                    : QVector<QPainterPath>();
+            if (pieces.size() < 2 || !list || index < 0) {
+                result.push_back(id);
+                continue;
+            }
+            Node base = *src;
+            list->removeAt(index);
+            for (const QPainterPath &piece : pieces) {
+                Node n = base;
+                n.cmds = Curve::fromPainterPath(piece);
+                n.evenOdd = piece.fillRule() == Qt::OddEvenFill;
+                n.id = d.takeId();
+                list->insert(index++, n);
+                result.push_back(n.id);
+                ++made;
+            }
+        }
+        sel = result;
+    });
+    return made;
+}
+
 int Editor::createContour(const Contour &c)
 {
     const QVector<int> ids = m_state.selection;
@@ -2674,6 +2911,45 @@ void Editor::deletePattern(const QString &name)
             }
         }
     });
+}
+
+void Editor::addPalette(const Doc::Palette &def, const QString &label)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(label.isEmpty() ? tr("New Palette") : label, QString(),
+          [&](Document &d, QVector<int> &) {
+              for (int i = 0; i < d.palettes.size(); ++i) {
+                  if (d.palettes.at(i).name == def.name) {
+                      d.palettes[i] = def;
+                      return;
+                  }
+              }
+              d.palettes.push_back(def);
+          });
+}
+
+void Editor::deletePalette(const QString &name)
+{
+    apply(tr("Delete Palette"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.palettes.size(); ++i) {
+            if (d.palettes.at(i).name == name) {
+                d.palettes.remove(i);
+                return;
+            }
+        }
+    });
+}
+
+void Editor::applyPaletteLibrary(const QVector<Doc::Palette> &palettes, const QString &label)
+{
+    // Nothing to record when the dialog changed nothing: OK on an untouched
+    // Palette Manager is not an edit, and an undo entry that undoes nothing is
+    // one press of Ctrl+Z that appears to do nothing.
+    if (palettes == doc().palettes)
+        return;
+    apply(label.isEmpty() ? tr("Palette Manager") : label, QString(),
+          [&](Document &d, QVector<int> &) { d.palettes = palettes; });
 }
 
 void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAlpha)

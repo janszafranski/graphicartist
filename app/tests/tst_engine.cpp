@@ -14,6 +14,7 @@
 #include "doc/Brushes.h"
 #include "doc/Curve.h"
 #include "doc/Doc.h"
+#include "doc/Doubles.h"
 #include "doc/Effects.h"
 #include "doc/Gallery.h"
 #include "doc/Measure.h"
@@ -26,6 +27,7 @@
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Shapes.h"
+#include "doc/ShapeBuild.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
 #include "io/AnimExport.h"
@@ -353,6 +355,7 @@ private slots:
 
     // curves and nodes
     void curveCommandsRoundTripThroughAnchors();
+    void simplifyKeepsEveryCornerOfAClosedOutline();
     void closedSubpathsDoNotGrowAnAnchor();
     void insertingANodeDoesNotMoveTheCurve();
     void deletingANodeKeepsTheOuterHandles();
@@ -528,6 +531,7 @@ private slots:
     void aPatternIsAsCrispAtEightHundredPercentAsAtOne();
     void aPatternFillRoundTripsThroughJaiAndThroughSvg();
     void aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument();
+    void aPaletteOfYourOwnRidesInTheDocumentAndKeepsItsPixels();
     void anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt();
     void everyBuiltInBitmapTextureIsASeamlessTileOfOurOwnPixels();
     void aPlasmaFieldIsOneSeedAndIsPeriodicAndReadsTheZoom();
@@ -563,6 +567,10 @@ private slots:
     void aProfileIsANameAndAnUnresolvedOneIsThePenAgain();
     void aSavedProfileRidesInTheDocumentAndOverridesItsPreset();
     void tiltWidensAStrokeAndOnlyWhenItIsTurnedOn();
+
+    // ------------------------------------------ the Double line style (§D) ---
+    void doubleIsTwoParallelStrokesWithAnEmptyGapBetweenThem();
+    void aDoubleLineIsOneInkAndItSurvivesTheFileAndAClosedOutline();
 
     // -------------------------------------------- the design gallery (§C) ---
     void everyBuiltInDesignIsArtworkInsideItsOwnUnitBox();
@@ -1459,6 +1467,52 @@ void EngineTest::curveCommandsRoundTripThroughAnchors()
     poly << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0)) << cmd('L', QPointF(10, 10))
          << cmd('Z');
     QCOMPARE(Curve::toCmds(Curve::fromCmds(poly)), poly);
+}
+
+void EngineTest::simplifyKeepsEveryCornerOfAClosedOutline()
+{
+    // A closed subpath's **last** anchor used to be dropped unconditionally,
+    // whatever the tolerance: the ring was measured as a chain that stopped at
+    // it, and `rdp` only ever keeps anchors strictly between its two endpoints.
+    // On a traced flood that is one node out of hundreds and nobody saw it. On
+    // §7.12's weld of two rectangles into an L it was a missing corner, and the
+    // outline closed diagonally across the shape (JAN-799).
+    //
+    // The L, as Shape Builder builds it: a 220×140 body with a 160×60 tail off
+    // its right-hand side, which is eight corners and not one of them is
+    // redundant.
+    QVector<Curve::Sub> l(1);
+    l[0].closed = true;
+    for (const QPointF &p : {QPointF(160, 200), QPointF(380, 200), QPointF(380, 240),
+                             QPointF(500, 240), QPointF(500, 300), QPointF(380, 300),
+                             QPointF(380, 340), QPointF(160, 340)}) {
+        Curve::Anchor a;
+        a.p = p;
+        l[0].anchors.push_back(a);
+    }
+    const QVector<Curve::Sub> cleaned = Curve::simplify(l, 0.5);
+    QCOMPARE(cleaned.size(), 1);
+    QCOMPARE(cleaned.first().anchors.size(), 8);
+    QVERIFY(cleaned.first().closed);
+    // The corner that went missing, named, so a regression says which one.
+    QVERIFY2(Curve::anchorPoints(cleaned).contains(QPointF(160, 340)),
+             "the closing corner of a closed outline was dropped");
+
+    // And it still simplifies what is genuinely redundant: the same ring with a
+    // point halfway along every edge comes back as the eight corners.
+    QVector<Curve::Sub> padded(1);
+    padded[0].closed = true;
+    const QVector<QPointF> corners = Curve::anchorPoints(l);
+    for (int i = 0; i < corners.size(); ++i) {
+        Curve::Anchor a;
+        a.p = corners.at(i);
+        padded[0].anchors.push_back(a);
+        Curve::Anchor mid;
+        mid.p = (corners.at(i) + corners.at((i + 1) % corners.size())) / 2;
+        padded[0].anchors.push_back(mid);
+    }
+    QCOMPARE(padded.first().anchors.size(), 16);
+    QCOMPARE(Curve::simplify(padded, 0.5).first().anchors.size(), 8);
 }
 
 void EngineTest::closedSubpathsDoNotGrowAnAnchor()
@@ -7957,6 +8011,51 @@ void EngineTest::aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument()
     QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 2);
 }
 
+void EngineTest::aPaletteOfYourOwnRidesInTheDocumentAndKeepsItsPixels()
+{
+    Editor ed;
+    // A bitmap fill, which is the one kind of swatch whose pixels are not in
+    // the paint: they are in `Document::assets`, keyed by content (§13.13).
+    QImage img(8, 8, QImage::Format_ARGB32);
+    img.fill(QColor(0x30, 0x80, 0x40));
+    QVERIFY(ed.addBitmapFill(QStringLiteral("Region"), img));
+    QCOMPARE(ed.doc().bitmaps.size(), 1);
+    const Doc::Bitmap made = ed.doc().bitmaps.first();
+    QVERIFY(!made.asset.isEmpty());
+
+    Doc::Palette mine;
+    mine.name = QStringLiteral("Mine");
+    mine.paints = {Paint::solid(QColor(0x20, 0x60, 0xC0)), Textures::paintFor(made)};
+    ed.addPalette(mine);
+    QCOMPARE(ed.doc().palettes.size(), 1);
+    QCOMPARE(ed.doc().palettes.first().name, QStringLiteral("Mine"));
+    QCOMPARE(ed.doc().palettes.first().category, QStringLiteral("Mine"));
+
+    // Undoable like any other edit, which the panel-local list this replaced
+    // could never have been (FORMATS §40.1).
+    ed.undoStack()->undo();
+    QVERIFY(ed.doc().palettes.isEmpty());
+    ed.undoStack()->redo();
+    QCOMPARE(ed.doc().palettes.size(), 1);
+
+    // With the library entry gone the palette is the only thing referring to
+    // those pixels, and that is enough to keep them: a swatch *is* a reference
+    // (§40.2). Without this, adding a bitmap fill to a palette and saving would
+    // hand back a grey cell.
+    ed.deleteBitmap(made.name);
+    Document trimmed = ed.doc();
+    trimmed.collectAssets();
+    QVERIFY2(trimmed.assets.contains(made.asset), "collectAssets dropped a palette's pixels");
+
+    // And it rides in the document, like My Patterns and My Styles.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(trimmed, {}), &back, &selection, &error), qPrintable(error));
+    QCOMPARE(back.palettes.size(), trimmed.palettes.size());
+    QVERIFY2(back.palettes == trimmed.palettes, "a palette did not survive the file");
+}
+
 void EngineTest::anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt()
 {
     // A <pattern> from another editor carries no tile, no scale and no two
@@ -10354,6 +10453,202 @@ void EngineTest::tiltWidensAStrokeAndOnlyWhenItIsTurnedOn()
     const Prefs::Settings back = Prefs::read(Prefs::write(s), &fixed);
     QVERIFY(fixed.isEmpty());
     QVERIFY(back.tilt);
+}
+
+// ------------------------------------------------------ the Double style ---
+// FORMATS §30.11. Two parallel strokes with a gap, which is neither a pen
+// setting nor a brush — the fifth of the guide's five base line styles (g. 98)
+// and the last of §D's seven to land.
+//
+// `spine()` above is the measuring tool again: across the stroke is y, along it
+// is x, so the pair's geometry can be written as a handful of numbers.
+
+void EngineTest::doubleIsTwoParallelStrokesWithAnEmptyGapBetweenThem()
+{
+    // The options table is ours, as the brush library and the profiles are, so
+    // what has to hold of it is that it is a table of *gaps*: each positive,
+    // because 0 is what every other style leaves behind, and each distinct,
+    // because a row you cannot tell from its neighbour wastes a pick.
+    const QVector<Doubles::Preset> all = Doubles::presets();
+    QVERIFY2(all.size() >= 2, "a drop-down with one row in it is not a drop-down");
+    QSet<QString> seen;
+    for (int i = 0; i < all.size(); ++i) {
+        const Doubles::Preset &p = all.at(i);
+        QVERIFY2(!p.name.isEmpty(), "an option with no name cannot be chosen");
+        QVERIFY2(!seen.contains(p.name), qPrintable(p.name));
+        seen.insert(p.name);
+        QVERIFY2(p.gap > 0, qPrintable(QStringLiteral("%1 has no gap, which is a single stroke")
+                                               .arg(p.name)));
+        // The drop-down shows a row for a gap, so every row has to be findable
+        // from the gap it stands for.
+        QCOMPARE(Doubles::indexOf(p.gap), i);
+    }
+    QVERIFY(Doubles::defaultPreset() >= 0 && Doubles::defaultPreset() < int(all.size()));
+    // A gap no row has — an older table's, a hand-edited file's — reads as the
+    // nearest row rather than as "not a double line" (Doubles.h).
+    QCOMPARE(Doubles::indexOf(all.last().gap * 10), int(all.size()) - 1);
+    QCOMPARE(Doubles::indexOf(0.0), 0);
+
+    // A stroke with no gap is a single one, and asks the pen for it.
+    Doc::Stroke s;
+    s.width = 4;
+    QVERIFY(!Doubles::isDouble(s));
+    QVERIFY(Doubles::outline(spine(200), s, 4).isEmpty());
+    QCOMPARE(Doubles::reachFor(s, 4), 0.0);
+
+    // Two widths of clear space between two 4px strokes: the gap runs from
+    // y = -4 to y = +4 and each stroke from there to y = ±8.
+    s.doubleGap = 2;
+    QVERIFY(Doubles::isDouble(s));
+    const QPainterPath ink = Doubles::outline(spine(200), s, 4);
+    QVERIFY(!ink.isEmpty());
+    QVERIFY2(!ink.contains(QPointF(100, 0)), "the gap has ink in it, which makes it one stroke");
+    QVERIFY(ink.contains(QPointF(100, 6)));
+    QVERIFY(ink.contains(QPointF(100, -6)));
+    QVERIFY2(!ink.contains(QPointF(100, 10)), "the pair is wider than the gap and two widths");
+    const QRectF box = ink.boundingRect();
+    QVERIFY(nearly(box.top(), -8, 0.01));
+    QVERIFY(nearly(box.bottom(), 8, 0.01));
+    // Butted ends: the pair stops where the spine does, square to it, and does
+    // not reach past either end the way a round or a square cap would.
+    QVERIFY(nearly(box.left(), 0, 0.01));
+    QVERIFY(nearly(box.right(), 200, 0.01));
+    QCOMPARE(Doubles::reachFor(s, 4), 8.0);
+
+    // The gap is in multiples of the width, as a dash pattern is, so the same
+    // option on a thicker line is the same style rather than a tighter one.
+    const QPainterPath thick = Doubles::outline(spine(200), s, 8);
+    QVERIFY(nearly(thick.boundingRect().height(), 32, 0.02));
+    QVERIFY2(!thick.contains(QPointF(100, 0)), "a wider pen filled the gap in");
+
+    // A wider gap moves the strokes apart without widening them: the ink in a
+    // column across the stroke is two bars of the width asked for, whatever
+    // the gap.
+    Doc::Stroke wide = s;
+    wide.doubleGap = 3.5;
+    const QPainterPath apart = Doubles::outline(spine(200), wide, 4);
+    QVERIFY(apart.contains(QPointF(100, 9)));
+    QVERIFY2(!apart.contains(QPointF(100, 6)), "the wider gap kept the strokes where they were");
+
+    // Ink, on the terms every other ink in this engine is on: one path read
+    // with a winding rule (FORMATS §30.1). Load-bearing and not tidy, and this
+    // line has already earned its place — the first cut of `Doubles::outline`
+    // built the pair with `QPainterPath::subtracted`, which hands back an
+    // *even-odd* path, and then forced the winding rule on afterwards, which
+    // filled the gap straight back in. This assertion and the one above it
+    // caught that together, which is the point of asserting both: the rule the
+    // path carries, and that the path is right when read under it. `Svg.cpp`
+    // writes `fill-rule: nonzero` for stroke ink outright, so an even-odd pair
+    // would have drawn as two strokes and exported as one slab.
+    QCOMPARE(ink.fillRule(), Qt::WindingFill);
+    QPainterPath hairpin;
+    hairpin.moveTo(0, 0);
+    hairpin.lineTo(200, 0);
+    hairpin.lineTo(0, 2);
+    const QPainterPath folded = Doubles::outline(hairpin, s, 4);
+    QVERIFY2(!folded.isEmpty(), "a hairpin cancelled itself out");
+    QVERIFY(folded.boundingRect().width() > 190);
+}
+
+void EngineTest::aDoubleLineIsOneInkAndItSurvivesTheFileAndAClosedOutline()
+{
+    // The renderer asks one function what ink a stroke lays down, and Double is
+    // the third answer it can give. Measured through `Scene::strokeInk` rather
+    // than through `Doubles::outline`, because that is the call the canvas, the
+    // SVG, the EPS and the printer each make (Scene.h).
+    Editor ed;
+    Node n = rect(0, 0, 120, 60);
+    n.stroke.width = 3;
+    n.stroke.doubleGap = Doubles::presets().at(Doubles::defaultPreset()).gap;
+    const int id = ed.addNode(n, QStringLiteral("Double"));
+    const QPainterPath ink = Scene::strokeInk(*find(ed.doc(), id), &ed.doc());
+    QVERIFY2(!ink.isEmpty(), "a double line asked the pen for its stroke");
+
+    // A closed outline doubles into two rings rather than folding on itself,
+    // which is the case an offset-the-curve implementation gets wrong: the
+    // rectangle's own edge is in the gap, and there is ink either side of it.
+    QVERIFY2(!ink.contains(QPointF(60, 0)), "the outline itself has ink on it");
+    QVERIFY(ink.contains(QPointF(60, -3)));
+    QVERIFY(ink.contains(QPointF(60, 3)));
+
+    // A brush and a profile are the other two answers, and there is only ever
+    // one ink per stroke: a stroke carrying both arrived from a file, and the
+    // brush is the more specific claim (Scene::strokeInk).
+    Node brushed = *find(ed.doc(), id);
+    brushed.stroke.brush = Brushes::builtIn().first().name;
+    QVERIFY(Scene::strokeInk(brushed, &ed.doc()) != ink);
+    QVERIFY(Scene::strokeInk(brushed, &ed.doc())
+            == Brushes::outlineFor(brushed, brushed.path(), &ed.doc()));
+
+    // No paint is no line, whatever the style says — the rule §10.3's `No line`
+    // depends on.
+    Node unpainted = *find(ed.doc(), id);
+    unpainted.stroke.paint = Paint::none();
+    QVERIFY(Scene::strokeInk(unpainted, &ed.doc()).isEmpty());
+
+    // The gap rides in the file as a number, so a build whose options table has
+    // changed still draws the drawing's own gap (FORMATS §30.11).
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, nullptr),
+             qPrintable(error));
+    QCOMPARE(find(back, id)->stroke.doubleGap, n.stroke.doubleGap);
+    QVERIFY(Scene::strokeInk(*find(back, id), &back) == ink);
+
+    // And an ordinary stroke writes no gap key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Editor plain;
+    plain.addNode(rect(0, 0, 40, 40), QStringLiteral("Plain"));
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"doubleGap\""),
+             "an ordinary drawing wrote a doubleGap field");
+
+    // A connector is the other half of §7.26 #8, and it is *derived* geometry:
+    // it has no pen, so its Double is built where its Dash already was — inside
+    // `Measure`, into the outline `Node::path()` hands out. One style, one
+    // mechanism, which is the thing that stopped the connector row drawing
+    // dots under a control labelled Double (JAN-613).
+    Document cd = Document::blank();
+    cd.pages[0].layers[0].children.clear();
+    Node from = rect(100, 100, 80, 40);
+    from.id = cd.takeId();
+    Node to = rect(500, 100, 80, 40);
+    to.id = cd.takeId();
+    cd.pages[0].layers[0].children << from << to;
+
+    Connector c;
+    c.kind = ConnKind::Straight;
+    c.from = Pin{from.id, 1, QPointF()};
+    c.to = Pin{to.id, 3, QPointF()};
+    c.startCap = Arrow::None;
+    c.endCap = Arrow::None;
+    Doc::Stroke style;
+    style.width = 4;
+    const Node single = Measure::connectorNode(cd, c, style);
+    style.doubleGap = 2;
+    const Node pair = Measure::connectorNode(cd, c, style);
+    QVERIFY(pair.path() != single.path());
+
+    // Measured on the route itself rather than at a guessed midpoint: the spine
+    // runs through those points by construction, so a point halfway along the
+    // longest leg is on the line whatever the ports worked out to be.
+    const QVector<QPointF> legs = Measure::route(cd, single);
+    QVERIFY(legs.size() >= 2);
+    int at = 1;
+    qreal longest = -1;
+    for (int i = 1; i < legs.size(); ++i) {
+        const qreal len = QLineF(legs.at(i - 1), legs.at(i)).length();
+        if (len > longest) {
+            longest = len;
+            at = i;
+        }
+    }
+    QVERIFY2(longest > 40, "the route is too short to measure a gap on");
+    const QPointF on = (legs.at(at - 1) + legs.at(at)) / 2;
+    QVERIFY2(single.path().contains(on), "the single connector is not on its own route");
+    QVERIFY2(!pair.path().contains(on),
+             "the connector's Double has ink down the middle, where the gap should be");
 }
 
 // --------------------------------------------------------- design gallery ---
@@ -14158,6 +14453,13 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         e.setSelection({b.rectId});
         e.setWarpKind(Doc::Warp::Perspective);
     };
+    // §7.12's split and its Release both need a shape that was built from more
+    // than one region. The rectangle and the ellipse do not touch, so an Add
+    // leaves exactly that: one node holding two of them.
+    int welded = 0;
+    const std::function<void(Editor &)> weld = [&](Editor &e) {
+        welded = e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).value(0);
+    };
 
     const QVector<Census> table = {
         // ---------------------------------------------------- selection ---
@@ -14231,6 +14533,24 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({b.rectId, b.ellipseId});
              e.combineSelection();
          }},
+        // §7.12's Shape Builder. The join takes its operands by id rather than
+        // from the selection, which is what the tool hands it; the other two
+        // then need something built to take apart, and `welded` carries the id
+        // from the setup into the row.
+        {"shapeBuilderJoin", Undoable,
+         [&](Editor &e) {
+             QVERIFY(!e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).isEmpty());
+         }},
+        {"shapeBuilderSplit", Undoable,
+         [&](Editor &e) {
+             QVERIFY(welded);
+             QVERIFY(!e.shapeBuilderSplit(welded, QPointF(60, 70), ShapeBuild::Options())
+                              .isEmpty());
+         },
+         weld},
+        {"releaseShapeBuilder", Undoable, [](Editor &e) { QCOMPARE(e.releaseShapeBuilder(), 2); },
+         weld},
+
         {"createContour", Undoable,
          [](Editor &e) {
              Editor::Contour c;
@@ -14378,6 +14698,28 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              p.name = QStringLiteral("Mine");
              e.addPattern(p);
          }},
+        // §10.3's Palette menu. A palette of yours is document state (FORMATS
+        // §40.1), so all three of these are edits like any other.
+        {"addPalette", Undoable,
+         [](Editor &e) {
+             Doc::Palette p;
+             p.name = QStringLiteral("Mine");
+             p.paints = {Paint::solid(QColor(0x20, 0x60, 0xC0))};
+             e.addPalette(p);
+         }},
+        {"deletePalette", Undoable, [](Editor &e) { e.deletePalette(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             Doc::Palette p;
+             p.name = QStringLiteral("Mine");
+             e.addPalette(p);
+         }},
+        {"applyPaletteLibrary", Undoable,
+         [](Editor &e) {
+             Doc::Palette p;
+             p.name = QStringLiteral("From the Manager");
+             e.applyPaletteLibrary({p});
+         }},
+
         // g. 166's two Make … Fill commands, over the region rather than the
         // selection (§34.3).
         {"addPatternFromRegion", Undoable,

@@ -53,7 +53,8 @@ set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(SPEC_FILES
     ${REPO_ROOT}/spec/ui-spec.json
     ${REPO_ROOT}/spec/tokens.json
-    ${REPO_ROOT}/data/control-icons.json)
+    ${REPO_ROOT}/data/control-icons.json
+    ${REPO_ROOT}/data/control-hints.json)
 
 foreach(f ${SPEC_FILES})
     if(NOT EXISTS ${f})
@@ -176,8 +177,10 @@ set(APP_SOURCES
     src/doc/Patterns.h src/doc/Patterns.cpp
     src/doc/Textures.h src/doc/Textures.cpp
     src/doc/Pressure.h src/doc/Pressure.cpp
+    src/doc/Doubles.h src/doc/Doubles.cpp
     src/doc/Gallery.h src/doc/Gallery.cpp
     src/doc/Curve.h src/doc/Curve.cpp
+    src/doc/ShapeBuild.h src/doc/ShapeBuild.cpp
     src/doc/Raster.h src/doc/Raster.cpp
     src/doc/Trace.h src/doc/Trace.cpp
     src/doc/TextLayout.h src/doc/TextLayout.cpp

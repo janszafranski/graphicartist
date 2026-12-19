@@ -3,6 +3,7 @@
 #include "AnimWidgets.h"
 #include "BottomDock.h"
 #include "CanvasView.h"
+#include "ColourWidgets.h"
 #include "ContextBar.h"
 #include "Controls.h"
 #include "ContourDialog.h"
@@ -32,6 +33,7 @@
 #include "DocWidgets.h"
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
+#include "doc/Doubles.h"
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Pressure.h"
@@ -187,6 +189,42 @@ QVector<UiSpec::MenuItem> items(const QStringList &labels)
     return out;
 }
 
+/** Let a menu show its items' hover hints at all.
+ *
+ *  `QMenu::toolTipsVisible` is **false** by default, and with it false
+ *  QMenu::event() drops the ToolTip event without looking at the action under
+ *  the pointer. So an action can carry a perfectly good hint and a person
+ *  hovering it still sees nothing — which is how JAN-728's second fault hid
+ *  behind its first: had the missing tooltips been added on their own, not one
+ *  of them would have appeared, and a test asserting the strings were set
+ *  would have passed anyway. Every menu this window builds goes through here,
+ *  and ShellTest::everyMenuItemSaysWhatItDoesAndQtWillShowIt holds that. */
+void showHintsOnHover(QMenu *menu)
+{
+    menu->setToolTipsVisible(true);
+}
+
+/** Put the hover hint on one menu action.
+ *
+ *  A generated item brings its own (UiSpec::MenuItem::hint) because its label
+ *  is content and cannot be in a hand-written file. Everything read from the
+ *  spec is a command, and takes the sentence authored for its label in
+ *  data/control-hints.json — the same row the toolbar button of the same name
+ *  reads, because *Group* the button and *Arrange ▸ Group* are one command.
+ *
+ *  When there is no hint nothing is set, rather than the label being used as
+ *  its own hint. Two reasons, and they agree: a box that repeats the name of
+ *  the item you are already pointing at is the JAN-723 defect, and QMenu only
+ *  pops a tooltip for an *explicitly* set one — QAction::toolTip() falls back
+ *  to text(), but QMenu reads the stored tooltip and hides on empty, so an
+ *  unset hint renders as nothing rather than as a redundant box. */
+void hintAction(QAction *a, const QString &path, const UiSpec::MenuItem &item)
+{
+    const QString tip = item.hint.isEmpty() ? Controls::menuHint(path, item.label) : item.hint;
+    if (!tip.isEmpty())
+        a->setToolTip(tip);
+}
+
 /** Edit ▸ Select by Type ▸ (§3) — one row per `Doc::NodeType`, under the names
  *  the rest of the window uses for them. UI-SPEC leaves the submenu's members
  *  open on purpose: a list there would be a second place to keep in step with
@@ -216,8 +254,17 @@ QVector<UiSpec::MenuItem> graphicStyleMenu()
     const QVector<Doc::Style> all = Styles::builtIn();
     for (const QString &category : Styles::categories(all)) {
         UiSpec::MenuItem sub{QStringLiteral("submenu"), category, category, {}, {}};
+        // These two hints are composed rather than authored because the labels
+        // are the style library, not commands: a row per style in
+        // data/control-hints.json is the hand-kept second copy the comment at
+        // the `graphic-style` entry below exists to avoid.
+        sub.hint = QObject::tr("Ready-made %1 looks you can drop on the selection")
+                           .arg(category.toLower());
         for (const Doc::Style &s : Styles::inCategory(all, category))
-            sub.items.push_back({QStringLiteral("item"), s.name, s.name, {}, {}});
+            sub.items.push_back({QStringLiteral("item"), s.name, s.name, {}, {},
+                                 QObject::tr("Give the selection the %1 look — fill, line and "
+                                             "effects in one go")
+                                         .arg(s.name)});
         out.push_back(sub);
     }
     out.push_back({QStringLiteral("sep"), {}, {}, {}, {}});
@@ -372,6 +419,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onFrameProperties = [this] { openFrameProperties(); };
     m_panels->onSlideProperties = [this] { openSlideProperties(); };
     m_panels->onStyleManager = [this] { openStyleManager(); };
+    m_panels->onPaletteManager = [this] { openPaletteManager(); };
+    m_panels->onImportPalettes = [this] { importPalettes(); };
+    m_panels->onExportPalette = [this](const Doc::Palette &p) { exportPalette(p); };
     m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
@@ -575,6 +625,7 @@ void MainWindow::buildMenus()
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
         QMenu *menu = menuBar()->addMenu(withAccelerator(m.label, taken));
+        showHintsOnHover(menu);
 
         const auto addItems = [&](QMenu *into, const QVector<UiSpec::MenuItem> &list,
                                   const QString &prefix, auto &&self) -> void {
@@ -587,6 +638,8 @@ void MainWindow::buildMenus()
 
                 if (item.kind == QLatin1String("submenu")) {
                     QMenu *sub = into->addMenu(item.label);
+                    showHintsOnHover(sub);
+                    hintAction(sub->menuAction(), path, item);
                     QVector<UiSpec::MenuItem> members = item.items;
 
                     // Open Recent ▸ is neither a list in the spec nor a rule
@@ -613,7 +666,10 @@ void MainWindow::buildMenus()
                         members.clear();
                         for (const QString &name : m_studio ? m_studio->panelNames()
                                                             : QStringList())
-                            members.push_back({QStringLiteral("item"), name, name, {}, {}});
+                            members.push_back({QStringLiteral("item"), name, name, {}, {},
+                                               tr("Show or hide the %1 panel down the right-hand "
+                                                  "side of the window")
+                                                       .arg(name)});
                     } else if (generated.contains(item.id)) {
                         members = generated.value(item.id);
                     }
@@ -627,6 +683,7 @@ void MainWindow::buildMenus()
                 }
 
                 QAction *a = into->addAction(item.label);
+                hintAction(a, path, item);
                 if (!item.ref.isEmpty())
                     a->setStatusTip(QStringLiteral("%1 — user guide %2").arg(path, item.ref));
                 connect(a, &QAction::triggered, this, inert(path));
@@ -1601,18 +1658,31 @@ void MainWindow::rebuildWorkspaceMenu()
         QAction *a = m_workspaceMenu->addAction(name);
         a->setCheckable(true);
         a->setChecked(name == m_workspaceName);
-        if (Workspace::builtIns().contains(name))
+        // A layout name is content — the user's own saved ones are in here too
+        // — so the hint is composed from what picking it does, the same way
+        // the Studio panels and the style library are done.
+        if (Workspace::builtIns().contains(name)) {
             a->setStatusTip(tr("A built-in layout — saving over it makes a copy"));
+            a->setToolTip(tr("Lay the panels and toolbars out for %1 work; saving over this "
+                             "built-in layout makes a copy")
+                                  .arg(name.toLower()));
+        } else {
+            a->setToolTip(tr("Go back to the panel and toolbar layout you saved as %1").arg(name));
+        }
         connect(a, &QAction::triggered, this, [this, name] { applyWorkspace(name); });
         m_actions.insert(QStringLiteral("View ▸ Workspace ▸ %1").arg(name), a);
     }
     m_workspaceMenu->addSeparator();
 
     QAction *save = m_workspaceMenu->addAction(tr("Save Current…"));
+    save->setToolTip(Controls::menuHint(QStringLiteral("View ▸ Workspace ▸ Save Current…"),
+                                        QStringLiteral("Save Current…")));
     connect(save, &QAction::triggered, this, [this] { saveWorkspace(QString()); });
     m_actions.insert(QStringLiteral("View ▸ Workspace ▸ Save Current…"), save);
 
     QAction *manage = m_workspaceMenu->addAction(tr("Manage…"));
+    manage->setToolTip(Controls::menuHint(QStringLiteral("View ▸ Workspace ▸ Manage…"),
+                                          QStringLiteral("Manage…")));
     connect(manage, &QAction::triggered, this, [this] { openManageWorkspaces(); });
     m_actions.insert(QStringLiteral("View ▸ Workspace ▸ Manage…"), manage);
 }
@@ -2980,6 +3050,313 @@ bool MainWindow::openStyleManager()
     } else {
         setHint(tr("Style Manager — %1 style(s) in My Styles").arg(wanted.size()));
     }
+    return true;
+}
+
+// ----------------------------------------------------- palettes (§10.3) ---
+
+namespace {
+
+/** The filter both palette commands use, and the reason there is no new format
+ *  here: a palette library is a drawing that happens to carry only palettes,
+ *  exactly as a style library is (FORMATS §40.5). Nothing of anybody else's is
+ *  read or written, which is `docs/CLEAN-ROOM.md`'s line and the reason a
+ *  documented third-party swatch format was not picked up instead. */
+QString paletteFilter()
+{
+    return MainWindow::tr("%1 drawing (*.jai)").arg(QString::fromUtf8(App::kName));
+}
+
+/** The palettes in the drawing at @a path. Reports why not through a message
+ *  box on @a parent and answers false; §I's watchdog is what closes one in a
+ *  test (`tools/check-dialog-seams.mjs`). */
+bool readPalettes(const QString &path, QVector<Doc::Palette> *out, QWidget *parent)
+{
+    Document in;
+    QVector<int> ignored;
+    QString error;
+    if (!Jai::load(path, &in, &ignored, &error)) {
+        QMessageBox::critical(parent, MainWindow::tr("Could not import palettes"), error);
+        return false;
+    }
+    *out = in.palettes;
+    if (!out->isEmpty())
+        return true;
+    // A drawing carrying no palettes of its own still has colours, and those
+    // *are* a palette — it is the whole of what Document Palette means (FORMATS
+    // §40.5). So Import… works on any drawing somebody sends you, which is most
+    // of the reason this reads a `.jai` instead of a swatch format.
+    Doc::Palette computed;
+    computed.name = QFileInfo(path).completeBaseName();
+    for (const QColor &c : Palettes::documentColours(in))
+        computed.paints.push_back(Doc::Paint::solid(c));
+    if (computed.paints.isEmpty()) {
+        QMessageBox::information(parent, MainWindow::tr("Import Palettes"),
+                                 MainWindow::tr("\"%1\" carries no palettes, and nothing "
+                                                "coloured to make one out of.")
+                                         .arg(QFileInfo(path).fileName()));
+        return false;
+    }
+    out->push_back(computed);
+    return true;
+}
+
+/** @a wanted, made unique against @a existing and the built-in palette names,
+ *  for the same reason the Manager's `collect` does it. */
+QString uniqueIn(const QVector<Doc::Palette> &existing, const QString &wanted)
+{
+    QStringList taken = Palettes::names();
+    for (const Doc::Palette &p : existing)
+        taken << p.name;
+    const QString base = wanted.isEmpty() ? MainWindow::tr("My Palette") : wanted;
+    QString out = base;
+    for (int n = 2; taken.contains(out); ++n)
+        out = QStringLiteral("%1 %2").arg(base).arg(n);
+    return out;
+}
+
+/** @a palettes as a drawing that carries only them. */
+bool writePalettes(const QString &path, const QVector<Doc::Palette> &palettes, QString *error)
+{
+    // A blank page rather than no pages, for openStyleManager's reason: the
+    // file has to be openable as the drawing it claims to be.
+    Document library = Document::blank();
+    library.title = QStringLiteral("palettes");
+    library.palettes = palettes;
+    return Jai::save(path, library, {}, error);
+}
+
+} // namespace
+
+bool MainWindow::exportPalette(const Doc::Palette &palette)
+{
+    if (palette.paints.isEmpty()) {
+        QMessageBox::information(this, tr("Export Palette"),
+                                 tr("\"%1\" has no swatches in it yet.").arg(palette.name));
+        return false;
+    }
+    const QString suggested = QStringLiteral("%1.jai").arg(
+            QString(palette.name).replace(QLatin1Char(' '), QLatin1Char('-')).toLower());
+    const QString path = saveChooser(tr("Export Palette"), suggested, paletteFilter());
+    if (path.isEmpty())
+        return false;
+    // Exported as a palette of *yours*, whatever it was here: a built-in
+    // arriving in another drawing as a built-in would be a second palette
+    // answering to a name that build already owns.
+    Doc::Palette out = palette;
+    out.category = QStringLiteral("Mine");
+    QString error;
+    if (!writePalettes(path, {out}, &error)) {
+        QMessageBox::critical(this, tr("Could not export palette"), error);
+        return false;
+    }
+    setHint(tr("Export Palette — \"%1\", %n swatch(es), written to %2", nullptr,
+               out.paints.size())
+                    .arg(out.name, QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::importPalettes()
+{
+    const QString path = openChooser(tr("Import Palettes"), paletteFilter());
+    if (path.isEmpty())
+        return false;
+    QVector<Doc::Palette> incoming;
+    if (!readPalettes(path, &incoming, this))
+        return false;
+
+    QVector<Doc::Palette> all = m_editor->doc().palettes;
+    QStringList added;
+    for (const Doc::Palette &p : incoming) {
+        Doc::Palette copy = p;
+        copy.name = uniqueIn(all, p.name);
+        all.push_back(copy);
+        added << copy.name;
+    }
+    // One undo entry for the import, however many palettes came in.
+    m_editor->applyPaletteLibrary(all, tr("Import Palettes"));
+    m_panels->sync();
+    setHint(tr("Import Palettes — %1 from %2")
+                    .arg(added.join(QStringLiteral(", ")), QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::openPaletteManager()
+{
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("paletteManager"));
+    dialog.setWindowTitle(tr("Palette Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    auto *note = new QLabel(
+            tr("These are your own palettes, and they travel with the drawing — the standard "
+               "and themed palettes are this application's and are not listed. Use Export… to "
+               "carry one to another drawing."),
+            &dialog);
+    note->setWordWrap(true);
+    v->addWidget(note);
+
+    auto *table = new QTableWidget(0, 3, &dialog);
+    table->setObjectName(QStringLiteral("paletteTable"));
+    table->setHorizontalHeaderLabels({tr("Name"), tr("Category"), tr("Swatches")});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    v->addWidget(table);
+
+    // The swatches travel off to one side, keyed by a number nothing renames —
+    // openStyleManager's arrangement and for its reason: the paints are not
+    // editable here but they have to survive a rename, a re-order and a
+    // duplicate, so they cannot live in the cells.
+    QHash<int, QVector<Doc::Paint>> swatches;
+    int nextKey = 0;
+    const auto addRow = [&](const Doc::Palette &p, int at = -1) {
+        const int row = at < 0 ? table->rowCount() : at;
+        const int key = nextKey++;
+        swatches.insert(key, p.paints);
+        table->insertRow(row);
+        auto *name = new QTableWidgetItem(p.name);
+        name->setData(Qt::UserRole, key);
+        table->setItem(row, 0, name);
+        table->setItem(row, 1, new QTableWidgetItem(p.category));
+        auto *count = new QTableWidgetItem(QString::number(p.paints.size()));
+        count->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table->setItem(row, 2, count);
+        return row;
+    };
+    for (const Doc::Palette &p : m_editor->doc().palettes)
+        addRow(p);
+    if (table->rowCount() > 0)
+        table->setCurrentCell(0, 0);
+
+    auto *row = new QHBoxLayout;
+    auto *duplicate = new QPushButton(tr("Duplicate"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    auto *up = new QPushButton(tr("Move Up"), &dialog);
+    auto *down = new QPushButton(tr("Move Down"), &dialog);
+    auto *importThem = new QPushButton(tr("Import…"), &dialog);
+    auto *exportThem = new QPushButton(tr("Export…"), &dialog);
+    for (QPushButton *b : {duplicate, remove, up, down, importThem, exportThem})
+        row->addWidget(b);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // What the table says right now, in its own order, with the names made
+    // unique and kept clear of the built-ins: a palette of yours called
+    // "Standard RGB" would shadow one of ours in the Swatch panel's drop-down,
+    // and two of yours under one name would be one palette you could not reach.
+    const auto collect = [&] {
+        QVector<Doc::Palette> out;
+        QStringList taken = Palettes::names();
+        for (int i = 0; i < table->rowCount(); ++i) {
+            const QTableWidgetItem *name = table->item(i, 0);
+            const QTableWidgetItem *category = table->item(i, 1);
+            if (!name)
+                continue;
+            Doc::Palette p;
+            p.paints = swatches.value(name->data(Qt::UserRole).toInt());
+            QString wanted = name->text().trimmed();
+            if (wanted.isEmpty())
+                wanted = tr("My Palette %1").arg(i + 1);
+            QString unique = wanted;
+            for (int n = 2; taken.contains(unique); ++n)
+                unique = QStringLiteral("%1 %2").arg(wanted).arg(n);
+            taken << unique;
+            p.name = unique;
+            p.category = category && !category->text().trimmed().isEmpty()
+                    ? category->text().trimmed()
+                    : QStringLiteral("Mine");
+            out.push_back(p);
+        }
+        return out;
+    };
+
+    const auto currentRow = [table] {
+        return table->currentRow() >= 0 ? table->currentRow()
+                                        : (table->rowCount() ? 0 : -1);
+    };
+    connect(duplicate, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        const QTableWidgetItem *name = i >= 0 ? table->item(i, 0) : nullptr;
+        if (!name)
+            return;
+        Doc::Palette copy;
+        copy.name = tr("%1 copy").arg(name->text().trimmed());
+        copy.category = table->item(i, 1) ? table->item(i, 1)->text() : copy.category;
+        copy.paints = swatches.value(name->data(Qt::UserRole).toInt());
+        table->setCurrentCell(addRow(copy, i + 1), 0);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        if (i >= 0)
+            table->removeRow(i);
+    });
+    const auto move = [&](int delta) {
+        const int i = currentRow();
+        const int to = i + delta;
+        if (i < 0 || to < 0 || to >= table->rowCount())
+            return;
+        // Taking the whole row out and putting it back, for the reason
+        // openStyleManager gives: it is the only reordering QTableWidget offers
+        // that keeps the first cell's item, which is where the key lives.
+        QList<QTableWidgetItem *> cells;
+        for (int c = 0; c < table->columnCount(); ++c)
+            cells << table->takeItem(i, c);
+        table->removeRow(i);
+        table->insertRow(to);
+        for (int c = 0; c < cells.size(); ++c)
+            table->setItem(to, c, cells.at(c));
+        table->setCurrentCell(to, 0);
+    };
+    connect(up, &QPushButton::clicked, &dialog, [move] { move(-1); });
+    connect(down, &QPushButton::clicked, &dialog, [move] { move(1); });
+
+    connect(importThem, &QPushButton::clicked, &dialog, [&] {
+        const QString path = openChooser(tr("Import Palettes"), paletteFilter());
+        if (path.isEmpty())
+            return;
+        QVector<Doc::Palette> incoming;
+        if (!readPalettes(path, &incoming, &dialog))
+            return;
+        int added = -1;
+        for (const Doc::Palette &p : incoming)
+            added = addRow(p);
+        if (added >= 0)
+            table->setCurrentCell(added, 0);
+    });
+    connect(exportThem, &QPushButton::clicked, &dialog, [&] {
+        // What the table says, not what the document still says — the point
+        // openStyleManager's Export… makes, and the same trap: a rename made in
+        // this dialog has not been applied yet.
+        const QVector<Doc::Palette> out = collect();
+        if (out.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Export Palettes"),
+                                     tr("There are no palettes to export."));
+            return;
+        }
+        const QString path = saveChooser(tr("Export Palettes"),
+                                         QStringLiteral("palettes.jai"), paletteFilter());
+        if (path.isEmpty())
+            return;
+        QString error;
+        if (!writePalettes(path, out, &error))
+            QMessageBox::critical(&dialog, tr("Could not export palettes"), error);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    const QVector<Doc::Palette> wanted = collect();
+    m_editor->applyPaletteLibrary(wanted);
+    m_panels->sync();
+    setHint(tr("Palette Manager — %n palette(s) of yours, and they travel with the drawing",
+               nullptr, wanted.size()));
     return true;
 }
 
@@ -5594,6 +5971,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     wireFloodRow(rowTool);
     syncFloodRow(); // the row opens showing what the next click will do
 
+    // --- §7.12's Shape Builder row ---
+    wireShapeBuilderRow(rowTool);
+    syncShapeBuilderRow(); // the row opens showing what the next gesture will do
+
     // --- §B's two rows (§7.25, §7.26) ---
     wireDimensionRow(rowTool);
     syncDimensionRow();
@@ -6147,6 +6528,24 @@ void refill(QComboBox *drop, const QStringList &items, int at)
     drop->setCurrentIndex(qBound(0, at, items.size() - 1));
 }
 
+/** Whether the row on screen is one of the two that mean §7.21's blend.
+ *
+ *  `wireBlendRow` and `syncBlendRow` are deliberately **not** gated on the
+ *  active tool, because §8's blend-group overlay puts four of these controls on
+ *  screen whenever a blend is selected, whatever tool that is. Ungated
+ *  altogether they reached rows that merely share a *label*: §7.12's Shape
+ *  Builder has its own "Release", and `syncBlendRow` was disabling it whenever
+ *  no blend happened to be selected — which is almost always (JAN-799). One
+ *  label, two rows, two meanings, and the Flood row's header says what to do
+ *  about it: scope by row.
+ *
+ *  `Blend Steps` is the discriminator because both rows that mean *this*
+ *  Release carry it and nothing else does: §7.21's row and §8's overlay. */
+bool isBlendRow(const ContextBar *bar)
+{
+    return bar->controlLabels().contains(QLatin1String("Blend Steps"));
+}
+
 /** The nine arrowheads §7.25 #11 offers and the thirteen §7.26 #5 and #6 do:
  *  one list, built from `Doc::allArrows` so the row cannot name a head the
  *  engine does not have. */
@@ -6306,6 +6705,134 @@ void MainWindow::syncDimensionRow()
     m_syncingRow = false;
 }
 
+void MainWindow::wireShapeBuilderRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("shape-builder"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+    if (!bar || !canvas)
+        return;
+
+    // Like the Flood row and §B's two: every control here edits the *tool's*
+    // settings and nothing in the document, because a welded shape is an
+    // ordinary object from the moment it exists.
+    const auto edit = [this, canvas](const std::function<void(ShapeBuild::Options &)> &fn) {
+        if (m_syncingRow)
+            return;
+        ShapeBuild::Options next = canvas->shapeBuilderOptions();
+        fn(next);
+        canvas->setShapeBuilderOptions(next);
+    };
+    const auto toggle = [bar](const char *label) {
+        return qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
+    };
+
+    // #1 Mode. Matched on the member's own label rather than on its position,
+    // so a reordered run cannot bind Add to Subtract.
+    for (ShapeBuild::Mode mode : {ShapeBuild::Mode::Add, ShapeBuild::Mode::Subtract}) {
+        const QString name = ShapeBuild::modeName(mode);
+        auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Mode"), name));
+        if (!b)
+            continue;
+        connect(b, &QAbstractButton::clicked, this, [this, edit, mode, name] {
+            edit([mode](ShapeBuild::Options &o) { o.mode = mode; });
+            setHint(tr("Shape Builder — %1. Alt inverts it while you hold it.").arg(name));
+        });
+    }
+
+    // #2 and #3, both `drop`.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Result")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            ShapeBuild::Result r = ShapeBuild::Result::Single;
+            if (ShapeBuild::resultFromName(name, &r))
+                edit([r](ShapeBuild::Options &o) { o.result = r; });
+        });
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            ShapeBuild::StyleFrom s = ShapeBuild::StyleFrom::Topmost;
+            if (ShapeBuild::styleFromName(name, &s))
+                edit([s](ShapeBuild::Options &o) { o.style = s; });
+        });
+    }
+
+    // #4 and #5, both `tgl`.
+    if (auto *keep = toggle("Keep originals")) {
+        keep->setCheckable(true);
+        connect(keep, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](ShapeBuild::Options &o) { o.keepOriginals = on; });
+        });
+    }
+    if (auto *clean = toggle("Clean result")) {
+        clean->setCheckable(true);
+        connect(clean, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](ShapeBuild::Options &o) { o.cleanResult = on; });
+        });
+    }
+
+    // #7 Fill. The *next* result's fill, and deliberately not the selection's —
+    // the same division the Flood row's own Fill swatch draws, and the reason
+    // this row has to wire the label itself rather than take the generic
+    // "Fill Colour" wiring. #6's Line Colour needs no branch here: what it means
+    // on this row is what it means everywhere, the current line default, which
+    // `wireContextToolbar` already connects.
+    if (auto *swatch = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Fill")))) {
+        connect(swatch, &QAbstractButton::clicked, this, [this, canvas, swatch] {
+            const QColor c = swatch->property("colour").value<QColor>();
+            if (!c.isValid())
+                return;
+            canvas->setFillPaint(Doc::Paint::solid(c, canvas->fillPaint().alpha));
+            setHint(tr("Shape Builder — a result taking the current defaults will be %1")
+                            .arg(c.name()));
+        });
+    }
+
+    // #8 Release: the selection back into one object per region. Says so when
+    // there is nothing to take apart, rather than looking broken.
+    if (auto *release = toggle("Release")) {
+        connect(release, &QAbstractButton::clicked, this, [this, ed] {
+            const int made = ed->releaseShapeBuilder();
+            setHint(made ? tr("Release — %1 region(s) are separate objects again").arg(made)
+                         : tr("Release — select a shape that was built from more than one "
+                              "region"));
+        });
+    }
+}
+
+void MainWindow::syncShapeBuilderRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("shape-builder"))
+        return;
+    const ShapeBuild::Options o = m_canvas->shapeBuilderOptions();
+    m_syncingRow = true;
+    for (ShapeBuild::Mode mode : {ShapeBuild::Mode::Add, ShapeBuild::Mode::Subtract}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Mode"), ShapeBuild::modeName(mode))))
+            b->setChecked(mode == o.mode);
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Result")))) {
+        refill(drop,
+               {ShapeBuild::resultName(ShapeBuild::Result::Single),
+                ShapeBuild::resultName(ShapeBuild::Result::Separate)},
+               int(o.result));
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")))) {
+        refill(drop,
+               {ShapeBuild::styleName(ShapeBuild::StyleFrom::Topmost),
+                ShapeBuild::styleName(ShapeBuild::StyleFrom::Bottommost),
+                ShapeBuild::styleName(ShapeBuild::StyleFrom::CurrentDefaults)},
+               int(o.style));
+    }
+    if (auto *keep = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Keep originals"))))
+        keep->setChecked(o.keepOriginals);
+    if (auto *clean = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clean result"))))
+        clean->setChecked(o.cleanResult);
+    m_syncingRow = false;
+}
+
 void MainWindow::wireConnectorRow(const QString &rowTool)
 {
     if (rowTool != QLatin1String("connector"))
@@ -6373,21 +6900,26 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
     cap("Start cap", true);
     cap("End cap", false);
 
-    // #8 Line Style. Solid, Dash and Double, and all three are the *stroke's*
-    // dash pattern rather than a field of their own: a derived node has no pen
-    // for Qt to dash, so `Measure::ribbon` hands the pattern to the stroker and
-    // the dashes become geometry like everything else (FORMATS §37.3).
+    // #8 Line Style. Solid, Dash and Double, and all three become *geometry*
+    // rather than a pen setting: a derived node has no pen for Qt to dash or to
+    // double, so `Measure::ribbon` builds the dashes and the pair itself
+    // (FORMATS §37.3, §30.11).
+    //
+    // Double is the stroke's own `doubleGap` and not a dash pattern that looks
+    // like one. It was `{1, 1}` here until JAN-613 — one on, one off, which is
+    // a *dotted* line under a control labelled Double, with nothing saying so.
+    // The two are cleared together, because #8 is a choice between three.
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
         connect(drop, &QComboBox::currentTextChanged, this, [this, canvas](const QString &name) {
             if (m_syncingRow)
                 return;
             Doc::Stroke s = canvas->strokeStyle();
+            s.dash.clear();
+            s.doubleGap = 0;
             if (name.startsWith(QStringLiteral("Dash"), Qt::CaseInsensitive))
                 s.dash = {4, 2};
             else if (name.startsWith(QStringLiteral("Double"), Qt::CaseInsensitive))
-                s.dash = {1, 1};
-            else
-                s.dash.clear();
+                s.doubleGap = Doubles::presets().at(Doubles::defaultPreset()).gap;
             canvas->setStrokeStyle(s);
         });
     }
@@ -6431,8 +6963,13 @@ void MainWindow::syncConnectorRow()
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("End cap"))))
         refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.endCap)));
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
-        const QVector<qreal> dash = m_canvas->strokeStyle().dash;
-        const int at = dash.isEmpty() ? 0 : (dash.value(0) > 2 ? 1 : 2);
+        // Read off the field that each style sets, rather than guessed from the
+        // dash array. The guess — `dash.value(0) > 2 ? Dash : Double` — was
+        // self-consistent with the `{1, 1}` that used to be written here and
+        // wrong with it, which is exactly the shape of bug a round trip through
+        // one field cannot have (JAN-613).
+        const Doc::Stroke s = m_canvas->strokeStyle();
+        const int at = Doubles::isDouble(s) ? 2 : (s.dash.isEmpty() ? 0 : 1);
         refill(drop, {tr("Solid"), tr("Dash"), tr("Double")}, at);
     }
     if (auto *tgl = qobject_cast<QAbstractButton *>(
@@ -6447,6 +6984,8 @@ void MainWindow::wireBlendRow()
     CanvasView *canvas = m_canvas;
     Editor *ed = m_editor;
     if (!bar || !canvas)
+        return;
+    if (!isBlendRow(bar))
         return;
 
     // Every control here means two things at once, and that is deliberate: it
@@ -6544,6 +7083,8 @@ void MainWindow::syncBlendRow()
 {
     ContextBar *bar = m_contextToolbar;
     if (!bar || !m_canvas)
+        return;
+    if (!isBlendRow(bar))
         return;
     // A selected blend shows its own settings; with none selected the row
     // shows what the next blend drawn will use. Those are two different
@@ -8271,6 +8812,9 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("blend"),
          tr("Drag from one object to another to blend between them. The steps are generated, "
             "not drawn — change the count and they change. Release bakes them.")},
+        {QStringLiteral("shape-builder"),
+         tr("Drag from one shape to another to join them; click a shape to split it along "
+            "whatever crosses it. Alt inverts Add and Subtract while you hold it.")},
     };
 
     if (hints.contains(toolId)) {

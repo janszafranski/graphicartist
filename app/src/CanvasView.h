@@ -3,6 +3,7 @@
 #include "doc/Curve.h"
 #include "doc/Doc.h"
 #include "doc/Editor.h"
+#include "doc/ShapeBuild.h"
 #include "render/Flood.h"
 #include "render/Handles.h"
 #include "render/Snapping.h"
@@ -489,6 +490,19 @@ public:
     void setBlendSettings(const Doc::Blend &b) { m_blend = b; }
     Doc::Blend blendSettings() const { return m_blend; }
 
+    // ------------------------------------------------- the shape builder ---
+
+    /** §7.12's settings, held the way the Flood tool's and §B's are: they decide
+     *  what the *next* gesture will make, and what it makes is an ordinary
+     *  object from the moment it exists.
+     *
+     *  #6's Line Colour and #7's Fill are not set through here — they are the
+     *  canvas's own current defaults, and are copied into the options when a
+     *  gesture runs so that "Current defaults" means the swatches as they are
+     *  now rather than as they were when the row was built. */
+    void setShapeBuilderOptions(const ShapeBuild::Options &o) { m_shapeBuild = o; }
+    ShapeBuild::Options shapeBuilderOptions() const { return m_shapeBuild; }
+
     // ---------------------------------------------------- node operations ---
     // The Node tool's context toolbar (§7.2) and the tests drive these. They
     // all act on the selected nodes of the first selected path, and they all go
@@ -569,7 +583,7 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector
+        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector, ShapeBuilder
     };
     enum class Drag {
         None,
@@ -597,6 +611,10 @@ private:
         /** §7.21's drag: from the object under the press to the object under
          *  the release, drawing a dashed line as it goes (g. 135). */
         BlendTo,
+        /** §7.12's drag: structurally BlendTo, and the dashed line it draws is
+         *  the same line. What is at the far end differs — a blend keeps both
+         *  objects and puts a group round them, a weld consumes them. */
+        ShapeBuildTo,
         /** §H: one control point of a perspective quad or an envelope net. */
         WarpPoint,
         /** §H: Instant 3D's centre grip — sideways swings the object, up and
@@ -620,6 +638,12 @@ private:
         ConnectorTo
     };
 
+
+    /** §7.12 #1 with `Alt` applied (g. 76). Read at the moment a gesture
+     *  commits rather than when it started, so letting go of Alt part way
+     *  through a drag changes what the release will do — which is what
+     *  "inverts" means for a modifier that is not latched. */
+    ShapeBuild::Mode effectiveShapeBuildMode(Qt::KeyboardModifiers mods) const;
 
     QPointF docAt(QPointF pos) const { return m_vp.screenToDoc(pos); }
     QPointF screenAt(QPointF doc) const { return m_vp.docToScreen(doc); }
@@ -784,6 +808,11 @@ private:
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
     Flood::Options m_flood;  // the Flood tool's settings; see setFloodOptions
     int m_blendFrom = 0;     // the object a blend drag started on
+
+    // §7.12. Two fields, for the same reason the blend has two: the settings
+    // outlive the gesture, the object the press landed on does not.
+    ShapeBuild::Options m_shapeBuild;
+    int m_shapeBuildFrom = 0;
 
     // §B. The two records hold everything but the pins; the gesture holds those.
     Doc::Dimension m_dimOptions;
