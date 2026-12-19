@@ -495,6 +495,22 @@ struct Stroke
      *  (FORMATS §30.10). */
     BrushRepeat brushRepeat = BrushRepeat::Stretch;
 
+    /** §10.3's **Double** line style: the clear gap between the two parallel
+     *  strokes, in multiples of the width, or 0 for a single one
+     *  (FORMATS §30.11).
+     *
+     *  A length and not a flag, because the gap *is* the guide's "double line
+     *  options" (g. 99) — and in multiples of the width for the same reason
+     *  `dash` is, so a double hairline and a double 12pt rule read as the same
+     *  style rather than as one pair touching and one pair far apart.
+     *
+     *  Exclusive with `dash`: two parallel dashed strokes whose dashes do not
+     *  line up is not a line style anything in the panel could explain, and the
+     *  Line Style radio is a choice between seven in any case. The setters
+     *  clear the other, and the geometry ignores `dash` if a file arrives with
+     *  both. */
+    qreal doubleGap = 0;
+
     bool operator==(const Stroke &o) const;
     bool operator!=(const Stroke &o) const { return !(*this == o); }
 };

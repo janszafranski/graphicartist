@@ -33,6 +33,7 @@
 #include "DocWidgets.h"
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
+#include "doc/Doubles.h"
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Pressure.h"
@@ -6881,21 +6882,26 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
     cap("Start cap", true);
     cap("End cap", false);
 
-    // #8 Line Style. Solid, Dash and Double, and all three are the *stroke's*
-    // dash pattern rather than a field of their own: a derived node has no pen
-    // for Qt to dash, so `Measure::ribbon` hands the pattern to the stroker and
-    // the dashes become geometry like everything else (FORMATS §37.3).
+    // #8 Line Style. Solid, Dash and Double, and all three become *geometry*
+    // rather than a pen setting: a derived node has no pen for Qt to dash or to
+    // double, so `Measure::ribbon` builds the dashes and the pair itself
+    // (FORMATS §37.3, §30.11).
+    //
+    // Double is the stroke's own `doubleGap` and not a dash pattern that looks
+    // like one. It was `{1, 1}` here until JAN-613 — one on, one off, which is
+    // a *dotted* line under a control labelled Double, with nothing saying so.
+    // The two are cleared together, because #8 is a choice between three.
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
         connect(drop, &QComboBox::currentTextChanged, this, [this, canvas](const QString &name) {
             if (m_syncingRow)
                 return;
             Doc::Stroke s = canvas->strokeStyle();
+            s.dash.clear();
+            s.doubleGap = 0;
             if (name.startsWith(QStringLiteral("Dash"), Qt::CaseInsensitive))
                 s.dash = {4, 2};
             else if (name.startsWith(QStringLiteral("Double"), Qt::CaseInsensitive))
-                s.dash = {1, 1};
-            else
-                s.dash.clear();
+                s.doubleGap = Doubles::presets().at(Doubles::defaultPreset()).gap;
             canvas->setStrokeStyle(s);
         });
     }
@@ -6939,8 +6945,13 @@ void MainWindow::syncConnectorRow()
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("End cap"))))
         refill(drop, arrowNames(), int(Doc::allArrows().indexOf(o.endCap)));
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
-        const QVector<qreal> dash = m_canvas->strokeStyle().dash;
-        const int at = dash.isEmpty() ? 0 : (dash.value(0) > 2 ? 1 : 2);
+        // Read off the field that each style sets, rather than guessed from the
+        // dash array. The guess — `dash.value(0) > 2 ? Dash : Double` — was
+        // self-consistent with the `{1, 1}` that used to be written here and
+        // wrong with it, which is exactly the shape of bug a round trip through
+        // one field cannot have (JAN-613).
+        const Doc::Stroke s = m_canvas->strokeStyle();
+        const int at = Doubles::isDouble(s) ? 2 : (s.dash.isEmpty() ? 0 : 1);
         refill(drop, {tr("Solid"), tr("Dash"), tr("Double")}, at);
     }
     if (auto *tgl = qobject_cast<QAbstractButton *>(

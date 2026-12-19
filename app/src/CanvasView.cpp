@@ -3216,6 +3216,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                 n.stroke.hairline = false;
                 n.stroke.width = m_brushWidth;
                 n.stroke.dash.clear(); // a dash is the pen's, and the pen is not drawing
+                n.stroke.doubleGap = 0; // and a pair of them is two pens, not a brush
                 if (n.stroke.paint.kind == Paint::None)
                     n.stroke.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
                 n.stroke.paint.alpha = m_brushOpacity;

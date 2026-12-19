@@ -916,7 +916,7 @@ bool Stroke::operator==(const Stroke &o) const
             && cap == o.cap && join == o.join && qFuzzyCompare(mitre + 1, o.mitre + 1)
             && dash == o.dash && startArrow == o.startArrow && endArrow == o.endArrow
             && align == o.align && brush == o.brush && profile == o.profile
-            && brushRepeat == o.brushRepeat;
+            && brushRepeat == o.brushRepeat && qFuzzyCompare(doubleGap + 1, o.doubleGap + 1);
 }
 
 bool BrushDef::operator==(const BrushDef &o) const
