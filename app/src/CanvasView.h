@@ -206,6 +206,32 @@ public:
      *  thing you are dragging has already caught on something. */
     static bool snapSuspended(Qt::KeyboardModifiers mods) { return mods & Qt::AltModifier; }
 
+    // ----------------------------------------------------- smart sizing ---
+
+    /** UI-SPEC §7.2 #8 and §7.4 #9's Smart Sizing, as the context rows' toggle
+     *  leaves it. The state lives here rather than in the document because it
+     *  is a property of the *gesture* — like Show connection points, it changes
+     *  what the next drag means and nothing about what is on the page. One
+     *  copy, because the spec puts the toggle on two rows and §8's Multiple
+     *  selection overlay puts it on a third. */
+    bool smartSizing() const { return m_smartSizing; }
+    void setSmartSizing(bool on);
+
+    /** The toggle as the current gesture sees it: the sticky state, flipped
+     *  while `Alt` is down — "enabled from the context toolbar, or by holding
+     *  Alt before a normal resize" (guide p. 68), and *toggles* rather than
+     *  forces, which is what §7.2 #8's note says and is also the only reading
+     *  under which Alt is any use once the toggle is already on.
+     *
+     *  Alt is free to mean this on a handle drag: §12.3's Alt suspends snapping
+     *  and g. 24's steps through the stack under the pointer, and neither a
+     *  scale nor a rotate drag consults either. */
+    bool smartSizingActive() const { return m_smartSizing != m_altHeld; }
+
+    /** The selection frame as it would be painted now, Smart Sizing's dashed
+     *  appearance included. The suite reads this; the canvas paints from it. */
+    Handles::Frame selectionFrame() const;
+
     /** The active tool, as a spec tool id. Unknown ids leave the canvas inert
      *  rather than guessing at a behaviour. */
     void setTool(const QString &toolId);
@@ -546,6 +572,11 @@ protected:
     void wheelEvent(QWheelEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
     void keyReleaseEvent(QKeyEvent *e) override;
+    /** Alt is also how the menu bar is opened, which takes the focus away and
+     *  means the release this widget is waiting for never arrives. Forgetting
+     *  that Alt is down on the way out is what stops the frame from being left
+     *  dashed over a mode that is no longer on. */
+    void focusOutEvent(QFocusEvent *e) override;
     void leaveEvent(QEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
     /** g. 52's "drag any preset design directly onto the page". The payload is
@@ -751,6 +782,16 @@ private:
      *  is one entry (§24.2). */
     void handOffToDrag();
 
+    /** Remember whether Alt is down, and repaint when that changes what Smart
+     *  Sizing is doing. Guarded rather than assigned so Alt over a single
+     *  object — where the mode means nothing — does not repaint the canvas on
+     *  every key event. */
+    void setAltHeld(bool held);
+
+    /** Fix what Smart Sizing means for the gesture about to start, from the
+     *  modifiers the press carried. */
+    void latchSmartDrag(Qt::KeyboardModifiers mods);
+
     Drag m_drag = Drag::None;
     /** The undo stack's depth when the current gesture began, so handing off
      *  can tell a drag that has moved something from one that has not. */
@@ -761,6 +802,16 @@ private:
     QPointF m_dragDoc;
     Handles::Frame m_frame;
     Handles::Kind m_handle = Handles::Kind::None;
+    /** §7.2 #8's toggle, and whether Alt is down. The second is kept rather
+     *  than read off the event because the bounding box has to change
+     *  appearance the moment Alt goes down — before any drag, and therefore
+     *  with no mouse event to read the modifiers out of. */
+    bool m_smartSizing = false;
+    bool m_altHeld = false;
+    /** What the gesture under way decided at its press: whether Smart Sizing is
+     *  on for it, and whether Ctrl asked for each object's own centre. */
+    bool m_smartDrag = false;
+    bool m_smartAboutCentres = false;
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
     /** g. 26's lasso, in **document** space — the same choice m_freehand makes,

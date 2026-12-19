@@ -48,6 +48,18 @@ public:
      *  position means a reordered row cannot connect the wrong thing. */
     QWidget *control(const QString &label, const QString &member = QString()) const;
 
+    /** Every widget built for @a label, in row order, rather than only the
+     *  first.
+     *
+     *  A row can genuinely hold two of the same control: §8's overlays are
+     *  *appended* to whatever row is showing, and the Multiple selection
+     *  overlay re-declares Group, Align, Distribute and Smart Sizing — all of
+     *  which §7.2's own row already has. Wiring through control() alone leaves
+     *  the second copy on screen and inert, which for a `tgl` is worse than for
+     *  a `btn`: the two would disagree about whether the mode is on. */
+    QVector<QWidget *> allControls(const QString &label,
+                                   const QString &member = QString()) const;
+
     /** The QAction behind a `split`'s arrow menu entry — the one part of a
      *  generated control that is not a widget and so cannot be reached by
      *  control() above. */
@@ -77,6 +89,10 @@ private:
         QString zone;
         bool separator = false;
     };
+
+    /** The one scan both lookups above are: @a firstOnly stops at the first
+     *  match, which is what keeps control() as cheap as it was. */
+    QVector<QWidget *> match(const QString &label, const QString &member, bool firstOnly) const;
 
     void clear();
     void rebuildLayout();

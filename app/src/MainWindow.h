@@ -728,6 +728,10 @@ private:
     void bulletsDialog();
     /** Show the selection's geometry in those fields. */
     void syncPointerGeometry();
+    /** Put every copy of §7.2 #8's Smart Sizing toggle in step with the canvas.
+     *  Plural because §8's Multiple selection overlay appends a second one on
+     *  top of the row that already declares it. */
+    void syncSmartSizing();
     /** Put the checkable View items back in step with the document, which is
      *  where the grid and the snapping flags actually live. */
     void syncViewToggles();

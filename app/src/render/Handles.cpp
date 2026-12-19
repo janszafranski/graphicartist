@@ -8,7 +8,7 @@ using namespace Doc;
 
 namespace Handles {
 
-QPointF Frame::localFor(Kind k) const
+QPointF pointOn(const QRectF &box, Kind k)
 {
     const qreal l = box.left(), r = box.right(), t = box.top(), b = box.bottom();
     const qreal cx = box.center().x(), cy = box.center().y();
@@ -35,6 +35,11 @@ QPointF Frame::localFor(Kind k) const
         return QPointF(cx, cy);
     }
     return QPointF(cx, cy);
+}
+
+QPointF Frame::localFor(Kind k) const
+{
+    return pointOn(box, k);
 }
 
 Frame frameFor(const Document &d, const QVector<int> &ids)
@@ -167,13 +172,20 @@ void paint(QPainter *p, const Document &d, const Frame &f, const Viewport &v)
     quad << toScreen.map(f.box.topLeft()) << toScreen.map(f.box.topRight())
          << toScreen.map(f.box.bottomRight()) << toScreen.map(f.box.bottomLeft());
 
+    // Smart Sizing swaps which of the two outlines is the solid one, because it
+    // swaps which of them the gesture is about: normally you are resizing the
+    // union box and the members come along, and under Smart Sizing you are
+    // resizing the members and the union box is only where they happen to
+    // reach. The guide asks for the box to "change appearance to signify it is
+    // active", and reversing the two is a change that says *what* is active
+    // rather than merely that something is.
     p->setBrush(Qt::NoBrush);
-    p->setPen(QPen(accent, 1));
+    p->setPen(f.smart ? QPen(accent, 1, Qt::DashLine) : QPen(accent, 1));
     p->drawPolygon(quad);
 
     // Several selected: outline each member as well as the union box.
     if (!f.single) {
-        QPen member(accent, 1, Qt::DotLine);
+        QPen member(accent, 1, f.smart ? Qt::SolidLine : Qt::DotLine);
         p->setPen(member);
         for (int id : f.ids) {
             const Node *n = find(d, id);
@@ -203,7 +215,10 @@ void paint(QPainter *p, const Document &d, const Frame &f, const Viewport &v)
         const QPointF c = screenPos(f, v, k);
         const QRectF r(std::round(c.x()) - kHandle / 2, std::round(c.y()) - kHandle / 2, kHandle,
                        kHandle);
-        p->setBrush(fillCol);
+        // Filled with the accent under Smart Sizing: the dashed box above reads
+        // as *less* at a glance, and on its own it could be mistaken for a
+        // selection that is somehow weaker rather than a mode that is on.
+        p->setBrush(f.smart ? accent : fillCol);
         p->setPen(QPen(edgeCol, 1));
         p->drawRect(r);
     }
