@@ -1826,7 +1826,7 @@ bool Node::operator==(const Node &o) const
 {
     if (id != o.id || type != o.type || name != o.name || t != o.t || visible != o.visible
         || locked != o.locked || !qFuzzyCompare(opacity + 1, o.opacity + 1)
-        || blendMode != o.blendMode)
+        || blendMode != o.blendMode || transparency != o.transparency)
         return false;
     if (fill != o.fill || stroke != o.stroke || clip != o.clip)
         return false;
@@ -2400,6 +2400,11 @@ void Document::collectAssets()
                 if (!n.pic.mask.isEmpty())
                     live.insert(n.pic.mask);
             }
+            // §7.15's bitmap transparency reads the same store (§13.18): the
+            // mask is a reference exactly as a bitmap fill is, so its pixels
+            // are live while an object wears it.
+            if (!n.transparency.asset.isEmpty())
+                live.insert(n.transparency.asset);
             note(n.fill);
             note(n.stroke.paint);
             self(n.children, self);

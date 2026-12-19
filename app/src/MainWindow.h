@@ -729,6 +729,19 @@ private:
     void wireFloodRow(const QString &rowTool);
     void syncFloodRow();
 
+    /** §7.15's Transparency row. Its own function for the Flood row's reason —
+     *  `Scale`, `Rotation` and `Remove` are labels four other rows carry and
+     *  mean something else on each — and because the row's halves are two
+     *  features: #1's ramp kinds are §13.2's gradient transparency, which was
+     *  already in, and #7–#9 are §13.18's bitmap mask, which is the new one.
+     *  #2–#6 are inert and say why. */
+    void wireTransparencyRow(const QString &rowTool);
+    /** Show the selection's transparency, and apply §7.15's own rule that
+     *  controls 2–6 disable when the type is Bitmap. */
+    void syncTransparencyRow();
+    /** Put the mask named @a texture on the selection, with its pixels. */
+    void applyTransparencyMask(const QString &texture);
+
     /** §7.25's and §7.26's rows. Both edit the *tool's* settings and nothing in
      *  the document, like the Flood row and for the same reason: a dimension
      *  line and a connector are made by a gesture, and these decide what that

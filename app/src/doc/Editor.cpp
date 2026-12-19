@@ -3017,7 +3017,8 @@ void Editor::setFillRotation(qreal degrees)
  *  grey, and an asset nothing references is dropped by `collectAssets()` on the
  *  next save (FORMATS §13.13). */
 void Editor::applyBitmap(const QString &what, const Doc::Bitmap &image, const QImage &pixels,
-                         const std::function<void(Node &, const Doc::Bitmap &)> &assign)
+                         const std::function<void(Node &, const Doc::Bitmap &)> &assign,
+                         bool intoGroups)
 {
     Doc::Bitmap bmp = image;
     const QVector<int> ids = m_state.selection;
@@ -3028,7 +3029,7 @@ void Editor::applyBitmap(const QString &what, const Doc::Bitmap &image, const QI
         // edit (`styleSelection`). Not written through that one because the
         // pixels have to be stored inside the *same* entry as the paint, and it
         // hands out a node and not the document.
-        if (n.type == NodeType::Group) {
+        if (intoGroups && n.type == NodeType::Group) {
             for (Node &c : n.children)
                 walk(c);
             return;
@@ -3214,12 +3215,76 @@ void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAl
     });
 }
 
+void Editor::setTransparencyBitmap(const Doc::Bitmap &mask, const QImage &pixels)
+{
+    applyBitmap(tr("Bitmap transparency"), mask, pixels,
+                [](Node &n, const Doc::Bitmap &m) { n.transparency = m; }, false);
+}
+
+void Editor::setTransparencyScale(qreal scale)
+{
+    const qreal v = qBound(0.01, scale, 10.0);
+    mutateMasked(tr("Transparency scale"), QStringLiteral("transparency-scale"),
+                 [v](Doc::Bitmap &m) { m.scale = v; });
+}
+
+void Editor::setTransparencyRotation(qreal degrees)
+{
+    const qreal v = qBound(-180.0, degrees, 180.0);
+    mutateMasked(tr("Transparency rotation"), QStringLiteral("transparency-rotation"),
+                 [v](Doc::Bitmap &m) { m.rotation = v; });
+}
+
+void Editor::mutateMasked(const QString &what, const QString &mergeKey,
+                          const std::function<void(Doc::Bitmap &)> &fn)
+{
+    // Only objects that already have a mask. Scale and Rotation are knobs on
+    // one, not a way to acquire one: turning the dial with nothing masked would
+    // otherwise write a mask with no pixels onto the selection and leave the
+    // gallery looking as if it had been used.
+    mutateSelectedTop(what, mergeKey, [&fn](Node &n) {
+        if (n.masked())
+            fn(n.transparency);
+    });
+}
+
+Doc::Bitmap Editor::selectionTransparency() const
+{
+    const Node *n = firstSelected();
+    return n ? n->transparency : Doc::Bitmap();
+}
+
 void Editor::clearTransparency()
 {
-    styleSelection(QStringLiteral("Remove transparency"), QString(), [](Node &n) {
+    // Both halves, because the panel's Remove is one button and §7.15 #10 is
+    // one control: "clears the transparency" has to mean whichever kind the
+    // object is wearing, and an object can wear a ramp and a mask at once
+    // (FORMATS §13.18).
+    //
+    // Not `styleSelection`, which would reach only the leaves. The ramp *is* a
+    // leaf's paint and belongs down there; the mask is the selected object's,
+    // group included, so the two are cleared at different depths — and in one
+    // undo entry, because one button press is one undo.
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    std::function<void(Node &)> ramp = [&](Node &n) {
+        if (n.type == NodeType::Group) {
+            for (Node &c : n.children)
+                ramp(c);
+            return;
+        }
         n.fill.alpha = 1.0;
         for (Doc::Stop &s : n.fill.stops)
             s.alpha = 1.0;
+    };
+    apply(QStringLiteral("Remove transparency"), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            if (Node *n = find(d, id)) {
+                n->transparency = Doc::Bitmap();
+                ramp(*n);
+            }
+        }
     });
 }
 

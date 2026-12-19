@@ -793,7 +793,29 @@ public:
      *  colour, from @a fromAlpha to @a toAlpha. */
     void applyTransparencyRamp(Doc::Paint::Kind kind, qreal fromAlpha, qreal toAlpha);
 
-    /** The Transparency panel's Remove: every stop back to opaque. */
+    /** §7.15's **bitmap** transparency: @a mask over the selected objects, with
+     *  @a pixels entering the asset store in the same undo entry — the
+     *  arrangement a bitmap fill already has, and for the same reason, since
+     *  these are the same assets (FORMATS §13.18).
+     *
+     *  Unlike `applyTransparencyRamp` this stops at the selected objects rather
+     *  than reaching a group's leaves: a mask multiplies the alpha of the
+     *  object it is on, and a group's object is the composited group. */
+    void setTransparencyBitmap(const Doc::Bitmap &mask, const QImage &pixels = QImage());
+
+    /** §7.15 #8 and #9, on whatever the selection is already masked with. Both
+     *  are no-ops on an unmasked object: they are knobs on a mask, not a way to
+     *  acquire one. */
+    void setTransparencyScale(qreal scale);
+    void setTransparencyRotation(qreal degrees);
+
+    /** The first selected object's mask, or a default-constructed one when
+     *  nothing is selected or it carries none — what the panel and the row read
+     *  to show the selection's Scale and Rotation. */
+    Doc::Bitmap selectionTransparency() const;
+
+    /** The Transparency panel's Remove, and §7.15 #10: every stop back to
+     *  opaque *and* the bitmap mask off. One button, both kinds. */
     void clearTransparency();
 
     /** The first selected node, or nullptr — what the panels read to show the
@@ -1206,10 +1228,24 @@ private:
     void apply(const QString &what, const QString &mergeKey,
                const std::function<void(Doc::Document &, QVector<int> &)> &fn);
 
-    /** The shared half of `setFillBitmap` and `setStrokeBitmap`: the pixels
-     *  enter the asset store and the paint is written in one undo entry. */
+    /** The shared half of `setFillBitmap`, `setStrokeBitmap` and
+     *  `setTransparencyBitmap`: the pixels enter the asset store and the field
+     *  that references them is written in one undo entry.
+     *
+     *  @a intoGroups is the paint rule — a group carries no paint of its own,
+     *  so a fill goes down to the leaves. A transparency mask passes false,
+     *  because a mask over a group masks the composited group and not each
+     *  child in turn, which is `blendMode`'s rule and for `blendMode`'s
+     *  reason. */
     void applyBitmap(const QString &what, const Doc::Bitmap &image, const QImage &pixels,
-                     const std::function<void(Doc::Node &, const Doc::Bitmap &)> &assign);
+                     const std::function<void(Doc::Node &, const Doc::Bitmap &)> &assign,
+                     bool intoGroups = true);
+
+    /** Edit the mask of every selected object that has one, skipping those that
+     *  do not — the shared half of `setTransparencyScale` and
+     *  `setTransparencyRotation`. */
+    void mutateMasked(const QString &what, const QString &mergeKey,
+                      const std::function<void(Doc::Bitmap &)> &fn);
     void restore(const State &s);
 
     /** Run @a fn over every selected node and, for a group, over every leaf

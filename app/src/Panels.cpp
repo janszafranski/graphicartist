@@ -294,6 +294,63 @@ void Panels::applyBitmapPaint(const Paint &p)
     hint(tr("Bitmap fill — \"%1\"; Scale and Rotation are on the Fill row").arg(p.bmp.name));
 }
 
+void Panels::applyTransparencyMask(const Doc::Bitmap &mask)
+{
+    // A built-in entry carries a generator's name and no asset until it is
+    // applied; one from the Document category already has its key and brings no
+    // pixels. The same split a bitmap *fill* has, because it is the same
+    // library and the same store (FORMATS §13.13, §13.18).
+    const QImage pixels = Textures::pixels(mask.name);
+    m_editor->setTransparencyBitmap(mask, pixels);
+    sync();
+    // The pixels are in the drawing now, so the Document part of the list has
+    // grown by one — the same refresh the Swatch panel does after a pick.
+    rebuildTransparencyGallery();
+    if (m_editor->selection().isEmpty()) {
+        hint(tr("Bitmap transparency — select an object first; the mask's pixels enter the "
+                "drawing with it"));
+        return;
+    }
+    hint(tr("Bitmap transparency — \"%1\" multiplies the object's own alpha: where the mask is "
+            "light the object shows, where it is dark the page does")
+                 .arg(mask.name));
+}
+
+void Panels::rebuildTransparencyGallery()
+{
+    auto *grid = qobject_cast<PaintGrid *>(
+            control(QStringLiteral("Transparency"), QStringLiteral("Gallery")));
+    if (!grid)
+        return;
+    if (m_transparencyCategory != QLatin1String("Bitmap")) {
+        grid->setPaints(Palettes::transparencyRamps());
+        return;
+    }
+
+    // §7.15 #7's gallery. The drawing's own images first and then the texture
+    // library, flat: the spec draws a category drop-down above this grid and
+    // §10.3's panel table has no control for one, so one list in a sensible
+    // order is what the panel can honestly offer — the Swatch panel is where
+    // the same library is browsed by category.
+    const Doc::Document &d = m_editor->doc();
+    QVector<Doc::Bitmap> all = Textures::inDocument(d);
+    all += Textures::builtIn();
+
+    QVector<Paint> cells;
+    QVector<QImage> previews;
+    for (const Doc::Bitmap &b : all) {
+        cells.push_back(Paint::bitmap(b));
+        // Shown as the mask rather than as the picture: a cell that previewed a
+        // sepia photograph would be advertising a colour it does not apply.
+        // Greyscale is what the renderer reads out of it, so greyscale is what
+        // the cell should look like.
+        const QImage px = Textures::pixelsFor(d, b);
+        previews.push_back(px.isNull() ? QImage()
+                                       : px.convertToFormat(QImage::Format_Grayscale8));
+    }
+    grid->setPaints(cells, previews);
+}
+
 QImage Panels::bitmapPreview(const Paint &p) const
 {
     if (!p.isBitmap())
@@ -1776,8 +1833,15 @@ void Panels::wire(const QString &panel, QWidget *body)
         if (auto *gallery = qobject_cast<PaintGrid *>(
                     control(panel, QStringLiteral("Gallery")))) {
             claim(panel, QStringLiteral("Gallery"));
-            gallery->setPaints(Palettes::transparencyRamps());
             connect(gallery, &PaintGrid::picked, this, [this, ed](const Paint &p) {
+                // One grid, two kinds — which the paint itself says, so the
+                // click does not have to ask the radio what it meant. A ramp
+                // rewrites the fill's stop alphas (§13.2); a bitmap writes the
+                // node's mask and puts its pixels in the asset store (§13.18).
+                if (p.isBitmap()) {
+                    applyTransparencyMask(p.bmp);
+                    return;
+                }
                 const QVector<Doc::Stop> stops = p.rampStops();
                 ed->applyTransparencyRamp(p.kind, stops.first().alpha, stops.last().alpha);
                 sync();
@@ -1796,15 +1860,16 @@ void Panels::wire(const QString &panel, QWidget *body)
         for (const char *member : {"Gradient", "Bitmap"}) {
             const QString name = QString::fromUtf8(member);
             onPick("Category", member, [this, name] {
-                if (name == QLatin1String("Bitmap")) {
-                    // Not the same thing as §7.14's bitmap *fill*, which is in:
-                    // this is an alpha field over the object, and the fill
-                    // supplies nothing towards it (FORMATS §13.2).
-                    hint(tr("Transparency — bitmap transparency is not implemented yet "
-                            "(FORMATS §13.2); §7.14's bitmap fill is a different thing"));
-                }
+                m_transparencyCategory = name;
+                rebuildTransparencyGallery();
+                // And sync(), because the category decides more than the
+                // gallery: §7.15 disables the ramp's own controls when the
+                // type is Bitmap, and that is read back there with everything
+                // else the panel shows.
+                sync();
             });
         }
+        rebuildTransparencyGallery();
     }
 
     // ------------------------------------------- layers, pages, geometry ---
@@ -3030,9 +3095,16 @@ void Panels::sync()
     }
 
     if (m_wired.contains(QStringLiteral("Transparency"))) {
-        showText(qobject_cast<QLineEdit *>(control(QStringLiteral("Transparency"),
-                                                          QStringLiteral("Level"))),
+        const QString transparency = QStringLiteral("Transparency");
+        showText(qobject_cast<QLineEdit *>(control(transparency, QStringLiteral("Level"))),
                  QString::number(qRound(fill.alpha * 100)));
+        // §7.15, in the spec's own words: "Bitmap transparency values are not
+        // editable along a path (g. 112): controls 2–6 disable when the type is
+        // Bitmap." Level is this panel's #2/#3 — the spec's Values cell for it
+        // is "0–100%, selected stop" — so it is the control that rule lands on
+        // here, and it greys rather than silently doing nothing to a mask.
+        if (QWidget *level = control(transparency, QStringLiteral("Level")))
+            level->setEnabled(m_transparencyCategory != QLatin1String("Bitmap"));
     }
 
     const Doc::Document &d = m_editor->doc();

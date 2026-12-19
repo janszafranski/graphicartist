@@ -2,9 +2,11 @@
 
 #include "doc/Doc.h"
 
+#include <QBrush>
 #include <QImage>
 #include <QPainter>
 #include <QPointF>
+#include <QTransform>
 
 // §10.3's Blend Mode, as pixels: FORMATS §13.17.
 //
@@ -52,5 +54,20 @@ bool readable(QPainter *p);
  *  this file to arrive at the same place. */
 void blit(QPainter *p, const QPointF &at, const QImage &layer, qreal opacity,
           Doc::BlendMode mode);
+
+/** §7.15's bitmap transparency, as pixels: multiply @a layer's alpha by @a
+ *  field, painted over the whole layer through @a into (FORMATS §13.18).
+ *
+ *  @a field is a brush rather than an image because it has to be *the same*
+ *  brush a bitmap fill of the same texture would use — `Paint::brush`'s, with
+ *  its pitch, its scale, its rotation and its anchoring at the object's local
+ *  origin. A mask and a fill made from one texture then line up on one grid by
+ *  construction instead of by two implementations agreeing.
+ *
+ *  The field is read as **luminance × its own alpha**, which for a
+ *  premultiplied pixel is simply its grey level: white is opaque, black is
+ *  clear, and a cutout's transparent border masks everything out rather than
+ *  showing through as black. */
+void mask(QImage &layer, const QBrush &field, const QTransform &into);
 
 } // namespace Composite

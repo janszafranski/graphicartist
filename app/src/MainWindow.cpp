@@ -6036,6 +6036,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onClick(button("Make Vector Fill"),
             [canvas] { canvas->runObjectBarCommand(QStringLiteral("Make Vector Fill")); });
 
+    // --- §7.15's Transparency row ---
+    wireTransparencyRow(rowTool);
+    syncTransparencyRow(); // and showing what the selection is already wearing
+
     // --- §7.13's Flood row ---
     wireFloodRow(rowTool);
     syncFloodRow(); // the row opens showing what the next click will do
@@ -6404,6 +6408,255 @@ void MainWindow::syncBrushRow(const QString &category)
 }
 
 // ------------------------------------------------------------- blends (§H) ---
+
+// ------------------------------------------------ transparency (§7.15) ---
+
+namespace {
+
+/** §7.15 #1's entries that this build has a transparency for, and which. The
+ *  four ramp kinds are §13.2's — a gradient whose stops carry alpha — and
+ *  `Bitmap` is §13.18's mask. Square, Three Colour and Four Colour are the
+ *  gradient *types* §7.14's Fill Type does not have either (JAN-769), so they
+ *  are named here by their absence rather than quietly behaving like Linear. */
+const QHash<QString, Doc::Paint::Kind> &transparencyKinds()
+{
+    static const QHash<QString, Doc::Paint::Kind> kinds = {
+            {QStringLiteral("Linear"), Doc::Paint::Linear},
+            {QStringLiteral("Radial"), Doc::Paint::Radial},
+            {QStringLiteral("Elliptical"), Doc::Paint::Elliptical},
+            {QStringLiteral("Conical"), Doc::Paint::Conical}};
+    return kinds;
+}
+
+} // namespace
+
+void MainWindow::wireTransparencyRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("transparency"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    Editor *ed = m_editor;
+    if (!bar || !ed)
+        return;
+
+    // Opaque to clear — the gallery's own first cell, and the ramp §7.15's
+    // defaults describe (Start Level 0, End Level 100, where a *level* is how
+    // much transparency there is). The two ends are not read off #2 and #3
+    // because those are not wired: see the note below them.
+    const auto applyRamp = [this, ed](Doc::Paint::Kind kind) {
+        ed->applyTransparencyRamp(kind, 1.0, 0.0);
+        syncTransparencyRow();
+    };
+
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Transparency Type")))) {
+        connect(box, &QComboBox::currentTextChanged, this,
+                [this, ed, applyRamp](const QString &name) {
+                    if (m_syncingRow)
+                        return;
+                    if (name.startsWith(QLatin1String("None"), Qt::CaseInsensitive)) {
+                        ed->clearTransparency();
+                        setHint(tr("Transparency — none; the objects are back to opaque"));
+                        syncTransparencyRow();
+                        return;
+                    }
+                    if (name.startsWith(QLatin1String("Bitmap"), Qt::CaseInsensitive)) {
+                        applyTransparencyMask(Textures::defaultName());
+                        return;
+                    }
+                    for (auto it = transparencyKinds().cbegin();
+                         it != transparencyKinds().cend(); ++it) {
+                        if (name.startsWith(it.key(), Qt::CaseInsensitive)) {
+                            applyRamp(it.value());
+                            return;
+                        }
+                    }
+                    setHint(tr("Transparency Type — \"%1\" is a gradient type this build has "
+                               "not got, for colour either (FEATURE-PARITY §D)")
+                                    .arg(name));
+                });
+    }
+
+    // #2–#6 are the **gradient** half's controls and this card is the bitmap
+    // half, so they are left inert and say why rather than looking live. Each
+    // has a real reason and they are not the same reason:
+    //
+    //  · Start Level and End Level edit *one end* of a ramp. The panel's own
+    //    Level already carries the whole ramp's depth, and the spec's "level"
+    //    here is the transparency where the panel's is the opacity — the two
+    //    surfaces would have to agree on which before either can be wired, and
+    //    deciding that is not this card's to decide quietly.
+    //  · Mid stops needs a stop editor, and nothing in this build selects a
+    //    stop at all (FORMATS §13).
+    //  · Reverse is one line *given* the two ends above.
+    //  · Spread needs a spread field on `Doc::Paint`, which no gradient here
+    //    has.
+    //
+    // They are still looked up, because all five are what §7.15 disables when
+    // the type is Bitmap and `syncTransparencyRow` does that — which means they
+    // count as *claimed* and the bar's inert census cannot tell them from a
+    // wired control. So the disclosure is on the control itself, in the one
+    // place a person looks before clicking, and
+    // theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule holds every
+    // one of these five to saying it and the five wired ones to not saying it.
+    // That asymmetry is the lesson of this card: the Bitmap category "said" it
+    // was unimplemented in a hint that only appears *after* you use it.
+    const auto saysWhy = [bar](const char *label, const QString &why) {
+        if (QWidget *w = bar->control(QString::fromUtf8(label)))
+            w->setToolTip(why);
+    };
+    saysWhy("Start Level", tr("Start Level — not implemented yet: the Transparency panel's "
+                              "Level carries the ramp's depth, and the two disagree about "
+                              "whether a \"level\" is transparency or opacity (FORMATS §13.18)"));
+    saysWhy("End Level", tr("End Level — not implemented yet, with Start Level"));
+    saysWhy("Mid stops", tr("Mid stops — not implemented yet: a ramp's middle stops need a stop "
+                            "editor, and nothing in this build selects a stop (FORMATS §13)"));
+    saysWhy("Reverse", tr("Reverse — not implemented yet: it turns round the two ends Start "
+                          "Level and End Level set, and those are not in"));
+    saysWhy("Spread", tr("Spread — not implemented yet: Pad, Repeat and Reflect need a spread "
+                         "on Doc::Paint, which no gradient in this build has"));
+
+    // #7's gallery, the mask library — the *same* library §7.14's Bitmap fill
+    // browses, read as luminance (FORMATS §13.18). One list and not a second
+    // one that would have held the same six generators.
+    if (auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Bitmap")))) {
+        QMenu *menu = gallery->menu();
+        if (!menu) {
+            menu = new QMenu(gallery);
+            gallery->setMenu(menu);
+        }
+        menu->clear();
+        QVector<Doc::Bitmap> all = Textures::inDocument(ed->doc());
+        all += Textures::builtIn();
+        for (const Doc::Bitmap &b : all) {
+            const QString name = b.name;
+            connect(menu->addAction(name), &QAction::triggered, this,
+                    [this, name] { applyTransparencyMask(name); });
+        }
+    }
+
+    // #8 and #9, the two knobs a mask has. Scoped to this row by name for the
+    // reason the Fill row's pair is — `Scale` and `Rotation` are labels four
+    // other rows carry, and an unscoped lookup once wired the picture's.
+    const auto maskSpin = [this, bar, ed](const char *label, void (Editor::*setter)(qreal),
+                                         qreal toValue) {
+        QWidget *w = bar->control(QString::fromUtf8(label));
+        if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
+            connect(d, &QDoubleSpinBox::valueChanged, this,
+                    [this, ed, setter, toValue](double v) {
+                        if (m_syncingRow)
+                            return;
+                        (ed->*setter)(v * toValue);
+                    });
+        } else if (auto *i = qobject_cast<QSpinBox *>(w)) {
+            connect(i, &QSpinBox::valueChanged, this, [this, ed, setter, toValue](int v) {
+                if (m_syncingRow)
+                    return;
+                (ed->*setter)(v * toValue);
+            });
+        }
+    };
+    maskSpin("Scale", &Editor::setTransparencyScale, 0.01);
+    maskSpin("Rotation", &Editor::setTransparencyRotation, 1.0);
+
+    // #10.
+    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Remove")))) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            ed->clearTransparency();
+            setHint(tr("Remove — the ramp and the mask are both off (FORMATS §13.18)"));
+            syncTransparencyRow();
+        });
+    }
+}
+
+void MainWindow::applyTransparencyMask(const QString &texture)
+{
+    const Doc::Bitmap *entry = Textures::byName(Textures::builtIn(), texture);
+    // A Document-category entry already carries its asset and brings no pixels;
+    // a built-in is a generator and brings them. `pixels()` answers null for a
+    // name the library has not got, which is exactly the first case.
+    Doc::Bitmap mask = entry ? *entry : Doc::Bitmap();
+    if (!entry) {
+        for (const Doc::Bitmap &b : Textures::inDocument(m_editor->doc())) {
+            if (b.name == texture) {
+                mask = b;
+                break;
+            }
+        }
+    }
+    if (mask.name.isEmpty() && mask.asset.isEmpty())
+        return;
+    m_editor->setTransparencyBitmap(mask, Textures::pixels(texture));
+    if (m_editor->selection().isEmpty()) {
+        setHint(tr("Bitmap transparency — select an object first; the mask's pixels enter the "
+                   "drawing with it"));
+    } else {
+        setHint(tr("Bitmap transparency — \"%1\" multiplies the object's own alpha; Scale and "
+                   "Rotation are on this row")
+                        .arg(texture));
+    }
+    syncTransparencyRow();
+}
+
+void MainWindow::syncTransparencyRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || m_tool != QLatin1String("transparency"))
+        return;
+    const Doc::Node *n = m_editor->firstSelected();
+    const Doc::Bitmap mask = m_editor->selectionTransparency();
+    const bool bitmap = n && n->masked();
+
+    m_syncingRow = true;
+    if (auto *box = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Transparency Type")))) {
+        QString want = QStringLiteral("None");
+        if (bitmap) {
+            want = QStringLiteral("Bitmap");
+        } else if (n && n->fill.isGradient()) {
+            const QVector<Doc::Stop> stops = n->fill.rampStops();
+            if (!qFuzzyCompare(stops.first().alpha + 1, stops.last().alpha + 1)) {
+                for (auto it = transparencyKinds().cbegin(); it != transparencyKinds().cend();
+                     ++it) {
+                    if (it.value() == n->fill.kind)
+                        want = it.key();
+                }
+            }
+        }
+        const int at = box->findText(want, Qt::MatchStartsWith);
+        if (at >= 0)
+            box->setCurrentIndex(at);
+    }
+    // §7.15, in the spec's own words: "Bitmap transparency values are not
+    // editable along a path (g. 112): controls 2–6 disable when the type is
+    // Bitmap." Five controls, named by the spec's numbers, greyed rather than
+    // left live and inert — including the two that have no behaviour either
+    // way, because the rule is about the *type* and not about what is wired.
+    for (const char *label : {"Start Level", "End Level", "Mid stops", "Reverse", "Spread"}) {
+        if (QWidget *w = bar->control(QString::fromUtf8(label)))
+            w->setEnabled(!bitmap);
+    }
+    // And the mirror of it: the mask's own two knobs are live only when there
+    // is a mask for them to turn.
+    for (const char *label : {"Scale", "Rotation"}) {
+        if (QWidget *w = bar->control(QString::fromUtf8(label)))
+            w->setEnabled(bitmap);
+    }
+    if (auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Bitmap")))) {
+        if (bitmap && !mask.name.isEmpty())
+            gallery->setText(mask.name);
+    }
+    const auto showSpin = [bar](const char *label, qreal v) {
+        QWidget *w = bar->control(QString::fromUtf8(label));
+        if (auto *d = qobject_cast<QDoubleSpinBox *>(w))
+            d->setValue(v);
+        else if (auto *i = qobject_cast<QSpinBox *>(w))
+            i->setValue(qRound(v));
+    };
+    if (bitmap) {
+        showSpin("Scale", mask.scale * 100.0);
+        showSpin("Rotation", mask.rotation);
+    }
+    m_syncingRow = false;
+}
 
 void MainWindow::wireFloodRow(const QString &rowTool)
 {
@@ -9209,6 +9462,10 @@ bool MainWindow::selectTool(const QString &toolId)
          tr("Select an object, then drag out the boundary box to fill it with copies. The "
             "copies are generated, not drawn — come back and drag again to add or remove "
             "them. Spacing mode drags the gaps instead; Release bakes them.")},
+        {QStringLiteral("transparency"),
+         tr("Pick a type for the selection: a ramp of the colour it already has, or Bitmap "
+            "for a mask whose light decides what shows. Start/End Level, Mid stops, Reverse "
+            "and Spread are not in yet; each says why.")},
     };
 
     if (hints.contains(toolId)) {

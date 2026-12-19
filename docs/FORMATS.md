@@ -860,23 +860,30 @@ than placed wrongly.
 
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
 Edge Effect, graphic styles and pressure profiles have all since landed, and so
-now have **bitmap** and **plasma** fills, and **blend modes** (§13.17) — §13.11
-and §13.12 describe the pattern half, §13.13 and §13.14 the two pixel ones.
-**Photo brushes**, which were the third name on this list and the last of §D's
-brush box, are in as well: they stamp a bitmap, and §30.10 is where that
-exception lives and why. Line Style's **Double** has gone from this list too: it
-was the last of §10.3's seven still open, and §30.11 is the geometry it came to
-and why it was never the brush engine's to do. The
+now have **bitmap** and **plasma** fills, **blend modes** (§13.17) and **bitmap
+transparency** (§13.18) — §13.11 and §13.12 describe the pattern half, §13.13
+and §13.14 the two pixel ones. **Photo brushes**, which were the third name on
+this list and the last of §D's brush box, are in as well: they stamp a bitmap,
+and §30.10 is where that exception lives and why. Line Style's **Double** has
+gone from this list too: it was the last of §10.3's seven still open, and §30.11
+is the geometry it came to and why it was never the brush engine's to do. The
 **Flood tool** has landed too — §13.15, the one thing in this section that works
 on pixels because a crossing of two curves gives it nothing else to work on.
 §7.14's fill-type list is now **complete**: Square, Three Colour, Four Colour
 and Mesh were the last four, and they were last because they are the four Qt has
 no gradient for — §13.16 is what they came to.
 
-The **Transparency tool** is still not in, and it is the only tool §D owns that
-is not: a transparency *gradient* is in and is the same object as a colour one
-(§13.2), so what is missing is the on-canvas gesture that aims one, not the
-model behind it.
+The **Transparency tool**'s row is in — §7.15 #1's type, #7's mask gallery,
+#8's Scale, #9's Rotation and #10's Remove all reach the document (§13.18) —
+and what is still missing is two things rather than one. There is no **on-canvas
+gesture** that aims a ramp, the way the Fill tool's drag aims a gradient; a
+transparency gradient is applied from the row and the panel and is the same
+object as a colour one (§13.2). And §7.15's **controls 2–6** — Start Level, End
+Level, Mid stops, Reverse, Spread — are the gradient half's and are not wired:
+there is no stop *selection* in this build, no `spread` on `Doc::Paint`, and the
+row and the panel disagree about whether a "level" is transparency or opacity.
+Each of the five says so in its own tooltip, and the spec's own rule that they
+disable when the type is Bitmap is implemented and tested.
 
 ### 13.11 A pattern fill carries its tile, a brush stroke carries a name
 
@@ -1389,6 +1396,123 @@ object source-over** — both formats have blend-mode syntax (`/BM` in an ExtGSt
 `mix-blend-mode`) and neither writer emits it yet, so a blended drawing exported
 to either is flattened to Normal rather than wrong. That is the one stated gap,
 and it is on §D's row.
+
+### 13.18 Bitmap transparency is a field on the object; the ramp is still a paint
+
+§7.15's Transparency panel has two halves and the guide says so on p. 107 —
+"gradient and bitmap transparency from the Transparency tab". The gradient half
+has been in since §13.2 and the bitmap half is `Node::transparency`.
+
+**Why one of them needed a field and the other did not.** §13.2's arrangement is
+that *transparency is the same object as colour*: a transparency ramp is a
+gradient whose stops carry alpha, written onto `fill` by
+`Editor::applyTransparencyRamp`, which is why one `Paint` serves the canvas, the
+printer, four exporters, the thumbnails and the swatch previews with no
+transparency-specific code anywhere. That is genuinely elegant and it is
+genuinely exhausted by a ramp. A bitmap alpha field does not fold into two
+stops; there is no colour it is a ramp of, and it is not even a property of the
+fill — it applies to the stroke, the picture and the group as much as to the
+fill.
+
+So the question was whether to **migrate the ramp onto the new field** too, for
+one mechanism instead of two, and the answer is no. The decision is recorded
+because both ways are defensible and the code should only contain one of them:
+
+- The ramp works today, in every writer, with no second alpha source for any of
+  them to read. Migrating it would mean teaching `Paint::brush`, the SVG
+  gradient writer, the EPS fallback, `Blend.cpp`'s per-stop interpolation and
+  §I's `Transparency` easing attribute to look in a second place — a large diff
+  that changes nothing you can see.
+- And it would make §13.2 *false* while the thing §13.2 describes carried on
+  working, which is the worst outcome available: a document model whose stated
+  story and actual shape disagree.
+
+A ramp is expressible as a paint and a bitmap field is not. Two shapes, two
+places, each said out loud. The one cost is that an object can carry both at
+once — so the panel's Remove clears both, because one button is one button.
+
+**The field is a `Doc::Bitmap`.** Not a new type: a mask asks the same three
+questions a bitmap fill and a photo brush already ask — which pixels, at what
+scale, turned how far — and §7.15 #8 and #9 *are* `scale` and `rotation`. The
+pixels live in `Document::assets` by content-addressed key (§13.13), so a
+photograph used as a fill and as a mask is one asset and one decode, the gallery
+hands out generator entries whose pixels enter the store when one is applied,
+and `collectAssets` keeps a mask's asset alive on exactly the terms it keeps a
+fill's. The mask gallery is the **bitmap texture library read as luminance** —
+one library, not a second one that would have had the same six generators in it.
+
+**It does not need the backdrop, and that is the whole difference from §13.17.**
+A blend mode is a function of the pixels underneath the object, which is why it
+made `Scene::paintPage` compose the artwork into a readable surface. A mask is a
+function of the object *alone*: it multiplies the object's own alpha. So it
+needs the per-object layer and nothing page-wide — it is the **third** reason
+`Scene::paintOne` takes the `paintEffects` path, after the effect stack and the
+blend mode, and the layer-too-big fallback clears all three for the reason it
+already cleared two.
+
+**The ordering is after the effect stack.** A mask applied after it fades the
+object's shadow along with the object; applied before, the shadow is cast by the
+faded object. The first is what `opacity` already does three lines further down
+— "a half-transparent object fades with its shadow rather than showing its
+shadow through itself" — and a mask is a transparency, so it follows the
+transparency that was already here rather than inventing a second rule. The SVG
+export gets the same order by nesting, not by coincidence: the mask goes on a
+group *outside* the filter group, and SVG applies the inner element's filter
+before the outer element's mask.
+
+**The arithmetic** is `Composite::mask`, beside §13.17's. The field is rasterised
+with `Paint::brush`'s own brush — the same one a bitmap fill of that texture
+would use, so a mask and a fill of one texture tile on one grid by construction
+rather than by two implementations agreeing — and read as **luminance × alpha**,
+which for a premultiplied pixel is just its grey level. White is opaque, black
+is clear, and a cutout's transparent border masks out rather than showing
+through as black. Pixels that will not resolve mean **no mask at all**, not the
+paint's fallback colour: a grey wash over everything is the one degradation
+worse than the feature being absent.
+
+**`.jai`.** `transparency` on the node object, the *same* `bitmapJson` a bitmap
+fill and a photo brush write, omitted when there is no mask. A mask with no
+asset key is not a mask — the rule a bitmap fill already follows — and it
+**warns**, where the fill merely falls back to its colour, because a mask has
+nothing to degrade *to*: the object simply opens more opaque than it was saved.
+
+**Each export gets a stated answer.** The canvas, PNG and the page thumbnails go
+through `Scene` and are exact. **PDF** flattens: `nodeUsesTransparency` counts a
+mask, so a masked page is rendered through the scene walk, and `publishPdf`
+already reports every page it flattened — the alternative, Qt's PDF writer
+having no soft mask, is publishing the object at full opacity. **SVG carries
+it** properly, and is the one export that can: the mask is a `<mask>` holding a
+rectangle of the object's painted bounds filled with the texture's own
+`<pattern>`, so the ink underneath stays a real SVG paint and only the mask is
+pixels — the arrangement §30.10's photo brush tone already uses. **EPS drops it
+and says so**: PostScript has no soft mask, so the object is written whole,
+which is the answer EPS already gives object opacity.
+
+**The UI.** Two surfaces, because the spec has two. §10.3's **Transparency
+panel** has a two-member Category radio, and its Bitmap half switches the one
+gallery from §13.2's ramps to the mask library — the cells drawn in *greyscale*,
+because a cell that previewed a sepia photograph would be advertising a colour
+it does not apply. §7.15's **Transparency row** carries #1's type, #7's gallery
+and #8 and #9, which are the mask's only two knobs: there is no mask *editor*,
+and the "not editable along a path" the spec notes is the reference
+application's limitation as much as ours.
+
+The spec's own rule — "controls 2–6 disable when the type is Bitmap" — is
+implemented on both: all five on the row, and the panel's Level, which is the
+control that rule lands on there. It is asserted rather than described, in
+`ShellTest::theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule`.
+
+**What this card leaves behind.** The gap it fixed was not an unwired control
+and so was invisible to the census that counts those: *Bitmap* was connected,
+and what it did was say "not implemented yet" in the hint bar — after you
+clicked it. Two things follow.
+`ShellTest::noWiredPanelControlAdmitsItDoesNothing` clicks every radio member of
+the four appearance panels and fails if the window admits the click did nothing,
+with the exceptions named and carrying their card. And a control that genuinely
+cannot work yet now says so in its **tooltip**, where a person looks before
+using it, rather than in a hint that only appears afterwards.
+
+---
 
 ## 14. Objects, layers and pages
 

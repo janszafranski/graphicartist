@@ -168,6 +168,14 @@ private:
     /** The Brushes gallery for the current category and search text — the
      *  built-in library plus the document's own My Brushes. */
     void rebuildBrushGallery();
+    /** The Transparency panel's one gallery, holding whichever kind the
+     *  Category radio is on: §13.2's ramps, or §13.18's bitmap masks. */
+    void rebuildTransparencyGallery();
+    /** Put @a mask on the selection, with its pixels, and say what happened —
+     *  the mask's counterpart of `applyBitmapPaint`, and separate for the same
+     *  reason: the pixels have to enter the asset store inside the same undo
+     *  entry as the reference to them (FORMATS §13.18). */
+    void applyTransparencyMask(const Doc::Bitmap &mask);
     /** The Gallery grid for the current folder, category and search text — the
      *  built-in library plus the document's own My Designs. */
     void rebuildDesignGallery();
@@ -218,6 +226,11 @@ private:
      *  drop-down, four meanings, each remembering where it was. */
     QString m_bitmapCategory = QStringLiteral("Paper");
     QString m_plasmaCategory = QStringLiteral("Cloud");
+    /** Which half of the Transparency panel is up — §7.15 #1's type, as far as
+     *  the panel's two-member radio goes. It gates the gallery's contents and
+     *  whether Level is editable at all (§7.15: "controls 2–6 disable when the
+     *  type is Bitmap"). */
+    QString m_transparencyCategory = QStringLiteral("Gradient");
     QVector<QColor> m_recent;
     // The My Palette the Add/Delete buttons manage used to be a QVector<QColor>
     // here, which meant it died with the window. It is `Document::palettes` now

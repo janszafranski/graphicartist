@@ -386,6 +386,9 @@ private slots:
     void everyBlendModeCompositesTheWayTheSpecificationSays();
     void aBlendModeIsAPropertyOfTheObjectAndOfThePage();
     void aBlendModeSurvivesASaveAndReopen();
+    void aBitmapTransparencyMaskMultipliesTheObjectsOwnAlpha();
+    void aBitmapTransparencyMaskIsAppliedAfterTheEffectStack();
+    void aBitmapTransparencyMaskSurvivesASaveAndEachExportSaysWhatItDid();
     void arrowheadsPointOutOfTheirOpenEnds();
     void closedShapesHaveNoArrowheads();
     void arrowheadsAreDrawnOnTheEndsOfALine();
@@ -2530,6 +2533,199 @@ void EngineTest::aBlendModeIsAPropertyOfTheObjectAndOfThePage()
                  qPrintable(QStringLiteral("%1 drew nothing over bare paper")
                                     .arg(Doc::blendModeName(Doc::BlendMode(i)))));
     }
+}
+
+namespace {
+
+/** A mask field: white (opaque) everywhere except a black band of document
+ *  columns, which clears whatever the object has there. @a side is the field's
+ *  own pixel size, and a `Doc::Bitmap` at 96 dpi and scale 1 tiles at exactly
+ *  that many document units — so a field wider than the object's padded layer
+ *  shows one copy and no tiling to reason about. */
+QImage maskField(int side, int bandFrom, int bandTo)
+{
+    QImage field(side, side, QImage::Format_ARGB32);
+    field.fill(Qt::white);
+    for (int y = 0; y < side; ++y) {
+        for (int x = bandFrom; x < qMin(bandTo, side); ++x)
+            field.setPixelColor(x, y, QColor(Qt::black));
+    }
+    return field;
+}
+
+Doc::Bitmap maskOf(Document *d, const QImage &field, const char *name)
+{
+    Doc::Bitmap m;
+    m.name = QString::fromUtf8(name);
+    m.asset = Raster::storeImage(d, field);
+    m.pixelSize = field.size();
+    return m;
+}
+
+QImage renderArtworkOnWhite(const Document &d, QSize size)
+{
+    QImage img(size, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    Scene::paintArtwork(&p, d, QTransform());
+    p.end();
+    return img;
+}
+
+} // namespace
+
+void EngineTest::aBitmapTransparencyMaskMultipliesTheObjectsOwnAlpha()
+{
+    // §7.15's bitmap half (FORMATS §13.18). The mask is read as luminance, so
+    // a field that is white on the left and black on the right leaves the
+    // object's left half and takes its right half away — and "away" means the
+    // page shows, not that the object goes grey.
+    Document d = Document::blank();
+    Node n = rect(0, 0, 40, 40);
+    n.id = d.takeId();
+    n.fill = Paint::solid(QColor(204, 0, 0));
+    n.stroke.paint = Paint::none();
+    n.transparency = maskOf(&d, maskField(200, 20, 200), "Half");
+    QVERIFY(n.masked());
+    d.pages[0].layers[0].children << n;
+
+    const QImage img = renderArtworkOnWhite(d, QSize(60, 60));
+    QCOMPARE(img.pixelColor(8, 20).rgb(), QColor(204, 0, 0).rgb());
+    QCOMPARE(img.pixelColor(32, 20).rgb(), QColor(Qt::white).rgb());
+
+    // A mask whose pixels are not in the document is **no mask**, not the
+    // paint's fallback colour: a grey wash over everything is the one
+    // degradation worse than the feature being absent.
+    Document gone = d;
+    gone.assets.clear();
+    QCOMPARE(renderArtworkOnWhite(gone, QSize(60, 60)).pixelColor(32, 20).rgb(),
+             QColor(204, 0, 0).rgb());
+
+    // And nothing changes for an object with no mask at all: the plain path is
+    // still the plain path, which is the guarantee §13.17 already made.
+    Document plain = d;
+    Doc::find(plain, n.id)->transparency = Doc::Bitmap();
+    QCOMPARE(renderArtworkOnWhite(plain, QSize(60, 60)).pixelColor(32, 20).rgb(),
+             QColor(204, 0, 0).rgb());
+}
+
+void EngineTest::aBitmapTransparencyMaskIsAppliedAfterTheEffectStack()
+{
+    // The ordering question the feature cannot avoid, asserted rather than
+    // asserted-in-a-comment. A mask applied **after** the stack fades the
+    // object's shadow along with it; applied before, the shadow is cast by the
+    // already-faded object. The discriminator is a mask that clears a band the
+    // object does not reach but its shadow does.
+    //
+    // The object is 0–40; the shadow is the same shape offset 16 to the right,
+    // so it covers 16–56. The band clears 48–72, which touches the shadow and
+    // not the object. After the stack, there is nothing at x = 52. Before it,
+    // the shadow would be whole, because its source was never masked.
+    Document d = Document::blank();
+    Node n = rect(0, 0, 40, 40);
+    n.id = d.takeId();
+    n.fill = Paint::solid(QColor(204, 0, 0));
+    n.stroke.paint = Paint::none();
+    Fx::Effect shadow = Fx::Effect::make(Fx::Kind::DropShadow);
+    shadow.set(QStringLiteral("blur"), 0);
+    shadow.set(QStringLiteral("distance"), 16);
+    shadow.set(QStringLiteral("angle"), 0); // 0° is to the right (Effects.cpp)
+    shadow.set(QStringLiteral("opacity"), 100);
+    n.effects << shadow;
+    d.pages[0].layers[0].children << n;
+
+    // The control: the shadow really does reach x = 52 before any mask does.
+    QVERIFY(renderArtworkOnWhite(d, QSize(80, 60)).pixelColor(52, 20) != QColor(Qt::white));
+
+    Doc::find(d, n.id)->transparency = maskOf(&d, maskField(200, 48, 72), "Band");
+    const QImage masked = renderArtworkOnWhite(d, QSize(80, 60));
+    QCOMPARE(masked.pixelColor(52, 20).rgb(), QColor(Qt::white).rgb());
+    // And the object itself, which the band never touched, is untouched.
+    QCOMPARE(masked.pixelColor(20, 20).rgb(), QColor(204, 0, 0).rgb());
+}
+
+void EngineTest::aBitmapTransparencyMaskSurvivesASaveAndEachExportSaysWhatItDid()
+{
+    Document d = Document::blank();
+    Node n = rect(0, 0, 40, 40);
+    n.id = d.takeId();
+    n.fill = Paint::solid(QColor(204, 0, 0));
+    n.stroke.paint = Paint::none();
+    n.transparency = maskOf(&d, maskField(64, 32, 64), "Half");
+    n.transparency.scale = 2.5;
+    n.transparency.rotation = 30;
+    d.pages[0].layers[0].children << n;
+
+    QString error;
+    QStringList warnings;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, &warnings), qPrintable(error));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+    const Node *reopened = find(back, n.id);
+    QVERIFY(reopened);
+    QVERIFY(reopened->masked());
+    QCOMPARE(reopened->transparency.name, QStringLiteral("Half"));
+    QCOMPARE(reopened->transparency.asset, n.transparency.asset);
+    QVERIFY(qFuzzyCompare(reopened->transparency.scale, 2.5));
+    QVERIFY(qFuzzyCompare(reopened->transparency.rotation, 30.0));
+    // The pixels came with it — the whole reason the mask is a key into the
+    // asset store and not a name in a library (FORMATS §13.13).
+    QVERIFY(back.assets.contains(n.transparency.asset));
+
+    // Omitted when there is none, so a drawing that masks nothing is the same
+    // bytes as one from before the field existed.
+    Document plain = Document::blank();
+    Node p = rect(0, 0, 40, 40);
+    p.id = plain.takeId();
+    plain.pages[0].layers[0].children << p;
+    QVERIFY(!Jai::write(plain, {}).contains("transparency"));
+
+    // A mask that names no pixels is not a mask, and it **warns** — unlike a
+    // bitmap fill, which falls back to its colour. There is nothing to fall
+    // back to here: the object simply opens more opaque than it was saved.
+    Document keyless = Document::blank();
+    Node k = rect(0, 0, 40, 40);
+    k.id = keyless.takeId();
+    k.transparency.name = QStringLiteral("Half"); // a name, and no pixels anywhere
+    keyless.pages[0].layers[0].children << k;
+    QVERIFY(k.masked());
+    Document odd;
+    warnings.clear();
+    QVERIFY2(Jai::read(Jai::write(keyless, {}), &odd, nullptr, &error, &warnings),
+             qPrintable(error));
+    QVERIFY(find(odd, k.id));
+    QVERIFY(!find(odd, k.id)->masked());
+    QVERIFY2(warnings.join(QStringLiteral("; ")).contains(QStringLiteral("bitmap transparency")),
+             qPrintable(warnings.join(QStringLiteral("; "))));
+
+    // A save drops assets nothing references, so the one thing that must not
+    // happen is the mask's pixels being collected out from under it.
+    Document kept = d;
+    kept.collectAssets();
+    QVERIFY(kept.assets.contains(n.transparency.asset));
+
+    // **PDF** has no soft mask, so the page is flattened rather than published
+    // at full opacity — the same answer a blend mode gets, and reported.
+    QVERIFY(Print::usesTransparency(d, d.pages.at(0)));
+
+    // **SVG carries it**: a `<mask>` over the object, filled with the *same*
+    // `<pattern>` a bitmap fill of this texture would write, so the ink
+    // underneath stays a real SVG paint and only the mask is pixels.
+    warnings.clear();
+    const QByteArray svg = Svg::write(d, &warnings);
+    QVERIFY2(svg.contains("<mask"), svg.left(400).constData());
+    QVERIFY(svg.contains("alphamask1"));
+    QVERIFY(svg.contains("mask=\"url(#alphamask1)\""));
+    QVERIFY(svg.contains("data-transparency=\"Half\""));
+    QVERIFY(svg.contains("<pattern"));
+
+    // **EPS drops it and says so**, which is the answer it already gives
+    // object opacity.
+    warnings.clear();
+    Eps::write(d, QRectF(0, 0, 60, 60), &warnings);
+    QVERIFY2(warnings.join(QStringLiteral("; ")).contains(QStringLiteral("soft mask")),
+             qPrintable(warnings.join(QStringLiteral("; "))));
 }
 
 void EngineTest::aBlendModeSurvivesASaveAndReopen()
@@ -14997,6 +15193,13 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     const std::function<void(Editor &)> weld = [&](Editor &e) {
         welded = e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).value(0);
     };
+    // Three of the transparency rows need the selection already masked, and
+    // the gallery's own texture is the mask every one of them would use.
+    const std::function<void(Editor &)> masked = [](Editor &e) {
+        const Doc::Bitmap *m = Textures::byName(Textures::builtIn(), Textures::defaultName());
+        QVERIFY(m);
+        e.setTransparencyBitmap(*m, Textures::pixels(Textures::defaultName()));
+    };
 
     const QVector<Census> table = {
         // ---------------------------------------------------- selection ---
@@ -15510,8 +15713,25 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) { e.setFillGradientKind(Paint::FourColour); }},
         {"applyTransparencyRamp", Undoable,
          [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
+        // §7.15's bitmap half (FORMATS §13.18). Scale and Rotation are knobs on
+        // a mask and no-ops without one, so both rows acquire one first.
+        {"setTransparencyBitmap", Undoable, masked},
+        {"setTransparencyScale", Undoable,
+         [](Editor &e) { e.setTransparencyScale(2.5); }, masked},
+        {"setTransparencyRotation", Undoable,
+         [](Editor &e) { e.setTransparencyRotation(30.0); }, masked},
+        // Remove is one button over both kinds, so the row that exercises it
+        // starts with both on.
         {"clearTransparency", Undoable, [](Editor &e) { e.clearTransparency(); },
-         [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
+         [&](Editor &e) {
+             e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0);
+             masked(e);
+         }},
+
+        // The Colour tab's Blend Mode (FORMATS §13.17). One field on the
+        // object, so one entry.
+        {"setBlendMode", Undoable,
+         [](Editor &e) { e.setBlendMode(Doc::BlendMode::Multiply); }},
 
         // ------------------------------------------------------ effects ---
         {"setSelectionEffects", Undoable,

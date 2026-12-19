@@ -215,12 +215,12 @@ QRectF paintedBounds(const Node &n, const Document *d, const Doc::WarpChain &cha
 
 namespace {
 
-/** §H's effect stack, and §10.3's Blend Mode. The node is rasterised once into
- *  a padded offscreen layer, the stack is run over it, and the result is
- *  composited back in base space — which is why the whole thing is one wrapper
- *  rather than a change to every paint call.
+/** §H's effect stack, §10.3's Blend Mode and §7.15's bitmap transparency. The
+ *  node is rasterised once into a padded offscreen layer, the stack is run over
+ *  it, and the result is composited back in base space — which is why the whole
+ *  thing is one wrapper rather than a change to every paint call.
  *
- *  The two share this path because a blend mode needs exactly what an effect
+ *  The three share this path because they all need exactly what an effect
  *  needs: the object as finished pixels, separate from the page, before it
  *  meets the page. Compositing the fill and the stroke through the mode
  *  individually — which is what setting the mode on the painter would do —
@@ -267,13 +267,15 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     // the kind of wrong you can see and recover from; a failed allocation is
     // not.
     //
-    // The blend mode goes with them, and has to: it is the other reason this
-    // function was entered, so a fallback that cleared only the effects would
-    // come straight back in here and keep coming.
+    // The blend mode and the transparency mask go with them, and have to: they
+    // are the other two reasons this function was entered, so a fallback that
+    // cleared only the effects would come straight back in here and keep
+    // coming.
     const auto bareNode = [&n] {
         Node bare = n;
         bare.effects.clear();
         bare.blendMode = BlendMode::Normal;
+        bare.transparency = Doc::Bitmap();
         return bare;
     };
     constexpr qint64 kMaxPixels = 64ll * 1024 * 1024;
@@ -307,6 +309,27 @@ void paintEffects(QPainter *p, const Node &n, const QTransform &base, qreal opac
     const QRectF artInLayer((art.x() - box.x()) * dpr, (art.y() - box.y()) * dpr,
                             art.width() * dpr, art.height() * dpr);
     Fx::apply(layer, n.effects, worldScale * dpr, artInLayer);
+
+    // §7.15's bitmap transparency, **after** the effect stack (FORMATS §13.18).
+    // The ordering is a real choice and it is `opacity`'s, three lines down and
+    // written out above: a half-transparent object fades with its shadow rather
+    // than showing its shadow through itself. A mask applied before the stack
+    // would instead have the shadow cast by the faded object, which is the
+    // picture you get if you think of a mask as part of the artwork rather than
+    // as something done to the finished object.
+    //
+    // The mask resolves through `Paint::brush`, so a mask and a bitmap fill
+    // made from one texture tile on one grid. Pixels that will not resolve mean
+    // **no mask** rather than the paint's fallback colour — a grey wash over
+    // everything is the one degradation worse than the feature being absent.
+    if (n.masked()) {
+        if (const QImage px = n.transparency.image(d); !px.isNull()) {
+            const QTransform into = Geom::mul(
+                    Geom::scale(dpr, dpr),
+                    Geom::mul(Geom::translate(-box.x(), -box.y()), world));
+            Composite::mask(layer, Paint::bitmap(n.transparency).brush(local, 1.0, d), into);
+        }
+    }
 
     p->save();
     p->setWorldTransform(QTransform(), false);
@@ -351,8 +374,9 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
             return;
         }
     }
-    // Either reason to need the object as its own pixels first (FORMATS §13.17).
-    if (Fx::active(n.effects) || n.blendMode != BlendMode::Normal) {
+    // Any of the three reasons to need the object as its own pixels first
+    // (FORMATS §13.17, §13.18).
+    if (Fx::active(n.effects) || n.blendMode != BlendMode::Normal || n.masked()) {
         paintEffects(p, n, base, opacity, d, chain);
         return;
     }

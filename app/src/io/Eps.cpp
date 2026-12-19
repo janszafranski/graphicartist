@@ -362,6 +362,13 @@ struct Writer
         if (n.opacity < 1.0)
             say(QStringLiteral("PostScript has no transparency: partly transparent objects were "
                                "written opaque"));
+        // §7.15's bitmap transparency is the same gap said about the same
+        // thing, and worth its own sentence because this one has no partial
+        // version at all: there is no soft mask in PostScript, so the object
+        // comes out whole.
+        if (n.masked())
+            say(QStringLiteral("a bitmap transparency was dropped: PostScript has no soft mask, "
+                               "so the object was written whole"));
 
         const QPainterPath clip = chain.map(n.clipPath());
         const bool clipped = !clip.isEmpty();

@@ -314,4 +314,56 @@ void blit(QPainter *p, const QPointF &at, const QImage &layer, qreal opacity, Bl
     p->restore();
 }
 
+void mask(QImage &layer, const QBrush &field, const QTransform &into)
+{
+    if (layer.isNull() || field.style() == Qt::NoBrush)
+        return;
+    if (layer.format() != QImage::Format_ARGB32_Premultiplied)
+        layer = layer.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+    // The field is rasterised into a surface the layer's own size and with the
+    // layer's own device-pixel ratio, so whatever QPainter does with that ratio
+    // it does to both and the two grids cannot drift apart.
+    QImage cover(layer.size(), QImage::Format_ARGB32_Premultiplied);
+    if (cover.isNull())
+        return; // a mask nobody can allocate is better dropped than half-applied
+    cover.setDevicePixelRatio(layer.devicePixelRatio());
+    cover.fill(Qt::transparent);
+    {
+        QPainter cp(&cover);
+        cp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        cp.setWorldTransform(into, false);
+        cp.setPen(Qt::NoPen);
+        cp.setBrush(field);
+        // The whole layer, mapped back into the space the brush is anchored in.
+        // Not the object's bounds: the effect stack has already put ink outside
+        // them — a shadow, a glow — and that ink is the object's and fades with
+        // it (the ordering §13.18 settles).
+        const QTransform back = into.inverted();
+        cp.drawRect(back.mapRect(QRectF(QPointF(0, 0), QSizeF(layer.size()))));
+    }
+
+    for (int y = 0; y < layer.height(); ++y) {
+        const QRgb *coverRow = reinterpret_cast<const QRgb *>(cover.constScanLine(y));
+        QRgb *row = reinterpret_cast<QRgb *>(layer.scanLine(y));
+        for (int x = 0; x < layer.width(); ++x) {
+            // `qGray` of a *premultiplied* pixel is already luminance × alpha,
+            // which is the coverage wanted — no division and no second pass.
+            const int keep = qGray(coverRow[x]);
+            if (keep == 255)
+                continue;
+            const QRgb s = row[x];
+            if (keep == 0) {
+                row[x] = 0;
+                continue;
+            }
+            // Premultiplied, so every channel scales with the alpha. Rounded
+            // rather than truncated: a mask of 255 is identity and a mask of
+            // 254 must not cost the pixel a whole level.
+            row[x] = qRgba((qRed(s) * keep + 127) / 255, (qGreen(s) * keep + 127) / 255,
+                           (qBlue(s) * keep + 127) / 255, (qAlpha(s) * keep + 127) / 255);
+        }
+    }
+}
+
 } // namespace Composite
