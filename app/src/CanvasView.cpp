@@ -428,6 +428,7 @@ void CanvasView::setTool(const QString &toolId)
         {QStringLiteral("crop"), Mode::Crop},
         {QStringLiteral("presentation-camera"), Mode::Camera},
         {QStringLiteral("blend"), Mode::Blend},
+        {QStringLiteral("shape-builder"), Mode::ShapeBuilder},
         {QStringLiteral("dimension"), Mode::Dimension},
         {QStringLiteral("connector"), Mode::Connector},
     };
@@ -462,6 +463,7 @@ void CanvasView::setTool(const QString &toolId)
     case Mode::Crop:
     case Mode::Camera:
     case Mode::Blend:
+    case Mode::ShapeBuilder:
     case Mode::Dimension:
     case Mode::Connector:
         setCursor(Qt::CrossCursor);
@@ -497,6 +499,16 @@ void CanvasView::setStrokeStyle(const Stroke &s)
 void CanvasView::setBrush(const QString &name)
 {
     m_brush = name;
+}
+
+// ----------------------------------------- the Shape Builder (§7.12) ---
+
+ShapeBuild::Mode CanvasView::effectiveShapeBuildMode(Qt::KeyboardModifiers mods) const
+{
+    if (!(mods & Qt::AltModifier))
+        return m_shapeBuild.mode;
+    return m_shapeBuild.mode == ShapeBuild::Mode::Add ? ShapeBuild::Mode::Subtract
+                                                      : ShapeBuild::Mode::Add;
 }
 
 QString CanvasView::brushName() const
@@ -1640,7 +1652,7 @@ void CanvasView::paintToolOverlay(QPainter *p)
         p->drawPath(m_vp.matrix().map(lassoPath()));
     }
 
-    if (m_drag == Drag::BlendTo) {
+    if (m_drag == Drag::BlendTo || m_drag == Drag::ShapeBuildTo) {
         // g. 135's dashed line. Drawn to the pointer rather than to the object
         // under it, so that a drag which is not yet over anything looks
         // unfinished — which it is.
@@ -2145,6 +2157,27 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         return;
     }
 
+    if (m_mode == Mode::ShapeBuilder) {
+        // Both of §7.12's gestures start on an object — the drag because it has
+        // to have something to weld, the click because it has to have something
+        // to cut. So a press on bare paper is refused once here rather than
+        // twice on release.
+        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
+        if (!n || n->locked) {
+            hint(QStringLiteral("Shape Builder — start on a shape: drag to another to join "
+                                "them, or click to split one"));
+            return;
+        }
+        m_shapeBuildFrom = id;
+        m_editor->setSelection({id});
+        m_drag = Drag::ShapeBuildTo;
+        hint(QStringLiteral("Shape Builder — %1. Drag to a second shape, or let go here to "
+                            "split this one.")
+                     .arg(ShapeBuild::modeName(effectiveShapeBuildMode(e->modifiers()))));
+        return;
+    }
+
     if (m_mode == Mode::Pencil || m_mode == Mode::Brush) {
         m_freehand = {doc};
         m_drag = Drag::Freehand;
@@ -2511,6 +2544,7 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
     case Drag::Marquee:
     case Drag::ZoomMarquee:
     case Drag::BlendTo:
+    case Drag::ShapeBuildTo:
         update();
         return;
 
@@ -3009,6 +3043,57 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             hint(QStringLiteral("Blend — the two objects have to be on the same layer and "
                                 "unlocked"));
         }
+        break;
+    }
+
+    case Drag::ShapeBuildTo: {
+        const int from = m_shapeBuildFrom;
+        m_shapeBuildFrom = 0;
+        const QPointF at = docAt(pos);
+        const int to = Scene::hitTest(m_editor->doc(), at, 4, m_vp.zoom);
+
+        // The two swatches, read now rather than when the row was built, so
+        // "Current defaults" means the defaults as they are.
+        ShapeBuild::Options opt = m_shapeBuild;
+        opt.mode = effectiveShapeBuildMode(e->modifiers());
+        opt.fill = m_fill;
+        opt.stroke = m_stroke;
+        const QString mode = ShapeBuild::modeName(opt.mode);
+
+        // A click — or a drag that came back to where it started, or one that
+        // never left the shape it began on — is the *split*. Anything else is
+        // the weld, and that needs a second shape at the far end.
+        if (!moved || to == from) {
+            const QVector<int> made = m_editor->shapeBuilderSplit(from, at, opt);
+            if (made.isEmpty()) {
+                hint(QStringLiteral("Shape Builder — nothing crosses this shape to split it "
+                                    "along; drag to another shape to join them"));
+                break;
+            }
+            hint(opt.mode == ShapeBuild::Mode::Subtract
+                         ? QStringLiteral("Shape Builder — Subtract: the region under the "
+                                          "pointer is gone, %1 left")
+                                   .arg(made.size())
+                         : QStringLiteral("Shape Builder — Add: split into %1 shape(s)")
+                                   .arg(made.size()));
+            break;
+        }
+        if (!to) {
+            hint(QStringLiteral("Shape Builder — the drag has to end on a second shape, or "
+                                "finish where it started to split this one"));
+            break;
+        }
+        const QVector<int> made = m_editor->shapeBuilderJoin(from, to, opt);
+        if (made.isEmpty()) {
+            hint(QStringLiteral("Shape Builder — the two shapes have to be on the same layer "
+                                "and unlocked"));
+            break;
+        }
+        hint(QStringLiteral("Shape Builder — %1, %2, style from %3%4")
+                     .arg(mode, ShapeBuild::resultName(opt.result).toLower(),
+                          ShapeBuild::styleName(opt.style).toLower(),
+                          opt.keepOriginals ? QStringLiteral("; the originals are still there")
+                                            : QString()));
         break;
     }
 
@@ -3536,10 +3621,11 @@ void CanvasView::updateCursorShape(QPointF pos)
         setCursor(pinAt(docAt(pos)).node ? Qt::DragLinkCursor : Qt::CrossCursor);
         return;
     }
-    if (m_mode == Mode::Blend) {
+    if (m_mode == Mode::Blend || m_mode == Mode::ShapeBuilder) {
         // g. 134 step 4: "hover over the object to display the Blend cursor".
         // The change of cursor is the only thing that says the tool needs an
-        // object to start from before you press.
+        // object to start from before you press. §7.12 needs one for the same
+        // reason and so says the same thing.
         const int id = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
         setCursor(id ? Qt::DragLinkCursor : Qt::CrossCursor);
         return;

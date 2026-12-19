@@ -2,6 +2,7 @@
 
 #include "Curve.h"
 #include "Doc.h"
+#include "ShapeBuild.h"
 
 #include <QHash>
 #include <QImage>
@@ -210,6 +211,42 @@ public:
 
     /** Arrange ▸ Split: the inverse — one node per subpath. */
     void splitSelection();
+
+    // ------------------------------------- §7.12's Shape Builder ---
+    //
+    // Deliberately *not* `booleanSelection` with a different name on it. The
+    // booleans are an Arrange command over a selection the user made first;
+    // these are a tool, and the four differences all come from that: the
+    // operands are the two objects a gesture pointed at rather than a
+    // selection, #4 can keep them, #3 chooses whose style the result wears
+    // instead of always taking the bottom-most one's, and a click with no
+    // second object at all is a legal gesture that takes one object *apart*.
+    // Sharing a function would have meant four options the Arrange commands
+    // must never see. The geometry is shared, which is the half worth sharing —
+    // `ShapeBuild::regions` is the whole of what both ends have in common.
+
+    /** The drag: the object under the press welded to the object under the
+     *  release, by `o.mode`. Returns the ids it made, or empty when the two
+     *  cannot be combined — a group, a locked object, an object with no
+     *  outline, or two that are not in the same parent, which is the same rule
+     *  `createBlend` holds and for the same reason. One undo entry. */
+    QVector<int> shapeBuilderJoin(int pressId, int releaseId, const ShapeBuild::Options &o);
+
+    /** The click: @a id cut along the outlines of everything beside it that
+     *  overlaps it, so the regions already visible become objects — and in
+     *  Subtract mode the region under @a at is then dropped, which is what
+     *  makes the mode mean the same thing to a click as it does to a drag.
+     *
+     *  @a at is a world point. Returns the ids it made, or empty when there was
+     *  nothing to cut along: a shape with nothing over it and only one region
+     *  of its own is not a failed split, it is a shape, and the caller says so.
+     *  One undo entry. */
+    QVector<int> shapeBuilderSplit(int id, QPointF at, const ShapeBuild::Options &o);
+
+    /** §7.12 #8's Release: every selected path becomes one object per region,
+     *  which takes a shape the tool built apart again long after the undo entry
+     *  that built it has gone. Returns how many objects the selection became. */
+    int releaseShapeBuilder();
 
     /** Tools ▸ Create Contour… (g. 78): concentric copies of the selection,
      *  evenly spread between the original and the outermost (Outside) or

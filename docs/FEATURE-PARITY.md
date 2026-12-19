@@ -283,6 +283,51 @@ Scale is deliberately **not** here: it is chapter A's box and already ticked.
       its neighbour, with the route required to have **changed**, since the
       faces that now point at each other are not the ones that did)
 
+### The third row in that table that a tick count could not find `P2`
+
+Found by JAN-772's caption-grain audit of Serif's 113 tutorials, and the same
+missing-box fault as the two above: **Shape Builder** had `U` bound at
+`Shortcuts.cpp:133`, eight controls specified at UI-SPEC §7.12, an icon at
+`ICONS.md:171` and the `P2` row in the table above — and no entry in
+`CanvasView`'s `Mode` at all. Four records agreed the tool existed and the
+application did not have it. A tick count was never going to find that, because
+section B has no ticks; this is the row opened out into the behaviour it stands
+for (JAN-799).
+
+Worth saying why the video mattered. JAN-596 declined *Serif DrawPlus X6/X8
+Tutorial - QuickShape Cartoon* (`H2CvFsQwdZs`) at title grain, on the
+QuickShapes→Smart Shapes rename in `CLEAN-ROOM.md:38`. That reasoning is sound
+as far as it goes — and a third of that video is Shape Builder, so a correct
+refusal hid a real gap.
+
+- [x] Shape Builder: combine and subtract regions by painting over them `P2` —
+      §7.12's whole row, and **one idea used twice**. Two outlines that cross
+      divide the page into regions; the drag welds two of them together, the
+      click cuts one apart. Both ends come back through `ShapeBuild::regions`,
+      which is the only part that is not a one-line call to Qt's clipper: a
+      boolean result is a path of several subpaths, and splitting it on subpaths
+      alone would turn a ring's hole into a filled disc — so an outline that
+      another encloses stays with it, and each region is filled even-odd, which
+      is what gets an island inside a hole right with no second rule for it.
+      The operands are ordered **bottom-most first** rather than
+      press-then-release, so which end of the drag the press was decides
+      nothing — which is what lets #1's `Alt` invert Add and Subtract *mid-drag*
+      (g. 76), read at the moment the gesture commits rather than when it
+      started. #2 Result separates the regions or keeps them in one node, #3
+      takes the style from the top, the bottom or the row's own two swatches,
+      #4 keeps the operands and puts the result above them, #5 drops the
+      clipper's collinear runs within half a document pixel — invisible on the
+      page, and the difference between a shape a person can node-edit and one
+      they cannot — and #8 Release takes a built shape back into one object per
+      region long after the undo entry that built it has gone. Not
+      `booleanSelection` with a new name on it: the booleans are an Arrange
+      command over a selection the user made first, and none of those four
+      options may ever reach them. Evidence is
+      `ShellTest::theShapeBuilderJoinsTwoShapesAndSplitsOne` — the tutorial's own
+      gesture through real `QMouseEvent`s, two shapes in and one out, then one
+      click over the part of a fin that sticks out past the body and the fin is
+      two objects — and `::everyControlOnTheShapeBuilderRowIsWired`
+
 ## C. Lines, curves and shapes `P2`
 
 - [x] Select one / several / inside groups / by type (p. 24) — click, Shift to

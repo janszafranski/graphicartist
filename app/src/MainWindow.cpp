@@ -5952,6 +5952,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     wireFloodRow(rowTool);
     syncFloodRow(); // the row opens showing what the next click will do
 
+    // --- §7.12's Shape Builder row ---
+    wireShapeBuilderRow(rowTool);
+    syncShapeBuilderRow(); // the row opens showing what the next gesture will do
+
     // --- §B's two rows (§7.25, §7.26) ---
     wireDimensionRow(rowTool);
     syncDimensionRow();
@@ -6505,6 +6509,24 @@ void refill(QComboBox *drop, const QStringList &items, int at)
     drop->setCurrentIndex(qBound(0, at, items.size() - 1));
 }
 
+/** Whether the row on screen is one of the two that mean §7.21's blend.
+ *
+ *  `wireBlendRow` and `syncBlendRow` are deliberately **not** gated on the
+ *  active tool, because §8's blend-group overlay puts four of these controls on
+ *  screen whenever a blend is selected, whatever tool that is. Ungated
+ *  altogether they reached rows that merely share a *label*: §7.12's Shape
+ *  Builder has its own "Release", and `syncBlendRow` was disabling it whenever
+ *  no blend happened to be selected — which is almost always (JAN-799). One
+ *  label, two rows, two meanings, and the Flood row's header says what to do
+ *  about it: scope by row.
+ *
+ *  `Blend Steps` is the discriminator because both rows that mean *this*
+ *  Release carry it and nothing else does: §7.21's row and §8's overlay. */
+bool isBlendRow(const ContextBar *bar)
+{
+    return bar->controlLabels().contains(QLatin1String("Blend Steps"));
+}
+
 /** The nine arrowheads §7.25 #11 offers and the thirteen §7.26 #5 and #6 do:
  *  one list, built from `Doc::allArrows` so the row cannot name a head the
  *  engine does not have. */
@@ -6664,6 +6686,134 @@ void MainWindow::syncDimensionRow()
     m_syncingRow = false;
 }
 
+void MainWindow::wireShapeBuilderRow(const QString &rowTool)
+{
+    if (rowTool != QLatin1String("shape-builder"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+    if (!bar || !canvas)
+        return;
+
+    // Like the Flood row and §B's two: every control here edits the *tool's*
+    // settings and nothing in the document, because a welded shape is an
+    // ordinary object from the moment it exists.
+    const auto edit = [this, canvas](const std::function<void(ShapeBuild::Options &)> &fn) {
+        if (m_syncingRow)
+            return;
+        ShapeBuild::Options next = canvas->shapeBuilderOptions();
+        fn(next);
+        canvas->setShapeBuilderOptions(next);
+    };
+    const auto toggle = [bar](const char *label) {
+        return qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
+    };
+
+    // #1 Mode. Matched on the member's own label rather than on its position,
+    // so a reordered run cannot bind Add to Subtract.
+    for (ShapeBuild::Mode mode : {ShapeBuild::Mode::Add, ShapeBuild::Mode::Subtract}) {
+        const QString name = ShapeBuild::modeName(mode);
+        auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Mode"), name));
+        if (!b)
+            continue;
+        connect(b, &QAbstractButton::clicked, this, [this, edit, mode, name] {
+            edit([mode](ShapeBuild::Options &o) { o.mode = mode; });
+            setHint(tr("Shape Builder — %1. Alt inverts it while you hold it.").arg(name));
+        });
+    }
+
+    // #2 and #3, both `drop`.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Result")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            ShapeBuild::Result r = ShapeBuild::Result::Single;
+            if (ShapeBuild::resultFromName(name, &r))
+                edit([r](ShapeBuild::Options &o) { o.result = r; });
+        });
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")))) {
+        connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
+            ShapeBuild::StyleFrom s = ShapeBuild::StyleFrom::Topmost;
+            if (ShapeBuild::styleFromName(name, &s))
+                edit([s](ShapeBuild::Options &o) { o.style = s; });
+        });
+    }
+
+    // #4 and #5, both `tgl`.
+    if (auto *keep = toggle("Keep originals")) {
+        keep->setCheckable(true);
+        connect(keep, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](ShapeBuild::Options &o) { o.keepOriginals = on; });
+        });
+    }
+    if (auto *clean = toggle("Clean result")) {
+        clean->setCheckable(true);
+        connect(clean, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit([on](ShapeBuild::Options &o) { o.cleanResult = on; });
+        });
+    }
+
+    // #7 Fill. The *next* result's fill, and deliberately not the selection's —
+    // the same division the Flood row's own Fill swatch draws, and the reason
+    // this row has to wire the label itself rather than take the generic
+    // "Fill Colour" wiring. #6's Line Colour needs no branch here: what it means
+    // on this row is what it means everywhere, the current line default, which
+    // `wireContextToolbar` already connects.
+    if (auto *swatch = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Fill")))) {
+        connect(swatch, &QAbstractButton::clicked, this, [this, canvas, swatch] {
+            const QColor c = swatch->property("colour").value<QColor>();
+            if (!c.isValid())
+                return;
+            canvas->setFillPaint(Doc::Paint::solid(c, canvas->fillPaint().alpha));
+            setHint(tr("Shape Builder — a result taking the current defaults will be %1")
+                            .arg(c.name()));
+        });
+    }
+
+    // #8 Release: the selection back into one object per region. Says so when
+    // there is nothing to take apart, rather than looking broken.
+    if (auto *release = toggle("Release")) {
+        connect(release, &QAbstractButton::clicked, this, [this, ed] {
+            const int made = ed->releaseShapeBuilder();
+            setHint(made ? tr("Release — %1 region(s) are separate objects again").arg(made)
+                         : tr("Release — select a shape that was built from more than one "
+                              "region"));
+        });
+    }
+}
+
+void MainWindow::syncShapeBuilderRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas || m_tool != QLatin1String("shape-builder"))
+        return;
+    const ShapeBuild::Options o = m_canvas->shapeBuilderOptions();
+    m_syncingRow = true;
+    for (ShapeBuild::Mode mode : {ShapeBuild::Mode::Add, ShapeBuild::Mode::Subtract}) {
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Mode"), ShapeBuild::modeName(mode))))
+            b->setChecked(mode == o.mode);
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Result")))) {
+        refill(drop,
+               {ShapeBuild::resultName(ShapeBuild::Result::Single),
+                ShapeBuild::resultName(ShapeBuild::Result::Separate)},
+               int(o.result));
+    }
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")))) {
+        refill(drop,
+               {ShapeBuild::styleName(ShapeBuild::StyleFrom::Topmost),
+                ShapeBuild::styleName(ShapeBuild::StyleFrom::Bottommost),
+                ShapeBuild::styleName(ShapeBuild::StyleFrom::CurrentDefaults)},
+               int(o.style));
+    }
+    if (auto *keep = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Keep originals"))))
+        keep->setChecked(o.keepOriginals);
+    if (auto *clean = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clean result"))))
+        clean->setChecked(o.cleanResult);
+    m_syncingRow = false;
+}
+
 void MainWindow::wireConnectorRow(const QString &rowTool)
 {
     if (rowTool != QLatin1String("connector"))
@@ -6806,6 +6956,8 @@ void MainWindow::wireBlendRow()
     Editor *ed = m_editor;
     if (!bar || !canvas)
         return;
+    if (!isBlendRow(bar))
+        return;
 
     // Every control here means two things at once, and that is deliberate: it
     // edits the selected blend *and* becomes the default for the next one. The
@@ -6902,6 +7054,8 @@ void MainWindow::syncBlendRow()
 {
     ContextBar *bar = m_contextToolbar;
     if (!bar || !m_canvas)
+        return;
+    if (!isBlendRow(bar))
         return;
     // A selected blend shows its own settings; with none selected the row
     // shows what the next blend drawn will use. Those are two different
@@ -8629,6 +8783,9 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("blend"),
          tr("Drag from one object to another to blend between them. The steps are generated, "
             "not drawn — change the count and they change. Release bakes them.")},
+        {QStringLiteral("shape-builder"),
+         tr("Drag from one shape to another to join them; click a shape to split it along "
+            "whatever crosses it. Alt inverts Add and Subtract while you hold it.")},
     };
 
     if (hints.contains(toolId)) {

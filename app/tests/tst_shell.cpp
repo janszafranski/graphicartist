@@ -60,6 +60,7 @@
 #include "Studios.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
+#include "doc/ShapeBuild.h"
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Styles.h"
@@ -398,6 +399,8 @@ private slots:
     void theTransparencyPanelRampsTheFill();
     void theFillToolAimsAGradientOnTheCanvas();
     void theFloodToolClicksAnAreaAndItsRowDrivesTheClick();
+    void theShapeBuilderJoinsTwoShapesAndSplitsOne();
+    void everyControlOnTheShapeBuilderRowIsWired();
     void aGradientFillRendersAsARampOnTheCanvas();
     void thePanelsFollowTheSelection();
     void theInertPanelControlsAreTheOnesWeSaidTheyAre();
@@ -1015,7 +1018,6 @@ void ShellTest::everyToolIsReachableByClick()
                         QStringLiteral("presentation-camera"),
                         QStringLiteral("replicate"),
                         QStringLiteral("shadow"),
-                        QStringLiteral("shape-builder"),
                         QStringLiteral("transparency")};
     want.sort();
     QCOMPARE(claimsUnimplemented, want);
@@ -4189,6 +4191,10 @@ void ShellTest::reset()
     // ramped, measuring something no one had set up.
     m_w->canvas()->setFillPaint(CanvasView::defaultFill());
     m_w->canvas()->setStrokeStyle(Doc::Stroke());
+    // §7.12's five settings outlive a document for the same reason the paint
+    // does, so a case that left Mode on Subtract would hand that to the next
+    // one and every weld after it would come out as a hole.
+    m_w->canvas()->setShapeBuilderOptions(ShapeBuild::Options());
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
@@ -6303,6 +6309,312 @@ void ShellTest::theFloodToolClicksAnAreaAndItsRowDrivesTheClick()
     drag(canvas, screenFor(QPointF(-120, -120)), screenFor(QPointF(-120, -120)));
     QCOMPARE(Doc::allIds(ed->doc()).size(), count);
     QVERIFY(m_w->hintText().contains(QStringLiteral("nothing to flood")));
+}
+
+// --------------------------------------- §7.12's Shape Builder (JAN-799) ---
+//
+// The tool had a key bound at `Shortcuts.cpp:133`, a row of eight controls at
+// UI-SPEC §7.12, an icon at `ICONS.md:171` and a row in FEATURE-PARITY's
+// section B — and no entry in `CanvasView`'s Mode at all. Four records agreed
+// it existed and the application did not have it, which is why this case drives
+// the window rather than the Editor: the gap was never in the geometry.
+//
+// The gesture is the one in *Serif DrawPlus X6/X8 Tutorial - QuickShape Cartoon*
+// (`H2CvFsQwdZs`): drag a line from the tail into the body to join two shapes,
+// then click once over the top half of a fin to split it, watching both changes
+// land on the Layers tab.
+void ShellTest::theShapeBuilderJoinsTwoShapesAndSplitsOne()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    // The body and the tail, overlapping, as the tutorial draws them.
+    const int body = drawARectangle(QRectF(160, 200, 220, 140));
+    const int tail = drawARectangle(QRectF(340, 240, 160, 60));
+    QVERIFY(body && tail);
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+
+    // `Shortcuts.cpp:133`'s U reaches it. Pressing the key is
+    // `everyShortcutSelectsItsTool`'s job and not this case's: it runs before
+    // any popup has taken the window's activation away, and whether a shortcut
+    // fires at all depends on this being the active window (see
+    // aTextEditDeclinesTheToolShortcuts). Activating it here to press U would
+    // leave the suite's activation changed for every case after this one, which
+    // is a side effect no case should have.
+    //
+    // So what is asked here is the half that census cannot see. It presses U
+    // and checks the *button* — which was already checked before this card,
+    // with no tool behind it. This asks that the binding is still U and that
+    // the slot it checks selects a tool that works, which is the rest of this
+    // case.
+    QCOMPARE(m_w->shortcuts().sequence(QStringLiteral("Tool: Shape Builder")),
+             QKeySequence(QStringLiteral("U")));
+    ed->clearSelection();
+    QVERIFY(m_w->selectTool(QStringLiteral("shape-builder")));
+    QCOMPARE(canvas->tool(), QStringLiteral("shape-builder"));
+    QVERIFY(m_w->toolButton(QStringLiteral("shape-builder"))->isChecked());
+
+    // And it no longer admits to being unimplemented. Leaving that hint on a
+    // tool that works is the exact mistake Filter Effects made through §H.
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    // Hovering an object shows the same cursor the Blend tool's hover does,
+    // which is the only thing on screen that says a gesture has to start on one.
+    QTest::mouseMove(canvas, screenFor(QPointF(470, 270)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->cursor().shape(), Qt::DragLinkCursor);
+    QTest::mouseMove(canvas, screenFor(QPointF(600, 620)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(canvas->cursor().shape(), Qt::CrossCursor);
+
+    // A drag that starts on bare paper is refused where it starts, not on
+    // release: there is nothing to weld and nothing to cut.
+    drag(canvas, screenFor(QPointF(600, 620)), screenFor(QPointF(260, 260)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("start on a shape")),
+             qPrintable(m_w->hintText()));
+
+    // The drag: from the tail into the body. Two shapes in, one shape out.
+    drag(canvas, screenFor(QPointF(470, 270)), screenFor(QPointF(200, 260)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    const int welded = ed->selection().value(0);
+    QVERIFY(welded);
+    const Doc::Node *made = Doc::find(ed->doc(), welded);
+    QVERIFY(made);
+    QCOMPARE(made->type, Doc::NodeType::Path);
+    // One region covering both rectangles, so Add really united them rather
+    // than putting one path node round two separate outlines.
+    QCOMPARE(ShapeBuild::regions(made->path()).size(), 1);
+    // And the L has all eight of its corners. #5's Clean result ran over this
+    // outline, and `Curve::simplify` used to drop the last anchor of a closed
+    // subpath unconditionally — which here was the bottom-left corner, leaving
+    // the outline to close diagonally across the body (JAN-799). Asked as a
+    // point that is inside the real shape and outside the diagonal one, because
+    // that is what the fault *looked* like rather than how it was counted.
+    QVERIFY2(made->path().contains(QPointF(180, 330)),
+             "the weld's bottom-left corner is missing — see Curve::simplify");
+    const QRectF box = Doc::worldBounds(ed->doc(), welded);
+    QVERIFY2(qAbs(box.left() - 160) < tol(2) && qAbs(box.top() - 200) < tol(2)
+                     && qAbs(box.right() - 500) < tol(2) && qAbs(box.bottom() - 340) < tol(2),
+             qPrintable(QStringLiteral("the weld came out %1,%2 %3×%4")
+                                .arg(box.x()).arg(box.y()).arg(box.width()).arg(box.height())));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Shape Builder")),
+             qPrintable(m_w->hintText()));
+    shot(m_w, QStringLiteral("98-shape-builder-joined"));
+
+    // One undo entry for the whole gesture, and it gives both operands back
+    // rather than leaving half a weld behind.
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY(Doc::find(ed->doc(), body));
+    QVERIFY(Doc::find(ed->doc(), tail));
+    ed->undoStack()->redo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+
+    // Now the fin: drawn over the body, sticking out past its top edge, so the
+    // body's outline crosses it and there are two regions to see.
+    const int fin = drawARectangle(QRectF(220, 140, 80, 120));
+    QVERIFY(fin);
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+
+    // One click over the top half of the fin — the part outside the body — and
+    // the fin is two objects.
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(QPointF(260, 170)).toPoint());
+    qApp->processEvents();
+    // Named, because a count that comes out wrong says nothing about *which*
+    // regions the cut found and that is the only interesting part of a split.
+    const auto census = [&] {
+        QStringList out;
+        for (int id : Doc::allIds(ed->doc())) {
+            const QRectF r = Doc::worldBounds(ed->doc(), id);
+            out << QStringLiteral("#%1 %2,%3 %4×%5")
+                           .arg(id).arg(qRound(r.x())).arg(qRound(r.y()))
+                           .arg(qRound(r.width())).arg(qRound(r.height()));
+        }
+        return out.join(QStringLiteral("; "));
+    };
+    QVERIFY2(Doc::allIds(ed->doc()).size() == 3, qPrintable(census()));
+    QVERIFY2(!Doc::find(ed->doc(), fin), "the fin should have been replaced by its two regions");
+    QVERIFY(Doc::find(ed->doc(), welded)); // the body is untouched by a split
+
+    // And what comes out selected is the half under the pointer, because that
+    // is what the click was about.
+    QCOMPARE(ed->selection().size(), 1);
+    const QRectF half = Doc::worldBounds(ed->doc(), ed->selection().first());
+    QVERIFY2(qAbs(half.top() - 140) < tol(2) && qAbs(half.bottom() - 200) < tol(2),
+             qPrintable(QStringLiteral("the clicked half came out %1..%2 vertically")
+                                .arg(half.top()).arg(half.bottom())));
+    shot(m_w, QStringLiteral("99-shape-builder-split"));
+
+    // A click on a shape with nothing over it is not a failed split, it is a
+    // shape — and it says so rather than looking broken.
+    reset();
+    const int lone = drawARectangle(QRectF(200, 200, 160, 120));
+    QVERIFY(lone);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {},
+                      screenFor(QPointF(280, 260)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(m_w->editor()->doc()).size(), 1);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("nothing crosses this shape")),
+             qPrintable(m_w->hintText()));
+}
+
+// §7.12's eight controls, each one reaching the thing it names — and `Alt`
+// inverting #1, which is the one behaviour on this row that no control shows.
+void ShellTest::everyControlOnTheShapeBuilderRowIsWired()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->selectTool(QStringLiteral("shape-builder")));
+    ContextBar *bar = m_w->contextToolbar();
+    QVERIFY(bar);
+
+    // The row is the spec's row: every label §7.12 names is on it.
+    const QStringList labels = bar->controlLabels();
+    for (const char *want : {"Mode", "Result", "Take style from", "Keep originals",
+                             "Clean result", "Line Colour", "Fill", "Release"}) {
+        QVERIFY2(labels.contains(QLatin1String(want)),
+                 qPrintable(QStringLiteral("§7.12's \"%1\" is not on the row: [%2]")
+                                    .arg(QLatin1String(want), labels.join(QStringLiteral(", ")))));
+    }
+
+    // And it opens on the spec's defaults rather than on whatever the struct
+    // happened to be initialised to.
+    const ShapeBuild::Options opened = canvas->shapeBuilderOptions();
+    QCOMPARE(opened.mode, ShapeBuild::Mode::Add);
+    QCOMPARE(opened.result, ShapeBuild::Result::Single);
+    QCOMPARE(opened.style, ShapeBuild::StyleFrom::Topmost);
+    QCOMPARE(opened.keepOriginals, false);
+    QCOMPARE(opened.cleanResult, true);
+    auto *add = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Mode"), QStringLiteral("Add")));
+    QVERIFY(add);
+    QVERIFY2(add->isChecked(), "#1 opens on Add");
+
+    // #1 Mode, by its own member label.
+    auto *subtract = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Mode"), QStringLiteral("Subtract")));
+    QVERIFY(subtract);
+    subtract->click();
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().mode, ShapeBuild::Mode::Subtract);
+
+    // #2 and #3, the two drop-downs.
+    auto *result = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Result")));
+    QVERIFY(result);
+    QCOMPARE(result->currentText(), ShapeBuild::resultName(ShapeBuild::Result::Single));
+    result->setCurrentText(ShapeBuild::resultName(ShapeBuild::Result::Separate));
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().result, ShapeBuild::Result::Separate);
+
+    auto *style = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")));
+    QVERIFY(style);
+    style->setCurrentText(ShapeBuild::styleName(ShapeBuild::StyleFrom::Bottommost));
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().style, ShapeBuild::StyleFrom::Bottommost);
+
+    // #4 and #5, the two toggles.
+    auto *keep = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Keep originals")));
+    QVERIFY(keep);
+    keep->setChecked(true);
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().keepOriginals, true);
+    auto *clean = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Clean result")));
+    QVERIFY(clean);
+    clean->setChecked(false);
+    qApp->processEvents();
+    QCOMPARE(canvas->shapeBuilderOptions().cleanResult, false);
+
+    // #4 on, for real: the two operands are still there afterwards and the
+    // result is a third object on top of them. Two different fills, so #3's
+    // "Bottom-most" below is a real claim rather than a vacuous one.
+    const QColor low(0x2c, 0x7a, 0xa8);
+    const QColor high(0xe2, 0x6a, 0x2c);
+    canvas->setFillPaint(Doc::Paint::solid(low));
+    const int lower = drawARectangle(QRectF(160, 200, 180, 140));
+    canvas->setFillPaint(Doc::Paint::solid(high));
+    const int upper = drawARectangle(QRectF(260, 240, 180, 60));
+    QVERIFY(lower && upper);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    // Mode is Subtract and Result is Separate, both set above.
+    drag(canvas, screenFor(QPointF(200, 260)), screenFor(QPointF(420, 270)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
+    QVERIFY(Doc::find(ed->doc(), lower));
+    QVERIFY(Doc::find(ed->doc(), upper));
+    // Subtract takes the *upper* region out of the lower one whichever end the
+    // drag started at, so what is left is the part of the lower rectangle that
+    // the upper one does not cover.
+    const int cut = ed->selection().value(0);
+    QVERIFY(cut);
+    const QRectF left = Doc::worldBounds(ed->doc(), cut);
+    QVERIFY2(qAbs(left.left() - 160) < tol(2) && left.right() < 345,
+             qPrintable(QStringLiteral("Subtract left %1,%2 %3×%4")
+                                .arg(left.x()).arg(left.y()).arg(left.width())
+                                .arg(left.height())));
+    // #3 Bottom-most: the result wears the lower operand's fill and not the
+    // upper one's, which is what Topmost would have given it.
+    QCOMPARE(Doc::find(ed->doc(), cut)->fill.colour.rgb(), low.rgb());
+
+    // #1's note: Alt inverts the mode while it is held, so the same drag under
+    // Alt is an Add. On a fresh pair rather than on the three objects above —
+    // the gesture welds whatever is under the press, and the subtract left a
+    // third object lying over the first one.
+    ed->reset(Doc::Document::blank()); // not ShellTest::reset: the row's settings have to survive
+    canvas->fitPage();
+    drawARectangle(QRectF(160, 200, 180, 140));
+    drawARectangle(QRectF(260, 240, 180, 60));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    QCOMPARE(canvas->shapeBuilderOptions().mode, ShapeBuild::Mode::Subtract);
+    drag(canvas, screenFor(QPointF(200, 260)), screenFor(QPointF(420, 270)),
+         Qt::AltModifier);
+    // Keep originals is still on, so the Add is a third object covering both.
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 3);
+    const QRectF united = Doc::worldBounds(ed->doc(), ed->selection().value(0));
+    QVERIFY2(qAbs(united.left() - 160) < tol(2) && qAbs(united.right() - 440) < tol(2),
+             qPrintable(QStringLiteral("Alt-Add came out %1..%2 horizontally")
+                                .arg(united.left()).arg(united.right())));
+
+    // #6 and #7, the two swatches. Both are the *defaults* a result taking
+    // "Current defaults" will wear, which is the division the Flood row's own
+    // Fill swatch draws — so they are on the row and go to the canvas, not to
+    // the selection.
+    for (const char *label : {"Line Colour", "Fill"}) {
+        auto *swatch = qobject_cast<QAbstractButton *>(bar->control(QLatin1String(label)));
+        QVERIFY2(swatch, label);
+    }
+
+    // #8 Release: a built shape back into one object per region. Built here
+    // with Result on Separate deliberately *off*, so there is a single node
+    // holding two regions for Release to take apart.
+    reset();
+    ShapeBuild::Options single;
+    canvas->setShapeBuilderOptions(single);
+    const int a = drawARectangle(QRectF(160, 200, 120, 100));
+    const int z = drawARectangle(QRectF(400, 200, 120, 100));
+    QVERIFY(a && z);
+    m_w->selectTool(QStringLiteral("shape-builder"));
+    // The two do not touch, so Add leaves one node holding two regions.
+    drag(canvas, screenFor(QPointF(200, 240)), screenFor(QPointF(440, 240)));
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    const int both = ed->selection().value(0);
+    QCOMPARE(ShapeBuild::regions(Doc::find(ed->doc(), both)->path()).size(), 2);
+
+    auto *release = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Release")));
+    QVERIFY(release);
+    release->click();
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Release")), qPrintable(m_w->hintText()));
+    // And it is one undo entry, like every other operation here.
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
 }
 
 void ShellTest::aGradientFillRendersAsARampOnTheCanvas()
