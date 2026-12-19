@@ -33,8 +33,15 @@
  * agree through P6 and diverge after it**: chapter I (Animation) is tagged
  * `P7` in the doc and is the board's **P8** card, and the doc's `P8` lines —
  * chapter J's "full", chapter K, and chapter A's keyboard line — are the
- * board's **P9** card. The board's P7 (dimensions and connectors) owns no
- * checkbox at all; it lives in chapter B's tool table, which has no boxes.
+ * board's **P9** card. The board's P7 (dimensions and connectors) is not the
+ * doc's `P7` either — it owns the `P7` boxes under chapter B's tool table,
+ * which JAN-134 opened out of two of that table's rows. (This said P7 owned no
+ * checkbox at all and chapter B had none, which was true until JAN-134.)
+ *
+ * Chapter B is also the one chapter whose boxes split across two cards by
+ * their own tags — its `P7` boxes are the board's P7, and its `P2` box, Shape
+ * Builder, is the board's P2 — because the chapter is a tool census with no
+ * tag of its own, so each row carries the phase it was always listed under.
  *
  * So this file does not trust the doc's numbers to name a card. `CARDS` below
  * maps each card to the (chapter, tag) pairs it owns, and every pair is taken
@@ -81,7 +88,15 @@ const CARDS = [
      *  but JAN-799's Shape Builder box tagged itself `P2` there — the tool is
      *  this card's boolean-path work, sitting in the chapter that lists tools.
      *  Without this pair that box belongs to no card and `--check` fails before
-     *  it can compare a single pin. */
+     *  it can compare a single pin.
+     *
+     *  Three records agree the box is this card's rather than P7's, which is
+     *  why the fix was to add the pair and not to retag the box: the `P2` on
+     *  the box matches the `| Shape Builder | P2 |` row it was opened out of
+     *  (docs/FEATURE-PARITY.md:106), JAN-799 copied that tag across the way
+     *  JAN-134 copied `P7` across, and JAN-129's own scope already names Shape
+     *  Builder among its tools. Retagging it `P7` instead would have put a
+     *  region-boolean tool on the technical-drawing card. JAN-832. */
     owns: [
       { chapter: 'C', tag: 'P2' },
       { chapter: 'B', tag: 'P2' },
