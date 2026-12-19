@@ -1254,7 +1254,7 @@ bool CharFmt::operator==(const CharFmt &o) const
 {
     return family == o.family && qFuzzyCompare(size + 1, o.size + 1) && bold == o.bold
             && italic == o.italic && underline == o.underline && script == o.script
-            && qFuzzyCompare(tracking + 1, o.tracking + 1);
+            && qFuzzyCompare(tracking + 1, o.tracking + 1) && features == o.features;
 }
 
 bool ParaFmt::operator==(const ParaFmt &o) const

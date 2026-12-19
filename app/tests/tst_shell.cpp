@@ -64,6 +64,7 @@
 #include "doc/Textures.h"
 #include "doc/Styles.h"
 #include "doc/Measure.h"
+#include "doc/OpenType.h"
 #include "doc/TextLayout.h"
 #include "doc/Trace.h"
 #include "io/AnimExport.h"
@@ -423,6 +424,7 @@ private slots:
     void textRidesAPresetPathFromTheRow();
     void textComesBackOffItsPathAndStaysOff();
     void theCharacterDialogAndEditTextWindowAreWired();
+    void theOpenTypeMenuOffersWhatTheFontActuallyHas();
     void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
     void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
     void everyControlOnTheDimensionAndConnectorRowsIsWired();
@@ -6781,8 +6783,12 @@ void ShellTest::theCharacterDialogAndEditTextWindowAreWired()
     for (const QString &claimed : m_w->contextToolbar()->claimedLabels())
         inert.removeAll(claimed);
     inert.sort();
-    QStringList want = {QStringLiteral("OpenType features"),
-                        QStringLiteral("Wrap around objects")};
+    // OpenType features came off this list in JAN-780 — see
+    // theOpenTypeMenuOffersWhatTheFontActuallyHas. Wrap around objects stays:
+    // it has no occurrence in the DrawPlus X8 guide at all (text wrap belongs
+    // to a publication, not a drawing), so it is a PagePlus control that §9
+    // should not have asked this application for.
+    QStringList want = {QStringLiteral("Wrap around objects")};
     want.sort();
     QVERIFY2(inert == want,
              qPrintable(QStringLiteral("the text rows' inert controls are [%1], expected [%2]")
@@ -6881,6 +6887,135 @@ void ShellTest::theCharacterDialogAndEditTextWindowAreWired()
     QCOMPARE(int(TextLayout::paraFormatAt(body(), 0).align), int(Doc::ParaFmt::Centre));
 
     declineDialogs();
+}
+
+void ShellTest::theOpenTypeMenuOffersWhatTheFontActuallyHas()
+{
+    // §7.28 #7, ported from PAGEdesigner's
+    // tst_window::theOpenTypeMenuOffersWhatTheFontActuallyHas (JAN-780). The
+    // control was specified, present and connected to nothing; now it lists the
+    // features the **font under the caret** actually does something with, and
+    // ticking one changes the drawing.
+    reset();
+    m_w->selectTool(QStringLiteral("artistic-text"));
+    qApp->processEvents();
+    ContextBar *bar = m_w->contextToolbar();
+
+    // The split's arrow menu, reached the way the row's own wiring reaches it.
+    QAction *first = bar->action(QStringLiteral("OpenType features"), QString());
+    QVERIFY2(first, "§7.28 #7 must have an arrow menu to fill");
+    auto *menu = qobject_cast<QMenu *>(first->parent());
+    QVERIFY(menu);
+
+    // With nothing drawn yet the menu is about the style the next text object
+    // will take — the same answer Bold and Size next door give with nothing
+    // selected — and it is never *empty*, which is the promise that separates a
+    // live control from one that looks broken.
+    Q_EMIT menu->aboutToShow();
+    QVERIFY2(!menu->actions().isEmpty(), "an empty submenu is the one thing this must not be");
+
+    // A face that offers something. Which faces are installed is not this
+    // test's business, so it looks for one among the bundled families.
+    QString family;
+    QString tag;
+    for (const QString &candidate : Fonts::bundledFamilies()) {
+        const QStringList offered = OpenType::offered(QFont(candidate));
+        if (offered.isEmpty())
+            continue;
+        family = candidate;
+        tag = offered.first();
+        break;
+    }
+    QVERIFY2(!family.isEmpty(), "no bundled face offers an OpenType feature this table knows");
+    const OpenType::Feature *feature = OpenType::feature(tag);
+    QVERIFY(feature);
+
+    // Text in that face, set to the sample string the detection proved that
+    // feature changes — so "the font offers it" and "the drawing shows it"
+    // become the same claim rather than two hopeful ones.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, screenFor(QPointF(80, 160)).toPoint());
+    QTest::keyClicks(m_w->canvas(), feature->sample);
+    qApp->processEvents();
+    const int id = firstText(m_w->editor()->doc());
+    QVERIFY(id);
+    auto *fontBox = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Font")));
+    QVERIFY(fontBox);
+    fontBox->setCurrentText(family);
+    qApp->processEvents();
+    const auto fmtOf = [this, id] {
+        return TextLayout::formatAt(Doc::find(m_w->editor()->doc(), id)->text, 0);
+    };
+    QCOMPARE(fmtOf().family, family);
+
+    // The menu now answers for that face.
+    Q_EMIT menu->aboutToShow();
+    QAction *item = nullptr;
+    for (QAction *a : menu->actions()) {
+        // Every item is a feature this font offers, and nothing else: the list
+        // is enumerated from the font, not from a fixed table of names.
+        QVERIFY2(a->objectName().startsWith(QStringLiteral("opentype:")),
+                 qPrintable(a->text()));
+        QVERIFY2(OpenType::offered(TextLayout::shapingFont(fmtOf()))
+                         .contains(a->objectName().mid(9)),
+                 qPrintable(a->objectName()));
+        if (a->objectName() == QStringLiteral("opentype:%1").arg(tag))
+            item = a;
+    }
+    QVERIFY2(item, qPrintable(QStringLiteral("no menu item for %1").arg(tag)));
+    QVERIFY(item->isCheckable());
+    QVERIFY(item->isEnabled());
+    // The preview, and JAN-728's rule about where a hint is readable from: the
+    // sample on both the tooltip and the status tip, and a menu that shows the
+    // first of those rather than swallowing it.
+    QVERIFY(item->statusTip().contains(feature->sample));
+    QVERIFY(item->toolTip().contains(feature->sample));
+    QVERIFY2(menu->toolTipsVisible(), "a hint in a menu that will not show one is not a hint");
+
+    // Ticking it writes the feature onto the run, as one named undo entry.
+    const bool was = item->isChecked();
+    QCOMPARE(was, fmtOf().features.contains(tag));
+    const QPainterPath before =
+            TextLayout::outline(*Doc::find(m_w->editor()->doc(), id), &m_w->editor()->doc());
+    m_w->editor()->undoStack()->clear();
+    item->setChecked(!was);
+    Q_EMIT item->triggered(!was);
+    qApp->processEvents();
+
+    QCOMPARE(fmtOf().features.contains(tag), !was);
+    QCOMPARE(m_w->editor()->undoStack()->count(), 1);
+    QVERIFY(!m_w->editor()->undoStack()->undoText().isEmpty());
+    QVERIFY2(m_w->hintText().contains(feature->name, Qt::CaseInsensitive),
+             qPrintable(m_w->hintText()));
+
+    // And the glyphs are different ones. This is the assertion the whole card
+    // is for: the feature reaches the shaping font, so the layout *measures*
+    // with it and the outline every export and conversion goes through changes
+    // with it too.
+    const QPainterPath after =
+            TextLayout::outline(*Doc::find(m_w->editor()->doc(), id), &m_w->editor()->doc());
+    QVERIFY2(before != after,
+             qPrintable(QStringLiteral("%1 on %2 changed nothing in the drawing")
+                                .arg(tag, family)));
+    // Open for the frame. popup() shows the menu and returns — unlike the tool
+    // flyout's exec(), which is why this needs none of that case's machinery.
+    menu->popup(m_w->mapToGlobal(QPoint(220, 120)));
+    qApp->processEvents();
+    shot(m_w, QStringLiteral("jan780-opentype-features"), menu);
+    menu->close();
+    qApp->processEvents();
+
+    // Through the file and back: the tags are a run property like any other.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("opentype.jai"));
+    QVERIFY(m_w->saveTo(path));
+    m_w->editor()->reset(Doc::Document::blank());
+    QVERIFY(m_w->openFile(path));
+    const int reopened = firstText(m_w->editor()->doc());
+    QVERIFY(reopened);
+    QCOMPARE(TextLayout::formatAt(Doc::find(m_w->editor()->doc(), reopened)->text, 0)
+                     .features.contains(tag),
+             !was);
 }
 
 void ShellTest::theFrameRowsColumnsAndInsetReachTheFrame()

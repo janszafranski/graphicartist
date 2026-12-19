@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Effects.h"
+#include "OpenType.h"
 #include "Warp.h"
 #include "geom/Geom.h"
 
@@ -549,6 +550,12 @@ struct CharFmt
 
     /** §7.28 #9, in thousandths of an em so the value survives a size change. */
     qreal tracking = 0;
+
+    /** §7.28 #7 — the OpenType features this run asks the font for, as
+     *  four-character tags. Starts as the set a font applies unasked
+     *  (`OpenType::byDefault()`), so dropping a tag from it is how "no
+     *  ligatures here" is said; see doc/OpenType.h. */
+    QStringList features = OpenType::byDefault();
 
     bool operator==(const CharFmt &o) const;
     bool operator!=(const CharFmt &o) const { return !(*this == o); }

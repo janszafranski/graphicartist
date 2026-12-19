@@ -510,6 +510,12 @@ QJsonObject charFmtJson(const CharFmt &f)
         o.insert(QStringLiteral("script"), scriptName(f.script));
     if (!qFuzzyIsNull(f.tracking))
         o.insert(QStringLiteral("tracking"), f.tracking);
+    // §7.28 #7. Written only when the run asks for something other than what a
+    // font does unasked — so the common case costs no bytes, and a file from
+    // before this existed reads back as that same default rather than as "no
+    // features at all", which would turn every ligature off on reopening.
+    if (f.features != OpenType::byDefault())
+        o.insert(QStringLiteral("features"), QJsonArray::fromStringList(f.features));
     return o;
 }
 
@@ -523,6 +529,19 @@ CharFmt charFmtFrom(const QJsonObject &o)
     underlineFromName(o.value(QStringLiteral("underline")).toString(), &f.underline);
     scriptFromName(o.value(QStringLiteral("script")).toString(), &f.script);
     f.tracking = o.value(QStringLiteral("tracking")).toDouble(0);
+    if (o.contains(QStringLiteral("features"))) {
+        // Only tags this build knows, and in the table's order: a list written
+        // by a later version comes back as the features this one can actually
+        // ask a font for, rather than as tags nothing would ever apply.
+        QStringList asked;
+        for (const QJsonValue &v : o.value(QStringLiteral("features")).toArray())
+            asked << v.toString();
+        f.features.clear();
+        for (const OpenType::Feature &one : OpenType::features()) {
+            if (asked.contains(one.tag))
+                f.features << one.tag;
+        }
+    }
     return f;
 }
 

@@ -181,6 +181,7 @@ set(APP_SOURCES
     src/doc/Curve.h src/doc/Curve.cpp
     src/doc/Raster.h src/doc/Raster.cpp
     src/doc/Trace.h src/doc/Trace.cpp
+    src/doc/OpenType.h src/doc/OpenType.cpp
     src/doc/TextLayout.h src/doc/TextLayout.cpp
     src/doc/Shapes.h src/doc/Shapes.cpp
     src/doc/Measure.h src/doc/Measure.cpp
