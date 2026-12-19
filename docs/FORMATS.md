@@ -1335,13 +1335,52 @@ file should not decide that the next person to open it is editing masters.
 ### 14.7 What §E still does not do
 
 - **Paste Special** — only plain Paste, Paste in Place and Paste Format exist.
-- **Page Manager**, the bulk insert/delete dialog. The Pages panel's button says
-  so rather than looking as if it works.
 - **Layer Properties** is a rename. Paper texture has nothing behind it.
 - **Reordering by drag** in the Layers and Pages panels. The layer panel's menu
   has Move Up/Down; pages move from `Insert ▸ Page` and the panel menu.
 - **Scale effects**, because there are no effects yet.
 - A master is assigned per page, and there is no per-layer master.
+
+### 14.8 Page Manager
+
+The Pages panel's `Page Manager…` is the **many-at-once** dialog and nothing
+else. Adding, duplicating and deleting one page are the panel's own three
+buttons; the guide gives this dialog its own two jobs and names one of the tabs
+out loud: "you can also add one or more pages before or after a currently
+selected page; you can also copy objects from a chosen page", and "on Page
+Manager's Delete Page tab, specify the number of pages to delete and the page
+after which pages should be deleted."
+
+So: two tabs of three controls each, and the dialog **answers with a plan rather
+than editing the document** — the same arrangement GridSpacingDialog and
+DrawingScaleDialog have, so Cancel leaves nothing behind.
+
+`Editor::insertPages` and `Editor::deletePages` are the two operations, and each
+is **one undo entry for the whole run**. That is the point of having them at all:
+calling `addPage` nine times would put nine entries on the stack, so undoing a
+mistyped "insert 9" would be nine presses.
+
+Three rules they hold that the single-page commands also hold, in one place
+rather than two:
+
+- **A drawing keeps at least one page.** A delete asking for more pages than
+  there are takes what it can and the dialog's readout says how many that is,
+  rather than the request being refused.
+- **They work on `activeList()`**, so Page Manager manages master pages when the
+  panel is showing masters, with no second code path.
+- **A new page inherits the size, margins and master of the page it is inserted
+  beside**, which is what `addPage` already does from the active page.
+
+`copyFrom` runs the same id reassignment `duplicatePage` does — fresh node and
+layer ids, then text chains relinked across the copy — because two pages holding
+objects with the same ids is a document no part of this application can reason
+about.
+
+The guide's delete control, read literally, cannot reach page 1: it names "the
+page after which pages should be deleted" and the first page has nothing before
+it. The picker therefore begins with **the start of the drawing**, which is the
+same sentence with an empty left-hand side, and is the difference between the
+tab being able to delete the first three pages and not.
 
 ## 15. Text
 
@@ -1725,13 +1764,46 @@ rather than clamped — clamping would smear the edge row across the dab and loo
 like a bug. `Picture::digest()` includes the dabs, so two copies of one
 photograph that differ only in their retouch do not share a cache entry.
 
+**Red-eye and Spot-repair are the same bargain.** g. 121's retouching is exactly
+three tools — "Red-eye tool, to remove red eye from a human subject;
+Spot-repair tool, to remove blemishes from human skin and material surfaces;
+Clone Selection Tool, to erase objects from a photo or to repair damage like
+scratches, marks and tears" — and all three are now in, as `Doc::RetouchDab`
+replayed by `Raster::applyRetouch` immediately after the clone dabs. A retouch
+dab is a *kind*, a point, a radius and a strength; nothing else about either tool
+is stored, because nothing else about either tool is an instruction.
+
+- **Red-eye only touches pixels that are actually red.** Inside the disc it asks
+  whether red dominates both other channels by a margin, and only then pulls the
+  red channel down to the green/blue average. The test is what makes the tool
+  usable at all: a brush that desaturated everything it touched would take the
+  eyelashes and the skin with the pupil, so the radius can be sloppy — which is
+  how a one-click retouch tool has to behave. A dab that finds no red leaves the
+  photograph alone, and says so in the footer rather than looking as if it
+  worked.
+- **Spot-repair fills from the ring around the dab.** The mean colour of the
+  annulus just outside the radius is blended into the interior with the same
+  soft edge the clone dab has. That is the honest description of what the tool
+  does to a blemish — it *removes* local detail and replaces it with the skin or
+  the surface around it — and it is why there is no source to pick: the "from"
+  of a spot repair is the neighbourhood, which is the whole difference between
+  it and the clone brush.
+- **These two sample the running image, where a clone dab samples the
+  snapshot**, and the difference is deliberate rather than an inconsistency. A
+  clone dab's source can lie inside what earlier dabs already painted, so
+  sampling the running result would make the stored list order-dependent in a
+  way the file cannot express. A spot repair's source is the ring *outside* the
+  disc it is about to fill, so two overlapping dabs chain the way a person
+  dragging across a blemish expects, and a red-eye dab reads only the pixel it
+  is recolouring.
+
 ### 16.6 Caching, and what is derived
 
 Three things are **derived, not stored**, for the same reason node types and
 text overflow are (§12.1, §15.1): state that is computed cannot go stale.
 
-- the processed pixels — source, clone dabs, mask, crop, feather and the
-  enabled filters, in that order;
+- the processed pixels — source, clone dabs, retouch dabs, mask, crop, feather
+  and the enabled filters, in that order;
 - the natural size, from `pixelSize` and `dpi`;
 - a picture's hit-test outline, which is just its frame.
 
@@ -1754,7 +1826,11 @@ unmasked, unfiltered, unretouched picture writes three keys. Clone dabs are
 written as **flat arrays of six numbers**, not an object each: a clone stroke is
 hundreds of dabs, and an object per dab would be most of the file for a feature
 that is a list of points. A dab that does not read as six numbers is dropped
-rather than guessed at.
+rather than guessed at. Retouch dabs are the same shape with a name in front —
+`["red-eye", x, y, radius, strength]` — because which of the two tools laid a
+dab down is the one thing about it that is not a number, and a dab whose name is
+neither of the two is dropped for the reason a six-number dab that is five
+numbers is.
 
 **SVG out.** A picture becomes an `<image>` carrying the **processed** pixels
 as a data URI, not the source. SVG has no way to express our filter stack, and
@@ -1776,11 +1852,6 @@ moment you zoom to 200%.
 
 ### 16.9 What §G still does not do
 
-- **Red-eye and Spot Repair**, the other two retouch tools of g. 121. They are
-  listed in the studio's tool column and inert, and the studio's footer says
-  so when one of them is picked rather than leaving it to be discovered. The
-  clone brush is in (§16.5), and the mechanism it uses — a list of dabs stored
-  over the source — is what either of those would be built on.
 - **Per-layer and per-page picture resolution** on export — everything exports
   at the document's own scale.
 
@@ -5928,3 +5999,148 @@ each, named for the command. A pass through the Palette Manager is **one**
 entry however many rows it moved, like the Style Manager's, and OK on an
 untouched dialog is no entry at all — an undo that undoes nothing is a press of
 Ctrl+Z that appears to do nothing.
+
+---
+
+## 41. Replications
+
+UI-SPEC §7.23's Replicate tool (g. 71–72), which the guide lists among X8's own
+new features: "the new **Replicate Tool** creates copies of selected objects
+directly on the page in repeating columns and rows, with controllable
+inter-object spacing. At any time, return to the replicated objects to add or
+remove copies."
+
+That last sentence is the whole specification. A feature that stamped out copies
+and forgot would satisfy the first sentence and none of the second, so this is
+**§27's shape with different arithmetic** rather than a third pattern: a group
+carrying a record, copies generated on the way to the screen, and one command
+that bakes. Everything §27.4 says about a blend's steps is true word for word of
+a replication's copies, and the places that had to learn about them are the same
+five places — the renderer, hit-testing, bounds, the two vector writers.
+
+### 41.1 The lattice
+
+A replication is a **group holding exactly the one object being repeated**,
+carrying a `Doc::Replicate`. One child and not several because the guide asks for
+it twice: "remember to size the object to be replicated", and, for the spacing
+mode, "ensure that the replicated objects are selected and grouped". Several
+objects are grouped first and the group is what repeats — one rule instead of
+two, and it makes the *cell* a box a person can see.
+
+The cell is the original's own box inside the group, and the **pitch** is the
+cell plus the spacing:
+
+```
+pitchX = cell.width()  + hSpacing
+pitchY = cell.height() + vSpacing
+offset(c, r) = rotate(angle) · (c · pitchX, r · pitchY)
+```
+
+Three decisions are in those three lines.
+
+- **The spacing is the gap between neighbours, not the pitch.** "Controllable
+  inter-object spacing" is the guide's own phrase, and it is why §7.23's default
+  of 0 abuts the copies edge to edge instead of stacking every copy on the
+  original. The pitch has to carry the cell for that to be true.
+- **The angle turns the lattice and not the copies.** The tool has one direction
+  control — "rotate the boundary box to set the direction in which duplicates of
+  your selection will be made" — and g. 71's flag is a grid of *upright* stars.
+  Turning each copy as well would be §7.24's Clone Selection tool, which has its
+  own Rotate per copy and is a different feature on the same flyout.
+- **Cell (0,0) is the original.** It is a real child with a real id, so
+  `replicateCopies` generates `columns × rows − 1` nodes and `columns = rows = 1`
+  generates none. A replication of one object is still a replication — that is
+  what makes the first drag of the boundary box an edit rather than a creation.
+
+### 41.2 Bounds are computed, not generated
+
+This is the one place a replication cannot copy §27. `Node::localBounds()` is
+asked on every hit-test, every marquee and every paint, a blend has at most 200
+steps, and §7.23 allows **200 columns by 200 rows**. Generating 40 000 nodes to
+measure a rectangle would make bounds the most expensive call in the
+application.
+
+It does not have to. Every copy is one box translated by a lattice offset, and
+every offset is a convex combination of the four *corner* cells' offsets — so
+the union of the cell box over the four corners contains the union over all of
+them, **exactly** and not approximately. `Doc::replicateBox` is four rectangles
+whatever the counts are, and it is declared in `Doc.h` beside `blendSteps` so
+the scene graph can ask for it without knowing how a lattice is laid out.
+
+The generated copies themselves are still `columns × rows − 1` nodes per paint,
+and a 200×200 replication is genuinely slow to draw. That is the instruction the
+person typed; the limit is the spec's and is not quietly tightened here.
+
+### 41.3 The two modes are one gesture
+
+g. 72 is explicit that one replication is dragged in both modes — "on the object
+toolbar of the replicated objects, select Spacing", then "drag one of the
+group's bounding box corner handles". So the mode is **tool state and not
+document state**: it lives on the canvas, it starts in Replicate ("when you
+select the Replicate tool, it is always started in Replicate mode"), and it is
+not written to the file.
+
+Both modes read the same dragged box, measured from the original's own top-left
+corner and turned back by −angle into the lattice's frame. The two readings are
+one equation solved for different unknowns, which is what stops a drag in one
+mode disagreeing with a drag in the other about where the last copy's far edge
+is:
+
+```
+boundary = count · cell + (count − 1) · spacing
+  Replicate mode:  count   = floor((boundary − cell) / pitch) + 1
+  Spacing mode:    spacing = (boundary − count · cell) / (count − 1)
+```
+
+`floor` and not `round`, because the guide's handle drag is "making the boundary
+area smaller to reduce the amount of replicated objects" — a copy appears when
+there is room for the whole of it and not before, and a boundary dragged back
+onto the original leaves exactly the original.
+
+The `floor` is taken with a tolerance of **a hundredth of the pitch**, so that a
+boundary of exactly *n* pitches answers *n* and not *n−1*. Without it that case
+turns on whether `(boundary − cell) / pitch` lands a hair above or below an
+integer, which for a lattice laid out by repeated addition is not something a
+caller can predict. A hundredth of the pitch is well under anything a hand can
+aim at, so it settles the exact-multiple case without moving where a copy
+appears.
+
+What the tolerance does **not** do is make a dragged boundary exact. The
+boundary comes from a pointer, so it goes out to an integer screen pixel and
+comes back through the zoom a fraction off — and so does the cell, when the
+original was itself drawn with a tool. Aiming at a cell edge can still land
+either side of it. That is a property of the drag and not of this arithmetic,
+which is why the shell's own case for the tool drags to the middle of the band
+it means rather than to its edge.
+
+### 41.4 Release, and what Group result means
+
+`Release` (§7.23 #8) is the only command that makes artwork. The copies take
+real ids, stop being locked, and **§7.23 #7's Group result decides where they
+land**: on, they stay in the group the replication was, which is what Release
+does to a blend and for the same reason; off, they are scattered into the layer
+carrying the group's own transform, exactly as Ungroup scatters children.
+
+That toggle is read by Release and by nothing else, and the reason is worth
+stating: until Release there is nothing to group or not group, because the
+original is already inside a group and the copies do not exist. A reading in
+which it governed the live replication would have had to mean "ungroup the
+thing that is holding the artwork together", which is not a state this can be
+in.
+
+`Ungroup` on §9's bar is the guide's other way out — "to delete individual
+replicated objects: select the replicated group, on the object toolbar select
+Ungroup" — and it is the ordinary Ungroup, which drops the replication with the
+group and leaves the original loose.
+
+### 41.5 The file
+
+`replicate` is written only on a group that is one, so every ordinary group and
+every blend writes exactly the bytes it wrote before this section and an older
+file reads unchanged. The keys are `columns`, `rows`, `hSpacing`, `vSpacing`,
+`angle` and `group`. Each is clamped on the way in to the range §7.23 states, so
+a file claiming 5 000 columns opens as 200 rather than as a hang.
+
+A `replicate` on a group that does not hold exactly one object opens as an
+ordinary group and says so in the warnings. `Node::isReplicate()` is that check
+in one place, so nothing downstream repeats it.

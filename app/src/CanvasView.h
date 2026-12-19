@@ -193,6 +193,11 @@ public:
      *  the same reason `onHint` is one — the test sets it to count the asks. */
     std::function<void()> onExportOverlay;
 
+    /** §7.23 #1's Mode, changed from the object bar rather than from the row:
+     *  the two rows that show it have to follow, and the canvas does not know
+     *  where they are. Same arrangement as onExportOverlay above. */
+    std::function<void()> onReplicateModeChanged;
+
     /** Where a guide dragged to @a docPt should actually land, on its own axis
      *  only — a vertical guide has no y to catch on. One definition, because
      *  the window asks it for a guide coming off a ruler and the canvas asks
@@ -496,6 +501,21 @@ public:
     void setShapeBuilderOptions(const ShapeBuild::Options &o) { m_shapeBuild = o; }
     ShapeBuild::Options shapeBuilderOptions() const { return m_shapeBuild; }
 
+    // ----------------------------------------------------- the replicate ---
+
+    /** §7.23's settings, as the Replicate tool's defaults, on exactly the
+     *  division `setBlendSettings` above describes. */
+    void setReplicateSettings(const Doc::Replicate &r) { m_replicate = r; }
+    Doc::Replicate replicateSettings() const { return m_replicate; }
+
+    /** §7.23 #1's Mode, which is tool state and not document state: g. 72 is
+     *  explicit that one replication is dragged in both modes, so the mode
+     *  cannot live on the group. True is Spacing, false is Replicate — and it
+     *  starts false, because "when you select the Replicate tool, it is always
+     *  started in Replicate mode". */
+    void setReplicateSpacingMode(bool on) { m_replicateSpacing = on; }
+    bool replicateSpacingMode() const { return m_replicateSpacing; }
+
     // ---------------------------------------------------- node operations ---
     // The Node tool's context toolbar (§7.2) and the tests drive these. They
     // all act on the selected nodes of the first selected path, and they all go
@@ -576,7 +596,8 @@ protected:
 private:
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
-        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector, ShapeBuilder
+        Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector,
+        ShapeBuilder, Replicate
     };
     enum class Drag {
         None,
@@ -625,7 +646,12 @@ private:
         /** §7.26: from the connection point under the press to the one under
          *  the release. Structurally §7.21's BlendTo, and deliberately so —
          *  "drag from one object to another" is one gesture with two readings. */
-        ConnectorTo
+        ConnectorTo,
+        /** §7.23: g. 71 step 4's "drag a corner handle on the boundary box".
+         *  The box runs from the replicated object's top-left corner to the
+         *  pointer, and which of the two things it means — how many copies, or
+         *  how far apart — is the tool's mode and not the gesture. */
+        ReplicateBoundary
     };
 
 
@@ -798,6 +824,11 @@ private:
     Doc::Blend m_blend;      // the Blend tool's defaults; see setBlendSettings
     Flood::Options m_flood;  // the Flood tool's settings; see setFloodOptions
     int m_blendFrom = 0;     // the object a blend drag started on
+    // §7.23. The settings are the next replication's; the mode is the tool's
+    // and belongs to neither (see setReplicateSpacingMode).
+    Doc::Replicate m_replicate;
+    bool m_replicateSpacing = false;
+    int m_replicateOn = 0;   // the object or group a boundary drag is reshaping
 
     // §7.12. Two fields, for the same reason the blend has two: the settings
     // outlive the gesture, the object the press landed on does not.

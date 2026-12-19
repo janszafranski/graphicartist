@@ -160,6 +160,7 @@ set(APP_SOURCES
     src/RoughenDialog.h src/RoughenDialog.cpp
     src/DrawingScaleDialog.h src/DrawingScaleDialog.cpp
     src/GridSpacingDialog.h src/GridSpacingDialog.cpp
+    src/PageManagerDialog.h src/PageManagerDialog.cpp
     src/ShortcutsDialog.h src/ShortcutsDialog.cpp
     src/PrintUi.h src/PrintUi.cpp
     src/PrefsDialog.h src/PrefsDialog.cpp
@@ -170,6 +171,7 @@ set(APP_SOURCES
     src/doc/Doc.h src/doc/Doc.cpp
     src/doc/Anim.h src/doc/Anim.cpp
     src/doc/Blend.h src/doc/Blend.cpp
+    src/doc/Replicate.h src/doc/Replicate.cpp
     src/doc/Warp.h src/doc/Warp.cpp
     src/doc/Styles.h src/doc/Styles.cpp
     src/doc/Stencils.h src/doc/Stencils.cpp

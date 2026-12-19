@@ -19,6 +19,7 @@
 #include "doc/Gallery.h"
 #include "doc/Measure.h"
 #include "doc/Pressure.h"
+#include "doc/Replicate.h"
 #include "doc/Stencils.h"
 #include "doc/Styles.h"
 #include "doc/Raster.h"
@@ -461,6 +462,7 @@ private slots:
     void theCutoutMaskKeepsWhatTheKeepBrushTouched();
     void theCutoutFeatherTurnsTheMaskEdgeIntoARamp();
     void theCloneBrushCopiesPixelsAndIsStoredAsDabs();
+    void redEyeAndSpotRepairAreStoredAsDabsAndTouchOnlyWhatTheyShould();
     void picturesRoundTripThroughJaiWithTheirAssets();
     void anEmbeddedPictureIsStoredOnceHoweverOftenItIsPlaced();
     void picturesRoundTripThroughSvgAsImages();
@@ -494,6 +496,8 @@ private slots:
 
     // ------------------------------------------------------- blends (§H) ---
     void aBlendStoresTwoObjectsAndGeneratesTheRest();
+    void aReplicationGeneratesItsCopiesAndReleaseBakesThem();
+    void theReplicateBoundaryReadsAsCountsOrAsSpacing();
     void blendStepsRunBetweenTheTwoObjects();
     void theTwoProfilesDriveDifferentThings();
     void differentShapesMorphTheirOutlines();
@@ -5576,6 +5580,121 @@ void EngineTest::theCloneBrushCopiesPixelsAndIsStoredAsDabs()
              "a picture with no dabs wrote a clone field");
 }
 
+void EngineTest::redEyeAndSpotRepairAreStoredAsDabsAndTouchOnlyWhatTheyShould()
+{
+    // g. 121's other two retouch tools. Each stands on one claim and it is the
+    // claim that is measured here rather than "the pixels changed": red-eye
+    // touches *only what is red*, and spot-repair fills from the ring around
+    // itself, which is why it has no source to pick.
+    QImage src(80, 40, QImage::Format_ARGB32);
+    src.fill(QColor(0xd8, 0xb0, 0x98)); // skin
+    {
+        QPainter p(&src);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xe8, 0x20, 0x18)); // a red pupil on the left
+        p.drawEllipse(QRectF(10, 10, 12, 12));
+        p.setBrush(QColor(0x7a, 0x4a, 0x3a)); // a brown blemish on the right
+        p.drawEllipse(QRectF(54, 14, 10, 10));
+    }
+
+    Doc::RetouchDab eye;
+    eye.kind = Doc::RetouchDab::RedEye;
+    eye.at = QPointF(16, 16);
+    eye.radius = 10; // deliberately larger than the pupil — see below
+    QImage out = src;
+    Raster::applyRetouch(&out, {eye});
+    QVERIFY2(QColor(out.pixel(16, 16)).red() < 120,
+             qPrintable(QStringLiteral("the pupil is still red: %1")
+                                .arg(QColor(out.pixel(16, 16)).name())));
+    // It comes out dark *grey*, not flat black: the target is the average of
+    // the two channels that were not the problem, so the other two are left
+    // exactly as they were and a highlight on the pupil stays a highlight.
+    QCOMPARE(QColor(out.pixel(16, 16)).green(), QColor(src.pixel(16, 16)).green());
+    QCOMPARE(QColor(out.pixel(16, 16)).blue(), QColor(src.pixel(16, 16)).blue());
+    // And this is the whole usability of the tool: the dab's radius covers skin
+    // as well as pupil, and the skin is untouched, because red has to
+    // *dominate* before anything happens. A brush that desaturated what it
+    // covered would take the eyelashes with the pupil.
+    QCOMPARE(out.pixel(16, 24), src.pixel(16, 24));
+    QCOMPARE(out.pixel(5, 5), src.pixel(5, 5));
+
+    // A dab that finds no red is not stored and changes nothing — the studio
+    // says so rather than leaving a no-op to be discovered.
+    QVERIFY(Raster::redEyePixels(src, eye) > 0);
+    Doc::RetouchDab nowhere = eye;
+    nowhere.at = QPointF(40, 20); // bare skin
+    QCOMPARE(Raster::redEyePixels(src, nowhere), 0);
+    QImage untouched = src;
+    Raster::applyRetouch(&untouched, {nowhere});
+    QCOMPARE(untouched, src);
+
+    Doc::RetouchDab spot;
+    spot.kind = Doc::RetouchDab::SpotRepair;
+    spot.at = QPointF(59, 19);
+    spot.radius = 7; // the blemish is 10px across, so the ring is all skin
+    QImage healed = src;
+    Raster::applyRetouch(&healed, {spot});
+    const QColor filled(healed.pixel(59, 19));
+    QVERIFY2(qAbs(filled.red() - 0xd8) < 24 && qAbs(filled.green() - 0xb0) < 24
+                     && qAbs(filled.blue() - 0x98) < 24,
+             qPrintable(QStringLiteral("the blemish was filled with %1, not with the skin "
+                                       "around it")
+                                .arg(filled.name())));
+    QCOMPARE(healed.pixel(5, 5), src.pixel(5, 5));
+
+    // Stored, not painted. The same bargain the clone dabs make, so the same
+    // two things are true: the photograph is untouched and a reopened one
+    // carries the dabs.
+    Document d = Document::blank();
+    Picture pic;
+    pic.asset = Raster::storeImage(&d, src);
+    pic.pixelSize = src.size();
+    pic.retouch = {eye, spot};
+
+    Raster::clearCache();
+    const QImage shown = Raster::processed(&d, pic, QSizeF(80, 40));
+    QVERIFY(QColor(shown.pixel(16, 16)).red() < 120);
+    Picture cleared = pic;
+    cleared.retouch.clear();
+    Raster::clearCache();
+    QCOMPARE(Raster::processed(&d, cleared, QSizeF(80, 40)).pixel(16, 16), src.pixel(16, 16));
+    // Which also means the dabs are in the digest, or the two would share a
+    // cache entry and the line above would be measuring the line before it.
+    QVERIFY(pic.digest() != cleared.digest());
+
+    Node n;
+    n.id = d.takeId();
+    n.type = NodeType::Picture;
+    n.w = 80;
+    n.h = 40;
+    n.pic = pic;
+    n.fill = Paint::none();
+    n.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children.push_back(n);
+
+    QString error;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, nullptr), qPrintable(error));
+    const Node *reopened = find(back, n.id);
+    QVERIFY(reopened);
+    QCOMPARE(reopened->pic.retouch.size(), 2);
+    QCOMPARE(reopened->pic.retouch.at(0).kind, Doc::RetouchDab::RedEye);
+    QCOMPARE(reopened->pic.retouch.at(1).kind, Doc::RetouchDab::SpotRepair);
+    QVERIFY2(reopened->pic == pic, "a reopened picture must carry the same retouch dabs");
+
+    // A picture with no retouch writes no key, so every drawing made before
+    // this section writes the bytes it wrote then.
+    Document plain = Document::blank();
+    plain.assets = d.assets;
+    Node p2 = n;
+    p2.pic = cleared;
+    plain.pages[0].layers[0].children.push_back(p2);
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain, {}), &error);
+    QVERIFY(error.isEmpty());
+    QVERIFY2(!parts.value(QStringLiteral("document.json")).contains("\"retouch\""),
+             "a picture with no retouch dabs wrote a retouch field");
+}
+
 void EngineTest::picturesRoundTripThroughJaiWithTheirAssets()
 {
     QTemporaryDir dir;
@@ -6838,6 +6957,196 @@ void EngineTest::aBlendStoresTwoObjectsAndGeneratesTheRest()
     QCOMPARE(blendNode(b)->blend.steps, 1);
     b.ed.setBlendSteps(9999);
     QCOMPARE(blendNode(b)->blend.steps, 200);
+}
+
+namespace {
+
+/** One rectangle wrapped in a replication, with its group id. Separate from the
+ *  blend helper above because the two features share a shape and not a
+ *  fixture: a blend needs two objects and a replication needs exactly one. */
+struct Replicated
+{
+    Editor ed;
+    int objectId = 0;
+    int groupId = 0;
+};
+
+void makeReplication(Replicated &r, int columns, int rows, qreal w = 100, qreal h = 50)
+{
+    Node a = rect(0, 0, w, h);
+    a.fill = Paint::solid(Qt::red);
+    a.stroke.paint = Paint::none();
+    r.objectId = r.ed.addNode(a, QStringLiteral("A"));
+    Replicate settings;
+    settings.columns = columns;
+    settings.rows = rows;
+    r.groupId = r.ed.createReplicate(r.objectId, settings);
+}
+
+const Node *replicationNode(const Replicated &r)
+{
+    return find(r.ed.doc(), r.groupId);
+}
+
+} // namespace
+
+void EngineTest::aReplicationGeneratesItsCopiesAndReleaseBakesThem()
+{
+    // §7.23 (g. 71–72). The copies are **generated and nowhere in the
+    // document**, which is the whole of the guide's own claim for this tool —
+    // "at any time, return to the replicated objects to add or remove copies".
+    // So what is asserted is the generation and the bake, not a count of
+    // children.
+    Replicated r;
+    makeReplication(r, 3, 2);
+    QVERIFY(r.groupId);
+    const Node *g = replicationNode(r);
+    QVERIFY(g);
+    QVERIFY(g->isReplicate());
+
+    // One child — the original, still the object you can select and restyle —
+    // and five generated copies, which is 3 × 2 minus the original's own cell.
+    QCOMPARE(g->children.size(), 1);
+    QCOMPARE(g->children.at(0).id, r.objectId);
+    QVector<Node> copies = replicateCopies(*g);
+    QCOMPARE(copies.size(), 5);
+    for (const Node &c : copies) {
+        QCOMPARE(c.id, 0);  // not in the document, so not selectable
+        QVERIFY(c.locked);  // and nothing can take hold of one
+    }
+
+    // Spacing 0 abuts them, because the spacing is the gap *between*
+    // neighbours and the pitch carries the cell. A pitch control would have
+    // stacked every copy on the original at this default.
+    QVERIFY2(nearly(centreOf(copies.at(0)).x(), 150, 0.01),
+             qPrintable(QStringLiteral("the first copy is at x=%1, wanted 150")
+                                .arg(centreOf(copies.at(0)).x())));
+    QVERIFY(nearly(centreOf(copies.at(0)).y(), 25, 0.01));
+    // Column-major reading order, so copy 2 is the start of the second row.
+    QVERIFY(nearly(centreOf(copies.at(2)).x(), 50, 0.01));
+    QVERIFY(nearly(centreOf(copies.at(2)).y(), 75, 0.01));
+    // The copies are the original: same fill, because they are it.
+    QCOMPARE(copies.at(0).fill.colour, QColor(Qt::red));
+
+    // Spacing moves the lattice and nothing else.
+    r.ed.setSelection({r.groupId});
+    r.ed.setReplicateSpacing(10, 4);
+    g = replicationNode(r);
+    copies = replicateCopies(*g);
+    QVERIFY(nearly(centreOf(copies.at(0)).x(), 160, 0.01));
+    QVERIFY(nearly(centreOf(copies.at(2)).y(), 79, 0.01));
+
+    // Bounds take the copies in **without generating them** (FORMATS §41.2):
+    // three cells and two gaps across, two cells and one gap down.
+    const QRectF box = g->localBounds();
+    QVERIFY2(nearly(box.width(), 320, 0.01),
+             qPrintable(QStringLiteral("bounds are %1 wide, wanted 320").arg(box.width())));
+    QVERIFY(nearly(box.height(), 104, 0.01));
+
+    // The angle turns the **lattice** and not the copies — the difference
+    // between g. 71's grid of upright stars and a pinwheel. So the first copy
+    // leaves the original's own column and is still 100 × 50.
+    r.ed.setReplicateAngle(90);
+    g = replicationNode(r);
+    copies = replicateCopies(*g);
+    QVERIFY2(nearly(centreOf(copies.at(0)).x(), 50, 0.01),
+             qPrintable(QStringLiteral("a turned lattice moved the copy sideways to x=%1")
+                                .arg(centreOf(copies.at(0)).x())));
+    QVERIFY(nearly(qAbs(centreOf(copies.at(0)).y() - 25), 110, 0.01));
+    const QRectF copyBox = copies.at(0).t.mapRect(copies.at(0).localBounds());
+    QVERIFY2(nearly(copyBox.width(), 100, 0.01) && nearly(copyBox.height(), 50, 0.01),
+             "the angle must turn the lattice, not the copies on it");
+    r.ed.setReplicateAngle(0);
+
+    // g. 72's second drag edits rather than wrapping: a replication handed back
+    // to createReplicate comes back as itself.
+    QCOMPARE(r.ed.createReplicate(r.groupId, Replicate()), r.groupId);
+
+    // Release bakes, and it is the only thing that does. Group result is on by
+    // default, so the copies land in the group the replication was.
+    r.ed.setSelection({r.groupId});
+    QCOMPARE(r.ed.releaseReplicate(), 5);
+    const Node *baked = find(r.ed.doc(), r.groupId);
+    QVERIFY(baked);
+    QVERIFY(!baked->isReplicate());
+    QCOMPARE(baked->children.size(), 6);
+    for (const Node &c : baked->children) {
+        QVERIFY2(c.id != 0, "a released copy is an object like any other");
+        QVERIFY(!c.locked);
+    }
+    QVERIFY(replicateCopies(*baked).isEmpty());
+
+    // And Group result off scatters them into the layer instead (§7.23 #7),
+    // which is the only thing that toggle is read for.
+    Replicated loose;
+    makeReplication(loose, 4, 1, 40, 40);
+    loose.ed.setSelection({loose.groupId});
+    loose.ed.setReplicateGroupResult(false);
+    QCOMPARE(loose.ed.releaseReplicate(), 3);
+    QVERIFY2(!find(loose.ed.doc(), loose.groupId),
+             "with Group result off the group goes with the replication");
+    QCOMPARE(allIds(loose.ed.doc()).size(), 4);
+
+    // A replication of one object is still a replication — which is what makes
+    // the tool's first boundary drag an edit rather than a creation — and it
+    // generates nothing.
+    Replicated single;
+    makeReplication(single, 1, 1);
+    QVERIFY(replicationNode(single)->isReplicate());
+    QVERIFY(replicateCopies(*replicationNode(single)).isEmpty());
+}
+
+void EngineTest::theReplicateBoundaryReadsAsCountsOrAsSpacing()
+{
+    // g. 72 drags one replication's corner handle in both modes, so the two
+    // readings are one equation solved for different unknowns. If they could
+    // disagree, dragging in Spacing mode and dragging in Replicate mode would
+    // put the last copy's far edge in two different places.
+    Replicated r;
+    makeReplication(r, 1, 1);
+    const Node *g = replicationNode(r);
+    QVERIFY(g);
+
+    int columns = 0;
+    int rows = 0;
+    // 3.5 cells wide holds three whole copies: a copy appears when there is
+    // room for the whole of it and not before.
+    replicateCountsFor(*g, QRectF(0, 0, 350, 50), &columns, &rows);
+    QCOMPARE(columns, 3);
+    QCOMPARE(rows, 1);
+    // Dragged back onto the original it leaves exactly the original, which is
+    // the one object a replication cannot be without.
+    replicateCountsFor(*g, QRectF(0, 0, 100, 50), &columns, &rows);
+    QCOMPARE(columns, 1);
+    replicateCountsFor(*g, QRectF(0, 0, 20, 10), &columns, &rows);
+    QCOMPARE(columns, 1);
+    QCOMPARE(rows, 1);
+    // Rows come off the same box in the other direction.
+    replicateCountsFor(*g, QRectF(0, 0, 100, 160), &columns, &rows);
+    QCOMPARE(rows, 3);
+
+    // Spacing mode on the same box, with the counts that box produced: the
+    // gaps that make three columns fill 350px are (350 − 3 × 100) / 2.
+    r.ed.setSelection({r.groupId});
+    r.ed.setReplicateCounts(3, 1);
+    g = replicationNode(r);
+    qreal h = -1;
+    qreal v = -1;
+    replicateSpacingFor(*g, QRectF(0, 0, 350, 50), &h, &v);
+    QVERIFY2(nearly(h, 25, 0.01), qPrintable(QStringLiteral("h spacing came out %1").arg(h)));
+    QCOMPARE(v, 0.0); // one row has no gap to set
+
+    // The round trip: feed that spacing back and the boundary gives the same
+    // counts. This is the property the two functions exist to keep.
+    r.ed.setReplicateSpacing(h, 0);
+    g = replicationNode(r);
+    replicateCountsFor(*g, QRectF(0, 0, 350, 50), &columns, &rows);
+    QCOMPARE(columns, 3);
+
+    // Never negative: the guide's "adjusts the distance between the shapes" has
+    // no reading in which the copies overlap, and §7.23 #4 says ≥0 out loud.
+    replicateSpacingFor(*g, QRectF(0, 0, 50, 50), &h, &v);
+    QCOMPARE(h, 0.0);
 }
 
 void EngineTest::blendStepsRunBetweenTheTwoObjects()
@@ -14130,6 +14439,11 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
     const std::function<void(Editor &)> blended = [&](Editor &e) {
         e.createBlend(b.rectId, b.ellipseId, Doc::Blend());
     };
+    // Five of the replicate rows need a replication to act on, and creating one
+    // leaves it selected — exactly as `blended` above does.
+    const std::function<void(Editor &)> replicated = [&](Editor &e) {
+        e.createReplicate(b.rectId, Doc::Replicate());
+    };
     // Two of the warp rows need a warp to act on, and the perspective is the
     // one with control points in it to move.
     const std::function<void(Editor &)> warped = [&](Editor &e) {
@@ -14267,6 +14581,29 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({e.selection().value(0), b.pathId});
          }},
         {"releaseBlend", Undoable, [](Editor &e) { QVERIFY(e.releaseBlend() > 0); }, blended},
+
+        // ------------------------------------------------- replications ---
+        // §7.23, and the same five rows a blend has for the same reason: each
+        // one is a field on one node, with the copies generated on the way to
+        // the screen, so the file diff for a 200-column replication is six
+        // numbers.
+        {"createReplicate", Undoable,
+         [&](Editor &e) { QVERIFY(e.createReplicate(b.rectId, Doc::Replicate()) > 0); }},
+        {"setReplicateCounts", Undoable, [](Editor &e) { e.setReplicateCounts(4, 3); },
+         replicated},
+        {"setReplicateSpacing", Undoable, [](Editor &e) { e.setReplicateSpacing(7, 5); },
+         replicated},
+        {"setReplicateAngle", Undoable, [](Editor &e) { e.setReplicateAngle(22); }, replicated},
+        {"setReplicateGroupResult", Undoable,
+         [](Editor &e) { e.setReplicateGroupResult(false); }, replicated},
+        {"releaseReplicate", Undoable, [](Editor &e) { QVERIFY(e.releaseReplicate() > 0); },
+         [&](Editor &e) {
+             // Release needs copies to bake, so this one asks for more than the
+             // 1 × 1 the others are happy with.
+             Doc::Replicate r;
+             r.columns = 3;
+             e.createReplicate(b.rectId, r);
+         }},
 
         // -------------------------------------------------------- warps ---
         // Every one of these is one field on one node, which is why the file
@@ -14729,6 +15066,10 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"duplicatePage", Undoable, [&](Editor &e) { e.duplicatePage(b.page1); }},
         {"deletePage", Undoable, [&](Editor &e) { e.deletePage(b.page2); }},
         {"movePage", Undoable, [&](Editor &e) { e.movePage(b.page1, 1); }},
+        // Page Manager's two, and the reason they exist rather than a loop over
+        // the three above: one entry for the whole run (FORMATS §14.8).
+        {"insertPages", Undoable, [](Editor &e) { QVERIFY(e.insertPages(1, 4) == 4); }},
+        {"deletePages", Undoable, [](Editor &e) { QVERIFY(e.deletePages(1, 2) > 0); }},
         {"renamePage", Undoable,
          [&](Editor &e) { e.renamePage(b.page1, QStringLiteral("Renamed Page")); }},
         {"setActivePage", DirtyOnly, [](Editor &e) { e.setActivePage(1); }},

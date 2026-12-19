@@ -1371,12 +1371,36 @@ bool CloneDab::operator==(const CloneDab &o) const
             && qFuzzyCompare(opacity + 1, o.opacity + 1);
 }
 
+bool RetouchDab::operator==(const RetouchDab &o) const
+{
+    return kind == o.kind && at == o.at && qFuzzyCompare(radius + 1, o.radius + 1)
+            && qFuzzyCompare(strength + 1, o.strength + 1);
+}
+
+QString retouchKindName(RetouchDab::Kind k)
+{
+    return k == RetouchDab::SpotRepair ? QStringLiteral("spot-repair")
+                                       : QStringLiteral("red-eye");
+}
+
+bool retouchKindFromName(const QString &name, RetouchDab::Kind *out)
+{
+    for (const RetouchDab::Kind k : {RetouchDab::RedEye, RetouchDab::SpotRepair}) {
+        if (retouchKindName(k).compare(name, Qt::CaseInsensitive) == 0) {
+            if (out)
+                *out = k;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Picture::operator==(const Picture &o) const
 {
     return linked == o.linked && source == o.source && asset == o.asset
             && pixelSize == o.pixelSize && qFuzzyCompare(dpi + 1, o.dpi + 1) && crop == o.crop
             && qFuzzyCompare(feather + 1, o.feather + 1) && mask == o.mask
-            && clone == o.clone && filters == o.filters;
+            && clone == o.clone && retouch == o.retouch && filters == o.filters;
 }
 
 QByteArray Picture::digest() const
@@ -1405,6 +1429,13 @@ QByteArray Picture::digest() const
         num(c.to.y());
         num(c.radius);
         num(c.opacity);
+    }
+    for (const RetouchDab &r : retouch) {
+        h.addData(retouchKindName(r.kind).toUtf8());
+        num(r.at.x());
+        num(r.at.y());
+        num(r.radius);
+        num(r.strength);
     }
     for (const Filter &f : filters) {
         if (!f.enabled)
@@ -1507,7 +1538,7 @@ bool Node::operator==(const Node &o) const
     case NodeType::Picture:
         return pic == o.pic && qFuzzyCompare(w + 1, o.w + 1) && qFuzzyCompare(h + 1, o.h + 1);
     case NodeType::Group:
-        return children == o.children && blend == o.blend;
+        return children == o.children && blend == o.blend && replicate == o.replicate;
     case NodeType::Dimension:
         // `cmds` and `dim.label` are derived from the rest of `dim`, so
         // comparing the record alone would be enough — except that the
@@ -1635,6 +1666,11 @@ bool Node::isBlend() const
     return type == NodeType::Group && blend.on && children.size() == 2;
 }
 
+bool Node::isReplicate() const
+{
+    return type == NodeType::Group && replicate.on && children.size() == 1;
+}
+
 namespace {
 
 /** @a cmds up to the start of its second subpath — the stencil's card. */
@@ -1703,6 +1739,13 @@ QRectF Node::localBounds() const
         // marquee the wrong box.
         for (const Node &s : blendSteps(*this))
             add(s);
+        // §7.23's copies are measured the same way and for the same reason —
+        // they are artwork on the page and bounds that missed them would cull
+        // them and hand the marquee the wrong box — but *not* by generating
+        // them: the four corner cells bound the lattice exactly, which is what
+        // keeps a 200×200 replication's bounds the cost of four rectangles.
+        if (const QRectF copies = replicateBox(*this); !copies.isNull())
+            box = box.isNull() ? copies : box.united(copies);
         // §H's warp on a group (FORMATS §29.10). The children do not know
         // about it — their own bounds are measured in their own space, which is
         // the whole point of conjugating the mapping — so the group is where

@@ -11,6 +11,7 @@
 #include "Fonts.h"
 #include "FxDialog.h"
 #include "GridSpacingDialog.h"
+#include "PageManagerDialog.h"
 #include "Help.h"
 #include "IconLoader.h"
 #include "ModernStyle.h"
@@ -422,6 +423,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onPaletteManager = [this] { openPaletteManager(); };
     m_panels->onImportPalettes = [this] { importPalettes(); };
     m_panels->onExportPalette = [this](const Doc::Palette &p) { exportPalette(p); };
+    m_panels->onPageManager = [this] { openPageManager(); };
     m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
@@ -533,6 +535,7 @@ MainWindow::MainWindow(QWidget *parent)
         syncTextRow();
         syncEffectsRow();
         syncBlendRow();
+        syncReplicateRow();
         syncWarpRow();
         updateStatus();
         // Fitting text to a curve is the one edit that changes which commands
@@ -2423,6 +2426,10 @@ QWidget *MainWindow::buildCanvasArea()
     // same `Export ▸ Picture…` the menu runs — which already opens on the
     // overlay's region, so the row adds a path and not a second behaviour.
     m_canvas->onExportOverlay = [this] { exportPicture(); };
+    // §7.23 #1: the object bar's Replicate and Spacing buttons and the two
+    // rows' Mode radio are one switch, so whichever is pressed the others have
+    // to follow.
+    m_canvas->onReplicateModeChanged = [this] { syncReplicateRow(); };
     // An overlay becoming the selected thing swaps the §8 row, and the
     // editor's own selectionChanged cannot say so: the overlay is not in the
     // editor's selection (CanvasView::overlaySelected).
@@ -4315,25 +4322,29 @@ bool MainWindow::openPhotoFilters()
             others.push_back(img);
     }
 
-    FilterStudio studio(src, n->pic.filters, n->pic.clone, others, this);
+    FilterStudio studio(src, n->pic.filters, n->pic.clone, n->pic.retouch, others, this);
     if (!studioRunner(&studio))
         return false;
     const QVector<Filter> stack = studio.stack();
     const QVector<Doc::CloneDab> clone = studio.cloneDabs();
-    // One undo entry for both, because they are one visit to one window.
-    m_editor->mutatePicture(tr("Photo Filters"), QString(), [&stack, &clone](Picture &p) {
-        p.filters = stack;
-        p.clone = clone;
-    });
-    setHint(clone.isEmpty()
+    const QVector<Doc::RetouchDab> retouch = studio.retouchDabs();
+    // One undo entry for all three, because they are one visit to one window.
+    m_editor->mutatePicture(tr("Photo Filters"), QString(),
+                            [&stack, &clone, &retouch](Picture &p) {
+                                p.filters = stack;
+                                p.clone = clone;
+                                p.retouch = retouch;
+                            });
+    const int dabs = clone.size() + retouch.size();
+    setHint(dabs == 0
                     ? tr("Photo Filters — %1 filter(s); deleting one gets the original "
                          "pixels back")
                               .arg(stack.size())
-                    : tr("Photo Filters — %1 filter(s) and %2 clone dab(s); both are "
+                    : tr("Photo Filters — %1 filter(s) and %2 retouch dab(s); both are "
                          "stored over the original pixels, so both are still editable "
                          "after a reopen")
                               .arg(stack.size())
-                              .arg(clone.size()));
+                              .arg(dabs));
     return true;
 }
 
@@ -5552,6 +5563,14 @@ QString MainWindow::overlayForSelection() const
     case NodeType::Picture:
         return QStringLiteral("picture");
     case NodeType::Group:
+        // §8 gives a replication its own overlay for the same reason it gives a
+        // blend one, and it is suppressed under its own tool on the same terms
+        // — §7.23's row carries all six of its controls, which the subset test
+        // keeps true.
+        if (n->isReplicate()) {
+            return m_tool == QLatin1String("replicate") ? QString()
+                                                        : QStringLiteral("replicate-group");
+        }
         if (!n->isBlend())
             return QStringLiteral("group");
         // §8 gives a blend its own overlay — Blend Steps, Reverse, Fit to
@@ -5966,6 +5985,9 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // --- §7.21's Blend row, and §8's Blend group overlay ---
     wireBlendRow();
 
+    // --- §7.23's Replicate row, and §8's Replicate group overlay ---
+    wireReplicateRow();
+
     // --- §8's Warped object overlay (§H, FORMATS §29) ---
     wireWarpRow();
 
@@ -5980,6 +6002,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     wireEffectsRow(rowTool);
     syncEffectsRow();
     syncBlendRow();
+    syncReplicateRow();
     syncWarpRow();
 
     // --- the Presentation Camera row (§7.32) ---
@@ -6528,6 +6551,21 @@ bool isBlendRow(const ContextBar *bar)
     return bar->controlLabels().contains(QLatin1String("Blend Steps"));
 }
 
+/** The same question for §7.23's replication, and for the same reason twice
+ *  over. `Release` is the label §7.12's Shape Builder also carries, so an
+ *  ungated `syncReplicateRow` disabled *its* Release whenever no replication
+ *  was selected — JAN-799's bug again, one card later. And `Columns` is on
+ *  §7.29's frame-text row, so an ungated `wireReplicateRow` wired that row's
+ *  column count to the replication's.
+ *
+ *  `H Spacing` is the discriminator on the same grounds `Blend Steps` is: both
+ *  rows that mean a replication carry it — §7.23's row and §8's Replicate group
+ *  overlay — and no other row in the spec has one. */
+bool isReplicateRow(const ContextBar *bar)
+{
+    return bar->controlLabels().contains(QLatin1String("H Spacing"));
+}
+
 /** The nine arrowheads §7.25 #11 offers and the thirteen §7.26 #5 and #6 do:
  *  one list, built from `Doc::allArrows` so the row cannot name a head the
  *  engine does not have. */
@@ -7054,11 +7092,16 @@ void MainWindow::wireBlendRow()
                         ? tr("Fit to Curve — the blend follows the curve")
                         : tr("Fit to Curve — select one blend and one line or curve (g. 135)"));
     });
-    action("Release", [this, ed] {
-        const int made = ed->releaseBlend();
-        setHint(made ? tr("Release — %1 generated step(s) are now real objects").arg(made)
-                     : tr("Release — select a blend first"));
-    });
+    // §7.21 #8, §7.23 #8 and both §8 overlays put a Release on the row, and
+    // which of the two kinds of generated artwork it bakes is the selection's
+    // answer and not the row's — so all four go through the one dispatcher the
+    // object bar already goes through rather than each releasing for itself
+    // (CanvasView::runObjectBarCommand). The *connection* is still per row,
+    // because `Release` is a label §7.12's Shape Builder carries too and it
+    // releases something else entirely: this one is scoped by `isBlendRow` and
+    // the replication's by `isReplicateRow`, and the Shape Builder's row is
+    // neither.
+    action("Release", [canvas] { canvas->runObjectBarCommand(QStringLiteral("Release")); });
 }
 
 void MainWindow::syncBlendRow()
@@ -7095,6 +7138,175 @@ void MainWindow::syncBlendRow()
                     bar->control(QString::fromUtf8(label))))
             button->setEnabled(blend != nullptr);
     }
+    m_syncingRow = false;
+}
+
+// --------------------------------------------------------- replications ---
+
+void MainWindow::wireReplicateRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+    if (!bar || !canvas)
+        return;
+    if (!isReplicateRow(bar))
+        return;
+
+    // Every control here means two things at once, exactly as §7.21's do: it
+    // edits the selected replication *and* becomes the default for the next
+    // one. A column count you could only set before dragging the boundary would
+    // be the opposite of what g. 72 promises — "at any time, return to the
+    // replicated objects to add or remove copies".
+    const auto edit = [this, canvas, ed](const QString &key,
+                                         const std::function<void(Doc::Replicate &)> &fn,
+                                         const std::function<void(Editor *)> &push) {
+        if (m_syncingRow)
+            return;
+        Doc::Replicate next = canvas->replicateSettings();
+        fn(next);
+        canvas->setReplicateSettings(next);
+        const Editor::EditRun one(ed, key);
+        push(ed);
+    };
+
+    // Nothing here re-states a range. §7.23's Values cells carry them and the
+    // builder read them out; the §8 row's cells state none, exactly as the
+    // Blend group's Blend Steps states none, and the clamp that matters is the
+    // Editor's — one place to be right rather than three.
+    const auto spin = [bar](const QString &label) {
+        return qobject_cast<QSpinBox *>(bar->control(label));
+    };
+    const auto field = [bar](const QString &label) {
+        return qobject_cast<QDoubleSpinBox *>(bar->control(label));
+    };
+
+    // Columns and Rows are pushed as a pair, and so are the two spacings: one
+    // handle drag in g. 72 changes both of each, so a row edit that pushed one
+    // and left the other to a second undo entry would not be the same operation
+    // the drag is. The sibling field is read off the row rather than off the
+    // record, because the row is what the person is looking at.
+    for (const QString &label : {QStringLiteral("Columns"), QStringLiteral("Rows")}) {
+        if (auto *box = spin(label)) {
+            connect(box, &QSpinBox::valueChanged, this, [this, edit, spin](int) {
+                const Doc::Replicate now = m_canvas->replicateSettings();
+                auto *c = spin(QStringLiteral("Columns"));
+                auto *r = spin(QStringLiteral("Rows"));
+                const int columns = c ? c->value() : now.columns;
+                const int rows = r ? r->value() : now.rows;
+                edit(QStringLiteral("context-row/Replicate counts"),
+                     [columns, rows](Doc::Replicate &rep) {
+                         rep.columns = columns;
+                         rep.rows = rows;
+                     },
+                     [columns, rows](Editor *e) { e->setReplicateCounts(columns, rows); });
+            });
+        }
+    }
+
+    for (const QString &label : {QStringLiteral("H Spacing"), QStringLiteral("V Spacing")}) {
+        if (auto *box = field(label)) {
+            connect(box, &QDoubleSpinBox::valueChanged, this, [this, edit, field](double) {
+                const Doc::Replicate now = m_canvas->replicateSettings();
+                auto *h = field(QStringLiteral("H Spacing"));
+                auto *v = field(QStringLiteral("V Spacing"));
+                const qreal wantH = h ? h->value() : now.hSpacing;
+                const qreal wantV = v ? v->value() : now.vSpacing;
+                edit(QStringLiteral("context-row/Replicate spacing"),
+                     [wantH, wantV](Doc::Replicate &rep) {
+                         rep.hSpacing = wantH;
+                         rep.vSpacing = wantV;
+                     },
+                     [wantH, wantV](Editor *e) { e->setReplicateSpacing(wantH, wantV); });
+            });
+        }
+    }
+
+    if (auto *box = field(QStringLiteral("Angle"))) {
+        connect(box, &QDoubleSpinBox::valueChanged, this, [edit](double v) {
+            edit(QStringLiteral("context-row/Replicate Angle"),
+                 [v](Doc::Replicate &r) { r.angle = v; },
+                 [v](Editor *e) { e->setReplicateAngle(v); });
+        });
+    }
+
+    if (auto *toggle = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Group result")))) {
+        toggle->setCheckable(true);
+        connect(toggle, &QAbstractButton::toggled, this, [edit](bool on) {
+            edit(QStringLiteral("Group result"), [on](Doc::Replicate &r) { r.group = on; },
+                 [on](Editor *e) { e->setReplicateGroupResult(on); });
+        });
+    }
+
+    // §7.23 #1's Mode. Tool state, not document state, so it makes no undo
+    // entry — and it is the same switch the object bar's two buttons throw,
+    // reached through the canvas so the bar and the row cannot disagree.
+    for (const bool spacing : {false, true}) {
+        const QString member = spacing ? QStringLiteral("Spacing")
+                                       : QStringLiteral("Replicate");
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Mode"), member))) {
+            connect(b, &QAbstractButton::toggled, this, [this, canvas, spacing](bool on) {
+                if (m_syncingRow || !on)
+                    return;
+                canvas->runObjectBarCommand(spacing ? QStringLiteral("Spacing")
+                                                    : QStringLiteral("Replicate"));
+            });
+        }
+    }
+
+    // §7.23 #8's Release, into the same dispatcher §7.21's goes through. See
+    // the note on wireBlendRow's: one implementation, one connection per row
+    // that means it.
+    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Release"))))
+        connect(b, &QAbstractButton::clicked, this,
+                [canvas] { canvas->runObjectBarCommand(QStringLiteral("Release")); });
+}
+
+void MainWindow::syncReplicateRow()
+{
+    ContextBar *bar = m_contextToolbar;
+    if (!bar || !m_canvas)
+        return;
+    if (!isReplicateRow(bar))
+        return;
+    // A selected replication shows its own settings; with none selected the row
+    // shows what the next one dragged out will use. Those are two different
+    // things and the row has to be able to say which it is showing — the same
+    // division syncBlendRow draws.
+    const Doc::Node *group = m_editor->selectedReplicate();
+    const Doc::Replicate r = group ? group->replicate : m_canvas->replicateSettings();
+
+    m_syncingRow = true;
+    if (auto *box = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Columns"))))
+        box->setValue(qBound(box->minimum(), r.columns, box->maximum()));
+    if (auto *box = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Rows"))))
+        box->setValue(qBound(box->minimum(), r.rows, box->maximum()));
+    if (auto *box = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("H Spacing"))))
+        box->setValue(r.hSpacing);
+    if (auto *box = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("V Spacing"))))
+        box->setValue(r.vSpacing);
+    if (auto *box = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Angle"))))
+        box->setValue(r.angle);
+    if (auto *toggle = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Group result"))))
+        toggle->setChecked(r.group);
+    const bool spacingMode = m_canvas->replicateSpacingMode();
+    for (const bool spacing : {false, true}) {
+        const QString member = spacing ? QStringLiteral("Spacing")
+                                       : QStringLiteral("Replicate");
+        if (auto *b = qobject_cast<QAbstractButton *>(
+                    bar->control(QStringLiteral("Mode"), member)))
+            b->setChecked(spacing == spacingMode);
+    }
+    // Release needs a replication, and says so by being off rather than by
+    // appearing to have worked — exactly as Reverse and Release do on §7.21's
+    // row. Safe to set unconditionally now that the row is scoped: a row
+    // carrying `H Spacing` is this one, so the button cannot be the blend's or
+    // the Shape Builder's.
+    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Release"))))
+        b->setEnabled(group != nullptr);
     m_syncingRow = false;
 }
 
@@ -7400,6 +7612,44 @@ bool MainWindow::openFrameProperties()
     m_editor->setAnim(a);
     setHint(tr("%1 — %2 ms").arg(name->text()).arg(duration->value()));
     return true;
+}
+
+bool MainWindow::openPageManager()
+{
+    // The list the dialog manages is the active one, so Page Manager manages
+    // master pages when the panel is showing masters — one code path, which is
+    // the whole reason the dialog answers in indices rather than in page ids.
+    const Document &d = m_editor->doc();
+    QStringList names;
+    for (const Page &p : d.activeList())
+        names << p.name;
+    if (names.isEmpty()) {
+        setHint(tr("Page Manager — there are no pages"));
+        return false;
+    }
+
+    PageManagerDialog dlg(names, d.activePage, this);
+    if (!studioRunner || !studioRunner(&dlg))
+        return false;
+
+    const PageManagerDialog::Plan plan = dlg.plan();
+    if (plan.kind == PageManagerDialog::Plan::Insert) {
+        const int made = m_editor->insertPages(plan.at, plan.count, plan.copyFrom);
+        setHint(plan.copyFrom < 0
+                        ? tr("Page Manager — %n page(s) inserted", nullptr, made)
+                        : tr("Page Manager — %n page(s) inserted, carrying the objects of "
+                             "\"%1\"", nullptr, made)
+                                  .arg(names.value(plan.copyFrom)));
+        return made > 0;
+    }
+    const int went = m_editor->deletePages(plan.at, plan.count);
+    // The count the dialog planned is already trimmed to what a drawing can
+    // lose, so a mismatch here would mean the two disagree — said out loud
+    // rather than left as a quietly smaller number.
+    setHint(went == 0 ? tr("Page Manager — nothing to delete; a drawing keeps at least "
+                           "one page")
+                      : tr("Page Manager — %n page(s) deleted", nullptr, went));
+    return went > 0;
 }
 
 bool MainWindow::openSlideProperties()
@@ -8797,6 +9047,10 @@ bool MainWindow::selectTool(const QString &toolId)
         {QStringLiteral("shape-builder"),
          tr("Drag from one shape to another to join them; click a shape to split it along "
             "whatever crosses it. Alt inverts Add and Subtract while you hold it.")},
+        {QStringLiteral("replicate"),
+         tr("Select an object, then drag out the boundary box to fill it with copies. The "
+            "copies are generated, not drawn — come back and drag again to add or remove "
+            "them. Spacing mode drags the gaps instead; Release bakes them.")},
     };
 
     if (hints.contains(toolId)) {

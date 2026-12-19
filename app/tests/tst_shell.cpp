@@ -21,6 +21,7 @@
 #include "ExportUi.h"
 #include "Fonts.h"
 #include "GridSpacingDialog.h"
+#include "PageManagerDialog.h"
 #include "Help.h"
 #include "PaintCanvas.h"
 #include "PrintUi.h"
@@ -55,6 +56,7 @@
 #include "doc/Curve.h"
 #include "doc/Anim.h"
 #include "doc/Blend.h"
+#include "doc/Replicate.h"
 #include "doc/Brushes.h"
 #include "doc/Stencils.h"
 #include "doc/Editor.h"
@@ -410,6 +412,7 @@ private slots:
     void theLayersPanelDrivesTheLayerStack();
     void theObjectTreeSelectsOnTheCanvas();
     void thePagesPanelAddsAndSwitchesPages();
+    void pageManagerInsertsAndDeletesPagesInOneUndoEntry();
     void theTransformPanelMovesAndResizesTheSelection();
     void theAlignPanelAlignsToWhatItSays();
     void thePointerRowsNumericFieldsMoveTheSelection();
@@ -483,6 +486,8 @@ private slots:
     void theBlendToolDragsFromOneObjectToAnother();
     void theBlendRowEditsTheSelectedBlendAndSetsTheNextOnesDefault();
     void theBlendGroupOverlayIsASubsetOfTheBlendRow();
+    void theReplicateToolDragsOutCopiesAndTheRowAndBarEditThem();
+    void theReplicateGroupOverlayIsASubsetOfTheReplicateRow();
     void theStencilsPanelPutsACardOnThePageAndLiftsIt();
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
     void theGalleryPanelBrowsesByFolderCategoryAndSearch();
@@ -1018,7 +1023,6 @@ void ShellTest::everyToolIsReachableByClick()
                         QStringLiteral("freeform-paint"),
                         QStringLiteral("knife"),
                         QStringLiteral("presentation-camera"),
-                        QStringLiteral("replicate"),
                         QStringLiteral("shadow"),
                         QStringLiteral("transparency")};
     want.sort();
@@ -4197,6 +4201,12 @@ void ShellTest::reset()
     // does, so a case that left Mode on Subtract would hand that to the next
     // one and every weld after it would come out as a hole.
     m_w->canvas()->setShapeBuilderOptions(ShapeBuild::Options());
+    // §7.23's Mode and settings are the Replicate *tool's* and outlive a
+    // document the same way the paint above does — and "it is always started in
+    // Replicate mode" is the guide's own sentence, so a case that switched to
+    // Spacing would otherwise hand that to the next one.
+    m_w->canvas()->setReplicateSpacingMode(false);
+    m_w->canvas()->setReplicateSettings(Doc::Replicate());
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
@@ -6705,7 +6715,9 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
             {QStringLiteral("Line"), {}},
             {QStringLiteral("Transparency"), {}},
             {QStringLiteral("Layers"), {}},
-            {QStringLiteral("Pages"), {QStringLiteral("Page Manager…")}},
+            // "Page Manager…" was inert until the bulk insert/delete dialog
+            // landed (FORMATS §14.8); it now opens one through the window.
+            {QStringLiteral("Pages"), {}},
             {QStringLiteral("Arrange"), {}},
             {QStringLiteral("Align"), {}},
             // "Scale effects" was inert until §H gave it a stack to scale; it
@@ -7994,7 +8006,7 @@ void ShellTest::theCloneBrushRetouchesAndStaysEditableAfterAReopen()
     QCOMPARE(Doc::find(m_w->editor()->doc(), id)->pic.clone.size(), 1);
 
     // Through a real save and a real reopen, and then still editable: the
-    // studio opens on the dabs it was left with, and Clear Clone removes them.
+    // studio opens on the dabs it was left with, and Clear Retouch removes them.
     const QString path = dir.filePath(QStringLiteral("clone.jai"));
     QVERIFY(m_w->saveTo(path));
     QVERIFY(m_w->openFile(path));
@@ -8013,10 +8025,20 @@ void ShellTest::theCloneBrushRetouchesAndStaysEditableAfterAReopen()
         if (!studio)
             return false;
         carried = studio->cloneDabs().size();
+        // Found and then clicked, rather than clicked wherever it happens to
+        // match: a loop that silently clicks nothing reports a rename as "the
+        // dabs are still there", which is the one failure that does not name
+        // its own cause. The group serves all three retouch tools now, so the
+        // button is Clear Retouch and clearing with Clone up is still the
+        // clone dabs (UI-SPEC §10.3).
+        QToolButton *clear = nullptr;
         for (QToolButton *b : studio->findChildren<QToolButton *>()) {
-            if (b->property("specLabel").toString() == QStringLiteral("Clear Clone"))
-                QTest::mouseClick(b, Qt::LeftButton);
+            if (b->property("specLabel").toString() == QStringLiteral("Clear Retouch"))
+                clear = b;
         }
+        if (!clear)
+            return false;
+        QTest::mouseClick(clear, Qt::LeftButton);
         return studio->cloneDabs().isEmpty();
     };
     filters = qobject_cast<QAbstractButton *>(
@@ -8026,7 +8048,7 @@ void ShellTest::theCloneBrushRetouchesAndStaysEditableAfterAReopen()
     qApp->processEvents();
     QCOMPARE(carried, 1);
     QVERIFY2(Doc::find(m_w->editor()->doc(), reopenedId)->pic.clone.isEmpty(),
-             "Clear Clone must take the stored dabs off the picture");
+             "Clear Retouch must take the stored dabs off the picture");
     declineDialogs();
 }
 
@@ -9664,6 +9686,226 @@ void ShellTest::theBlendGroupOverlayIsASubsetOfTheBlendRow()
     shot(m_w, QStringLiteral("78-blend-overlay"));
 }
 
+void ShellTest::theReplicateToolDragsOutCopiesAndTheRowAndBarEditThem()
+{
+    // §7.23 end to end: the tool's boundary drag, §9's object bar, and the
+    // row's own fields. The engine case owns the lattice arithmetic; this one
+    // owns the wiring, and in particular the two things that are only true in
+    // the shell — that a copy you can see is clickable, and that §9's Ungroup
+    // bakes rather than discarding.
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+
+    const int id = drawARectangle(QRectF(100, 100, 80, 60));
+    QVERIFY(id);
+    QVERIFY(m_w->selectTool(QStringLiteral("replicate")));
+    // The tool no longer admits to being unimplemented, which is the state this
+    // whole case exists to leave behind.
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented yet")),
+             qPrintable(m_w->hintText()));
+
+    // g. 71 step 4: press on the object and drag the boundary box out. Three
+    // cells across and two down at spacing 0.
+    //
+    // The boundary is dragged to the *middle* of the band that means 3 × 2 and
+    // not to its edge, and that is the difference between testing the wiring
+    // and testing floating point. Neither the cell nor the boundary is exactly
+    // the number typed here: both this rectangle and this drag were placed by a
+    // pointer, so each went out to an integer screen pixel and came back
+    // through the zoom — which at the zoom this canvas opens on is some 2.5
+    // document units per pixel, so the "80 × 60" original is really 80 × 60
+    // give or take a pixel. A boundary of exactly 3 × 80 would sit on the
+    // discontinuity where that fraction decides the answer. 280 × 150 reads as
+    // 3 × 2 for any cell wider than 70 and up to 93, and any cell taller than
+    // 50 and up to 75, so this case fails when the drag is misrouted rather
+    // than when a pixel rounds down.
+    drag(canvas, screenFor(QPointF(140, 130)), screenFor(QPointF(100 + 280, 100 + 150)));
+    const int groupId = ed->selection().value(0);
+    const Doc::Node *g = Doc::find(ed->doc(), groupId);
+    QVERIFY2(g && g->isReplicate(), qPrintable(m_w->hintText()));
+    QCOMPARE(g->replicate.columns, 3);
+    QCOMPARE(g->replicate.rows, 2);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("5")), qPrintable(m_w->hintText()));
+    shot(m_w, QStringLiteral("81-replicate-dragged"));
+
+    // A copy is artwork a person can see, so clicking one has to pick up the
+    // replication. The last cell's centre is two pitches right and one down.
+    ed->clearSelection();
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    QTest::mouseClick(canvas, Qt::LeftButton, {},
+                      screenFor(QPointF(100 + 160 + 40, 100 + 60 + 30)).toPoint());
+    qApp->processEvents();
+    QCOMPARE(ed->selection().value(0), groupId);
+
+    // §9's bar for this selection is Replicate · Spacing · Ungroup, and the
+    // Pointer tool is what shows it — §8's overlay is suppressed under the
+    // Replicate tool because the row carries all six of its controls.
+    QCOMPARE(canvas->objectBarSelection(), QStringLiteral("Replicate group"));
+    QVERIFY(!canvas->objectBarButton(QStringLiteral("Spacing")).isNull());
+    QVERIFY2(canvas->objectBarButton(QStringLiteral("Enter Group")).isNull(),
+             "a replication must not offer Enter Group — there is nothing to enter");
+
+    // Mode is tool state, so pressing Spacing on the bar changes what the next
+    // drag means and nothing in the document.
+    const Doc::Replicate before = Doc::find(ed->doc(), groupId)->replicate;
+    QVERIFY(canvas->pressObjectBarButton(QStringLiteral("Spacing")));
+    qApp->processEvents();
+    QVERIFY(canvas->replicateSpacingMode());
+    QCOMPARE(Doc::find(ed->doc(), groupId)->replicate, before);
+
+    // And the same drag now sets the gaps instead of the counts. What is
+    // asserted is the relation that *defines* Spacing mode rather than a
+    // number: the three columns and the two gaps between them fill the boundary
+    // that was dragged. That is `replicateSpacingFor` inverting
+    // `replicateCountsFor` (FORMATS §41.3), it is what a person dragging the
+    // handle is promised, and unlike a hard "80" it does not re-assert the
+    // pixel quantisation the cell already carries.
+    QVERIFY(m_w->selectTool(QStringLiteral("replicate")));
+    drag(canvas, screenFor(QPointF(140, 130)), screenFor(QPointF(500, 100 + 120)));
+    g = Doc::find(ed->doc(), groupId);
+    QVERIFY(g && g->isReplicate());
+    QCOMPARE(g->replicate.columns, 3); // unchanged: this was Spacing mode
+    QVERIFY2(g->replicate.hSpacing > 1, "Spacing mode must have opened a gap");
+    const QRectF spaced = Doc::replicateCell(*g);
+    const qreal filled = spaced.width() * 3 + g->replicate.hSpacing * 2;
+    const qreal boundary = 500 - spaced.left();
+    QVERIFY2(qAbs(filled - boundary) < 4,
+             qPrintable(QStringLiteral("three columns and two gaps came to %1 against a "
+                                       "boundary of %2")
+                                .arg(filled)
+                                .arg(boundary)));
+
+    // §7.23's own row edits the selected replication. Under the Replicate tool
+    // the row is §7.23's eight controls and the §8 overlay is suppressed, so
+    // each label resolves to exactly one widget.
+    ContextBar *bar = m_w->contextToolbar();
+    auto *columns = qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Columns")));
+    QVERIFY2(columns, "§7.23's row has no Columns spin");
+    columns->setValue(5);
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), groupId)->replicate.columns, 5);
+
+    auto *angle = qobject_cast<QDoubleSpinBox *>(bar->control(QStringLiteral("Angle")));
+    QVERIFY(angle);
+    angle->setValue(30);
+    qApp->processEvents();
+    QVERIFY(qAbs(Doc::find(ed->doc(), groupId)->replicate.angle - 30) < 0.01);
+    angle->setValue(0);
+    qApp->processEvents();
+
+    // The row's Mode radio is the second path §9 requires for the bar's two
+    // buttons, and it is the same switch: pressing Replicate on the row puts
+    // the canvas back into Replicate mode.
+    auto *modeReplicate = qobject_cast<QAbstractButton *>(
+            bar->control(QStringLiteral("Mode"), QStringLiteral("Replicate")));
+    QVERIFY2(modeReplicate, "§7.23's row has no Mode ▸ Replicate button");
+    modeReplicate->setChecked(true);
+    qApp->processEvents();
+    QVERIFY(!canvas->replicateSpacingMode());
+
+    // Nothing in §7.23's row is a dead widget. Read off the bar rather than
+    // kept by hand, for the reason the text and picture censuses are: a lookup
+    // that silently finds nothing fails here instead of shipping a control that
+    // quietly does nothing.
+    QStringList inert = bar->controlLabels();
+    for (const QString &claimed : bar->claimedLabels())
+        inert.removeAll(claimed);
+    QVERIFY2(inert.isEmpty(),
+             qPrintable(QStringLiteral("§7.23's row has unwired controls: [%1]")
+                                .arg(inert.join(QStringLiteral(", ")))));
+
+    // §9's Ungroup **bakes**, because g. 72's own procedure for deleting
+    // individual copies is Ungroup, then click and Delete — a plain ungroup
+    // would hand back the one original and throw the rest away.
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({groupId});
+    qApp->processEvents();
+    const int copiesShowing = Doc::replicateCopies(*Doc::find(ed->doc(), groupId)).size();
+    QCOMPARE(copiesShowing, 9); // 5 columns × 2 rows, less the original
+    const int entriesBefore = ed->undoStack()->count();
+    QVERIFY(canvas->pressObjectBarButton(QStringLiteral("Ungroup")));
+    qApp->processEvents();
+    QVERIFY2(!Doc::find(ed->doc(), groupId)
+                     || !Doc::find(ed->doc(), groupId)->isReplicate(),
+             "Ungroup left the replication in place");
+    int loose = 0;
+    for (const Doc::Layer &l : ed->doc().page()->layers)
+        loose += l.children.size();
+    QCOMPARE(loose, 10); // the original and its nine copies, each its own object
+    // One press is one undo, which is what the EditRun round the pair is for.
+    QCOMPARE(ed->undoStack()->count(), entriesBefore + 1);
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY(Doc::find(ed->doc(), groupId)->isReplicate());
+}
+
+void ShellTest::theReplicateGroupOverlayIsASubsetOfTheReplicateRow()
+{
+    // §8's Replicate group overlay is suppressed under the Replicate tool, and
+    // that is only correct while every control it carries is already in §7.23's
+    // row — the same invariant the Blend group's case holds, and the reason
+    // §8's row spells its two spacing fields apart instead of writing
+    // `Spacing ×2`.
+    const UiSpec::SelectionOverlay *overlay =
+            UiSpec::selectionOverlay(QStringLiteral("replicate-group"));
+    QVERIFY2(overlay, "§8 has no Replicate group overlay");
+    const UiSpec::ContextToolbar *row =
+            UiSpec::contextToolbarById(QStringLiteral("replicate"));
+    QVERIFY2(row, "§7.23 has no Replicate row");
+
+    QStringList rowLabels;
+    for (const UiSpec::Control &c : row->controls)
+        rowLabels << c.label;
+    for (const UiSpec::Control &c : overlay->controls) {
+        QVERIFY2(rowLabels.contains(c.label, Qt::CaseInsensitive),
+                 qPrintable(QStringLiteral("the Replicate group overlay carries \"%1\", which "
+                                           "§7.23's row does not — it can no longer be "
+                                           "suppressed under the Replicate tool")
+                                    .arg(c.label)));
+        // And no `×N` without member names, which generates fields that cannot
+        // be told apart by label: the second would be a control nothing could
+        // reach, which is how this row read before §7.23 landed.
+        QVERIFY2(c.count < 2 || !c.values.isEmpty(),
+                 qPrintable(QStringLiteral("\"%1\" is ×%2 with no member names")
+                                    .arg(c.label)
+                                    .arg(c.count)));
+    }
+
+    // Under any other tool the overlay is what puts those six on screen, so
+    // selecting a replication with the Pointer has to produce them — and its
+    // Release has to be the replication's, not the blend's.
+    reset();
+    Editor *ed = m_w->editor();
+    const int id = drawARectangle(QRectF(100, 100, 80, 60));
+    QVERIFY(m_w->selectTool(QStringLiteral("replicate")));
+    drag(m_w->canvas(), screenFor(QPointF(140, 130)), screenFor(QPointF(340, 220)));
+    const int groupId = ed->selection().value(0);
+    QVERIFY(Doc::find(ed->doc(), groupId)->isReplicate());
+    Q_UNUSED(id);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({groupId});
+    qApp->processEvents();
+    for (const UiSpec::Control &c : overlay->controls) {
+        QVERIFY2(m_w->contextToolbar()->control(c.label, QLatin1String("")),
+                 qPrintable(QStringLiteral("the Pointer row is missing the overlay's \"%1\"")
+                                    .arg(c.label)));
+    }
+    auto *release = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Release")));
+    QVERIFY(release);
+    const int copies = Doc::replicateCopies(*Doc::find(ed->doc(), groupId)).size();
+    QVERIFY(copies > 0);
+    release->click();
+    qApp->processEvents();
+    const Doc::Node *baked = Doc::find(ed->doc(), groupId);
+    QVERIFY(baked);
+    QVERIFY2(!baked->isReplicate(), "the overlay's Release did not bake the replication");
+    QCOMPARE(baked->children.size(), copies + 1);
+    shot(m_w, QStringLiteral("82-replicate-overlay"));
+}
+
 void ShellTest::theStencilsPanelPutsACardOnThePageAndLiftsIt()
 {
     reset();
@@ -10776,10 +11018,10 @@ void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
 
     // The spec's own rule about redundancy: every command on the bar is
     // reachable from a menu or from the §8 overlay for the same selection,
-    // because the bar is a shortcut and not the only path. §9 names the ones
-    // that are not, and what is left of that list is **Replicate**: the two
-    // Make … Fill commands owed a second path and now have one, which is
-    // §8's Export overlay row (g. 166).
+    // because the bar is a shortcut and not the only path. That list is now
+    // **empty**: the two Make … Fill commands got their second path when §8's
+    // Export overlay row landed (g. 166), and Replicate and Spacing got theirs
+    // when §7.23's own row did — they are the two members of its Mode radio.
     QStringList elsewhere;
     std::function<void(const QVector<UiSpec::MenuItem> &)> collect =
             [&](const QVector<UiSpec::MenuItem> &items) {
@@ -10791,14 +11033,24 @@ void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
             };
     for (const UiSpec::Menu &m : UiSpec::menus())
         collect(m.items);
-    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars()) {
-        for (const UiSpec::Control &c : t.controls)
+    // A radio run's **members** count as well as its label, and that is not a
+    // loosening of the rule: "Mode — Replicate" and "Mode — Spacing" are two
+    // buttons a person presses, generated one per value by Controls.cpp. The
+    // rule is about there being a second path to the command, and a radio
+    // member is one.
+    const auto collectControls = [&elsewhere](const QVector<UiSpec::Control> &controls) {
+        for (const UiSpec::Control &c : controls) {
             elsewhere << c.label;
-    }
-    for (const UiSpec::SelectionOverlay &o : UiSpec::selectionOverlays()) {
-        for (const UiSpec::Control &c : o.controls)
-            elsewhere << c.label;
-    }
+            if (c.count > 1 || c.type == QLatin1String("radio")) {
+                for (const QString &value : c.values.split(QLatin1Char(','), Qt::SkipEmptyParts))
+                    elsewhere << value.trimmed();
+            }
+        }
+    };
+    for (const UiSpec::ContextToolbar &t : UiSpec::contextToolbars())
+        collectControls(t.controls);
+    for (const UiSpec::SelectionOverlay &o : UiSpec::selectionOverlays())
+        collectControls(o.controls);
 
     QStringList unreachable;
     for (const UiSpec::ObjectBarRow &row : UiSpec::objectBar()) {
@@ -10819,12 +11071,10 @@ void ShellTest::theObjectBarIsTheSpecsTableAndObeysItsOwnRules()
     }
     unreachable.sort();
     unreachable.removeDuplicates();
-    const QStringList owed = {QStringLiteral("Replicate")};
-    QVERIFY2(unreachable == owed,
-             qPrintable(QStringLiteral("§9 says every command on the bar has a second path "
-                                       "except [%1]; these have none: [%2]")
-                                .arg(owed.join(QStringLiteral(", ")),
-                                     unreachable.join(QStringLiteral(", ")))));
+    QVERIFY2(unreachable.isEmpty(),
+             qPrintable(QStringLiteral("§9 says every command on the bar has a second path, "
+                                       "and these now have none: [%1]")
+                                .arg(unreachable.join(QStringLiteral(", ")))));
 
     // A blend has its own row, and it is not the plain Group one: a blend is a
     // group, so without the check it would offer Ungroup and Enter Group —
@@ -14944,6 +15194,137 @@ void ShellTest::thePagesPanelAddsAndSwitchesPages()
     Q_EMIT assign->activated(1);
     qApp->processEvents();
     QCOMPARE(m_w->editor()->doc().page()->master, m_w->editor()->doc().masters.first().id);
+}
+
+void ShellTest::pageManagerInsertsAndDeletesPagesInOneUndoEntry()
+{
+    // The Pages panel's `Page Manager…` (FORMATS §14.8) — the many-at-once
+    // dialog the guide names a tab of. The claim worth testing is not that
+    // pages appear: it is that the whole run is **one undo entry**, which is
+    // the only reason this exists rather than a loop over the panel's own Add.
+    reset();
+    Editor *ed = m_w->editor();
+    const int markerId = drawARectangle(QRectF(60, 60, 120, 90));
+    QVERIFY(markerId);
+    ed->renamePage(ed->doc().pages.first().id, QStringLiteral("Cover"));
+    qApp->processEvents();
+    QCOMPARE(ed->doc().pages.size(), 1);
+
+    auto *button = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Pages"), QStringLiteral("Page Manager…")));
+    QVERIFY2(button, "the Pages panel has no Page Manager… button");
+
+    const auto old = m_w->studioRunner;
+    const int undoBefore = ed->undoStack()->count();
+
+    // Insert: four pages after the only one there is, carrying its objects.
+    // The dialog's own sentence is read rather than assumed, for the reason
+    // DrawingScaleDialog's readout is — an off-by-one in the before/after
+    // arithmetic is invisible in the fields and obvious here.
+    QString readout;
+    bool opened = false;
+    m_w->studioRunner = [&opened, &readout](QDialog *dlg) {
+        auto *d = qobject_cast<PageManagerDialog *>(dlg);
+        if (!d)
+            return false;
+        opened = true;
+        d->showInsertTab();
+        d->setCount(4);
+        d->setRelativeTo(0);
+        d->setInsertBefore(false);
+        d->setCopyFrom(0);
+        readout = d->readout();
+        shotDialog(d, QStringLiteral("80-page-manager-insert"));
+        return true;
+    };
+    QTest::mouseClick(button, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(opened, "Page Manager… opened no PageManagerDialog");
+    QVERIFY2(readout.contains(QStringLiteral("Cover")), qPrintable(readout));
+    QVERIFY2(readout.contains(QStringLiteral("1 pages to 5"))
+                     || readout.contains(QStringLiteral("to 5")),
+             qPrintable(readout));
+
+    QCOMPARE(ed->doc().pages.size(), 5);
+    // One entry, not four: undoing a mistyped "insert 4" is one press.
+    QCOMPARE(ed->undoStack()->count(), undoBefore + 1);
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().pages.size(), 1);
+    ed->undoStack()->redo();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().pages.size(), 5);
+
+    // The copied objects are copies and not the same objects: every node id on
+    // the new pages is fresh, because two pages holding one id is a document
+    // nothing here can reason about.
+    QSet<int> seen;
+    int copied = 0;
+    for (const Doc::Page &page : ed->doc().pages) {
+        for (const Doc::Layer &l : page.layers) {
+            for (const Doc::Node &n : l.children) {
+                QVERIFY2(!seen.contains(n.id),
+                         qPrintable(QStringLiteral("node id %1 is on two pages").arg(n.id)));
+                seen.insert(n.id);
+                ++copied;
+            }
+        }
+    }
+    QCOMPARE(copied, 5); // the original rectangle and one copy per new page
+
+    // Delete: three pages after page 2. The guide's own control is "the page
+    // after which pages should be deleted", so index 1 here means pages 3, 4
+    // and 5 go.
+    m_w->studioRunner = [&readout](QDialog *dlg) {
+        auto *d = qobject_cast<PageManagerDialog *>(dlg);
+        if (!d)
+            return false;
+        d->showDeleteTab();
+        d->setCount(3);
+        d->setRelativeTo(1);
+        readout = d->readout();
+        return true;
+    };
+    QTest::mouseClick(button, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(readout.contains(QStringLiteral("starting with page 3")), qPrintable(readout));
+    QCOMPARE(ed->doc().pages.size(), 2);
+    QCOMPARE(ed->doc().pages.first().name, QStringLiteral("Cover"));
+
+    // A drawing keeps at least one page, and asking for more than there are is
+    // **trimmed and said out loud** rather than refused: the readout names what
+    // will actually go before OK is pressed.
+    m_w->studioRunner = [&readout](QDialog *dlg) {
+        auto *d = qobject_cast<PageManagerDialog *>(dlg);
+        if (!d)
+            return false;
+        d->showDeleteTab();
+        d->setCount(99);
+        d->setRelativeTo(-1); // the start of the drawing
+        readout = d->readout();
+        return true;
+    };
+    QTest::mouseClick(button, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(readout.contains(QStringLiteral("1 page")), qPrintable(readout));
+    QCOMPARE(ed->doc().pages.size(), 1);
+
+    // Cancel leaves nothing behind — the dialog answers with a plan and edits
+    // nothing itself, which is the whole arrangement.
+    const int pagesNow = ed->doc().pages.size();
+    const int entriesNow = ed->undoStack()->count();
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *d = qobject_cast<PageManagerDialog *>(dlg);
+        if (d)
+            d->setCount(9);
+        return false; // cancelled
+    };
+    QTest::mouseClick(button, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().pages.size(), pagesNow);
+    QCOMPARE(ed->undoStack()->count(), entriesNow);
+
+    m_w->studioRunner = old;
 }
 
 void ShellTest::theTransformPanelMovesAndResizesTheSelection()

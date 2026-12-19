@@ -527,20 +527,31 @@ public:
 protected:
     void mousePressEvent(QMouseEvent *e) override
     {
-        if (m_owner->currentTool() != QStringLiteral("Clone"))
+        const QString tool = m_owner->currentTool();
+        const bool clone = tool == QStringLiteral("Clone");
+        const bool retouch = tool == QStringLiteral("Red-eye")
+                || tool == QStringLiteral("Spot-repair");
+        if (!clone && !retouch)
             return;
         const QPointF at = imageAt(e->position());
         if (at.x() < 0)
             return;
-        // Ctrl+click and right-click both set the source. Two ways in because
-        // the modifier is the convention and the right button is the one a
-        // tablet user has to hand.
-        if (e->button() == Qt::RightButton || (e->modifiers() & Qt::ControlModifier)) {
-            m_owner->setCloneSource(at);
-            return;
+        if (clone) {
+            // Ctrl+click and right-click both set the source. Two ways in
+            // because the modifier is the convention and the right button is
+            // the one a tablet user has to hand. Neither other tool has a
+            // source to pick — a spot repair's "from" is the ring around it —
+            // so this is the clone's branch and not the workspace's.
+            if (e->button() == Qt::RightButton || (e->modifiers() & Qt::ControlModifier)) {
+                m_owner->setCloneSource(at);
+                return;
+            }
         }
         m_painting = true;
-        m_owner->cloneDabAt(at);
+        if (clone)
+            m_owner->cloneDabAt(at);
+        else
+            m_owner->retouchDabAt(at);
     }
 
     void mouseMoveEvent(QMouseEvent *e) override
@@ -548,8 +559,14 @@ protected:
         if (!m_painting)
             return;
         const QPointF at = imageAt(e->position());
-        if (at.x() >= 0)
-            m_owner->cloneDabAt(at); // which thins the stream itself
+        if (at.x() < 0)
+            return;
+        // Each thins its own stream, for the reason on cloneDabAt: how often a
+        // dab is laid down is the size of this feature in the file.
+        if (m_owner->currentTool() == QStringLiteral("Clone"))
+            m_owner->cloneDabAt(at);
+        else
+            m_owner->retouchDabAt(at);
     }
 
     void mouseReleaseEvent(QMouseEvent *) override
@@ -612,24 +629,30 @@ private:
 };
 
 FilterStudio::FilterStudio(const QImage &src, const QVector<Filter> &stack,
-                           const QVector<CloneDab> &clone, const QVector<QImage> &others,
-                           QWidget *parent)
+                           const QVector<CloneDab> &clone,
+                           const QVector<Doc::RetouchDab> &retouch,
+                           const QVector<QImage> &others, QWidget *parent)
     : Studio(tr("Photo Filters"), parent)
     , m_stack(stack)
     , m_clone(clone)
+    , m_retouch(retouch)
     , m_others(others)
 {
     setSource(src.convertToFormat(QImage::Format_ARGB32));
 
-    // The three retouch tools of g. 121. Clone works; the other two are listed
-    // and inert, which the footer says rather than leaving it to be discovered.
+    // The three retouch tools of g. 121, all three of which now do something.
+    // Spelled as the guide spells them — "Spot-repair tool", hyphenated — so
+    // the label, the footer and `Doc::retouchKindName` all say one thing.
     for (QToolButton *tool :
          {addTool(Icons::firstExisting({QStringLiteral("tool-colour-picker")}), tr("Red-eye")),
           addTool(Icons::firstExisting({QStringLiteral("tool-freeform-paint")}),
-                  tr("Spot Repair")),
+                  tr("Spot-repair")),
           addTool(Icons::firstExisting({QStringLiteral("tool-clone-selection")}),
                   tr("Clone"))}) {
         connect(tool, &QToolButton::clicked, this, [this] {
+            // "That dab found no red" is about the last dab, not about the
+            // tool, so it does not survive picking a different one.
+            m_lastRedEyePixels = -1;
             refreshNote();
             if (m_canvas)
                 m_canvas->update();
@@ -673,17 +696,31 @@ FilterStudio::FilterStudio(const QImage &src, const QVector<Filter> &stack,
     // not mean. No OK/Cancel of its own: the studio's Cancel already discards
     // the dabs, because they are a value this window answers with rather than
     // an edit it made.
-    QBoxLayout *retouch = addGroup(tr("Retouch"));
-    m_cloneSize = addSlider(retouch, tr("Brush Size"), 2, 120, 16);
-    m_cloneOpacity = addSlider(retouch, tr("Opacity"), 10, 100, 100);
-    connect(addAction(retouch, tr("Undo Dab")), &QToolButton::clicked, this, [this] {
-        if (!m_clone.isEmpty())
-            m_clone.removeLast();
+    QBoxLayout *retouchGroup = addGroup(tr("Retouch"));
+    m_cloneSize = addSlider(retouchGroup, tr("Brush Size"), 2, 120, 16);
+    m_cloneOpacity = addSlider(retouchGroup, tr("Opacity"), 10, 100, 100);
+    // Both actions work on **whichever tool is up**, which is what makes one
+    // pair serve three tools: Undo Dab under Red-eye must not take the last
+    // clone dab off somebody's photograph, and Clear with Clone up must not
+    // throw away the red-eye work.
+    connect(addAction(retouchGroup, tr("Undo Dab")), &QToolButton::clicked, this, [this] {
+        if (currentTool() == QStringLiteral("Clone") || currentTool().isEmpty()) {
+            if (!m_clone.isEmpty())
+                m_clone.removeLast();
+        } else if (!m_retouch.isEmpty()) {
+            m_retouch.removeLast();
+        }
+        m_lastRedEyePixels = -1;
         refreshPreview();
     });
-    connect(addAction(retouch, tr("Clear Clone")), &QToolButton::clicked, this, [this] {
-        m_clone.clear();
-        m_cloneSource = QPointF(-1, -1);
+    connect(addAction(retouchGroup, tr("Clear Retouch")), &QToolButton::clicked, this, [this] {
+        if (currentTool() == QStringLiteral("Clone") || currentTool().isEmpty()) {
+            m_clone.clear();
+            m_cloneSource = QPointF(-1, -1);
+        } else {
+            m_retouch.clear();
+        }
+        m_lastRedEyePixels = -1;
         refreshPreview();
     });
 
@@ -924,10 +961,54 @@ void FilterStudio::cloneDabAt(QPointF imagePoint)
     refreshPreview();
 }
 
+void FilterStudio::retouchDabAt(QPointF imagePoint)
+{
+    const QString tool = currentTool();
+    Doc::RetouchDab dab;
+    if (tool == QStringLiteral("Red-eye")) {
+        dab.kind = Doc::RetouchDab::RedEye;
+    } else if (tool == QStringLiteral("Spot-repair")) {
+        dab.kind = Doc::RetouchDab::SpotRepair;
+    } else {
+        return; // not one of these two tools; Clone has its own entry point
+    }
+    dab.at = imagePoint;
+    dab.radius = m_cloneSize ? m_cloneSize->value() / 2.0 : 8.0;
+    dab.strength = m_cloneOpacity ? m_cloneOpacity->value() / 100.0 : 1.0;
+
+    // Thinned on the same rule and for the same reason as a clone stroke: these
+    // dabs are stored, so how often one is laid down is the size of the feature
+    // in the file.
+    if (!m_retouch.isEmpty()
+        && QLineF(m_retouch.last().at, imagePoint).length() < qMax(1.0, dab.radius / 3.0))
+        return;
+
+    // Measured against the pixels the dab will actually land on — the running
+    // retouch, not the bare source — so a second dab over a pupil already fixed
+    // reports honestly that there is no red left.
+    if (dab.kind == Doc::RetouchDab::RedEye) {
+        QImage sofar = source();
+        Raster::applyClone(&sofar, m_clone);
+        Raster::applyRetouch(&sofar, m_retouch);
+        m_lastRedEyePixels = Raster::redEyePixels(sofar, dab);
+        if (m_lastRedEyePixels == 0) {
+            // Nothing under it is red. The dab is not stored, because a stored
+            // instruction that changes no pixel is a line in the file and in the
+            // undo history that stands for nothing — and the footer says so,
+            // which is the difference between "it did nothing" and "it broke".
+            refreshNote();
+            return;
+        }
+    }
+    m_retouch.push_back(dab);
+    refreshPreview();
+}
+
 void FilterStudio::refreshPreview()
 {
     QImage out = source();
     Raster::applyClone(&out, m_clone);
+    Raster::applyRetouch(&out, m_retouch);
     for (const Filter &f : m_stack)
         Raster::apply(&out, f);
     m_canvas->setProcessed(out);
@@ -945,6 +1026,17 @@ void FilterStudio::refreshNote()
                       "deleting one gets the original back.")
                            .arg(m_stack.size())
                            .arg(enabled);
+    // How many of the stored dabs belong to the tool that is up, so each tool's
+    // own line counts its own work rather than the sum of all three.
+    const auto kindCount = [this](Doc::RetouchDab::Kind k) {
+        int n = 0;
+        for (const Doc::RetouchDab &d : m_retouch) {
+            if (d.kind == k)
+                ++n;
+        }
+        return n;
+    };
+
     if (currentTool() == QStringLiteral("Clone")) {
         line += QLatin1Char(' ');
         line += m_cloneSource.x() < 0
@@ -953,12 +1045,26 @@ void FilterStudio::refreshNote()
                 : tr("Clone — %n dab(s); the dabs are stored, so this is undoable after "
                      "a reopen too.",
                      nullptr, int(m_clone.size()));
-    } else if (!currentTool().isEmpty()) {
+    } else if (currentTool() == QStringLiteral("Red-eye")) {
         line += QLatin1Char(' ');
-        line += tr("%1 is specified but not implemented; Clone is.").arg(currentTool());
-    } else if (!m_clone.isEmpty()) {
+        // The zero case is its own sentence rather than a count of none: a dab
+        // that found no red is the one outcome of this tool that looks like a
+        // broken brush, so it says which it was.
+        line += m_lastRedEyePixels == 0
+                ? tr("Red-eye — nothing under that dab was red; it touches only pixels "
+                     "where red dominates, so the eyelashes and the skin are safe.")
+                : tr("Red-eye — %n dab(s); click a red pupil, and only the red in it "
+                     "comes down.",
+                     nullptr, kindCount(Doc::RetouchDab::RedEye));
+    } else if (currentTool() == QStringLiteral("Spot-repair")) {
         line += QLatin1Char(' ');
-        line += tr("%n clone dab(s).", nullptr, int(m_clone.size()));
+        line += tr("Spot-repair — %n dab(s); each one fills from the ring around it, so "
+                   "there is nothing to pick a source from.",
+                   nullptr, kindCount(Doc::RetouchDab::SpotRepair));
+    } else if (!m_clone.isEmpty() || !m_retouch.isEmpty()) {
+        line += QLatin1Char(' ');
+        line += tr("%n clone dab(s), ", nullptr, int(m_clone.size()));
+        line += tr("%n retouch dab(s).", nullptr, int(m_retouch.size()));
     }
     footerNote()->setText(line);
 }

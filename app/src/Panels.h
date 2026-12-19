@@ -101,6 +101,12 @@ public:
     std::function<void()> onImportPalettes;
     std::function<void(Doc::Palette)> onExportPalette;
 
+    /** The Pages panel's `Page Manager…` — the bulk insert/delete dialog
+     *  (FORMATS §14.8). The window owns it for the reason above, and because
+     *  every modal this application opens goes through its studioRunner so a
+     *  test can answer one. */
+    std::function<void()> onPageManager;
+
     /** The Pressure panel's two global toggles write §25's preferences, and
      *  they go out through the window rather than straight to `Prefs` for the
      *  same reason a panel's commands go through `onMenuCommand`: the window's

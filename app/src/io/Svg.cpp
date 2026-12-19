@@ -4,6 +4,7 @@
 #include "doc/Brushes.h"
 #include "doc/Curve.h"
 #include "doc/Raster.h"
+#include "doc/Replicate.h"
 #include "doc/Shapes.h"
 #include "doc/TextLayout.h"
 #include "render/Arrows.h"
@@ -229,6 +230,14 @@ void collectDefs(const Node &n, Defs *defs)
         // their gradients and arrowheads need defs like any other object's.
         if (n.isBlend()) {
             for (const Node &c : blendPaintList(n))
+                collectDefs(c, defs);
+            return;
+        }
+        // §7.23's copies, likewise: a copy of a gradient-filled star needs the
+        // gradient, and the original's own def is not enough — each copy is
+        // written as its own element.
+        if (n.isReplicate()) {
+            for (const Node &c : replicatePaintList(n))
                 collectDefs(c, defs);
             return;
         }
@@ -1139,6 +1148,11 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // transform either, so what SVG gets is the children already mapped.
         if (n.isBlend()) {
             for (const Node &c : blendPaintList(n))
+                writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
+        } else if (n.isReplicate()) {
+            // §7.23, for the same reason: `children` is the original alone, and
+            // a file with one star where the page had forty is not the page.
+            for (const Node &c : replicatePaintList(n))
                 writeNode(w, c, defs, doc, warnings, chain.with(n.warp, c.t));
         } else {
             for (const Node &c : n.children)
