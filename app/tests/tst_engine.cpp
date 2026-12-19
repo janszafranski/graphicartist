@@ -515,6 +515,7 @@ private slots:
     void aPatternIsAsCrispAtEightHundredPercentAsAtOne();
     void aPatternFillRoundTripsThroughJaiAndThroughSvg();
     void aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument();
+    void aPaletteOfYourOwnRidesInTheDocumentAndKeepsItsPixels();
     void anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt();
     void everyBuiltInBitmapTextureIsASeamlessTileOfOurOwnPixels();
     void aPlasmaFieldIsOneSeedAndIsPeriodicAndReadsTheZoom();
@@ -7938,6 +7939,51 @@ void EngineTest::aPatternOfYourOwnIsTheSelectionTiledAndRidesInTheDocument()
     QCOMPARE(Patterns::forCategory(ed.doc(), QStringLiteral("Document")).size(), 2);
 }
 
+void EngineTest::aPaletteOfYourOwnRidesInTheDocumentAndKeepsItsPixels()
+{
+    Editor ed;
+    // A bitmap fill, which is the one kind of swatch whose pixels are not in
+    // the paint: they are in `Document::assets`, keyed by content (§13.13).
+    QImage img(8, 8, QImage::Format_ARGB32);
+    img.fill(QColor(0x30, 0x80, 0x40));
+    QVERIFY(ed.addBitmapFill(QStringLiteral("Region"), img));
+    QCOMPARE(ed.doc().bitmaps.size(), 1);
+    const Doc::Bitmap made = ed.doc().bitmaps.first();
+    QVERIFY(!made.asset.isEmpty());
+
+    Doc::Palette mine;
+    mine.name = QStringLiteral("Mine");
+    mine.paints = {Paint::solid(QColor(0x20, 0x60, 0xC0)), Textures::paintFor(made)};
+    ed.addPalette(mine);
+    QCOMPARE(ed.doc().palettes.size(), 1);
+    QCOMPARE(ed.doc().palettes.first().name, QStringLiteral("Mine"));
+    QCOMPARE(ed.doc().palettes.first().category, QStringLiteral("Mine"));
+
+    // Undoable like any other edit, which the panel-local list this replaced
+    // could never have been (FORMATS §40.1).
+    ed.undoStack()->undo();
+    QVERIFY(ed.doc().palettes.isEmpty());
+    ed.undoStack()->redo();
+    QCOMPARE(ed.doc().palettes.size(), 1);
+
+    // With the library entry gone the palette is the only thing referring to
+    // those pixels, and that is enough to keep them: a swatch *is* a reference
+    // (§40.2). Without this, adding a bitmap fill to a palette and saving would
+    // hand back a grey cell.
+    ed.deleteBitmap(made.name);
+    Document trimmed = ed.doc();
+    trimmed.collectAssets();
+    QVERIFY2(trimmed.assets.contains(made.asset), "collectAssets dropped a palette's pixels");
+
+    // And it rides in the document, like My Patterns and My Styles.
+    Document back;
+    QVector<int> selection;
+    QString error;
+    QVERIFY2(Jai::read(Jai::write(trimmed, {}), &back, &selection, &error), qPrintable(error));
+    QCOMPARE(back.palettes.size(), trimmed.palettes.size());
+    QVERIFY2(back.palettes == trimmed.palettes, "a palette did not survive the file");
+}
+
 void EngineTest::anSvgPatternNobodyHereWroteIsNamedRatherThanGuessedAt()
 {
     // A <pattern> from another editor carries no tile, no scale and no two
@@ -14061,6 +14107,28 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              p.name = QStringLiteral("Mine");
              e.addPattern(p);
          }},
+        // §10.3's Palette menu. A palette of yours is document state (FORMATS
+        // §40.1), so all three of these are edits like any other.
+        {"addPalette", Undoable,
+         [](Editor &e) {
+             Doc::Palette p;
+             p.name = QStringLiteral("Mine");
+             p.paints = {Paint::solid(QColor(0x20, 0x60, 0xC0))};
+             e.addPalette(p);
+         }},
+        {"deletePalette", Undoable, [](Editor &e) { e.deletePalette(QStringLiteral("Mine")); },
+         [](Editor &e) {
+             Doc::Palette p;
+             p.name = QStringLiteral("Mine");
+             e.addPalette(p);
+         }},
+        {"applyPaletteLibrary", Undoable,
+         [](Editor &e) {
+             Doc::Palette p;
+             p.name = QStringLiteral("From the Manager");
+             e.applyPaletteLibrary({p});
+         }},
+
         // g. 166's two Make … Fill commands, over the region rather than the
         // selection (§34.3).
         {"addPatternFromRegion", Undoable,

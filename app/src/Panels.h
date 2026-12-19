@@ -86,6 +86,21 @@ public:
      *  a window of its own. */
     std::function<void()> onStyleManager;
 
+    /** §10.3's Palette menu ▸ Palette Manager…, Import… and Export…, from the
+     *  Swatch panel. The window owns all three for the reason it owns Style
+     *  Manager… — a panel does not open a window of its own — and the two file
+     *  commands for a second reason as well: a path is asked for through the
+     *  window's own `openChooser` / `saveChooser` seams, because a
+     *  `QFileDialog` static would wedge the test suite (§J,
+     *  `tools/check-dialog-seams.mjs`).
+     *
+     *  Export… is handed the palette *resolved to its paints*, so the window
+     *  needs to know nothing about computed palettes: exporting the Document
+     *  Palette writes the colours the drawing is actually using. */
+    std::function<void()> onPaletteManager;
+    std::function<void()> onImportPalettes;
+    std::function<void(Doc::Palette)> onExportPalette;
+
     /** The Pressure panel's two global toggles write §25's preferences, and
      *  they go out through the window rather than straight to `Prefs` for the
      *  same reason a panel's commands go through `onMenuCommand`: the window's
@@ -121,6 +136,20 @@ private:
     void noteRecent(const QColor &c);
     void rebuildSwatchGrid();
     void rebuildMyPalette();
+    /** The document's palette called @a name, or nullptr for a built-in — which
+     *  is also the one test for "is the palette on show one of yours", and
+     *  therefore for whether Add, Delete and Rename have anything to write. */
+    const Doc::Palette *myPalette(const QString &name) const;
+    /** The palette on show, resolved to its cells: the document's own, or the
+     *  built-in computed now. */
+    Doc::Palette currentPalette() const;
+    /** @a wanted, made unique against the built-in names and the document's own
+     *  palettes, ignoring @a except — the palette being renamed. Two entries
+     *  under one name in the drop-down would be one palette nothing could
+     *  reach, since a palette is looked up by name. */
+    QString uniquePaletteName(const QString &wanted, const QString &except = QString()) const;
+    /** Show palette @a name — the field, the drop-down and the grid together. */
+    void showPalette(const QString &name);
     /** Refill the Swatch panel's Palette drop-down for whichever Category
      *  radio is up: the colour palettes, or §7.14's pattern categories. */
     void fillSwatchPalettes();
@@ -169,6 +198,12 @@ private:
     bool m_linked = false;
     QString m_swatchCategory = QStringLiteral("Solid");
     QString m_palette = QStringLiteral("Document Palette");
+    /** Name and category of each palette the drop-down was last filled from, so
+     *  sync() can see that an undo took one away or put one back. Panel state
+     *  about the document, like nothing else on this class — but the alternative
+     *  was refilling the drop-down on every selection change, which throws away
+     *  the entry the user is looking at. */
+    QStringList m_paletteKeys;
     /** Which pattern category the Vector swatch gallery is showing. Its own
      *  field and not `m_palette`, so switching back to Solid returns to the
      *  palette that was up rather than to a pattern category's name. */
@@ -178,7 +213,11 @@ private:
     QString m_bitmapCategory = QStringLiteral("Paper");
     QString m_plasmaCategory = QStringLiteral("Cloud");
     QVector<QColor> m_recent;
-    QVector<QColor> m_mine; // the My Palette the Add/Delete buttons manage
+    // The My Palette the Add/Delete buttons manage used to be a QVector<QColor>
+    // here, which meant it died with the window. It is `Document::palettes` now
+    // (FORMATS §40.1), so the panel carries only the *name* of the one on show —
+    // which is panel state, like every other drop-down's position on this
+    // class, and `m_palette` above already is it.
     QColor m_picked = QColor(0x3f, 0x8e, 0xf0);
     int m_dashPreset = 2; // "Dash", the one the Dash line style applies
 
