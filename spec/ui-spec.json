@@ -6738,7 +6738,7 @@
       "selection": "Multiple selection",
       "id": "multiple-selection",
       "kind": "append",
-      "raw": "Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl`",
+      "raw": "Group `btn` · Align `radio`×6 (left, centre-h, right, top, centre-v, bottom) · Distribute `btn`×2 (horizontal, vertical) · Smart Sizing `tgl`",
       "controls": [
         {
           "label": "Group",
@@ -6751,15 +6751,15 @@
           "label": "Align",
           "type": "radio",
           "count": 6,
-          "values": null,
-          "raw": "Align `radio`×6"
+          "values": "left, centre-h, right, top, centre-v, bottom",
+          "raw": "Align `radio`×6 (left, centre-h, right, top, centre-v, bottom)"
         },
         {
           "label": "Distribute",
           "type": "btn",
           "count": 2,
-          "values": null,
-          "raw": "Distribute `btn`×2"
+          "values": "horizontal, vertical",
+          "raw": "Distribute `btn`×2 (horizontal, vertical)"
         },
         {
           "label": "Smart Sizing",
