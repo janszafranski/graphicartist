@@ -6305,6 +6305,18 @@ void ShellTest::theTransparencyPanelsBitmapCategoryMasksTheSelection()
     qApp->processEvents();
     QCOMPARE(gallery->count(), ramps);
     QVERIFY(level->isEnabled());
+
+    // Finish on something worth photographing, which is the lesson the Blend
+    // Mode case next door had to be taught: a screenshot of this panel back on
+    // Gradient with nothing masked is evidence of nothing for a visual
+    // feature. End with the mask on and the category showing it, so the
+    // picture in the docs is bitmap transparency actually happening.
+    QTest::mouseClick(bitmap, Qt::LeftButton);
+    qApp->processEvents();
+    gallery->pick(0);
+    qApp->processEvents();
+    QVERIFY(node()->masked());
+    QVERIFY(!level->isEnabled());
     shot(m_w, QStringLiteral("23b-transparency-bitmap"));
 }
 
