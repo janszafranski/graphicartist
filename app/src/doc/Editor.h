@@ -658,6 +658,11 @@ public:
      *  entry per drag, by merge key. */
     void setFillGradientAxis(QPointF from, QPointF to);
 
+    /** Drag corner @a index of a patch fill's path to @a at, in the same
+     *  bounding-box units, and with the same one-entry-per-drag merge key
+     *  (FORMATS §13.16). A paint without that corner is left alone. */
+    void setFillPatchCorner(int index, QPointF at);
+
     // §7.14's Vector fill type and its four knobs — docs/FORMATS.md §13.11.
     //
     // The tile is written onto the selection rather than named by it, because

@@ -5687,7 +5687,11 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                     {QStringLiteral("Linear"), Doc::Paint::Linear},
                     {QStringLiteral("Radial"), Doc::Paint::Radial},
                     {QStringLiteral("Elliptical"), Doc::Paint::Elliptical},
-                    {QStringLiteral("Conical"), Doc::Paint::Conical}};
+                    {QStringLiteral("Conical"), Doc::Paint::Conical},
+                    {QStringLiteral("Square"), Doc::Paint::Square},
+                    {QStringLiteral("Three Colour"), Doc::Paint::ThreeColour},
+                    {QStringLiteral("Four Colour"), Doc::Paint::FourColour},
+                    {QStringLiteral("Mesh"), Doc::Paint::Mesh}};
             if (name.startsWith(QLatin1String("Vector"), Qt::CaseInsensitive)) {
                 // The pattern the Fill tool opens on; the Swatch panel's Vector
                 // gallery is where another one is chosen.
@@ -5728,12 +5732,26 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                 return;
             }
             for (auto it = kinds.cbegin(); it != kinds.cend(); ++it) {
-                if (name.startsWith(it.key(), Qt::CaseInsensitive)) {
-                    ed->setFillGradientKind(it.value());
-                    return;
+                if (!name.startsWith(it.key(), Qt::CaseInsensitive))
+                    continue;
+                ed->setFillGradientKind(it.value());
+                Doc::Paint probe;
+                probe.kind = it.value();
+                // The three patch kinds are the only entries whose controls are
+                // not on this row: their fill path is corners on the canvas, so
+                // the hint is where the Fill tool is named.
+                if (probe.isPatch()) {
+                    setHint(tr("%1 fill — the Fill tool's corner handles aim it, one per "
+                               "colour, and the Colour panel's stops are those colours")
+                                    .arg(it.key()));
                 }
+                return;
             }
-            setHint(tr("Fill Type — \"%1\" is not implemented yet (FEATURE-PARITY §D)").arg(name));
+            // Every value §7.14 #1 lists is above. This is for a value the spec
+            // grows that the model has not: the drop-down's entries are read out
+            // of `spec/ui-spec.json`, so the two can get out of step in that one
+            // direction without anything failing to build.
+            setHint(tr("Fill Type — this build does not know \"%1\"").arg(name));
         });
     }
 

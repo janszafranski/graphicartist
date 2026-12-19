@@ -401,6 +401,7 @@ private slots:
     void theLinePanelDrivesEveryStrokeProperty();
     void theTransparencyPanelRampsTheFill();
     void theFillToolAimsAGradientOnTheCanvas();
+    void everyFillTypeTheRowOffersIsAFillAndTheCanvasAimsAPatch();
     void theFloodToolClicksAnAreaAndItsRowDrivesTheClick();
     void theShapeBuilderJoinsTwoShapesAndSplitsOne();
     void everyControlOnTheShapeBuilderRowIsWired();
@@ -6178,6 +6179,79 @@ void ShellTest::theFillToolAimsAGradientOnTheCanvas()
     QVERIFY2(qAbs(aimed.to.x() - 0.083) < 0.03, qPrintable(QString::number(aimed.to.x())));
     QVERIFY(qAbs(aimed.from.x() - fill.from.x()) < 0.001); // the near end stayed put
     shot(m_w, QStringLiteral("24-gradient-on-the-canvas"));
+}
+
+void ShellTest::everyFillTypeTheRowOffersIsAFillAndTheCanvasAimsAPatch()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 120, 240, 160));
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    QVERIFY(m_w->selectTool(QStringLiteral("fill")));
+    qApp->processEvents();
+
+    auto *type = qobject_cast<QComboBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Fill Type")));
+    QVERIFY(type);
+    // §7.14 #1 offers thirteen, and the drop-down is built from the spec — so
+    // this iterates what is actually on screen rather than a second list.
+    QCOMPARE(type->count(), 13);
+
+    const auto fillOf = [&] { return Doc::find(ed->doc(), id)->fill; };
+    ed->setSelection({id});
+    for (int i = 0; i < type->count(); ++i) {
+        const QString name = type->itemText(i);
+        type->setCurrentIndex(i);
+        qApp->processEvents();
+        // The gap this case exists for: every entry had to *do* something, and
+        // four of them used to answer with a hint and nothing else.
+        QVERIFY2(!m_w->hintText().contains(QStringLiteral("does not know")),
+                 qPrintable(QStringLiteral("Fill Type \"%1\": %2").arg(name, m_w->hintText())));
+        if (name == QLatin1String("None")) {
+            QCOMPARE(fillOf().kind, Doc::Paint::None);
+            continue;
+        }
+        QVERIFY2(fillOf().kind != Doc::Paint::None,
+                 qPrintable(QStringLiteral("Fill Type \"%1\" left the object unfilled")
+                                    .arg(name)));
+        // The name the model writes for the kind is the label, lower-cased and
+        // hyphenated — except for the three that are fills rather than ramps and
+        // carry a library name on the row instead.
+        if (name == QLatin1String("Bitmap") || name == QLatin1String("Plasma")
+            || name.startsWith(QLatin1String("Vector")))
+            continue;
+        QCOMPARE(Doc::paintKindName(fillOf().kind),
+                 name.toLower().replace(QLatin1Char(' '), QLatin1Char('-')));
+    }
+
+    // A mesh is on the object now; a patch has corner handles and no axis, so
+    // the Fill tool shows eight of the first and none of the second.
+    type->setCurrentIndex(type->findText(QStringLiteral("Mesh")));
+    qApp->processEvents();
+    QCOMPARE(fillOf().kind, Doc::Paint::Mesh);
+    QCOMPARE(canvas->gradientTarget(), id);
+    QPointF from, to;
+    QVERIFY2(!canvas->gradientHandles(&from, &to), "a mesh showed an axis it does not have");
+    const QVector<QPointF> corners = canvas->gradientCorners();
+    QCOMPARE(corners.size(), 8);
+
+    // Dragging one corner moves that corner and no other, in one undo entry.
+    const QPointF wasFirst = fillOf().corners.first();
+    const int before = ed->undoStack()->index();
+    drag(canvas, corners.at(3), screenFor(QPointF(300, 150)));
+    const Doc::Paint aimed = fillOf();
+    QCOMPARE(aimed.corners.size(), 8);
+    QCOMPARE(aimed.corners.first(), wasFirst);
+    QVERIFY2(qAbs(aimed.corners.at(3).x() - 0.75) < 0.04
+                     && qAbs(aimed.corners.at(3).y() - 0.1875) < 0.04,
+             qPrintable(QStringLiteral("corner 4 came out %1,%2")
+                                .arg(aimed.corners.at(3).x())
+                                .arg(aimed.corners.at(3).y())));
+    QVERIFY2(ed->undoStack()->index() - before <= 1,
+             qPrintable(QStringLiteral("%1 undo entries for one corner drag")
+                                .arg(ed->undoStack()->index() - before)));
+    shot(m_w, QStringLiteral("24b-mesh-on-the-canvas"));
 }
 
 void ShellTest::theFloodToolClicksAnAreaAndItsRowDrivesTheClick()

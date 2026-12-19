@@ -328,6 +328,42 @@ qreal valueNoise(qreal u, qreal v, int period, quint32 seed)
     return a + (b - a) * sy;
 }
 
+/** @a ramp as 256 entries, with @a alpha folded in — so colouring a field is a
+ *  table lookup per pixel rather than two stop searches and an interpolation.
+ *  Shared by the plasma and by the four gradients `Paint::brush()` renders
+ *  itself, which is the only reason it is out here. */
+QVector<QRgb> rampTable(const QVector<Stop> &ramp, qreal alpha)
+{
+    const qreal a = qBound(0.0, alpha, 1.0);
+    QVector<Stop> stops = ramp;
+    std::sort(stops.begin(), stops.end(),
+              [](const Stop &x, const Stop &y) { return x.at < y.at; });
+    if (stops.isEmpty())
+        stops = {Stop{0.0, Qt::black, 1.0}, Stop{1.0, Qt::white, 1.0}};
+    if (stops.size() == 1)
+        stops.push_back(Stop{1.0, stops.first().colour.lighter(185), stops.first().alpha});
+    QVector<QRgb> lut(256);
+    for (int i = 0; i < 256; ++i) {
+        const qreal t = i / 255.0;
+        int hi = 0;
+        while (hi < stops.size() && stops.at(hi).at < t)
+            ++hi;
+        const Stop &after = stops.at(qMin(hi, stops.size() - 1));
+        const Stop &before = stops.at(qMax(0, hi - 1));
+        const qreal span = after.at - before.at;
+        const qreal f = span > 1e-9 ? qBound(0.0, (t - before.at) / span, 1.0) : 0.0;
+        const QColor c0 = before.effective();
+        const QColor c1 = after.effective();
+        const QColor c = QColor::fromRgbF(
+                c0.redF() + (c1.redF() - c0.redF()) * f,
+                c0.greenF() + (c1.greenF() - c0.greenF()) * f,
+                c0.blueF() + (c1.blueF() - c0.blueF()) * f,
+                qBound(0.0, (c0.alphaF() + (c1.alphaF() - c0.alphaF()) * f) * a, 1.0));
+        lut[i] = c.rgba();
+    }
+    return lut;
+}
+
 } // namespace
 
 bool Plasma::operator==(const Plasma &o) const
@@ -379,34 +415,7 @@ QImage Plasma::image(qreal pixelsPerUnit, const QVector<Stop> &ramp, qreal alpha
     const int h = qBound(1, qRound(step.height() * ppu), 4096);
     const qreal a = qBound(0.0, alpha, 1.0);
 
-    // The ramp as 256 premultiplied entries, so colouring the field is a table
-    // lookup per pixel rather than two stop searches and an interpolation.
-    QVector<Stop> stops = ramp;
-    std::sort(stops.begin(), stops.end(),
-              [](const Stop &x, const Stop &y) { return x.at < y.at; });
-    if (stops.isEmpty())
-        stops = {Stop{0.0, Qt::black, 1.0}, Stop{1.0, Qt::white, 1.0}};
-    if (stops.size() == 1)
-        stops.push_back(Stop{1.0, stops.first().colour.lighter(185), stops.first().alpha});
-    QVector<QRgb> lut(256);
-    for (int i = 0; i < 256; ++i) {
-        const qreal t = i / 255.0;
-        int hi = 0;
-        while (hi < stops.size() && stops.at(hi).at < t)
-            ++hi;
-        const Stop &after = stops.at(qMin(hi, stops.size() - 1));
-        const Stop &before = stops.at(qMax(0, hi - 1));
-        const qreal span = after.at - before.at;
-        const qreal f = span > 1e-9 ? qBound(0.0, (t - before.at) / span, 1.0) : 0.0;
-        const QColor c0 = before.effective();
-        const QColor c1 = after.effective();
-        QColor c = QColor::fromRgbF(c0.redF() + (c1.redF() - c0.redF()) * f,
-                                    c0.greenF() + (c1.greenF() - c0.greenF()) * f,
-                                    c0.blueF() + (c1.blueF() - c0.blueF()) * f,
-                                    qBound(0.0, (c0.alphaF() + (c1.alphaF() - c0.alphaF()) * f) * a,
-                                           1.0));
-        lut[i] = c.rgba();
-    }
+    const QVector<QRgb> lut = rampTable(ramp, a);
 
     QImage img(w, h, QImage::Format_ARGB32);
     for (int y = 0; y < h; ++y) {
@@ -434,6 +443,11 @@ bool Paint::operator==(const Paint &o) const
         return plas == o.plas && stops == o.stops;
     if (!isGradient())
         return colour.rgb() == o.colour.rgb();
+    // A patch's fill path *is* `corners`, and it reads neither end of the axis,
+    // so comparing the axis as well would call two identical three-colour fills
+    // different over two numbers neither of them paints with.
+    if (isPatch())
+        return stops == o.stops && corners == o.corners;
     return stops == o.stops && from == o.from && to == o.to;
 }
 
@@ -508,6 +522,42 @@ Paint Paint::plasma(const Doc::Plasma &field, const QColor &a, const QColor &b)
     return p;
 }
 
+int Paint::defaultCornerCount(Kind k)
+{
+    switch (k) {
+    case ThreeColour:
+        return 3;
+    case FourColour:
+        return 4;
+    case Mesh:
+        // The box's four corners *and* its four edge midpoints. "Mesh fills work
+        // like gradient fills but with a more complex fill path" (g. 92) is the
+        // whole of what the guide says about them, and eight nodes round the box
+        // is that sentence read literally — the same interpolation as the three-
+        // and four-colour fills over a path with more corners in it.
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+QVector<QPointF> Paint::defaultCorners(Kind k)
+{
+    switch (k) {
+    case ThreeColour:
+        // Apex at the top, base along the bottom: the triangle g. 102 prints,
+        // and the one arrangement where all three corners are on the box.
+        return {QPointF(0.5, 0), QPointF(0, 1), QPointF(1, 1)};
+    case FourColour:
+        return {QPointF(0, 0), QPointF(1, 0), QPointF(1, 1), QPointF(0, 1)};
+    case Mesh:
+        return {QPointF(0, 0),   QPointF(0.5, 0), QPointF(1, 0),   QPointF(1, 0.5),
+                QPointF(1, 1),   QPointF(0.5, 1), QPointF(0, 1),   QPointF(0, 0.5)};
+    default:
+        return {};
+    }
+}
+
 Paint Paint::gradient(Kind kind, const QColor &a, const QColor &b)
 {
     Paint p;
@@ -522,15 +572,53 @@ Paint Paint::gradient(Kind kind, const QColor &a, const QColor &b)
     case Radial:
     case Elliptical:
     case Conical:
+    case Square:
         // Centred, with the handle out to the right-hand edge: a radial ramp
-        // then reaches the sides of the bounding box exactly.
+        // then reaches the sides of the bounding box exactly, and a square one
+        // reaches the left and right edges.
         p.from = QPointF(0.5, 0.5);
         p.to = QPointF(1, 0.5);
         break;
+    case ThreeColour:
+    case FourColour:
+    case Mesh: {
+        p.corners = defaultCorners(p.kind);
+        // One stop per corner, spread evenly between the two colours asked for,
+        // because a patch with two stops and eight corners would leave six of
+        // them reading the same end of a ramp nobody aimed.
+        const int n = p.corners.size();
+        QVector<Stop> spread;
+        for (int i = 0; i < n; ++i) {
+            spread.push_back(p.rampAt(n > 1 ? qreal(i) / (n - 1) : 0.0));
+        }
+        p.stops = spread;
+        break;
+    }
     default:
         break;
     }
     return p;
+}
+
+Stop Paint::rampAt(qreal t) const
+{
+    const QVector<Stop> ramp = rampStops();
+    const qreal u = qBound(0.0, t, 1.0);
+    int hi = 0;
+    while (hi < ramp.size() && ramp.at(hi).at < u)
+        ++hi;
+    const Stop &after = ramp.at(qMin(hi, ramp.size() - 1));
+    const Stop &before = ramp.at(qMax(0, hi - 1));
+    const qreal span = after.at - before.at;
+    const qreal f = span > 1e-9 ? qBound(0.0, (u - before.at) / span, 1.0) : 0.0;
+    Stop out;
+    out.at = u;
+    out.colour = QColor::fromRgbF(
+            before.colour.redF() + (after.colour.redF() - before.colour.redF()) * f,
+            before.colour.greenF() + (after.colour.greenF() - before.colour.greenF()) * f,
+            before.colour.blueF() + (after.colour.blueF() - before.colour.blueF()) * f);
+    out.alpha = qBound(0.0, before.alpha + (after.alpha - before.alpha) * f, 1.0);
+    return out;
 }
 
 namespace {
@@ -564,12 +652,28 @@ Paint Paint::asGradient(Kind kind) const
     Paint out = gradient(kind, base, pale);
     out.alpha = alpha;
     if (isGradient()) {
-        out.stops = stops;
+        if (out.isPatch()) {
+            // A patch's stops are one per corner, so a ramp already in hand is
+            // *sampled* at the corners rather than copied: nine stops on a
+            // three-colour fill would be six nobody can see and a mesh built
+            // from two would be six corners reading one end of the ramp.
+            const int n = out.corners.size();
+            QVector<Stop> spread;
+            for (int i = 0; i < n; ++i)
+                spread.push_back(rampAt(n > 1 ? qreal(i) / (n - 1) : 0.0));
+            out.stops = spread;
+            // And a fill path the user has already dragged survives a change of
+            // kind only when the new kind has the same number of corners to put
+            // it on — three points are not a mesh and eight are not a triangle.
+            if (isPatch() && corners.size() == n)
+                out.corners = corners;
+        } else {
+            out.stops = stops;
+        }
         // Keep an axis the user has already dragged, unless the kind's own
-        // geometry means something different by it.
-        const bool radialFamily = kind != Linear;
-        const bool wasRadial = this->kind != Linear;
-        if (radialFamily == wasRadial) {
+        // geometry means something different by it. A patch reads neither end,
+        // so there is nothing to carry either way.
+        if (!out.isPatch() && !isPatch() && out.isCentred() == isCentred()) {
             out.from = from;
             out.to = to;
         }
@@ -656,6 +760,186 @@ QVector<Stop> Paint::rampStops() const
     return out;
 }
 
+namespace {
+
+/** The longest side of a rendered gradient's raster, in device pixels.
+ *
+ *  Lower than the 4096 a plasma tile takes, and for a reason that is the other
+ *  way round: a plasma tile is one small image repeated, so a big one costs
+ *  little and buys detail, where one of these covers a whole object and has no
+ *  detail to buy — it is a *smooth* field, so a 1024-pixel raster stretched over
+ *  a page-sized shape is as good as the gradient it approximates. Past that it
+ *  is only megabytes and, for a patch, a transcendental per pixel.
+ *
+ *  The soft spot this leaves is the same one a plasma has (FORMATS §13.16): a
+ *  shape bigger than the cap is painted from an upsampled raster, and whether
+ *  that is smoothed is the painter's `SmoothPixmapTransform` and not ours. */
+constexpr int kSampledMax = 1024;
+
+/** The most corners a patch is rendered from. Not a limit on the *model* — a
+ *  file is free to carry more and they survive a round trip — only on how many
+ *  the per-pixel weights are computed over, so the inner loop can keep them on
+ *  the stack. Eight is the biggest one this application makes. */
+constexpr int kPatchMax = 32;
+
+QRgb mixRgba(QRgb a, QRgb b, qreal f)
+{
+    const qreal g = qBound(0.0, f, 1.0);
+    const auto chan = [g](int x, int y) { return int(x + (y - x) * g + 0.5); };
+    return qRgba(chan(qRed(a), qRed(b)), chan(qGreen(a), qGreen(b)), chan(qBlue(a), qBlue(b)),
+                 chan(qAlpha(a), qAlpha(b)));
+}
+
+/** The colour at @a v of the patch whose @a n corners are @a poly, each wearing
+ *  the colour in @a cc, by **mean value coordinates**.
+ *
+ *  One interpolation for all three patch kinds, which is why there is one
+ *  function here and not three: over a triangle the weights *are* barycentric
+ *  coordinates, so a three-colour fill is exactly the triangle g. 102 prints;
+ *  over four corners they are the smooth quad DrawPlus's four-colour fill is;
+ *  and over any number from three up they are the mesh. They are also defined
+ *  **outside** the polygon, which is what a three-colour fill needs — the
+ *  triangle does not reach the corners of the box, and the honest answer there
+ *  is the same ramp carried on rather than a hard edge.
+ *
+ *  tan(α/2) is taken as cross/(r₁r₂ + dot) rather than through `atan2`: the
+ *  identity is exact, and the inner loop is then one square root per corner
+ *  instead of a square root and an arc tangent. */
+QRgb patchColourAt(const QPointF *poly, const QRgb *cc, int n, QPointF v)
+{
+    constexpr qreal eps = 1e-9;
+    qreal dx[kPatchMax], dy[kPatchMax], r[kPatchMax], half[kPatchMax], wt[kPatchMax];
+    for (int i = 0; i < n; ++i) {
+        dx[i] = poly[i].x() - v.x();
+        dy[i] = poly[i].y() - v.y();
+        r[i] = std::sqrt(dx[i] * dx[i] + dy[i] * dy[i]);
+        // On a corner, the corner's own colour: the weights below would divide
+        // by nothing, and the limit is this anyway.
+        if (r[i] < eps)
+            return cc[i];
+    }
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        const qreal cross = dx[i] * dy[j] - dy[i] * dx[j];
+        const qreal dot = dx[i] * dx[j] + dy[i] * dy[j];
+        const qreal denom = r[i] * r[j] + dot;
+        // Zero denominator means the two corners are at 180° from here, which
+        // happens on the edge between them and nowhere else. The colour there
+        // is that edge's own interpolation.
+        if (qAbs(denom) < eps)
+            return mixRgba(cc[i], cc[j], r[i] / (r[i] + r[j]));
+        half[i] = cross / denom;
+    }
+    qreal sum = 0;
+    for (int i = 0; i < n; ++i) {
+        wt[i] = (half[(i + n - 1) % n] + half[i]) / r[i];
+        sum += wt[i];
+    }
+    if (qAbs(sum) < eps)
+        return cc[0];
+    qreal cr = 0, cg = 0, cb = 0, ca = 0;
+    for (int i = 0; i < n; ++i) {
+        const qreal f = wt[i] / sum;
+        cr += qRed(cc[i]) * f;
+        cg += qGreen(cc[i]) * f;
+        cb += qBlue(cc[i]) * f;
+        ca += qAlpha(cc[i]) * f;
+    }
+    // Outside the polygon a weight can be negative, so the extrapolated colour
+    // can leave the cube it came from. Clamped rather than renormalised: the
+    // channel that ran out is the one to hold, and scaling all four would shift
+    // the hue of a colour that was only a little over.
+    const auto clamp = [](qreal x) { return qBound(0, int(x + 0.5), 255); };
+    return qRgba(clamp(cr), clamp(cg), clamp(cb), clamp(ca));
+}
+
+/** The raster `brush()` paints `Square` and the three patch kinds from, over
+ *  @a bounds at @a pixelsPerUnit device pixels per document unit. */
+QImage sampledImage(const Paint &p, const QRectF &b, qreal pixelsPerUnit)
+{
+    const qreal ppu = qBound(0.05, pixelsPerUnit, 256.0);
+    const int w = qBound(1, qRound(b.width() * ppu), kSampledMax);
+    const int h = qBound(1, qRound(b.height() * ppu), kSampledMax);
+    const QVector<QRgb> lut = rampTable(p.rampStops(), p.alpha);
+    const auto toLocal = [&b](QPointF u) {
+        return QPointF(b.left() + u.x() * b.width(), b.top() + u.y() * b.height());
+    };
+    // The pixel *centre*, the same sampling a plasma tile uses and for the same
+    // reason: a field read at the pixel's corner is half a pixel off.
+    const auto pixel = [&b, w, h](int x, int y) {
+        return QPointF(b.left() + (x + 0.5) / w * b.width(),
+                       b.top() + (y + 0.5) / h * b.height());
+    };
+
+    QImage img(w, h, QImage::Format_ARGB32);
+    if (p.kind == Paint::Square) {
+        // A true square in the node's own local units — the Chebyshev twin of
+        // Radial's true circle, rather than Elliptical's circle squashed by the
+        // box. `to` gives both the half-side and the angle, so the one handle
+        // sizes the square *and* turns it; a radial handle only sizes.
+        const QPointF c = toLocal(p.from);
+        const QPointF e = toLocal(p.to);
+        const qreal rx = e.x() - c.x();
+        const qreal ry = e.y() - c.y();
+        const qreal r = qMax(std::sqrt(rx * rx + ry * ry), 1e-6);
+        const qreal cosT = rx / r;
+        const qreal sinT = ry / r;
+        for (int y = 0; y < h; ++y) {
+            auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const QPointF q = pixel(x, y);
+                const qreal ux = q.x() - c.x();
+                const qreal uy = q.y() - c.y();
+                const qreal fx = ux * cosT + uy * sinT;
+                const qreal fy = -ux * sinT + uy * cosT;
+                const qreal t = qBound(0.0, qMax(qAbs(fx), qAbs(fy)) / r, 1.0);
+                line[x] = lut.at(int(t * 255.0 + 0.5));
+            }
+        }
+        return img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+
+    // A patch interpolates in **bounding-box units**, where Square above works
+    // in local ones. Mean value coordinates are not invariant under an
+    // anisotropic scale, so the choice is real and this is the side Elliptical
+    // is already on: the fill is then defined by the corners alone, the same
+    // object on two differently-proportioned shapes reads the same way, and the
+    // SVG writer's raster over a unit box is *these* pixels rather than nearly
+    // them. `bounds` therefore only fixes how many pixels to render.
+    const int n = qMin(p.corners.size(), kPatchMax);
+    QPointF poly[kPatchMax];
+    QRgb cc[kPatchMax];
+    for (int i = 0; i < n; ++i) {
+        poly[i] = p.corners.at(i);
+        // Corner `i` is the ramp at `i / (n - 1)` — which is where `gradient()`
+        // put stop `i`, so this reads the stop the panels edit and does not keep
+        // a second opinion about which colour belongs to which corner.
+        cc[i] = lut.at(int((n > 1 ? qreal(i) / (n - 1) : 0.0) * 255.0 + 0.5));
+    }
+    for (int y = 0; y < h; ++y) {
+        auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+        const qreal v = (y + 0.5) / h;
+        for (int x = 0; x < w; ++x)
+            line[x] = patchColourAt(poly, cc, n, QPointF((x + 0.5) / w, v));
+    }
+    return img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+}
+
+} // namespace
+
+QImage Paint::sampled(const QRectF &bounds, qreal pixelsPerUnit) const
+{
+    // A patch with fewer than three corners is not a patch, so there is nothing
+    // to render: `brush()` reads the null image as "degrade to the solid you
+    // already carry", the same answer a one-stop gradient gets.
+    if (!isSampled() || (isPatch() && corners.size() < 3))
+        return QImage();
+    const QRectF b = bounds.normalized();
+    if (b.width() <= 0 || b.height() <= 0)
+        return QImage();
+    return sampledImage(*this, b, pixelsPerUnit);
+}
+
 QBrush Paint::brush(const QRectF &bounds, qreal pixelsPerUnit, const Document *d) const
 {
     if (kind == None)
@@ -728,6 +1012,24 @@ QBrush Paint::brush(const QRectF &bounds, qreal pixelsPerUnit, const Document *d
     const QRectF b = bounds.normalized();
     if (b.width() <= 0 || b.height() <= 0)
         return QBrush(effective());
+
+    // The four Qt has no gradient for are rendered over the box and handed back
+    // as a texture (FORMATS §13.16). A patch with fewer than three corners is
+    // not a patch — it degrades to the solid it carries, the same answer a
+    // one-stop gradient gets, so a hand-edited file cannot paint a guess.
+    if (isSampled()) {
+        const QImage img = sampled(b, pixelsPerUnit);
+        if (img.isNull() || img.width() < 1 || img.height() < 1)
+            return QBrush(effective());
+        QBrush out(img);
+        // Anchored at the box, not at the origin: unlike a tile this raster
+        // *is* the bounding box, which is what makes `corners` and the axis
+        // mean the same thing here that they do everywhere else.
+        out.setTransform(QTransform::fromScale(b.width() / img.width(), b.height() / img.height())
+                         * QTransform::fromTranslate(b.left(), b.top()));
+        return out;
+    }
+
     const auto toLocal = [&b](QPointF u) {
         return QPointF(b.left() + u.x() * b.width(), b.top() + u.y() * b.height());
     };
@@ -797,6 +1099,14 @@ QString paintKindName(Paint::Kind k)
         return QStringLiteral("elliptical");
     case Paint::Conical:
         return QStringLiteral("conical");
+    case Paint::Square:
+        return QStringLiteral("square");
+    case Paint::ThreeColour:
+        return QStringLiteral("three-colour");
+    case Paint::FourColour:
+        return QStringLiteral("four-colour");
+    case Paint::Mesh:
+        return QStringLiteral("mesh");
     }
     return QStringLiteral("solid");
 }
@@ -815,7 +1125,11 @@ bool paintKindFromName(const QString &name, Paint::Kind *out)
                  {"linear", Paint::Linear},
                  {"radial", Paint::Radial},
                  {"elliptical", Paint::Elliptical},
-                 {"conical", Paint::Conical}};
+                 {"conical", Paint::Conical},
+                 {"square", Paint::Square},
+                 {"three-colour", Paint::ThreeColour},
+                 {"four-colour", Paint::FourColour},
+                 {"mesh", Paint::Mesh}};
     for (const auto &e : table) {
         if (name.compare(QLatin1String(e.name), Qt::CaseInsensitive) == 0) {
             *out = e.kind;

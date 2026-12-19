@@ -281,7 +281,27 @@ struct Paint
     // Bitmap and Plasma sit below Linear for exactly that reason — they are
     // fills, not ramps. A plasma uses `stops` all the same, which is why
     // isGradient() has to be the position in this list and not "has stops".
-    enum Kind { None, Solid, Pattern, Bitmap, Plasma, Linear, Radial, Elliptical, Conical };
+    //
+    // The four after Conical are the rest of g. 102's list, and they arrived
+    // last because they are the ones Qt has no gradient for: Square is a ramp
+    // with a square iso-contour, and the three patch kinds interpolate across a
+    // 2D fill path rather than along a 1D axis (FORMATS §13.16). Appending them
+    // is what keeps isGradient() a comparison.
+    enum Kind {
+        None,
+        Solid,
+        Pattern,
+        Bitmap,
+        Plasma,
+        Linear,
+        Radial,
+        Elliptical,
+        Conical,
+        Square,
+        ThreeColour,
+        FourColour,
+        Mesh
+    };
 
     Kind kind = Solid;
     QColor colour = QColor(0x3f, 0x8e, 0xf0); // Solid
@@ -300,13 +320,52 @@ struct Paint
     //   Radial      from is the centre; |to − from| the radius, circular.
     //   Elliptical  from is the centre; to the corner of the bounding ellipse.
     //   Conical     from is the centre; to sets the start angle.
+    //   Square      from is the centre; |to − from| the half-side, and the
+    //               handle's angle turns the square with it.
+    //
+    // The three patch kinds read neither: their fill path is `corners` below.
     QPointF from = QPointF(0, 0.5);
     QPointF to = QPointF(1, 0.5);
+
+    /** The 2D fill path of ThreeColour, FourColour and Mesh, in the same
+     *  bounding-box units as `from` and `to` — three corners, four, or a patch
+     *  of any number from three up. Corner `i` takes its colour from the ramp
+     *  sampled at `i / (n - 1)`, so `stops` stays the one colour list every
+     *  panel, writer and reader already edits (FORMATS §13.16). Empty for other
+     *  kind, and a patch that arrives with fewer than three degrades to the
+     *  solid it carries, the way a one-stop gradient does. */
+    QVector<QPointF> corners;
 
     bool isGradient() const { return kind >= Linear; }
     bool isPattern() const { return kind == Pattern; }
     bool isBitmap() const { return kind == Bitmap; }
     bool isPlasma() const { return kind == Plasma; }
+
+    /** The ramp kinds whose `from` is a *centre* rather than the start of the
+     *  axis — which is what decides whether an axis already dragged still means
+     *  the same thing after a change of kind. */
+    bool isCentred() const
+    {
+        return kind == Radial || kind == Elliptical || kind == Conical || kind == Square;
+    }
+
+    /** The three kinds whose fill path is `corners`: g. 102's three- and
+     *  four-colour fills and g. 92's mesh. */
+    bool isPatch() const { return kind == ThreeColour || kind == FourColour || kind == Mesh; }
+
+    /** The gradients `brush()` has to **render** rather than hand to Qt, because
+     *  Qt's three gradients cannot express them. They therefore read
+     *  `pixelsPerUnit` where every other ramp is resolution-free, and the
+     *  printer counts them with the pixel fills (FORMATS §13.16). */
+    bool isSampled() const { return kind == Square || isPatch(); }
+
+    /** How many corners @a k's default fill path has — three for a triangle,
+     *  four for a quad, and eight for a mesh (the box's corners and its edge
+     *  midpoints). Zero for everything that is not a patch. */
+    static int defaultCornerCount(Kind k);
+
+    /** @a k's default fill path, in bounding-box units. */
+    static QVector<QPointF> defaultCorners(Kind k);
 
     /** The three fills that are neither a flat colour nor a ramp, and the set
      *  §7.14 #8's Scale applies to. #10's Rotation is the first two of them —
@@ -336,8 +395,14 @@ struct Paint
      *  same shape `gradient()` builds, because a plasma's colours *are* stops. */
     static Paint plasma(const Doc::Plasma &field, const QColor &a, const QColor &b);
 
-    /** A two-stop gradient of @a kind between @a a and @a b, with the axis the
-     *  spec's automatic gradients use for that kind. */
+    /** The colour the ramp shows at @a t in 0–1 — the one place the stop list
+     *  is interpolated, so a patch corner and a rendered pixel cannot disagree
+     *  about what the ramp says. */
+    Stop rampAt(qreal t) const;
+
+    /** A gradient of @a kind between @a a and @a b, with the axis — or the fill
+     *  path — the spec's automatic gradients use for that kind. Two stops for a
+     *  ramp; one per corner for a patch, spread evenly between @a a and @a b. */
     static Paint gradient(Kind kind, const QColor &a, const QColor &b);
 
     /** The spec's "automatic gradients track the object's current colour"
@@ -383,8 +448,9 @@ struct Paint
      *  the page thumbnails cannot disagree about what a gradient looks like.
      *
      *  @a pixelsPerUnit is how many device pixels one document unit is about to
-     *  become, and a pattern and a plasma read it — a gradient is
-     *  resolution-free, and a bitmap has a resolution of its own that the
+     *  become, and a pattern, a plasma and the four `isSampled()` ramps read it
+     *  — Qt's own three gradients are resolution-free, and a bitmap has a
+     *  resolution of its own that the
      *  painter's matrix scales. The renderer takes it off the painter's own
      *  matrix, so a tile is as crisp at 800% as at 100% and no coarser than it
      *  has to be at 25%. The default of 1 is right for everything that paints a
@@ -397,6 +463,15 @@ struct Paint
      *  not understand the kind would show too. */
     QBrush brush(const QRectF &bounds, qreal pixelsPerUnit = 1.0,
                  const Document *d = nullptr) const;
+
+    /** The pixels `brush()` paints an `isSampled()` kind from, over @a bounds at
+     *  @a pixelsPerUnit. A null image for every other kind.
+     *
+     *  Public for one caller: SVG has no element for any of these four, so the
+     *  writer puts the same raster in a `<pattern>` over the object's own box
+     *  and says so — the answer §13.14 already settled for the plasma — and it
+     *  has to be *these* pixels and not a second opinion about them. */
+    QImage sampled(const QRectF &bounds, qreal pixelsPerUnit = 1.0) const;
 };
 
 QString paintKindName(Paint::Kind k);

@@ -213,7 +213,7 @@ Document kitchenSink()
     gradients.name = QStringLiteral("Gradients");
     int at = 0;
     for (Paint::Kind kind :
-         {Paint::Linear, Paint::Radial, Paint::Elliptical, Paint::Conical}) {
+         {Paint::Linear, Paint::Radial, Paint::Elliptical, Paint::Conical, Paint::Square}) {
         Node g = rect(at * 60, 700, 50, 50);
         g.id = d.takeId();
         g.fill = Paint::gradient(kind, QColor(0x3f, 0x8e, 0xf0), QColor(0xf0, 0x9e, 0x3f));
@@ -222,6 +222,19 @@ Document kitchenSink()
         g.fill.alpha = 0.9;
         g.fill.stops.insert(1, Stop{0.45, QColor(0x20, 0xc0, 0x80), 0.25});
         g.stroke.paint = Paint::gradient(Paint::Linear, Qt::black, Qt::white);
+        ++at;
+        gradients.children << g;
+    }
+    // And the three whose fill path is corners rather than an axis (§13.16),
+    // each with a corner dragged off the default so the round trip has to carry
+    // the path and not just the kind.
+    at = 0;
+    for (Paint::Kind kind : {Paint::ThreeColour, Paint::FourColour, Paint::Mesh}) {
+        Node g = rect(at * 60, 770, 50, 50);
+        g.id = d.takeId();
+        g.fill = Paint::gradient(kind, QColor(0x3f, 0x8e, 0xf0), QColor(0xf0, 0x9e, 0x3f));
+        g.fill.corners[1] = QPointF(0.15, 0.4);
+        g.fill.alpha = 0.8;
         ++at;
         gradients.children << g;
     }
@@ -530,6 +543,12 @@ private slots:
     void scaleAndRotationAreOnePairOfControlsOverThreeFillTypes();
     void bitmapAndPlasmaFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
     void aBitmapAndAPlasmaAreBothRightAtEightHundredPercent();
+
+    // ------------------- the four gradients Qt has no gradient for (§13.16) ---
+    void everyGradientKindGOneOhTwoNamesRoundTripsByName();
+    void aSquareRampHasSquareIsoContoursAndAPatchInterpolatesItsCorners();
+    void changingTheFillTypeKeepsTheAxisOrThePathWhenItStillMeansSomething();
+    void patchFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport();
 
     // ------------------------------------------------- the Flood tool (§7.13) ---
     void aFloodIsTheAreaBetweenCrossingLinesAndComesOutARealShape();
@@ -9023,6 +9042,304 @@ void EngineTest::aBitmapAndAPlasmaAreBothRightAtEightHundredPercent()
 }
 
 
+// ---------- the four gradients Qt has no gradient for (FORMATS §13.16) ---
+
+namespace {
+
+/** The colour at @a u, @a v of @a paint's own raster over a unit box — what the
+ *  canvas, the exports and the printer all paint it from. */
+QColor sampledAt(const Paint &paint, qreal u, qreal v)
+{
+    const QImage img = paint.sampled(QRectF(0, 0, 1, 1), 64);
+    const int x = qBound(0, int(u * img.width()), img.width() - 1);
+    const int y = qBound(0, int(v * img.height()), img.height() - 1);
+    return img.convertToFormat(QImage::Format_ARGB32).pixelColor(x, y);
+}
+
+/** Whether @a a and @a b are the same colour to within @a slack per channel —
+ *  a rendered field is interpolated, so an exact compare would be a test of the
+ *  rounding and not of the fill. */
+bool sameColour(const QColor &a, const QColor &b, int slack = 6)
+{
+    return qAbs(a.red() - b.red()) <= slack && qAbs(a.green() - b.green()) <= slack
+            && qAbs(a.blue() - b.blue()) <= slack;
+}
+
+} // namespace
+
+void EngineTest::everyGradientKindGOneOhTwoNamesRoundTripsByName()
+{
+    // The file format writes names and not enum positions (§13.8), so a kind
+    // whose name does not come back is a kind a saved drawing loses. g. 102's
+    // seven gradients and g. 92's mesh, by the names §7.14 #1 offers.
+    const QVector<QPair<QString, Paint::Kind>> list = {
+            {QStringLiteral("linear"), Paint::Linear},
+            {QStringLiteral("radial"), Paint::Radial},
+            {QStringLiteral("elliptical"), Paint::Elliptical},
+            {QStringLiteral("conical"), Paint::Conical},
+            {QStringLiteral("square"), Paint::Square},
+            {QStringLiteral("three-colour"), Paint::ThreeColour},
+            {QStringLiteral("four-colour"), Paint::FourColour},
+            {QStringLiteral("mesh"), Paint::Mesh}};
+    for (const auto &entry : list) {
+        QCOMPARE(paintKindName(entry.second), entry.first);
+        Paint::Kind back = Paint::Solid;
+        QVERIFY2(paintKindFromName(entry.first, &back), qPrintable(entry.first));
+        QCOMPARE(back, entry.second);
+        // All eight are gradients, which `isGradient()` answers by position in
+        // the list — so the four that were appended have to be above Linear.
+        Paint p;
+        p.kind = entry.second;
+        QVERIFY2(p.isGradient(), qPrintable(entry.first));
+        QVERIFY(!p.isPattern() && !p.isBitmap() && !p.isPlasma() && !p.isTextured());
+    }
+    // And the three fills that carry stops without being ramps are still below
+    // it, which is the whole reason that test is a comparison.
+    for (Paint::Kind kind : {Paint::Pattern, Paint::Bitmap, Paint::Plasma}) {
+        Paint p;
+        p.kind = kind;
+        QVERIFY(!p.isGradient());
+    }
+}
+
+void EngineTest::aSquareRampHasSquareIsoContoursAndAPatchInterpolatesItsCorners()
+{
+    const QColor a(0x20, 0x40, 0xc0);
+    const QColor b(0xf0, 0xc0, 0x20);
+
+    // --- Square: the ramp runs out to a square contour, which is the whole of
+    // what distinguishes it from Radial. Two points at the same **Chebyshev**
+    // distance from the centre are the same colour, where a circular ramp would
+    // have put the one off the axis a quarter of the ramp further out.
+    const Paint square = Paint::gradient(Paint::Square, a, b);
+    QVERIFY(square.isGradient());
+    QVERIFY(square.isSampled());
+    QVERIFY(!square.isPatch());
+    QCOMPARE(square.from, QPointF(0.5, 0.5));
+    QVERIFY(sameColour(sampledAt(square, 0.5, 0.5), a));
+    QVERIFY2(sameColour(sampledAt(square, 0.8, 0.5), sampledAt(square, 0.8, 0.2), 8),
+             "the square ramp's diagonal is not its edge — it is a circle");
+    // And that is a claim about the *contour*: a quarter of the ramp is plainly
+    // visible over the distance the circle would have moved the second point, so
+    // the equality above is not two samples of a flat fill.
+    QVERIFY2(!sameColour(sampledAt(square, 0.8, 0.5), sampledAt(square, 0.95, 0.5), 8),
+             "the square ramp does not visibly change over a quarter of itself");
+
+    // --- a patch: each corner is its own stop's colour, exactly, because mean
+    // value coordinates are barycentric at a vertex.
+    for (Paint::Kind kind : {Paint::ThreeColour, Paint::FourColour, Paint::Mesh}) {
+        const Paint p = Paint::gradient(kind, a, b);
+        QVERIFY(p.isPatch());
+        QVERIFY(p.isSampled());
+        QCOMPARE(p.corners.size(), Paint::defaultCornerCount(kind));
+        QCOMPARE(p.stops.size(), p.corners.size());
+        QCOMPARE(p.stops.first().colour.rgb(), a.rgb());
+        QCOMPARE(p.stops.last().colour.rgb(), b.rgb());
+        for (int i = 0; i < p.corners.size(); ++i) {
+            const QPointF c = p.corners.at(i);
+            // A corner is on the box's edge, so the pixel *at* it is half a
+            // pixel outside; nudged in by one so there is a pixel to read.
+            const qreal u = qBound(0.02, c.x(), 0.98);
+            const qreal v = qBound(0.02, c.y(), 0.98);
+            QVERIFY2(sameColour(sampledAt(p, u, v), p.stops.at(i).colour, 24),
+                     qPrintable(QStringLiteral("%1 corner %2 is not its own colour")
+                                        .arg(paintKindName(kind))
+                                        .arg(i)));
+        }
+    }
+
+    // Over a *triangle* the weights are barycentric, so the centroid is the
+    // mean of the three corners and not merely something between them.
+    const Paint tri = Paint::gradient(Paint::ThreeColour, a, b);
+    const QColor mid = sampledAt(tri, 0.5, 2.0 / 3.0);
+    const auto meanOf = [&tri](int ch) {
+        qreal sum = 0;
+        for (const Stop &s : tri.stops)
+            sum += ch == 0 ? s.colour.red() : ch == 1 ? s.colour.green() : s.colour.blue();
+        return sum / tri.stops.size();
+    };
+    QVERIFY2(qAbs(mid.red() - meanOf(0)) <= 10 && qAbs(mid.green() - meanOf(1)) <= 10
+                     && qAbs(mid.blue() - meanOf(2)) <= 10,
+             qPrintable(QStringLiteral("the triangle's centroid is %1, not the mean of its "
+                                       "corners")
+                                .arg(mid.name())));
+
+    // Two corners is not a fill path: it degrades to the solid it carries rather
+    // than painting a guess, which is the answer a one-stop gradient gets.
+    Paint broken = tri;
+    broken.corners.removeLast();
+    QVERIFY(broken.sampled(QRectF(0, 0, 1, 1), 16).isNull());
+    QCOMPARE(broken.brush(QRectF(0, 0, 10, 10)).style(), Qt::SolidPattern);
+
+    // And all four are textures on the page rather than fills that gave up
+    // somewhere between the brush and the paint.
+    Document d = Document::blank();
+    for (Paint::Kind kind :
+         {Paint::Square, Paint::ThreeColour, Paint::FourColour, Paint::Mesh}) {
+        const Paint p = Paint::gradient(kind, a, b);
+        QCOMPARE(p.brush(QRectF(0, 0, 60, 60)).style(), Qt::TexturePattern);
+        QVERIFY2(lumaSpan(renderFill(p, d, QSize(60, 60))) > 0.02,
+                 qPrintable(QStringLiteral("a %1 fill painted flat").arg(paintKindName(kind))));
+    }
+}
+
+void EngineTest::changingTheFillTypeKeepsTheAxisOrThePathWhenItStillMeansSomething()
+{
+    const QColor a(0x20, 0x40, 0xc0);
+
+    // Square is in the centred family, so an axis dragged on a radial ramp
+    // still means the same thing — and a linear one's does not.
+    Paint radial = Paint::gradient(Paint::Radial, a, Qt::white);
+    radial.from = QPointF(0.3, 0.4);
+    radial.to = QPointF(0.8, 0.2);
+    QCOMPARE(radial.asGradient(Paint::Square).from, QPointF(0.3, 0.4));
+    QCOMPARE(radial.asGradient(Paint::Square).to, QPointF(0.8, 0.2));
+    Paint linear = Paint::gradient(Paint::Linear, a, Qt::white);
+    linear.from = QPointF(0.1, 0.1);
+    QCOMPARE(linear.asGradient(Paint::Square).from, QPointF(0.5, 0.5));
+
+    // A fill path survives a change between two patch kinds of the same size and
+    // not otherwise: three points are not a mesh.
+    Paint quad = Paint::gradient(Paint::FourColour, a, Qt::white);
+    quad.corners[2] = QPointF(0.7, 0.9);
+    QCOMPARE(quad.asGradient(Paint::Mesh).corners.size(), 8);
+    QCOMPARE(quad.asGradient(Paint::Mesh).corners, Paint::defaultCorners(Paint::Mesh));
+    Paint sameSize = quad;
+    sameSize.kind = Paint::FourColour;
+    QCOMPARE(sameSize.asGradient(Paint::FourColour).corners.at(2), QPointF(0.7, 0.9));
+
+    // A ramp arriving at a patch is *sampled* at the corners, so every corner
+    // has a colour of its own and the first one is still the object's.
+    Paint many = Paint::gradient(Paint::Linear, a, Qt::white);
+    many.stops.insert(1, Stop{0.5, QColor(Qt::red), 1.0});
+    const Paint mesh = many.asGradient(Paint::Mesh);
+    QCOMPARE(mesh.stops.size(), 8);
+    QCOMPARE(mesh.stops.first().colour.rgb(), a.rgb());
+    // Eight samples of a three-stop ramp are not the three stops, so the claim
+    // is that the colour in the middle is not *lost*: the corner nearest the
+    // middle of the ramp is nearer that colour than either end.
+    const QColor middle = mesh.stops.at(3).colour;
+    const auto apart = [](const QColor &x, const QColor &y) {
+        return qAbs(x.red() - y.red()) + qAbs(x.green() - y.green())
+                + qAbs(x.blue() - y.blue());
+    };
+    QVERIFY2(apart(middle, QColor(Qt::red)) < apart(middle, a)
+                     && apart(middle, QColor(Qt::red)) < apart(middle, QColor(Qt::white)),
+             qPrintable(QStringLiteral("the mid-ramp colour was lost: corner 4 came out %1")
+                                .arg(middle.name())));
+
+    // Collapsing a patch to a solid keeps the colour the object was showing,
+    // the same way collapsing a ramp does.
+    Editor ed;
+    const int id = ed.addNode(rect(0, 0, 60, 60), QStringLiteral("Box"));
+    ed.setSelection({id});
+    ed.setFillGradientKind(Paint::ThreeColour);
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.kind, Paint::ThreeColour);
+    const QColor showing = Doc::find(ed.doc(), id)->fill.rampStops().first().colour;
+    ed.setFillGradientKind(Paint::Solid);
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.kind, Paint::Solid);
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.colour.rgb(), showing.rgb());
+
+    // And the Fill tool's corner drag edits one corner and leaves the rest.
+    ed.setFillGradientKind(Paint::FourColour);
+    ed.setFillPatchCorner(1, QPointF(0.33, 0.66));
+    const Paint after = Doc::find(ed.doc(), id)->fill;
+    QCOMPARE(after.corners.at(1), QPointF(0.33, 0.66));
+    QCOMPARE(after.corners.at(0), Paint::defaultCorners(Paint::FourColour).at(0));
+    // A corner the paint has not got is not invented.
+    ed.setFillPatchCorner(99, QPointF(0.1, 0.1));
+    QCOMPARE(Doc::find(ed.doc(), id)->fill.corners.size(), 4);
+}
+
+void EngineTest::patchFillsRoundTripThroughJaiAndSayWhatTheyAreInEveryExport()
+{
+    Document d = Document::blank();
+    Node n = rect(0, 0, 120, 80);
+    n.id = d.takeId();
+    n.fill = Paint::gradient(Paint::Mesh, QColor(0x11, 0x22, 0x33), QColor(0xee, 0xdd, 0xcc));
+    n.fill.corners[3] = QPointF(0.72, 0.41);
+    n.fill.alpha = 0.8;
+    Node sq = rect(140, 0, 80, 80);
+    sq.id = d.takeId();
+    sq.fill = Paint::gradient(Paint::Square, QColor(Qt::cyan), QColor(Qt::magenta));
+    sq.fill.from = QPointF(0.45, 0.55);
+    sq.fill.to = QPointF(0.9, 0.7); // a turned square, which `cx`/`cy`/`r` cannot say
+    d.pages[0].layers[0].children << n << sq;
+
+    // --- `.jai`: the corners are the fill path, so they are written and read.
+    QString error;
+    QStringList readWarnings;
+    const QByteArray jai = Jai::write(d, {});
+    QVERIFY(!jai.isEmpty());
+    Document back;
+    QVERIFY2(Jai::read(jai, &back, nullptr, &error, &readWarnings), qPrintable(error));
+    const QVector<int> ids = allIds(back);
+    QCOMPARE(ids.size(), 2);
+    QCOMPARE(find(back, ids.at(0))->fill.kind, Paint::Mesh);
+    QCOMPARE(find(back, ids.at(0))->fill.corners, n.fill.corners);
+    QCOMPARE(find(back, ids.at(1))->fill.kind, Paint::Square);
+    QVERIFY(nearly(find(back, ids.at(1))->fill.to, QPointF(0.9, 0.7), 1e-5));
+
+    // A patch that arrives with two corners is not a patch — §4's rule, and the
+    // shape a file hand-edited or written by a build that only knew about the
+    // axis would arrive as.
+    Document thin = Document::blank();
+    Node short3 = rect(0, 0, 40, 40);
+    short3.id = thin.takeId();
+    short3.fill = Paint::gradient(Paint::ThreeColour, QColor(Qt::red), QColor(Qt::blue));
+    short3.fill.corners.removeLast();
+    thin.pages[0].layers[0].children << short3;
+    Document degraded;
+    QVERIFY2(Jai::read(Jai::write(thin, {}), &degraded, nullptr, &error, &readWarnings),
+             qPrintable(error));
+    QCOMPARE(find(degraded, allIds(degraded).at(0))->fill.kind, Paint::Solid);
+
+    // --- SVG: no element for any of them, so the patch goes out as a
+    // `<pattern>` of pixels over the object's own box and the writer says so,
+    // and the square goes out as the radial approximation with a note.
+    QStringList warnings;
+    const QByteArray svg = Svg::write(d, &warnings);
+    QVERIFY2(svg.contains("patternUnits=\"objectBoundingBox\""), svg.constData());
+    QVERIFY2(svg.contains("data-patch-corners"), svg.constData());
+    QVERIFY2(svg.contains("data-kind=\"square\""), svg.constData());
+    QVERIFY2(warnings.join(QLatin1Char('\n')).contains(QLatin1String("mesh")),
+             qPrintable(warnings.join(QLatin1Char('\n'))));
+    Document fromSvg;
+    QVERIFY2(Svg::read(svg, &fromSvg, &error, &warnings), qPrintable(error));
+    const QVector<int> svgIds = allIds(fromSvg);
+    QCOMPARE(svgIds.size(), 2);
+    QCOMPARE(find(fromSvg, svgIds.at(0))->fill.kind, Paint::Mesh);
+    const QVector<QPointF> readCorners = find(fromSvg, svgIds.at(0))->fill.corners;
+    QCOMPARE(readCorners.size(), n.fill.corners.size());
+    for (int i = 0; i < readCorners.size(); ++i)
+        QVERIFY(nearly(readCorners.at(i), n.fill.corners.at(i), 1e-5));
+    QCOMPARE(find(fromSvg, svgIds.at(1))->fill.kind, Paint::Square);
+    QVERIFY(nearly(find(fromSvg, svgIds.at(1))->fill.to, QPointF(0.9, 0.7), 1e-4));
+
+    // Two objects on the same patch are one `<pattern>`, which is what putting
+    // the corners in bounding-box units buys.
+    Document shared = Document::blank();
+    for (int i = 0; i < 4; ++i) {
+        Node same = rect(i * 30, 0, 20, 20);
+        same.id = shared.takeId();
+        same.fill = n.fill;
+        shared.pages[0].layers[0].children << same;
+    }
+    const QByteArray many = Svg::write(shared);
+    QCOMPARE(many.count("<pattern"), 1);
+    QCOMPARE(many.count("url(#pat1)"), 4);
+
+    // --- EPS has no shading type for any of the four, and names which it was
+    // rather than claiming to be it.
+    QStringList epsWarnings;
+    const QByteArray eps = Eps::write(d, QRectF(0, 0, 240, 80), &epsWarnings);
+    QVERIFY(!eps.isEmpty());
+    const QString said = epsWarnings.join(QLatin1Char('\n'));
+    QVERIFY2(said.contains(QLatin1String("mesh")), qPrintable(said));
+    QVERIFY2(said.contains(QLatin1String("square")), qPrintable(said));
+}
+
+
 // ------------------------------------------------------ the Flood tool (§7.13) ---
 
 namespace {
@@ -14942,6 +15259,9 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         {"setFillGradientAxis", Undoable,
          [](Editor &e) { e.setFillGradientAxis(QPointF(0.1, 0.2), QPointF(0.8, 0.9)); },
          [](Editor &e) { e.setFillGradientKind(Paint::Linear); }},
+        {"setFillPatchCorner", Undoable,
+         [](Editor &e) { e.setFillPatchCorner(1, QPointF(0.25, 0.75)); },
+         [](Editor &e) { e.setFillGradientKind(Paint::FourColour); }},
         {"applyTransparencyRamp", Undoable,
          [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
         {"clearTransparency", Undoable, [](Editor &e) { e.clearTransparency(); },
