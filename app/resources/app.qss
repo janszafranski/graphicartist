@@ -802,6 +802,16 @@ QGroupBox::title {
 /* An underline, not a folder tab with a pane border drawn round the rest of
  * the dialog. The Studio's own tab strip is more specific and keeps its own. */
 
+/* The pane carries no border of its own — the underline above it is the whole
+ * of the tab, and a frame drawn round the page as well is the folder tab this
+ * section exists to not be. Page Manager's Insert/Delete pages are the first
+ * of these in a dialog (FORMATS §14.8). */
+QTabWidget::pane {
+  background: transparent;
+  border: none;
+  top: -%{hairline}px;
+}
+
 QTabBar::tab {
   background: transparent;
   color: %{text-muted};

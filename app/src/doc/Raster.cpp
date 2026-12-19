@@ -791,6 +791,137 @@ void applyClone(QImage *img, const QVector<CloneDab> &dabs)
     }
 }
 
+namespace {
+
+/** The soft-edged disc every retouch dab shares with the clone dab: hard to
+ *  half the radius, then a smooth ramp to nothing. One definition, because a
+ *  red-eye dab with a different falloff from a clone dab would be a visible
+ *  seam where the two were used on the same face. */
+qreal dabWeight(qreal distance, qreal radius)
+{
+    const qreal t = distance / qMax(0.5, radius);
+    if (t > 1)
+        return 0;
+    const qreal edge = t <= 0.5 ? 1.0 : 1.0 - (t - 0.5) / 0.5;
+    return edge * edge * (3 - 2 * edge);
+}
+
+/** Whether @a c is red enough to be red eye: red has to beat both other
+ *  channels by a margin *and* be bright enough to be a pupil rather than a dark
+ *  reddish shadow. Both halves are needed — the ratio alone fires on the brown
+ *  of an iris, the brightness alone fires on anything pale. */
+bool isRedEye(QRgb c)
+{
+    const int r = qRed(c);
+    const int other = qMax(qGreen(c), qBlue(c));
+    return r > 60 && r > other * 7 / 5;
+}
+
+} // namespace
+
+int redEyePixels(const QImage &img, const RetouchDab &dab)
+{
+    if (img.isNull() || dab.kind != RetouchDab::RedEye)
+        return 0;
+    const qreal r = qMax(0.5, dab.radius);
+    const int x0 = qMax(0, int(std::floor(dab.at.x() - r)));
+    const int x1 = qMin(img.width() - 1, int(std::ceil(dab.at.x() + r)));
+    const int y0 = qMax(0, int(std::floor(dab.at.y() - r)));
+    const int y1 = qMin(img.height() - 1, int(std::ceil(dab.at.y() + r)));
+    int count = 0;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            if (dabWeight(std::hypot(x - dab.at.x(), y - dab.at.y()), r) <= 0)
+                continue;
+            if (isRedEye(img.pixel(x, y)))
+                ++count;
+        }
+    }
+    return count;
+}
+
+void applyRetouch(QImage *img, const QVector<RetouchDab> &dabs)
+{
+    if (!img || img->isNull() || dabs.isEmpty())
+        return;
+    toWorking(img);
+    const int w = img->width(), h = img->height();
+
+    for (const RetouchDab &dab : dabs) {
+        const qreal r = qMax(0.5, dab.radius);
+        const qreal strength = qBound(0.0, dab.strength, 1.0);
+        if (strength <= 0)
+            continue;
+        const int x0 = qMax(0, int(std::floor(dab.at.x() - r)));
+        const int x1 = qMin(w - 1, int(std::ceil(dab.at.x() + r)));
+        const int y0 = qMax(0, int(std::floor(dab.at.y() - r)));
+        const int y1 = qMin(h - 1, int(std::ceil(dab.at.y() + r)));
+
+        // Spot-repair's fill: the mean of the ring between r and 1.5r, read off
+        // the image as it is now. Measured before the interior is written, or
+        // the far side of the ring would be sampled from pixels this same dab
+        // had already replaced.
+        qreal ringR = 0, ringG = 0, ringB = 0, ringA = 0;
+        int ringN = 0;
+        if (dab.kind == RetouchDab::SpotRepair) {
+            const qreal outer = r * 1.5;
+            const int rx0 = qMax(0, int(std::floor(dab.at.x() - outer)));
+            const int rx1 = qMin(w - 1, int(std::ceil(dab.at.x() + outer)));
+            const int ry0 = qMax(0, int(std::floor(dab.at.y() - outer)));
+            const int ry1 = qMin(h - 1, int(std::ceil(dab.at.y() + outer)));
+            for (int y = ry0; y <= ry1; ++y) {
+                const QRgb *row = reinterpret_cast<const QRgb *>(img->constScanLine(y));
+                for (int x = rx0; x <= rx1; ++x) {
+                    const qreal d = std::hypot(x - dab.at.x(), y - dab.at.y());
+                    if (d < r || d > outer)
+                        continue;
+                    ringR += qRed(row[x]);
+                    ringG += qGreen(row[x]);
+                    ringB += qBlue(row[x]);
+                    ringA += qAlpha(row[x]);
+                    ++ringN;
+                }
+            }
+            // A dab whose ring is entirely off the image has nothing to heal
+            // from. Skipped rather than filled with black, for the reason a
+            // clone dab off the edge is skipped rather than clamped.
+            if (ringN == 0)
+                continue;
+        }
+
+        for (int y = y0; y <= y1; ++y) {
+            QRgb *row = reinterpret_cast<QRgb *>(img->scanLine(y));
+            for (int x = x0; x <= x1; ++x) {
+                const qreal weight = dabWeight(std::hypot(x - dab.at.x(), y - dab.at.y()), r);
+                if (weight <= 0)
+                    continue;
+                const QRgb under = row[x];
+                const qreal k = strength * weight;
+                const auto mix = [k](int a, int b) {
+                    return int(qRound(a * (1 - k) + b * k));
+                };
+                if (dab.kind == RetouchDab::SpotRepair) {
+                    row[x] = qRgba(mix(qRed(under), int(qRound(ringR / ringN))),
+                                   mix(qGreen(under), int(qRound(ringG / ringN))),
+                                   mix(qBlue(under), int(qRound(ringB / ringN))),
+                                   mix(qAlpha(under), int(qRound(ringA / ringN))));
+                    continue;
+                }
+                // Red-eye: nothing happens to a pixel that is not red. The
+                // target keeps the pixel's own lightness — the average of the
+                // two channels that are *not* the problem — so a pupil comes
+                // out dark grey rather than flat black, and a red highlight on
+                // it stays a highlight.
+                if (!isRedEye(under))
+                    continue;
+                const int grey = (qGreen(under) + qBlue(under)) / 2;
+                row[x] = qRgba(mix(qRed(under), grey), qGreen(under), qBlue(under),
+                               qAlpha(under));
+            }
+        }
+    }
+}
+
 QImage processed(const Document *d, const Picture &pic, const QSizeF &frame)
 {
     const QImage src = source(d, pic);
@@ -817,6 +948,10 @@ QImage processed(const Document *d, const Picture &pic, const QSizeF &frame)
     // and the filter stack all see the retouched pixels — which is the order
     // the studio's own preview shows and the order a reader would assume.
     applyClone(&out, pic.clone);
+    // And the other two retouch tools straight after, for the reason the clone
+    // dabs go first: all three are over the source, so a cutout, a crop and the
+    // filter stack see the retouched pixels (FORMATS §16.5).
+    applyRetouch(&out, pic.retouch);
 
     // The cutout mask is over the source, so it goes on before the crop.
     if (!pic.mask.isEmpty() && d) {

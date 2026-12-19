@@ -189,6 +189,11 @@ public:
     bool openFrameProperties();
     bool openSlideProperties();
 
+    /** The Pages panel's `Page Manager…`: the bulk insert/delete dialog
+     *  (FORMATS §14.8). Runs through studioRunner like every other modal, so a
+     *  test can drive it. False when it was cancelled or had nothing to do. */
+    bool openPageManager();
+
     /** File ▸ Export ▸ Animated GIF… / Image Sequence… / Sprite Sheet…. Each
      *  takes the path and renders the document's own frames; @a scale is 1 for
      *  the page at 96dpi. */
@@ -739,6 +744,12 @@ private:
      *  whenever a blend is selected, whatever tool that is. */
     void wireBlendRow();
     void syncBlendRow();
+    /** §7.23's Replicate row, and §8's Replicate group overlay — one function
+     *  for both, because the overlay is a label-subset of the row and the two
+     *  must not grow two implementations. */
+    void wireReplicateRow();
+    void syncReplicateRow();
+
     void warpSelection(Doc::Warp::Kind kind);
     void wireWarpRow();
     void syncWarpRow();

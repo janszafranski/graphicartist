@@ -6810,7 +6810,7 @@
       "selection": "Replicate group",
       "id": "replicate-group",
       "kind": "append",
-      "raw": "Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · Spacing `spin`×2 · Release `btn`",
+      "raw": "Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · H Spacing `spin` · V Spacing `spin` · Release `btn`",
       "controls": [
         {
           "label": "Mode",
@@ -6834,11 +6834,18 @@
           "raw": "Rows `spin`"
         },
         {
-          "label": "Spacing",
+          "label": "H Spacing",
           "type": "spin",
-          "count": 2,
+          "count": 1,
           "values": null,
-          "raw": "Spacing `spin`×2"
+          "raw": "H Spacing `spin`"
+        },
+        {
+          "label": "V Spacing",
+          "type": "spin",
+          "count": 1,
+          "values": null,
+          "raw": "V Spacing `spin`"
         },
         {
           "label": "Release",

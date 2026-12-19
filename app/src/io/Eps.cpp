@@ -5,6 +5,7 @@
 #include "doc/Blend.h"
 #include "doc/Brushes.h"
 #include "doc/Raster.h"
+#include "doc/Replicate.h"
 #include "geom/Geom.h"
 #include "render/Arrows.h"
 #include "render/Scene.h"
@@ -366,6 +367,10 @@ struct Writer
             // with them, exactly as it does in the renderer (§29.10).
             if (n.isBlend()) {
                 for (const Node &c : Doc::blendPaintList(n))
+                    node(c, t, chain.with(n.warp, c.t));
+            } else if (n.isReplicate()) {
+                // §7.23's copies, on the same terms as a blend's steps.
+                for (const Node &c : Doc::replicatePaintList(n))
                     node(c, t, chain.with(n.warp, c.t));
             } else {
                 for (const Node &c : n.children)

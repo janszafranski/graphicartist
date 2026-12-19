@@ -719,6 +719,16 @@ QJsonObject pictureJson(const Picture &p)
         }
         o.insert(QStringLiteral("clone"), dabs);
     }
+    // The same shape with a name in front: which of the two tools laid a retouch
+    // dab down is the one thing about it that is not a number (FORMATS §16.5).
+    if (!p.retouch.isEmpty()) {
+        QJsonArray dabs;
+        for (const RetouchDab &t : p.retouch) {
+            dabs.append(QJsonArray{Doc::retouchKindName(t.kind), t.at.x(), t.at.y(), t.radius,
+                                   t.strength});
+        }
+        o.insert(QStringLiteral("retouch"), dabs);
+    }
     if (!p.filters.isEmpty()) {
         QJsonArray fs;
         for (const Filter &f : p.filters)
@@ -754,6 +764,22 @@ Picture pictureFrom(const QJsonObject &o)
         c.radius = qMax(0.5, a.at(4).toDouble(1));
         c.opacity = qBound(0.0, a.at(5).toDouble(1), 1.0);
         p.clone.push_back(c);
+    }
+    for (const QJsonValue &v : o.value(QStringLiteral("retouch")).toArray()) {
+        const QJsonArray a = v.toArray();
+        if (a.size() != 5)
+            continue; // dropped, not guessed at — the same rule as a clone dab
+        RetouchDab t;
+        // A kind that is neither of the two is dropped for the reason a dab
+        // that is four numbers is: a retouch nobody can name is a retouch
+        // nothing can replay, and guessing would put the wrong tool's edit on
+        // somebody's photograph.
+        if (!Doc::retouchKindFromName(a.at(0).toString(), &t.kind))
+            continue;
+        t.at = QPointF(a.at(1).toDouble(), a.at(2).toDouble());
+        t.radius = qMax(0.5, a.at(3).toDouble(12));
+        t.strength = qBound(0.0, a.at(4).toDouble(1), 1.0);
+        p.retouch.push_back(t);
     }
     for (const QJsonValue &v : o.value(QStringLiteral("filters")).toArray())
         p.filters.push_back(filterFrom(v.toObject()));
@@ -1102,6 +1128,18 @@ QJsonObject nodeJson(const Node &n)
                 b.insert(QStringLiteral("path"), cmdsJson(n.blend.path));
             o.insert(QStringLiteral("blend"), b);
         }
+        // §7.23, on the same terms: only written when the group is a
+        // replication, so every ordinary group and every blend writes exactly
+        // the bytes it did before (FORMATS §41.5).
+        if (n.replicate.on) {
+            o.insert(QStringLiteral("replicate"),
+                     QJsonObject{{QStringLiteral("columns"), n.replicate.columns},
+                                 {QStringLiteral("rows"), n.replicate.rows},
+                                 {QStringLiteral("hSpacing"), n.replicate.hSpacing},
+                                 {QStringLiteral("vSpacing"), n.replicate.vSpacing},
+                                 {QStringLiteral("angle"), n.replicate.angle},
+                                 {QStringLiteral("group"), n.replicate.group}});
+        }
         break;
     case NodeType::Dimension:
         // The record, and **not** the outline. `commands` is derived from these
@@ -1284,6 +1322,21 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
             if (n.children.size() != 2 && warnings) {
                 warnings->append(QStringLiteral("a blend with %1 object(s) rather than two opened "
                                                 "as an ordinary group")
+                                         .arg(n.children.size()));
+            }
+        }
+        if (o.contains(QStringLiteral("replicate"))) {
+            const QJsonObject r = o.value(QStringLiteral("replicate")).toObject();
+            n.replicate.on = true;
+            n.replicate.columns = qBound(1, r.value(QStringLiteral("columns")).toInt(1), 200);
+            n.replicate.rows = qBound(1, r.value(QStringLiteral("rows")).toInt(1), 200);
+            n.replicate.hSpacing = qMax(0.0, r.value(QStringLiteral("hSpacing")).toDouble());
+            n.replicate.vSpacing = qMax(0.0, r.value(QStringLiteral("vSpacing")).toDouble());
+            n.replicate.angle = qBound(-180.0, r.value(QStringLiteral("angle")).toDouble(), 180.0);
+            n.replicate.group = r.value(QStringLiteral("group")).toBool(true);
+            if (n.children.size() != 1 && warnings) {
+                warnings->append(QStringLiteral("a replication of %1 object(s) rather than one "
+                                                "opened as an ordinary group")
                                          .arg(n.children.size()));
             }
         }

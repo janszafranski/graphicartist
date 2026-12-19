@@ -8,6 +8,7 @@
 #include "doc/Effects.h"
 #include "doc/Pressure.h"
 #include "doc/Raster.h"
+#include "doc/Replicate.h"
 #include "doc/TextLayout.h"
 
 #include <QPaintDevice>
@@ -338,6 +339,11 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
             // makes the step count an edit to one integer.
             for (const Node &c : blendPaintList(n))
                 into(c);
+        } else if (n.isReplicate()) {
+            // §7.23's replication, on exactly the same terms: the object you
+            // replicated is a real child and every copy of it is generated.
+            for (const Node &c : replicatePaintList(n))
+                into(c);
         } else {
             for (const Node &c : n.children)
                 into(c);
@@ -590,6 +596,18 @@ int hitNode(const Node &n, const QTransform &parentWorld, QPointF docPt, qreal t
                 // A step carries id 0 — it is not in the document — so it is
                 // asked under the blend's own id, which is what it answers for.
                 Node probe = step;
+                probe.id = n.id;
+                if (hitNode(probe, world, docPt, tolDoc, d, chain.with(n.warp, probe.t)))
+                    return n.id;
+            }
+        }
+        // §7.23's copies, for the same reason and under the same id: clicking a
+        // copy picks up the replication, which is what g. 72's "select the
+        // Replicate Tool and click the group" asks of the artwork a person can
+        // actually see.
+        if (n.isReplicate()) {
+            for (const Node &copy : replicateCopies(n)) {
+                Node probe = copy;
                 probe.id = n.id;
                 if (hitNode(probe, world, docPt, tolDoc, d, chain.with(n.warp, probe.t)))
                     return n.id;

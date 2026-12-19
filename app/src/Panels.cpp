@@ -1979,12 +1979,16 @@ void Panels::wire(const QString &panel, QWidget *body)
                 sync();
             });
         }
-        // Page Manager… is bulk insert/delete and has no dialog yet; it says so
-        // rather than looking as if it works.
+        // Page Manager… is the bulk insert/delete dialog (FORMATS §14.8). The
+        // window opens it, because every modal goes through its studioRunner.
         if (auto *b = qobject_cast<QAbstractButton *>(
                     control(panel, QStringLiteral("Page Manager…")))) {
-            b->setToolTip(tr("Page Manager… — bulk insert/delete is not implemented yet "
-                             "(FEATURE-PARITY §E)"));
+            claim(panel, QStringLiteral("Page Manager…"));
+            b->setToolTip(tr("Page Manager… — insert or delete several pages at once"));
+            connect(b, &QAbstractButton::clicked, this, [this] {
+                if (onPageManager)
+                    onPageManager();
+            });
         }
     }
 

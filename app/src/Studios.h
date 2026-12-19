@@ -126,8 +126,8 @@ class FilterStudio : public Studio
     Q_OBJECT
 public:
     FilterStudio(const QImage &source, const QVector<Doc::Filter> &stack,
-                 const QVector<Doc::CloneDab> &clone, const QVector<QImage> &others,
-                 QWidget *parent = nullptr);
+                 const QVector<Doc::CloneDab> &clone, const QVector<Doc::RetouchDab> &retouch,
+                 const QVector<QImage> &others, QWidget *parent = nullptr);
 
     QVector<Doc::Filter> stack() const { return m_stack; }
 
@@ -138,6 +138,13 @@ public:
      *  still touches nothing destructively despite carrying g. 121's one
      *  genuinely destructive-looking tool. */
     QVector<Doc::CloneDab> cloneDabs() const { return m_clone; }
+
+    /** g. 121's other two retouch tools' dabs, the ones it was opened with
+     *  included. Kept apart from the clone dabs because they are replayed by a
+     *  different function over the same pixels, not because they are a different
+     *  kind of thing: all three are instructions stored over the original
+     *  bytes. */
+    QVector<Doc::RetouchDab> retouchDabs() const { return m_retouch; }
 
     /** Exposed for the test. */
     void addFilter(const QString &id);
@@ -161,13 +168,19 @@ public:
     /** End the stroke, so the next one takes its offset afresh. */
     void endCloneStroke() { m_strokeFrom = QPointF(-1, -1); }
 
+    /** Lay one Red-eye or Spot-repair dab at @a imagePoint, whichever of the
+     *  two is the current tool. Does nothing under any other tool — including
+     *  Clone, which has its own entry point because it needs a source first. */
+    void retouchDabAt(QPointF imagePoint);
+
 private:
     class Canvas;
     void refreshStackList();
     void refreshPreview();
     void rebuildFilterList(const QString &group);
-    /** The footer line: the stack, the clone, and which of g. 121's three
-     *  retouch tools actually does something. */
+    /** The footer line: the stack, and what each of g. 121's three retouch
+     *  tools has done — all three of them do something now, so what this has to
+     *  say is what the current one is for and what it has laid down. */
     void refreshNote();
 
     Canvas *m_canvas = nullptr;
@@ -178,6 +191,11 @@ private:
     QSlider *m_cloneOpacity = nullptr;
     QVector<Doc::Filter> m_stack;
     QVector<Doc::CloneDab> m_clone;
+    QVector<Doc::RetouchDab> m_retouch;
+    /** How much red the last red-eye dab actually found, so the footer can say
+     *  "that dab found no red" rather than leaving a no-op to be discovered.
+     *  -1 before the first one. */
+    int m_lastRedEyePixels = -1;
     /** Negative until a source is picked — the same "outside the image"
      *  sentinel the workspace's own `imageAt()` answers, rather than a second
      *  boolean to keep in step with it. */

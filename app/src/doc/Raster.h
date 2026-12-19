@@ -87,6 +87,35 @@ void apply(QImage *img, const Doc::Filter &f);
  *  one thing a retouch tool must not do. */
 void applyClone(QImage *img, const QVector<Doc::CloneDab> &dabs);
 
+/** g. 121's other two retouch tools: @a dabs over @a img in place, in @a img's
+ *  own pixels, with the same soft-edged disc `applyClone` uses.
+ *
+ *  **Red-eye only touches pixels that are actually red** — red has to dominate
+ *  both other channels by a margin before it is pulled down to their average —
+ *  and that test is the whole usability of the tool: a brush that desaturated
+ *  everything under it would take the eyelashes and the skin with the pupil, so
+ *  the radius is allowed to be sloppy, which is how a one-click retouch tool
+ *  has to behave.
+ *
+ *  **Spot-repair fills the disc from the ring just outside it.** That is the
+ *  honest description of removing a blemish — it replaces local detail with the
+ *  skin or surface around it — and it is why there is no source to pick: the
+ *  "from" of a spot repair is its own neighbourhood.
+ *
+ *  Unlike `applyClone` these read the **running** image rather than a snapshot
+ *  taken first, and FORMATS §16.5 says why that is a decision rather than an
+ *  inconsistency: a spot repair's source is the ring outside the disc it is
+ *  about to fill, so overlapping dabs chain the way a drag across a blemish
+ *  expects. */
+void applyRetouch(QImage *img, const QVector<Doc::RetouchDab> &dabs);
+
+/** How many pixels of @a img a red-eye @a dab would actually change.
+ *
+ *  Exposed because "it only touches what is red" is the claim this tool stands
+ *  on, and because the studio's footer says when a dab found no red rather than
+ *  leaving it to be discovered. 0 for a dab of the other kind. */
+int redEyePixels(const QImage &img, const Doc::RetouchDab &dab);
+
 /** A Gaussian-ish blur by three box passes. Separable and in place; @a radius
  *  is in pixels and 0 is a no-op. Exposed because the Cutout studio feathers
  *  its mask with it. */

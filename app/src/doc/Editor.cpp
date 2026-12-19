@@ -4,6 +4,7 @@
 #include "Gallery.h"
 #include "Measure.h"
 #include "Patterns.h"
+#include "Replicate.h"
 #include "Stencils.h"
 #include "Raster.h"
 #include "Styles.h"
@@ -1337,6 +1338,185 @@ int Editor::releaseBlend()
             g->name = tr("Released Blend");
             made += steps.size();
             result.push_back(g->id);
+        }
+        if (!result.isEmpty())
+            sel = result;
+    });
+    return made;
+}
+
+// ----------------------------------------------------------- replications ---
+
+int Editor::createReplicate(int objectId, const Replicate &settings)
+{
+    if (objectId <= 0)
+        return 0;
+    // g. 72's "to add or remove objects" is the same tool on the same artwork a
+    // second time, so a replication is not wrapped in another one — it is the
+    // thing the second drag edits. Answered before apply(), because nothing is
+    // being changed here and an empty edit would make no undo entry anyway.
+    if (const Node *already = find(m_state.doc, objectId); already && already->isReplicate())
+        return objectId;
+
+    int made = 0;
+    apply(tr("Replicate"), QString(), [&](Document &d, QVector<int> &sel) {
+        const Node *one = find(d, objectId);
+        if (!one || one->locked)
+            return;
+        // A direct child of a layer, for the reason createBlend needs the same:
+        // the object ends up inside a new group, and a group cannot straddle
+        // two layers or reach into another group.
+        const NodeRef r = locate(d, objectId);
+        if (!r.isValid() || r.path.size() != 1)
+            return;
+
+        Node g;
+        g.type = NodeType::Group;
+        g.name = tr("Replicate");
+        g.replicate = settings;
+        g.replicate.on = true;
+
+        // The group takes the identity transform and the original keeps its
+        // own, so replicating never moves anything — the same rule as Group and
+        // as Blend. It is also what makes the copies' lattice start at the
+        // original's own corner rather than at the group's origin.
+        Node child = *one;
+        child.t = Geom::mul(parentTransform(d, objectId), child.t);
+        g.children = {child};
+
+        int at = -1;
+        QVector<Node> *list = parentList(d, objectId, &at);
+        if (!list || at < 0)
+            return;
+        list->removeAt(at);
+        g.id = d.takeId();
+        list->insert(at, g);
+        sel = {g.id};
+        made = g.id;
+    });
+    return made;
+}
+
+const Node *Editor::selectedReplicate() const
+{
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (n && n->isReplicate())
+            return n;
+    }
+    return nullptr;
+}
+
+void Editor::mutateReplicates(const QString &what, const QString &mergeKey,
+                              const std::function<void(Doc::Replicate &)> &fn)
+{
+    const QVector<int> ids = m_state.selection;
+    apply(what, mergeKey, [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            Node *n = find(d, id);
+            if (n && n->isReplicate())
+                fn(n->replicate);
+        }
+    });
+}
+
+void Editor::setReplicateCounts(int columns, int rows)
+{
+    const int wantColumns = qBound(1, columns, 200);
+    const int wantRows = qBound(1, rows, 200);
+    // One entry for the pair: a handle drag in g. 72's Replicate mode changes
+    // both at once, and two entries would need two undos to put one gesture
+    // back.
+    mutateReplicates(tr("Replicate Columns / Rows"), QStringLiteral("replicate-counts"),
+                     [wantColumns, wantRows](Replicate &rep) {
+                         rep.columns = wantColumns;
+                         rep.rows = wantRows;
+                     });
+}
+
+void Editor::setReplicateSpacing(qreal h, qreal v)
+{
+    const qreal wantH = qMax(0.0, h);
+    const qreal wantV = qMax(0.0, v);
+    mutateReplicates(tr("Replicate Spacing"), QStringLiteral("replicate-spacing"),
+                     [wantH, wantV](Replicate &rep) {
+                         rep.hSpacing = wantH;
+                         rep.vSpacing = wantV;
+                     });
+}
+
+void Editor::setReplicateAngle(qreal degrees)
+{
+    const qreal want = qBound(-180.0, degrees, 180.0);
+    mutateReplicates(tr("Replicate Angle"), QStringLiteral("replicate-angle"),
+                     [want](Replicate &rep) { rep.angle = want; });
+}
+
+void Editor::setReplicateGroupResult(bool on)
+{
+    mutateReplicates(tr("Group result"), QString(),
+                     [on](Replicate &rep) { rep.group = on; });
+}
+
+int Editor::releaseReplicate()
+{
+    const QVector<int> ids = m_state.selection;
+    int made = 0;
+    apply(tr("Release Replicate"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<int> result;
+        for (int id : ids) {
+            Node *g = find(d, id);
+            if (!g || !g->isReplicate())
+                continue;
+            QVector<Node> copies = replicateCopies(*g);
+            for (Node &c : copies) {
+                // A generated copy has no id and is locked; a released one is an
+                // object like any other, and that is the whole difference.
+                c.id = d.takeId();
+                c.locked = false;
+            }
+            const bool keepGroup = g->replicate.group;
+            made += copies.size();
+            // Released, so no longer a replication. The group itself stays or
+            // goes by §7.23 #7: on, the copies were one object a moment ago and
+            // keeping them one is the least surprising thing; off, the whole
+            // point of the toggle is that they come out loose.
+            g->replicate = Replicate();
+            if (keepGroup) {
+                g->children += copies;
+                g->name = tr("Released Replicate");
+                result.push_back(g->id);
+                continue;
+            }
+            int at = -1;
+            QVector<Node> *list = parentList(d, g->id, &at);
+            if (!list || at < 0) {
+                // Nowhere to scatter them to. Keeping them is the only answer
+                // that does not lose artwork, so the group result stands.
+                g->children += copies;
+                g->name = tr("Released Replicate");
+                result.push_back(g->id);
+                continue;
+            }
+            // The original keeps the transform the group gave it, exactly as
+            // Ungroup does — the copies already carry theirs, since the lattice
+            // was laid out in the group's own space.
+            QVector<Node> loose;
+            for (const Node &child : g->children) {
+                Node out = child;
+                out.t = Geom::mul(g->t, out.t);
+                loose.push_back(out);
+            }
+            for (const Node &c : copies) {
+                Node out = c;
+                out.t = Geom::mul(g->t, out.t);
+                loose.push_back(out);
+            }
+            list->removeAt(at);
+            for (int i = 0; i < loose.size(); ++i)
+                list->insert(at + i, loose.at(i));
+            for (const Node &n : loose)
+                result.push_back(n.id);
         }
         if (!result.isEmpty())
             sel = result;
@@ -4087,6 +4267,90 @@ void Editor::deletePage(int pageId)
         d.activePage = qBound(0, i >= list.size() ? list.size() - 1 : i, list.size() - 1);
         sel.clear();
     });
+}
+
+int Editor::insertPages(int atIndex, int count, int copyFrom)
+{
+    const int want = qBound(1, count, 100);
+    int made = 0;
+    apply(tr("Insert Pages"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<Page> &list = d.activeList();
+        const int at = qBound(0, atIndex, list.size());
+        // Taken by value before the first insert: `list` reallocates, and a
+        // pointer into it would dangle on the second page of a nine-page run.
+        const bool copying = copyFrom >= 0 && copyFrom < list.size();
+        const Page from = copying ? list.at(copyFrom) : Page();
+        // The page a new one goes *beside* is where its size, margins and
+        // master come from — the same rule addPage() follows from the active
+        // page, and the reason an A3 drawing does not get an A4 page inserted
+        // into the middle of it.
+        const Page &beside = list.at(qBound(0, at > 0 ? at - 1 : 0, list.size() - 1));
+
+        for (int i = 0; i < want; ++i) {
+            Page p;
+            p.id = d.takeId();
+            p.width = beside.width;
+            p.height = beside.height;
+            p.margins = beside.margins;
+            p.master = beside.master;
+            p.duration = beside.duration;
+            p.name = tr("Page %1").arg(at + i + 1);
+            if (copying) {
+                // Every node and layer id reassigned and the text chains
+                // relinked across the copy, which is duplicatePage's own
+                // machinery: two pages holding objects with the same ids is a
+                // document nothing here can reason about.
+                p.layers = from.layers;
+                QHash<int, int> map;
+                for (Layer &l : p.layers) {
+                    l.id = d.takeId();
+                    for (Node &n : l.children)
+                        reassignIds(&n, &d, &map);
+                }
+                for (Layer &l : p.layers) {
+                    for (Node &n : l.children)
+                        relinkTextRefs(&n, map);
+                }
+            } else {
+                Layer l;
+                l.id = d.takeId();
+                l.name = QStringLiteral("Layer 1");
+                p.layers.push_back(l);
+            }
+            list.insert(at + i, p);
+            ++made;
+        }
+        if (made) {
+            // The first of the new pages, which is the one a person expects to
+            // be looking at: inserting nine pages and landing on the ninth
+            // would hide the eight before it.
+            d.activePage = qBound(0, at, list.size() - 1);
+            sel.clear();
+        }
+    });
+    return made;
+}
+
+int Editor::deletePages(int fromIndex, int count)
+{
+    int made = 0;
+    apply(tr("Delete Pages"), QString(), [&](Document &d, QVector<int> &sel) {
+        QVector<Page> &list = d.activeList();
+        const int from = qBound(0, fromIndex, qMax(0, list.size() - 1));
+        // A drawing keeps at least one page — the rule deletePage holds, here
+        // as a *budget* rather than a refusal, so asking for ten out of four
+        // takes three. The dialog's readout says that before you press OK.
+        const int going = qBound(0, qMin(count, list.size() - from), list.size() - 1);
+        for (int i = 0; i < going; ++i)
+            list.removeAt(from);
+        made = going;
+        if (made) {
+            d.activePage = qBound(0, from >= list.size() ? list.size() - 1 : from,
+                                  list.size() - 1);
+            sel.clear();
+        }
+    });
+    return made;
 }
 
 void Editor::movePage(int pageId, int delta)
