@@ -5508,6 +5508,7 @@ void ShellTest::theBlendModeDropDownCompositesTheSelection()
     QCOMPARE(blend->currentText(), QStringLiteral("Normal"));
 
     // Choosing one puts it on the selected object.
+    const int before = ed->undoStack()->count();
     blend->setCurrentText(QStringLiteral("Multiply"));
     qApp->processEvents();
     QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Multiply);
@@ -5518,11 +5519,15 @@ void ShellTest::theBlendModeDropDownCompositesTheSelection()
     qApp->processEvents();
     QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Luminosity);
 
-    // It is one undo entry per choice, not one per repaint.
-    m_w->editor()->undo();
+    // One undo entry per choice. Worth asserting because `Editor::apply`
+    // decides whether an edit happened by comparing nodes — so a `blendMode`
+    // left out of `Node::operator==` would make the first choice a silent
+    // no-op, and the mode would appear to work while nothing was recorded.
+    QCOMPARE(ed->undoStack()->count(), before + 2);
+    ed->undoStack()->undo();
     qApp->processEvents();
     QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Multiply);
-    m_w->editor()->redo();
+    ed->undoStack()->redo();
     qApp->processEvents();
     QCOMPARE(Doc::find(ed->doc(), id)->blendMode, Doc::BlendMode::Luminosity);
 

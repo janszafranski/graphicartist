@@ -2857,16 +2857,20 @@ void Editor::setBlendMode(Doc::BlendMode mode)
     const QVector<int> ids = m_state.selection;
     if (ids.isEmpty())
         return;
-    // Named after the mode so the undo entry reads "Multiply" rather than
-    // "Blend Mode" sixteen times over — the merge key is what coalesces a
-    // run through the drop-down, and it is the property, not the value.
-    apply(Doc::blendModeName(mode), QStringLiteral("blendMode"),
-          [&](Document &d, QVector<int> &) {
-              for (int id : ids) {
-                  if (Node *n = find(d, id))
-                      n->blendMode = mode;
-              }
-          });
+    // Named after the mode, so the undo entry reads "Multiply" rather than
+    // "Blend Mode" sixteen times over.
+    //
+    // And **no merge key**, unlike `setOpacity` next door. A merge key exists
+    // so that a drag firing sixty commits is one undo; a drop-down fires one
+    // commit per deliberate choice, and collapsing a run of them would mean
+    // that comparing Multiply against Luminosity and then changing your mind
+    // undid past both of them at once.
+    apply(Doc::blendModeName(mode), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            if (Node *n = find(d, id))
+                n->blendMode = mode;
+        }
+    });
 }
 
 Doc::BlendMode Editor::selectionBlendMode() const
