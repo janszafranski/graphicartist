@@ -158,6 +158,7 @@ set(APP_SOURCES
     src/FxDialog.h src/FxDialog.cpp
     src/ContourDialog.h src/ContourDialog.cpp
     src/RoughenDialog.h src/RoughenDialog.cpp
+    src/BrushDialog.h src/BrushDialog.cpp
     src/DrawingScaleDialog.h src/DrawingScaleDialog.cpp
     src/GridSpacingDialog.h src/GridSpacingDialog.cpp
     src/PageManagerDialog.h src/PageManagerDialog.cpp

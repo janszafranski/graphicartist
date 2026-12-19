@@ -1274,8 +1274,12 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
         // one body of ink rather than as holes where two of them cross.
         w->writeAttribute(QStringLiteral("fill-rule"), QStringLiteral("nonzero"));
         w->writeAttribute(QStringLiteral("fill"), paintRef(n.stroke.paint, defs));
-        if (!qFuzzyCompare(n.stroke.paint.alpha, 1.0))
-            w->writeAttribute(QStringLiteral("fill-opacity"), num(n.stroke.paint.alpha));
+        // §30.12's brush opacity multiplies the paint's own, which is exactly
+        // what it means on the canvas: one number over the one path, so the
+        // file says it in one attribute and nothing is rasterised for it.
+        const qreal inkAlpha = n.stroke.paint.alpha * Brushes::inkOpacity(n, doc);
+        if (!qFuzzyCompare(inkAlpha, 1.0))
+            w->writeAttribute(QStringLiteral("fill-opacity"), num(inkAlpha));
         w->writeAttribute(QStringLiteral("stroke"), QStringLiteral("none"));
         if (!maskId.isEmpty())
             w->writeAttribute(QStringLiteral("mask"), QStringLiteral("url(#%1)").arg(maskId));

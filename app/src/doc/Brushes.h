@@ -21,7 +21,10 @@ class QPainter;
 // spray brushes and names almost none of them (g. 56–59), so there is no list
 // to match; what there is is the shape of the feature — a category over a
 // gallery, a width and an opacity, a brush that recolours — and a library of
-// our own behind it.
+// our own behind it. The *editor* (FORMATS §30.12) is a different matter and is
+// why there is now one: a gallery is artwork, but making a brush out of your own
+// artwork is **behaviour**, and behaviour the guide describes is behaviour
+// `docs/CLEAN-ROOM.md` permits implementing.
 //
 // One function does the work. `outline()` turns a path plus a brush plus a
 // width into the ink the brush lays down, and the canvas, the SVG and EPS
@@ -205,8 +208,21 @@ Tone toneFor(const Doc::Node &n, const Doc::Document *d, qreal pixelsPerUnit);
  *
  *  A null @a tone fills @a ink flat, which is both the plain-brush path and the
  *  fallback a photo brush with no pixels takes. Leaves the painter as it found
- *  it. */
-void paintInk(QPainter *p, const QPainterPath &ink, const QBrush &paint, const Tone &tone);
+ *  it.
+ *
+ *  @a opacity is §30.12's brush opacity: one number over the **whole path**,
+ *  not a per-stamp alpha — §30.2 ruled that out and still does. */
+void paintInk(QPainter *p, const QPainterPath &ink, const QBrush &paint, const Tone &tone,
+              qreal opacity = 1.0);
+
+/** The opacity @a n's brush puts over its ink, or 1 for a stroke that is not a
+ *  brush stroke or whose brush does not resolve.
+ *
+ *  Here rather than read off `resolve()` at each of the three call sites,
+ *  because there *are* three — the canvas, the SVG and the EPS — and an
+ *  exporter that forgot it would be a stroke that printed denser than it
+ *  looked. */
+qreal inkOpacity(const Doc::Node &n, const Doc::Document *d);
 
 // -----------------------------------------------------------------------------
 
@@ -222,9 +238,20 @@ QPainterPath preview(const Doc::BrushDef &b, qreal w, qreal h);
  *  The gallery cell, the context toolbar's button and the Line panel's swatch
  *  all go through this rather than filling `preview()` themselves, because a
  *  photo brush's preview is not a path: a cell that drew only the outline would
- *  show every photo brush as the same grey ribbon. */
+ *  show every photo brush as the same grey ribbon.
+ *
+ *  @a d is the document the brush may have come out of, and it is what makes a
+ *  brush you *made* legible in the gallery: a built-in's pixels are a
+ *  generator and need nobody, but §30.12's are an asset, and a cell with no
+ *  document to resolve the key against would show every made brush as that
+ *  same grey ribbon.
+ *
+ *  @a source overrides both: the brush's pixels as the caller has them in hand,
+ *  for §30.12's editor, whose preview has to be right *before* OK puts the
+ *  image into the asset store there would otherwise be nothing to look up. */
 void paintPreview(QPainter *p, const Doc::BrushDef &b, qreal w, qreal h, const QColor &ink,
-                  qreal dpr = 1.0);
+                  qreal dpr = 1.0, const Doc::Document *d = nullptr,
+                  const QImage &source = QImage());
 
 /** @a b with a fresh seed and @a name, for the Brushes panel's Add: two
  *  strokes of the same scatter brush that scattered identically would look

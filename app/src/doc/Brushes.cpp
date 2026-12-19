@@ -427,7 +427,7 @@ QVector<qreal> chords(const Walk &w)
     return out;
 }
 
-/** Any image as a tone: white, carrying the light it had as its alpha.
+/** Any image as a tone: white, carrying **how much ink is here** as its alpha.
  *
  *  Worth stating plainly, because it is what a *photograph* used as a brush
  *  does — a photo brush lays the photograph's **light** down in the line
@@ -435,18 +435,48 @@ QVector<qreal> chords(const Walk &w)
  *  is the only reading §7.16 #3 leaves available: with the line colour
  *  supplying the colour, the one thing left for the pixels to carry is how much
  *  ink there is. The six built-in generators already answer in this form, so
- *  they are not put through it. */
+ *  they are not put through it.
+ *
+ *  **Two kinds of image arrive here and they mean different things by a pixel,
+ *  so the rule is per *image* rather than per pixel.** A photograph is opaque
+ *  edge to edge and its tone is its light, as above. §30.12's artwork is a PNG
+ *  the person exported from a drawing, where the shape they drew *is* the alpha
+ *  channel and the colour is whatever they happened to draw it in — so there
+ *  the coverage is the tone and luminance must not gate it a second time. It
+ *  took a test to find this: the tutorial's own first step is "draw a shape,
+ *  give it a border and a decorative edge, export as PNG", and a snake drawn in
+ *  **black** went through the luminance rule as `qGray = 0` and came out a
+ *  brush that laid no ink at all — the feature's primary path, silently empty.
+ *
+ *  An opaque image takes exactly the path it always took, because `alpha` is
+ *  255 throughout and the two rules agree there. That is what makes this safe
+ *  for every photo brush merged before §30.12. */
 QImage asTone(const QImage &src)
 {
     if (src.isNull())
         return src;
     const QImage in = src.convertToFormat(QImage::Format_ARGB32);
+    // Which of the two meanings this image has. `hasAlphaChannel()` is not the
+    // question — an ARGB32 photograph has the channel and fills it with 255 —
+    // so the question is whether any pixel actually carries transparency.
+    bool artwork = false;
+    for (int y = 0; y < in.height() && !artwork; ++y) {
+        const auto *from = reinterpret_cast<const QRgb *>(in.constScanLine(y));
+        for (int x = 0; x < in.width(); ++x) {
+            if (qAlpha(from[x]) < 255) {
+                artwork = true;
+                break;
+            }
+        }
+    }
     QImage out(in.size(), QImage::Format_ARGB32);
     for (int y = 0; y < in.height(); ++y) {
         const auto *from = reinterpret_cast<const QRgb *>(in.constScanLine(y));
         auto *to = reinterpret_cast<QRgb *>(out.scanLine(y));
-        for (int x = 0; x < in.width(); ++x)
-            to[x] = qRgba(255, 255, 255, qGray(from[x]) * qAlpha(from[x]) / 255);
+        for (int x = 0; x < in.width(); ++x) {
+            to[x] = qRgba(255, 255, 255,
+                          artwork ? qAlpha(from[x]) : qGray(from[x]) * qAlpha(from[x]) / 255);
+        }
     }
     return out;
 }
@@ -718,8 +748,15 @@ QPainterPath outline(const QPainterPath &spine, const BrushDef &b, qreal width,
         // because the two say the same kind of thing about the same stroke: a
         // Taper Both profile on an already-tapered brush is narrower at the
         // ends than either, which is what asking for both means.
+        //
+        // §30.12's minimum pressure sensitivity is the **floor** under it, and
+        // it goes here rather than in the profile itself for the same reason
+        // the taper does: it is a property of the brush and the same on every
+        // stroke drawn with it, where a profile is the stroke's. At 0.2 the
+        // lightest part of a profiled stroke lays a fifth of the width instead
+        // of nothing at all.
         if (profile)
-            wide *= qMax(qreal(0), profile(t));
+            wide *= qMax(qBound(qreal(0), b.minPressure, qreal(1)), profile(t));
         if (b.sizeJitter > 0)
             wide *= 1.0 + b.sizeJitter * sym(b.seed, i, 2);
         if (wide <= 1e-4)
@@ -741,8 +778,17 @@ QPainterPath outline(const QPainterPath &spine, const BrushDef &b, qreal width,
         if (b.angleJitter > 0)
             angle += b.angleJitter * sym(b.seed, i, 4);
 
+        // §30.12's horizontal jitter: the same displacement as `scatter`, taken
+        // along the stroke instead of across it. Channel 5, so adding it leaves
+        // every other jitter's stream — and therefore every brush drawn before
+        // it — bit-identical (§30.3).
+        qreal along = 0;
+        if (b.jitterAlong > 0)
+            along = b.jitterAlong * width * sym(b.seed, i, 5);
+
         const QPointF at = spine.pointAtPercent(t)
-                + QPointF(-std::sin(radians), std::cos(radians)) * off;
+                + QPointF(-std::sin(radians), std::cos(radians)) * off
+                + QPointF(std::cos(radians), std::sin(radians)) * along;
 
         QTransform m;
         m.translate(at.x(), at.y());
@@ -822,7 +868,11 @@ qreal reach(const BrushDef &b)
     }
     // The size jitter scales the whole stamp, so it scales the corner too.
     nib *= 1.0 + qMax(qreal(0), b.sizeJitter);
-    return nib + qAbs(b.scatter) + qAbs(b.wave);
+    // `jitterAlong` is in for the reason `scatter` is, and it matters at the
+    // *ends*: a stamp slid forward off the last point of the spine is ink
+    // outside the spine's own bounding box, and bounds that said otherwise
+    // would clip it — or, with culling on, drop it at the edge of a repaint.
+    return nib + qAbs(b.scatter) + qAbs(b.wave) + qAbs(b.jitterAlong);
 }
 
 qreal reachFor(const Node &n, const Document *d)
@@ -847,19 +897,22 @@ QPainterPath preview(const BrushDef &b, qreal w, qreal h)
     return outline(previewSpine(w, h), b, previewWidth(h));
 }
 
-void paintPreview(QPainter *p, const BrushDef &b, qreal w, qreal h, const QColor &ink, qreal dpr)
+void paintPreview(QPainter *p, const BrushDef &b, qreal w, qreal h, const QColor &ink, qreal dpr,
+                  const Document *d, const QImage &source)
 {
     if (!p || w <= 2 || h <= 2)
         return;
     const QPainterPath spine = previewSpine(w, h);
     const qreal width = previewWidth(h);
-    // Stretch, whatever §7.16 #8 is set to: a 44px cell either shows one whole
-    // copy of the photo or it shows nothing you could tell from another brush.
+    const QImage pixels = source.isNull() ? photoPixels(b, d) : asTone(source);
+    // The **brush's** own mapping and not the stroke's: a preview has no stroke
+    // to read §7.16 #8 off, and `BrushDef::repeat` is the answer the brush
+    // carries for exactly that reason (§30.12). Every built-in leaves it at
+    // Stretch, so every cell in the library draws what it drew before.
     // `tone()` answers null for the twenty-six that have no photo, which is
     // what makes this one call right for every brush in the library.
     paintInk(p, outline(spine, b, width), ink,
-             tone(spine, b, width, Doc::BrushRepeat::Stretch, photoPixels(b, nullptr),
-                  qMax(qreal(1), dpr)));
+             tone(spine, b, width, b.repeat, pixels, qMax(qreal(1), dpr)), b.opacity);
 }
 
 // ----------------------------------------------------- §7.16's Photo ink ---
@@ -959,26 +1012,90 @@ Tone tone(const QPainterPath &spine, const BrushDef &b, qreal width, Doc::BrushR
         return out;
     mask.fill(Qt::transparent);
 
-    // One copy's length along the stroke: the photo's aspect taken through the
-    // width, since `half` above has already fixed its height to the width. So a
-    // photo brush is as right at 2pt as at 60pt, for the same reason every
-    // other number in a brush is a multiple of the width (§30.1).
-    const qreal one =
-            qMax(width * qreal(pixels.width()) / qreal(qMax(1, pixels.height())), qreal(1e-3));
-    qreal span = len;
+    const qreal sw = pixels.width();
+    const qreal sh = qMax(qreal(1), qreal(pixels.height()));
+
+    // §30.12's margin trim: the source is **cropped** before any of it is
+    // mapped, so a brush exported with transparent space either side is the
+    // artwork and not the space. A crop here rather than a resized copy in the
+    // asset store, because that is what makes the trim re-editable — the pixels
+    // stay exactly as they were exported.
+    const qreal cut0 = qBound(qreal(0), b.trimLeft, qreal(0.45)) * sw;
+    const qreal cut1 = sw - qBound(qreal(0), b.trimRight, qreal(0.45)) * sw;
+    const qreal trimmed = qMax(qreal(1), cut1 - cut0);
+
+    // How long a span of `px` source columns wants to be along the stroke: its
+    // aspect taken through the width, since `half` above has already fixed the
+    // image's height to the width. So a photo brush is as right at 2pt as at
+    // 60pt, for the same reason every other number in a brush is a multiple of
+    // the width (§30.1).
+    const auto natural = [&](qreal px) { return qMax(width * px / sh, qreal(1e-3)); };
+
+    // §30.12's three parts. The head and the tail are laid down **once**, at
+    // their own natural length, and only the body between them repeats — which
+    // is the whole difference between one long snake and a row of snakes. A
+    // brush with the dividers at the ends has no head and no tail, and every
+    // built-in is that brush, so this reduces to the body over the whole
+    // stroke and the mapping is the one §30.10 described.
+    const qreal headWide = qBound(qreal(0), b.headSplit, qreal(1)) * trimmed;
+    const qreal tailWide = (1.0 - qBound(qreal(0), b.tailSplit, qreal(1))) * trimmed;
+    qreal headLen = headWide > 0 ? natural(headWide) : 0;
+    qreal tailLen = tailWide > 0 ? natural(tailWide) : 0;
+    // A stroke too short to hold both ends keeps them in proportion rather than
+    // letting the body go negative: nine tenths of it is the two ends, and
+    // there is still a body to repeat.
+    if (headLen + tailLen > len * 0.9) {
+        const qreal squeeze = len * 0.9 / (headLen + tailLen);
+        headLen *= squeeze;
+        tailLen *= squeeze;
+    }
+    const qreal bodyWide = qMax(qreal(1), trimmed - headWide - tailWide);
+    const qreal bodyFrom = headLen;
+    const qreal bodyTo = qMax(bodyFrom, len - tailLen);
+    const qreal bodyOne = natural(bodyWide);
+    qreal span = bodyTo - bodyFrom;
     switch (repeat) {
     case Doc::BrushRepeat::Stretch:
-        span = len;
+        // One copy over the body, however long the body is.
         break;
     case Doc::BrushRepeat::Repeat:
-        span = one;
+        span = bodyOne;
         break;
     case Doc::BrushRepeat::RepeatToFit:
         // A whole number of copies, so no join lands mid-photo at the end of
-        // the stroke — which is the whole difference from `Repeat`.
-        span = len / qreal(qMax(1, qRound(len / one)));
+        // the body — which is the whole difference from `Repeat`.
+        span = (bodyTo - bodyFrom) / qreal(qMax(1, qRound((bodyTo - bodyFrom) / bodyOne)));
         break;
     }
+    span = qMax(span, qreal(1e-3));
+
+    // The mapping, as a list of runs: one stretch of the stroke and the source
+    // columns it shows. Built up front rather than solved inside the slicing
+    // loop, because "where is the next join" has three different answers now —
+    // the end of the head, the next body copy, the start of the tail — and one
+    // list is easier to be right about than three cases in a condition.
+    struct Run
+    {
+        qreal from;
+        qreal to;
+        qreal x0;
+        qreal x1;
+    };
+    QVector<Run> runs;
+    if (headLen > 0)
+        runs.push_back({0, headLen, cut0, cut0 + headWide});
+    for (qreal start = bodyFrom; start < bodyTo - 1e-6 && runs.size() < kMaxStamps;
+         start += span) {
+        const qreal stop = qMin(bodyTo, start + span);
+        // A last copy cut short shows only as much of the body as it had room
+        // for, which is what `Repeat` means and what `RepeatToFit` exists to
+        // avoid.
+        runs.push_back({start, stop, cut0 + headWide,
+                        cut0 + headWide + bodyWide * qBound(qreal(0), (stop - start) / span,
+                                                            qreal(1))});
+    }
+    if (tailLen > 0 && bodyTo < len - 1e-6)
+        runs.push_back({bodyTo, len, cut1 - tailWide, cut1});
 
     QPainter p(&mask);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -990,45 +1107,45 @@ Tone tone(const QPainterPath &spine, const BrushDef &b, qreal width, Doc::BrushR
     base.translate(-at.x(), -at.y());
 
     const QVector<qreal> cuts = chords(path);
-    const qreal sw = pixels.width();
-    const qreal sh = pixels.height();
     // Half a mask pixel of overlap each side. Neighbouring slices sit at
     // slightly different angles, and butted exactly they leave a hairline of
     // paper showing between them on anything but a straight stroke.
     const qreal grow = 0.5 / density;
 
-    // One slice at a time, stopping at whichever comes first: the next place
-    // the curve has turned far enough to need a new chord, or the next join
-    // between copies. Stopping at a join is what makes `Repeat` exact rather
-    // than smeared — a slice that straddled one would sample across the seam.
-    qreal from = 0;
+    // One slice at a time within each run, stopping wherever the curve has
+    // turned far enough to need a new chord. A run boundary is a join, and a
+    // slice never straddles one — which is what makes `Repeat` exact rather
+    // than smeared, and what keeps a three-part brush's head out of its body.
+    // The chord cursor is outside the loop because the runs are in order, so it
+    // only ever moves forward.
     int next = 1;
-    for (int guard = 0; from < len - 1e-6 && guard < kMaxStamps * 2; ++guard) {
-        while (next < cuts.size() && cuts.at(next) <= from + 1e-6)
-            ++next;
-        const qreal nextChord = next < cuts.size() ? cuts.at(next) : len;
-        const qreal nextJoin = (std::floor(from / span) + 1) * span;
-        const qreal to = qMin(len, qMin(nextChord, nextJoin));
-        if (to <= from + 1e-6)
-            break;
+    for (const Run &r : runs) {
+        const qreal runLen = qMax(r.to - r.from, qreal(1e-9));
+        qreal from = r.from;
+        for (int guard = 0; from < r.to - 1e-6 && guard < kMaxStamps * 2; ++guard) {
+            while (next < cuts.size() && cuts.at(next) <= from + 1e-6)
+                ++next;
+            const qreal nextChord = next < cuts.size() ? cuts.at(next) : len;
+            const qreal to = qMin(r.to, nextChord);
+            if (to <= from + 1e-6)
+                break;
 
-        const qreal mid = (from + to) / 2;
-        // Which copy this slice belongs to, taken from its middle — it cannot
-        // straddle two, which is the point of stopping at a join.
-        const qreal copyAt = std::floor(mid / span) * span;
-        const qreal u0 = qBound(qreal(0), (from - copyAt) / span, qreal(1));
-        const qreal u1 = qBound(u0, (to - copyAt) / span, qreal(1));
+            const qreal mid = (from + to) / 2;
+            const qreal u0 = qBound(qreal(0), (from - r.from) / runLen, qreal(1));
+            const qreal u1 = qBound(u0, (to - r.from) / runLen, qreal(1));
 
-        QTransform slice = base;
-        const QPointF centre = path.point(mid);
-        slice.translate(centre.x(), centre.y());
-        slice.rotate(path.heading(mid));
-        p.setWorldTransform(slice);
+            QTransform slice = base;
+            const QPointF centre = path.point(mid);
+            slice.translate(centre.x(), centre.y());
+            slice.rotate(path.heading(mid));
+            p.setWorldTransform(slice);
 
-        const qreal along = to - from;
-        p.drawImage(QRectF(-along / 2 - grow, -half, along + 2 * grow, half * 2), pixels,
-                    QRectF(u0 * sw, 0, qMax(qreal(1e-3), (u1 - u0) * sw), sh));
-        from = to;
+            const qreal along = to - from;
+            const qreal wide = r.x1 - r.x0;
+            p.drawImage(QRectF(-along / 2 - grow, -half, along + 2 * grow, half * 2), pixels,
+                        QRectF(r.x0 + u0 * wide, 0, qMax(qreal(1e-3), (u1 - u0) * wide), sh));
+            from = to;
+        }
     }
     p.end();
 
@@ -1061,12 +1178,26 @@ Tone toneFor(const Node &n, const Document *d, qreal pixelsPerUnit)
     return toneFor(n, n.path(), d, pixelsPerUnit);
 }
 
-void paintInk(QPainter *p, const QPainterPath &ink, const QBrush &paint, const Tone &t)
+qreal inkOpacity(const Node &n, const Document *d)
+{
+    const BrushDef *b = isBrushStroke(n, d) ? resolve(n.stroke.brush, d) : nullptr;
+    return b ? qBound(qreal(0), b->opacity, qreal(1)) : 1.0;
+}
+
+void paintInk(QPainter *p, const QPainterPath &ink, const QBrush &paint, const Tone &t,
+              qreal opacity)
 {
     if (!p || ink.isEmpty())
         return;
     p->save();
     p->setPen(Qt::NoPen);
+    // §30.12's brush opacity, as the painter's and not the paint's: it has to
+    // multiply whatever the stroke's own paint already says, and a gradient's
+    // per-stop alpha is not something a single QColor could be edited into.
+    // Over the whole path, so §30.2's one object survives it.
+    const qreal alpha = qBound(qreal(0), opacity, qreal(1));
+    if (alpha < 1.0)
+        p->setOpacity(p->opacity() * alpha);
     // One path filled with one paint — the plain-brush path, and also the
     // fallback a photo brush takes when its pixels will not resolve. The same
     // degradation §13.13 gives a bitmap fill whose asset has gone, and for the

@@ -1656,7 +1656,8 @@ QJsonObject documentJson(const Document &d)
     // §D's My Brushes. Thirteen numbers and a nib name, which is the whole of
     // what a brush is here (FORMATS §30.1) — so a document carries the brushes
     // it was drawn with rather than a reference to a library the other machine
-    // may not have.
+    // may not have. A brush out of §30.12's editor carries as many of eight
+    // more as it is using, each written only when it is not the default.
     if (!d.brushes.isEmpty()) {
         QJsonArray brushes;
         for (const BrushDef &b : d.brushes) {
@@ -1683,6 +1684,28 @@ QJsonObject documentJson(const Document &d)
             // keys the generator, so one of those costs eleven bytes.
             if (b.isPhoto())
                 bo.insert(QStringLiteral("photo"), bitmapJson(b.photo));
+            // §30.12's eight editor fields, each written only when it is not
+            // the default. A brush made before the editor existed — and a
+            // duplicate of a built-in, which is still what the panel's Add
+            // makes — therefore writes exactly the bytes it wrote then, and
+            // this is a file-format addition nobody who did not use it pays
+            // for (§4's rule applied forwards).
+            if (!qFuzzyIsNull(b.trimLeft))
+                bo.insert(QStringLiteral("trimLeft"), b.trimLeft);
+            if (!qFuzzyIsNull(b.trimRight))
+                bo.insert(QStringLiteral("trimRight"), b.trimRight);
+            if (!qFuzzyIsNull(b.headSplit))
+                bo.insert(QStringLiteral("headSplit"), b.headSplit);
+            if (!qFuzzyCompare(b.tailSplit, 1.0))
+                bo.insert(QStringLiteral("tailSplit"), b.tailSplit);
+            if (!qFuzzyIsNull(b.minPressure))
+                bo.insert(QStringLiteral("minPressure"), b.minPressure);
+            if (!qFuzzyIsNull(b.jitterAlong))
+                bo.insert(QStringLiteral("jitterAlong"), b.jitterAlong);
+            if (!qFuzzyCompare(b.opacity, 1.0))
+                bo.insert(QStringLiteral("opacity"), b.opacity);
+            if (b.repeat != BrushRepeat::Stretch)
+                bo.insert(QStringLiteral("repeat"), brushRepeatName(b.repeat));
             brushes.append(bo);
         }
         o.insert(QStringLiteral("brushes"), brushes);
@@ -2044,6 +2067,20 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
         b.seed = bo.value(QStringLiteral("seed")).toInt(1);
         if (bo.contains(QStringLiteral("photo")))
             b.photo = bitmapFrom(bo.value(QStringLiteral("photo")).toObject());
+        // §30.12's editor fields. Bounded on the way in rather than trusted,
+        // like every other number in this reader: a trim of 2 would be a brush
+        // with no artwork left in it, and a file is not a promise.
+        b.trimLeft = qBound(0.0, bo.value(QStringLiteral("trimLeft")).toDouble(0.0), 0.45);
+        b.trimRight = qBound(0.0, bo.value(QStringLiteral("trimRight")).toDouble(0.0), 0.45);
+        b.headSplit = qBound(0.0, bo.value(QStringLiteral("headSplit")).toDouble(0.0), 1.0);
+        b.tailSplit = qBound(b.headSplit,
+                             bo.value(QStringLiteral("tailSplit")).toDouble(1.0), 1.0);
+        b.minPressure = qBound(0.0, bo.value(QStringLiteral("minPressure")).toDouble(0.0), 1.0);
+        b.jitterAlong = qBound(0.0, bo.value(QStringLiteral("jitterAlong")).toDouble(0.0), 4.0);
+        b.opacity = qBound(0.0, bo.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);
+        // A mapping this build does not know reads as Stretch, which is the
+        // same answer §4 gives an unknown nib: the file opens.
+        brushRepeatFromName(bo.value(QStringLiteral("repeat")).toString(), &b.repeat);
         d.brushes.push_back(b);
     }
     for (const QJsonValue &pv : o.value(QStringLiteral("profiles")).toArray()) {

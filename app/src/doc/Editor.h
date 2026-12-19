@@ -488,6 +488,16 @@ public:
 
     /** Add @a def to My Brushes, replacing one of the same name. */
     void addBrush(const Doc::BrushDef &def);
+    /** The same, for §30.12's brush editor: @a pixels enter the asset store and
+     *  `def.photo.asset` is filled in with their content-addressed key, in the
+     *  **same undo entry** as the brush.
+     *
+     *  One entry and not two, which is `addBitmapFill`'s arrangement and for
+     *  `addBitmapFill`'s reason (FORMATS §13.13): a brush whose image arrived
+     *  in a separate entry could be undone to a brush pointing at an asset that
+     *  is no longer there. A null @a pixels leaves `photo` exactly as it came —
+     *  which is how re-editing a brush keeps the image it already had. */
+    void addBrush(const Doc::BrushDef &def, const QImage &pixels);
     void deleteBrush(const QString &name);
 
     // §G and UI-SPEC §10.3's Pressure panel. A profile you save rides in the

@@ -11,6 +11,7 @@
 
 #include "AnimWidgets.h"
 #include "BottomDock.h"
+#include "BrushDialog.h"
 #include "CanvasView.h"
 #include "ColourWidgets.h"
 #include "DocWidgets.h"
@@ -515,6 +516,7 @@ private slots:
     void anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut();
     void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
     void theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument();
+    void theBrushEditorMakesABrushFromArtworkAndTheGalleryOpensIt();
     void aPhotoBrushPaintsPixelsAndTheRowsRepeatIsLiveOnlyForOne();
     void theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn();
     void aWarpHandleIsWhereItIsDrawnAndOneDragIsOneUndoEntry();
@@ -10762,6 +10764,193 @@ void ShellTest::theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument()
     qApp->processEvents();
     QVERIFY2(Doc::find(ed->doc(), id)->stroke.brush.isEmpty(),
              "Solid left the brush on the stroke");
+}
+
+void ShellTest::theBrushEditorMakesABrushFromArtworkAndTheGalleryOpensIt()
+{
+    // FORMATS §30.12, from the window's side. Three claims: the gallery's
+    // right-click reaches the editor, a double-click on a cell reaches it with
+    // that brush already in it, and what the dialog answers lands in the
+    // document as a brush with pixels — in one undo entry.
+    reset();
+    Editor *ed = m_w->editor();
+    QVERIFY(m_w->studio()->showPanel(QStringLiteral("Brushes")));
+    qApp->processEvents();
+    auto *grid = qobject_cast<BrushGrid *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Gallery")));
+    QVERIFY(grid);
+    // My Brushes is picked **now**, before the brush is made, and that is the
+    // point rather than setup: a brush has to appear in the gallery being
+    // looked at the moment it enters the document. Picking the category
+    // afterwards would rebuild the gallery as a side effect and so would pass
+    // whether or not anything keeps it up to date.
+    auto *category = qobject_cast<QComboBox *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Category")));
+    QVERIFY(category);
+    category->setCurrentText(QStringLiteral("My Brushes"));
+    qApp->processEvents();
+    QCOMPARE(category->currentText(), QStringLiteral("My Brushes"));
+
+    // The artwork, exported as a PNG with transparent margin either side —
+    // which is what the tutorial's File ▸ Export ▸ Export as Image produces and
+    // what the trim sliders are for.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString art = dir.filePath(QStringLiteral("snake.png"));
+    {
+        QImage img(120, 40, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.fillRect(QRect(20, 4, 80, 32), QColor(0x20, 0x20, 0x20));
+        p.end();
+        QVERIFY(img.save(art, "PNG"));
+    }
+    const auto oldChooser = m_w->pictureChooser;
+    m_w->pictureChooser = [art] { return QStringList{art}; };
+
+    // Cancel first, so what the rest of the case measures is the dialog's
+    // answer being applied and not merely the dialog having been opened.
+    const auto old = m_w->studioRunner;
+    m_w->studioRunner = [](QDialog *dlg) {
+        return qobject_cast<BrushDialog *>(dlg) == nullptr;
+    };
+    QVERIFY(!m_w->openBrushEditor(Doc::BrushDef(), false));
+    QCOMPARE(ed->doc().brushes.size(), 0);
+
+    // The dialog lives on openBrushEditor's stack, so everything asked of it is
+    // asked here — a pointer kept past the runner dangles the moment the window
+    // returns.
+    bool opened = false;
+    bool browsed = false;
+    QString title;
+    m_w->studioRunner = [&opened, &browsed, &title](QDialog *dlg) {
+        auto *d = qobject_cast<BrushDialog *>(dlg);
+        if (!d)
+            return false;
+        opened = true;
+        title = d->windowTitle();
+        d->setBrushName(QStringLiteral("Snake"));
+        // Browse… goes through the window's pictureChooser, so this is the real
+        // path a person takes and not a back door into the dialog.
+        for (QPushButton *b : d->findChildren<QPushButton *>()) {
+            if (b->text().startsWith(QStringLiteral("Browse"))) {
+                b->click();
+                browsed = true;
+            }
+        }
+        d->setTrim(1.0 / 6.0, 1.0 / 6.0);
+        d->setThreePart(true);
+        d->setSplits(0.25, 0.75);
+        d->setBodyRepeat(Doc::BrushRepeat::Repeat);
+        d->setMinimumPressure(0.2);
+        d->setOpacity(0.6);
+        shotDialog(d, QStringLiteral("86-brush-editor"));
+        return true;
+    };
+
+    // Reached the way g. 56 reaches it: right-click the gallery, Add Stroke
+    // Brush…. The menu is popped up rather than exec'd, so it is a real child
+    // widget here and its action can be triggered.
+    Q_EMIT grid->customContextMenuRequested(grid->rect().center());
+    qApp->processEvents();
+    QMenu *menu = grid->findChild<QMenu *>();
+    QVERIFY2(menu, "the Brushes gallery has no context menu");
+    QAction *addStroke = nullptr;
+    for (QAction *a : menu->actions()) {
+        if (a->text().startsWith(QStringLiteral("Add Stroke")))
+            addStroke = a;
+    }
+    QVERIFY2(addStroke, qPrintable(QStringLiteral("no Add Stroke Brush… in [%1]")
+                                           .arg(menu->actions().size())));
+    addStroke->trigger();
+    qApp->processEvents();
+    QVERIFY2(opened, "Add Stroke Brush… opened no BrushDialog");
+    QVERIFY2(browsed, "the brush editor has no Browse… button to reach the artwork with");
+    QVERIFY2(title.contains(QStringLiteral("Stroke")), qPrintable(title));
+
+    QCOMPARE(ed->doc().brushes.size(), 1);
+    const Doc::BrushDef made = ed->doc().brushes.first();
+    QCOMPARE(made.name, QStringLiteral("Snake"));
+    QCOMPARE(made.category, QStringLiteral("My Brushes"));
+    QVERIFY2(!made.photo.asset.isEmpty(), "the browsed artwork never reached the asset store");
+    QVERIFY(ed->doc().assets.contains(made.photo.asset));
+    QCOMPARE(made.photo.pixelSize, QSize(120, 40));
+    QVERIFY(qAbs(made.trimLeft - 1.0 / 6.0) < 0.01);
+    QVERIFY(made.isThreePart());
+    QCOMPARE(made.repeat, Doc::BrushRepeat::Repeat);
+    QVERIFY(qAbs(made.minPressure - 0.2) < 0.01);
+    QVERIFY(qAbs(made.opacity - 0.6) < 0.01);
+    // One undo entry, image and all: the brush and its pixels go away together.
+    ed->undoStack()->undo();
+    QCOMPARE(ed->doc().brushes.size(), 0);
+    QVERIFY2(!ed->doc().assets.contains(made.photo.asset),
+             "undoing the brush left its artwork in the document");
+    ed->undoStack()->redo();
+
+    // And the brush the panel made is one the canvas is now holding, which is
+    // what makes "make a brush then paint with it" one gesture.
+    QCOMPARE(m_w->canvas()->brushName(), QStringLiteral("Snake"));
+
+    // A double-click on a cell opens the same dialog with that brush in it —
+    // g. 56's other way in, and the one the tutorial uses to re-edit.
+    Doc::BrushDef seen;
+    m_w->studioRunner = [&seen](QDialog *dlg) {
+        auto *d = qobject_cast<BrushDialog *>(dlg);
+        if (!d)
+            return false;
+        seen = d->brush();
+        return false; // Cancel: this half is about what the dialog opened with
+    };
+    // No category change here: My Brushes was already chosen above, so the only
+    // thing that can have put "Snake" in this gallery is the sync that follows
+    // a brush entering the document.
+    const int at = [grid] {
+        for (int i = 0; i < grid->count(); ++i) {
+            if (grid->brushAt(i)->name == QStringLiteral("Snake"))
+                return i;
+        }
+        return -1;
+    }();
+    QStringList inGrid;
+    for (int i = 0; i < grid->count(); ++i)
+        inGrid << grid->brushAt(i)->name;
+    QVERIFY2(at >= 0, qPrintable(QStringLiteral("the brush that was just made never reached the "
+                                                "gallery being looked at; category=\"%1\" grid=[%2]")
+                                         .arg(category->currentText())
+                                         .arg(inGrid.join(QStringLiteral(", ")))));
+    grid->scrollToItem(grid->item(at));
+    qApp->processEvents();
+    const QPoint hit = grid->visualItemRect(grid->item(at)).center();
+    QVERIFY2(grid->indexAt(hit).isValid(), "no item under the double-click");
+    // One double-click and nothing else — no helper single click first. That
+    // matters: the gesture a person makes on a brush they have *not* already
+    // selected is this one, and taking it from `itemDoubleClicked` silently
+    // dropped it (DocWidgets.cpp's `mouseDoubleClickEvent` carries the why).
+    // A test that clicked once to "warm up" first would have passed over the
+    // bug.
+    QTest::mouseDClick(grid->viewport(), Qt::LeftButton, {}, hit);
+    qApp->processEvents();
+    QCOMPARE(seen.name, QStringLiteral("Snake"));
+    QVERIFY2(seen.isThreePart(), "the editor opened without the dividers the brush was made with");
+    QCOMPARE(seen.repeat, Doc::BrushRepeat::Repeat);
+    // Cancelled, so nothing moved.
+    QCOMPARE(ed->doc().brushes.size(), 1);
+
+    // A name a built-in already has is refused rather than silently renamed:
+    // built-ins resolve first, so such a brush could never be selected (§30.5).
+    m_w->studioRunner = [](QDialog *dlg) {
+        auto *d = qobject_cast<BrushDialog *>(dlg);
+        if (!d)
+            return false;
+        d->setBrushName(QStringLiteral("Charcoal"));
+        return true;
+    };
+    QVERIFY(!m_w->openBrushEditor(Doc::BrushDef(), true));
+    QCOMPARE(ed->doc().brushes.size(), 1);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("built-in")), qPrintable(m_w->hintText()));
+
+    m_w->studioRunner = old;
+    m_w->pictureChooser = oldChooser;
 }
 
 void ShellTest::aPhotoBrushPaintsPixelsAndTheRowsRepeatIsLiveOnlyForOne()

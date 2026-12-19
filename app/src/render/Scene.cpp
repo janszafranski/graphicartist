@@ -490,7 +490,7 @@ void paintOne(QPainter *p, const Node &n, const QTransform &base, qreal opacity,
     const QPainterPath ink = strokeInk(n, spine, d);
     if (!ink.isEmpty()) {
         Brushes::paintInk(p, ink, n.stroke.paint.brush(bounds, ppu, d),
-                          Brushes::toneFor(n, spine, d, ppu));
+                          Brushes::toneFor(n, spine, d, ppu), Brushes::inkOpacity(n, d));
     }
 
     const QPen pen = ink.isEmpty() ? penFor(n, bounds, ppu, d) : QPen(Qt::NoPen);

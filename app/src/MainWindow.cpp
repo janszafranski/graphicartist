@@ -2,6 +2,7 @@
 
 #include "AnimWidgets.h"
 #include "BottomDock.h"
+#include "BrushDialog.h"
 #include "CanvasView.h"
 #include "ColourWidgets.h"
 #include "ContextBar.h"
@@ -425,6 +426,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onImportPalettes = [this] { importPalettes(); };
     m_panels->onExportPalette = [this](const Doc::Palette &p) { exportPalette(p); };
     m_panels->onPageManager = [this] { openPageManager(); };
+    m_panels->onEditBrush = [this](const Doc::BrushDef &start, bool spray) {
+        openBrushEditor(start, spray);
+    };
     m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
@@ -7971,6 +7975,56 @@ bool MainWindow::openPageManager()
                            "one page")
                       : tr("Page Manager — %n page(s) deleted", nullptr, went));
     return went > 0;
+}
+
+bool MainWindow::openBrushEditor(const Doc::BrushDef &start, bool spray)
+{
+    BrushDialog dlg(spray ? BrushDialog::Kind::Spray : BrushDialog::Kind::Stroke, start, this);
+    // Browse… goes through the window's own picture chooser rather than opening
+    // a `QFileDialog` of its own: the same seam Insert Picture uses, and the
+    // same reason — offscreen, an unrouted file dialog wedges the whole suite.
+    dlg.imageChooser = [this] { return pictureChooser ? pictureChooser() : QStringList(); };
+    if (!start.name.isEmpty()) {
+        // The pixels it already has, decoded, so the strip has something to put
+        // its dividers on. Marked *not* new, so pressing OK without browsing
+        // keeps the asset it was already pointing at instead of re-encoding it.
+        const QImage had = start.photo.image(&m_editor->doc());
+        if (!had.isNull())
+            dlg.setSource(had, false);
+    } else {
+        // A fresh brush is named for the slot it will take, like My Brush 3,
+        // which is the name the panel's Add gives one and for the same reason:
+        // a dialog that opened with an empty box would be a dialog you cannot
+        // press OK on.
+        dlg.setBrushName(tr("My Brush %1").arg(m_editor->doc().brushes.size() + 1));
+    }
+
+    if (!studioRunner || !studioRunner(&dlg))
+        return false;
+
+    const Doc::BrushDef made = dlg.brush();
+    if (made.name.isEmpty()) {
+        setHint(tr("Brush — a brush needs a name"));
+        return false;
+    }
+    // Built-ins resolve first, so a made brush that reused one of their names
+    // would be a brush nothing could ever select (§30.5). Said, not silently
+    // renamed: the name is the user's.
+    if (Brushes::byName(Brushes::builtIn(), made.name)) {
+        setHint(tr("Brush — \"%1\" is a built-in brush's name; pick another")
+                        .arg(made.name));
+        return false;
+    }
+
+    m_editor->addBrush(made, dlg.source());
+    m_canvas->setBrush(made.name);
+    setHint(start.name.isEmpty()
+                    ? tr("\"%1\" is in My Brushes, and travels with the document")
+                              .arg(made.name)
+                    : tr("\"%1\" edited — every stroke drawn with it has changed")
+                              .arg(made.name));
+    m_panels->sync();
+    return true;
 }
 
 bool MainWindow::openSlideProperties()

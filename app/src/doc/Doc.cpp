@@ -1241,7 +1241,14 @@ bool BrushDef::operator==(const BrushDef &o) const
             && same(scatter, o.scatter) && same(sizeJitter, o.sizeJitter)
             && same(angleJitter, o.angleJitter) && same(dropout, o.dropout)
             && same(taper, o.taper) && same(wave, o.wave) && same(wavePitch, o.wavePitch)
-            && bristles == o.bristles && seed == o.seed && photo == o.photo;
+            && bristles == o.bristles && seed == o.seed && photo == o.photo
+            // §30.12's editor fields. In here rather than left out because the
+            // gallery compares brushes to decide whether to rebuild a cell, and
+            // two brushes that differ only in their trim draw differently.
+            && same(trimLeft, o.trimLeft) && same(trimRight, o.trimRight)
+            && same(headSplit, o.headSplit) && same(tailSplit, o.tailSplit)
+            && same(minPressure, o.minPressure) && same(jitterAlong, o.jitterAlong)
+            && same(opacity, o.opacity) && repeat == o.repeat;
 }
 
 bool PressureDef::operator==(const PressureDef &o) const

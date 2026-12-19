@@ -107,6 +107,18 @@ public:
      *  test can answer one. */
     std::function<void()> onPageManager;
 
+    /** §10.3's brush editor (FORMATS §30.12) — a double-click on a gallery
+     *  cell, or the gallery's context menu ▸ Add Stroke Brush… / Add Spray….
+     *  The window owns it for the reason it owns Page Manager…, and for a
+     *  second: the dialog browses for a source image, and a path is asked for
+     *  through the window's `pictureChooser` seam.
+     *
+     *  A `BrushDef` with an empty `name` means *make one*; anything else means
+     *  edit that brush. @a spray picks which of g. 56's two right-click
+     *  commands opened it, which decides where a new brush's sliders start and
+     *  nothing else. */
+    std::function<void(Doc::BrushDef start, bool spray)> onEditBrush;
+
     /** The Pressure panel's two global toggles write §25's preferences, and
      *  they go out through the window rather than straight to `Prefs` for the
      *  same reason a panel's commands go through `onMenuCommand`: the window's

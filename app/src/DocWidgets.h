@@ -247,7 +247,11 @@ class BrushGrid : public QListWidget
 public:
     explicit BrushGrid(int cell, QWidget *parent = nullptr);
 
-    void setBrushes(const QVector<Doc::BrushDef> &brushes);
+    /** @a d is the document the My Brushes cells came out of, and it is read
+     *  only while this call runs: a brush you made holds its pixels as an asset
+     *  key, and a cell with no document to resolve it against would draw the
+     *  grey-ribbon fallback (FORMATS §30.12). */
+    void setBrushes(const QVector<Doc::BrushDef> &brushes, const Doc::Document *d = nullptr);
     const Doc::BrushDef *brushAt(int index) const;
     /** The one selected, or nullptr — what Delete acts on. */
     const Doc::BrushDef *chosen() const;
@@ -257,10 +261,21 @@ public:
     /** One brush's stroke preview at @a cell pixels square, ready for a
      *  QIcon. Static, because the context toolbar's gallery button wants the
      *  same picture at 20px and has no grid to ask. */
-    static QPixmap thumbnail(const Doc::BrushDef &b, int cell, qreal dpr = 1.0);
+    static QPixmap thumbnail(const Doc::BrushDef &b, int cell, qreal dpr = 1.0,
+                             const Doc::Document *d = nullptr);
 
 Q_SIGNALS:
     void brushChosen(const Doc::BrushDef &b);
+    /** A double-click, which is g. 56's way into the brush editor — and the
+     *  reason it is a *double* click is that a single one already means
+     *  something here, and it is the thing you do far more often. */
+    void brushEditRequested(const Doc::BrushDef &b);
+
+protected:
+    /** Reads the double-click straight off the item under the cursor, because
+     *  `itemDoubleClicked` does not survive the gallery being rebuilt by the
+     *  single click that precedes it. The implementation carries the account. */
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
 
 private:
     int m_cell;
