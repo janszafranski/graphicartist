@@ -674,6 +674,33 @@ public:
     void addPattern(const Doc::Pattern &def);
     void deletePattern(const QString &name);
 
+    // ------------------------------------------------- palettes (§10.3) ---
+    // The Swatch panel's Palette menu and its Add / Delete / Rename buttons.
+    // A palette of yours rides in the document, like My Styles and for the
+    // same reason (FORMATS §40.1) — which is also what makes these three
+    // undoable, where the panel-local list they replaced died with the window.
+
+    /** Put @a def in My Palettes, replacing one of the same name — which is
+     *  how New Palette, Duplicate and the panel's Add swatch all write, since
+     *  all three are "this palette, now in this state".
+     *
+     *  @a label names the undo entry, because those three are not the same
+     *  edit to a reader of the undo history. Empty takes the default. */
+    void addPalette(const Doc::Palette &def, const QString &label = QString());
+    void deletePalette(const QString &name);
+
+    /** §10.3's Palette Manager, applied in one go: @a palettes becomes the
+     *  document's My Palettes, in that order, in one undo entry.
+     *
+     *  No rename map, unlike `applyStyleLibrary`: nothing in the document
+     *  refers to the palette a swatch came from, so a rename here is just the
+     *  new list and cannot leave a wearer behind.
+     *
+     *  @a label names the undo entry, because the panel's own Rename writes
+     *  through here too and "Palette Manager" would be a lie in the history. */
+    void applyPaletteLibrary(const QVector<Doc::Palette> &palettes,
+                             const QString &label = QString());
+
     /** The Transparency panel: a gradient of transparency over the existing
      *  colour, from @a fromAlpha to @a toAlpha. */
     void applyTransparencyRamp(Doc::Paint::Kind kind, qreal fromAlpha, qreal toAlpha);

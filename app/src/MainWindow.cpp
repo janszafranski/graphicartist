@@ -3,6 +3,7 @@
 #include "AnimWidgets.h"
 #include "BottomDock.h"
 #include "CanvasView.h"
+#include "ColourWidgets.h"
 #include "ContextBar.h"
 #include "Controls.h"
 #include "ContourDialog.h"
@@ -417,6 +418,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_panels->onFrameProperties = [this] { openFrameProperties(); };
     m_panels->onSlideProperties = [this] { openSlideProperties(); };
     m_panels->onStyleManager = [this] { openStyleManager(); };
+    m_panels->onPaletteManager = [this] { openPaletteManager(); };
+    m_panels->onImportPalettes = [this] { importPalettes(); };
+    m_panels->onExportPalette = [this](const Doc::Palette &p) { exportPalette(p); };
     m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
         m_panels->wire(name, body);
@@ -3045,6 +3049,313 @@ bool MainWindow::openStyleManager()
     } else {
         setHint(tr("Style Manager — %1 style(s) in My Styles").arg(wanted.size()));
     }
+    return true;
+}
+
+// ----------------------------------------------------- palettes (§10.3) ---
+
+namespace {
+
+/** The filter both palette commands use, and the reason there is no new format
+ *  here: a palette library is a drawing that happens to carry only palettes,
+ *  exactly as a style library is (FORMATS §40.5). Nothing of anybody else's is
+ *  read or written, which is `docs/CLEAN-ROOM.md`'s line and the reason a
+ *  documented third-party swatch format was not picked up instead. */
+QString paletteFilter()
+{
+    return MainWindow::tr("%1 drawing (*.jai)").arg(QString::fromUtf8(App::kName));
+}
+
+/** The palettes in the drawing at @a path. Reports why not through a message
+ *  box on @a parent and answers false; §I's watchdog is what closes one in a
+ *  test (`tools/check-dialog-seams.mjs`). */
+bool readPalettes(const QString &path, QVector<Doc::Palette> *out, QWidget *parent)
+{
+    Document in;
+    QVector<int> ignored;
+    QString error;
+    if (!Jai::load(path, &in, &ignored, &error)) {
+        QMessageBox::critical(parent, MainWindow::tr("Could not import palettes"), error);
+        return false;
+    }
+    *out = in.palettes;
+    if (!out->isEmpty())
+        return true;
+    // A drawing carrying no palettes of its own still has colours, and those
+    // *are* a palette — it is the whole of what Document Palette means (FORMATS
+    // §40.5). So Import… works on any drawing somebody sends you, which is most
+    // of the reason this reads a `.jai` instead of a swatch format.
+    Doc::Palette computed;
+    computed.name = QFileInfo(path).completeBaseName();
+    for (const QColor &c : Palettes::documentColours(in))
+        computed.paints.push_back(Doc::Paint::solid(c));
+    if (computed.paints.isEmpty()) {
+        QMessageBox::information(parent, MainWindow::tr("Import Palettes"),
+                                 MainWindow::tr("\"%1\" carries no palettes, and nothing "
+                                                "coloured to make one out of.")
+                                         .arg(QFileInfo(path).fileName()));
+        return false;
+    }
+    out->push_back(computed);
+    return true;
+}
+
+/** @a wanted, made unique against @a existing and the built-in palette names,
+ *  for the same reason the Manager's `collect` does it. */
+QString uniqueIn(const QVector<Doc::Palette> &existing, const QString &wanted)
+{
+    QStringList taken = Palettes::names();
+    for (const Doc::Palette &p : existing)
+        taken << p.name;
+    const QString base = wanted.isEmpty() ? MainWindow::tr("My Palette") : wanted;
+    QString out = base;
+    for (int n = 2; taken.contains(out); ++n)
+        out = QStringLiteral("%1 %2").arg(base).arg(n);
+    return out;
+}
+
+/** @a palettes as a drawing that carries only them. */
+bool writePalettes(const QString &path, const QVector<Doc::Palette> &palettes, QString *error)
+{
+    // A blank page rather than no pages, for openStyleManager's reason: the
+    // file has to be openable as the drawing it claims to be.
+    Document library = Document::blank();
+    library.title = QStringLiteral("palettes");
+    library.palettes = palettes;
+    return Jai::save(path, library, {}, error);
+}
+
+} // namespace
+
+bool MainWindow::exportPalette(const Doc::Palette &palette)
+{
+    if (palette.paints.isEmpty()) {
+        QMessageBox::information(this, tr("Export Palette"),
+                                 tr("\"%1\" has no swatches in it yet.").arg(palette.name));
+        return false;
+    }
+    const QString suggested = QStringLiteral("%1.jai").arg(
+            QString(palette.name).replace(QLatin1Char(' '), QLatin1Char('-')).toLower());
+    const QString path = saveChooser(tr("Export Palette"), suggested, paletteFilter());
+    if (path.isEmpty())
+        return false;
+    // Exported as a palette of *yours*, whatever it was here: a built-in
+    // arriving in another drawing as a built-in would be a second palette
+    // answering to a name that build already owns.
+    Doc::Palette out = palette;
+    out.category = QStringLiteral("Mine");
+    QString error;
+    if (!writePalettes(path, {out}, &error)) {
+        QMessageBox::critical(this, tr("Could not export palette"), error);
+        return false;
+    }
+    setHint(tr("Export Palette — \"%1\", %n swatch(es), written to %2", nullptr,
+               out.paints.size())
+                    .arg(out.name, QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::importPalettes()
+{
+    const QString path = openChooser(tr("Import Palettes"), paletteFilter());
+    if (path.isEmpty())
+        return false;
+    QVector<Doc::Palette> incoming;
+    if (!readPalettes(path, &incoming, this))
+        return false;
+
+    QVector<Doc::Palette> all = m_editor->doc().palettes;
+    QStringList added;
+    for (const Doc::Palette &p : incoming) {
+        Doc::Palette copy = p;
+        copy.name = uniqueIn(all, p.name);
+        all.push_back(copy);
+        added << copy.name;
+    }
+    // One undo entry for the import, however many palettes came in.
+    m_editor->applyPaletteLibrary(all, tr("Import Palettes"));
+    m_panels->sync();
+    setHint(tr("Import Palettes — %1 from %2")
+                    .arg(added.join(QStringLiteral(", ")), QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::openPaletteManager()
+{
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("paletteManager"));
+    dialog.setWindowTitle(tr("Palette Manager"));
+    auto *v = new QVBoxLayout(&dialog);
+
+    auto *note = new QLabel(
+            tr("These are your own palettes, and they travel with the drawing — the standard "
+               "and themed palettes are this application's and are not listed. Use Export… to "
+               "carry one to another drawing."),
+            &dialog);
+    note->setWordWrap(true);
+    v->addWidget(note);
+
+    auto *table = new QTableWidget(0, 3, &dialog);
+    table->setObjectName(QStringLiteral("paletteTable"));
+    table->setHorizontalHeaderLabels({tr("Name"), tr("Category"), tr("Swatches")});
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    v->addWidget(table);
+
+    // The swatches travel off to one side, keyed by a number nothing renames —
+    // openStyleManager's arrangement and for its reason: the paints are not
+    // editable here but they have to survive a rename, a re-order and a
+    // duplicate, so they cannot live in the cells.
+    QHash<int, QVector<Doc::Paint>> swatches;
+    int nextKey = 0;
+    const auto addRow = [&](const Doc::Palette &p, int at = -1) {
+        const int row = at < 0 ? table->rowCount() : at;
+        const int key = nextKey++;
+        swatches.insert(key, p.paints);
+        table->insertRow(row);
+        auto *name = new QTableWidgetItem(p.name);
+        name->setData(Qt::UserRole, key);
+        table->setItem(row, 0, name);
+        table->setItem(row, 1, new QTableWidgetItem(p.category));
+        auto *count = new QTableWidgetItem(QString::number(p.paints.size()));
+        count->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table->setItem(row, 2, count);
+        return row;
+    };
+    for (const Doc::Palette &p : m_editor->doc().palettes)
+        addRow(p);
+    if (table->rowCount() > 0)
+        table->setCurrentCell(0, 0);
+
+    auto *row = new QHBoxLayout;
+    auto *duplicate = new QPushButton(tr("Duplicate"), &dialog);
+    auto *remove = new QPushButton(tr("Delete"), &dialog);
+    auto *up = new QPushButton(tr("Move Up"), &dialog);
+    auto *down = new QPushButton(tr("Move Down"), &dialog);
+    auto *importThem = new QPushButton(tr("Import…"), &dialog);
+    auto *exportThem = new QPushButton(tr("Export…"), &dialog);
+    for (QPushButton *b : {duplicate, remove, up, down, importThem, exportThem})
+        row->addWidget(b);
+    row->addStretch();
+    v->addLayout(row);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    v->addWidget(buttons);
+
+    // What the table says right now, in its own order, with the names made
+    // unique and kept clear of the built-ins: a palette of yours called
+    // "Standard RGB" would shadow one of ours in the Swatch panel's drop-down,
+    // and two of yours under one name would be one palette you could not reach.
+    const auto collect = [&] {
+        QVector<Doc::Palette> out;
+        QStringList taken = Palettes::names();
+        for (int i = 0; i < table->rowCount(); ++i) {
+            const QTableWidgetItem *name = table->item(i, 0);
+            const QTableWidgetItem *category = table->item(i, 1);
+            if (!name)
+                continue;
+            Doc::Palette p;
+            p.paints = swatches.value(name->data(Qt::UserRole).toInt());
+            QString wanted = name->text().trimmed();
+            if (wanted.isEmpty())
+                wanted = tr("My Palette %1").arg(i + 1);
+            QString unique = wanted;
+            for (int n = 2; taken.contains(unique); ++n)
+                unique = QStringLiteral("%1 %2").arg(wanted).arg(n);
+            taken << unique;
+            p.name = unique;
+            p.category = category && !category->text().trimmed().isEmpty()
+                    ? category->text().trimmed()
+                    : QStringLiteral("Mine");
+            out.push_back(p);
+        }
+        return out;
+    };
+
+    const auto currentRow = [table] {
+        return table->currentRow() >= 0 ? table->currentRow()
+                                        : (table->rowCount() ? 0 : -1);
+    };
+    connect(duplicate, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        const QTableWidgetItem *name = i >= 0 ? table->item(i, 0) : nullptr;
+        if (!name)
+            return;
+        Doc::Palette copy;
+        copy.name = tr("%1 copy").arg(name->text().trimmed());
+        copy.category = table->item(i, 1) ? table->item(i, 1)->text() : copy.category;
+        copy.paints = swatches.value(name->data(Qt::UserRole).toInt());
+        table->setCurrentCell(addRow(copy, i + 1), 0);
+    });
+    connect(remove, &QPushButton::clicked, &dialog, [&] {
+        const int i = currentRow();
+        if (i >= 0)
+            table->removeRow(i);
+    });
+    const auto move = [&](int delta) {
+        const int i = currentRow();
+        const int to = i + delta;
+        if (i < 0 || to < 0 || to >= table->rowCount())
+            return;
+        // Taking the whole row out and putting it back, for the reason
+        // openStyleManager gives: it is the only reordering QTableWidget offers
+        // that keeps the first cell's item, which is where the key lives.
+        QList<QTableWidgetItem *> cells;
+        for (int c = 0; c < table->columnCount(); ++c)
+            cells << table->takeItem(i, c);
+        table->removeRow(i);
+        table->insertRow(to);
+        for (int c = 0; c < cells.size(); ++c)
+            table->setItem(to, c, cells.at(c));
+        table->setCurrentCell(to, 0);
+    };
+    connect(up, &QPushButton::clicked, &dialog, [move] { move(-1); });
+    connect(down, &QPushButton::clicked, &dialog, [move] { move(1); });
+
+    connect(importThem, &QPushButton::clicked, &dialog, [&] {
+        const QString path = openChooser(tr("Import Palettes"), paletteFilter());
+        if (path.isEmpty())
+            return;
+        QVector<Doc::Palette> incoming;
+        if (!readPalettes(path, &incoming, &dialog))
+            return;
+        int added = -1;
+        for (const Doc::Palette &p : incoming)
+            added = addRow(p);
+        if (added >= 0)
+            table->setCurrentCell(added, 0);
+    });
+    connect(exportThem, &QPushButton::clicked, &dialog, [&] {
+        // What the table says, not what the document still says — the point
+        // openStyleManager's Export… makes, and the same trap: a rename made in
+        // this dialog has not been applied yet.
+        const QVector<Doc::Palette> out = collect();
+        if (out.isEmpty()) {
+            QMessageBox::information(&dialog, tr("Export Palettes"),
+                                     tr("There are no palettes to export."));
+            return;
+        }
+        const QString path = saveChooser(tr("Export Palettes"),
+                                         QStringLiteral("palettes.jai"), paletteFilter());
+        if (path.isEmpty())
+            return;
+        QString error;
+        if (!writePalettes(path, out, &error))
+            QMessageBox::critical(&dialog, tr("Could not export palettes"), error);
+    });
+
+    if (!studioRunner(&dialog))
+        return false;
+
+    const QVector<Doc::Palette> wanted = collect();
+    m_editor->applyPaletteLibrary(wanted);
+    m_panels->sync();
+    setHint(tr("Palette Manager — %n palette(s) of yours, and they travel with the drawing",
+               nullptr, wanted.size()));
     return true;
 }
 

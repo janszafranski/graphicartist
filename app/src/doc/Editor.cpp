@@ -2683,6 +2683,45 @@ void Editor::deletePattern(const QString &name)
     });
 }
 
+void Editor::addPalette(const Doc::Palette &def, const QString &label)
+{
+    if (def.name.isEmpty())
+        return;
+    apply(label.isEmpty() ? tr("New Palette") : label, QString(),
+          [&](Document &d, QVector<int> &) {
+              for (int i = 0; i < d.palettes.size(); ++i) {
+                  if (d.palettes.at(i).name == def.name) {
+                      d.palettes[i] = def;
+                      return;
+                  }
+              }
+              d.palettes.push_back(def);
+          });
+}
+
+void Editor::deletePalette(const QString &name)
+{
+    apply(tr("Delete Palette"), QString(), [&](Document &d, QVector<int> &) {
+        for (int i = 0; i < d.palettes.size(); ++i) {
+            if (d.palettes.at(i).name == name) {
+                d.palettes.remove(i);
+                return;
+            }
+        }
+    });
+}
+
+void Editor::applyPaletteLibrary(const QVector<Doc::Palette> &palettes, const QString &label)
+{
+    // Nothing to record when the dialog changed nothing: OK on an untouched
+    // Palette Manager is not an edit, and an undo entry that undoes nothing is
+    // one press of Ctrl+Z that appears to do nothing.
+    if (palettes == doc().palettes)
+        return;
+    apply(label.isEmpty() ? tr("Palette Manager") : label, QString(),
+          [&](Document &d, QVector<int> &) { d.palettes = palettes; });
+}
+
 void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAlpha)
 {
     const qreal a0 = qBound(0.0, fromAlpha, 1.0);

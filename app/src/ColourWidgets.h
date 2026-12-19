@@ -172,10 +172,22 @@ private:
  *  the drawing itself, the rest are ours. */
 namespace Palettes {
 
+/** The built-in palettes — the ones this application computes or generates. A
+ *  palette of *yours* is in the document (FORMATS §40.1) and is not in here;
+ *  the Swatch panel shows the two lists one after the other. */
 QStringList names();
 /** @a document is the colours actually used in the drawing, for the
  *  "Document Palette" entry; ignored for the others. */
 QVector<Doc::Paint> paints(const QString &name, const QVector<QColor> &document);
+
+/** Colours actually used in the drawing's active page, bottom to top, each
+ *  once — the Document Palette of §10.3, which is the one palette that is
+ *  computed rather than stored.
+ *
+ *  Here rather than in the Swatch panel because two callers want it now: the
+ *  panel, and Palette menu ▸ Import…, which reads the colours out of a drawing
+ *  that carries no palettes of its own (FORMATS §40.5). */
+QVector<QColor> documentColours(const Doc::Document &d);
 
 /** The four automatic gradients of §10.3, tracking @a base. */
 QVector<Doc::Paint> automaticGradients(const QColor &base);

@@ -401,6 +401,7 @@ private slots:
     void theColourPanelPaintsTheSelection();
     void theSwatchPanelAppliesSolidsAndGradients();
     void theSwatchPanelsVectorCategoryIsAPatternLibrary();
+    void thePaletteMenuMakesPalettesThatOutliveTheWindow();
     void theFillRowsPatternKnobsDriveTheSelection();
     void theSwatchPanelsBitmapAndPlasmaCategoriesAreTextureLibraries();
     void theFillRowsBitmapAndPlasmaTypesFillTheSelection();
@@ -5549,6 +5550,215 @@ void ShellTest::theSwatchPanelsVectorCategoryIsAPatternLibrary()
     QVERIFY(palette->findText(QStringLiteral("Brick")) < 0);
 }
 
+// §10.3's Palette menu — all five commands, and the finding that made the card:
+// "My Palette" was a QVector<QColor> on the panel object, so a palette could not
+// outlive the window. It is `Document::palettes` now (FORMATS §40.1), which is
+// what makes every assertion about undo and about the file below possible at
+// all.
+void ShellTest::thePaletteMenuMakesPalettesThatOutliveTheWindow()
+{
+    reset();
+    const int id = drawARectangle(QRectF(120, 140, 220, 150));
+    QVERIFY(id);
+    Editor *ed = m_w->editor();
+
+    auto *grid = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Swatch grid")));
+    auto *drop = qobject_cast<QComboBox *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette")));
+    auto *b = qobject_cast<QToolButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Palette menu")));
+    QVERIFY(grid);
+    QVERIFY(drop);
+    QVERIFY2(b, "the Swatch panel has no Palette menu button");
+    QVERIFY2(b->menu(), "the Palette menu button has no menu on it — the control is still inert");
+
+    // The five commands UI-SPEC §10.3 names, in the order it names them.
+    QStringList commands;
+    for (QAction *a : b->menu()->actions())
+        commands << a->text();
+    QCOMPARE(commands,
+             QStringList({QStringLiteral("New Palette"), QStringLiteral("Duplicate"),
+                          QStringLiteral("Import…"), QStringLiteral("Export…"),
+                          QStringLiteral("Palette Manager…")}));
+    const auto command = [b](const QString &prefix) -> QAction * {
+        for (QAction *a : b->menu()->actions()) {
+            if (a->text().startsWith(prefix))
+                return a;
+        }
+        return nullptr;
+    };
+
+    // --- New Palette. Named through textChooser, which is why this case can
+    // drive it at all: the real prompt is a modal nobody would answer.
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("Ocean");
+    };
+    const int before = ed->undoStack()->index();
+    command(QStringLiteral("New Palette"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Ocean"));
+    QCOMPARE(drop->currentText(), QStringLiteral("Ocean"));
+    QCOMPARE(grid->count(), 0);
+    QCOMPARE(ed->undoStack()->index(), before + 1);
+
+    // --- Add, which is the button that used to write into a vector that died
+    // with the window. The swatch it adds is the Fill swatch of the pair.
+    m_w->canvas()->setFillPaint(Doc::Paint::solid(QColor(0x20, 0x60, 0xC0)));
+    auto *add = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Add / Delete / Rename"),
+                         QStringLiteral("Add")));
+    QVERIFY2(add, "the Swatch panel has no Add button");
+    QTest::mouseClick(add, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.first().paints.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().paints.first().colour.rgb(),
+             QColor(0x20, 0x60, 0xC0).rgb());
+    QCOMPARE(grid->count(), 1);
+    // And it is an edit like any other, which the panel-local list could never
+    // have been.
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY(ed->doc().palettes.first().paints.isEmpty());
+    QCOMPARE(grid->count(), 0);
+    ed->undoStack()->redo();
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+
+    // --- Duplicate, of a palette of yours and then of a built-in: the second is
+    // how a palette of yours starts from Standard RGB rather than from nothing.
+    command(QStringLiteral("Duplicate"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 2);
+    QCOMPARE(ed->doc().palettes.at(1).name, QStringLiteral("Ocean copy"));
+    QCOMPARE(ed->doc().palettes.at(1).paints.size(), 1);
+    QCOMPARE(drop->currentText(), QStringLiteral("Ocean copy"));
+    drop->setCurrentText(QStringLiteral("Greys"));
+    qApp->processEvents();
+    command(QStringLiteral("Duplicate"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 3);
+    QCOMPARE(ed->doc().palettes.at(2).name, QStringLiteral("Greys copy"));
+    QCOMPARE(ed->doc().palettes.at(2).paints.size(), 11); // the eleven greys
+    // A copy of a built-in is *yours*, so the panel's own Rename reaches it.
+    m_w->panels()->textChooser = [](QString, QString, QString) {
+        return QStringLiteral("Greyscale");
+    };
+    auto *rename = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Swatch"), QStringLiteral("Add / Delete / Rename"),
+                         QStringLiteral("Rename")));
+    QVERIFY2(rename, "the Swatch panel has no Rename button");
+    QTest::mouseClick(rename, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.at(2).name, QStringLiteral("Greyscale"));
+    QCOMPARE(drop->currentText(), QStringLiteral("Greyscale"));
+    // The built-in it was copied from is untouched and still on the drop-down.
+    QVERIFY(drop->findText(QStringLiteral("Greys")) >= 0);
+
+    // --- Export…, then Import… back into a drawing that has none. A palette
+    // library is a `.jai`, like a style library, so the round trip is the
+    // document format's own.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath(QStringLiteral("ocean.jai"));
+    m_w->saveChooser = [&file](const QString &, const QString &, const QString &) {
+        return file;
+    };
+    drop->setCurrentText(QStringLiteral("Ocean"));
+    qApp->processEvents();
+    command(QStringLiteral("Export…"))->trigger();
+    qApp->processEvents();
+    QVERIFY2(QFileInfo::exists(file), "Export… wrote no file");
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    reset();
+    ed = m_w->editor();
+    QVERIFY(ed->doc().palettes.isEmpty());
+    m_w->openChooser = [&file](const QString &, const QString &) { return file; };
+    command(QStringLiteral("Import…"))->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Ocean"));
+    QCOMPARE(ed->doc().palettes.first().paints.size(), 1);
+    QCOMPARE(ed->doc().palettes.first().paints.first().colour.rgb(),
+             QColor(0x20, 0x60, 0xC0).rgb());
+
+    // --- Palette Manager…: a rename and a category, applied in one undo entry
+    // on OK, with Cancel leaving nothing behind. Driven through studioRunner
+    // like every other modal in this window.
+    QAction *manager = command(QStringLiteral("Palette Manager…"));
+    QVERIFY(manager);
+    QVERIFY2(!manager->toolTip().contains(QStringLiteral("not implemented")),
+             qPrintable(manager->toolTip()));
+    int rows = -1;
+    QString swatches;
+    m_w->studioRunner = [&rows, &swatches](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("paletteManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("paletteTable"));
+        if (!t)
+            return false;
+        rows = t->rowCount();
+        swatches = t->item(0, 2) ? t->item(0, 2)->text() : QString();
+        t->item(0, 0)->setText(QStringLiteral("Cancelled"));
+        return false; // Cancel
+    };
+    manager->trigger();
+    qApp->processEvents();
+    QCOMPARE(rows, 1);
+    QCOMPARE(swatches, QStringLiteral("1")); // the Swatches column counts them
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Ocean"));
+
+    const int entries = ed->undoStack()->index();
+    m_w->studioRunner = [](QDialog *dlg) {
+        if (dlg->objectName() != QStringLiteral("paletteManager"))
+            return false;
+        auto *t = dlg->findChild<QTableWidget *>(QStringLiteral("paletteTable"));
+        QPushButton *dup = dialogButton(dlg, QStringLiteral("Duplicate"));
+        if (!t || !dup)
+            return false;
+        t->setCurrentCell(0, 0);
+        dup->click();
+        t->item(0, 0)->setText(QStringLiteral("Harbour"));
+        t->item(0, 1)->setText(QStringLiteral("Studio"));
+        return true; // OK
+    };
+    manager->trigger();
+    qApp->processEvents();
+    QCOMPARE(ed->doc().palettes.size(), 2);
+    QCOMPARE(ed->doc().palettes.first().name, QStringLiteral("Harbour"));
+    QCOMPARE(ed->doc().palettes.first().category, QStringLiteral("Studio"));
+    QCOMPARE(ed->doc().palettes.at(1).name, QStringLiteral("Ocean copy"));
+    // A dialogful of edits is one undo entry.
+    QCOMPARE(ed->undoStack()->index(), entries + 1);
+
+    // The category is a heading in the drop-down, which is the guide's "palette
+    // categories" being visible rather than merely stored.
+    QVERIFY(drop->findText(QStringLiteral("Harbour")) >= 0);
+    QVERIFY2(drop->findText(QStringLiteral("Studio")) >= 0,
+             "the drop-down shows no heading for the palette's category");
+
+    // And the whole point: it is in the document, so it survives the file.
+    const QString saved = dir.filePath(QStringLiteral("drawing.jai"));
+    QString error;
+    QVERIFY2(Jai::save(saved, ed->doc(), {}, &error), qPrintable(error));
+    Doc::Document back;
+    QVector<int> ignored;
+    QVERIFY2(Jai::load(saved, &back, &ignored, &error), qPrintable(error));
+    QCOMPARE(back.palettes.size(), ed->doc().palettes.size());
+    QVERIFY2(back.palettes == ed->doc().palettes, "a palette did not survive the file");
+
+    // Photographed with a palette of yours up rather than with whatever was
+    // selected last, so the shot is evidence of the feature: the name in the
+    // drop-down, its swatch in the grid, and the Palette menu beneath.
+    drop->setCurrentText(QStringLiteral("Harbour"));
+    qApp->processEvents();
+    QCOMPARE(grid->count(), 1);
+    shot(m_w, QStringLiteral("21b-swatch-palette-menu"));
+}
+
 void ShellTest::theFillRowsPatternKnobsDriveTheSelection()
 {
     reset();
@@ -6185,7 +6395,10 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
 
     const QMap<QString, QStringList> expected = {
             {QStringLiteral("Colour"), {QStringLiteral("Blend Mode")}},
-            {QStringLiteral("Swatch"), {QStringLiteral("Palette menu")}},
+            // "Palette menu" was inert until a palette had somewhere to live
+            // (FORMATS §40.1); all five of its commands now run, and
+            // thePaletteMenuMakesPalettesThatOutliveTheWindow drives them.
+            {QStringLiteral("Swatch"), {}},
             // "Pressure profile" was inert until §C's profile library landed
             // (FORMATS §35.1); it now runs through Editor::mutateStroke.
             {QStringLiteral("Line"), {}},

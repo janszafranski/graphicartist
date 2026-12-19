@@ -1455,6 +1455,31 @@ struct Style
     bool operator!=(const Style &o) const { return !(*this == o); }
 };
 
+/** One of the Swatch panel's own palettes — g. 93–94's "you can even create
+ *  your own palettes and palette categories" (FORMATS §40).
+ *
+ *  A list of `Paint`, not of `QColor`, because the panel's Add button adds
+ *  whatever the Fill swatch is holding and that can be a gradient, a pattern or
+ *  a bitmap fill as easily as a colour — which is also what the guide's own
+ *  figure means by a gradient palette. The cells the grid draws are paints
+ *  either way, so there was no narrower type to pick.
+ *
+ *  The name is what the Palette drop-down shows and **nothing resolves it**:
+ *  unlike `Node::style`, no object refers to the palette a colour came from, so
+ *  renaming one here reaches nothing and cannot leave a dangling link. */
+struct Palette
+{
+    QString name;
+    /** The guide's "palette categories": a heading in the drop-down and in the
+     *  Manager, carried per palette rather than as a second list, exactly as
+     *  `Style::category` is. */
+    QString category = QStringLiteral("Mine");
+    QVector<Paint> paints;
+
+    bool operator==(const Palette &o) const;
+    bool operator!=(const Palette &o) const { return !(*this == o); }
+};
+
 struct Guide
 {
     int id = 0;
@@ -1698,6 +1723,21 @@ struct Document
      *  correctly, you just could not reach for the tile again from the panel.
      *  Carried anyway, for the same reason the others are. */
     QVector<Pattern> patterns;
+
+    /** The Swatch panel's My Palettes (FORMATS §40). In the document for the
+     *  reason every list above is, and the storage question this answers is a
+     *  real one: the guide's "create your own palettes" reads as per-machine
+     *  state, and `designs` already took the other side of exactly that reading
+     *  deliberately (§36.4). A palette is mixed *for* a drawing, and a palette
+     *  of yours reaches another drawing through the Palette menu's Export… and
+     *  Import… — an explicit move you can see, rather than a hidden per-machine
+     *  store a palette can vanish into.
+     *
+     *  A convenience rather than load-bearing, like `patterns`: a paint carries
+     *  everything it needs to render, so a drawing that arrived without this
+     *  list still paints every object on it right — you just could not reach
+     *  for the swatch again from the panel. */
+    QVector<Palette> palettes;
 
     /** The pixel half of that list: bitmap fills made from the drawing rather
      *  than generated — g. 166's Make Bitmap Fill over the Export Overlay is
