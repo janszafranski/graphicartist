@@ -179,6 +179,7 @@ set(APP_SOURCES
     src/doc/Pressure.h src/doc/Pressure.cpp
     src/doc/Gallery.h src/doc/Gallery.cpp
     src/doc/Curve.h src/doc/Curve.cpp
+    src/doc/ShapeBuild.h src/doc/ShapeBuild.cpp
     src/doc/Raster.h src/doc/Raster.cpp
     src/doc/Trace.h src/doc/Trace.cpp
     src/doc/TextLayout.h src/doc/TextLayout.cpp

@@ -697,6 +697,13 @@ private:
     void wireConnectorRow(const QString &rowTool);
     void syncConnectorRow();
 
+    /** §7.12's row. Its own function for the reason the Flood row has one:
+     *  three of its eight labels — Mode, Result, Fill — are labels another row
+     *  carries, and all three mean something else over there. Scoping by row is
+     *  what keeps them apart. */
+    void wireShapeBuilderRow(const QString &rowTool);
+    void syncShapeBuilderRow();
+
     /** §7.21's row and §8's Blend group overlay. Not gated on the active
      *  tool, because the overlay puts four of these controls on screen
      *  whenever a blend is selected, whatever tool that is. */

@@ -26,6 +26,7 @@
 #include "doc/Patterns.h"
 #include "doc/Textures.h"
 #include "doc/Shapes.h"
+#include "doc/ShapeBuild.h"
 #include "doc/TextLayout.h"
 #include "geom/Geom.h"
 #include "io/AnimExport.h"
@@ -340,6 +341,7 @@ private slots:
 
     // curves and nodes
     void curveCommandsRoundTripThroughAnchors();
+    void simplifyKeepsEveryCornerOfAClosedOutline();
     void closedSubpathsDoNotGrowAnAnchor();
     void insertingANodeDoesNotMoveTheCurve();
     void deletingANodeKeepsTheOuterHandles();
@@ -1440,6 +1442,52 @@ void EngineTest::curveCommandsRoundTripThroughAnchors()
     poly << cmd('M', QPointF(0, 0)) << cmd('L', QPointF(10, 0)) << cmd('L', QPointF(10, 10))
          << cmd('Z');
     QCOMPARE(Curve::toCmds(Curve::fromCmds(poly)), poly);
+}
+
+void EngineTest::simplifyKeepsEveryCornerOfAClosedOutline()
+{
+    // A closed subpath's **last** anchor used to be dropped unconditionally,
+    // whatever the tolerance: the ring was measured as a chain that stopped at
+    // it, and `rdp` only ever keeps anchors strictly between its two endpoints.
+    // On a traced flood that is one node out of hundreds and nobody saw it. On
+    // §7.12's weld of two rectangles into an L it was a missing corner, and the
+    // outline closed diagonally across the shape (JAN-799).
+    //
+    // The L, as Shape Builder builds it: a 220×140 body with a 160×60 tail off
+    // its right-hand side, which is eight corners and not one of them is
+    // redundant.
+    QVector<Curve::Sub> l(1);
+    l[0].closed = true;
+    for (const QPointF &p : {QPointF(160, 200), QPointF(380, 200), QPointF(380, 240),
+                             QPointF(500, 240), QPointF(500, 300), QPointF(380, 300),
+                             QPointF(380, 340), QPointF(160, 340)}) {
+        Curve::Anchor a;
+        a.p = p;
+        l[0].anchors.push_back(a);
+    }
+    const QVector<Curve::Sub> cleaned = Curve::simplify(l, 0.5);
+    QCOMPARE(cleaned.size(), 1);
+    QCOMPARE(cleaned.first().anchors.size(), 8);
+    QVERIFY(cleaned.first().closed);
+    // The corner that went missing, named, so a regression says which one.
+    QVERIFY2(Curve::anchorPoints(cleaned).contains(QPointF(160, 340)),
+             "the closing corner of a closed outline was dropped");
+
+    // And it still simplifies what is genuinely redundant: the same ring with a
+    // point halfway along every edge comes back as the eight corners.
+    QVector<Curve::Sub> padded(1);
+    padded[0].closed = true;
+    const QVector<QPointF> corners = Curve::anchorPoints(l);
+    for (int i = 0; i < corners.size(); ++i) {
+        Curve::Anchor a;
+        a.p = corners.at(i);
+        padded[0].anchors.push_back(a);
+        Curve::Anchor mid;
+        mid.p = (corners.at(i) + corners.at((i + 1) % corners.size())) / 2;
+        padded[0].anchors.push_back(mid);
+    }
+    QCOMPARE(padded.first().anchors.size(), 16);
+    QCOMPARE(Curve::simplify(padded, 0.5).first().anchors.size(), 8);
 }
 
 void EngineTest::closedSubpathsDoNotGrowAnAnchor()
@@ -13841,6 +13889,13 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
         e.setSelection({b.rectId});
         e.setWarpKind(Doc::Warp::Perspective);
     };
+    // §7.12's split and its Release both need a shape that was built from more
+    // than one region. The rectangle and the ellipse do not touch, so an Add
+    // leaves exactly that: one node holding two of them.
+    int welded = 0;
+    const std::function<void(Editor &)> weld = [&](Editor &e) {
+        welded = e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).value(0);
+    };
 
     const QVector<Census> table = {
         // ---------------------------------------------------- selection ---
@@ -13914,6 +13969,24 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.setSelection({b.rectId, b.ellipseId});
              e.combineSelection();
          }},
+        // §7.12's Shape Builder. The join takes its operands by id rather than
+        // from the selection, which is what the tool hands it; the other two
+        // then need something built to take apart, and `welded` carries the id
+        // from the setup into the row.
+        {"shapeBuilderJoin", Undoable,
+         [&](Editor &e) {
+             QVERIFY(!e.shapeBuilderJoin(b.rectId, b.ellipseId, ShapeBuild::Options()).isEmpty());
+         }},
+        {"shapeBuilderSplit", Undoable,
+         [&](Editor &e) {
+             QVERIFY(welded);
+             QVERIFY(!e.shapeBuilderSplit(welded, QPointF(60, 70), ShapeBuild::Options())
+                              .isEmpty());
+         },
+         weld},
+        {"releaseShapeBuilder", Undoable, [](Editor &e) { QCOMPARE(e.releaseShapeBuilder(), 2); },
+         weld},
+
         {"createContour", Undoable,
          [](Editor &e) {
              Editor::Contour c;
