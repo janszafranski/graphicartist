@@ -364,12 +364,25 @@ function readContextToolbars() {
 // no values builds an arrow menu holding one disabled entry, and a `drop`
 // with no values builds a combo holding one placeholder, so everything
 // looked present and nothing could be wired to it.
-function overlayValues(seg, type) {
+function overlayValues(seg, type, count) {
   // The types that have members, and the two numeric ones. "Objects `label`
   // (count)" describes its own content, it does not list values — and a §8
   // `spin` with no range stated builds as a whole-number field, which is why
   // the two that need decimals say so.
+  //
+  // A `btn` or `tgl` carries no values when there is one of it — "Cutout…
+  // `btn` (g. 115)" is a guide reference and nothing else — but a *run* of them
+  // needs its members named, or Controls builds n buttons that share one label
+  // and differ by nothing a lookup can ask for. §8's "Distribute `btn`×2" was
+  // the one such run in the table, and both its buttons were unreachable
+  // (JAN-806).
+  if (['btn', 'tgl'].includes(type)) return count > 1 ? parenthetical(seg) : null;
   if (!['split', 'drop', 'combo', 'radio', 'spin', 'slide'].includes(type)) return null;
+  return parenthetical(seg);
+}
+
+/** The first parenthetical after the type code that is not a guide reference. */
+function parenthetical(seg) {
   const after = seg.slice(seg.lastIndexOf('`') + 1);
   for (const m of after.matchAll(/\(([^)]*)\)/g)) {
     const inner = m[1].trim();
@@ -410,7 +423,7 @@ function readOverlays() {
               .trim(),
             type: code(seg)[0] ?? null,
             count: p.count,
-            values: overlayValues(seg, code(seg)[0] ?? null),
+            values: overlayValues(seg, code(seg)[0] ?? null, p.count),
             raw: seg,
           };
         }),
