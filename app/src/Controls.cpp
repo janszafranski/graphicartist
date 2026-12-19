@@ -6,6 +6,7 @@
 #include "IconLoader.h"
 #include "Tokens.h"
 
+#include <QAction>
 #include <QButtonGroup>
 #include <QColorDialog>
 #include <QComboBox>
@@ -604,6 +605,23 @@ QString menuHint(const QString &path, const QString &label)
     return authored;
 }
 
+void showHintsOnHover(QMenu *menu)
+{
+    menu->setToolTipsVisible(true);
+}
+
+bool hintMenuAction(QAction *a, const QString &path)
+{
+    // The accelerator ampersand is not part of the label a hint is keyed by,
+    // and the menu bar's own titles carry one.
+    const QString label = QString(a->text()).remove(QLatin1Char('&'));
+    const QString tip = menuHint(path, label);
+    if (tip.isEmpty())
+        return false;
+    a->setToolTip(tip);
+    return true;
+}
+
 QStringList unhintedMenuItems()
 {
     QStringList out(g_unhintedMenuItems.cbegin(), g_unhintedMenuItems.cend());
@@ -835,9 +853,17 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
             arrow->setArrowType(Qt::DownArrow);
             arrow->setToolTip(tip);
             auto *menu = new QMenu(arrow);
+            showHintsOnHover(menu);
             const QStringList items = valueItems(c);
-            for (const QString &item : items.isEmpty() ? QStringList{c.label} : items)
-                tag(menu->addAction(item), c.label, item);
+            for (const QString &item : items.isEmpty() ? QStringList{c.label} : items) {
+                QAction *a = tag(menu->addAction(item), c.label, item);
+                // The items here are the control's *values*, not commands, so
+                // the hint is composed the way the two-member `drop` above
+                // composes its own: the value, then what the control does with
+                // it. An authored row per value would be a second copy of the
+                // spec's Values cell.
+                a->setToolTip(items.isEmpty() ? tip : QStringLiteral("%1 — %2").arg(item, tip));
+            }
             arrow->setMenu(menu);
             arrow->setPopupMode(QToolButton::InstantPopup);
             w->layout()->addWidget(b);
@@ -963,6 +989,11 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
         b->setText(sampleValue(c));
         b->setPopupMode(QToolButton::InstantPopup);
         auto *menu = new QMenu(b);
+        // The flag goes on even though the only item here is the disabled
+        // placeholder: the window replaces that item with real content for the
+        // galleries it fills (the brush list, the picture queue), and a menu
+        // that was built without the flag would not show those hints either.
+        showHintsOnHover(menu);
         menu->addAction(QStringLiteral("%1 gallery").arg(c.label))->setEnabled(false);
         b->setMenu(menu);
         return b;

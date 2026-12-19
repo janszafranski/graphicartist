@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QWidget>
 
+class QAction;
+class QMenu;
 class QToolButton;
 
 // Builds a real widget for one spec control.
@@ -59,6 +61,41 @@ QString hintForLabel(const QString &label);
  *  ShellTest::everyMenuItemSaysWhatItDoesAndQtWillShowIt renders as a
  *  failure. */
 QString menuHint(const QString &path, const QString &label);
+
+/** Let @a menu show its items' hover hints at all.
+ *
+ *  `QMenu::toolTipsVisible` is **false** by default, and with it false
+ *  QMenu::event() drops the ToolTip event without looking at the action under
+ *  the pointer. So an action can carry a perfectly good hint and a person
+ *  hovering it still sees nothing — which is how JAN-728's second fault hid
+ *  behind its first: had the missing tooltips been added on their own, not one
+ *  of them would have appeared, and a test asserting the strings were set
+ *  would have passed anyway.
+ *
+ *  One function rather than a bare setToolTipsVisible() per site, and it lives
+ *  here rather than in MainWindow.cpp, because the flag is needed at every
+ *  `new QMenu` in the application and five different files build them. JAN-728
+ *  set it in buildMenus() only, so the nine menu-bar menus showed their hints
+ *  and the twelve menus that are not on the bar did not — a context menu is
+ *  hovered like any other. ShellTest::everyMenuSaysWhatItDoesAndQtWillShowIt
+ *  holds every menu it can reach to this. */
+void showHintsOnHover(QMenu *menu);
+
+/** Put the authored hint for the item at @a path on @a a, keyed by @a a's own
+ *  text, and answer whether there was one.
+ *
+ *  Nothing is set when no row exists, rather than the label being used as its
+ *  own hint: a box that repeats the name of the item you are already pointing
+ *  at is the JAN-723 defect, and QMenu hides on an empty stored tooltip, so an
+ *  unset hint renders as nothing rather than as a redundant box. The missing
+ *  row comes back out of unhintedMenuItems() instead, which is what turns it
+ *  into a test failure naming the row to add.
+ *
+ *  For the hand-built menus — the panel menus, the ruler menu, the dock's
+ *  header and tab menus — whose items are commands, and so want the same
+ *  sentence as the menu-bar item or toolbar button of the same name.
+ *  Items whose label is *content* compose their own and do not come here. */
+bool hintMenuAction(QAction *a, const QString &path);
 
 /** Menu item paths that were built with no authored hint, for the guardrail.
  *  Paths rather than labels, because the path is what you add a row for when

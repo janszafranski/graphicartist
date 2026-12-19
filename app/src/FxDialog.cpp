@@ -1,5 +1,6 @@
 #include "FxDialog.h"
 
+#include "Controls.h"
 #include "IconLoader.h"
 #include "Tokens.h"
 #include "render/Scene.h"
@@ -157,10 +158,19 @@ FxDialog::FxDialog(const Node &node, const Document *doc, QWidget *parent)
     auto *add = toolButton(QStringLiteral("panel-action-add"), tr("Add"));
     add->setPopupMode(QToolButton::InstantPopup);
     auto *menu = new QMenu(add);
+    Controls::showHintsOnHover(menu);
     for (Fx::Kind k : Fx::allKinds()) {
         QAction *a = Icons::exists(Fx::kindIcon(k))
                 ? menu->addAction(Icons::icon(Fx::kindIcon(k)), Fx::kindLabel(k))
                 : menu->addAction(Fx::kindLabel(k));
+        // Keyed by path and not by label, deliberately: the kind labels are a
+        // closed table in Effects.cpp, so authored rows are right here — but
+        // two of them collide with controls that are not these effects.
+        // *Blur* already means the shadow's softness in the Drop Shadow row
+        // and *Feather* the crop's, and inheriting either would describe the
+        // wrong thing, which is the fault JAN-728 found in five rows.
+        Controls::hintMenuAction(
+                a, QStringLiteral("Filter Effects ▸ Add ▸ %1").arg(Fx::kindLabel(k)));
         connect(a, &QAction::triggered, this, [this, k] { addEffect(k); });
     }
     add->setMenu(menu);
