@@ -1576,6 +1576,23 @@ QJsonObject documentJson(const Document &d)
             patterns.append(patternJson(p));
         o.insert(QStringLiteral("patterns"), patterns);
     }
+    // The Swatch panel's My Palettes (FORMATS §40). A palette is a list of
+    // paints, so this is `paintJson` and nothing new — which is the whole
+    // reason Import…/Export… needed no format of their own: a palette library
+    // is a drawing that happens to carry only palettes, exactly as a style
+    // library is.
+    if (!d.palettes.isEmpty()) {
+        QJsonArray palettes;
+        for (const Doc::Palette &p : d.palettes) {
+            QJsonArray paints;
+            for (const Paint &paint : p.paints)
+                paints.append(paintJson(paint));
+            palettes.append(QJsonObject{{QStringLiteral("name"), p.name},
+                                        {QStringLiteral("category"), p.category},
+                                        {QStringLiteral("paints"), paints}});
+        }
+        o.insert(QStringLiteral("palettes"), palettes);
+    }
     // The pixel half of that list, and this one *is* load-bearing: an entry
     // here is what keeps an asset alive through `collectAssets()`, so a file
     // written without it is a file whose made-from-the-page fills lost their
@@ -1911,6 +1928,20 @@ bool read(const QByteArray &bytes, Document *out, QVector<int> *selection, QStri
             continue;
         p.category = QStringLiteral("My Patterns");
         d.patterns.push_back(p);
+    }
+    for (const QJsonValue &pv : o.value(QStringLiteral("palettes")).toArray()) {
+        const QJsonObject po = pv.toObject();
+        Doc::Palette p;
+        p.name = po.value(QStringLiteral("name")).toString();
+        if (p.name.isEmpty())
+            continue;
+        p.category = po.value(QStringLiteral("category")).toString(QStringLiteral("Mine"));
+        for (const QJsonValue &sv : po.value(QStringLiteral("paints")).toArray())
+            p.paints.push_back(paintFrom(sv.toObject(), Paint()));
+        // An empty palette is kept rather than dropped: New Palette makes one,
+        // and a reader that threw it away would quietly undo the command on the
+        // first round trip.
+        d.palettes.push_back(p);
     }
     for (const QJsonValue &bv : o.value(QStringLiteral("bitmaps")).toArray()) {
         const Doc::Bitmap b = bitmapFrom(bv.toObject());
