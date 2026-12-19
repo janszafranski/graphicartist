@@ -1084,6 +1084,13 @@ QJsonObject nodeJson(const Node &n)
     // may grow a mode and must not renumber the sixteen already in files.
     if (n.blendMode != Doc::BlendMode::Normal)
         o.insert(QStringLiteral("blendMode"), Doc::blendModeName(n.blendMode));
+    // §7.15's bitmap transparency, omitted when there is no mask — the *same*
+    // `bitmapJson` a bitmap fill and a photo brush write, because it is the
+    // same type referencing the same store (FORMATS §13.18). The ramp half of
+    // the Transparency panel is not here and must not be: it is a gradient
+    // whose stops carry alpha and it goes out with the fill (§13.2).
+    if (n.masked())
+        o.insert(QStringLiteral("transparency"), bitmapJson(n.transparency));
 
     switch (n.type) {
     case NodeType::Rect:
@@ -1310,6 +1317,23 @@ bool nodeFrom(const QJsonObject &o, Node *out, QStringList *warnings)
             warnings->append(QStringLiteral("an object used the unknown blend mode \"%1\" and "
                                             "opened as Normal")
                                      .arg(mode));
+    }
+    // §7.15's bitmap transparency. A mask with no asset key is not a mask — the
+    // rule a bitmap *fill* already follows one screen up — and it says so
+    // rather than opening an object quietly more opaque than it was saved.
+    // There is nothing to degrade *to* here, which is why this warns where the
+    // fill merely falls back to its colour.
+    if (const QJsonValue tr = o.value(QStringLiteral("transparency")); tr.isObject()) {
+        const Doc::Bitmap m = bitmapFrom(tr.toObject());
+        if (m.asset.isEmpty()) {
+            if (warnings) {
+                warnings->append(QStringLiteral("an object's bitmap transparency named no "
+                                                "pixels (\"%1\") and opened fully opaque")
+                                         .arg(m.name));
+            }
+        } else {
+            n.transparency = m;
+        }
     }
 
     switch (t) {

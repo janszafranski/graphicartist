@@ -259,7 +259,8 @@ Result publishPdf(const QString &path, const Doc::Document &d, const Options &o,
                   const Profile &profile, const QVector<int> &selection = {});
 
 /** Whether @a page uses anything a PDF/X profile is not allowed to carry —
- *  object opacity, a paint alpha, a transparency gradient or an effect stack.
+ *  object opacity, a paint alpha, a transparency gradient, a blend mode, a
+ *  bitmap transparency mask or an effect stack.
  *  Exposed because it is the one question behind Profile::flatten, and a test
  *  that can ask it directly is worth more than one that infers it from bytes. */
 bool usesTransparency(const Doc::Document &d, const Doc::Page &page);

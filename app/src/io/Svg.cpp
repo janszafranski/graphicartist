@@ -214,6 +214,14 @@ struct Defs
 
     QString inkMask() { return QStringLiteral("inkmask%1").arg(++inkMasks); }
 
+    /** §7.15's bitmap transparency, counted for `inkMask`'s reason: the
+     *  `<pattern>` the mask is painted with *is* shared through `pattern()`,
+     *  but the rectangle it is painted over is this object's bounds and so is
+     *  not (FORMATS §13.18). */
+    int nodeMasks = 0;
+
+    QString nodeMask() { return QStringLiteral("alphamask%1").arg(++nodeMasks); }
+
     QString arrow(Arrow a, const QColor &c, bool start)
     {
         const QString key = arrowKey(a, c, start);
@@ -234,6 +242,12 @@ void collectDefs(const Node &n, Defs *defs)
     // not inside the leaf-only part below.
     if (Fx::active(n.effects))
         defs->filter(n.effects);
+    // And so does a transparency mask, for the same reason (FORMATS §13.18).
+    // The mask's own pixels go out as the `<pattern>` a bitmap *fill* of the
+    // same texture would write — one definition shared by both, which is the
+    // file saying what the renderer says.
+    if (n.masked())
+        defs->pattern(Paint::bitmap(n.transparency));
     if (n.type == NodeType::Group) {
         // A blend's generated steps are written out like any other object, so
         // their gradients and arrowheads need defs like any other object's.
@@ -1101,6 +1115,63 @@ void writeNode(QXmlStreamWriter *w, const Node &n, Defs *defs, const Document *d
 {
     if (!n.visible)
         return;
+
+    // §7.15's bitmap transparency wraps everything, *outside* the filter group
+    // below — which is the ordering and not an accident. SVG applies a filter
+    // before a mask on one element, and on nested elements the outer one is
+    // applied last, so a mask on the outer group fades the object's shadow
+    // along with it. That is what the canvas does too (FORMATS §13.18).
+    //
+    // The content is a rectangle of the object's painted bounds filled with the
+    // texture's `<pattern>`, inside the node's own transform: the pattern is
+    // anchored at the object's local origin exactly as a bitmap fill's is
+    // (§13.11), so a mask and a fill of one texture land on one grid here as
+    // well as on the canvas.
+    QString nodeMaskId;
+    if (n.masked() && !n.transparency.image(doc).isNull()) {
+        const QRectF local = Scene::paintedBounds(n, doc, chain);
+        if (!local.isEmpty()) {
+            const QRectF inParent = n.t.mapRect(local);
+            nodeMaskId = defs->nodeMask();
+            w->writeStartElement(QStringLiteral("defs"));
+            w->writeStartElement(QStringLiteral("mask"));
+            w->writeAttribute(QStringLiteral("id"), nodeMaskId);
+            w->writeAttribute(QStringLiteral("maskUnits"), QStringLiteral("userSpaceOnUse"));
+            w->writeAttribute(QStringLiteral("x"), num(inParent.x()));
+            w->writeAttribute(QStringLiteral("y"), num(inParent.y()));
+            w->writeAttribute(QStringLiteral("width"), num(inParent.width()));
+            w->writeAttribute(QStringLiteral("height"), num(inParent.height()));
+            w->writeAttribute(QStringLiteral("data-transparency"), n.transparency.name);
+            w->writeStartElement(QStringLiteral("g"));
+            if (!n.t.isIdentity())
+                w->writeAttribute(QStringLiteral("transform"), matrixAttr(n.t));
+            w->writeStartElement(QStringLiteral("rect"));
+            w->writeAttribute(QStringLiteral("x"), num(local.x()));
+            w->writeAttribute(QStringLiteral("y"), num(local.y()));
+            w->writeAttribute(QStringLiteral("width"), num(local.width()));
+            w->writeAttribute(QStringLiteral("height"), num(local.height()));
+            w->writeAttribute(
+                    QStringLiteral("fill"),
+                    QStringLiteral("url(#%1)").arg(defs->pattern(Paint::bitmap(n.transparency))));
+            w->writeEndElement();
+            w->writeEndElement();
+            w->writeEndElement();
+            w->writeEndElement();
+            w->writeStartElement(QStringLiteral("g"));
+            w->writeAttribute(QStringLiteral("mask"),
+                              QStringLiteral("url(#%1)").arg(nodeMaskId));
+        }
+    }
+    struct CloseMask
+    {
+        QXmlStreamWriter *w;
+        bool on;
+        ~CloseMask()
+        {
+            if (on)
+                w->writeEndElement();
+        }
+    } closeMask{w, !nodeMaskId.isEmpty()};
 
     // The effect stack wraps whatever the node writes, which is the one place
     // it can be applied uniformly to a rect, a text run, a photograph and a

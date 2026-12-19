@@ -413,6 +413,9 @@ private slots:
     void theFillRowsBitmapAndPlasmaTypesFillTheSelection();
     void theLinePanelDrivesEveryStrokeProperty();
     void theTransparencyPanelRampsTheFill();
+    void theTransparencyPanelsBitmapCategoryMasksTheSelection();
+    void theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule();
+    void noWiredPanelControlAdmitsItDoesNothing();
     void theFillToolAimsAGradientOnTheCanvas();
     void everyFillTypeTheRowOffersIsAFillAndTheCanvasAimsAPatch();
     void theFloodToolClicksAnAreaAndItsRowDrivesTheClick();
@@ -1040,8 +1043,12 @@ void ShellTest::everyToolIsReachableByClick()
                         QStringLiteral("freeform-paint"),
                         QStringLiteral("knife"),
                         QStringLiteral("presentation-camera"),
-                        QStringLiteral("shadow"),
-                        QStringLiteral("transparency")};
+                        QStringLiteral("shadow")};
+    // "transparency" was on this list until §7.15's row was wired: #1's type,
+    // #7's mask gallery and #8/#9's Scale and Rotation all reach the document
+    // now (FORMATS §13.18). #2–#6 are the gradient half and are still inert —
+    // each says why in its own tooltip, which is what keeps them off this list
+    // without making the row claim more than it does.
     want.sort();
     QCOMPARE(claimsUnimplemented, want);
 }
@@ -6223,6 +6230,247 @@ void ShellTest::theTransparencyPanelRampsTheFill()
     shot(m_w, QStringLiteral("23-transparency-panel"));
 }
 
+void ShellTest::theTransparencyPanelsBitmapCategoryMasksTheSelection()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    const auto node = [this, id] { return Doc::find(m_w->editor()->doc(), id); };
+    QVERIFY(!node()->masked());
+
+    auto *gallery = qobject_cast<PaintGrid *>(
+            panelControl(QStringLiteral("Transparency"), QStringLiteral("Gallery")));
+    QVERIFY(gallery);
+    const int ramps = gallery->count();
+    QVERIFY(ramps >= 4);
+
+    // §7.15 #1's Bitmap, which until this landed only said it was not
+    // implemented — a *wired* control that did nothing, which is why it never
+    // showed up in theInertPanelControlsAreTheOnesWeSaidTheyAre.
+    auto *bitmap = qobject_cast<QAbstractButton *>(panelControl(
+            QStringLiteral("Transparency"), QStringLiteral("Category"),
+            QStringLiteral("Bitmap")));
+    QVERIFY(bitmap);
+    QTest::mouseClick(bitmap, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+
+    // The gallery is now the mask library — §7.14's bitmap textures read as
+    // luminance (FORMATS §13.18), plus whatever the drawing already carries.
+    QVERIFY2(gallery->count() > 0, "the Bitmap category showed an empty gallery");
+    QVERIFY(gallery->paints().first().isBitmap());
+
+    // §7.15: "controls 2–6 disable when the type is Bitmap". Level is this
+    // panel's #2/#3.
+    QWidget *level = panelControl(QStringLiteral("Transparency"), QStringLiteral("Level"));
+    QVERIFY(level);
+    QVERIFY2(!level->isEnabled(), "Level stayed editable with the type on Bitmap");
+
+    gallery->pick(0);
+    qApp->processEvents();
+    QVERIFY2(node()->masked(), "picking a mask left the object unmasked");
+    const QString asset = node()->transparency.asset;
+    // The reference and its pixels arrive together, in one undo entry: a mask
+    // naming an asset the document has not got would render as no mask at all.
+    QVERIFY(!asset.isEmpty());
+    QVERIFY(m_w->editor()->doc().assets.contains(asset));
+
+    // And the canvas really draws it: the masked object is not the same
+    // picture as the unmasked one.
+    const QImage withMask = m_w->canvas()->renderPage(96);
+    m_w->editor()->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY(!node()->masked());
+    QVERIFY2(m_w->canvas()->renderPage(96) != withMask,
+             "the mask changed nothing on the page");
+    m_w->editor()->undoStack()->redo();
+    qApp->processEvents();
+    QVERIFY(node()->masked());
+
+    // Remove is one button and clears both kinds of transparency.
+    auto *remove = qobject_cast<QAbstractButton *>(
+            panelControl(QStringLiteral("Transparency"), QStringLiteral("Remove")));
+    QVERIFY(remove);
+    QTest::mouseClick(remove, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!node()->masked());
+
+    // Back to Gradient, and the ramp gallery and Level come back with it.
+    auto *gradient = qobject_cast<QAbstractButton *>(panelControl(
+            QStringLiteral("Transparency"), QStringLiteral("Category"),
+            QStringLiteral("Gradient")));
+    QVERIFY(gradient);
+    QTest::mouseClick(gradient, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(gallery->count(), ramps);
+    QVERIFY(level->isEnabled());
+
+    // Finish on something worth photographing, which is the lesson the Blend
+    // Mode case next door had to be taught: a screenshot of this panel back on
+    // Gradient with nothing masked is evidence of nothing for a visual
+    // feature. End with the mask on and the category showing it, so the
+    // picture in the docs is bitmap transparency actually happening.
+    QTest::mouseClick(bitmap, Qt::LeftButton);
+    qApp->processEvents();
+    gallery->pick(0);
+    qApp->processEvents();
+    QVERIFY(node()->masked());
+    QVERIFY(!level->isEnabled());
+    shot(m_w, QStringLiteral("23b-transparency-bitmap"));
+}
+
+void ShellTest::theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule()
+{
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    QVERIFY(m_w->selectTool(QStringLiteral("transparency")));
+    qApp->processEvents();
+    const auto node = [this, id] { return Doc::find(m_w->editor()->doc(), id); };
+    ContextBar *bar = m_w->contextToolbar();
+    const auto rowControl = [bar](const char *label) {
+        return bar->control(QString::fromUtf8(label));
+    };
+
+    // §7.15 #1. Linear is §13.2's ramp — the half that was already in — and it
+    // goes on the fill as stop alphas rather than on the new field.
+    auto *type = qobject_cast<QComboBox *>(rowControl("Transparency Type"));
+    QVERIFY(type);
+    type->setCurrentText(QStringLiteral("Linear"));
+    qApp->processEvents();
+    QVERIFY(node()->fill.isGradient());
+    QVERIFY(node()->fill.rampStops().first().alpha > node()->fill.rampStops().last().alpha);
+    QVERIFY(!node()->masked());
+    // With a ramp up, the ramp's own controls are live and the mask's are not.
+    QVERIFY(rowControl("Start Level")->isEnabled());
+    QVERIFY(rowControl("Reverse")->isEnabled());
+    QVERIFY(!rowControl("Scale")->isEnabled());
+
+    // #7's gallery: the mask library, as a menu on the row's gallery button.
+    auto *gallery = qobject_cast<QToolButton *>(rowControl("Bitmap"));
+    QVERIFY(gallery);
+    QVERIFY(gallery->menu());
+    const QList<QAction *> masks = gallery->menu()->actions();
+    QVERIFY2(!masks.isEmpty(), "§7.15 #7's gallery offered no masks");
+    masks.first()->trigger();
+    qApp->processEvents();
+    QVERIFY2(node()->masked(), "picking from the row's gallery left the object unmasked");
+    QVERIFY(m_w->editor()->doc().assets.contains(node()->transparency.asset));
+
+    // §7.15, in its own words: "controls 2–6 disable when the type is Bitmap."
+    for (const char *label : {"Start Level", "End Level", "Mid stops", "Reverse", "Spread"}) {
+        QWidget *w = rowControl(label);
+        QVERIFY2(w, label);
+        QVERIFY2(!w->isEnabled(),
+                 qPrintable(QStringLiteral("§7.15 #2–#6: \"%1\" stayed live under a bitmap "
+                                           "transparency")
+                                    .arg(QString::fromUtf8(label))));
+    }
+
+    // #8 and #9, the two knobs a mask has, live now that there is one.
+    auto *scale = qobject_cast<QSpinBox *>(rowControl("Scale"));
+    QVERIFY(scale);
+    QVERIFY(scale->isEnabled());
+    scale->setValue(250);
+    qApp->processEvents();
+    QVERIFY(qFuzzyCompare(node()->transparency.scale, 2.5));
+    auto *rotation = qobject_cast<QDoubleSpinBox *>(rowControl("Rotation"));
+    QVERIFY(rotation);
+    rotation->setValue(30);
+    qApp->processEvents();
+    QVERIFY(qFuzzyCompare(node()->transparency.rotation + 1, 31.0));
+
+    // #10 clears both kinds, which is what one button has to mean.
+    auto *remove = qobject_cast<QAbstractButton *>(rowControl("Remove"));
+    QVERIFY(remove);
+    QTest::mouseClick(remove, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!node()->masked());
+    for (const Doc::Stop &s : node()->fill.stops)
+        QCOMPARE(s.alpha, 1.0);
+    // And the ramp's controls come back with the type.
+    QVERIFY(rowControl("Start Level")->isEnabled());
+
+    // The five of the gradient half this build has no model for each **say so
+    // where a person would look**, which is the whole lesson of this card: the
+    // Bitmap category admitted it was not implemented in a hint nobody sees
+    // until they click, and the census that counts unwired controls could not
+    // see it at all because it was wired. A tooltip on the control itself is
+    // the disclosure that does not depend on being clicked first.
+    for (const char *label : {"Start Level", "End Level", "Mid stops", "Reverse", "Spread"}) {
+        QWidget *w = rowControl(label);
+        QVERIFY2(w, label);
+        QVERIFY2(w->toolTip().contains(QStringLiteral("not implemented yet")),
+                 qPrintable(QStringLiteral("§7.15's \"%1\" is inert and does not say so: \"%2\"")
+                                    .arg(QString::fromUtf8(label), w->toolTip())));
+    }
+    // And the ones that *are* wired must not: a control that works and still
+    // claims it does nothing is the other half of the same defect.
+    for (const char *label : {"Transparency Type", "Bitmap", "Scale", "Rotation", "Remove"}) {
+        QWidget *w = rowControl(label);
+        QVERIFY2(w, label);
+        QVERIFY2(!w->toolTip().contains(QStringLiteral("not implemented")),
+                 qPrintable(QStringLiteral("§7.15's \"%1\" works and says it does not: \"%2\"")
+                                    .arg(QString::fromUtf8(label), w->toolTip())));
+    }
+}
+
+void ShellTest::noWiredPanelControlAdmitsItDoesNothing()
+{
+    // The census theInertPanelControlsAreTheOnesWeSaidTheyAre cannot do, and
+    // the gap JAN-807 was: that one subtracts the *wired* labels from the
+    // spec's, so a control which is connected and whose handler says "not
+    // implemented yet" is invisible to it. The Transparency panel's Bitmap
+    // category was exactly that for the whole of §D.
+    //
+    // So this one goes the other way: it clicks every radio member of the
+    // appearance panels and fails if the window admits the click did nothing.
+    // Anything that genuinely cannot work yet is named here with its card, the
+    // same way the inert list names its own.
+    reset();
+    QVERIFY(drawARectangle());
+    const QMap<QString, QStringList> admitted = {
+            {QStringLiteral("Colour"), {}},
+            {QStringLiteral("Swatch"), {}},
+            // Line Style ▸ Double was named here, and is not any more: it was
+            // the last of §10.3's seven still open and landed with JAN-613,
+            // which is FORMATS §30.11. Nothing is left on this list.
+            {QStringLiteral("Line"), {}},
+            {QStringLiteral("Transparency"), {}},
+    };
+    for (auto it = admitted.cbegin(); it != admitted.cend(); ++it) {
+        m_w->studio()->showPanel(it.key());
+        qApp->processEvents();
+        const UiSpec::Panel *spec = UiSpec::panel(it.key());
+        QVERIFY(spec);
+        QStringList said;
+        for (const UiSpec::Control &c : spec->controls) {
+            if (c.type != QLatin1String("radio") && c.type != QLatin1String("split"))
+                continue;
+            for (const QString &member : Controls::valueItems(c)) {
+                auto *b = qobject_cast<QAbstractButton *>(
+                        panelControl(it.key(), c.label, member));
+                if (!b)
+                    continue;
+                QTest::mouseClick(b, Qt::LeftButton);
+                qApp->processEvents();
+                if (m_w->hintText().contains(QStringLiteral("not implemented yet")))
+                    said << member;
+            }
+        }
+        said.sort();
+        said.removeDuplicates();
+        QStringList want = it.value();
+        want.sort();
+        QVERIFY2(said == want,
+                 qPrintable(QStringLiteral("%1: these wired controls admit they do nothing "
+                                           "[%2], expected [%3]")
+                                    .arg(it.key(), said.join(QStringLiteral(", ")),
+                                         want.join(QStringLiteral(", ")))));
+    }
+}
+
 void ShellTest::theFillToolAimsAGradientOnTheCanvas()
 {
     reset();
@@ -6879,6 +7127,10 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
             // "Pressure profile" was inert until §C's profile library landed
             // (FORMATS §35.1); it now runs through Editor::mutateStroke.
             {QStringLiteral("Line"), {}},
+            // Still {}, and it always was — which is the point. "Bitmap" was a
+            // *wired* control whose handler said it was not implemented, so
+            // this census never saw it. noWiredPanelControlAdmitsItDoesNothing
+            // is the one that would have (FORMATS §13.18).
             {QStringLiteral("Transparency"), {}},
             {QStringLiteral("Layers"), {}},
             // "Page Manager…" was inert until the bulk insert/delete dialog

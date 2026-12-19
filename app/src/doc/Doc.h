@@ -1483,6 +1483,24 @@ struct Node
      *  nested rather than on what you can see. */
     BlendMode blendMode = BlendMode::Normal;
 
+    /** §7.15's **bitmap transparency**: an alpha field multiplied into this
+     *  object's own alpha (FORMATS §13.18). Default-constructed — no name and
+     *  no asset — is no mask, which is what `masked()` asks.
+     *
+     *  A `Doc::Bitmap` and not a type of its own, because a mask asks the same
+     *  three questions a bitmap *fill* and a photo brush already ask — which
+     *  pixels, at what scale, turned how far — and §7.15 #8 and #9 are
+     *  `scale` and `rotation` by those names. The pixels are in
+     *  `Document::assets` like every other image in the drawing (§13.13), so a
+     *  photograph used as a fill and as a mask is one asset and one decode.
+     *
+     *  Note what this field is *not*: the Transparency panel's **gradient**
+     *  half is still a gradient whose stops carry alpha, on `fill`, exactly as
+     *  §13.2 says. A ramp is expressible as a paint and a bitmap alpha field is
+     *  not, which is the whole of why one of the two needed a field and the
+     *  other did not. */
+    Doc::Bitmap transparency;
+
     // rect, ellipse
     qreal w = 0, h = 0, rx = 0;
     // line
@@ -1605,6 +1623,12 @@ struct Node
      *  a blend group unions its generated steps too, because with Fit Blend to
      *  Curve those steps leave the box its two endpoints make. */
     QRectF localBounds() const;
+
+    /** Whether `transparency` names a mask at all. A name *or* an asset is
+     *  enough: a gallery entry carries only a name until it is applied and the
+     *  pixels enter the store, which is the arrangement a bitmap fill already
+     *  has (§13.13). */
+    bool masked() const { return !transparency.name.isEmpty() || !transparency.asset.isEmpty(); }
 
     /** True when this node is a blend the generator can actually run: a group,
      *  switched on, with exactly the two objects a blend is between. */

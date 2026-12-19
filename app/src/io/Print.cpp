@@ -108,6 +108,12 @@ bool nodeUsesTransparency(const Node &n)
     // page it flattened, so this stays visible rather than silent.
     if (n.blendMode != Doc::BlendMode::Normal)
         return true;
+    // And §7.15's bitmap transparency, for the same reason: Qt's PDF writer has
+    // no soft mask, so an unflattened masked object would publish at full
+    // opacity. Flattening renders it through the scene walk, which applies the
+    // mask properly (FORMATS §13.18).
+    if (n.masked())
+        return true;
     if (paintHasAlpha(n.fill) || paintHasAlpha(n.stroke.paint))
         return true;
     if (n.pic.feather > 0 || !n.pic.mask.isEmpty())
