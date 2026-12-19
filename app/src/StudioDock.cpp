@@ -539,6 +539,7 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
     QToolButton *menuButton =
             headerButton(QStringLiteral("act-menu"), tr("Panel menu"), header);
     auto *menu = new QMenu(menuButton);
+    Controls::showHintsOnHover(menu);
     menuButton->setMenu(menu);
     menuButton->setPopupMode(QToolButton::InstantPopup);
     connect(menu, &QMenu::aboutToShow, menu, [this, g, menu, index] {
@@ -547,10 +548,20 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
         const QString panel = currentPanel(index);
         if (panel.isEmpty())
             return;
-        menu->addAction(tr("Float %1").arg(panel), this, [this, panel] { floatPanel(panel); });
+        // Composed rather than authored, because the panel's name is *in* the
+        // label: "Float Colour" and "Float Layers" are one command over two
+        // panels, and a row per panel in data/control-hints.json would be a
+        // second copy of the dock's panel list.
+        menu->addAction(tr("Float %1").arg(panel), this, [this, panel] { floatPanel(panel); })
+                ->setToolTip(tr("Take %1 out of the dock into a window of its own").arg(panel));
         menu->addAction(g->collapsed ? tr("Expand Group") : tr("Collapse Group"), this,
-                        [this, g, index] { setGroupCollapsed(index, !g->collapsed); });
-        menu->addAction(tr("Close %1").arg(panel), this, [this, panel] { closePanel(panel); });
+                        [this, g, index] { setGroupCollapsed(index, !g->collapsed); })
+                ->setToolTip(g->collapsed
+                                     ? tr("Open this group back up to the height it had")
+                                     : tr("Roll this group down to its tab strip, keeping the "
+                                          "panels in it"));
+        menu->addAction(tr("Close %1").arg(panel), this, [this, panel] { closePanel(panel); })
+                ->setToolTip(tr("Put %1 away — View ▸ Studio brings it back").arg(panel));
     });
     hl->addWidget(menuButton);
 
@@ -600,18 +611,38 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
                 if (panel.isEmpty())
                     return;
                 auto *menu = new QMenu(g->tabs);
+                Controls::showHintsOnHover(menu);
                 menu->setAttribute(Qt::WA_DeleteOnClose);
-                menu->addAction(tr("Float"), this, [this, panel] { floatPanel(panel); });
-                menu->addAction(tr("Close"), this, [this, panel] { closePanel(panel); });
+                // The tab names the panel, so these say which panel they are
+                // about rather than repeating the one-word label: "Float" on
+                // its own is the least useful hint there is, and the item was
+                // reached by right-clicking a particular tab.
+                menu->addAction(tr("Float"), this, [this, panel] { floatPanel(panel); })
+                        ->setToolTip(
+                                tr("Take %1 out of the dock into a window of its own").arg(panel));
+                menu->addAction(tr("Close"), this, [this, panel] { closePanel(panel); })
+                        ->setToolTip(tr("Put %1 away — View ▸ Studio brings it back").arg(panel));
                 QMenu *to = menu->addMenu(tr("Move to Group"));
+                // addMenu() builds a QMenu too, and the flag is per-menu: a
+                // submenu left without it shows nothing on hover however good
+                // its items' hints are.
+                Controls::showHintsOnHover(to);
+                // The handle's hint goes on menuAction(), not on the QMenu:
+                // QMenu::setToolTip is the popup widget's own tooltip, and the
+                // thing being hovered is the item in the parent menu.
+                to->menuAction()->setToolTip(
+                        tr("Dock %1 beside a different set of panels").arg(panel));
                 for (int other = 0; other < m_groups.size(); ++other) {
+                    const QString into = m_groups.at(other)->spec.value(0);
                     QAction *a = to->addAction(
-                            QStringLiteral("%1 — %2").arg(other + 1)
-                                    .arg(m_groups.at(other)->spec.value(0)),
-                            this, [this, panel, other] { movePanelToGroup(panel, other); });
+                            QStringLiteral("%1 — %2").arg(other + 1).arg(into), this,
+                            [this, panel, other] { movePanelToGroup(panel, other); });
                     a->setEnabled(other != index);
+                    a->setToolTip(tr("Move %1 into the group %2 is in").arg(panel, into));
                 }
-                menu->addAction(tr("Reset Group"), this, [this, index] { resetGroup(index); });
+                menu->addAction(tr("Reset Group"), this, [this, index] { resetGroup(index); })
+                        ->setToolTip(tr("Put this group's panels back to the set and the order "
+                                        "the application starts with"));
                 menu->popup(g->tabs->mapToGlobal(at));
             });
 

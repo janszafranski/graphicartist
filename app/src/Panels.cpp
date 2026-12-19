@@ -4,6 +4,7 @@
 #include "BottomDock.h"
 #include "CanvasView.h"
 #include "ColourWidgets.h"
+#include "Controls.h"
 #include "DocWidgets.h"
 #include "Prefs.h"
 #include "StudioDock.h"
@@ -188,6 +189,27 @@ void showText(QLineEdit *field, const QString &text)
     if (haveOld && haveNew && qAbs(oldValue - newValue) < 0.005)
         return;
     field->setText(text);
+}
+
+/** Hint one item on a panel's own menu, under the path that names the panel.
+ *
+ *  "Layers ▸ Panel menu ▸ Move Layer Up" rather than "Move Layer Up", for the
+ *  reason the menu bar's paths exist: a panel-menu label is not unique in the
+ *  application, and `byMenuPath` is how the ambiguous ones are keyed. The
+ *  common case still falls through to the label's own row, so an item that is
+ *  the same command as a menu-bar one gets the same sentence rather than a
+ *  second one to keep in step.
+ *
+ *  @a button names the control the menu hangs off, because not every panel
+ *  calls it "Panel menu" — the Colours panel's is "Palette menu", and its
+ *  *Duplicate* is a palette where the menu bar's is a page. That pair is the
+ *  reason the path comes first in the lookup. */
+QAction *hintItem(QAction *a, const QString &panel,
+                  const QString &button = QStringLiteral("Panel menu"))
+{
+    Controls::hintMenuAction(
+            a, QStringLiteral("%1 ▸ %2 ▸ %3").arg(panel, button, a->text()));
+    return a;
 }
 
 } // namespace
@@ -1281,7 +1303,10 @@ void Panels::wire(const QString &panel, QWidget *body)
                     control(panel, QStringLiteral("Palette menu")))) {
             claim(panel, QStringLiteral("Palette menu"));
             auto *menu = new QMenu(b);
-            connect(menu->addAction(tr("New Palette")), &QAction::triggered, this, [this] {
+            Controls::showHintsOnHover(menu);
+            connect(hintItem(menu->addAction(tr("New Palette")), panel,
+                             QStringLiteral("Palette menu")),
+                    &QAction::triggered, this, [this] {
                 const QString asked = textChooser
                         ? textChooser(tr("New Palette"), tr("Palette name"),
                                       tr("My Palette %1")
@@ -1298,7 +1323,9 @@ void Panels::wire(const QString &panel, QWidget *body)
                         "travels with the drawing")
                              .arg(fresh.name));
             });
-            connect(menu->addAction(tr("Duplicate")), &QAction::triggered, this, [this] {
+            connect(hintItem(menu->addAction(tr("Duplicate")), panel,
+                             QStringLiteral("Palette menu")),
+                    &QAction::triggered, this, [this] {
                 // A built-in duplicates too, and that is the point: this is how
                 // a palette of yours starts from Standard RGB rather than from
                 // nothing (FORMATS §40.4).
@@ -1792,7 +1819,7 @@ void Panels::wire(const QString &panel, QWidget *body)
             // command you can only reach by a gesture is a command half the
             // people using it will never find.
             connect(grid, &BrushGrid::customContextMenuRequested, this,
-                    [this, ed, grid](const QPoint &at) {
+                    [this, ed, grid, panel](const QPoint &at) {
                         // `popup`, not `exec`: an `exec` here is a nested event
                         // loop, and under the offscreen platform there is
                         // nobody to dismiss one — the trap
@@ -1800,14 +1827,17 @@ void Panels::wire(const QString &panel, QWidget *body)
                         // carry what they do instead, which is also the idiom
                         // the Palette and Styles menus in this file use.
                         auto *menu = new QMenu(grid);
+                        Controls::showHintsOnHover(menu);
                         menu->setAttribute(Qt::WA_DeleteOnClose);
-                        connect(menu->addAction(tr("Add Stroke Brush…")), &QAction::triggered,
-                                this, [this] {
+                        connect(hintItem(menu->addAction(tr("Add Stroke Brush…")), panel,
+                                         QStringLiteral("Gallery")),
+                                &QAction::triggered, this, [this] {
                                     if (onEditBrush)
                                         onEditBrush(Doc::BrushDef(), false);
                                 });
-                        connect(menu->addAction(tr("Add Spray…")), &QAction::triggered, this,
-                                [this] {
+                        connect(hintItem(menu->addAction(tr("Add Spray…")), panel,
+                                         QStringLiteral("Gallery")),
+                                &QAction::triggered, this, [this] {
                                     if (onEditBrush)
                                         onEditBrush(Doc::BrushDef(), true);
                                 });
@@ -1817,14 +1847,25 @@ void Panels::wire(const QString &panel, QWidget *body)
                         if (under) {
                             const Doc::BrushDef one = *under;
                             menu->addSeparator();
-                            connect(menu->addAction(tr("Edit \"%1\"…").arg(one.name)),
-                                    &QAction::triggered, this, [this, one] {
-                                        if (onEditBrush)
-                                            onEditBrush(one,
-                                                        one.category == QLatin1String("Spray"));
-                                    });
+                            // Composed rather than authored, because the label
+                            // carries the brush's *name* and so is not a key
+                            // any row could be written for — and because the
+                            // authored rows for the bare words "Edit" and
+                            // "Delete" belong to §7.31's effect sequence, which
+                            // is the mistake composing here cannot make.
+                            QAction *edit = menu->addAction(tr("Edit \"%1\"…").arg(one.name));
+                            edit->setToolTip(tr("Open \"%1\" in the brush editor — its image, "
+                                                "its spacing and how pressure sizes it")
+                                                     .arg(one.name));
+                            connect(edit, &QAction::triggered, this, [this, one] {
+                                if (onEditBrush)
+                                    onEditBrush(one, one.category == QLatin1String("Spray"));
+                            });
                             QAction *remove =
                                     menu->addAction(tr("Delete \"%1\"").arg(one.name));
+                            remove->setToolTip(tr("Take \"%1\" out of My Brushes — strokes "
+                                                  "already drawn with it keep their shape")
+                                                       .arg(one.name));
                             // Only your own can go, which is the same rule the
                             // Delete button states out loud (§30.8).
                             remove->setEnabled(Brushes::byName(ed->doc().brushes, one.name)
@@ -2058,12 +2099,15 @@ void Panels::wire(const QString &panel, QWidget *body)
                     control(panel, QStringLiteral("Panel menu")))) {
             claim(panel, QStringLiteral("Panel menu"));
             auto *menu = new QMenu(b);
-            menu->addAction(tr("Move Layer Up"), this,
-                            [ed, currentLayer] { ed->moveLayer(currentLayer(), 1); });
-            menu->addAction(tr("Move Layer Down"), this,
-                            [ed, currentLayer] { ed->moveLayer(currentLayer(), -1); });
+            Controls::showHintsOnHover(menu);
+            hintItem(menu->addAction(tr("Move Layer Up"), this,
+                                     [ed, currentLayer] { ed->moveLayer(currentLayer(), 1); }),
+                     panel);
+            hintItem(menu->addAction(tr("Move Layer Down"), this,
+                                     [ed, currentLayer] { ed->moveLayer(currentLayer(), -1); }),
+                     panel);
             menu->addSeparator();
-            menu->addAction(tr("Select All on Layer"), this, [this, ed, currentLayer] {
+            hintItem(menu->addAction(tr("Select All on Layer"), this, [this, ed, currentLayer] {
                 const Doc::Page *p = m_editor->doc().page();
                 if (!p)
                     return;
@@ -2075,9 +2119,12 @@ void Panels::wire(const QString &panel, QWidget *body)
                         ids.push_back(n.id);
                 }
                 ed->setSelection(ids);
-            });
-            menu->addAction(tr("Move Objects to Layer…"), this,
-                            [ed, currentLayer] { ed->moveSelectionToLayer(currentLayer()); });
+            }),
+                     panel);
+            hintItem(menu->addAction(
+                             tr("Move Objects to Layer…"), this,
+                             [ed, currentLayer] { ed->moveSelectionToLayer(currentLayer()); }),
+                     panel);
             b->setMenu(menu);
             b->setPopupMode(QToolButton::InstantPopup);
         }
@@ -2330,7 +2377,9 @@ void Panels::wire(const QString &panel, QWidget *body)
                     control(panel, QStringLiteral("Panel menu")))) {
             claim(panel, QStringLiteral("Panel menu"));
             auto *menu = new QMenu(b);
-            connect(menu->addAction(tr("Add Style from Selection")), &QAction::triggered, this,
+            Controls::showHintsOnHover(menu);
+            connect(hintItem(menu->addAction(tr("Add Style from Selection")), panel),
+                    &QAction::triggered, this,
                     [this, ed] {
                         if (!ed->firstSelected()) {
                             hint(tr("Add Style from Selection — select an object first"));

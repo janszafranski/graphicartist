@@ -192,21 +192,6 @@ QVector<UiSpec::MenuItem> items(const QStringList &labels)
     return out;
 }
 
-/** Let a menu show its items' hover hints at all.
- *
- *  `QMenu::toolTipsVisible` is **false** by default, and with it false
- *  QMenu::event() drops the ToolTip event without looking at the action under
- *  the pointer. So an action can carry a perfectly good hint and a person
- *  hovering it still sees nothing — which is how JAN-728's second fault hid
- *  behind its first: had the missing tooltips been added on their own, not one
- *  of them would have appeared, and a test asserting the strings were set
- *  would have passed anyway. Every menu this window builds goes through here,
- *  and ShellTest::everyMenuItemSaysWhatItDoesAndQtWillShowIt holds that. */
-void showHintsOnHover(QMenu *menu)
-{
-    menu->setToolTipsVisible(true);
-}
-
 /** Put the hover hint on one menu action.
  *
  *  A generated item brings its own (UiSpec::MenuItem::hint) because its label
@@ -633,7 +618,7 @@ void MainWindow::buildMenus()
 
     for (const UiSpec::Menu &m : UiSpec::menus()) {
         QMenu *menu = menuBar()->addMenu(withAccelerator(m.label, taken));
-        showHintsOnHover(menu);
+        Controls::showHintsOnHover(menu);
 
         const auto addItems = [&](QMenu *into, const QVector<UiSpec::MenuItem> &list,
                                   const QString &prefix, auto &&self) -> void {
@@ -646,7 +631,7 @@ void MainWindow::buildMenus()
 
                 if (item.kind == QLatin1String("submenu")) {
                     QMenu *sub = into->addMenu(item.label);
-                    showHintsOnHover(sub);
+                    Controls::showHintsOnHover(sub);
                     hintAction(sub->menuAction(), path, item);
                     QVector<UiSpec::MenuItem> members = item.items;
 
@@ -2137,8 +2122,15 @@ QWidget *MainWindow::buildToolColumn()
 
         if (slot.flyout) {
             auto *menu = new QMenu(b);
+            Controls::showHintsOnHover(menu);
             for (const UiSpec::ToolMember &m : slot.members) {
                 QAction *a = menu->addAction(m.label);
+                // A flyout member is a tool, and the toolbox button it hides
+                // under is hinted off the same file — so this is the same
+                // lookup, pathed under the slot so an ambiguous member label
+                // can be keyed separately.
+                Controls::hintMenuAction(
+                        a, QStringLiteral("%1 ▸ %2").arg(slot.label, m.label));
                 const QString memberIcon = Icons::firstExisting(
                     {QStringLiteral("tool-%1").arg(m.id), QStringLiteral("shape-%1").arg(m.id)});
                 if (!memberIcon.isEmpty())
@@ -2528,6 +2520,7 @@ QMenu *MainWindow::overlaysMenu()
         return m_overlaysMenu;
     m_overlaysMenu = new QMenu(this);
     m_overlaysMenu->setObjectName(QStringLiteral("overlaysMenu"));
+    Controls::showHintsOnHover(m_overlaysMenu);
     struct Item
     {
         const char *label;
@@ -2537,6 +2530,7 @@ QMenu *MainWindow::overlaysMenu()
                            Item{"Print Overlay", Editor::OverlayKind::Print}}) {
         QAction *a = m_overlaysMenu->addAction(tr(it.label));
         a->setCheckable(true);
+        Controls::hintMenuAction(a, QStringLiteral("Overlays ▸ %1").arg(a->text()));
         const Editor::OverlayKind kind = it.kind;
         connect(a, &QAction::triggered, this, [this, kind](bool on) {
             m_editor->setOverlayVisible(kind, on);
@@ -2643,6 +2637,15 @@ QMenu *MainWindow::rulerMenu()
 
     m_rulerMenu = new QMenu(this);
     m_rulerMenu->setObjectName(QStringLiteral("rulerMenu"));
+    Controls::showHintsOnHover(m_rulerMenu);
+
+    // An item lifted off the menu bar brings its hint with it, because it *is*
+    // the menu-bar item — the reuse below is the same reason the hints need no
+    // second row. The items this menu owns are hinted one by one.
+    const auto hint = [](QAction *a) {
+        Controls::hintMenuAction(a, QStringLiteral("Ruler ▸ %1").arg(a->text()));
+        return a;
+    };
 
     // g. 18's unit list is the five items Tools ▸ Measurement Units already
     // owns, and these are the *same* QActions rather than copies of them: two
@@ -2650,6 +2653,8 @@ QMenu *MainWindow::rulerMenu()
     // means the ticks here are already right.
     QMenu *units = m_rulerMenu->addMenu(tr("Units"));
     units->setObjectName(QStringLiteral("rulerUnits"));
+    Controls::showHintsOnHover(units);
+    hint(units->menuAction());
     for (const char *path : {"Tools ▸ Measurement Units ▸ Millimetres",
                              "Tools ▸ Measurement Units ▸ Centimetres",
                              "Tools ▸ Measurement Units ▸ Inches",
@@ -2660,7 +2665,7 @@ QMenu *MainWindow::rulerMenu()
     }
 
     m_rulerMenu->addSeparator();
-    connect(m_rulerMenu->addAction(tr("Guides Manager…")), &QAction::triggered, this,
+    connect(hint(m_rulerMenu->addAction(tr("Guides Manager…"))), &QAction::triggered, this,
             [this] { openGuidesManager(); });
     // The *same* QAction as View ▸ Clear Guides, not a second one: this item
     // greys out on a page with no guides, and two copies of it would be two
@@ -2681,11 +2686,11 @@ QMenu *MainWindow::rulerMenu()
     // "Here" is where the menu was opened, which was recorded then rather than
     // asked of the pointer now: by the time the item is chosen the pointer is
     // over the menu, which is somewhere else entirely.
-    connect(m_rulerMenu->addAction(tr("Set Origin Here")), &QAction::triggered, this, [this] {
+    connect(hint(m_rulerMenu->addAction(tr("Set Origin Here"))), &QAction::triggered, this, [this] {
         const QPoint at = m_canvas->mapFromGlobal(m_rulerMenuAt);
         setRulerOrigin(m_canvas->viewport().screenToDoc(QPointF(at)));
     });
-    connect(m_rulerMenu->addAction(tr("Reset Origin")), &QAction::triggered, this,
+    connect(hint(m_rulerMenu->addAction(tr("Reset Origin"))), &QAction::triggered, this,
             [this] { resetRulerOrigin(); });
 
     m_rulerMenu->addSeparator();
@@ -2693,7 +2698,7 @@ QMenu *MainWindow::rulerMenu()
     // this is the one place in the window where a control hides the control
     // it lives on, so it had better be the real toggle.
     if (QAction *rulers = m_actions.value(QStringLiteral("View ▸ Rulers"))) {
-        connect(m_rulerMenu->addAction(tr("Hide Rulers")), &QAction::triggered, rulers,
+        connect(hint(m_rulerMenu->addAction(tr("Hide Rulers"))), &QAction::triggered, rulers,
                 [rulers] { rulers->setChecked(false); });
     }
     return m_rulerMenu;
@@ -6380,6 +6385,7 @@ void MainWindow::syncBrushRow(const QString &category)
     QMenu *menu = gallery->menu();
     if (!menu) {
         menu = new QMenu(gallery);
+        Controls::showHintsOnHover(menu);
         gallery->setMenu(menu);
     }
     menu->clear();
@@ -6395,6 +6401,14 @@ void MainWindow::syncBrushRow(const QString &category)
     for (const Doc::BrushDef &b : shown) {
         QAction *a = menu->addAction(b.name);
         a->setIcon(QIcon(BrushGrid::thumbnail(b, 20, devicePixelRatioF())));
+        // Composed, not authored: the labels here are the brush library, two
+        // of whose eight categories are the *document's* and change while the
+        // application is running. The sentence says what the brush is made of,
+        // which is the one thing the name and the thumbnail do not.
+        a->setToolTip(b.isPhoto() ? tr("Draw with %1 — a bitmap stamped along the stroke")
+                                            .arg(b.name)
+                                  : tr("Draw with %1 — a nib and a rhythm, sized by pressure")
+                                            .arg(b.name));
         const QString name = b.name;
         connect(a, &QAction::triggered, this, [this, name] {
             m_canvas->setBrush(name);
@@ -6526,6 +6540,7 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
         QMenu *menu = gallery->menu();
         if (!menu) {
             menu = new QMenu(gallery);
+            Controls::showHintsOnHover(menu);
             gallery->setMenu(menu);
         }
         menu->clear();
@@ -6533,7 +6548,16 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
         all += Textures::builtIn();
         for (const Doc::Bitmap &b : all) {
             const QString name = b.name;
-            connect(menu->addAction(name), &QAction::triggered, this,
+            QAction *a = menu->addAction(name);
+            // Composed, like the brush library's: these labels are the mask
+            // library, and the two of its entries that are the *document's*
+            // change while the application runs. The sentence says what the
+            // picture is used *as*, which is the thing its name does not —
+            // light shows the object and dark hides it (FORMATS §13.18).
+            a->setToolTip(tr("Fade the object out through %1 — the picture read as light and "
+                             "dark, not as colour")
+                                  .arg(name));
+            connect(a, &QAction::triggered, this,
                     [this, name] { applyTransparencyMask(name); });
         }
     }
@@ -8555,6 +8579,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
             auto *menu = list->menu();
             if (!menu) {
                 menu = new QMenu(list);
+                Controls::showHintsOnHover(menu);
                 list->setMenu(menu);
             }
             menu->clear();
@@ -8563,6 +8588,15 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                 QAction *a = menu->addAction(QFileInfo(path).fileName());
                 a->setProperty("specLabel", QStringLiteral("Picture List"));
                 a->setProperty("specMember", QFileInfo(path).fileName());
+                // Composed: the labels are the files somebody just chose. The
+                // hint says what choosing one *does*, which is the thing that
+                // makes this a queue rather than a read-out — and the head of
+                // the queue needs a different sentence, because choosing it
+                // does nothing at all.
+                a->setToolTip(i == 0 ? tr("%1 is next — click or drag on the page to place it")
+                                               .arg(QFileInfo(path).fileName())
+                                     : tr("Place %1 next instead, ahead of the rest of the queue")
+                                               .arg(QFileInfo(path).fileName()));
                 QPixmap thumb(path);
                 if (!thumb.isNull())
                     a->setIcon(QIcon(thumb.scaled(tk("icon") * 2, tk("icon") * 2,
@@ -8696,8 +8730,21 @@ void MainWindow::wireTextRow(const QString &rowTool)
             return;
         menu->setProperty("itemsFilled", true);
         menu->clear();
+        // clear() took the generated items' hints with them, so these compose
+        // their own the way Controls' split items do — and off the same
+        // sentence, read back from the arrow the menu hangs under, which
+        // cannot disagree with the control's own hint because it *is* it.
+        //
+        // This is the thirteenth place in app/src that puts items on a menu and
+        // the only one `grep "new QMenu"` does not find, which is how it was
+        // missed when JAN-770 was written: the menu is Controls', the items are
+        // these. ShellTest::everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt
+        // found it on its first run, which is the case earning its keep.
+        const QString tip = menu->parentWidget() ? menu->parentWidget()->toolTip() : QString();
         for (const QString &item : items) {
             QAction *a = menu->addAction(item);
+            if (!tip.isEmpty())
+                a->setToolTip(QStringLiteral("%1 — %2").arg(item, tip));
             // The same two properties the generated controls carry, so
             // ContextBar::action() finds these exactly as it finds those.
             a->setProperty("specLabel", QString::fromUtf8(label));
