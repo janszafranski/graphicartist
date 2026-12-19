@@ -77,7 +77,15 @@ const CARDS = [
     phase: 'P2',
     card: 'JAN-129',
     title: 'curve engine and path editing',
-    owns: [{ chapter: 'C', tag: 'P2' }],
+    /** Chapter B is the tool census and carries `P7` boxes (see JAN-134 below),
+     *  but JAN-799's Shape Builder box tagged itself `P2` there — the tool is
+     *  this card's boolean-path work, sitting in the chapter that lists tools.
+     *  Without this pair that box belongs to no card and `--check` fails before
+     *  it can compare a single pin. */
+    owns: [
+      { chapter: 'C', tag: 'P2' },
+      { chapter: 'B', tag: 'P2' },
+    ],
   },
   {
     phase: 'P3',
@@ -148,7 +156,7 @@ const CARDS = [
  *  edited to match. `--check` prints the new block when they disagree. */
 const ON_THE_BOARD = {
   P1: [12, 12],
-  P2: [8, 8],
+  P2: [9, 9],
   P3: [9, 9],
   P4: [14, 14],
   P5: [5, 5],
