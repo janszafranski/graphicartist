@@ -1360,7 +1360,7 @@ strip above it, which is the part of a collapsed group that stays on screen
 | Model body | `compound` | wheel + saturation/lightness triangle; or box; or 3–4 labelled sliders with numeric fields; Tinting is a single −100…+100% shade/tint slider (g. 96) |
 | Hex | `text` | `#RRGGBB`, always present regardless of model |
 | Opacity | `slide` | 0–100% (g. 108) |
-| Blend Mode | `drop` | Normal + 15 modes (g. 97) |
+| Blend Mode | `drop` | Normal, Multiply, Screen, Overlay, Darken, Lighten, Colour Dodge, Colour Burn, Hard Light, Soft Light, Difference, Exclusion, Hue, Saturation, Colour, Luminosity (g. 97) |
 | Picked Colour | `swatch` | result of the Colour Picker tool (g. 101) |
 | Recent | `grid` | last 12 colours used, 18px cells, one row |
 

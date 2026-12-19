@@ -2852,6 +2852,45 @@ void Editor::setOpacity(qreal opacity)
     });
 }
 
+void Editor::setBlendMode(Doc::BlendMode mode)
+{
+    const QVector<int> ids = m_state.selection;
+    if (ids.isEmpty())
+        return;
+    // Named after the mode, so the undo entry reads "Multiply" rather than
+    // "Blend Mode" sixteen times over.
+    //
+    // And **no merge key**, unlike `setOpacity` next door. A merge key exists
+    // so that a drag firing sixty commits is one undo; a drop-down fires one
+    // commit per deliberate choice, and collapsing a run of them would mean
+    // that comparing Multiply against Luminosity and then changing your mind
+    // undid past both of them at once.
+    apply(Doc::blendModeName(mode), QString(), [&](Document &d, QVector<int> &) {
+        for (int id : ids) {
+            if (Node *n = find(d, id))
+                n->blendMode = mode;
+        }
+    });
+}
+
+Doc::BlendMode Editor::selectionBlendMode() const
+{
+    Doc::BlendMode mode = Doc::BlendMode::Normal;
+    bool first = true;
+    for (int id : m_state.selection) {
+        const Node *n = find(m_state.doc, id);
+        if (!n)
+            continue;
+        if (first) {
+            mode = n->blendMode;
+            first = false;
+        } else if (n->blendMode != mode) {
+            return Doc::BlendMode::Normal;
+        }
+    }
+    return mode;
+}
+
 void Editor::mutateStroke(const QString &what, const QString &mergeKey,
                           const std::function<void(Stroke &)> &fn)
 {

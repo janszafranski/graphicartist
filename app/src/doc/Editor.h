@@ -663,6 +663,18 @@ public:
     void setStrokeWidth(qreal w);
     void setOpacity(qreal opacity);
 
+    /** §10.3's Blend Mode. Like opacity and unlike a fill, this goes on the
+     *  selected objects themselves rather than down into a group's children: a
+     *  group that multiplies with the page as a unit is a different picture
+     *  from one whose every child multiplies with its siblings, and the group
+     *  is the one the Colour tab is pointing at. */
+    void setBlendMode(Doc::BlendMode mode);
+
+    /** The selection's blend mode when they agree, and `Normal` when they do
+     *  not or nothing is selected — the same "show something rather than
+     *  nothing" rule the panel's other readbacks follow. */
+    Doc::BlendMode selectionBlendMode() const;
+
     /** Edit each selected node's whole stroke in place — the Line panel's
      *  width, caps, joins, mitre, dashes, arrowheads and alignment all arrive
      *  through here rather than as a setter each. */

@@ -192,6 +192,7 @@ set(APP_SOURCES
     src/doc/Editor.h src/doc/Editor.cpp
     src/render/Viewport.h src/render/Viewport.cpp
     src/render/Scene.h src/render/Scene.cpp
+    src/render/Composite.h src/render/Composite.cpp
     src/render/Arrows.h src/render/Arrows.cpp
     src/render/Handles.h src/render/Handles.cpp
     src/render/Snapping.h src/render/Snapping.cpp

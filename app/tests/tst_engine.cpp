@@ -45,6 +45,7 @@
 #include "io/Svg.h"
 #include "io/Zip.h"
 #include "render/Arrows.h"
+#include "render/Composite.h"
 #include "render/Handles.h"
 #include "render/Flood.h"
 #include "render/Scene.h"
@@ -382,6 +383,9 @@ private slots:
     void stylingAGroupReachesItsLeaves();
     void opacityStaysOnTheGroupItself();
     void transparencyRampsKeepTheObjectsColour();
+    void everyBlendModeCompositesTheWayTheSpecificationSays();
+    void aBlendModeIsAPropertyOfTheObjectAndOfThePage();
+    void aBlendModeSurvivesASaveAndReopen();
     void arrowheadsPointOutOfTheirOpenEnds();
     void closedShapesHaveNoArrowheads();
     void arrowheadsAreDrawnOnTheEndsOfALine();
@@ -2348,6 +2352,225 @@ void EngineTest::transparencyRampsKeepTheObjectsColour()
     ed.clearTransparency();
     for (const Stop &s : find(ed.doc(), n.id)->fill.stops)
         QCOMPARE(s.alpha, 1.0);
+}
+
+void EngineTest::everyBlendModeCompositesTheWayTheSpecificationSays()
+{
+    // Sixteen formulas is sixteen chances to transpose a term, and a wrong one
+    // is a subtle wash of colour rather than anything that looks like a bug —
+    // so every mode is checked against a number worked by hand rather than
+    // against a property that several wrong formulas would also satisfy.
+    //
+    // One backdrop and one source for all sixteen, chosen so that every
+    // channel is an exact eighth or fifth and the arithmetic can be followed
+    // on paper: Cb = (0.8, 0.4, 0.2) and Cs = (0.2, 0.6, 1.0).
+    const QRgb backdrop = qRgba(204, 102, 51, 255);
+    const QRgb source = qRgba(51, 153, 255, 255);
+
+    const QMap<Doc::BlendMode, QRgb> expected = {
+            // Normal is source-over, and over an opaque backdrop that is the
+            // source untouched. Worth asserting rather than assuming: Normal
+            // goes through the same arithmetic as the other fifteen.
+            {Doc::BlendMode::Normal, qRgba(51, 153, 255, 255)},
+            // b·s
+            {Doc::BlendMode::Multiply, qRgba(41, 61, 51, 255)},
+            // b + s − b·s
+            {Doc::BlendMode::Screen, qRgba(214, 194, 255, 255)},
+            // Hard Light with the operands exchanged
+            {Doc::BlendMode::Overlay, qRgba(173, 122, 102, 255)},
+            {Doc::BlendMode::Darken, qRgba(51, 102, 51, 255)},
+            {Doc::BlendMode::Lighten, qRgba(204, 153, 255, 255)},
+            // b/(1−s) is exactly 1 on all three channels here, which is the
+            // boundary the min() guards; the non-degenerate case is below.
+            {Doc::BlendMode::ColourDodge, qRgba(255, 255, 255, 255)},
+            {Doc::BlendMode::ColourBurn, qRgba(0, 0, 51, 255)},
+            {Doc::BlendMode::HardLight, qRgba(82, 133, 255, 255)},
+            // The only mode with a square root in it, and the one whose D(Cb)
+            // changes form at Cb = 0.25 — the blue channel is below it.
+            {Doc::BlendMode::SoftLight, qRgba(180, 114, 114, 255)},
+            {Doc::BlendMode::Difference, qRgba(153, 51, 204, 255)},
+            {Doc::BlendMode::Exclusion, qRgba(173, 133, 204, 255)},
+            // The four non-separable ones, through SetSat and SetLum.
+            {Doc::BlendMode::Hue, qRgba(65, 142, 218, 255)},
+            {Doc::BlendMode::Saturation, qRgba(230, 94, 26, 255)},
+            {Doc::BlendMode::Colour, qRgba(44, 146, 248, 255)},
+            {Doc::BlendMode::Luminosity, qRgba(211, 109, 58, 255)},
+    };
+
+    // Every mode in the drop-down is in the table: adding a seventeenth and
+    // forgetting to work out what it does shows up here rather than on screen.
+    QCOMPARE(expected.size(), Doc::blendModeNames().size());
+
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+        const QRgb got = Composite::blendPixel(backdrop, source, it.key());
+        QVERIFY2(got == it.value(),
+                 qPrintable(QStringLiteral("%1: got rgba(%2, %3, %4, %5), expected "
+                                           "rgba(%6, %7, %8, %9)")
+                                    .arg(Doc::blendModeName(it.key()))
+                                    .arg(qRed(got))
+                                    .arg(qGreen(got))
+                                    .arg(qBlue(got))
+                                    .arg(qAlpha(got))
+                                    .arg(qRed(it.value()))
+                                    .arg(qGreen(it.value()))
+                                    .arg(qBlue(it.value()))
+                                    .arg(qAlpha(it.value()))));
+    }
+
+    // Dodge and burn away from the boundary, where the division actually
+    // divides. Cb = 0.4, Cs = 0.2: dodge is 0.4/0.8 = 0.5, burn is
+    // 1 − 0.6/0.2 clamped to 0.
+    QCOMPARE(qRed(Composite::blendPixel(qRgba(102, 102, 102, 255), qRgba(51, 51, 51, 255),
+                                        Doc::BlendMode::ColourDodge)),
+             128);
+    QCOMPARE(qRed(Composite::blendPixel(qRgba(102, 102, 102, 255), qRgba(51, 51, 51, 255),
+                                        Doc::BlendMode::ColourBurn)),
+             0);
+
+    // Nothing underneath is not a blend. Every mode has to answer the source
+    // here, because B(Cb, Cs) has no second operand — and because
+    // unpremultiplying a transparent backdrop would divide by zero.
+    for (int i = 0; i < Doc::blendModeNames().size(); ++i) {
+        const auto mode = Doc::BlendMode(i);
+        QCOMPARE(Composite::blendPixel(qRgba(0, 0, 0, 0), source, mode), source);
+        QCOMPARE(Composite::blendPixel(backdrop, qRgba(0, 0, 0, 0), mode), backdrop);
+    }
+
+    // And a half-transparent source blends with half as much of the backdrop as
+    // an opaque one, which is the Cs' = (1 − ab)·Cs + ab·B(Cb, Cs) step. Over
+    // an opaque backdrop ab is 1, so the blend is used whole and the fade is
+    // the source-over that follows: 0.5·(0.16, 0.24, 0.2) + 0.5·(0.8, 0.4, 0.2).
+    // One unit of slack, because premultiplying the source to build the input
+    // rounds it to bytes before this ever sees it.
+    const QRgb half = qPremultiply(qRgba(51, 153, 255, 128));
+    const QRgb got = Composite::blendPixel(backdrop, half, Doc::BlendMode::Multiply);
+    const QRgb want = qRgba(122, 82, 51, 255);
+    for (int ch = 0; ch < 4; ++ch) {
+        const int g = (got >> (ch * 8)) & 0xff;
+        const int w = (want >> (ch * 8)) & 0xff;
+        QVERIFY2(qAbs(g - w) <= 1,
+                 qPrintable(QStringLiteral("channel %1: got %2, expected %3")
+                                    .arg(ch)
+                                    .arg(g)
+                                    .arg(w)));
+    }
+}
+
+void EngineTest::aBlendModeIsAPropertyOfTheObjectAndOfThePage()
+{
+    // White, like every other page render in this suite — and the white is
+    // load-bearing further down, where the point is that the artwork does
+    // *not* blend with it.
+    const auto renderPage = [](const Document &doc, QSize size) {
+        QImage img(size, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        Scene::paintArtwork(&p, doc, QTransform());
+        p.end();
+        return img;
+    };
+
+    // The arithmetic above is one thing; reaching the page through the scene
+    // walk is another, and it is the part with the off-screen surface in it.
+    Document d = Document::blank();
+    Node under = rect(0, 0, 40, 40);
+    under.id = d.takeId();
+    under.fill = Paint::solid(QColor(204, 102, 51));
+    under.stroke.paint = Paint::none();
+    Node over = rect(0, 0, 40, 40);
+    over.id = d.takeId();
+    over.fill = Paint::solid(QColor(51, 153, 255));
+    over.stroke.paint = Paint::none();
+    d.pages[0].layers[0].children << under << over;
+
+    // Normal first, as the control: the top rectangle covers the bottom one.
+    const QImage plain = renderPage(d, QSize(60, 60));
+    QCOMPARE(plain.pixelColor(20, 20).rgb(), QColor(51, 153, 255).rgb());
+
+    // Multiply, and the overlap is the product of the two — the same numbers
+    // the table above worked out, now arrived at through paintPage.
+    d.pages[0].layers[0].children[1].blendMode = Doc::BlendMode::Multiply;
+    const QImage blended = renderPage(d, QSize(60, 60));
+    QCOMPARE(blended.pixelColor(20, 20).rgb(), QColor(41, 61, 51).rgb());
+
+    // The paper is **not** the backdrop. `renderPage` fills white before it
+    // paints, the canvas has already drawn the page, and a transparent export
+    // has filled nothing — so if the surface sampled whatever was behind the
+    // artwork, Screen against white paper and Screen against nothing would be
+    // two different pictures of one drawing. Away from the overlap the top
+    // rectangle keeps its own colour rather than going white, which is what
+    // says the artwork composited as an isolated group (FORMATS §13.17).
+    d.pages[0].layers[0].children[1].blendMode = Doc::BlendMode::Screen;
+    d.pages[0].layers[0].children[1].t = QTransform::fromTranslate(30, 0);
+    const QImage screened = renderPage(d, QSize(100, 60));
+    QCOMPARE(screened.pixelColor(50, 20).rgb(), QColor(51, 153, 255).rgb());
+
+    // A mode with nothing underneath still leaves the object on the page. The
+    // failure this guards is the opposite of the usual one: a blend that drew
+    // nothing at all would pass every assertion above, since all three of them
+    // look at a pixel some *other* object also covers. Rendered onto a
+    // transparent surface so that "still there" is a statement about the
+    // object and not about the fill behind it.
+    Document alone = Document::blank();
+    Node solo = rect(10, 10, 20, 20);
+    solo.id = alone.takeId();
+    solo.fill = Paint::solid(QColor(51, 153, 255));
+    solo.stroke.paint = Paint::none();
+    alone.pages[0].layers[0].children << solo;
+    for (int i = 0; i < Doc::blendModeNames().size(); ++i) {
+        alone.pages[0].layers[0].children[0].blendMode = Doc::BlendMode(i);
+        QImage img(QSize(60, 60), QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        Scene::paintArtwork(&p, alone, QTransform());
+        p.end();
+        QVERIFY2(img.pixelColor(20, 20).alpha() == 255,
+                 qPrintable(QStringLiteral("%1 drew nothing over bare paper")
+                                    .arg(Doc::blendModeName(Doc::BlendMode(i)))));
+    }
+}
+
+void EngineTest::aBlendModeSurvivesASaveAndReopen()
+{
+    Document d = Document::blank();
+    Node n = rect(0, 0, 40, 40);
+    n.id = d.takeId();
+    n.blendMode = Doc::BlendMode::SoftLight;
+    d.pages[0].layers[0].children << n;
+
+    QString error;
+    QStringList warnings;
+    Document back;
+    QVERIFY2(Jai::read(Jai::write(d, {}), &back, nullptr, &error, &warnings), qPrintable(error));
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QStringLiteral("; "))));
+    QVERIFY(find(back, n.id));
+    QCOMPARE(find(back, n.id)->blendMode, Doc::BlendMode::SoftLight);
+
+    // Written by name, so a seventeenth mode cannot renumber the sixteen
+    // already in files — and omitted entirely when it is Normal, so a drawing
+    // that uses none is the same bytes as one from before the field existed.
+    const QByteArray bytes = Jai::write(d, {});
+    QVERIFY(bytes.contains("Soft Light"));
+    Document plain = Document::blank();
+    Node p = rect(0, 0, 40, 40);
+    p.id = plain.takeId();
+    plain.pages[0].layers[0].children << p;
+    QVERIFY(!Jai::write(plain, {}).contains("blendMode"));
+
+    // A mode this build has never heard of opens as Normal *and says so*. The
+    // alternative — opening silently composited a way nobody chose — is the
+    // one outcome worth a warning.
+    QByteArray forged = bytes;
+    forged.replace("Soft Light", "Bas Relief");
+    Document odd;
+    warnings.clear();
+    QVERIFY2(Jai::read(forged, &odd, nullptr, &error, &warnings), qPrintable(error));
+    QVERIFY(find(odd, n.id));
+    QCOMPARE(find(odd, n.id)->blendMode, Doc::BlendMode::Normal);
+    QVERIFY2(warnings.join(QStringLiteral("; ")).contains(QStringLiteral("Bas Relief")),
+             qPrintable(warnings.join(QStringLiteral("; "))));
 }
 
 void EngineTest::arrowheadsPointOutOfTheirOpenEnds()
@@ -15264,6 +15487,7 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) { e.setStrokePaint(Paint::solid(QColor(0x80, 0x10, 0x90))); }},
         {"setStrokeWidth", Undoable, [](Editor &e) { e.setStrokeWidth(6.5); }},
         {"setOpacity", Undoable, [](Editor &e) { e.setOpacity(0.4); }},
+        {"setBlendMode", Undoable, [](Editor &e) { e.setBlendMode(Doc::BlendMode::Multiply); }},
         {"mutateStroke", Undoable,
          [](Editor &e) {
              e.mutateStroke(QStringLiteral("Dash"), QString(), [](Stroke &s) { s.dash = {3, 2}; });

@@ -7164,7 +7164,7 @@
             "type": "drop",
             "count": 1,
             "extra": [],
-            "values": "Normal + 15 modes (g. 97)"
+            "values": "Normal, Multiply, Screen, Overlay, Darken, Lighten, Colour Dodge, Colour Burn, Hard Light, Soft Light, Difference, Exclusion, Hue, Saturation, Colour, Luminosity (g. 97)"
           },
           {
             "label": "Picked Colour",

@@ -858,18 +858,15 @@ than placed wrongly.
 
 ### 13.10 What §D still does not do
 
-**Blend modes** (the document model has no blend field, so the Colour panel's
-drop-down is inert and says so).
-
 Vector pattern fills, the brush engine behind Calligraphic, Brush Stroke and
 Edge Effect, graphic styles and pressure profiles have all since landed, and so
-now have **bitmap** and **plasma** fills — §13.11 and §13.12 describe the
-pattern half, §13.13 and §13.14 the two pixel ones. **Photo brushes**, which
-were the third name on this list and the last of §D's brush box, are in as well:
-they stamp a bitmap, and §30.10 is where that exception lives and why. Line
-Style's **Double** has gone from this list too: it was the last of §10.3's seven
-still open, and §30.11 is the geometry it came to and why it was never the brush
-engine's to do. The
+now have **bitmap** and **plasma** fills, and **blend modes** (§13.17) — §13.11
+and §13.12 describe the pattern half, §13.13 and §13.14 the two pixel ones.
+**Photo brushes**, which were the third name on this list and the last of §D's
+brush box, are in as well: they stamp a bitmap, and §30.10 is where that
+exception lives and why. Line Style's **Double** has gone from this list too: it
+was the last of §10.3's seven still open, and §30.11 is the geometry it came to
+and why it was never the brush engine's to do. The
 **Flood tool** has landed too — §13.15, the one thing in this section that works
 on pixels because a crossing of two curves gives it nothing else to work on.
 §7.14's fill-type list is now **complete**: Square, Three Colour, Four Colour
@@ -1302,6 +1299,96 @@ carry a square's centre and half-side but not its angle.
 - §7.14 #14's **Reset Path** would have its most obvious meaning on these four
   and is not implemented for any fill type, patch or otherwise. Neither is #7's
   Spread. Both are still open on the row.
+
+---
+
+### 13.17 A blend mode is a property of the object, applied to the layer
+
+§10.3's Blend Mode is `Node::blendMode`, a `Doc::BlendMode` with sixteen values.
+The guide (g. 97) only counts them — "Normal + 15 modes", with the list itself
+in DrawPlus Help, which we do not have — so the fifteen are the set the Serif
+applications share, which is also the one the PDF and CSS compositing
+specifications define. `UI-SPEC.md` §10.3 now names them rather than counting
+them, so the spec and the drop-down cannot drift.
+
+**Why it is not `QPainter::setCompositionMode`.** Three reasons, in increasing
+order of how much they cost.
+
+1. Qt has a composition mode for **eleven** of the sixteen and none at all for
+   **Hue, Saturation, Colour and Luminosity**. Those four are *non-separable*:
+   each reads all three channels of both colours at once, so there is no
+   per-channel operator for Qt to expose. `Doc::blendModeSeparable` is the line
+   between the two halves.
+2. A mode set on the painter composites every *draw call* separately, and an
+   object is more than one — the fill goes down, then the stroke on top of it.
+   An inside-aligned stroke would blend against its own object's fill and call
+   that the backdrop.
+3. A group has to composite **as a unit**. Otherwise its mode would apply once
+   per child and the picture would depend on how the objects happen to be
+   nested rather than on what you can see.
+
+So a blended node goes through `Scene::paintEffects` — the same off-screen layer
+§H's effect stack already uses, for the same reason: both need the object as
+finished pixels, separate from the page, before it meets the page. The layer is
+what makes "the object" a thing there is one of. Entering that path on either
+condition is a one-line change; the fallbacks for a layer too big to allocate
+clear `blendMode` as well as `effects`, because a fallback that cleared only one
+of the two reasons it was entered would come straight back in.
+
+**Where the backdrop comes from.** Every mode but Normal is a function of the
+pixels already underneath. `Scene::paintPage` asks `blendsAnywhere()` first, and
+a page that blends is composed into a `QImage` and blitted in one pass. A
+drawing with no blend mode anywhere never allocates it, which is what keeps the
+older guarantee that culling on and off render byte-identical images: the plain
+path is still the plain path.
+
+Two things make that surface necessary rather than tidy, and the second is the
+one worth writing down.
+
+A widget **cannot be read back** — `CanvasView::paintEvent` paints straight onto
+the widget, so on the canvas there is no backdrop to sample at all.
+
+And **the artwork is an isolated group**, which is why the surface is used even
+when the destination *could* be read. What is behind the artwork is the
+caller's: `renderPage` in the test suite fills white, the canvas has already
+drawn the page and the furniture, a transparent PNG export has filled nothing.
+Sampling whatever that happens to be would make Screen against white paper and
+Screen against nothing two different pictures of the same drawing — and the
+promise at the top of `Scene.h` is that what you export is what you saw. So the
+surface starts **transparent, not paper-coloured**: `paintArtwork` is artwork
+only — step 5 of §9's frame, where the page fill is step 3 — the artwork
+composites against itself, and the result goes over the paper. It is also what
+the reference application does. A blend mode blends with other objects, not with
+the page; Multiply happens to be identity against white and hides the
+distinction, Screen does not.
+
+**The arithmetic** is in `render/Composite.cpp`, and all sixteen go through it
+including Normal — one set of formulas and one set of rounding rather than a
+seam between the eleven Qt would do and the five it would not.
+`Composite::blendPixel` is a pure function on two premultiplied pixels, which is
+the point: sixteen formulas is sixteen chances to transpose a term, and a wrong
+one is a subtle wash of colour rather than anything that looks like a bug, so
+`tst_engine` checks each against numbers worked by hand. The composite step is
+the specifications' own, `Cs' = (1 − αb)·Cs + αb·B(Cb, Cs)` followed by
+source-over, so an object over a *half*-transparent one blends with half as much
+of it rather than as if it were opaque.
+
+The blit back uses `CompositionMode_Source` and not `SourceOver`: the backdrop
+is already folded into the pixels the blend produced, so compositing them over
+it again would count it twice. The painter's own clip still applies, which is
+what keeps a clipped blend clipped.
+
+**`.jai`.** `blendMode` on the node object, written **by name** and omitted when
+Normal, so the drop-down can grow a seventeenth mode without renumbering the
+sixteen already in files. An unknown name opens as Normal *and warns* rather
+than silently compositing a way nobody chose.
+
+**What it does not do.** The mode reaches the screen, the PNG export and the
+page thumbnails, which all go through `Scene`. **PDF and SVG export write the
+object source-over** — both formats have blend-mode syntax (`/BM` in an ExtGState,
+`mix-blend-mode`) and neither writer emits it yet, so a blended drawing exported
+to either is flattened to Normal rather than wrong. That is the one stated gap,
+and it is on §D's row.
 
 ## 14. Objects, layers and pages
 

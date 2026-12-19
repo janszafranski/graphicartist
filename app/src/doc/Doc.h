@@ -1415,6 +1415,52 @@ struct ObjectKey
     bool operator!=(const ObjectKey &o) const { return !(*this == o); }
 };
 
+/** §10.3's Blend Mode: how an object's colours combine with what is already
+ *  underneath it (g. 97). The spec's "Normal + 15 modes", named rather than
+ *  counted.
+ *
+ *  Not to be confused with `Doc::Blend`, which is §H's blend *group* — two
+ *  objects with generated steps between them. The collision is the guide's,
+ *  not ours; this one is the compositing operator and is spelled `blendMode`
+ *  everywhere it appears.
+ *
+ *  The order is the drop-down's order, and the first eleven are the
+ *  **separable** modes — they work one channel at a time. The last four are
+ *  **non-separable**: Hue, Saturation, Colour and Luminosity each read all
+ *  three channels of both colours at once, which is why `separable()` exists
+ *  and why the renderer cannot treat the two halves identically. */
+enum class BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColourDodge,
+    ColourBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Colour,
+    Luminosity,
+};
+
+/** The sixteen in drop-down order, as the Colour tab shows them. */
+QStringList blendModeNames();
+QString blendModeName(BlendMode m);
+/** @a name back to a mode. False — and @a out untouched — for anything not in
+ *  `blendModeNames()`, so an unknown mode in a file degrades to whatever the
+ *  caller already had rather than to a silent Normal. */
+bool blendModeFromName(const QString &name, BlendMode *out);
+
+/** Whether @a m works one colour channel at a time. The eleven that do are
+ *  exactly the ones with a closed-form per-channel formula; the four that do
+ *  not have to take both colours apart into hue, saturation and luminosity. */
+bool blendModeSeparable(BlendMode m);
+
 struct Node
 {
     int id = 0;
@@ -1424,6 +1470,18 @@ struct Node
     bool visible = true;
     bool locked = false;
     qreal opacity = 1.0;
+
+    /** §10.3's Blend Mode. `Normal` is source-over, which is what every object
+     *  did before this field existed — and the renderer still takes the plain
+     *  path for it, so a document that uses no blend mode renders byte-identical
+     *  to one from a build without the feature (FORMATS §13.17).
+     *
+     *  On a group it composites the group as a *unit*: the children blend
+     *  against each other inside the group's own layer, and the finished layer
+     *  blends with the page. Otherwise a group's mode would apply once per
+     *  child and the result would depend on how the objects happen to be
+     *  nested rather than on what you can see. */
+    BlendMode blendMode = BlendMode::Normal;
 
     // rect, ellipse
     qreal w = 0, h = 0, rx = 0;

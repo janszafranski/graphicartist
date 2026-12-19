@@ -994,10 +994,30 @@ void Panels::wire(const QString &panel, QWidget *body)
         // connect — sync() keeps it showing the last colour picked.
         if (control(panel, QStringLiteral("Picked Colour")))
             claim(panel, QStringLiteral("Picked Colour"));
-        // Blend Mode is specified but there is no blend field in the document
-        // model, so it is left inert rather than made to look as if it works.
-        if (auto *blend = combo("Blend Mode"))
-            blend->setToolTip(tr("Blend Mode — not implemented yet (FEATURE-PARITY §D)"));
+        if (auto *blend = combo("Blend Mode")) {
+            claim(panel, QStringLiteral("Blend Mode"));
+            blend->clear();
+            blend->addItems(Doc::blendModeNames());
+            blend->setCurrentIndex(0);
+            blend->setFixedWidth(150);
+            connect(blend, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
+                if (m_syncing)
+                    return;
+                Doc::BlendMode mode = Doc::BlendMode::Normal;
+                if (!Doc::blendModeFromName(name, &mode))
+                    return;
+                ed->setBlendMode(mode);
+                // The four at the end of the list are the ones Qt has no
+                // composition mode for, so they are the ones worth confirming
+                // landed — and saying which four they are is more use than a
+                // generic acknowledgement.
+                hint(Doc::blendModeSeparable(mode)
+                             ? tr("Blend Mode — %1, against whatever is underneath").arg(name)
+                             : tr("Blend Mode — %1 takes the hue, saturation and lightness "
+                                  "apart rather than the channels")
+                                       .arg(name));
+            });
+        }
     }
 
     if (panel == QLatin1String("Swatch")) {
@@ -2927,6 +2947,16 @@ void Panels::sync()
             for (const QColor &c : m_recent)
                 cells.push_back(Paint::solid(c));
             recent->setPaints(cells);
+        }
+        if (auto *blend = qobject_cast<QComboBox *>(
+                    control(colour, QStringLiteral("Blend Mode")))) {
+            // Read off the selection rather than remembered here: the mode is
+            // the object's, so clicking from a Multiply rectangle to a plain
+            // one has to move the drop-down back to Normal.
+            const int at = blend->findText(
+                    Doc::blendModeName(m_editor->selectionBlendMode()));
+            if (at >= 0)
+                blend->setCurrentIndex(at);
         }
     }
 
