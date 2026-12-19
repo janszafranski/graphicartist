@@ -452,9 +452,13 @@ refusal hid a real gap.
 ## F. Text `P4`
 
 - [x] Artistic text and frame text; on-canvas editing (p. 60)
-- [x] Character and paragraph controls; font list with previews — **except
-      OpenType features (§7.28 #7)**, which is specified and says so; the two
-      rows' only other inert control is Wrap around objects
+- [x] Character and paragraph controls; font list with previews, and
+      **OpenType features (§7.28 #7)** — the menu lists the features the font
+      under the caret actually offers, found by asking the face rather than
+      from a fixed list, and says which face came up empty rather than opening
+      empty (JAN-780, ported from PAGEdesigner's §E). The two rows' only
+      remaining inert control is Wrap around objects, which the DrawPlus X8
+      guide does not mention at all
 - [x] Fit text to a path (p. 63) — a selected curve, or one of four presets
 - [x] Flow text in a shape, linked frames, overflow indicator — linked frames
       and the badge were already in and driven; **shape text** was the name

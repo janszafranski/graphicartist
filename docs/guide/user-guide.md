@@ -232,6 +232,14 @@ still work. `Esc` ends the edit.
 the two text context-toolbar rows hold the ones you reach for — family, size,
 weight, alignment, leading, tracking, case.
 
+**OpenType features** is the arrow next to them. It offers what the face under
+the caret actually has — ligatures, small capitals, oldstyle or tabular
+figures, fractions, swashes — and nothing it does not, because the list is
+found by asking the font rather than printed from a table of names. A face with
+none of them says so by name instead of opening an empty menu. Ligatures and
+contextual alternates start on, which is what most faces do unasked, so
+unticking one is a real instruction and not a no-op.
+
 **Fit text to a path** puts a line of type along a selected curve, or along one
 of four preset arcs. The text stays text: you can keep editing it.
 
@@ -477,7 +485,7 @@ specified and some of it is partly built; none of it is finished.
   profiles are not in.
 - **Contours** — the greyscale ramp. Every step takes the original's style, so a
   contour is concentric rather than graduated.
-- **Text** — OpenType features, and Wrap around objects. Shape text is in;
+- **Text** — Wrap around objects. Shape text is in;
   what it does not do is pour an *existing* text object into a shape, split
   round a hole in one, or take Grow frame or vertical alignment, which are
   frame controls.

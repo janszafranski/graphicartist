@@ -39,6 +39,7 @@
 #include "doc/Textures.h"
 #include "doc/Pressure.h"
 #include "doc/Editor.h"
+#include "doc/OpenType.h"
 #include "doc/Raster.h"
 #include "doc/Shapes.h"
 #include "doc/Styles.h"
@@ -8467,6 +8468,28 @@ void MainWindow::wireTextRow(const QString &rowTool)
         }
     }
 
+    // --- #7 OpenType features --------------------------------------------
+    // The only control on this row whose *items* are not the same twice: which
+    // features exist is a question about the font under the caret, so the menu
+    // is rebuilt every time it opens rather than filled once like Underline's.
+    if (QAction *first = bar->action(QStringLiteral("OpenType features"), QString())) {
+        if (auto *menu = qobject_cast<QMenu *>(first->parent())) {
+            connect(menu, &QMenu::aboutToShow, this, [this, menu] { rebuildOpenTypeMenu(menu); });
+            // Once now as well: the generated items are the Values cell's four
+            // group names ("ligatures, alternates, …"), which are prose about
+            // the control and not features anything could apply.
+            rebuildOpenTypeMenu(menu);
+            if (auto *b = qobject_cast<QToolButton *>(button("OpenType features"))) {
+                // No one feature stands for the rest — a face has whichever it
+                // has — so the glyph half opens the same list rather than being
+                // the one button on this row that does nothing.
+                connect(b, &QAbstractButton::clicked, this, [b, menu] {
+                    menu->popup(b->mapToGlobal(QPoint(0, b->height())));
+                });
+            }
+        }
+    }
+
     // --- #8 Align, #9 Tracking, #10 Leading ------------------------------
     for (const auto &pair : {std::make_pair("left", Doc::ParaFmt::Left),
                              std::make_pair("centre", Doc::ParaFmt::Centre),
@@ -8758,6 +8781,74 @@ void MainWindow::syncTextRow()
                 bar->action(QStringLiteral("Preset Text Paths"), QStringLiteral("detach")))
         detach->setEnabled(textOnPathId() != 0);
     m_syncingRow = false;
+}
+
+// ------------------------------------------------------ OpenType features ---
+
+void MainWindow::rebuildOpenTypeMenu(QMenu *menu)
+{
+    if (!menu || !m_canvas)
+        return;
+    menu->clear();
+    // JAN-728's rule, which this menu is built too late to have inherited from
+    // the row: an item that carries a hint in a menu that will not show one is
+    // a hint nobody ever reads.
+    menu->setToolTipsVisible(true);
+
+    // Which font to ask. Unlike PAGEdesigner's menu there is no "put the caret
+    // in some text" case to answer: currentTextFormat() falls back to the style
+    // the *next* text object will take, which is a real answer and the one
+    // Bold and Size next door have always given with nothing selected.
+    const Doc::CharFmt fmt = m_canvas->currentTextFormat();
+    const QFont font = TextLayout::shapingFont(fmt);
+    const QStringList offered = OpenType::offered(font);
+    if (offered.isEmpty()) {
+        // Never absent, and never present and silently doing nothing: the menu
+        // says which face came up empty, because the answer is about the font
+        // and not about the application.
+        QAction *note = menu->addAction(
+                tr("%1 offers no OpenType features").arg(font.family()));
+        note->setEnabled(false);
+        return;
+    }
+
+    for (const OpenType::Feature &feature : OpenType::features()) {
+        if (!offered.contains(feature.tag))
+            continue;
+        QAction *item = menu->addAction(feature.name);
+        item->setObjectName(QStringLiteral("opentype:%1").arg(feature.tag));
+        // The two properties every generated control carries, so that
+        // ContextBar::action() finds these exactly as it finds those.
+        item->setProperty("specLabel", QStringLiteral("OpenType features"));
+        item->setProperty("specMember", feature.tag);
+        item->setCheckable(true);
+        item->setChecked(fmt.features.contains(feature.tag));
+        // The sample is the preview: what this feature changes, in the face it
+        // would change it in. On the tooltip so it reads over the open menu and
+        // on the status tip so it reads in the hint bar — the item is in a
+        // popup, and which of the two a person is looking at depends on how
+        // they got there.
+        const QString preview = QStringLiteral("%1 — %2").arg(feature.name, feature.sample);
+        item->setToolTip(preview);
+        item->setStatusTip(preview);
+        const QString tag = feature.tag;
+        connect(item, &QAction::triggered, this,
+                [this, tag](bool on) { setOpenTypeFeature(tag, on); });
+    }
+}
+
+void MainWindow::setOpenTypeFeature(const QString &tag, bool on)
+{
+    const OpenType::Feature *feature = OpenType::feature(tag);
+    if (!feature || m_syncingRow)
+        return;
+    const QString what = on ? tr("Apply %1").arg(feature->name)
+                            : tr("Remove %1").arg(feature->name);
+    m_canvas->applyTextFormat(what, [tag, on](Doc::CharFmt &f) {
+        f.features = OpenType::toggle(f.features, tag, on);
+    });
+    setHint(what + QLatin1Char('.'));
+    syncTextRow();
 }
 
 int MainWindow::textOnPathId() const

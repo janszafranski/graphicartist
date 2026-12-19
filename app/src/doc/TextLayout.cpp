@@ -1,5 +1,6 @@
 #include "TextLayout.h"
 
+#include "OpenType.h"
 #include "geom/Geom.h"
 
 #include <QFontDatabase>
@@ -790,6 +791,11 @@ QFont shapingFont(const CharFmt &f)
     if (!qFuzzyIsNull(f.tracking))
         font.setLetterSpacing(QFont::AbsoluteSpacing, em * f.tracking / 1000.0);
     font.setHintingPreference(QFont::PreferNoHinting); // we want outlines
+    // §7.28 #7. This is the whole of the rendering change, and it is here
+    // rather than at the painter because the layout measures with the font it
+    // draws with — so a ligature narrows the line that contains it, and the
+    // caret lands between the right two glyphs (§15.1).
+    OpenType::apply(&font, f.features);
     return font;
 }
 

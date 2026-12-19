@@ -696,6 +696,13 @@ private:
      *  from the selection, which no other row does. */
     void wireTextRow(const QString &rowTool);
     void syncTextRow();
+    /** §7.28 #7's menu, filled from the features the font under the caret
+     *  **actually offers** — which is a property of that font, so the menu is
+     *  built when it opens and not when the row is. */
+    void rebuildOpenTypeMenu(QMenu *menu);
+    /** Turn one OpenType feature on or off over the caret's run, the selection,
+     *  or the style the next text object will take. */
+    void setOpenTypeFeature(const QString &tag, bool on);
     /** §7.31's row. Kept apart from wireContextToolbar() for the same reason
      *  the text rows are: its three Parameter sliders are retargeted from the
      *  chosen effect's schema every time the selection or the choice changes,

@@ -1532,8 +1532,15 @@ TextBody {
 ```
 
 - `CharFmt` is family, size in points, bold, italic, underline (none / single /
-  double / thick), script (baseline / super / sub) and tracking in thousandths
-  of an em. A run is a stretch of characters sharing one.
+  double / thick), script (baseline / super / sub), tracking in thousandths
+  of an em, and `features` — the OpenType tags this run asks the font for
+  (§7.28 #7). A run is a stretch of characters sharing one.
+- **`features` starts as the set a font applies unasked** — `liga`, `calt`,
+  `clig` — so dropping a tag from it is how "no ligatures here" is said, and
+  `OpenType::apply()` turns a default-on tag that is absent *explicitly* off.
+  It is written to the file only when it differs from that default, which is
+  also what makes a `.jai` from before the feature reopen drawing exactly as it
+  did: an absent key is the default and not "no features at all".
 - `ParaFmt` is align, leading percent, space before and after, left indent,
   list level and bullet kind.
 - **The flow decides what the rest of the node means.** For `Frame`, `w × h` is
@@ -1636,9 +1643,7 @@ option we set three calls earlier.
 
 ### 15.7 What §F still does not do
 
-- **OpenType features** (§7.28 #7) — ligatures, alternates, figures, fractions.
-  The control is there and says so.
-- **Wrap around objects** (§7.29 #23). Same.
+- **Wrap around objects** (§7.29 #23). The control is there and says so.
 - **Pouring an existing text object into a shape.** The door the guide gives
   for shape text is the tool on the shape (§15.8); converting a frame story
   into a shape story afterwards is not a command here.
