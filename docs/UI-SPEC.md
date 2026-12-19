@@ -1233,7 +1233,7 @@ tool. Each is at most six controls, because they are additive.
 | **Picture** | Cutout… `btn` (g. 115) · Photo Filters… `btn` (g. 118) · AutoTrace `split` (B/W, Logo, Photo) (g. 121) · Replace… `btn` · Link/Embed `drop` (Embedded, Linked) · Reset Crop `btn` |
 | **Text object** | the full §7.28 row replaces Zone B/C of whatever tool is active |
 | **Group** | Enter Group `btn` · Ungroup `btn` · Objects `label` (count) |
-| **Multiple selection** | Group `btn` · Align `radio`×6 · Distribute `btn`×2 · Smart Sizing `tgl` |
+| **Multiple selection** | Group `btn` · Align `radio`×6 (left, centre-h, right, top, centre-v, bottom) · Distribute `btn`×2 (horizontal, vertical) · Smart Sizing `tgl` |
 | **Blend group** | Blend Steps `spin` · Reverse `btn` · Fit to Curve `btn` · Release `btn` |
 | **Replicate group** | Mode `radio`×2 (Replicate, Spacing) · Columns `spin` · Rows `spin` · H Spacing `spin` · V Spacing `spin` · Release `btn` |
 | **Stencil** | Lift Stencil `btn` (g. 138) · Opacity `slide` |
@@ -1251,6 +1251,18 @@ as §7.21's carries the Blend group's four — and a `×2` with no member names 
 the parentheses generates two fields that cannot be told apart by label, so the
 second would be a control nothing could reach. The names are §7.23's, so the
 subset relation the suppression rests on holds by construction.
+
+The second half of that argument is not special to Replicate, and the
+**Multiple selection** row was the one place it had not been applied: its
+`Align` and `Distribute` were written as a bare `radio`×6 and `btn`×2, so the
+six radio buttons were generated as `Align 1`…`Align 6` and the two buttons with
+no member name at all, and the wiring, which asks for `Align`/`left`, found
+none of them. On the Pointer row that was invisible, because §7.2's own
+`Align` is on screen too and is the copy a lookup reaches first; under the
+Rotate tool the overlay's copies were the only ones there and eight buttons did
+nothing (JAN-806). The names are now §7.2's, for the same reason Replicate's
+are §7.23's. **So: every `×n` in this table now names its members in the
+parentheses**, which is the shape to check the next overlay against.
 
 ---
 

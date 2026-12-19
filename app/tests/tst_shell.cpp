@@ -458,6 +458,8 @@ private slots:
     void everyControlOnTheDimensionAndConnectorRowsIsWired();
     void smartSizingResizesTheObjectsAndLeavesTheLayoutAlone();
     void smartSizingRotatesAndShearsEachObjectAboutItsOwnCentre();
+    void theMultipleSelectionOverlayAlignsAndDistributesOnTheRotateRow();
+    void theInertTransformRowControlsAreTheOnesWeSaidTheyAre();
     void theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike();
     void theFrameRowsColumnsAndInsetReachTheFrame();
 
@@ -17777,6 +17779,137 @@ void ShellTest::smartSizingRotatesAndShearsEachObjectAboutItsOwnCentre()
     QVERIFY2(QLineF(rightBeforeShear, centreOf(1)).length() > 1.0,
              "a plain shear should have slid the far box sideways — \"moves objects relative "
              "to the first item\"");
+}
+
+// §8's Multiple selection overlay is appended to *whatever* row is showing, so
+// under the Rotate tool its Align and Distribute are the only copies on screen —
+// §7.4's own row has neither. They carried no member names (a bare `radio`×6 and
+// `btn`×2), so Controls generated `Align 1`…`Align 6` and two unnamed buttons,
+// `control("Align", "left")` found none of them, and eight buttons sat on the
+// Rotate row doing nothing (JAN-806).
+//
+// Under the Rotate tool, because that is where the overlay's copies are the only
+// ones: on the Pointer row §7.2's own Align is found first, which is exactly why
+// this went unseen.
+void ShellTest::theMultipleSelectionOverlayAlignsAndDistributesOnTheRotateRow()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    // Three, because Distribute needs three; uneven tops, uneven gaps and one
+    // box a different height, so top and bottom are two different measurements
+    // and both commands have something to do.
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(100, 100)), screenFor(QPointF(180, 180)));
+    drag(canvas, screenFor(QPointF(240, 160)), screenFor(QPointF(320, 280)));
+    drag(canvas, screenFor(QPointF(560, 100)), screenFor(QPointF(640, 180)));
+    const QVector<int> boxes = Doc::allIds(ed->doc());
+    QCOMPARE(boxes.size(), 3);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("rotate")));
+    ed->setSelection(boxes);
+    qApp->processEvents();
+
+    const auto member = [this](const char *label, const char *name) {
+        return qobject_cast<QAbstractButton *>(m_w->contextToolbar()->control(
+                QLatin1String(label), QLatin1String(name)));
+    };
+    auto *top = member("Align", "top");
+    QVERIFY2(top, "§8's overlay should carry an Align member called \"top\"");
+    auto *horizontal = member("Distribute", "horizontal");
+    QVERIFY2(horizontal, "§8's overlay should carry a Distribute member called \"horizontal\"");
+
+    const auto boundsOf = [&](int at) { return Doc::worldBounds(ed->doc(), boxes.value(at)); };
+    QVERIFY(qAbs(boundsOf(1).top() - boundsOf(0).top()) > 10);
+
+    top->click();
+    qApp->processEvents();
+    QVERIFY2(qAbs(boundsOf(1).top() - boundsOf(0).top()) < 1.0,
+             qPrintable(QStringLiteral("Align ▸ top left the middle box at y=%1")
+                                .arg(boundsOf(1).top())));
+
+    // The middle box's centre should land halfway between the outer two's.
+    const qreal want = (boundsOf(0).center().x() + boundsOf(2).center().x()) / 2;
+    QVERIFY(qAbs(boundsOf(1).center().x() - want) > 10);
+    horizontal->click();
+    qApp->processEvents();
+    QVERIFY2(qAbs(boundsOf(1).center().x() - want) < 1.0,
+             qPrintable(QStringLiteral("Distribute ▸ horizontal left the middle box at x=%1, "
+                                       "expected %2")
+                                .arg(boundsOf(1).center().x())
+                                .arg(want)));
+
+    // And on the Pointer row, where §7.2's own copies are found first, the
+    // overlay's second copy is wired too — control() stops at the first match,
+    // so the row's trailing Align was on screen and dead until the wiring went
+    // through allControls().
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection(boxes);
+    qApp->processEvents();
+    const QVector<QWidget *> bottoms =
+            m_w->contextToolbar()->allControls(QStringLiteral("Align"),
+                                               QStringLiteral("bottom"));
+    QCOMPARE(bottoms.size(), 2);
+    auto *overlayBottom = qobject_cast<QAbstractButton *>(bottoms.last());
+    QVERIFY(overlayBottom);
+    QVERIFY(qAbs(boundsOf(1).bottom() - boundsOf(0).bottom()) > 10);
+    overlayBottom->click();
+    qApp->processEvents();
+    QVERIFY2(qAbs(boundsOf(1).bottom() - boundsOf(0).bottom()) < 1.0,
+             "the overlay's own Align ▸ bottom, the second copy on the Pointer row, did "
+             "nothing");
+}
+
+// The inert census covers nine Studio panels, the text rows and the picture
+// rows — and not the context rows, which is why §7.2's Smart Sizing could sit in
+// the spec, in the icon map and in the hint map with nothing behind it and the
+// count still looked complete (JAN-621). This extends it to the two transform
+// rows. Read off the bar, not from a hand-kept list.
+void ShellTest::theInertTransformRowControlsAreTheOnesWeSaidTheyAre()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(m_w->canvas(), screenFor(QPointF(100, 100)), screenFor(QPointF(200, 200)));
+    drag(m_w->canvas(), screenFor(QPointF(300, 100)), screenFor(QPointF(400, 200)));
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 2);
+
+    QStringList inert;
+    for (const QString &tool : {QStringLiteral("pointer"), QStringLiteral("rotate")}) {
+        QVERIFY(m_w->selectTool(tool));
+        ed->setSelection(ids);
+        qApp->processEvents();
+        const QStringList claimed = m_w->contextToolbar()->claimedLabels();
+        for (const QString &label : m_w->contextToolbar()->controlLabels()) {
+            if (!claimed.contains(label) && !inert.contains(label))
+                inert.push_back(label);
+        }
+    }
+    inert.sort();
+    QStringList want = {
+            // §7.4's own fields, which §F has no model for yet: Angle, the
+            // movable centre of rotation (g. 74), Constrain, Copy on transform,
+            // the preset angles and Reset Transform.
+            QStringLiteral("Angle"), QStringLiteral("Centre X"), QStringLiteral("Centre Y"),
+            QStringLiteral("Constrain"), QStringLiteral("Copy on transform"),
+            QStringLiteral("Mode"), QStringLiteral("Preset angles"),
+            QStringLiteral("Reset Centre"), QStringLiteral("Reset Transform"),
+            QStringLiteral("Shear X"), QStringLiteral("Shear Y"),
+            // §7.2's three, which the *Transform panel* owns — the row's copies
+            // are read by wirePointerGeometry's own arithmetic rather than by a
+            // lookup, so they never reach claimedLabels().
+            QStringLiteral("Lock aspect"), QStringLiteral("Scale effects"),
+            QStringLiteral("Scale line weights")};
+    want.sort();
+    QVERIFY2(inert == want,
+             qPrintable(QStringLiteral("the transform rows' inert controls are [%1], "
+                                       "expected [%2]")
+                                .arg(inert.join(QStringLiteral(" | ")),
+                                     want.join(QStringLiteral(" | ")))));
 }
 
 // §10.3's fifth base line style and §7.26 #8's third, which are the same style

@@ -5652,6 +5652,20 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                                                   std::function<void()> run) {
         onClick(button(label, member), std::move(run));
     };
+    /** Every copy of a button, not only the first. §8's overlays are *appended*
+     *  to whichever row is showing, so a control §7's row already carries is on
+     *  screen twice when the selection matches — and control() stops at the
+     *  first, which leaves the overlay's copy inert. Smart Sizing below does
+     *  this for the same reason; these are the object actions that need it. */
+    const auto onClickAll = [this, bar](const char *label, const char *member,
+                                        std::function<void()> run) {
+        for (QWidget *w : bar->allControls(QString::fromUtf8(label),
+                                           member ? QString::fromUtf8(member)
+                                                  : QLatin1String(""))) {
+            if (auto *b = qobject_cast<QAbstractButton *>(w))
+                connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+        }
+    };
     /** A `slide`'s field, read as a number when the user commits it. */
     const auto onSlide = [this, bar, ed](const char *label, std::function<void(qreal)> run) {
         auto *edit = qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
@@ -5881,9 +5895,13 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
 
     // --- the object actions of the Pointer row (§7.1) ---
 
-    onClick(button("Group"), [ed] { ed->groupSelection(); });
-    onClick(button("Ungroup"), [ed] { ed->ungroupSelection(); });
-    onClick(button("Convert to Curves"), [this, ed] {
+    // onClickAll, not onClick: §8's Multiple selection overlay re-declares
+    // Group, the Group overlay re-declares Ungroup and the Curve/shape overlay
+    // re-declares Convert to Curves, so each is on screen twice whenever its
+    // selection is the one showing.
+    onClickAll("Group", nullptr, [ed] { ed->groupSelection(); });
+    onClickAll("Ungroup", nullptr, [ed] { ed->ungroupSelection(); });
+    onClickAll("Convert to Curves", nullptr, [this, ed] {
         const int n = ed->convertSelectionToCurves();
         setHint(tr("Convert to Curves — %1 object(s)").arg(n));
     });
@@ -5912,14 +5930,19 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onPick("Order", "forward", [ed] { ed->reorderSelection(Editor::Order::Forward); });
     onPick("Order", "backward", [ed] { ed->reorderSelection(Editor::Order::Backward); });
     onPick("Order", "back", [ed] { ed->reorderSelection(Editor::Order::Back); });
-    onPick("Align", "left", [ed] { ed->alignSelection(Editor::Align::Left); });
-    onPick("Align", "centre-h", [ed] { ed->alignSelection(Editor::Align::HCentre); });
-    onPick("Align", "right", [ed] { ed->alignSelection(Editor::Align::Right); });
-    onPick("Align", "top", [ed] { ed->alignSelection(Editor::Align::Top); });
-    onPick("Align", "centre-v", [ed] { ed->alignSelection(Editor::Align::VCentre); });
-    onPick("Align", "bottom", [ed] { ed->alignSelection(Editor::Align::Bottom); });
-    onPick("Distribute", "horizontal", [ed] { ed->distributeSelection(true); });
-    onPick("Distribute", "vertical", [ed] { ed->distributeSelection(false); });
+    // Align and Distribute are §7.2's and §8's both, and the overlay's copies
+    // are the only ones on screen under every tool but the Pointer — so these
+    // wire every copy. Until the overlay named its members they could not be
+    // wired at all: six Align buttons and two Distribute buttons sat on the
+    // Rotate row doing nothing (JAN-806).
+    onClickAll("Align", "left", [ed] { ed->alignSelection(Editor::Align::Left); });
+    onClickAll("Align", "centre-h", [ed] { ed->alignSelection(Editor::Align::HCentre); });
+    onClickAll("Align", "right", [ed] { ed->alignSelection(Editor::Align::Right); });
+    onClickAll("Align", "top", [ed] { ed->alignSelection(Editor::Align::Top); });
+    onClickAll("Align", "centre-v", [ed] { ed->alignSelection(Editor::Align::VCentre); });
+    onClickAll("Align", "bottom", [ed] { ed->alignSelection(Editor::Align::Bottom); });
+    onClickAll("Distribute", "horizontal", [ed] { ed->distributeSelection(true); });
+    onClickAll("Distribute", "vertical", [ed] { ed->distributeSelection(false); });
     onPick("Flip", "horizontal",
            [ed] { ed->transformAboutCentre(Geom::scale(-1, 1), tr("Flip Horizontal")); });
     onPick("Flip", "vertical",
