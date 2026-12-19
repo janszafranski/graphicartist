@@ -416,9 +416,12 @@ void Editor::duplicateSelection()
 void Editor::beginGesture(const QString &what)
 {
     m_baseline.clear();
+    m_baselineBox.clear();
     for (int id : m_state.selection) {
-        if (const Node *n = find(m_state.doc, id))
+        if (const Node *n = find(m_state.doc, id)) {
             m_baseline.insert(id, n->t);
+            m_baselineBox.insert(id, worldBounds(m_state.doc, id));
+        }
     }
     m_gestureName = what;
     m_gestureKey = QStringLiteral("gesture-%1").arg(++m_gestureSeq);
@@ -426,18 +429,27 @@ void Editor::beginGesture(const QString &what)
 
 void Editor::transformSelection(const QTransform &world)
 {
-    if (m_baseline.isEmpty())
+    transformSelectionEach([&world](const QRectF &) { return world; });
+}
+
+void Editor::transformSelectionEach(const std::function<QTransform(const QRectF &box)> &world)
+{
+    if (m_baseline.isEmpty() || !world)
         return;
     const QHash<int, QTransform> baseline = m_baseline;
+    const QHash<int, QRectF> boxes = m_baselineBox;
     apply(m_gestureName, m_gestureKey, [&](Document &d, QVector<int> &) {
         for (auto it = baseline.cbegin(); it != baseline.cend(); ++it) {
             Node *n = find(d, it.key());
             if (!n || n->locked)
                 continue;
+            // Whole hands back the same matrix for every box, so this is one
+            // call for both spreads and the conjugation below is written once.
+            const QTransform m = world(boxes.value(it.key()));
             // A node's transform is local to its parent, so a world-space edit
             // has to be conjugated by the parent chain: local' = P⁻¹·M·P·local.
             const QTransform p = parentTransform(d, it.key());
-            n->t = Geom::mul(p.inverted(), Geom::mul(world, Geom::mul(p, it.value())));
+            n->t = Geom::mul(p.inverted(), Geom::mul(m, Geom::mul(p, it.value())));
         }
     });
 }
@@ -445,6 +457,7 @@ void Editor::transformSelection(const QTransform &world)
 void Editor::endGesture()
 {
     m_baseline.clear();
+    m_baselineBox.clear();
     m_gestureKey.clear();
 }
 
@@ -457,6 +470,15 @@ void Editor::nudgeSelection(const QTransform &world, const QString &what,
     // its line-weight correction land as one undo entry rather than two.
     m_gestureKey = mergeKey;
     transformSelection(world);
+    endGesture();
+}
+
+void Editor::nudgeSelectionEach(const std::function<QTransform(const QRectF &box)> &world,
+                                const QString &what, const QString &mergeKey)
+{
+    beginGesture(what);
+    m_gestureKey = mergeKey;
+    transformSelectionEach(world);
     endGesture();
 }
 
@@ -3700,6 +3722,11 @@ QPointF anchorOf(const QRectF &box, Editor::Anchor a)
 
 } // namespace
 
+Editor::Spread Editor::spreadFor(Spread wanted) const
+{
+    return m_state.selection.size() > 1 ? wanted : Spread::Whole;
+}
+
 Editor::Placement Editor::placement(Anchor anchor) const
 {
     Placement out;
@@ -3752,7 +3779,7 @@ void Editor::setPlacementPos(QPointF pos, Anchor anchor)
 }
 
 void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights,
-                              bool scaleEffects)
+                              bool scaleEffects, Spread spread)
 {
     const Placement now = placement(anchor);
     if (!now.valid || now.w <= 1e-9 || now.h <= 1e-9 || w <= 0 || h <= 0)
@@ -3777,7 +3804,18 @@ void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWei
     // One key per call, so the two halves of this resize merge with each other
     // and not with the next resize the user asks for.
     const QString key = QStringLiteral("placement-size-%1").arg(++m_gestureSeq);
-    nudgeSelection(Geom::about(m, now.pos), tr("Resize"), key);
+    if (spreadFor(spread) == Spread::Each) {
+        // Smart Sizing: the same scale, but each object takes it about its own
+        // copy of the anchor point, so the W field resizes the objects and not
+        // the layout. `frame` is identity for a multiple selection — the only
+        // selection where the two spreads differ — so the scale needs no
+        // re-framing per object.
+        nudgeSelectionEach(
+                [m, anchor](const QRectF &box) { return Geom::about(m, anchorOf(box, anchor)); },
+                tr("Resize"), key);
+    } else {
+        nudgeSelection(Geom::about(m, now.pos), tr("Resize"), key);
+    }
 
     // The geometric mean, so a non-uniform resize does not pick an axis.
     const qreal factor = std::sqrt(qAbs(sx * sy));
@@ -3810,7 +3848,7 @@ void Editor::setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWei
     }
 }
 
-void Editor::setPlacementRotation(qreal degrees, Anchor anchor)
+void Editor::setPlacementRotation(qreal degrees, Anchor anchor, Spread spread)
 {
     const Placement now = placement(anchor);
     if (!now.valid)
@@ -3818,10 +3856,20 @@ void Editor::setPlacementRotation(qreal degrees, Anchor anchor)
     const qreal delta = degrees - now.rotation;
     if (qAbs(delta) < 1e-9)
         return;
-    nudgeSelection(Geom::about(Geom::rotate(delta), now.pos), tr("Rotate"));
+    const QTransform m = Geom::rotate(delta);
+    // §7.4 #9: "rotates each object about its own centre" — its own centre and
+    // not its own anchor, which is why this ignores the anchor where the resize
+    // above honours it. The guide draws the distinction the same way: scaling
+    // happens in relation to a point, turning happens about the middle.
+    if (spreadFor(spread) == Spread::Each) {
+        nudgeSelectionEach([m](const QRectF &box) { return Geom::about(m, box.center()); },
+                           tr("Rotate"));
+        return;
+    }
+    nudgeSelection(Geom::about(m, now.pos), tr("Rotate"));
 }
 
-void Editor::setPlacementSkew(qreal degrees, Anchor anchor)
+void Editor::setPlacementSkew(qreal degrees, Anchor anchor, Spread spread)
 {
     const Placement now = placement(anchor);
     if (!now.valid)
@@ -3841,6 +3889,15 @@ void Editor::setPlacementSkew(qreal degrees, Anchor anchor)
     if (!ok)
         return;
     const QTransform m = Geom::mul(frame, Geom::mul(delta, inv));
+    // Smart shear, for the same reason as smart rotate: a normal shear leans
+    // the whole selection, which slides every object sideways by its distance
+    // from the anchor — "moves objects relative to the first item". Each leans
+    // the objects where they stand.
+    if (spreadFor(spread) == Spread::Each) {
+        nudgeSelectionEach([m](const QRectF &box) { return Geom::about(m, box.center()); },
+                           tr("Shear"));
+        return;
+    }
     nudgeSelection(Geom::about(m, now.pos), tr("Shear"));
 }
 

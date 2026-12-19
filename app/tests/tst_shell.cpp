@@ -83,6 +83,7 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QContextMenuEvent>
+#include <QMouseEvent>
 #include <QWheelEvent>
 #include <QHoverEvent>
 #include <QSplitter>
@@ -297,8 +298,18 @@ int controlCount(const UiSpec::ContextToolbar &t)
 void drag(QWidget *w, QPointF from, QPointF to, Qt::KeyboardModifiers mods = {}, int steps = 6)
 {
     QTest::mousePress(w, Qt::LeftButton, mods, from.toPoint());
-    for (int i = 1; i <= steps; ++i)
-        QTest::mouseMove(w, (from + (to - from) * (qreal(i) / steps)).toPoint());
+    for (int i = 1; i <= steps; ++i) {
+        const QPointF at = from + (to - from) * (qreal(i) / steps);
+        // Not QTest::mouseMove: it has no overload that carries modifiers, and
+        // a hand holding Alt holds it through the moves and not only at the
+        // press. The modifiers that are read per *move* event — Shift's
+        // constrain, §12.3's snap suspension — would be exercised by none of
+        // these otherwise, so a case that passed one would be measuring the
+        // press and the release alone.
+        QMouseEvent move(QEvent::MouseMove, at, w->mapToGlobal(at), Qt::NoButton, Qt::LeftButton,
+                         mods);
+        qApp->sendEvent(w, &move);
+    }
     QTest::mouseRelease(w, Qt::LeftButton, mods, to.toPoint());
     qApp->processEvents();
 }
@@ -437,6 +448,8 @@ private slots:
     void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
     void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
     void everyControlOnTheDimensionAndConnectorRowsIsWired();
+    void smartSizingResizesTheObjectsAndLeavesTheLayoutAlone();
+    void smartSizingRotatesAndShearsEachObjectAboutItsOwnCentre();
     void theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike();
     void theFrameRowsColumnsAndInsetReachTheFrame();
 
@@ -16518,6 +16531,337 @@ void ShellTest::everyControlOnTheDimensionAndConnectorRowsIsWired()
     show->setChecked(true);
 
     shot(m_w, QStringLiteral("51-dimension-row"));
+}
+
+// UI-SPEC §7.2 #8, on the window it ships in and with the fixture the guide
+// names: two boxes joined by a connector — a flow chart of two — resized by the
+// selection frame's corner handle with Smart Sizing on.
+//
+// The measurement is the guide's own claim and not a proxy for it: "resize
+// multiple objects simultaneously while their relative positions remain
+// unchanged". So what is checked is the *vector between the two boxes*, before
+// and against after, rather than either box on its own — a test that only
+// looked at one box would pass just as happily on a plain resize, which also
+// makes one box bigger. The connector is here because §B's derived geometry is
+// the part that could silently not happen: it rides in `Editor::apply`'s
+// snapshot, which is a claim worth measuring rather than assuming.
+void ShellTest::smartSizingResizesTheObjectsAndLeavesTheLayoutAlone()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    // Off, so what lands is the arithmetic and not the nearest grid line.
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(80, 200)), screenFor(QPointF(240, 290)));
+    drag(canvas, screenFor(QPointF(480, 200)), screenFor(QPointF(640, 290)));
+    const QVector<int> boxes = Doc::allIds(ed->doc());
+    QCOMPARE(boxes.size(), 2);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("connector")));
+    qApp->processEvents();
+    drag(canvas, screenFor(QPointF(243, 248)), screenFor(QPointF(477, 243)));
+    qApp->processEvents();
+    const QVector<int> all = Doc::allIds(ed->doc());
+    QCOMPARE(all.size(), 3);
+    const int linkId = all.value(2);
+    QVERIFY(Doc::find(ed->doc(), linkId));
+    QCOMPARE(Doc::find(ed->doc(), linkId)->type, Doc::NodeType::Connector);
+    QCOMPARE(Doc::find(ed->doc(), linkId)->conn.from.node, boxes.value(0));
+    QCOMPARE(Doc::find(ed->doc(), linkId)->conn.to.node, boxes.value(1));
+
+    /** Still on both boxes' own connection points — the definition §7.26's case
+     *  uses, so "attached" means one thing in this suite. */
+    const auto attached = [&] {
+        const Doc::Node *c = Doc::find(ed->doc(), linkId);
+        if (!c)
+            return false;
+        const QVector<QPointF> r = Measure::route(ed->doc(), *c);
+        if (r.size() < 2)
+            return false;
+        const auto sits = [](QPointF at, const QVector<QPointF> &on) {
+            for (QPointF p : on) {
+                if (QLineF(p, at).length() < 0.01)
+                    return true;
+            }
+            return false;
+        };
+        return sits(r.first(), Measure::ports(ed->doc(), c->conn.from.node))
+                && sits(r.last(), Measure::ports(ed->doc(), c->conn.to.node));
+    };
+    QVERIFY2(attached(), "the connector should start out attached at both ends");
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({boxes.value(0), boxes.value(1)});
+    qApp->processEvents();
+
+    // #8 is a real toggle on the row, not a preference somewhere else. §8's
+    // Multiple selection overlay declares it a second time on top of §7.2's own
+    // row, and both copies have to be live and agree.
+    const QVector<QWidget *> toggles =
+            m_w->contextToolbar()->allControls(QStringLiteral("Smart Sizing"));
+    QVERIFY2(!toggles.isEmpty(), "§7.2 #8 has no toggle on the Pointer row");
+    QVector<QAbstractButton *> smart;
+    for (QWidget *w : toggles) {
+        auto *b = qobject_cast<QAbstractButton *>(w);
+        QVERIFY2(b, "§7.2 #8 is a `tgl` and should be a checkable button");
+        QVERIFY2(b->isCheckable(), "a `tgl` has to be checkable");
+        smart.push_back(b);
+    }
+    QVERIFY2(!canvas->smartSizing(), "the spec's default for #8 is off");
+    for (QAbstractButton *b : smart)
+        QVERIFY2(!b->isChecked(), "the toggle should open off, like the mode");
+
+    const auto boxOf = [&](int at) { return Doc::worldBounds(ed->doc(), boxes.value(at)); };
+    const QRectF leftWas = boxOf(0);
+    const QRectF rightWas = boxOf(1);
+    const QVector<QPointF> routeWas = Measure::route(ed->doc(), *Doc::find(ed->doc(), linkId));
+    QVERIFY(!leftWas.isNull() && !rightWas.isNull());
+
+    /** The frame's SE handle, in screen pixels, off the selection as it stands
+     *  now — so the drag starts on the handle rather than near it. */
+    const auto seHandle = [&] {
+        return Handles::screenPos(Handles::frameFor(ed->doc(), ed->selection()),
+                                  canvas->viewport(), Handles::Kind::SE);
+    };
+
+    // --- on, from the row ---
+
+    smart.first()->click();
+    qApp->processEvents();
+    QVERIFY2(canvas->smartSizing(), "the row's toggle should reach the canvas");
+    for (QAbstractButton *b : smart) {
+        QVERIFY2(b->isChecked(),
+                 "both copies of the toggle should be on, including §8's appended one");
+    }
+    // "The bounding box changes appearance to signify it is active."
+    QVERIFY2(canvas->selectionFrame().smart,
+             "the frame should say Smart Sizing is on before the drag starts");
+
+    const QPointF se = seHandle();
+    drag(canvas, se, se + QPointF(60, 40));
+    qApp->processEvents();
+
+    const QRectF leftNow = boxOf(0);
+    const QRectF rightNow = boxOf(1);
+
+    // 1. The objects resized. Both of them, by the same factor — "all of the
+    //    objects … slightly bigger or smaller by the same amount".
+    QVERIFY2(leftNow.width() > leftWas.width() + 1 && rightNow.width() > rightWas.width() + 1,
+             qPrintable(QStringLiteral("neither box grew: %1 → %2 and %3 → %4")
+                                .arg(leftWas.width())
+                                .arg(leftNow.width())
+                                .arg(rightWas.width())
+                                .arg(rightNow.width())));
+    QVERIFY2(qAbs(leftNow.width() / leftWas.width() - rightNow.width() / rightWas.width()) < 0.01,
+             "the two boxes should have taken the same scale factor");
+
+    // 2. And the layout did not. The pivot is each object's own NW corner for
+    //    an SE drag, so the corners do not move at all and the vector between
+    //    them is exactly the vector it was.
+    const QPointF gapWas = rightWas.topLeft() - leftWas.topLeft();
+    const QPointF gapNow = rightNow.topLeft() - leftNow.topLeft();
+    QVERIFY2(QLineF(gapWas, gapNow).length() < 0.01,
+             qPrintable(QStringLiteral("the boxes moved relative to each other: %1,%2 → %3,%4")
+                                .arg(gapWas.x())
+                                .arg(gapWas.y())
+                                .arg(gapNow.x())
+                                .arg(gapNow.y())));
+
+    // 3. "Connectors joining the objects update on mouse-release." They are
+    //    rebuilt inside the same snapshot that moved the boxes, so this is the
+    //    claim that the derived geometry fell out of the edit rather than being
+    //    left behind by it.
+    QVERIFY2(attached(), "the connector came off its boxes when they were smart-resized");
+    const QVector<QPointF> routeNow = Measure::route(ed->doc(), *Doc::find(ed->doc(), linkId));
+    QVERIFY2(routeWas != routeNow, "the route should have been re-derived, not remembered");
+
+    // 4. One gesture, one undo entry, and undo puts the layout back.
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY2(QLineF(boxOf(0).topLeft(), leftWas.topLeft()).length() < 0.01
+                     && qAbs(boxOf(0).width() - leftWas.width()) < 0.01,
+             "one undo should take the whole smart resize back");
+    QVERIFY2(attached(), "undoing should leave the connector attached");
+
+    // --- off, for the contrast that makes the claim mean something ---
+
+    smart.first()->click();
+    qApp->processEvents();
+    QVERIFY2(!canvas->smartSizing(), "the toggle should turn back off");
+    QVERIFY2(!canvas->selectionFrame().smart, "and the frame should go back to normal");
+
+    const QPointF se2 = seHandle();
+    drag(canvas, se2, se2 + QPointF(60, 40));
+    qApp->processEvents();
+    const QPointF plainGap = boxOf(1).topLeft() - boxOf(0).topLeft();
+    QVERIFY2(QLineF(gapWas, plainGap).length() > 1.0,
+             "a plain resize should have spread the boxes apart — otherwise the smart one "
+             "holding them is not telling us anything");
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // --- Alt, with the toggle off: the momentary way in (guide p. 68) ---
+
+    QVERIFY2(!canvas->smartSizing(), "the fixture for the Alt case is the toggle *off*");
+    const QPointF se3 = seHandle();
+    drag(canvas, se3, se3 + QPointF(60, 40), Qt::AltModifier);
+    qApp->processEvents();
+    QVERIFY2(QLineF(gapWas, boxOf(1).topLeft() - boxOf(0).topLeft()).length() < 0.01,
+             "Alt held through the drag should have done what the toggle does");
+    QVERIFY2(!canvas->smartSizing(),
+             "Alt is momentary — it should not have left the sticky toggle on");
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // --- Ctrl, which the caption scopes to resizing: each object's own centre
+    //     holds still instead of its own corner ---
+
+    const QPointF leftCentreWas = boxOf(0).center();
+    const QPointF rightCentreWas = boxOf(1).center();
+    const QPointF se4 = seHandle();
+    drag(canvas, se4, se4 + QPointF(60, 40), Qt::AltModifier | Qt::ControlModifier);
+    qApp->processEvents();
+    QVERIFY2(QLineF(leftCentreWas, boxOf(0).center()).length() < 0.01
+                     && QLineF(rightCentreWas, boxOf(1).center()).length() < 0.01,
+             "Ctrl should have scaled each object about its own centre");
+    QVERIFY2(boxOf(0).width() > leftWas.width() + 1, "and it should still have resized them");
+    QVERIFY2(attached(), "the connector should survive that too");
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // Alt is still down at this point — the drags above never let go of it —
+    // and the frame should still say so, because the next drag would still be
+    // a smart one. Then let go, and it goes back.
+    QVERIFY2(canvas->selectionFrame().smart,
+             "Alt still held should still read as Smart Sizing");
+    QTest::keyRelease(canvas, Qt::Key_Alt);
+    qApp->processEvents();
+    QVERIFY2(!canvas->selectionFrame().smart,
+             "letting Alt go with the toggle off should take the frame back to normal");
+
+    // The shot is of the mode *on*, since the appearance of the frame is half
+    // of what this case is about and a screenshot of the ordinary frame would
+    // show none of it. Through the row rather than the setter, so what is
+    // photographed is a state the application can actually be in: the toggle
+    // lit, the frame dashed and the members solid, all at once.
+    smart.first()->click();
+    qApp->processEvents();
+    QVERIFY(canvas->selectionFrame().smart);
+    for (QAbstractButton *b : smart)
+        QVERIFY(b->isChecked());
+    shot(m_w, QStringLiteral("53-smart-sizing"));
+}
+
+// §7.4 #9's half of the same mode — "rotates each object about its own centre"
+// — and the shear the caption gives the same treatment. Rotate and shear are
+// measured the same way and for the same reason: each object's own centre is
+// the thing that must not move, and a shared-centre transform moves every
+// centre except one.
+void ShellTest::smartSizingRotatesAndShearsEachObjectAboutItsOwnCentre()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(120, 200)), screenFor(QPointF(240, 290)));
+    drag(canvas, screenFor(QPointF(460, 360)), screenFor(QPointF(580, 450)));
+    const QVector<int> boxes = Doc::allIds(ed->doc());
+    QCOMPARE(boxes.size(), 2);
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({boxes.value(0), boxes.value(1)});
+    qApp->processEvents();
+    auto *smart = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Smart Sizing")));
+    QVERIFY(smart);
+    smart->setChecked(true);
+    qApp->processEvents();
+    QVERIFY(canvas->smartSizing());
+
+    const auto centreOf = [&](int at) {
+        return Doc::worldBounds(ed->doc(), boxes.value(at)).center();
+    };
+    const auto widthOf = [&](int at) {
+        return Doc::worldBounds(ed->doc(), boxes.value(at)).width();
+    };
+    const QPointF leftWas = centreOf(0);
+    const QPointF rightWas = centreOf(1);
+    // The boxes are drawn 120 × 90, so a turn or a lean shows up as a different
+    // axis-aligned width. Recorded rather than written down, since the fixture
+    // above is the only thing that says what it is.
+    const qreal leftWidthWas = widthOf(0);
+    // Neither box sits on the selection's shared centre, so a whole-selection
+    // rotate has to move both of them. That is what makes "they did not move"
+    // a measurement rather than a tautology.
+    const QPointF shared = Doc::worldBounds(ed->doc(), ed->selection()).center();
+    QVERIFY(QLineF(shared, leftWas).length() > 10 && QLineF(shared, rightWas).length() > 10);
+
+    // The rotation grip, dragged a good way round the frame.
+    const Handles::Frame frame = Handles::frameFor(ed->doc(), ed->selection());
+    const QPointF grip = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::Rotate);
+    drag(canvas, grip, Handles::screenPos(frame, canvas->viewport(), Handles::Kind::E));
+    qApp->processEvents();
+
+    QVERIFY2(QLineF(leftWas, centreOf(0)).length() < 0.01
+                     && QLineF(rightWas, centreOf(1)).length() < 0.01,
+             "a smart rotate should have turned each box where it stood");
+    // Turned, and not merely left alone — a drag that did nothing would pass
+    // the "did not move" check above on its own.
+    QVERIFY2(qAbs(widthOf(0) - leftWidthWas) > 1,
+             qPrintable(QStringLiteral("the boxes should actually have rotated; width is "
+                                       "still %1")
+                                .arg(widthOf(0))));
+
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // And the contrast, with the mode off: the shared centre moves them both.
+    smart->setChecked(false);
+    qApp->processEvents();
+    const Handles::Frame again = Handles::frameFor(ed->doc(), ed->selection());
+    const QPointF grip2 = Handles::screenPos(again, canvas->viewport(), Handles::Kind::Rotate);
+    drag(canvas, grip2, Handles::screenPos(again, canvas->viewport(), Handles::Kind::E));
+    qApp->processEvents();
+    QVERIFY2(QLineF(leftWas, centreOf(0)).length() > 1.0,
+             "a plain rotate should have swung the boxes round the shared centre");
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    // Shear. There is no shear *drag* in §7.4 — the row and the Transform panel
+    // are the only ways in (the Shear Y field says as much itself) — so this is
+    // the numeric path, which the same toggle governs.
+    smart->setChecked(true);
+    qApp->processEvents();
+    auto *shear = qobject_cast<QDoubleSpinBox *>(
+            m_w->contextToolbar()->control(QStringLiteral("Shear")));
+    QVERIFY2(shear, "§7.2 #7 has no Shear field on the row");
+    const QPointF leftBeforeShear = centreOf(0);
+    const QPointF rightBeforeShear = centreOf(1);
+    shear->setValue(20);
+    qApp->processEvents();
+    QVERIFY2(QLineF(leftBeforeShear, centreOf(0)).length() < 0.01
+                     && QLineF(rightBeforeShear, centreOf(1)).length() < 0.01,
+             "a smart shear should have leaned each box where it stood");
+    QVERIFY2(widthOf(0) > leftWidthWas + 1,
+             qPrintable(QStringLiteral("the boxes should actually have sheared; width is "
+                                       "still %1")
+                                .arg(widthOf(0))));
+    ed->undoStack()->undo();
+    qApp->processEvents();
+
+    smart->setChecked(false);
+    qApp->processEvents();
+    shear->setValue(0);
+    qApp->processEvents();
+    shear->setValue(20);
+    qApp->processEvents();
+    QVERIFY2(QLineF(rightBeforeShear, centreOf(1)).length() > 1.0,
+             "a plain shear should have slid the far box sideways — \"moves objects relative "
+             "to the first item\"");
 }
 
 // §10.3's fifth base line style and §7.26 #8's third, which are the same style

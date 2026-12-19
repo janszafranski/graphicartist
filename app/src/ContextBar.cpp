@@ -152,6 +152,20 @@ void ContextBar::rebuildLayout()
 
 QWidget *ContextBar::control(const QString &label, const QString &member) const
 {
+    // Stops at the first match rather than going through allControls(): this is
+    // the lookup the whole wiring pass is written in, and it runs tens of times
+    // per row rebuild, which happens on every selection change.
+    return match(label, member, true).value(0);
+}
+
+QVector<QWidget *> ContextBar::allControls(const QString &label, const QString &member) const
+{
+    return match(label, member, false);
+}
+
+QVector<QWidget *> ContextBar::match(const QString &label, const QString &member,
+                                     bool firstOnly) const
+{
     const auto matches = [&](const QWidget *w) {
         if (w->property("specLabel").toString().compare(label, Qt::CaseInsensitive) != 0)
             return false;
@@ -161,23 +175,31 @@ QWidget *ContextBar::control(const QString &label, const QString &member) const
         return m.startsWith(member, Qt::CaseInsensitive);
     };
 
+    QVector<QWidget *> out;
     for (const Item &it : m_items) {
         if (!it.w)
             continue;
         // Children first: the container carries the same label, and the caller
-        // wants the thing that can be clicked.
+        // wants the thing that can be clicked. One per item, because within a
+        // single control the innermost match is *the* widget — the duplication
+        // this answers is between items.
+        QWidget *found = nullptr;
         for (QWidget *kid : it.w->findChildren<QWidget *>()) {
             if (matches(kid)) {
-                m_claimed.insert(kid->property("specLabel").toString());
-                return kid;
+                found = kid;
+                break;
             }
         }
-        if (member.isEmpty() && matches(it.w)) {
-            m_claimed.insert(it.w->property("specLabel").toString());
-            return it.w;
-        }
+        if (!found && member.isEmpty() && matches(it.w))
+            found = it.w;
+        if (!found)
+            continue;
+        m_claimed.insert(found->property("specLabel").toString());
+        out.push_back(found);
+        if (firstOnly)
+            return out;
     }
-    return nullptr;
+    return out;
 }
 
 QAction *ContextBar::action(const QString &label, const QString &member) const

@@ -22,6 +22,7 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QMimeData>
 #include <QHash>
 #include <QKeyEvent>
@@ -800,9 +801,7 @@ void CanvasView::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::Antialiasing, false);
     paintGuides(&p);                                    // 6
 
-    const Handles::Frame frame = m_drag == Drag::Scale || m_drag == Drag::Rotate
-            ? m_frame
-            : Handles::frameFor(m_editor->doc(), m_editor->selection());
+    const Handles::Frame frame = selectionFrame();
     if (m_mode == Mode::NodeEdit)
         paintNodePoints(&p);
     else
@@ -1974,6 +1973,11 @@ void CanvasView::paintToolOverlay(QPainter *p)
 
 void CanvasView::mousePressEvent(QMouseEvent *e)
 {
+    // "Holding Alt *before* a normal resize": the press is where that is read,
+    // because a modifier held since before the canvas had the keyboard never
+    // produced a key event here at all.
+    setAltHeld(e->modifiers() & Qt::AltModifier);
+
     // JAN-485: another button goes down while the right one is still held.
     // JAN-417's arm below answers `Qt::RightButton` only, so without this the
     // candidate pan stays armed underneath somebody else's gesture: the
@@ -2463,6 +2467,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         m_frame = Handles::frameFor(m_editor->doc(), m_editor->selection());
         if (m_frame.valid) {
             m_drag = Drag::Rotate;
+            latchSmartDrag(e->modifiers());
             m_editor->beginGesture(QStringLiteral("Rotate"));
         }
         return;
@@ -2502,6 +2507,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         m_frame = frame;
         m_handle = handle;
         m_drag = handle == Handles::Kind::Rotate ? Drag::Rotate : Drag::Scale;
+        latchSmartDrag(e->modifiers());
         m_editor->beginGesture(handle == Handles::Kind::Rotate ? QStringLiteral("Rotate")
                                                                : QStringLiteral("Resize"));
         return;
@@ -2857,6 +2863,37 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
             sy = sy < 0 ? -s : s;
         }
 
+        // §7.2 #8's Smart Sizing: the drag yields the same sx/sy, but each
+        // object takes it about its own copy of the pivot corner instead of the
+        // selection's one pivot. That is what holds the layout — the objects'
+        // pivot corners do not move at all, so the distances between them are
+        // the distances they were, and only the objects change size (guide
+        // p. 68's flow chart). Ctrl moves that fixed point to each object's own
+        // centre, so they grow both ways instead of down-right.
+        //
+        // The frame is identity for a multiple selection (Handles::frameFor),
+        // which is the only selection where this differs from the branch below,
+        // so the per-object matrix needs no re-framing.
+        //
+        // Both flags were latched at the press — see latchSmartDrag().
+        if (m_smartDrag && !m_frame.single) {
+            const Handles::Kind corner = Handles::opposite(m_handle);
+            const bool centres = m_smartAboutCentres;
+            m_editor->transformSelectionEach([sx, sy, centres, corner](const QRectF &box) {
+                const QPointF fixed = centres ? box.center() : Handles::pointOn(box, corner);
+                return Geom::about(Geom::scale(sx, sy), fixed);
+            });
+            hint(centres ? QStringLiteral("Smart Sizing — %1% × %2%, each object about its own "
+                                          "centre")
+                                .arg(sx * 100, 0, 'f', 0)
+                                .arg(sy * 100, 0, 'f', 0)
+                      : QStringLiteral("Smart Sizing — %1% × %2%, relative positions held; "
+                                       "Ctrl scales about each centre")
+                                .arg(sx * 100, 0, 'f', 0)
+                                .arg(sy * 100, 0, 'f', 0));
+            return;
+        }
+
         // One world transform against the drag baseline: the result depends
         // only on where the pointer is now, so there is no accumulated drift.
         const QTransform local = Geom::about(Geom::scale(sx, sy), pivot);
@@ -2872,6 +2909,19 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         qreal deg = qRadiansToDegrees(a1 - a0);
         if (shift)
             deg = std::round(deg / 15.0) * 15.0;
+        // §7.4 #9, word for word: a regular rotate turns the selection about
+        // the one shared centre below, and a smart one turns each object about
+        // its own. m_smartAboutCentres is deliberately not consulted — the
+        // caption scopes Ctrl to resizing, and on this tool §7.4 #10 already
+        // spends it on Copy on transform.
+        if (m_smartDrag && !m_frame.single) {
+            m_editor->transformSelectionEach([deg](const QRectF &box) {
+                return Geom::about(Geom::rotate(deg), box.center());
+            });
+            hint(QStringLiteral("Smart Sizing — %1°, each object about its own centre")
+                         .arg(deg, 0, 'f', 1));
+            return;
+        }
         m_editor->transformSelection(Geom::about(Geom::rotate(deg), centre));
         hint(QStringLiteral("Rotate — %1°").arg(deg, 0, 'f', 1));
         return;
@@ -3030,6 +3080,12 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
 
 void CanvasView::mouseReleaseEvent(QMouseEvent *e)
 {
+    // The other end of the press's resync. A release carries the live modifier
+    // state, so this is a free correction once per gesture for an Alt that went
+    // down or came up while the keyboard was somewhere else and no key event
+    // reached this widget at all.
+    setAltHeld(e->modifiers() & Qt::AltModifier);
+
     const QPointF pos = e->position();
 
     // JAN-417: the right button comes up and the candidate is settled. A pan
@@ -3698,6 +3754,14 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
 
     const qreal step = (e->modifiers() & Qt::ShiftModifier) ? 10 : 1;
     switch (e->key()) {
+    case Qt::Key_Alt:
+        // §7.2 #8's "holding Alt before a normal resize", and the half of it
+        // that needs a key handler: the bounding box has to say the mode is on
+        // *before* the drag, and until the pointer moves there is no mouse
+        // event to read the modifier out of. Not consumed — Alt still opens the
+        // menu bar and still suspends snapping (§12.3).
+        setAltHeld(true);
+        break;
     case Qt::Key_Space:
         m_spaceDown = true;
         setCursor(Qt::OpenHandCursor);
@@ -3787,12 +3851,20 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
 
 void CanvasView::keyReleaseEvent(QKeyEvent *e)
 {
+    if (e->key() == Qt::Key_Alt)
+        setAltHeld(false);
     if (e->key() == Qt::Key_Space) {
         m_spaceDown = false;
         setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::ArrowCursor);
         return;
     }
     QWidget::keyReleaseEvent(e);
+}
+
+void CanvasView::focusOutEvent(QFocusEvent *e)
+{
+    setAltHeld(false);
+    QWidget::focusOutEvent(e);
 }
 
 void CanvasView::leaveEvent(QEvent *e)
@@ -4131,6 +4203,59 @@ void CanvasView::setShowConnectionPoints(bool on)
         return;
     m_showPorts = on;
     update();
+}
+
+// ---------------------------------------------------------- smart sizing ---
+
+void CanvasView::setSmartSizing(bool on)
+{
+    if (m_smartSizing == on)
+        return;
+    m_smartSizing = on;
+    update(); // the frame says whether it is on, so it has to be redrawn
+}
+
+void CanvasView::latchSmartDrag(Qt::KeyboardModifiers mods)
+{
+    // "Enabled from the context toolbar, or by holding Alt **before** a normal
+    // resize" — the guide's own word, and the reason both of these are decided
+    // here and then left alone for the rest of the gesture rather than re-read
+    // per move event the way §12.3's Alt is. A resize that changed what it
+    // meant halfway through would also have to decide what to do with the half
+    // it had already applied; the baseline the drag re-bases from every frame
+    // is the press, so the mode belongs to the press too.
+    setAltHeld(mods & Qt::AltModifier);
+    m_smartDrag = smartSizingActive();
+    // "Ctrl while smart sizing scales each object about its own centre, and
+    // this modifier applies to resizing only, not to rotating or shearing" —
+    // so it is latched here, where resizing and rotating still share a press,
+    // and consulted only by Drag::Scale.
+    m_smartAboutCentres = mods & Qt::ControlModifier;
+}
+
+void CanvasView::setAltHeld(bool held)
+{
+    if (m_altHeld == held)
+        return;
+    const bool wasSmart = selectionFrame().smart;
+    m_altHeld = held;
+    if (selectionFrame().smart != wasSmart)
+        update();
+}
+
+Handles::Frame CanvasView::selectionFrame() const
+{
+    // During a scale or a rotate it is the frame the press captured, not a
+    // recomputed one: the drag scales that frame's own box, so re-deriving it
+    // here would chase the result the drag has already applied.
+    Handles::Frame f = m_drag == Drag::Scale || m_drag == Drag::Rotate
+            ? m_frame
+            : Handles::frameFor(m_editor->doc(), m_editor->selection());
+    // Only ever drawn for a multiple selection, because that is the only
+    // selection the mode does anything to — one object's own box *is* the
+    // frame, so a dashed box would promise a difference there is none of.
+    f.smart = f.valid && !f.single && smartSizingActive();
+    return f;
 }
 
 namespace {

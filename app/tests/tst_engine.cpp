@@ -14813,8 +14813,30 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
              e.transformSelection(Geom::scale(1.5, 1.5));
              e.endGesture();
          }},
+        // Smart Sizing's two (UI-SPEC §7.2 #8). They are the per-object spread
+        // of the two above and inherit their undo behaviour by being the same
+        // code — transformSelection is literally a call into the first of them
+        // — but the census is a list of what the *API* offers, and an entry
+        // that is only there by inheritance is still an entry somebody has to
+        // be able to find.
+        {"transformSelectionEach", Undoable,
+         [](Editor &e) {
+             e.beginGesture(QStringLiteral("Resize"));
+             e.transformSelectionEach([](const QRectF &box) {
+                 return Geom::about(Geom::scale(1.5, 1.5), box.topLeft());
+             });
+             e.endGesture();
+         }},
         {"nudgeSelection", Undoable,
          [](Editor &e) { e.nudgeSelection(Geom::translate(0, 4), QStringLiteral("Nudge")); }},
+        {"nudgeSelectionEach", Undoable,
+         [](Editor &e) {
+             e.nudgeSelectionEach(
+                     [](const QRectF &box) {
+                         return Geom::about(Geom::rotate(20), box.center());
+                     },
+                     QStringLiteral("Rotate"));
+         }},
         {"editNode", Undoable,
          [&](Editor &e) {
              e.editNode(b.rectId, QStringLiteral("Round"), QString(), [](Node &n) { n.rx = 9; });

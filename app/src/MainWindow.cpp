@@ -4704,6 +4704,20 @@ void MainWindow::chooseLineColour()
     setHint(tr("Line — %1").arg(c.name()));
 }
 
+void MainWindow::syncSmartSizing()
+{
+    if (!m_contextToolbar || !m_canvas)
+        return;
+    const bool on = m_canvas->smartSizing();
+    const bool was = m_syncingRow;
+    m_syncingRow = true;
+    for (QWidget *w : m_contextToolbar->allControls(QStringLiteral("Smart Sizing"))) {
+        if (auto *tgl = qobject_cast<QAbstractButton *>(w))
+            tgl->setChecked(on);
+    }
+    m_syncingRow = was;
+}
+
 void MainWindow::wirePointerGeometry()
 {
     // The row has no anchor pad, so these edit against the top-left — which is
@@ -4733,28 +4747,38 @@ void MainWindow::wirePointerGeometry()
         });
     };
 
+    // §7.2 #8 is on the same row as these fields, so it governs them too: W, H,
+    // Rotation and Shear are the typed way to do what the handles and the grip
+    // do by hand, and a toggle that changed only the drag would be a toggle
+    // that means two things. Read per edit rather than captured, because the
+    // toggle and the fields are both live on the row at once.
+    const auto spread = [this] {
+        return m_canvas && m_canvas->smartSizing() ? Editor::Spread::Each
+                                                   : Editor::Spread::Whole;
+    };
+
     const auto place = [this, box, length] {
         const Editor::Placement now = m_editor->placement(Editor::Anchor::TopLeft);
         m_editor->setPlacementPos(QPointF(length(box("X"), now.pos.x()),
                                           length(box("Y"), now.pos.y())),
                                   Editor::Anchor::TopLeft);
     };
-    const auto resize = [this, box, length] {
+    const auto resize = [this, box, length, spread] {
         const Editor::Placement now = m_editor->placement(Editor::Anchor::TopLeft);
         m_editor->setPlacementSize(length(box("W"), now.w), length(box("H"), now.h),
-                                   Editor::Anchor::TopLeft, true);
+                                   Editor::Anchor::TopLeft, true, true, spread());
     };
     onEdit("X", box("X"), place);
     onEdit("Y", box("Y"), place);
     onEdit("W", box("W"), resize);
     onEdit("H", box("H"), resize);
-    onEdit("Rotation", box("Rotation"), [this, box] {
+    onEdit("Rotation", box("Rotation"), [this, box, spread] {
         if (auto *b = box("Rotation"))
-            m_editor->setPlacementRotation(b->value(), Editor::Anchor::TopLeft);
+            m_editor->setPlacementRotation(b->value(), Editor::Anchor::TopLeft, spread());
     });
-    onEdit("Shear", box("Shear"), [this, box] {
+    onEdit("Shear", box("Shear"), [this, box, spread] {
         if (auto *b = box("Shear"))
-            m_editor->setPlacementSkew(b->value(), Editor::Anchor::TopLeft);
+            m_editor->setPlacementSkew(b->value(), Editor::Anchor::TopLeft, spread());
     });
     syncPointerGeometry();
 }
@@ -5650,6 +5674,31 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                 run(c);
         });
     };
+
+    // --- Smart Sizing, wherever a row declares it (§7.2 #8, §7.4 #9, §8) ---
+    //
+    // Three declarations, one mode: §7.2's row has it in zone A, §7.4's row has
+    // it in zone A, and §8's Multiple selection overlay appends a third copy on
+    // top of whichever of those is showing. allControls() rather than control()
+    // for exactly that reason — two toggles for one piece of state have to move
+    // together or the row contradicts itself.
+    for (QWidget *w : bar->allControls(QStringLiteral("Smart Sizing"))) {
+        auto *tgl = qobject_cast<QAbstractButton *>(w);
+        if (!tgl)
+            continue;
+        tgl->setChecked(canvas->smartSizing());
+        connect(tgl, &QAbstractButton::toggled, this, [this, canvas](bool on) {
+            if (m_syncingRow)
+                return;
+            canvas->setSmartSizing(on);
+            syncSmartSizing();
+            setHint(on ? tr("Smart Sizing on — resize, rotate or shear several objects and "
+                            "they keep their positions relative to one another; Alt toggles "
+                            "it for one gesture, Ctrl scales each about its own centre")
+                       : tr("Smart Sizing off — a resize scales the whole selection, spacing "
+                            "and all"));
+        });
+    }
 
     // --- appearance, wherever a row declares it ---
 

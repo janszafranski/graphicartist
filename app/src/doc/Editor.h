@@ -159,10 +159,34 @@ public:
     void deleteSelection();
     void duplicateSelection();
 
+    /** UI-SPEC §7.2 #8 and §7.4 #9's Smart Sizing: how one transform is spread
+     *  over a multiple selection.
+     *
+     *  `Whole` builds one world matrix and gives it to every object, so their
+     *  positions scale along with their sizes — which is what resizing,
+     *  rotating or shearing a selection normally does. `Each` rebuilds the
+     *  matrix per object about that object's *own* box, so each one changes
+     *  size on the spot and the gaps between them do not grow. That is the
+     *  whole point of the feature: a flow chart can be made bigger without
+     *  being re-laid out (guide p. 68).
+     *
+     *  One object selected makes the two identical — its own box *is* the
+     *  selection frame — which is why nothing has to check the count. */
+    enum class Spread { Whole, Each };
+
     /** Pointer-down: remember the selection's transforms, so a drag applies its
      *  *total* transform to a baseline every frame instead of accumulating. */
     void beginGesture(const QString &what);
     void transformSelection(const QTransform &world);
+
+    /** `transformSelection` with Spread::Each. @a world is called once per
+     *  object in the gesture with that object's axis-aligned world box *as it
+     *  stood at `beginGesture()`* — baselined for the same reason the
+     *  transforms are, so a drag depends only on where the pointer is now and
+     *  not on how it got there. Handing back one matrix for every box is
+     *  exactly `transformSelection`, and that is how it is implemented. */
+    void transformSelectionEach(const std::function<QTransform(const QRectF &box)> &world);
+
     void endGesture();
 
     /** A one-shot world transform on the selection, its own undo entry — or
@@ -170,6 +194,11 @@ public:
      *  pass over the nodes to be complete. */
     void nudgeSelection(const QTransform &world, const QString &what,
                         const QString &mergeKey = QString());
+
+    /** `nudgeSelection` with Spread::Each — what the numeric rows reach for
+     *  when Smart Sizing is on, since they have no gesture to baseline. */
+    void nudgeSelectionEach(const std::function<QTransform(const QRectF &box)> &world,
+                            const QString &what, const QString &mergeKey = QString());
 
     /** Edit one node's own geometry. The node tool is the one place that is
      *  allowed to touch geometry rather than the transform: moving a point of a
@@ -889,14 +918,21 @@ public:
     /** @a scaleEffects is §E's "scale effects" option. Off divides the effect
      *  stack's length parameters back out, because the renderer scales them
      *  with the object by default. */
+    /** @a spread is §7.2 #8's Smart Sizing: Each scales every object about its
+     *  own @a anchor point rather than the selection's, so the objects grow
+     *  where they stand. */
     void setPlacementSize(qreal w, qreal h, Anchor anchor, bool scaleLineWeights,
-                          bool scaleEffects = true);
+                          bool scaleEffects = true, Spread spread = Spread::Whole);
 
-    /** Rotate to an absolute angle about @a anchor. */
-    void setPlacementRotation(qreal degrees, Anchor anchor);
+    /** Rotate to an absolute angle about @a anchor. @a spread Each turns each
+     *  object about its own centre — §7.4 #9's wording exactly, and the reason
+     *  the anchor is not consulted there. */
+    void setPlacementRotation(qreal degrees, Anchor anchor, Spread spread = Spread::Whole);
 
-    /** Shear to an absolute x-shear about @a anchor. */
-    void setPlacementSkew(qreal degrees, Anchor anchor);
+    /** Shear to an absolute x-shear about @a anchor. @a spread Each shears each
+     *  object about its own centre and leaves the others where they are, where
+     *  Whole moves them relative to the first item. */
+    void setPlacementSkew(qreal degrees, Anchor anchor, Spread spread = Spread::Whole);
 
     void copySelection();
     void cutSelection();
@@ -1188,10 +1224,25 @@ private:
      *  edit, so Grow frame cannot be left half-applied. */
     static void reflowText(Doc::Document &d, int id);
 
+    /** Spread::Each over one object, downgraded to Whole.
+     *
+     *  The two are *meant* to agree there — Smart Sizing is about what happens
+     *  between objects — and for a straight box they do. For a rotated one they
+     *  would not: Each works off the axis-aligned world box and Whole off the
+     *  oriented one, so "resize about the top-left" would pick a different
+     *  top-left under a mode that is supposed to make no difference. Settled
+     *  here, once, rather than in each of the three setters. */
+    Spread spreadFor(Spread wanted) const;
+
     State m_state;
     QUndoStack m_undo;
     QString m_path;
     QHash<int, QTransform> m_baseline;
+    /** The same objects' world boxes at pointer-down, for Spread::Each. Taken
+     *  here rather than read live because a Smart Sizing drag scales each box
+     *  it was handed: reading the box back out of a document this drag has
+     *  already scaled once would compound the factor every move event. */
+    QHash<int, QRectF> m_baselineBox;
     QString m_gestureKey;
     QString m_gestureName;
     int m_gestureSeq = 0;

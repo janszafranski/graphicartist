@@ -23,9 +23,21 @@ struct Frame
     QTransform world; // frame-local → document
     QRectF box;       // the frame's own box in frame-local space
     QVector<int> ids;
+    /** UI-SPEC §7.2 #8's Smart Sizing is on for this frame, which paint() draws
+     *  differently — the guide's "the bounding box changes appearance to
+     *  signify it is active". Not set by frameFor(): whether the mode is on is
+     *  the canvas's business and not the document's, so the canvas stamps it on
+     *  the frame it is about to paint. */
+    bool smart = false;
 
     QPointF localFor(Kind k) const;
 };
+
+/** Where on @a box a handle of this kind sits. `Frame::localFor` is this
+ *  applied to the frame's own box; Smart Sizing applies it to each object's
+ *  own box, which is how "every object keeps its own copy of the pivot corner"
+ *  becomes arithmetic rather than a special case. */
+QPointF pointOn(const QRectF &box, Kind k);
 
 /** One object → its own box through its transform. Several → the axis-aligned
  *  union box, with each member additionally outlined when painted. */
