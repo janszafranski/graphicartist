@@ -878,7 +878,9 @@ void Panels::rebuildBrushGallery()
         shown = hits;
     }
     if (auto *grid = qobject_cast<BrushGrid *>(control(panel, QStringLiteral("Gallery")))) {
-        grid->setBrushes(shown);
+        // The document goes in with them so a brush you made shows its own
+        // pixels in its cell rather than the no-pixels fallback (§30.12).
+        grid->setBrushes(shown, &m_editor->doc());
         grid->select(m_canvas->brushName());
     }
 }
@@ -1752,10 +1754,16 @@ void Panels::wire(const QString &panel, QWidget *body)
                 // panel's click is the aimless version of.
                 m_canvas->setBrush(b.name);
                 const QString brush = b.name;
+                // §30.12's `BrushDef::repeat` arrives with it, as a *default*:
+                // a brush made as a tiling one should tile the moment it is
+                // used instead of arriving stretched until the context bar's
+                // Repeat drop-down is found. The stroke still owns the value.
+                const Doc::BrushRepeat repeat = b.repeat;
                 if (!ed->selection().isEmpty()) {
                     ed->mutateStroke(tr("Brush \"%1\"").arg(brush), QString(),
-                                     [brush](Stroke &s) {
+                                     [brush, repeat](Stroke &s) {
                                          s.brush = brush;
+                                         s.brushRepeat = repeat;
                                          s.dash.clear();
                                          s.doubleGap = 0;
                                          if (s.paint.kind == Paint::None)
@@ -1769,9 +1777,66 @@ void Panels::wire(const QString &panel, QWidget *body)
                 }
                 Stroke s = m_canvas->strokeStyle();
                 s.brush = brush;
+                s.brushRepeat = repeat;
                 m_canvas->setStrokeStyle(s);
                 rebuildBrushGallery();
             });
+            // g. 56's double-click: the way into §30.12's editor for a brush
+            // that already exists.
+            connect(grid, &BrushGrid::brushEditRequested, this, [this](const Doc::BrushDef &b) {
+                if (onEditBrush)
+                    onEditBrush(b, b.category == QLatin1String("Spray"));
+            });
+            // And g. 56's right-click, which is where the two Add commands are.
+            // Edit… is here too rather than only on the double-click, because a
+            // command you can only reach by a gesture is a command half the
+            // people using it will never find.
+            connect(grid, &BrushGrid::customContextMenuRequested, this,
+                    [this, ed, grid](const QPoint &at) {
+                        // `popup`, not `exec`: an `exec` here is a nested event
+                        // loop, and under the offscreen platform there is
+                        // nobody to dismiss one — the trap
+                        // tools/check-dialog-seams.mjs exists for. The actions
+                        // carry what they do instead, which is also the idiom
+                        // the Palette and Styles menus in this file use.
+                        auto *menu = new QMenu(grid);
+                        menu->setAttribute(Qt::WA_DeleteOnClose);
+                        connect(menu->addAction(tr("Add Stroke Brush…")), &QAction::triggered,
+                                this, [this] {
+                                    if (onEditBrush)
+                                        onEditBrush(Doc::BrushDef(), false);
+                                });
+                        connect(menu->addAction(tr("Add Spray…")), &QAction::triggered, this,
+                                [this] {
+                                    if (onEditBrush)
+                                        onEditBrush(Doc::BrushDef(), true);
+                                });
+                        const Doc::BrushDef *under = nullptr;
+                        if (QListWidgetItem *item = grid->itemAt(at))
+                            under = grid->brushAt(grid->row(item));
+                        if (under) {
+                            const Doc::BrushDef one = *under;
+                            menu->addSeparator();
+                            connect(menu->addAction(tr("Edit \"%1\"…").arg(one.name)),
+                                    &QAction::triggered, this, [this, one] {
+                                        if (onEditBrush)
+                                            onEditBrush(one,
+                                                        one.category == QLatin1String("Spray"));
+                                    });
+                            QAction *remove =
+                                    menu->addAction(tr("Delete \"%1\"").arg(one.name));
+                            // Only your own can go, which is the same rule the
+                            // Delete button states out loud (§30.8).
+                            remove->setEnabled(Brushes::byName(ed->doc().brushes, one.name)
+                                               != nullptr);
+                            connect(remove, &QAction::triggered, this, [this, ed, one] {
+                                ed->deleteBrush(one.name);
+                                hint(tr("Deleted \"%1\"").arg(one.name));
+                                rebuildBrushGallery();
+                            });
+                        }
+                        menu->popup(grid->mapToGlobal(at));
+                    });
         }
         if (auto *box = combo("Category")) {
             claim(panel, QStringLiteral("Category"));
@@ -1792,9 +1857,12 @@ void Panels::wire(const QString &panel, QWidget *body)
             });
         }
         // Add copies the brush in hand into My Brushes with a fresh seed, so
-        // the same scatter brush used twice does not scatter identically —
-        // which is the only honest thing a one-button Add can mean without a
-        // brush editor behind it (FORMATS §30.8).
+        // the same scatter brush used twice does not scatter identically
+        // (FORMATS §30.8). It kept that meaning when §30.12 put an editor
+        // behind the panel, and deliberately: "duplicate this one" is the thing
+        // you want most often and the thing a *button* can say, where "make a
+        // brush" needs an image, two dividers and five numbers and belongs in
+        // the dialog the gallery's right-click and double-click open.
         onPick("Add / Delete", "Add", [this, ed] {
             const Doc::BrushDef *b = Brushes::resolve(m_canvas->brushName(), &ed->doc());
             if (!b)
@@ -3217,6 +3285,18 @@ void Panels::sync()
     // holds. Cheap to ask: the grid keeps its thumbnails when the list has not
     // moved, and a scene walk per cell is exactly what that guard is for.
     rebuildDesignGallery();
+
+    // My Brushes is the document's too, for the same reason, and it was missing
+    // from here — every other caller of `rebuildBrushGallery` is a *control* on
+    // the Brushes panel, so the gallery only ever refreshed when you touched
+    // that panel yourself. The panel's own Add got away with it by calling the
+    // rebuild by hand; §30.12's editor did not, and the symptom was the
+    // sharpest kind there is: the brush went into the document, and the gallery
+    // being looked at did not show it — but *only* when the category already was
+    // My Brushes, so switching away and back appeared to "fix" it. Costs one
+    // list comparison per sync, which is what `setBrushes`' unchanged-list guard
+    // is there for.
+    rebuildBrushGallery();
 
     // ------------------------------------------------------- animation (§I) ---
 

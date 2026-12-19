@@ -1191,6 +1191,71 @@ struct BrushDef
      *  vector exporters and the gallery cell each ask once. */
     bool isPhoto() const { return !photo.name.isEmpty() || !photo.asset.isEmpty(); }
 
+    // ------------------------------------------- §30.12's brush editor ---
+    //
+    // The eight fields below are what a brush you *made* has and a built-in
+    // leaves at its default, so a document written before §30.12 reads back
+    // byte-identical. All eight are the editor's (FORMATS §30.12).
+
+    /** How much of the source image is transparent margin, as a fraction of
+     *  its width, trimmed off each end before it is mapped along the stroke.
+     *
+     *  A crop and not a resize: the pixels stay in the asset store exactly as
+     *  they were exported, so trimming is re-editable and costs no second
+     *  copy of the image. Bounded to 0.45 each, because a brush trimmed down
+     *  to nothing is not a brush. */
+    qreal trimLeft = 0;
+    qreal trimRight = 0;
+
+    /** The two dividing lines of a **three-part** brush, as fractions of the
+     *  *trimmed* width: the head is everything before `headSplit`, the tail
+     *  everything after `tailSplit`, and only the body between them repeats.
+     *
+     *  Fractions of the trimmed width rather than of the source's, so moving
+     *  a trim slider does not silently move the dividers with it. `0` and `1`
+     *  is one piece and the ordinary mapping, which is what every built-in
+     *  has — the one long snake instead of several snakes is this. */
+    qreal headSplit = 0;
+    qreal tailSplit = 1;
+
+    /** A floor under §C's pressure profile, 0–1: at 0.2 a stroke drawn at the
+     *  lightest pressure still lays a fifth of the width rather than nothing.
+     *
+     *  A floor and not a remap, because that is what the control says — the
+     *  rest of the profile is untouched above it. Inert on a stroke with no
+     *  profile, which has no pressure to be insensitive to. */
+    qreal minPressure = 0;
+
+    /** Spray's horizontal jitter: how far along the stroke a stamp may slide
+     *  from its place in the rhythm, ± this × the width.
+     *
+     *  Beside `scatter`, which is the same displacement across the stroke —
+     *  one of the two was always missing, and a spray that could only scatter
+     *  perpendicular laid its specks in visible ranks. */
+    qreal jitterAlong = 0;
+
+    /** The ink's own opacity, 0–1 — Spray's Opacity.
+     *
+     *  **Not** per-stamp alpha: §30.2 rejected that and still does. This is
+     *  one number over the one path, so all four of §30.2's purchases are
+     *  untouched and a 30% spray is still one object in an EPS, an SVG and a
+     *  PDF. It multiplies the stroke's own paint rather than replacing it. */
+    qreal opacity = 1.0;
+
+    /** §7.16 #8's Repeat, as the brush's own answer: the mapping a stroke is
+     *  given when this brush is applied to it.
+     *
+     *  A **default and not a second authority** — `Stroke::brushRepeat` is
+     *  still the only value anything renders from, and the context bar still
+     *  edits it per stroke (§30.10's argument is unchanged). What this buys is
+     *  the thing a brush editor has to have: a brush you made as a tiling one
+     *  arrives tiling, instead of arriving stretched until you find the
+     *  drop-down. */
+    BrushRepeat repeat = BrushRepeat::Stretch;
+
+    /** Whether the dividers actually cut the source into three. */
+    bool isThreePart() const { return headSplit > 0 || tailSplit < 1; }
+
     bool operator==(const BrushDef &o) const;
     bool operator!=(const BrushDef &o) const { return !(*this == o); }
 };

@@ -704,10 +704,41 @@ BrushGrid::BrushGrid(int cell, QWidget *parent)
     setMinimumHeight(m_cell * 2 + 16);
     setWordWrap(false);
 
+    // g. 56's right-click, which the panel fills in: Add Stroke Brush…, Add
+    // Spray… and Edit… are commands about the *gallery*, so they belong on it
+    // rather than on buttons the spec's four controls leave no room for
+    // (FORMATS §30.12).
+    setContextMenuPolicy(Qt::CustomContextMenu);
+
     connect(this, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
         if (const Doc::BrushDef *b = brushAt(row(item)))
             Q_EMIT brushChosen(*b);
     });
+    // The double-click is read in `mouseDoubleClickEvent` below rather than
+    // taken from `itemDoubleClicked`; the override says why.
+}
+
+void BrushGrid::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    // **Not** `itemDoubleClicked`, and this cost a test to find. A double-click
+    // necessarily begins with a single one, that single click applies the
+    // brush, and the panel rebuilds the gallery to show it as selected — which
+    // recreates the items and so invalidates `QAbstractItemView`'s own
+    // `pressedIndex`. That index is exactly what the base class compares before
+    // it will emit a double click, so the signal never arrived for the one
+    // gesture that matters most: a double-click on a brush that was *not*
+    // already the current one. The brush was merely selected and the editor
+    // never opened, which on a second attempt would then work — the worst shape
+    // a bug can take.
+    //
+    // The item under the cursor needs none of that bookkeeping to find.
+    if (const QModelIndex at = indexAt(event->position().toPoint()); at.isValid()) {
+        if (const Doc::BrushDef *b = brushAt(at.row())) {
+            Q_EMIT brushEditRequested(*b);
+            return;
+        }
+    }
+    QListWidget::mouseDoubleClickEvent(event);
 }
 
 const Doc::BrushDef *BrushGrid::brushAt(int index) const
@@ -732,7 +763,7 @@ void BrushGrid::select(const QString &name)
     }
 }
 
-QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr)
+QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr, const Doc::Document *d)
 {
     const qreal ratio = dpr > 0 ? dpr : 1.0;
     QPixmap pm(QSize(cell, cell) * ratio);
@@ -743,11 +774,11 @@ QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr)
     // Painted by the engine rather than filled here, because a photo brush's
     // preview is not a path: a cell that drew only `preview()`'s outline would
     // show all six of them as the same grey ribbon (FORMATS §30.10).
-    Brushes::paintPreview(&p, b, cell, cell, QColor(0x1b, 0x20, 0x26), ratio);
+    Brushes::paintPreview(&p, b, cell, cell, QColor(0x1b, 0x20, 0x26), ratio, d);
     return pm;
 }
 
-void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes)
+void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes, const Doc::Document *d)
 {
     // An unchanged list is left alone: the panels sync on every document
     // change, including every frame of a drag, and every thumbnail here is a
@@ -765,7 +796,7 @@ void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes)
         item->setToolTip(b.category.isEmpty() ? b.name
                                               : QStringLiteral("%1 — %2").arg(b.name, b.category));
         item->setData(Qt::UserRole, b.name);
-        item->setIcon(QIcon(thumbnail(b, m_cell, devicePixelRatioF())));
+        item->setIcon(QIcon(thumbnail(b, m_cell, devicePixelRatioF(), d)));
     }
     if (!was.isEmpty())
         select(was);

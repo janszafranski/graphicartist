@@ -4350,7 +4350,10 @@ differ from the last: thirteen numbers and one of five nib shapes. For
 twenty-six of the thirty-two built-ins there is no image anywhere in it, and
 that is the decision the rest of the section follows from. The six in `Photo`
 are the stated exception and §30.10 is where it lives — read this first, because
-that section is only legible as an exception to this one.
+that section is only legible as an exception to this one. A brush *you* made has
+eight more numbers on top of the thirteen and §30.12 is where those live; every
+built-in leaves all eight at their default, so none of the twenty-six is changed
+by them.
 
 A stamped bitmap is what most brush engines are, and it would have had to be
 resampled for the screen at every zoom, resampled again for a 1200dpi print,
@@ -4436,10 +4439,13 @@ the renderer sees no ink, and the `QPen` beside it draws. That is also what
 `deleteBrush` relies on — the strokes drawn with a deleted brush keep the name,
 so undoing the delete restores every one of them.
 
-A `BrushDef` writes all fifteen of its fields, including the seed, because the
-seed is what the artwork looks like and not a detail of how it was made. A photo
-brush writes a sixteenth, `photo`, and it is the same `bitmapJson` a bitmap fill
-writes — §30.10 is why.
+A `BrushDef` writes all fifteen of its core fields, including the seed, because
+the seed is what the artwork looks like and not a detail of how it was made. A
+photo brush writes a sixteenth, `photo`, and it is the same `bitmapJson` a bitmap
+fill writes — §30.10 is why. A brush that came out of §30.12's editor writes as
+many of eight more as it is actually using, and each only when it is not the
+default: a duplicate of a built-in writes the sixteen and no more, so a document
+made before the editor existed still writes the bytes it wrote then.
 
 ### 30.6 Arrowheads became geometry
 
@@ -4484,17 +4490,29 @@ one brushed one, and no nib makes two of anything. It has its own geometry now �
 §30.11 — and that section is the argument for why it was right to leave it out
 of this one rather than bend a nib into it.
 
-### 30.8 What the Brushes panel's Add can honestly mean
+### 30.8 What the Brushes panel's Add means, beside an editor
 
-There is no brush editor, so Add cannot mean "make a brush". It copies the
-brush in hand into My Brushes **with a fresh seed** — which is the one useful
-thing it can mean without an editor behind it, because two strokes of the same
-scatter brush that scattered identically would look like a copy rather than
-like the same brush used twice.
+Add copies the brush in hand into My Brushes **with a fresh seed**. Two strokes
+of the same scatter brush that scattered identically would look like a copy
+rather than like the same brush used twice, so the fresh seed is the point of it.
+
+This section used to begin "there is no brush editor, so Add cannot mean 'make a
+brush'". There is one now — §30.12 — and Add **kept this meaning anyway**, which
+is worth saying because the obvious move was to repoint the button at the dialog.
+"Duplicate the one in hand" is the thing you want most often and the thing a
+*button* can say; "make a brush" needs an image, two dividers and five numbers,
+and belongs in a dialog. So the panel has both, by two different gestures:
+
+| Gesture | What it does |
+| --- | --- |
+| Add | duplicates the brush in hand into My Brushes, fresh seed |
+| double-click a cell | opens §30.12's editor on that brush |
+| right-click the gallery | Add Stroke Brush… / Add Spray… / Edit… / Delete |
 
 Delete removes one of your own and refuses a built-in by name. The library is
 not the document's to delete from, and a Delete that silently did nothing would
-be worse than one that says why.
+be worse than one that says why. The right-click's Delete is the same call with
+the same refusal, greyed rather than said because a menu item can be greyed.
 
 ### 30.9 Pressure, and what §25.5 still says
 
@@ -4749,6 +4767,105 @@ one off, a **dotted** line under a control labelled Double, and
 `syncConnectorRow` read the style back by guessing from the dash array
 (`dash.value(0) > 2`), so the round trip was self-consistent and still wrong.
 Both halves are gone: the row sets the gap, and the row reads the gap.
+
+### 30.12 The brush editor: eight fields, and where each of them lives
+
+§30.8 admitted for a long time that there was no brush editor. This is it.
+
+Serif shot 1,046 words on this one feature — *Create your own brushes in Serif
+DrawPlus*, the longest DrawPlus tutorial in the index after the X8 Quick Start —
+and the order it demonstrates things in is the order the dialog is laid out in.
+What it shows: export your artwork as a PNG; right-click the Brushes tab ▸ Add
+Stroke Brush or Add Spray; name it and browse to the file; trim the transparent
+margin off each end with two sliders; pick how the body repeats; move two
+dividing lines so the source splits into **head, body and tail** and only the
+body repeats; raise the **minimum pressure sensitivity** so a very light stroke
+is visible instead of nothing; and, for a spray, set spacing, horizontal jitter,
+size jitter, opacity and rotation. `doc/Brushes.h` already noted that the guide
+names almost none of the built-in brushes, so there is no library to copy — but
+an *editor* is behaviour, and `docs/CLEAN-ROOM.md` permits implementing described
+behaviour.
+
+**The brush is still `Doc::BrushDef`, with eight more numbers.** There is no
+second type and no "made brush" flag. A brush you made is a brush: the renderer,
+both vector exporters, the printer, hit-testing and the gallery cell all read it
+through `Brushes::outline()` and `Brushes::tone()` exactly as they read a
+built-in, and none of them was edited to know an editor exists.
+
+| Field | What it is |
+| --- | --- |
+| `trimLeft`, `trimRight` | fractions of the source width cropped off each end, ≤ 0.45 each |
+| `headSplit`, `tailSplit` | the two dividers, as fractions of what the trims left |
+| `minPressure` | a floor under §C's pressure profile, 0–1 |
+| `jitterAlong` | `scatter`'s displacement taken *along* the stroke |
+| `opacity` | one opacity over the whole ink |
+| `repeat` | the §7.16 #8 mapping a stroke is **given** when the brush is applied |
+
+Each of those is a decision, and these are the five worth reading.
+
+**The trim is a crop, not a resized copy.** The pixels stay in `assets` exactly
+as they were exported and `tone()` samples a narrower source rectangle, so the
+trim is re-editable and there is never a second encoding of the same artwork in
+the document. §13.13's content-addressed store is what makes that free.
+
+**Three parts are the brush's; stretch-versus-tile is the stroke's.** §30.10 put
+`BrushRepeat` on `Stroke` and argued it there: how long the stroke is decides how
+the photo falls along it. That argument is unchanged, so the dividers — which cut
+the *source image* and have nothing to do with the stroke's length — went on the
+brush, and the mapping stayed on the stroke. `tone()` builds an explicit list of
+**runs**, each a stretch of the stroke and the source columns it shows: the head
+once, the body per `Stroke::brushRepeat`, the tail once. One list, because "where
+is the next join" now has three answers and one list is easier to be right about
+than three cases in a condition.
+
+`BrushDef::repeat` is the one place that looks like a duplicate and is not. It is
+a **default**: the Brushes panel writes it into `Stroke::brushRepeat` when the
+brush is applied, the same way the Brush tool opens on `Brushes::defaultName()`.
+Nothing renders from it. Without it a brush you made as a tiling one arrives
+stretched until you find the context bar's drop-down, which is a worse answer
+than one extra field.
+
+**Minimum pressure is a floor, not a remap.** `outline()` already multiplied the
+stamp width by `profile(t)`; it now multiplies by `max(minPressure, profile(t))`.
+A floor is literally what the control says, and the rest of the curve is
+untouched — the far end of a Taper Both stroke is the same width it was. It is
+inert on a stroke with no profile, which has no pressure to be insensitive to.
+
+**Opacity is one number over the one path.** §30.2 rejected per-stamp alpha and
+still does: the ink is a single filled outline and that is what buys one object
+in an EPS, an SVG and a PDF, a `contains()` for hit-testing, and a gradient that
+ramps across the whole stroke. A whole-brush opacity costs none of those.
+`Brushes::inkOpacity()` is the one reader, and there are three call sites —
+`Scene` (so the canvas, the printer and the PDF), the SVG writer (which multiplies
+it into `fill-opacity`, so the file still says it in one attribute) and the EPS
+writer (which **says it was dropped**, because PostScript has no alpha at all —
+the same note a transparent fill already gets). This is not §7.16 #5's Opacity:
+that is the *tool's*, written once into `Stroke::paint.alpha` at the moment a
+stroke is committed, where this is the brush's and applies to every stroke drawn
+with it.
+
+**`jitterAlong` is in `reach()`.** A stamp slid forward off the last point of the
+spine is ink outside the spine's bounding box; bounds that said otherwise would
+clip it, and with culling on would drop it at the edge of a repaint — §30.4's
+argument, one more field. It draws from hash channel 5, so every other jitter's
+stream, and therefore every brush drawn before this section, is bit-identical
+(§30.3).
+
+**The file writes a field only when it is not the default.** A duplicate of a
+built-in — which is still what the panel's Add makes — therefore writes exactly
+the bytes it wrote before this section existed, and a reader bounds every one of
+the eight on the way in rather than trusting it. An unknown `repeat` reads as
+Stretch, the same answer §4 gives an unknown nib: the file opens.
+
+**Two things are deliberately not in.** There is **no category control**: a brush
+the document carries *is* in My Brushes — `Brushes::available()` says so by
+overwriting the field, and §10.3's eight categories are the spec's eight — so a
+free-text category would be a box the gallery has nowhere to show. g. 56's
+right-click also makes a new category; that needs a category list in the document
+and is a card of its own. And there is **one dialog, not Serif's two**: Add
+Stroke Brush… and Add Spray… open the same `BrushDialog` with different starting
+sliders, because both of them edit the same `BrushDef` and a second dialog would
+have been a second place for the same eleven controls to drift.
 
 ---
 

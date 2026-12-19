@@ -295,6 +295,13 @@ struct Writer
         if (n.stroke.paint.isGradient())
             say(QStringLiteral("a gradient brush stroke was written as its first colour: "
                                "PostScript fills a path with a colour, not a shading"));
+        // §30.12's brush opacity, said rather than approximated. PostScript has
+        // no alpha at all — the same shortfall the fill reports, and the same
+        // answer: one honest note beats a colour lightened towards a paper the
+        // page may not be.
+        if (!qFuzzyCompare(Brushes::inkOpacity(n, doc), 1.0))
+            say(QStringLiteral("a brush stroke's opacity was written opaque: PostScript has "
+                               "no alpha"));
         body += colour(n.stroke.paint.effective()) + pathOps(t.map(local)) + "fill\n";
     }
 

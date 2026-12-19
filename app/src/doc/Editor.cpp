@@ -1808,6 +1808,31 @@ void Editor::addBrush(const BrushDef &def)
     });
 }
 
+void Editor::addBrush(const BrushDef &def, const QImage &pixels)
+{
+    if (def.name.isEmpty())
+        return;
+    if (pixels.isNull()) {
+        addBrush(def);
+        return;
+    }
+    BrushDef made = def;
+    apply(tr("Edit Brush"), QString(), [&](Document &d, QVector<int> &) {
+        // Content-addressed, so a brush made twice from the same export stores
+        // one asset — and so a photograph already on the page used as a brush
+        // is one asset and one decode (§13.13, §30.10).
+        made.photo.asset = Raster::storeImage(&d, pixels);
+        made.photo.pixelSize = pixels.size();
+        for (int i = 0; i < d.brushes.size(); ++i) {
+            if (d.brushes.at(i).name == made.name) {
+                d.brushes[i] = made;
+                return;
+            }
+        }
+        d.brushes.push_back(made);
+    });
+}
+
 void Editor::addProfile(const PressureDef &def)
 {
     if (def.name.isEmpty() || def.samples.size() < 2)

@@ -569,6 +569,8 @@ private slots:
     void everyPhotoBrushCarriesItsOwnPixelsAndTheInkIsStillOnePath();
     void aPhotoBrushRendersAtAnyZoomHitTestsAndEachExportSaysWhatItDid();
     void aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned();
+    void aBrushYouMadeRoundTripsEveryFieldTheEditorWrites();
+    void theEditorsControlsEachChangeExactlyOneThing();
 
     // --------------------------------------------- pressure profiles (§C) ---
     void everyProfileRunsItsOwnShapeAlongTheStroke();
@@ -10769,6 +10771,282 @@ void EngineTest::aPhotoBrushStrokeCostsMoreThanAPlainOneAndTheMarginIsPinned()
                                     .arg(photoMs, 0, 'f', 1)
                                     .arg(plainMs, 0, 'f', 1)));
     }
+}
+
+// --------------------------------------------------- the brush editor ---
+//
+// FORMATS §30.12. The two cases below are the two halves of what an editor has
+// to be true about: a brush you *made* survives the file with every field it
+// was made with, and each of the controls that made it changes the one thing
+// its label says and nothing else.
+
+namespace {
+
+/** The artwork a brush is made from, in the shape Serif's tutorial exports: a
+ *  PNG with transparent margin either side and three distinguishable parts.
+ *
+ *  Ink at each end and **nothing in the middle**, which is what makes the three
+ *  parts countable: a slice along the middle of the stroke crosses ink once per
+ *  head and once per tail, so counting the crossings counts the copies. */
+QImage brushArt()
+{
+    QImage art(120, 40, QImage::Format_ARGB32);
+    art.fill(Qt::transparent);
+    QPainter p(&art);
+    p.fillRect(QRect(0, 0, 30, 40), Qt::black);  // the head
+    p.fillRect(QRect(90, 0, 30, 40), Qt::black); // the tail
+    p.end();
+    return art;
+}
+
+/** The other shape the tutorial exports: one block of ink with a **transparent
+ *  margin** a sixth of the source wide either side, which is exactly what the
+ *  trim sliders are for. */
+QImage marginArt()
+{
+    QImage art(120, 40, QImage::Format_ARGB32);
+    art.fill(Qt::transparent);
+    QPainter p(&art);
+    p.fillRect(QRect(20, 0, 80, 40), Qt::black);
+    p.end();
+    return art;
+}
+
+/** @a art as the tone a photo brush stamps — white carrying the artwork's light
+ *  as alpha. Taken the long way round, through a document's asset store, so
+ *  this is the same image the renderer would resolve rather than a second
+ *  encoding of it. */
+QImage toneOf(const QImage &art)
+{
+    Doc::BrushDef b;
+    b.name = QStringLiteral("Art");
+    b.photo.name = QStringLiteral("Art");
+    Editor ed;
+    ed.addBrush(b, art);
+    return Brushes::photoPixels(ed.doc().brushes.first(), &ed.doc());
+}
+
+/** How many times a tone crosses from paper to ink along the middle of the
+ *  stroke — the same proxy for rhythm §30.10's cases use. */
+int toneRuns(const Brushes::Tone &t)
+{
+    if (t.isNull())
+        return 0;
+    const QImage &m = t.mask;
+    const int row = m.height() / 2;
+    int runs = 0;
+    bool was = false;
+    for (int x = 0; x < m.width(); ++x) {
+        const bool ink = qAlpha(m.pixel(x, row)) > 100;
+        if (ink && !was)
+            ++runs;
+        was = ink;
+    }
+    return runs;
+}
+
+} // namespace
+
+void EngineTest::aBrushYouMadeRoundTripsEveryFieldTheEditorWrites()
+{
+    // §30.12. The editor writes eight fields a built-in leaves at its default,
+    // and every one of them is part of what the artwork looks like — so every
+    // one has to survive the file, exactly as the seed does (§30.5).
+    Editor ed;
+    Node n = rect(0, 0, 200, 60);
+    n.stroke.width = 12;
+    n.stroke.brush = QStringLiteral("Snake");
+    const int id = ed.addNode(n, QStringLiteral("Made"));
+
+    BrushDef made;
+    made.name = QStringLiteral("Snake");
+    made.category = QStringLiteral("My Brushes");
+    made.photo.name = QStringLiteral("Snake");
+    made.trimLeft = 0.1;
+    made.trimRight = 0.1;
+    made.headSplit = 0.25;
+    made.tailSplit = 0.75;
+    made.minPressure = 0.2;
+    made.jitterAlong = 0.3;
+    made.opacity = 0.4;
+    made.repeat = BrushRepeat::Repeat;
+    ed.addBrush(made, brushArt());
+
+    // The pixels entered the asset store in the **same** undo entry as the
+    // brush, which is the whole reason `addBrush` has an overload that takes
+    // them: one undo takes the brush and its image away together, so there is
+    // never a brush pointing at an asset that is not there.
+    QCOMPARE(ed.doc().brushes.size(), 1);
+    const QString key = ed.doc().brushes.first().photo.asset;
+    QVERIFY2(!key.isEmpty(), "the editor's image did not enter the asset store");
+    QVERIFY(ed.doc().assets.contains(key));
+    QCOMPARE(ed.doc().brushes.first().photo.pixelSize, QSize(120, 40));
+    QVERIFY(Brushes::isPhotoStroke(*find(ed.doc(), id), &ed.doc()));
+    ed.undoStack()->undo();
+    QCOMPARE(ed.doc().brushes.size(), 0);
+    QVERIFY2(!ed.doc().assets.contains(key), "undoing the brush left its image behind");
+    ed.undoStack()->redo();
+
+    QString error;
+    Document back;
+    QStringList warnings;
+    QVERIFY(Jai::read(Jai::write(ed.doc(), {}), &back, nullptr, &error, &warnings));
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(back.brushes.size(), 1);
+    // Every field, the eight included — `BrushDef::operator==` is what makes
+    // this one line, and it compares them for exactly this reason.
+    QCOMPARE(back.brushes.first(), ed.doc().brushes.first());
+    // And the pixels came with it, so the stroke draws the same on the other
+    // machine instead of falling back to a flat ribbon of ink.
+    QVERIFY2(back.assets.contains(key), "the brush arrived with nothing to stamp");
+    QVERIFY(!Brushes::photoPixels(back.brushes.first(), &back).isNull());
+    QCOMPARE(Brushes::inkOpacity(*find(back, id), &back), 0.4);
+    QVERIFY(Brushes::outlineFor(*find(back, id), &back)
+            == Brushes::outlineFor(*find(ed.doc(), id), &ed.doc()));
+
+    // A brush that uses none of the eight writes none of them, so a drawing
+    // made before the editor existed writes the bytes it wrote then — §4's
+    // rule, applied forwards.
+    Editor plain;
+    plain.addBrush(Brushes::variant(Brushes::builtIn().first(), QStringLiteral("Mine")));
+    const QMap<QString, QByteArray> parts = Zip::read(Jai::write(plain.doc(), {}), &error);
+    QVERIFY(error.isEmpty());
+    const QByteArray json = parts.value(QStringLiteral("document.json"));
+    QVERIFY(!json.isEmpty());
+    for (const char *field : {"trimLeft", "trimRight", "headSplit", "tailSplit", "minPressure",
+                              "jitterAlong"}) {
+        QVERIFY2(!json.contains(field),
+                 qPrintable(QStringLiteral("a duplicate of a built-in wrote \"%1\"")
+                                    .arg(QLatin1String(field))));
+    }
+}
+
+void EngineTest::theEditorsControlsEachChangeExactlyOneThing()
+{
+    const QImage art = brushArt();
+    const qreal width = 20;
+    const QPainterPath path = spine(600);
+
+    BrushDef b;
+    b.name = QStringLiteral("Snake");
+    b.photo.name = QStringLiteral("Snake");
+    b.nib = BrushDef::Nib::Square;
+    b.aspect = 0.35;
+    b.spacing = 0.06;
+    const QImage threePartTone = toneOf(art);
+    const QImage marginTone = toneOf(marginArt());
+    QVERIFY(!threePartTone.isNull() && !marginTone.isNull());
+
+    // --- the margin trim: the copies meet instead of leaving a gap ---
+    //
+    // The artwork is one block of ink with a transparent sixth either side, so
+    // repeated untrimmed it lays a row of separate marks with paper between
+    // them. Trimming that margin off is what makes one copy end where the next
+    // begins — which is the whole point of the two sliders.
+    BrushDef gappy = b;
+    gappy.repeat = BrushRepeat::Repeat;
+    BrushDef cropped = gappy;
+    cropped.trimLeft = 1.0 / 6.0;
+    cropped.trimRight = 1.0 / 6.0;
+    const int gapped = toneRuns(Brushes::tone(path, gappy, width, BrushRepeat::Repeat,
+                                              marginTone, 2));
+    const int joined = toneRuns(Brushes::tone(path, cropped, width, BrushRepeat::Repeat,
+                                              marginTone, 2));
+    QVERIFY2(gapped > 3,
+             qPrintable(QStringLiteral("the untrimmed source should repeat several times over a "
+                                       "600-unit stroke; it laid %1 marks")
+                                .arg(gapped)));
+    QVERIFY2(joined < gapped,
+             qPrintable(QStringLiteral("trimming the transparent margin should close the gaps "
+                                       "between copies: untrimmed laid %1 marks, trimmed %2")
+                                .arg(gapped)
+                                .arg(joined)));
+
+    // --- the three parts: the head and the tail go down once ---
+    //
+    // The artwork is ink at each end and nothing between, so a mark along the
+    // middle of the stroke *is* a head or a tail. Repeating the whole source
+    // lays several of each; splitting it into three lays exactly one of each,
+    // which is the one long snake instead of a row of snakes.
+    BrushDef whole = b;
+    whole.repeat = BrushRepeat::Repeat;
+    BrushDef three = whole;
+    three.headSplit = 0.25;
+    three.tailSplit = 0.75;
+    const int repeated = toneRuns(Brushes::tone(path, whole, width, BrushRepeat::Repeat,
+                                                threePartTone, 2));
+    const int parts = toneRuns(Brushes::tone(path, three, width, BrushRepeat::Repeat,
+                                             threePartTone, 2));
+    QCOMPARE(parts, 2);
+    QVERIFY2(repeated > parts,
+             qPrintable(QStringLiteral("a one-piece Repeat laid %1 marks and a three-part brush "
+                                       "%2; the three-part one should lay exactly its head and "
+                                       "its tail")
+                                .arg(repeated)
+                                .arg(parts)));
+    QVERIFY(three.isThreePart());
+    QVERIFY(!whole.isThreePart());
+
+    // --- minimum pressure sensitivity: a floor under §C's profile ---
+    //
+    // A profile that asks for nothing at the start of the stroke gets nothing,
+    // which is Serif's "a very light stroke is invisible". The floor is what
+    // makes it visible, and it does **not** touch the rest of the curve.
+    const auto rising = [](qreal t) { return t; };
+    BrushDef floored = b;
+    floored.minPressure = 0.25;
+    const QPainterPath bare = Brushes::outline(path, b, width, rising);
+    const QPainterPath lifted = Brushes::outline(path, floored, width, rising);
+    QVERIFY2(inkHeightAt(bare, 6) < width * 0.1,
+             "an unfloored profile should lay almost nothing at the start of the stroke");
+    QVERIFY2(inkHeightAt(lifted, 6) > width * 0.2,
+             "the floor did not make the lightest part of the stroke visible");
+    // The far end asked for the full width and still gets it: a floor, not a
+    // remap of the whole curve.
+    QVERIFY(qAbs(inkHeightAt(bare, 594) - inkHeightAt(lifted, 594)) < 0.5);
+    // And it is inert where there is no profile to floor.
+    QVERIFY(Brushes::outline(path, floored, width) == Brushes::outline(path, b, width));
+
+    // --- horizontal jitter: the same displacement as scatter, along ---
+    BrushDef slid = b;
+    slid.jitterAlong = 0.5;
+    QVERIFY2(Brushes::reach(slid) > Brushes::reach(b),
+             "a brush that slides its stamps along the stroke reaches further than one that "
+             "does not, and the painted bounds are built from `reach`");
+    const QRectF still = Brushes::outline(path, b, width).boundingRect();
+    const QRectF moved = Brushes::outline(path, slid, width).boundingRect();
+    QVERIFY2(moved.width() > still.width(),
+             "the along-stroke jitter did not move any stamp along the stroke");
+    // Across the stroke it changes nothing, which is what makes it the *other*
+    // axis and not a second scatter.
+    QVERIFY(qAbs(moved.height() - still.height()) < 0.5);
+
+    // --- opacity: one number over the whole path ---
+    BrushDef faint = b;
+    faint.opacity = 0.5;
+    QCOMPARE(Brushes::inkOpacity(Node(), nullptr), 1.0);
+    const auto density = [&](const BrushDef &def) {
+        QImage img(80, 40, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        // `spine()` runs along y = 0, which is the image's top edge — so the
+        // stroke has to be brought down to the middle before (40, 20) is a
+        // point *inside* its ink rather than 20px of clear paper below it.
+        p.translate(0, 20);
+        Brushes::paintInk(&p, Brushes::outline(spine(80), def, 16), QBrush(Qt::black),
+                          Brushes::Tone(), def.opacity);
+        p.end();
+        return qAlpha(img.pixel(40, 20));
+    };
+    const int solid = density(b);
+    const int half = density(faint);
+    QVERIFY2(solid > 200, "the opaque brush did not fill its own ink");
+    QVERIFY2(half > 80 && half < solid - 40,
+             qPrintable(QStringLiteral("a 50%% brush came out at alpha %1 against the opaque "
+                                       "one's %2")
+                                .arg(half)
+                                .arg(solid)));
 }
 
 // ------------------------------------------------------ pressure profiles ---

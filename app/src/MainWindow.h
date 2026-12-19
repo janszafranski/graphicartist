@@ -194,6 +194,17 @@ public:
      *  test can drive it. False when it was cancelled or had nothing to do. */
     bool openPageManager();
 
+    /** §10.3's brush editor (FORMATS §30.12): the Brushes gallery's
+     *  double-click, and its right-click ▸ Add Stroke Brush… / Add Spray….
+     *  @a start with an empty name makes a brush; anything else edits that one,
+     *  and @a spray picks which face a *new* one starts in.
+     *
+     *  Runs through studioRunner like every other modal, and hands the dialog
+     *  `pictureChooser` for its Browse… — the two seams
+     *  `tools/check-dialog-seams.mjs` exists to keep every modal behind. False
+     *  when it was cancelled or the name was empty. */
+    bool openBrushEditor(const Doc::BrushDef &start, bool spray);
+
     /** File ▸ Export ▸ Animated GIF… / Image Sequence… / Sprite Sheet…. Each
      *  takes the path and renders the document's own frames; @a scale is 1 for
      *  the page at 96dpi. */
