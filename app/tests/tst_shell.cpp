@@ -5549,6 +5549,16 @@ void ShellTest::theBlendModeDropDownCompositesTheSelection()
     qApp->processEvents();
     QCOMPARE(blend->currentText(), QStringLiteral("Normal"));
 
+    // Finish on something worth photographing: the second rectangle moved to
+    // overlap the first and set to Multiply, so the screenshot in the docs is
+    // a blend actually happening on the canvas rather than a drop-down with a
+    // word in it. The overlap is darker than either rectangle, which is the
+    // one thing a picture can show that a pixel assertion cannot.
+    ed->setSelection({plain});
+    ed->setPlacementPos(QPointF(220, 150), Editor::Anchor::TopLeft);
+    blend->setCurrentText(QStringLiteral("Multiply"));
+    qApp->processEvents();
+    QCOMPARE(Doc::find(ed->doc(), plain)->blendMode, Doc::BlendMode::Multiply);
     shot(m_w, QStringLiteral("21-colour-panel-blend-mode"));
 }
 
