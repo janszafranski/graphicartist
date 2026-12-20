@@ -15213,7 +15213,25 @@ void ShellTest::aDropDownHasOneChevronAndItIsAtTheEndOfTheField()
     const QSize size(72, tk("ctl-h"));
     const QImage shot = shotOf(&box, size);
 
-    const QRect inside(2, 2, size.width() - 4, size.height() - 4);
+    // A band through the middle, not a 2px inset of the whole field. The inset
+    // was 2 and that was an assumption about `--radius`, not about chevrons:
+    // the field's own rounded border is `--radius` deep in each corner, and
+    // with the radius at 4 a 2px inset cleared it while at 6 it does not —
+    // pixel (2, 2) then straddles the border arc, comes back a blend of
+    // `--border` and `--surface-field`, and reads here as a chevron 2px into
+    // the field. Measured on JAN-871, which moved `--radius` 4 -> 6 to the
+    // vocabulary the three builds now share.
+    //
+    // So the band excludes the four corner arcs by construction and keeps the
+    // full width, which is what the case is actually about: the ghost Qt draws
+    // for `:disabled::down-arrow` is the glyph at the size of the whole field,
+    // over the text, and nothing that crosses the text can miss a band through
+    // the middle of it. The real chevron is `--glyph` tall and centred, so it
+    // is still scanned end to end.
+    const int corner = tk("radius");
+    const QRect inside(2, corner, size.width() - 4, size.height() - 2 * corner);
+    QVERIFY2(inside.height() > tk("glyph"),
+             "the band is thinner than the chevron it has to be able to see");
     const QList<QPoint> ink = inkIn(shot, inside);
     QVERIFY2(ink.size() > 6,
              qPrintable(QStringLiteral("the drop-down has no chevron in it (%1 pixels of ink)")

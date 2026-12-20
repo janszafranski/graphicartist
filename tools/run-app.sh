@@ -331,6 +331,11 @@ node tools/phase-status.mjs --check >/dev/null
 # a colour is the one thing a diff does not show: this fails when the two stop
 # agreeing, or when a new token is in neither §3.9 nor §3.10.
 node tools/check-theme.mjs >/dev/null
+# The radius and scroll-bar metrics are spec/shared-metrics.json's, one table
+# this build shares with PAGEdesigner and the Python suite (JAN-871). A control
+# was 6 in the suite, 3 in PAGEdesigner and 4 here with all three guards green,
+# which is why the numbers now live in one file and this reads them from it.
+node tools/check-metrics.mjs >/dev/null
 # Help ▸ User Guide and Quick Start Guide open these, so they are rebuilt from
 # docs/guide/ with everything else rather than left to whoever edited the
 # Markdown to remember that the application reads the HTML.

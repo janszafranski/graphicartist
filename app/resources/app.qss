@@ -366,24 +366,31 @@ QLabel#ctlLabel {
   color: %{text-muted};
 }
 
+/* The groove and the thumb are this window's other two pills (JAN-871), which
+ * is what DIGITALartist draws for the same two sub-controls and off the same
+ * two numbers: a 4px track and a 12px thumb, so 2 and 6. A groove is a track
+ * with ends, and a round-ended track reads as a track rather than as a very
+ * short bar; the thumb at half of 12 is a disc, which is the shape the suite
+ * calls "the app's two pills". */
 QSlider::groove:horizontal {
   height: %{slider-track}px;
   background: %{surface-sunken};
-  border-radius: %{radius-sm}px;
+  border-radius: %{pill-slider-track}px;
 }
 
 /* The part behind the thumb carries the value, so the number is readable
- * without looking at the field next to it. */
+ * without looking at the field next to it. Same pill as the groove: it is the
+ * same box, filled from the left. */
 QSlider::sub-page:horizontal {
   background: %{accent};
-  border-radius: %{radius-sm}px;
+  border-radius: %{pill-slider-track}px;
 }
 
 QSlider::handle:horizontal {
   width: %{slider-thumb}px;
   height: %{slider-thumb}px;
   margin: -4px 0;
-  border-radius: %{radius-sm}px;
+  border-radius: %{pill-slider-thumb}px;
   background: %{surface-field};
   border: 2px solid %{accent};
 }
@@ -547,9 +554,14 @@ QLabel#placeholder {
  * carry a widget-level :hover into a sub-control, and the handle's own :hover
  * needs the pointer inside a 4px rect.
  *
- * %{radius-sm} is 3, and Qt drops a radius above half the box rather than
- * clamping it, so the 4px thumb comes out square-ended and the hovered 10px one
- * rounded. That is left as it is: at 4px across, a cap is a pixel. */
+ * The thumb is a pill (JAN-871), which is what the Python suite has drawn here
+ * since JAN-216 and the largest of its pill sites — seven apps, one per app.
+ * It has to be %{pill-scroll-rest} and not %{radius-pill}: Qt drops a radius
+ * above half the box rather than clamping it, so a literal 999 comes out a
+ * rectangle. The pill of the 4px rest thumb is 2, a cap of one pixel either
+ * end, and under the pointer the thumb fills the bar's 8px and keeps the same
+ * 2 — the cap is drawn off the rest width on purpose, because the rest state is
+ * the one that has to read as a line and not a bar. */
 QScrollBar:vertical {
   background: transparent;
   width: %{scrollbar}px;
@@ -572,7 +584,7 @@ QScrollBar:horizontal:hover {
 QScrollBar::handle:vertical,
 QScrollBar::handle:horizontal {
   background: %{border-strong};
-  border-radius: %{radius-sm}px;
+  border-radius: %{pill-scroll-rest}px;
   margin: 0;
 }
 
