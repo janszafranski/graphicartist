@@ -5,14 +5,22 @@
 #   ./install.sh --replace-draw install under the plain name and take the menu
 #                               entry over from the Python build
 #   ./install.sh --restore-draw put the Python build's menu entry back
-#   ./install.sh --check        report whether the install matches this checkout
-#                               AND whether it is where your session will find it
+#   ./install.sh --check        report whether the install matches this checkout,
+#                               whether it is where your session will find it,
+#                               and whether this checkout is worth matching —
+#                               that app/build was compiled from it, with a
+#                               note when the tree is behind `main`.
+#                               tools/run-app.sh runs this after every build,
+#                               which is what JAN-243 was about: the check was
+#                               right and nothing ever asked it.
 #   ./install.sh --where        print the destinations and where each came from
 #   ./install.sh --force        install even when main holds commits this tree
 #                               does not — a one-off, and recorded as one
 #   ./install.sh --uninstall    remove everything this script installs
 #
-# Build first — this installs app/build/graphicartist, it does not compile it:
+# Build first — this installs app/build/graphicartist, it does not compile it,
+# and since JAN-243 it refuses to install one that is older than the files it
+# is built from rather than stamping this commit onto bytes that predate it:
 #
 #   tools/run-app.sh --check
 #
@@ -71,7 +79,11 @@ for arg in "$@"; do
         # `cmake --install` path that has no flags to pass: the flag sets the
         # environment variable the guard actually reads.
         --force) INSTALL_SOURCE_GUARD_FORCE=1 ;;
-        -h|--help) sed -n '2,42p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        # To the end of the header, found rather than counted. `2,42p` was the
+        # whole of it when it was written and had since become a cut in the
+        # middle of the sentence about the branch; a line number here goes
+        # stale every time someone documents a flag.
+        -h|--help) sed -n '/^set -euo pipefail/q; 2,$p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -120,6 +132,78 @@ app_paths() {
     XDG_CONFIG_HOME="$XDGS_CONFIG_HOME" \
     XDG_DATA_HOME="$XDGS_DATA_HOME" \
         "$BIN/$ID" --paths 2>/dev/null
+}
+
+# Set BUILD_STALE to the files app/build/graphicartist is older than.
+#
+# This script copies app/build/graphicartist; it does not compile it. So the
+# commit stamped beside the payload is the CHECKOUT's, while the bytes are
+# whatever was last compiled into app/build — and until JAN-243 nothing asked
+# whether those two were the same thing. On 2026-12-20 they were not: 3bd8163
+# landed at 11:05 with the radius vocabulary this build shares with
+# PAGEdesigner (JAN-871), app/build had last been compiled at 07:03, and an
+# install from that tree would have stamped 3bd8163 onto a binary that cannot
+# draw a pill.
+#
+# --check is blind to that by construction, and this is the half that fixes
+# it. Its reference install is built by running this same script, which copies
+# this same app/build/graphicartist — so a stale binary is compared against
+# itself and matches. The byte comparison can only ever answer "the install is
+# what app/build holds"; this answers "app/build is what the checkout holds",
+# which is the other half of the sentence a reader takes --check to mean.
+#
+# Asked of mtimes and of `git ls-files`, which wants justifying, because the
+# obvious answer is to ask ninja and the obvious answer does not work here.
+# Both ways of asking it were measured on 2026-12-20:
+#
+#   `ninja -n graphicartist` reports the regeneration steps and NOTHING else,
+#       on a build with real work pending and on one with none. CMakeLists.txt
+#       globs the icons, fonts and chrome with CONFIGURE_DEPENDS, so CMake
+#       emits a VerifyGlobs edge with no inputs — dirty by construction — and
+#       in a dry run ninja cannot restat what it did not do, so it stops after
+#       "Re-checking globbed directories / Re-running CMake" every time. A
+#       filter for those two lines does not rescue it: what is left is empty
+#       whether or not the build is current, which is a detector that always
+#       says yes.
+#   `ninja -t inputs graphicartist` does list the graph, and lists 559 files
+#       with 0 headers in them. Declared inputs only; discovered header
+#       dependencies live in .ninja_deps and are per-output. An edited .h would
+#       pass.
+#
+# So: every tracked file the build reads, against the mtime of the binary. git
+# rewrites the mtime of every file a pull, a merge or a checkout changes, which
+# is exactly the event this is for — landed work that the binary predates — and
+# an uncommitted edit is caught for the same reason.
+#
+# Those five paths are everything the binary embeds; `docs/` is deliberately
+# not among them, because what the application compiles in is the tracked
+# `spec/*.json` the generators write from it, and those are.
+#
+# What it over-reports, said plainly because the cost of a guard that cries
+# wolf is the whole of install-source-guard.sh's argument: a tracked file
+# rewritten with identical content is newer without being different, and
+# tools/run-app.sh's generators do exactly that to spec/ on every run. It
+# compiles immediately afterwards, so the binary ends up the newest thing and
+# this stays quiet — but running the generators alone and then installing is a
+# refusal this cannot distinguish from a real one. The answer to it is the same
+# command as the answer to a real one.
+build_stale_inputs() {
+    BUILD_STALE=()
+    local exe="$SRC/app/build/$ID" file
+    [ -f "$exe" ] || return 0
+    git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 || return 0
+    while IFS= read -r file; do
+        if [ "$SRC/$file" -nt "$exe" ]; then
+            BUILD_STALE+=("$file")
+        fi
+    done < <(git -C "$SRC" ls-files -- app spec assets data VERSION)
+    # An `if` and an explicit success, rather than `[ ... ] && BUILD_STALE+=`.
+    # A while loop's status is its body's last command, so with the test in
+    # tail position the whole function returned 1 whenever the last file
+    # compared was NOT stale — which is the ordinary case — and errexit then
+    # killed this script from a bare call. `./install.sh` exited 1 having
+    # printed not one character. Measured 2026-12-20, before this shipped.
+    return 0
 }
 
 if [ "$REPLACE" = 1 ]; then
@@ -335,7 +419,58 @@ if [ "$CHECK" = 1 ]; then
     # because a --check that cries wolf gets ignored along with its real
     # findings.
     install_source_check "$SRC" "$DATA" STALE
+
+    NOTES=()
     NOTE="$(install_source_check_note "$DATA")"
+    [ -n "$NOTE" ] && NOTES+=("$NOTE")
+
+    # --- and the two things "matches this checkout" quietly leaves out -------
+    # Both are about the authority of the verdict above rather than about the
+    # install, and between them they are why a --check that passed on
+    # 2026-12-20 would still have been describing an install 22 commits behind
+    # `main` (JAN-243). They are counted differently, and deliberately so.
+    #
+    # First, as a problem: was the binary it compared even compiled from here.
+    # See build_stale_inputs() for why the comparison itself cannot see this. A
+    # problem and not a note because it makes every line above meaningless —
+    # the install matches a binary that is not this tree — and because one
+    # command fixes it from wherever you are standing.
+    build_stale_inputs
+    if [ "${#BUILD_STALE[@]}" -gt 0 ]; then
+        STALE+=("app/build/$ID is older than ${#BUILD_STALE[@]} file(s) it is built from, the first being ${BUILD_STALE[0]} — so everything above compares the install against a binary that is not this checkout; run tools/run-app.sh --check")
+    fi
+
+    # Second, as a note: is this checkout a thing worth matching. Everything
+    # above compares the install to the tree you are standing in, and six
+    # worktrees of this repository are routinely live — so "matches this
+    # checkout", run from one that `main` has moved past, is a true sentence
+    # about a stale application. That was this tree's own state when this was
+    # written: db70530, with origin/main two commits further on.
+    #
+    # A note and not a problem, which is the opposite of the first one and for
+    # the reason this file keeps relearning. Nearly every branch is behind
+    # `main` for most of its life, so counting this would put a finding on
+    # almost every build — and a check that is red on the normal case is one
+    # people stop reading, along with the real findings beside it. It is also
+    # not actionable from here: the answer is a rebase, not an install. What a
+    # note buys is the whole of what is missing, which is that the reader stops
+    # taking "matches this checkout" to mean "matches the application".
+    #
+    # Asked with the guard's own list of references, `_isg_` prefix and all,
+    # rather than a for-each-ref of our own: the two have to agree about what
+    # "main" means here — local `main` and `origin/main` go stale in opposite
+    # directions and this machine does both.
+    while IFS=' ' read -r REF_NAME REF_COMMIT; do
+        [ -n "$REF_COMMIT" ] || continue
+        case "${SEEN_REFS:-}" in *"$REF_COMMIT"*) continue ;; esac
+        SEEN_REFS="${SEEN_REFS:-} $REF_COMMIT"
+        if git -C "$SRC" merge-base --is-ancestor "$REF_COMMIT" HEAD 2>/dev/null; then
+            continue
+        fi
+        NOTES+=("this checkout is $(git -C "$SRC" rev-list --count "HEAD..$REF_COMMIT" 2>/dev/null || echo '?') commit(s) behind $REF_NAME, so matching it is not the same as matching the application")
+    done <<EOF
+$(_isg_reference_commits "$SRC")
+EOF
 
     if [ "${#STALE[@]}" -eq 0 ]; then
         echo "just a... GRAPHICartist $VERSION matches this checkout and is where your session looks:"
@@ -343,13 +478,21 @@ if [ "$CHECK" = 1 ]; then
         printf '  %-14s %s\n' 'label' "$LABEL"
         [ -n "${resolved:-}" ] && printf '  %-14s %s\n' 'settings' "$resolved"
         install_source_report "$DATA"
-        [ -n "$NOTE" ] && printf '  %-14s %s\n' 'note' "$NOTE"
+        # A pass WITH a note is the case the notes exist for: the comparison
+        # is sound and its scope is not what the reader would otherwise take
+        # it to be. So they print on the way out of the good branch too, not
+        # only beside a failure.
+        for NOTE in "${NOTES[@]}"; do
+            printf '  %-14s %s\n' 'note' "$NOTE"
+        done
         exit 0
     fi
 
     echo "just a... GRAPHICartist: ${#STALE[@]} problem(s)" >&2
     printf '  %s\n' "${STALE[@]}" >&2
-    [ -n "$NOTE" ] && printf '  (%s)\n' "$NOTE" >&2
+    for NOTE in "${NOTES[@]}"; do
+        printf '  (%s)\n' "$NOTE" >&2
+    done
     echo >&2
     xdg_session_paths_report >&2
     install_source_report "$DATA" >&2
@@ -379,6 +522,33 @@ fi
 
 EXE="$SRC/app/build/$ID"
 [ -x "$EXE" ] || die "$EXE is not built. Run:  tools/run-app.sh --check"
+
+# Built, and built from HERE. The guard above compares commits; this compares
+# the binary to the source it is supposed to have come from, which is the one
+# thing that stops the stamp this install is about to write from being a claim
+# about bytes that predate it (JAN-243). Not in a reference build: --check runs
+# this same script over this same app/build, so the answer would be the same
+# twice and a refusal would surface as "could not build a reference install"
+# instead of as the sentence below — the same reasoning as the guard's.
+if [ -z "$REFERENCE" ]; then
+    build_stale_inputs
+    if [ "${#BUILD_STALE[@]}" -gt 0 ]; then
+        warn "app/build/$ID is not compiled from this checkout."
+        warn ""
+        warn "  it is older than ${#BUILD_STALE[@]} of the files it is built from:"
+        printf '%s\n' "${BUILD_STALE[@]}" | head -5 | sed 's/^/      /' >&2
+        [ "${#BUILD_STALE[@]}" -gt 5 ] && warn "      ...and $(( ${#BUILD_STALE[@]} - 5 )) more"
+        warn ""
+        warn "Installing it would stamp ${ISG_COMMIT:-this commit} onto a binary built"
+        warn "before it, and --check would then compare that binary against itself and"
+        warn "pass. That is how the radius vocabulary of JAN-871 sat unnoticed off this"
+        warn "machine for 19 hours while every guard in the tree was green (JAN-243)."
+        warn ""
+        warn "Build it first:"
+        warn "  tools/run-app.sh --check"
+        die  "refusing to install a binary this checkout did not produce."
+    fi
+fi
 
 if [ -z "$REFERENCE" ]; then
     echo "just a... GRAPHICartist $VERSION — installing as \"$LABEL\""

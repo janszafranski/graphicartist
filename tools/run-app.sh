@@ -380,6 +380,57 @@ fi
 
 release_build_lock
 
+# ---------------------------------------------------------------------------
+# What is on the machine, now that this build has moved on from it.
+#
+# `install.sh --check` has answered this since it was written and nothing has
+# ever run it. There is no caller anywhere in the tree — no workflow, no hook,
+# no script, no line of documentation that asks for it — so the only way the
+# question got asked was a person remembering to type it, and the measurement
+# that closes JAN-243 is what that cost: `~/.local/bin/graphicartist` went 19
+# hours and 22 commits behind, through the radius vocabulary of JAN-871, while
+# every guard in this script stayed green. A button was 6px round in eight of
+# the suite's applications and 4px in the ninth on Jan's own desktop, and the
+# pill the whole of JAN-204 came from could not be drawn at all.
+#
+# This is the caller. Here and not in a workflow, because the question is about
+# this machine's ~/.local and a runner does not have one; here and not in a
+# hook, because a commit is not an install and the moment that matters is this
+# one — a fresh binary exists and the installed one has just become old.
+#
+# A warning and not a failure. Not installing is a legitimate state: most runs
+# of this script are a build and a test suite with no intention of touching
+# Jan's menu, and a red gate on that would be a red gate nobody could clear
+# without installing, which is worse than the drift. What it buys is that the
+# drift stops being invisible.
+#
+# Silent when the install is current, for the reason install-source-guard.sh
+# gives: a line of reassurance on every build is a line people stop reading.
+#
+# Truncated, rather than reproduced whole. On a machine with no install at all
+# --check is right about every file it names and that is thirteen of them, and
+# thirteen lines after every build is the shape of warning that teaches people
+# to scroll past this one. The count is kept so nothing is hidden.
+report_install_drift() {
+    local findings lines
+    # The left-hand side of `&&`, so a non-zero --check does not trip errexit
+    # and the success case needs no status variable at all.
+    findings="$(./install.sh --check 2>&1)" && return 0
+    lines=$(printf '%s\n' "$findings" | grep -c .)
+
+    echo >&2
+    echo "!! The installed graphicartist is not this build:" >&2
+    printf '%s\n' "$findings" | head -8 | sed 's/^/   /' >&2
+    (( lines > 8 )) && echo "   ...and $(( lines - 8 )) more line(s) — ./install.sh --check" >&2
+    echo >&2
+    echo "   ./install.sh   puts this build in the menu and on the PATH" >&2
+    return 0
+}
+# `|| true` on top of that: --check runs the installed binary and builds a
+# reference install of its own, and neither is this script's business to die
+# of. A build that compiled is a build that compiled.
+report_install_drift || true
+
 # The three cases that are about *where a widget is on a desktop*, which is the
 # one question `offscreen` cannot be asked: with no compositor, `move()` and
 # `setGeometry()` always appear to work. JAN-269 is what that cost — a
