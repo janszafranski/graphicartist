@@ -7,7 +7,13 @@ mockups/standalone/
 # a path inside the tree is one lock per worktree, which is no lock at all
 # (JAN-381). It lives at /var/tmp/paperclip-build.lock; these two entries stay
 # only so an old checkout's leftovers do not show up as untracked.
-app/build/
+#
+# `app/build*/` and not `app/build/`: the only way to tell a build-type problem
+# from a code problem is a second build dir in the same worktree at the same
+# commit — `app/build-dbg`, `app/build-rwdi` — and that is what JAN-836 turned
+# out to need after a day of chasing a connector-re-routing regression that was
+# an unset CMAKE_BUILD_TYPE. A comparison tree should not be untracked noise.
+app/build*/
 app/build.lock
 app/build.lock.info*
 release/

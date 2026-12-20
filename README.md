@@ -241,6 +241,16 @@ a bare `cmake --build app/build` or `ninja -C app/build` takes nothing, so it
 will happily interleave with somebody else's build. See below for what that
 costs, and why the path is `/var/tmp` rather than anywhere in the checkout.
 
+`-DCMAKE_BUILD_TYPE=RelWithDebInfo` is spelled out above, but leaving it off is
+no longer a trap: CMake's own default for an unset build type is **no optimizer
+flag at all** — not `Debug`, which would at least say so — so `app/CMakeLists.txt`
+fills in `RelWithDebInfo` and prints that it did. Say `-DCMAKE_BUILD_TYPE=Debug`
+and you get `-O0`, which is honoured and silent, but remember that every
+wall-clock budget in `tst_engine` and `tst_shell` was measured on an optimized
+build. One of them was filed as an 8.7x regression in connector re-routing when
+it was an unset build type (JAN-836), so the tightest of them now reports its
+figure and withholds the verdict when `__OPTIMIZE__` is not defined.
+
 The spec and the whole icon set are compiled into the binary, so it runs from
 anywhere once built. Re-run the two spec builds and rebuild whenever
 `docs/UI-SPEC.md` or `docs/DESIGN-TOKENS.md` changes.
