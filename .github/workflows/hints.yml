@@ -1,0 +1,156 @@
+name: Hints
+
+# Builds app/tests/tst_shell and runs the hint cases out of it.
+#
+# This is the half of JAN-728 that was missing, and the same hole JAN-765 and
+# JAN-842 closed on the collection: the guardrails were written, registered
+# with `add_test`, and merged -- and then nothing ran them. `git ls-tree -r
+# origin/main` had no .github/ at all, `branches/main/protection` was 404, and
+# `core.hooksPath` was unset, so every assertion below fired only when a person
+# remembered to type `ctest` (JAN-866).
+#
+# This job is a required status check on `main`, which makes the job `name:`
+# below load-bearing: branch protection names the context `app/tests/tst_shell`,
+# so renaming the job silently stops requiring it.
+#
+# Required does not mean impassable. `enforce_admins` is deliberately false
+# here, as it is on the collection, so Jan is never locked out of his own
+# repository -- and janszafranski is the only account with push (the agents
+# push as him too), so the bypass is in reach of everyone who can push. What it
+# buys is that merging over a red run becomes a deliberate act git reports as
+# "Bypassed rule violations" rather than silence.
+#
+# ---------------------------------------------------------------------------
+# What this covers, and what it does not
+#
+# Covered -- the five cases named in the last step:
+#
+#   everyControlInTheWindowHasAHintThatSaysSomething
+#       every control built into the window carries a hint from
+#       data/control-hints.json, and no hint merely restates its own label.
+#   everyMenuItemSaysWhatItDoesAndQtWillShowIt
+#   everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt
+#       the same for menu items, plus the half a string assertion cannot see:
+#       the QMenu the item sits in has toolTipsVisible set, so Qt will actually
+#       draw the hint. QMenu::toolTipsVisible is false by default, which is
+#       exactly where Controls::showHintsOnHover() sat unnoticed.
+#   aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem
+#   aContextMenuHintAppearsWhenThePointerRestsOnTheItem
+#       and the end-to-end version of it: rest the pointer on an item and read
+#       QToolTip::text() back.
+#
+# Not covered, deliberately:
+#
+#   * The rest of tst_shell, and all of tst_engine. Compiling the application
+#     is the expensive part here (39 translation units plus an 18,000-line test
+#     unit), so the extra cases would be nearly free -- but they are not all
+#     answerable on a runner. Several assert layout against the fonts and the
+#     rasteriser of the machine they run on, and a check that is red by
+#     construction is a check nobody reads. They stay with `ctest` on Jan's
+#     box. The build step below still compiles every one of them's dependencies,
+#     so a change that breaks the application does fail here.
+#   * Anything about how a hint *reads*. The guard is mechanical: a hint
+#     exists, and it is not a copy of the label. Whether it is any good is a
+#     judgement, and docs/UI-SPEC.md is where that argument belongs.
+#
+# ---------------------------------------------------------------------------
+# Why the build is set up the way it is
+#
+# Qt comes from download.qt.io rather than apt: app/CMakeLists.txt asks for
+# `find_package(Qt6 6.8 REQUIRED ... Pdf ...)` -- 6.8 because QPdfWriter's
+# colour model writes the CMYK PDF profiles -- and ubuntu-latest's qt6-base-dev
+# is 6.4.2. Qt PDF is a separate module in the installer, hence `modules:
+# qtpdf`.
+#
+# RelWithDebInfo and not Debug, because that is what CLAUDE.md builds with and
+# therefore the only configuration these tests have ever been run in: Debug
+# leaves NDEBUG undefined and every Q_ASSERT in the application live, which is
+# untested territory and not something a hint guard should be the first to
+# discover. `-g0` on top of it, because nothing here reads a backtrace and the
+# debug info is the bulk of both the link time and the ccache entry.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  QT_VERSION: 6.8.3
+
+jobs:
+  hints:
+    name: app/tests/tst_shell
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Install ninja and the libraries Qt needs headless
+        run: |
+          sudo apt-get update
+          # The offscreen platform plugin still loads QtGui, so fontconfig,
+          # freetype and libGL are not optional; libcups2 is QtPrintSupport,
+          # which the application links. The xkbcommon and dbus pair are what
+          # the plugin itself asks for.
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            libgl1 libegl1 libglib2.0-0 \
+            libfontconfig1 libfreetype6 fontconfig fonts-dejavu-core \
+            libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 \
+            libx11-xcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-sync1 libxcb-xfixes0 libxcb-xkb1 libxrender1 \
+            libcups2t64
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          # Svg, PrintSupport and Test come with the base install; Pdf does not.
+          modules: qtpdf
+          cache: true
+
+      - name: Restore the compiler cache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: hints-${{ runner.os }}
+          max-size: 1G
+
+      - name: Configure
+        # Same source and binary layout as CLAUDE.md, so a failure here can be
+        # reproduced on Jan's box by copying the command.
+        run: |
+          cmake -S app -B app/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -g0 -DNDEBUG" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build tst_shell
+        # The test target only. The application binary is the same object files
+        # plus src/main.cpp, so building it as well would buy nothing this job
+        # asks about.
+        run: cmake --build app/build --target tst_shell
+
+      - name: The hint cases
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_LOGGING_RULES: qt.qpa.*=false
+        # Named cases rather than `ctest -R shell`, for the reason in the
+        # header: the rest of the suite is not all answerable here. QTestLib
+        # takes several test-function names and exits non-zero if any of them
+        # fails -- and, usefully, if one of these names ever stops existing it
+        # reports "Unknown testfunction" and still exits non-zero, so deleting
+        # a case does not quietly shrink this gate.
+        run: |
+          ./app/build/tst_shell \
+            everyControlInTheWindowHasAHintThatSaysSomething \
+            everyMenuItemSaysWhatItDoesAndQtWillShowIt \
+            everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt \
+            aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem \
+            aContextMenuHintAppearsWhenThePointerRestsOnTheItem
