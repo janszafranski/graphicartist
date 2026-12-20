@@ -1,5 +1,9 @@
 #include "Doc.h"
 
+// The one thing `LineStyles::apply` needs that is not in this file: the gap
+// table behind the Double style. Its *geometry* is Doubles' alone (§30.11);
+// this is the drop-down's list of gaps.
+#include "Doubles.h"
 #include "Raster.h"
 #include "TextLayout.h"
 
@@ -1484,7 +1488,91 @@ int indexOf(const QVector<qreal> &pattern)
     return 0;
 }
 
+int defaultPreset()
+{
+    const QVector<Preset> &all = presets();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i).name == QLatin1String("Dash"))
+            return i;
+    }
+    return 1; // the first real pattern; 0 is Solid, which is not one
+}
+
 } // namespace Dashes
+
+namespace LineStyles {
+
+QStringList names()
+{
+    return {QStringLiteral("None"), QStringLiteral("Solid"), QStringLiteral("Dash"),
+            QStringLiteral("Double"), QStringLiteral("Calligraphic")};
+}
+
+QString calligraphicBrush()
+{
+    return QStringLiteral("Calligraphy Flat");
+}
+
+bool apply(const QString &name, Stroke *s, int dashPreset, int doublePreset)
+{
+    if (!s)
+        return false;
+    // Matched on the start of the name rather than on equality, because the
+    // controls that show these also show them with their variation attached —
+    // the connector row's drop is refilled through `tr()`, and a drop-down
+    // entry may read "Dash — Long Dash".
+    const auto is = [&name](const char *style) {
+        return name.startsWith(QLatin1String(style), Qt::CaseInsensitive);
+    };
+    bool known = false;
+    for (const QString &n : names())
+        known = known || name.startsWith(n, Qt::CaseInsensitive);
+    if (!known)
+        return false;
+    if (is("None")) {
+        s->paint = Paint::none();
+        return true;
+    }
+    // Everything below draws, so a style picked on a stroke that `None` took
+    // the paint from has to put one back.
+    if (s->paint.kind == Paint::None)
+        s->paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+    s->dash.clear();
+    s->brush.clear();
+    s->doubleGap = 0;
+    if (is("Dash")) {
+        const QVector<Dashes::Preset> &all = Dashes::presets();
+        const int at = dashPreset < 0 ? Dashes::defaultPreset()
+                                      : qBound(0, dashPreset, int(all.size()) - 1);
+        s->dash = all.at(at).pattern;
+    } else if (is("Double")) {
+        const QVector<Doubles::Preset> &all = Doubles::presets();
+        const int at = doublePreset < 0 ? Doubles::defaultPreset()
+                                        : qBound(0, doublePreset, int(all.size()) - 1);
+        s->doubleGap = all.at(at).gap;
+    } else if (is("Calligraphic")) {
+        // One stroke drawn with a shaped nib, which is what §D's brush engine
+        // makes — so the style *is* a brush, and the flat nib held at a fixed
+        // angle is the one the guide calls calligraphic (FORMATS §30.7).
+        s->brush = calligraphicBrush();
+    }
+    return true;
+}
+
+QString of(const Stroke &s)
+{
+    if (s.paint.kind == Paint::None)
+        return QStringLiteral("None");
+    if (s.doubleGap > 0)
+        return QStringLiteral("Double");
+    if (!s.brush.isEmpty())
+        return QStringLiteral("Calligraphic");
+    if (!s.dash.isEmpty())
+        return QStringLiteral("Dash");
+    return QStringLiteral("Solid");
+}
+
+} // namespace LineStyles
 
 // ------------------------------------------------------------------- text ---
 

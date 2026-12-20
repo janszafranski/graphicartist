@@ -1388,33 +1388,31 @@ void Panels::wire(const QString &panel, QWidget *body)
             s.paint = Paint::none();
             m_canvas->setStrokeStyle(s);
         });
+        // Three of the seven are g. 98's own base styles, and those three go
+        // through `Doc::LineStyles` rather than setting the fields here: the
+        // four curve-tool rows and the connector row apply the same three, and
+        // "Double is `doubleGap` and not a dash that looks like one" is a
+        // sentence that was wrong once already for having been written twice
+        // (JAN-613, JAN-820).
         onPick("Line Style", "Solid", [this, ed, showVariations] {
             ed->mutateStroke(tr("Solid line"), QString(), [](Stroke &s) {
-                s.dash.clear();
-                s.brush.clear();
-                s.doubleGap = 0;
-                if (s.paint.kind == Paint::None)
-                    s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+                Doc::LineStyles::apply(QStringLiteral("Solid"), &s);
             });
             Stroke s = m_canvas->strokeStyle();
-            s.dash.clear();
-            s.brush.clear();
-            s.doubleGap = 0;
+            Doc::LineStyles::apply(QStringLiteral("Solid"), &s);
             m_canvas->setStrokeStyle(s);
             showVariations(false);
         });
         onPick("Line Style", "Dash", [this, ed, showVariations] {
-            const QVector<qreal> pattern =
-                    Doc::Dashes::presets().at(qBound(1, m_dashPreset, 7)).pattern;
-            ed->mutateStroke(tr("Dashed line"), QString(), [pattern](Stroke &s) {
-                s.dash = pattern;
-                s.brush.clear();
-                s.doubleGap = 0;
+            // Never row 0 of that table: it is Solid, and a *Dash* button that
+            // left the line solid because the variations drop happened to be
+            // showing Solid would be a button that did nothing.
+            const int preset = qMax(1, m_dashPreset);
+            ed->mutateStroke(tr("Dashed line"), QString(), [preset](Stroke &s) {
+                Doc::LineStyles::apply(QStringLiteral("Dash"), &s, preset);
             });
             Stroke s = m_canvas->strokeStyle();
-            s.dash = pattern;
-            s.brush.clear();
-            s.doubleGap = 0;
+            Doc::LineStyles::apply(QStringLiteral("Dash"), &s, preset);
             m_canvas->setStrokeStyle(s);
             showVariations(false);
         });
@@ -1442,8 +1440,9 @@ void Panels::wire(const QString &panel, QWidget *body)
             rebuildBrushGallery();
             showVariations(false);
         };
-        onPick("Line Style", "Calligraphic",
-               [applyBrush] { applyBrush(tr("Calligraphic"), QStringLiteral("Calligraphy Flat")); });
+        onPick("Line Style", "Calligraphic", [applyBrush] {
+            applyBrush(tr("Calligraphic"), Doc::LineStyles::calligraphicBrush());
+        });
         onPick("Line Style", "Edge Effect",
                [applyBrush] { applyBrush(tr("Edge Effect"), QStringLiteral("Rough Edge")); });
         onPick("Line Style", "Brush Stroke",
@@ -1455,21 +1454,12 @@ void Panels::wire(const QString &panel, QWidget *body)
         // dashes do not line up is not a line style anything in this panel
         // could explain.
         onPick("Line Style", "Double", [this, ed, showVariations] {
-            const qreal gap = Doubles::presets()
-                                      .at(qBound(0, m_doublePreset,
-                                                 int(Doubles::presets().size()) - 1))
-                                      .gap;
-            ed->mutateStroke(tr("Double line"), QString(), [gap](Stroke &s) {
-                s.doubleGap = gap;
-                s.dash.clear();
-                s.brush.clear();
-                if (s.paint.kind == Paint::None)
-                    s.paint = Paint::solid(QColor(0x1b, 0x20, 0x26));
+            const int preset = m_doublePreset;
+            ed->mutateStroke(tr("Double line"), QString(), [preset](Stroke &s) {
+                Doc::LineStyles::apply(QStringLiteral("Double"), &s, -1, preset);
             });
             Stroke s = m_canvas->strokeStyle();
-            s.doubleGap = gap;
-            s.dash.clear();
-            s.brush.clear();
+            Doc::LineStyles::apply(QStringLiteral("Double"), &s, -1, preset);
             m_canvas->setStrokeStyle(s);
             showVariations(true);
         });

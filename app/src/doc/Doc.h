@@ -605,8 +605,62 @@ struct Preset
 const QVector<Preset> &presets();
 /** The preset whose pattern matches, or 0 (Solid) when none does. */
 int indexOf(const QVector<qreal> &pattern);
+/** The pattern the Dash line style applies when nothing has chosen otherwise —
+ *  "Dash" itself, the one the style is named after. Stated here for the reason
+ *  `Doubles::defaultPreset()` is: a control that applies a variation has to
+ *  name which one, and an index written at the call site is an index to get
+ *  wrong. */
+int defaultPreset();
 
 } // namespace Dashes
+
+/** §10.3's five base line styles — "No line, Solid, Dash, Double, and
+ *  Calligraphic styles can be applied to freeform lines, and outlines of
+ *  shapes, images and artistic text alike" (g. 98) — as the one mapping from
+ *  the name a control shows to the fields a stroke carries.
+ *
+ *  One mapping because there are six controls that need it: the Line panel's
+ *  radio (§10.3), the connector row's drop (§7.26 #8) and the four curve
+ *  tools' (§§7.7–7.10 — three drops and a split). "Double is the stroke's own
+ *  `doubleGap` and not a dash pattern that looks like one" is exactly the kind
+ *  of sentence that goes wrong when it is written down more than once, and it
+ *  already had (JAN-613). */
+namespace LineStyles {
+
+/** The five, in the order every Values cell that lists them lists them. */
+QStringList names();
+
+/** The brush the Calligraphic style is drawn with: the built-in flat nib held
+ *  at a fixed angle. Named here because the Line panel reaches it through its
+ *  own three-brush path (Edge Effect and Brush Stroke are the other two) and
+ *  the rows reach it through `apply`, and a brush name spelled out twice is a
+ *  brush name to get wrong once. */
+QString calligraphicBrush();
+
+/** Fold @a name's style into @a s, clearing the mechanisms it is not: a line
+ *  style is a choice between alternatives and not a pile of them, so Solid
+ *  after Calligraphic puts the pen back and Dash after Double takes the second
+ *  stroke away.
+ *
+ *  @a dashPreset and @a doublePreset choose which variation Dash and Double
+ *  apply (g. 99's two tables); -1 takes each table's default. `None` is the one
+ *  style that leaves `dash`, `brush` and `doubleGap` where they are — it takes
+ *  the *paint* away, and the style a stroke is not being drawn with is not a
+ *  style to forget. Every other one puts a paint back if `None` had taken it,
+ *  since a style that draws nothing is a control that reads as doing nothing.
+ *
+ *  False for a name this build does not know, so a Values cell the spec grows
+ *  can be reported rather than quietly applied as Solid. */
+bool apply(const QString &name, Stroke *s, int dashPreset = -1, int doublePreset = -1);
+
+/** Which of names() @a s is wearing, read off the field each style sets rather
+ *  than guessed out of the dash array — the half of JAN-613 that made the bug
+ *  invisible. A stroke carrying any brush at all reads as `Calligraphic`: the
+ *  three brush styles are one mechanism (FORMATS §30.7) and Calligraphic is the
+ *  only one of them these five name. */
+QString of(const Stroke &s);
+
+} // namespace LineStyles
 
 // ------------------------------------------------------------------- text ---
 // UI-SPEC §§7.28–7.29 and FORMATS §15. Three things are deliberately *not*

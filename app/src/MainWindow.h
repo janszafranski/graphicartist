@@ -763,6 +763,17 @@ private:
     void wireConnectorRow(const QString &rowTool);
     void syncConnectorRow();
 
+    /** §§7.7–7.10's `Line Style`, on whichever of the four curve-tool rows is
+     *  showing — three `drop`s and, on §7.10 #3, a `split` whose arrow drops
+     *  the dash patterns (g. 99). One function for four rows, the way Line
+     *  Colour and Line Width above are one wiring for every row that declares
+     *  them, and the name-to-stroke mapping itself is `Doc::LineStyles` so the
+     *  panel's radio and these cannot disagree.
+     *
+     *  Not §7.26 #8's: the connector row's copy edits the *next connector* and
+     *  not the selection as well, and `wireConnectorRow` has it. */
+    void wireLineStyleRow(const QString &rowTool);
+
     /** §7.12's row. Its own function for the reason the Flood row has one:
      *  three of its eight labels — Mode, Result, Fill — are labels another row
      *  carries, and all three mean something else over there. Scoping by row is

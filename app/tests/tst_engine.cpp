@@ -584,6 +584,7 @@ private slots:
     // ------------------------------------------ the Double line style (§D) ---
     void doubleIsTwoParallelStrokesWithAnEmptyGapBetweenThem();
     void aDoubleLineIsOneInkAndItSurvivesTheFileAndAClosedOutline();
+    void eachBaseLineStyleClearsTheMechanismsItIsNot();
 
     // -------------------------------------------- the design gallery (§C) ---
     void everyBuiltInDesignIsArtworkInsideItsOwnUnitBox();
@@ -11655,6 +11656,71 @@ void EngineTest::aDoubleLineIsOneInkAndItSurvivesTheFileAndAClosedOutline()
     QVERIFY2(single.path().contains(on), "the single connector is not on its own route");
     QVERIFY2(!pair.path().contains(on),
              "the connector's Double has ink down the middle, where the gap should be");
+}
+
+// g. 98's five base styles as one mapping, which is what six controls now share
+// — the Line panel's radio, the connector row's drop and the four curve rows'
+// (JAN-820). The property worth pinning is the one the panel states and that
+// every one of those controls relies on: a line style is a *choice between*
+// alternatives, so each style has to leave the other two mechanisms empty.
+void EngineTest::eachBaseLineStyleClearsTheMechanismsItIsNot()
+{
+    using Doc::LineStyles::apply;
+    QCOMPARE(int(Doc::LineStyles::names().size()), 5);
+
+    // Every style, applied to a stroke already wearing all three mechanisms at
+    // once — which no control can produce and a hand-edited file can.
+    for (const QString &name : Doc::LineStyles::names()) {
+        Doc::Stroke s;
+        s.dash = {9, 9};
+        s.brush = QStringLiteral("Rough Edge");
+        s.doubleGap = 7;
+        QVERIFY2(apply(name, &s), qPrintable(name));
+        if (name == QLatin1String("None")) {
+            // The one that takes the paint rather than a mechanism: a style the
+            // stroke is not drawn with is not a style to forget.
+            QCOMPARE(int(s.paint.kind), int(Doc::Paint::None));
+            continue;
+        }
+        QVERIFY2(s.paint.kind != Doc::Paint::None, qPrintable(name));
+        const int mechanisms = (s.dash.isEmpty() ? 0 : 1) + (s.brush.isEmpty() ? 0 : 1)
+                + (qFuzzyIsNull(s.doubleGap) ? 0 : 1);
+        QVERIFY2(mechanisms <= 1,
+                 qPrintable(QStringLiteral("%1 left %2 mechanisms on the stroke")
+                                    .arg(name)
+                                    .arg(mechanisms)));
+        QCOMPARE(Doc::LineStyles::of(s), name);
+    }
+
+    // Solid after None puts a paint back, or the five styles are a one-way trip
+    // and four of them draw nothing.
+    Doc::Stroke s;
+    QVERIFY(apply(QStringLiteral("None"), &s));
+    QVERIFY(apply(QStringLiteral("Solid"), &s));
+    QCOMPARE(Doc::LineStyles::of(s), QStringLiteral("Solid"));
+
+    // The variations are chosen by index, and -1 is each table's own default
+    // rather than a magic number written at the call site.
+    QVERIFY(apply(QStringLiteral("Dash"), &s));
+    QCOMPARE(s.dash, Doc::Dashes::presets().at(Doc::Dashes::defaultPreset()).pattern);
+    QVERIFY2(!s.dash.isEmpty(), "the default dash preset is Solid, which is not a dash");
+    QVERIFY(apply(QStringLiteral("Dash"), &s, int(Doc::Dashes::presets().size()) - 1));
+    QCOMPARE(s.dash, Doc::Dashes::presets().constLast().pattern);
+    QVERIFY(apply(QStringLiteral("Double"), &s));
+    QCOMPARE(s.doubleGap, Doubles::presets().at(Doubles::defaultPreset()).gap);
+    QVERIFY(apply(QStringLiteral("Double"), &s, -1, 0));
+    QCOMPARE(s.doubleGap, Doubles::presets().at(0).gap);
+
+    // A name this build does not know is reported rather than silently applied
+    // as Solid: the controls' entries are read out of `spec/ui-spec.json`, so
+    // the spec can grow a sixth style without anything failing to build.
+    const Doc::Stroke before = s;
+    QVERIFY2(!apply(QStringLiteral("Guilloche"), &s), "an unknown style claimed to apply");
+    QVERIFY2(s == before, "a style this build does not know edited the stroke anyway");
+    // And the names the controls really show, variation and all, still land —
+    // the drop-downs are refilled through tr() and may read "Dash — Fine Dash".
+    QVERIFY(apply(QStringLiteral("Dash — Fine Dash"), &s));
+    QVERIFY(!s.dash.isEmpty());
 }
 
 // --------------------------------------------------------- design gallery ---
