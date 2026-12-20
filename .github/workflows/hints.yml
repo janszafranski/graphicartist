@@ -56,11 +56,26 @@ name: Hints
 # ---------------------------------------------------------------------------
 # Why the build is set up the way it is
 #
-# Qt comes from download.qt.io rather than apt: app/CMakeLists.txt asks for
+# Qt comes from download.qt.io rather than apt, and the version is pinned here
+# rather than taken from the image. app/CMakeLists.txt asks for
 # `find_package(Qt6 6.8 REQUIRED ... Pdf ...)` -- 6.8 because QPdfWriter's
-# colour model writes the CMYK PDF profiles -- and ubuntu-latest's qt6-base-dev
-# is 6.4.2. Qt PDF is a separate module in the installer, hence `modules:
-# qtpdf`.
+# colour model writes the CMYK PDF profiles -- and what apt offers depends
+# entirely on which image `ubuntu-latest` happens to point at today:
+#
+#   jammy 22.04   6.2.4      resolute 26.04  6.10.2
+#   noble 24.04   6.4.2      plucky   25.04  6.8.3
+#
+# -- so three of the five images in that table cannot configure this tree at
+# all, and the two that can would build it against a different Qt from each
+# other. That is not a theoretical worry: the first run of this job's
+# pagedesigner counterpart failed to *compile*, on a header that tree had been
+# relying on another header to include transitively, which 6.8.3 does not. A
+# gate whose redness moves when GitHub rolls an image is not a gate, so the Qt
+# it builds against is said here and nowhere else. 6.8.3 and not the newest
+# available is deliberate too: it is the floor app/CMakeLists.txt claims, so
+# the gate holds the tree to its own stated minimum.
+#
+# Qt PDF is a separate module in the installer, hence `modules: qtpdf`.
 #
 # RelWithDebInfo and not Debug, because that is what CLAUDE.md builds with and
 # therefore the only configuration these tests have ever been run in: Debug
