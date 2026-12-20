@@ -8,7 +8,6 @@
     "new": "Start a new drawing, or pick a template to start from",
     "open": "Open a drawing already saved on this computer",
     "save": "Write the drawing back to its file, keeping the name it has",
-    "print": "Send the pages to a printer",
     "publish pdf": "Write the drawing out as a PDF anyone can read without this app",
     "export": "Write the drawing out in another format — a picture file, or a video for a presentation",
     "cut": "Remove the selection and keep it on the clipboard to paste elsewhere",
