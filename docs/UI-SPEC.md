@@ -121,7 +121,7 @@ something is selected.
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ Pencil │ ⌖ 142.0, 88.5 mm │ Background │ ◀◀ ◀ 1/4 ▶ ▶▶ + │ ⊞ ⌶ ⌁ │ ⊖─●─⊕ 100%▾ ⛶│ 24  status bar
 ├──────────────────────────────────────────────────────────────────────────────┤
-│ Drag to draw a freehand line. Hold Shift to constrain.                       │ 22  hint bar
+│ ◉ Drag to draw a freehand line. Hold Shift to constrain.                     │ 22  hint bar
 └──────────────────────────────────────────────────────────────────────────────┘
   34      20                                                        272
 tool col  v.ruler                                                 studio dock
@@ -142,7 +142,7 @@ tool col  v.ruler                                                 studio dock
 | Studio dock | 272 w | 220–480 | yes → 26 rail | right edge |
 | Bottom dock | 140 h | 96–50% of canvas | yes → 12 grip | |
 | Status bar | 24 h | — | no | |
-| Hint bar | 22 h | — | yes (Preferences) | |
+| Hint bar | 22 h | — | yes (Preferences) | §12.6's Solo eye at the left end, then the text |
 
 Minimum window **1024 × 700**. At 1280×800 the canvas viewport is
 **974 × 604** with the bottom dock collapsed.
@@ -1842,6 +1842,25 @@ and the label beside the field says which it is, with the frame's duration
 
 22px, full width, `--text-muted`, 11px, 8px left padding, single line, ellipsised.
 
+**Solo** (`tgl`, `act-visible`) sits at the left-hand end, before the text. With
+something selected it shows that object alone on an otherwise empty canvas —
+master page included — and you carry on drawing on it; clicking it again brings
+the drawing back with everything drawn in the meantime in it. On an empty
+selection it refuses and says so in the hint beside it, because a canvas solo'd
+down to nothing is a blank page you cannot get out of by looking at it.
+
+It is here rather than beside §12.5's Grid/Guides/Snap for two reasons. It is
+where the reference application puts it (*Painting*, `lIV0SQs_mWg`: "click the
+eye icon on the hint bar"), and the hint beside it is the only thing on screen
+that can say which mode the canvas is in — a canvas showing one stroke looks
+exactly like a canvas with one stroke on it.
+
+Solo is **view state, not an edit**: nothing in the document changes, nothing is
+undoable, nothing travels in the file, and an export or a print taken while it
+is on contains the whole drawing. Hiding the hint bar from the View menu drops
+solo on the way out, so the one control that can bring the drawing back is never
+hidden with the drawing still gone.
+
 Priority of what it shows:
 
 1. Text for the control under the pointer (from `index.json`'s `hint`).
@@ -1944,10 +1963,12 @@ Covered by `docs/DESIGN-TOKENS.md` §2. The shell-specific consequences:
 
 ## 16. Decisions
 
-The four questions this document parked are answered below. Three of them were
-answerable once the rows were actually laid out and measured rather than
-estimated; `mockups/context-toolbars.html` renders all 32 and
-`spec/context-toolbar-widths.json` records what they measure.
+The four questions this document parked are answered in §§16.1–16.4. Three of
+them were answerable once the rows were actually laid out and measured rather
+than estimated; `mockups/context-toolbars.html` renders all 32 and
+`spec/context-toolbar-widths.json` records what they measure. Decisions taken
+since — where a feature named in Serif's own material was answered in part, and
+what the remainder is — follow from §16.5.
 
 ### 16.1 One row, with a B2 zone — not a second row
 
@@ -2054,6 +2075,42 @@ their Smoothness sliders are (§7.16 #7): both say what the next stroke will
 look like, and two that meant the same thing would be two to keep in step. The
 Line panel's copy is a different question — the *selection's* profile — so it
 is a separate control that follows the selection.
+
+### 16.5 The pressure calibration is on the Tablet page; the Studio is not in
+
+Serif shipped a **Pressure Studio** and put it in two overview reels as a
+headline feature — *"an all new pressure Studio"* — and *Discover DrawPlus*
+tells you to "click its icon on the toolbar". JAN-802 asked what of it we have.
+
+Two halves, and they got different answers.
+
+**The calibration is in, on the Tablet page of the Preferences dialog.** This is
+the half that was genuinely missing: nothing in the build could be told what
+range a stylus actually reports, so a pen whose hardest press reads 0.70 drew a
+middling line and the only knob within reach was the response curve, which
+cannot fix it — bending a curve that never reaches 1 still never reaches 1. The
+page now carries **Lightest the pen reports** and **Heaviest the pen reports**
+as whole percentages, a **test pad** you press on that says what it heard, and
+**Use this range** / **Start again**. The two numbers are the setting and the
+pad only fills them in, which is what keeps the page operable with no stylus
+plugged in at all. `Prefs::calibrate` applies them at the single point a raw
+device reading enters the build (`CanvasView::tabletEvent`), so everything
+downstream talks about calibrated pressure and the identity default leaves every
+drawing made before this untouched.
+
+**The separate studio window is not in, and that is a decision rather than a
+shortfall of time.** §13 has four modal studios and each owns the whole window
+because it is an *environment* — a workspace, a tool column, a control stack. A
+fifth would hold no controls of its own: the curve editor is §10.3's Pressure
+panel, the global hardware toggles are that panel's, and the calibration is the
+Tablet page's. That is a third home for settings that already have two, and
+FORMATS §35.1's reason for keeping the library in one place applies with more
+force to its UI than to its data. What a toolbar icon for it would buy is a
+shorter route to the panel, and §4 has no room for an item that opens a panel
+View ▸ Studio already opens.
+
+What is therefore **owed and not pretended**: there is no single door labelled
+"Pressure Studio", and someone following the Serif tutorial will not find one.
 
 ---
 

@@ -22,7 +22,7 @@ work is the context toolbar.
 | Context toolbar | under that | the controls for the active tool and for what is selected. It changes completely |
 | Drawing toolbar | left edge | the tools. A corner arrow means a flyout group |
 | Studio | right edge | three groups of panels: colour, assets and document |
-| Status and hint bars | bottom | pointer position, selection size, page and zoom; and one line of help |
+| Status and hint bars | bottom | pointer position, selection size, page and zoom; one line of help, and the solo eye |
 
 The **bottom dock** appears only in the animation and presentation modes,
 where it carries the timeline-shaped panels. In Drawing mode there is nothing
@@ -42,6 +42,19 @@ One line, at the bottom, about whatever you are pointing at or whatever tool
 you are holding. It is the quickest answer in the application and it costs
 nothing to glance at. Operations that report a result — an autosave, a saved
 file, a refused warp — report it there rather than in a dialog.
+
+**The eye at its left-hand end is solo mode.** Select something and click it,
+and that object is on its own on an empty page — everything else, the master
+page included, is out of the way. You can carry on drawing: the new strokes
+appear beside the one you are working on. Click the eye again and the whole
+drawing is back, with everything you have just drawn in it.
+
+Nothing is changed by solo and nothing needs putting back. It hides things from
+*you*, not from the file: nothing goes on the undo history, nothing is saved
+differently, and a print or an export taken while it is on contains the whole
+drawing. While it is on you cannot pick up an object you cannot see, which is
+the point of using it. Hiding the hint bar from **View ▸ Hint Bar** turns solo
+off on the way out, so the eye is never hidden with the drawing still gone.
 
 ## 2. Documents and pages
 
@@ -421,6 +434,18 @@ the document you have open. Three settings a running window cannot take — the
 interface size, the icon contrast, and the undo limit while there is history
 pending — say so rather than appearing to work.
 
+**The tablet page can be calibrated.** A stylus does not always report the
+whole range it is asked for: a worn nib may register nothing until you lean on
+it, and a light spring may never read more than about seven tenths however hard
+you press. Press on the **test pad** on that page with the pen, as lightly and
+then as hard as you ever draw, and click **Use this range** — the lightest and
+heaviest it heard become the two ends, and from then on your hardest press
+draws the heaviest line and your lightest touch the lightest. This is not what
+the **response curve** above it is for: that bends the response between the two
+ends, and no amount of bending makes a pen that stops at seven tenths reach the
+top. The two percentages can also just be typed, so the page works with no pen
+plugged in.
+
 **Autosave** is on, every five minutes. It writes to a recovery file of its own
 and never over your document; the snapshot is itself a readable `.jai`, and
 saving clears it. If the application stops without closing, the next start
@@ -483,6 +508,12 @@ specified and some of it is partly built; none of it is finished.
   stroke takes the *mean* pressure and varies its width between strokes rather
   than along one, because a path carries a single width. Simulated pressure
   profiles are not in.
+- **Pressure Studio** — there is no window of that name and no toolbar icon for
+  one. What it would hold is here, in three places that already existed or now
+  do: the profile curves are the **Pressure** panel's, the tablet and tilt
+  switches are that panel's too, and the calibration is on **Tools ▸ Options…
+  ▸ Tablet** (§14). If you are following Serif's own tutorials, that is where
+  to look instead.
 - **Contours** — the greyscale ramp. Every step takes the original's style, so a
   contour is concentric rather than graduated.
 - **Text** — Wrap around objects. Shape text is in;

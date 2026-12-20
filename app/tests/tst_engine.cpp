@@ -16453,6 +16453,11 @@ void EngineTest::everyPreferenceSurvivesTheRoundTrip()
     s.pressure = Prefs::Pressure::Ignore;
     s.pressureGamma = 0.8;
     s.pressureRange = 4.5;
+    // JAN-802's calibration. Both ends, and deliberately not symmetrical: a
+    // writer that put one of them out under the other's key would survive a
+    // mirrored pair.
+    s.pressureFloor = 0.12;
+    s.pressureCeiling = 0.73;
     s.undoLimit = 42;
     s.cullOffscreen = false;
     s.uiScale = 1.25;
@@ -16768,6 +16773,34 @@ void EngineTest::pressureMapsLightAndHeavyEitherSideOfTheWidthYouSet()
     s.pressure = Prefs::Pressure::Ignore;
     QCOMPARE(Prefs::widthFactor(s, 0.1), 1.0);
     QCOMPARE(Prefs::widthFactor(s, 1.0), 1.0);
+
+    // JAN-802's calibration, which is a separate function on purpose: it maps
+    // what the *device* said onto 0..1 and knows nothing about width.
+    Prefs::Settings cal;
+    // Uncalibrated is the identity, exactly — so every stroke drawn before
+    // this existed is unaffected and nobody has to migrate anything.
+    for (qreal raw : {0.0, 0.17, 0.5, 0.83, 1.0})
+        QCOMPARE(Prefs::calibrate(cal, raw), raw);
+
+    // A stylus that bottoms out at 0.15 and tops out at 0.70: its lightest
+    // real touch becomes no pressure and its hardest press becomes full
+    // pressure, which is the whole point — the gamma cannot do this, because
+    // bending a curve that never reaches 1 still never reaches 1.
+    cal.pressureFloor = 0.15;
+    cal.pressureCeiling = 0.70;
+    QVERIFY(nearly(Prefs::calibrate(cal, 0.15), 0.0, 1e-9));
+    QVERIFY(nearly(Prefs::calibrate(cal, 0.70), 1.0, 1e-9));
+    QVERIFY(nearly(Prefs::calibrate(cal, 0.425), 0.5, 1e-9));
+    // Outside the calibrated range is clamped, not extrapolated: a reading
+    // below the floor is still the lightest touch there is.
+    QCOMPARE(Prefs::calibrate(cal, 0.05), 0.0);
+    QCOMPARE(Prefs::calibrate(cal, 0.95), 1.0);
+
+    // A degenerate range cannot turn the pen off. read() widens it, and
+    // calibrate() falls back to the identity for one set directly.
+    Prefs::Settings flat;
+    flat.pressureFloor = flat.pressureCeiling = 0.4;
+    QCOMPARE(Prefs::calibrate(flat, 0.9), 0.9);
 }
 
 // The property that matters: a snapshot left behind means a crash and nothing

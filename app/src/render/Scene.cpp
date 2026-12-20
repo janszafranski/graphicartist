@@ -732,7 +732,8 @@ int lastConsidered()
     return g_considered;
 }
 
-void paintPage(QPainter *p, const Document &d, const Page &page, const QTransform &base)
+void paintPage(QPainter *p, const Document &d, const Page &page, const QTransform &base,
+               const SoloSet *solo)
 {
     // Whatever the caller already set up stays in force: the base matrix is
     // composed onto it rather than replacing it.
@@ -751,8 +752,14 @@ void paintPage(QPainter *p, const Document &d, const Page &page, const QTransfor
             for (const Layer &l : src.layers) {
                 if (!l.visible)
                     continue;
-                for (const Node &n : l.children)
+                for (const Node &n : l.children) {
+                    // §12.6's solo mode. An invisible layer and a soloed-out
+                    // object are skipped in the same place and for the same
+                    // reason: neither is ink on this frame.
+                    if (solo && !solo->contains(n.id))
+                        continue;
                     paintOne(into, n, at, 1.0, &d, &region);
+                }
             }
         };
         if (master)
@@ -842,12 +849,12 @@ void paintPage(QPainter *p, const Document &d, const Page &page, const QTransfor
     walk(p, host, cull);
 }
 
-void paintArtwork(QPainter *p, const Document &d, const QTransform &base)
+void paintArtwork(QPainter *p, const Document &d, const QTransform &base, const SoloSet *solo)
 {
     if (const Page *page = d.page()) {
         // While a master is being edited it *is* the active page, and
         // Document::masterById(0) is null, so it paints alone.
-        paintPage(p, d, *page, base);
+        paintPage(p, d, *page, base, solo);
     }
 }
 

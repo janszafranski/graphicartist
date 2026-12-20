@@ -155,7 +155,18 @@ public:
     void selectByType(Doc::NodeType type);
 
     // -------------------------------------------------------- mutations ---
-    int addNode(const Doc::Node &n, const QString &what);
+    /** @a select is UI-SPEC §7.7 #8 / §7.16 #10's Select on Create, and
+     *  defaults to the behaviour every other caller already relied on: the new
+     *  object is left selected, because that is how a shape you have just drawn
+     *  gets its handles. The freehand tools are the only ones that pass false,
+     *  because they are the only rows with a control for it — see
+     *  CanvasView::setSelectOnCreate.
+     *
+     *  Note it clears the selection either way. "Do not select the new one" is
+     *  not "leave the old selection standing": the object that *was* selected
+     *  is not the object under the pointer any more, and keeping its handles up
+     *  would make the next drag move something the person stopped looking at. */
+    int addNode(const Doc::Node &n, const QString &what, bool select = true);
     void deleteSelection();
     void duplicateSelection();
 

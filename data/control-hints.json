@@ -397,6 +397,7 @@
     "zoom in": "Magnify the drawing a step",
     "zoom out": "Pull back a step to see more of the drawing",
     "snap": "Pull objects onto the grid, guides, other objects or the page edge as they get close",
+    "solo": "Hide everything except what is selected, so you can work on one stroke on an empty canvas",
 
     "$menus": "From here down: items that appear only on the menu bar, so there is no control of the same name to share a row with. Everything a menu does share is above — 46 of the 170 menu labels were already written for a toolbar button or a panel control, which is why Arrange ▸ Group has no row of its own. The eight labels that are not unique in the menu tree are keyed by path instead, in \"byMenuPath\", along with the two that name nothing on their own.",
 
