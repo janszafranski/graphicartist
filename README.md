@@ -255,6 +255,56 @@ The spec and the whole icon set are compiled into the binary, so it runs from
 anywhere once built. Re-run the two spec builds and rebuild whenever
 `docs/UI-SPEC.md` or `docs/DESIGN-TOKENS.md` changes.
 
+### Building is not installing, and the build now says so
+
+Every `tools/run-app.sh` ends by running `install.sh --check` and printing what
+it finds. Nothing is installed and nothing fails — a build with no intention of
+touching Jan's menu is the normal case — but a `~/.local/bin/graphicartist`
+that is no longer this build stops being invisible.
+
+That it was invisible is JAN-243. `install.sh --check` has answered the
+question correctly since it was written and **had no caller anywhere in the
+tree**: no workflow, no hook, no script, no line of documentation. So the
+installed command went 19 hours and 22 commits behind `main`, through the
+radius vocabulary this build shares with PAGEdesigner (JAN-871), with every
+guard in `tools/` green — a button 6px round in eight of the suite's
+applications and 4px in the ninth on Jan's own desktop, and the pill the whole
+of JAN-204 came from unable to be drawn at all.
+
+Two things `--check` could not see then, and now does:
+
+- **Whether `app/build/graphicartist` was compiled from this checkout.**
+  `install.sh` copies that file; it does not compile it, and `--check` builds
+  its reference install by copying *the same file* — so a stale binary was
+  compared against itself and matched, while the commit stamped beside it was
+  the checkout's. It is now compared against the mtime of every tracked file
+  under `app/`, `spec/`, `assets/`, `data/` and `VERSION`, which is everything
+  the binary embeds; git rewrites the mtime of each file a pull or a merge
+  changes, so landed work the binary predates is exactly what this sees. The
+  install path **refuses** rather than stamping a commit onto bytes older than
+  it.
+
+  Asking ninja would be the obvious way and does not work here, which is
+  recorded in `install.sh` beside the code: `ninja -n graphicartist` reports
+  the CMake regeneration steps and nothing else — `CONFIGURE_DEPENDS` globs
+  make `VerifyGlobs` dirty by construction and a dry run cannot restat what it
+  did not do — so filtering those two lines leaves an answer that is empty
+  whether or not the build is current. `ninja -t inputs graphicartist` does
+  list the graph, and lists 559 files with 0 headers among them.
+- **Whether this checkout is worth matching.** Six worktrees of this
+  repository are routinely live, so "matches this checkout" from a tree `main`
+  has moved past is a true sentence about a stale application. `--check` now
+  says how far behind `main` the tree is, using `install_source_guard`'s own
+  list of references so the two cannot disagree about what `main` means. As a
+  **note** and not a problem, and that asymmetry with the point above is the
+  deliberate half: almost every branch is behind `main` for most of its life,
+  so counting it would put a finding on almost every build, and the answer to
+  it is a rebase rather than an install. The note is there so that nobody
+  reads a clean `--check` as a claim about the application.
+
+A build by hand skips all of this, which is one more reason to go through
+`tools/run-app.sh`.
+
 ### One build at a time, and a bounded one
 
 `tools/run-app.sh` holds an exclusive `flock` on
