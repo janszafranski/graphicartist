@@ -9,6 +9,7 @@
 #include "render/Snapping.h"
 #include "render/Viewport.h"
 
+#include <QSet>
 #include <QStringList>
 #include <QPixmap>
 #include <QWidget>
@@ -400,6 +401,75 @@ public:
     void setPencilSmoothness(qreal percent) { m_smoothness = qBound(0.0, percent, 100.0); }
     qreal pencilSmoothness() const { return m_smoothness; }
 
+    // ------------------------------- the five curve tools' two create flags ---
+    // §7.7 #7/#8, §7.8 #2, §7.9 #8, §7.10 #11, §7.16 #9/#10. One pair of flags
+    // and not one per row: the Pencil, the Pen, the B-Spline, the Straight Line
+    // and the Paintbrush all end in "a curve has just been made", and five
+    // copies of "was Fill on Create on" is five things to keep in step. §6.4
+    // already says a row's values are the *tool's* and persist for the session,
+    // which is what these are.
+
+    /** §7.7 #7's Fill on Create: the new curve is filled with the current fill
+     *  colour **without being closed** (g. 32). That is the whole feature and
+     *  the reason it is not just "close it and fill it" — an open curve with a
+     *  fill paints the region between its ends, which is what the tutorial's
+     *  brush stroke does. Off by default, as all five rows say. */
+    void setFillOnCreate(bool on) { m_fillOnCreate = on; }
+    bool fillOnCreate() const { return m_fillOnCreate; }
+
+    /** §7.7 #8's Select on Create: whether the curve just drawn is left
+     *  selected. On by default. Only the freehand tools carry it, because only
+     *  §7.7 and §7.16 declare it — the Pen and the B-Spline do not, and a flag
+     *  that quietly applied to rows with no control for it would be a setting
+     *  nobody on screen could see. */
+    void setSelectOnCreate(bool on) { m_selectOnCreate = on; }
+    bool selectOnCreate() const { return m_selectOnCreate; }
+
+    // ----------------------------------------------------- §12.6's solo mode ---
+    // The eye on the hint bar: the selected stroke is shown on an otherwise
+    // empty canvas, you keep painting on it, and clicking the eye again puts
+    // the drawing back with the new strokes in it.
+    //
+    // Cited to the spec and not to a guide page because the X8 guide does not
+    // have it — it is `lIV0SQs_mWg` *Painting*'s, "click the eye icon on the
+    // hint bar", which is how JAN-802 found it.
+    //
+    // **View state and not a document edit**, which is the one decision the
+    // whole feature rests on. Hiding the other objects by writing
+    // `Node::visible` would be undoable, would travel in the file, and would
+    // leave a drawing saved mid-solo with most of itself switched off — so the
+    // ids live here, on the view, and the renderer is *asked* for them
+    // (Scene::SoloSet). Nothing in the document changes and nothing needs
+    // putting back.
+
+    /** Turn solo on over the current selection, resolved to the top-level
+     *  objects that contain it. Returns false, with the reason in the hint,
+     *  when nothing is selected — "solo nothing" is a blank canvas you cannot
+     *  get out of by looking at it. */
+    bool enterSolo();
+    /** Turn it off. Harmless when it is already off. */
+    void leaveSolo();
+    bool soloActive() const { return m_soloActive; }
+
+    /** What solo is currently showing, sorted — the ids it was turned on with
+     *  plus everything drawn since. For the suite; nothing in the application
+     *  reads it. */
+    QVector<int> soloShowing() const;
+
+    /** Whether solo is letting @a id be seen. Always true when solo is off,
+     *  which is what makes it safe to ask unconditionally. */
+    bool soloShows(int id) const;
+
+    /** The front-most object under @a docPt that can actually be clicked — the
+     *  one hit test the whole canvas goes through.
+     *
+     *  It exists because of solo: `Scene::hitTest` answers the front-most node
+     *  whatever the view is showing, and in solo that is routinely something
+     *  invisible. Putting the rule in one function rather than at each of the
+     *  seventeen presses that needed it is also the only way the next press
+     *  added gets it for free. */
+    int pick(QPointF docPt) const;
+
     // --------------------------------------------- the Brush tool (§7.16) ---
 
     /** Which brush the Brush tool draws with, and what the Line panel's Brush
@@ -632,6 +702,13 @@ protected:
     void tabletEvent(QTabletEvent *e) override;
 
 private:
+    /** The top-level object on the active page that contains @a id, or 0.
+     *  §12.6's solo set is kept in these terms; see Scene::SoloSet. */
+    int topLevelIdOf(int id) const;
+    /** @a ids with everything solo is hiding taken out — the marquee's and the
+     *  lasso's form of pick(). */
+    QVector<int> soloFilter(const QVector<int> &ids) const;
+
     enum class Mode {
         Inert, Select, NodeEdit, Rotate, Pan, Zoom, Shape, Line, Pencil, Pen, Fill, Picker,
         Text, Picture, Crop, Camera, Blend, Brush, Flood, Dimension, Connector,
@@ -879,6 +956,19 @@ private:
      *  encloses what it was drawn round. */
     QVector<QPointF> m_lasso;
     qreal m_smoothness = 50; // the Pencil's Smoothness slider
+    bool m_fillOnCreate = false; // §7.7 #7 and its four siblings
+    bool m_selectOnCreate = true; // §7.7 #8, §7.16 #10
+
+    // §12.6's solo mode. Two fields rather than a set that is kept up to date,
+    // because "and everything drawn since" has to survive an undo and a redo:
+    // ids are allocated by Document::takeId and undo rolls the counter back
+    // with the object, so the id a redrawn stroke gets is the id it had — and
+    // a watermark is therefore exactly right where a set the create sites had
+    // to remember to insert into would have holes in it wherever a create path
+    // was added later and nobody noticed.
+    bool m_soloActive = false;
+    QSet<int> m_soloIds;  // the top-level objects solo was turned on with
+    int m_soloFrom = 0;   // Document::nextId at that moment; anything from here up is new
     QString m_brush;         // §7.16: the Brush tool's brush, set on first use
     qreal m_brushWidth = 8 * 96.0 / 72.0; // §7.16 #4's default, 8pt in document px
     qreal m_brushOpacity = 1.0;           // §7.16 #5, 0–1

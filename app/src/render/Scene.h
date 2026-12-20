@@ -3,6 +3,7 @@
 #include "doc/Doc.h"
 
 #include <QPainter>
+#include <QSet>
 #include <QTransform>
 #include <QVector>
 
@@ -62,15 +63,36 @@ QPainterPath strokeInk(const Doc::Node &n, const QPainterPath &spine,
                        const Doc::Document *d = nullptr);
 QPainterPath strokeInk(const Doc::Node &n, const Doc::Document *d = nullptr);
 
+/** §12.6's solo mode: when non-null, only top-level objects whose id is in the
+ *  set are painted — the master page included, because solo is "this stroke on
+ *  an empty canvas" and a master is not empty.
+ *
+ *  **An argument and not a Scene-wide switch**, which is the opposite of the
+ *  choice `setCulling` made above, and deliberately: culling cannot change the
+ *  picture and solo is nothing *but* a change to the picture. A switch would
+ *  put it in force for the PNG export, the printer and the Pages panel's
+ *  thumbnails as well, and "what you export is what you saw" would stop being
+ *  true the moment someone left solo on. So the canvas passes it and the eight
+ *  other callers do not pass anything, which is the whole guarantee, stated at
+ *  the call site where it can be read.
+ *
+ *  Matched against the **top level** of each layer and not recursively: solo
+ *  shows whole objects, and a group with three of its five children hidden is
+ *  not a thing the document can express (FORMATS §6). CanvasView resolves a
+ *  selected child to the top-level object that contains it before it gets
+ *  here. */
+using SoloSet = QSet<int>;
+
 /** Artwork only — step 5 of the frame. Layers bottom to top, nodes back to
  *  front, invisible layers and nodes skipped. */
-void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base);
+void paintArtwork(QPainter *p, const Doc::Document &d, const QTransform &base,
+                  const SoloSet *solo = nullptr);
 
 /** One named page's layers, master underneath. The page thumbnails in the
  *  Pages panel go through here, which is why a thumbnail cannot disagree with
  *  the canvas about what the page looks like. */
 void paintPage(QPainter *p, const Doc::Document &d, const Doc::Page &page,
-               const QTransform &base);
+               const QTransform &base, const SoloSet *solo = nullptr);
 
 /** One node on its own — a swatch preview, a drag preview. @a d is needed only
  *  by a linked text frame, which cannot know where its text starts without the

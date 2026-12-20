@@ -1338,7 +1338,15 @@ void MainWindow::wireMenus()
              m_hRuler->setVisible(on);
              m_vRuler->setVisible(on);
          }},
-        {"View ▸ Hint Bar", true, [this](bool on) { m_hint->parentWidget()->setVisible(on); }},
+        // Hiding the hint bar takes §12.6's solo eye off screen with it, so it
+        // drops solo on the way out. Otherwise the one control that can undo
+        // "the drawing has gone" is the control that has just been hidden.
+        {"View ▸ Hint Bar", true,
+         [this](bool on) {
+             if (!on && m_soloButton && m_soloButton->isChecked())
+                 m_soloButton->setChecked(false);
+             m_hint->parentWidget()->setVisible(on);
+         }},
         {"View ▸ Snap to Grid", true,
          [this](bool on) {
              Snap s = m_editor->doc().snap;
@@ -3564,6 +3572,41 @@ QWidget *MainWindow::buildHintBar()
     bar->setFixedHeight(tk("region-hintbar"));
     auto *l = new QHBoxLayout(bar);
     l->setContentsMargins(tk("sp-3"), 0, tk("sp-3"), 0);
+
+    // §12.6's eye: solo mode. It is on the hint bar and not on the status bar
+    // beside Grid/Guides/Snap, which is where a toggle would normally go,
+    // because that is where the reference application puts it and because the
+    // hint beside it is the only thing on screen that can say what mode the
+    // canvas is in — a canvas showing one stroke looks exactly like a canvas
+    // with one stroke on it.
+    //
+    // 22px region, so the button is shorter again than the status bar's: the
+    // same `ctl-h-sm` arithmetic with no +2, which is the most that fits
+    // between a 22px edge and the 11px text beside it.
+    m_soloButton = Controls::glyph(tr("Solo"), QStringLiteral("act-visible"), true,
+                                   tk("ctl-h-sm") - 2, bar);
+    // glyph() has already put the label on as a tooltip; the authored sentence
+    // replaces it where there is one, and an unloaded hint map therefore leaves
+    // a button that still says what it is rather than one that says nothing.
+    if (const QString tip = Controls::hintForLabel(QStringLiteral("Solo")); !tip.isEmpty())
+        m_soloButton->setToolTip(tip);
+    m_statusButtons.insert(QStringLiteral("Solo"), m_soloButton);
+    connect(m_soloButton, &QToolButton::toggled, this, [this](bool on) {
+        if (!m_canvas)
+            return;
+        // enterSolo() refuses an empty selection and says why in the hint, so
+        // the button has to go back up — a pressed eye over an unchanged canvas
+        // would be the feature silently not working.
+        if (on && !m_canvas->enterSolo()) {
+            QSignalBlocker block(m_soloButton);
+            m_soloButton->setChecked(false);
+            return;
+        }
+        if (!on)
+            m_canvas->leaveSolo();
+    });
+    l->addWidget(m_soloButton);
+
     m_hint = new QLabel(bar);
     m_hint->setObjectName(QStringLiteral("hint"));
     l->addWidget(m_hint);
@@ -6076,6 +6119,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     wireFloodRow(rowTool);
     syncFloodRow(); // the row opens showing what the next click will do
 
+    // --- the five curve rows' Fill on Create / Select on Create ---
+    wireCreateFlagRows(rowTool);
+    syncCreateFlagRows(rowTool); // §6.4: the flags are the tool's, not the row's
+
     // --- §7.12's Shape Builder row ---
     wireShapeBuilderRow(rowTool);
     syncShapeBuilderRow(); // the row opens showing what the next gesture will do
@@ -6857,6 +6904,96 @@ void MainWindow::syncFloodRow()
     if (auto *select = qobject_cast<QAbstractButton *>(
                 bar->control(QStringLiteral("Select on Create"))))
         select->setChecked(o.selectOnCreate);
+    m_syncingRow = false;
+}
+
+// ------------------- the five curve rows' Fill/Select on Create (§7.7 #7) ---
+
+namespace {
+
+/** The tool ids whose rows declare `Fill on Create` — §7.7, §7.8, §7.9, §7.10
+ *  and §7.16. Written once here because both halves below ask the same
+ *  question, and a row that was in one list and not the other would be a
+ *  control that took a click and then forgot it on the next tool change. */
+bool rowHasCreateFlags(const QString &tool)
+{
+    static const QStringList five = {
+        QStringLiteral("pencil"), QStringLiteral("pen"), QStringLiteral("b-spline"),
+        QStringLiteral("straight-line"), QStringLiteral("brush")};
+    return five.contains(tool);
+}
+
+} // namespace
+
+void MainWindow::wireCreateFlagRows(const QString &rowTool)
+{
+    if (!rowHasCreateFlags(rowTool))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+
+    if (auto *fill = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Fill on Create")))) {
+        fill->setCheckable(true);
+        connect(fill, &QAbstractButton::toggled, this,
+                [this, canvas, rowTool](bool on) {
+                    if (m_syncingRow)
+                        return;
+                    canvas->setFillOnCreate(on);
+                    // The Straight Line is the one row where turning this on
+                    // changes nothing you can see, so it is the one row that
+                    // has to say so — a toggle that looks broken is how a
+                    // wired control gets reported as an inert one.
+                    if (on && rowTool == QLatin1String("straight-line"))
+                        setHint(tr("Fill on Create — a single straight segment encloses no "
+                                   "area, so the fill shows once the line is closed or "
+                                   "joined (§7.10 #11)"));
+                    else
+                        setHint(on ? tr("Fill on Create — the next curve is filled %1 "
+                                        "without being closed")
+                                             .arg(canvas->fillPaint().kind == Doc::Paint::Solid
+                                                          ? canvas->fillPaint().colour.name()
+                                                          : tr("with the current fill"))
+                                   : tr("Fill on Create — off; the next curve is an "
+                                        "unfilled outline"));
+                });
+    }
+
+    // Only §7.7 and §7.16 declare Select on Create, so on the other three rows
+    // this lookup finds nothing and the flag keeps whichever value the Pencil
+    // or the Paintbrush left it with. That is the spec's shape, not an
+    // oversight: see CanvasView::setSelectOnCreate.
+    if (auto *select = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Select on Create")))) {
+        select->setCheckable(true);
+        connect(select, &QAbstractButton::toggled, this, [this, canvas](bool on) {
+            if (m_syncingRow)
+                return;
+            canvas->setSelectOnCreate(on);
+            setHint(on ? tr("Select on Create — the stroke you draw is left selected")
+                       : tr("Select on Create — off; drawing leaves nothing selected, so "
+                            "the next stroke starts on a clear page"));
+        });
+    }
+}
+
+void MainWindow::syncCreateFlagRows(const QString &rowTool)
+{
+    if (!rowHasCreateFlags(rowTool))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    if (!bar || !canvas)
+        return;
+    m_syncingRow = true;
+    if (auto *fill = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Fill on Create"))))
+        fill->setChecked(canvas->fillOnCreate());
+    if (auto *select = qobject_cast<QAbstractButton *>(
+                bar->control(QStringLiteral("Select on Create"))))
+        select->setChecked(canvas->selectOnCreate());
     m_syncingRow = false;
 }
 

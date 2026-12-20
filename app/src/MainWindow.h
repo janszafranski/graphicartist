@@ -740,6 +740,25 @@ private:
     void wireFloodRow(const QString &rowTool);
     void syncFloodRow();
 
+    /** `Fill on Create` and `Select on Create` on the five curve rows — §7.7
+     *  #7/#8 (Pencil), §7.8 #2 (Pen), §7.9 #8 (B-Spline), §7.10 #11 (Straight
+     *  Line) and §7.16 #9/#10 (Paintbrush).
+     *
+     *  One function for all five and **not** folded into wireContextToolbar's
+     *  unscoped block, for the Flood row's reason in reverse: `Select on
+     *  Create` is a label the Flood row also carries, and over there it means
+     *  *the next flood*, which is a different object with a different setting.
+     *  Gating on the five tool ids is what keeps a Flood-row lookup from
+     *  reaching this wiring and the other way round.
+     *
+     *  Both flags live on the canvas rather than in the document, because
+     *  neither is a property of anything on the page: they decide what the
+     *  *next* curve will be, exactly as the Flood row's own copies do. §6.4's
+     *  "per-tool values persist for the session" is what sync puts back when
+     *  the row is rebuilt on a tool change. */
+    void wireCreateFlagRows(const QString &rowTool);
+    void syncCreateFlagRows(const QString &rowTool);
+
     /** §7.15's Transparency row. Its own function for the Flood row's reason —
      *  `Scale`, `Rotation` and `Remove` are labels four other rows carry and
      *  mean something else on each — and because the row's halves are two
@@ -907,7 +926,14 @@ private:
     QSlider *m_zoomSlider = nullptr;
     QLabel *m_statusSlot = nullptr; // §12.6's transient slot, right of the hint
     QTimer *m_slotTimer = nullptr;
-    QMap<QString, QToolButton *> m_statusButtons; // "Next Page" -> its button
+    /** §12.5's status bar and §12.6's one hint-bar control, by label: "Next
+     *  Page" -> its button. One map for the two regions because they are one
+     *  question — "the chrome button called X" — and `statusButton()` is how
+     *  the suite asks it. */
+    QMap<QString, QToolButton *> m_statusButtons;
+    /** §12.6's solo eye. Held by name as well, because the toggle has to be
+     *  put back up when enterSolo() refuses an empty selection. */
+    QToolButton *m_soloButton = nullptr;
     QString m_tool;
     QString m_overlay; // §8: the overlay the row was last built with
     bool m_syncingRow = false; // guards the Pointer row's own fields

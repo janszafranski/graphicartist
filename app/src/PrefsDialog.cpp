@@ -12,8 +12,12 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QPainter>
 #include <QStackedWidget>
+#include <QTabletEvent>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 namespace {
 
@@ -49,6 +53,86 @@ QLabel *note(const QString &text, QWidget *parent)
 }
 
 } // namespace
+
+// --------------------------------------- §K.4's pressure calibration pad ---
+
+PressurePad::PressurePad(QWidget *parent)
+    : QWidget(parent)
+{
+    setObjectName(QStringLiteral("pressurePad"));
+    // The pad is a target for a pen and nothing else, so it takes no keyboard
+    // focus: the two spin boxes beside it are the keyboard route to the same
+    // setting, and a Tab stop that cannot be operated by the keyboard once it
+    // has focus is worse than no Tab stop (§K's accessibility case).
+    setFocusPolicy(Qt::NoFocus);
+    setAttribute(Qt::WA_TabletTracking, false);
+}
+
+QSize PressurePad::sizeHint() const
+{
+    return QSize(Tokens::px(QStringLiteral("field-pct")) * 2, Tokens::px(QStringLiteral("btn")));
+}
+
+void PressurePad::sample(qreal raw)
+{
+    const qreal v = qBound(qreal(0), raw, qreal(1));
+    m_latest = v;
+    if (m_count == 0) {
+        m_lowest = m_highest = v;
+    } else {
+        m_lowest = qMin(m_lowest, v);
+        m_highest = qMax(m_highest, v);
+    }
+    ++m_count;
+    update();
+}
+
+void PressurePad::forget()
+{
+    m_count = 0;
+    m_lowest = 1.0;
+    m_highest = 0.0;
+    m_latest = -1.0;
+    update();
+}
+
+void PressurePad::tabletEvent(QTabletEvent *e)
+{
+    if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove)
+        sample(e->pressure());
+    // Not accepted: a pad is a measuring instrument, and swallowing the event
+    // would stop the synthesised mouse events that make it look pressed.
+    e->ignore();
+}
+
+void PressurePad::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QRectF box = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    p.fillRect(box, Tokens::colour(QStringLiteral("surface-sunken")));
+    p.setPen(QPen(Tokens::colour(QStringLiteral("border-subtle")), 1));
+    p.drawRect(box);
+
+    if (m_count == 0) {
+        p.setPen(Tokens::colour(QStringLiteral("text-muted")));
+        p.drawText(box, Qt::AlignCenter, tr("press here with the pen"));
+        return;
+    }
+
+    // The band between the lowest and the highest reading, with the latest
+    // drawn as a line inside it — the range is what the buttons will take and
+    // the line is the feedback that says the pen is being heard at all.
+    const auto at = [&box](qreal t) { return box.left() + box.width() * t; };
+    const QRectF band(at(m_lowest), box.top() + 2, qMax(qreal(1), box.width() * (m_highest - m_lowest)),
+                      box.height() - 4);
+    p.fillRect(band, Tokens::colour(QStringLiteral("accent-wash")));
+    p.setPen(QPen(Tokens::colour(QStringLiteral("accent")), 2));
+    p.drawLine(QPointF(at(m_latest), box.top() + 2), QPointF(at(m_latest), box.bottom() - 2));
+    p.setPen(Tokens::colour(QStringLiteral("text-muted")));
+    p.drawText(box, Qt::AlignCenter,
+               tr("%1–%2%").arg(qRound(m_lowest * 100)).arg(qRound(m_highest * 100)));
+}
 
 PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
     : QDialog(parent)
@@ -223,6 +307,75 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
         form->addRow(QString(),
                      note(tr("Below 1 a light touch counts for more; above 1 it counts for "
                              "less."),
+                          this));
+
+        // --- the calibration (JAN-802) ---
+        //
+        // Two numbers and a pad, and the two numbers are the feature: the pad
+        // is only a way of filling them in without doing arithmetic on a
+        // reading nothing shows you. So the spin boxes come first, they are
+        // what settings() reads, and the page is fully operable with no stylus
+        // attached at all — which matters here more than on most pages,
+        // because the machine a drawing is calibrated on is not always the
+        // machine it is set up on.
+        auto *floorPct = new QSpinBox;
+        floorPct->setRange(0, 95);
+        floorPct->setSuffix(tr(" %"));
+        keep(QStringLiteral("pressure-floor"), floorPct);
+        sizeField(floorPct, "field-pct");
+        form->addRow(tr("Lightest the pen reports"), floorPct);
+
+        auto *ceilingPct = new QSpinBox;
+        ceilingPct->setRange(5, 100);
+        ceilingPct->setSuffix(tr(" %"));
+        keep(QStringLiteral("pressure-ceiling"), ceilingPct);
+        sizeField(ceilingPct, "field-pct");
+        form->addRow(tr("Heaviest the pen reports"), ceilingPct);
+
+        auto *pad = new PressurePad;
+        keep(QStringLiteral("pressure-pad"), pad);
+        form->addRow(tr("Test"), pad);
+
+        auto *padRow = new QWidget;
+        auto *padButtons = new QHBoxLayout(padRow);
+        padButtons->setContentsMargins(0, 0, 0, 0);
+        auto *use = new QPushButton(tr("Use this range"));
+        auto *clear = new QPushButton(tr("Start again"));
+        keep(QStringLiteral("pressure-use-range"), use);
+        keep(QStringLiteral("pressure-clear-range"), clear);
+        padButtons->addWidget(use);
+        padButtons->addWidget(clear);
+        padButtons->addStretch();
+        form->addRow(QString(), padRow);
+
+        connect(use, &QPushButton::clicked, this, [pad, floorPct, ceilingPct] {
+            if (!pad->sawAnything())
+                return;
+            // Rounded *outwards*, so the calibration never excludes a reading
+            // the pen has actually produced: rounding 0.153 to 16% would make
+            // the lightest touch the device can report map to below zero.
+            floorPct->setValue(int(std::floor(pad->lowest() * 100)));
+            ceilingPct->setValue(int(std::ceil(pad->highest() * 100)));
+        });
+        connect(clear, &QPushButton::clicked, pad, &PressurePad::forget);
+        // The two ends cannot cross. Clamping the *other* box rather than
+        // refusing the edit is what keeps a drag through the range usable.
+        connect(floorPct, &QSpinBox::valueChanged, this, [ceilingPct](int v) {
+            if (ceilingPct->value() < v + 5)
+                ceilingPct->setValue(v + 5);
+        });
+        connect(ceilingPct, &QSpinBox::valueChanged, this, [floorPct](int v) {
+            if (floorPct->value() > v - 5)
+                floorPct->setValue(v - 5);
+        });
+
+        form->addRow(QString(),
+                     note(tr("Press on the pad above with the pen, as lightly and then as "
+                             "hard as you ever draw, and take the range from what it saw. "
+                             "A stylus that never reports more than 70% is a stylus whose "
+                             "hardest press should still be the heaviest line — that is "
+                             "what this corrects, and it is not what the response curve is "
+                             "for."),
                           this));
 
         form->addRow(QString(),
@@ -404,6 +557,11 @@ void PrefsDialog::setSettings(const Prefs::Settings &s)
                                               ->findData(int(s.pressure))));
     dspin(QStringLiteral("pressure-range"))->setValue(s.pressureRange);
     dspin(QStringLiteral("pressure-gamma"))->setValue(s.pressureGamma);
+    // Whole percent on screen against a 0..1 setting: the ceiling is set
+    // first, because the two boxes push each other apart and a floor written
+    // against the old ceiling would be clamped on its way in.
+    spin(QStringLiteral("pressure-ceiling"))->setValue(qRound(s.pressureCeiling * 100));
+    spin(QStringLiteral("pressure-floor"))->setValue(qRound(s.pressureFloor * 100));
 
     spin(QStringLiteral("undo-limit"))->setValue(s.undoLimit);
     check(QStringLiteral("cull-offscreen"))->setChecked(s.cullOffscreen);
@@ -448,6 +606,8 @@ Prefs::Settings PrefsDialog::settings() const
     s.pressure = Prefs::Pressure(combo(QStringLiteral("pressure"))->currentData().toInt());
     s.pressureRange = dspin(QStringLiteral("pressure-range"))->value();
     s.pressureGamma = dspin(QStringLiteral("pressure-gamma"))->value();
+    s.pressureFloor = spin(QStringLiteral("pressure-floor"))->value() / 100.0;
+    s.pressureCeiling = spin(QStringLiteral("pressure-ceiling"))->value() / 100.0;
 
     s.undoLimit = spin(QStringLiteral("undo-limit"))->value();
     s.cullOffscreen = check(QStringLiteral("cull-offscreen"))->isChecked();

@@ -611,6 +611,128 @@ QVector<QPointF> CanvasView::gradientCorners() const
     return out;
 }
 
+// --------------------------------------------------------- §12.6's solo mode ---
+
+int CanvasView::topLevelIdOf(int id) const
+{
+    // A child of a group resolves to the object that contains it: solo shows
+    // whole objects, because a group with some of its children hidden is not a
+    // thing a document can be (see Scene::SoloSet).
+    const Document &d = m_editor->doc();
+    const NodeRef ref = Doc::locate(d, id);
+    if (!ref.isValid())
+        return 0;
+    const QVector<Page> &list = ref.master ? d.masters : d.pages;
+    if (ref.page < 0 || ref.page >= list.size())
+        return 0;
+    const Page &page = list.at(ref.page);
+    if (ref.layer < 0 || ref.layer >= page.layers.size())
+        return 0;
+    const QVector<Node> &top = page.layers.at(ref.layer).children;
+    const int index = ref.path.first();
+    return index >= 0 && index < top.size() ? top.at(index).id : 0;
+}
+
+bool CanvasView::soloShows(int id) const
+{
+    if (!m_soloActive)
+        return true;
+    if (id <= 0)
+        return false;
+    // The watermark is checked on the id that was *asked about* as well as on
+    // its top-level owner, so a stroke drawn into a group while solo is on is
+    // still the stroke you just drew.
+    if (id >= m_soloFrom)
+        return true;
+    const int top = topLevelIdOf(id);
+    return top > 0 && (m_soloIds.contains(top) || top >= m_soloFrom);
+}
+
+int CanvasView::pick(QPointF docPt) const
+{
+    if (!m_soloActive)
+        return Scene::hitTest(m_editor->doc(), docPt, 4, m_vp.zoom);
+    // In solo, the front-most object is not necessarily one that is on screen,
+    // and selecting something invisible would put handles round nothing. So the
+    // whole stack is asked for and the front-most *visible* member wins —
+    // which is the same rule the one-shot hit test applies to a hidden layer.
+    for (int id : Scene::hitTestAll(m_editor->doc(), docPt, 4, m_vp.zoom)) {
+        if (soloShows(id))
+            return id;
+    }
+    return 0;
+}
+
+QVector<int> CanvasView::soloFilter(const QVector<int> &ids) const
+{
+    if (!m_soloActive)
+        return ids;
+    QVector<int> out;
+    out.reserve(ids.size());
+    for (int id : ids) {
+        if (soloShows(id))
+            out.push_back(id);
+    }
+    return out;
+}
+
+bool CanvasView::enterSolo()
+{
+    const QVector<int> sel = m_editor->selection();
+    if (sel.isEmpty()) {
+        hint(QStringLiteral("Solo — select the stroke you want to see on its own first"));
+        return false;
+    }
+    const Document &d = m_editor->doc();
+    m_soloIds.clear();
+    for (int id : sel) {
+        if (const int top = topLevelIdOf(id))
+            m_soloIds.insert(top);
+    }
+    if (m_soloIds.isEmpty()) {
+        hint(QStringLiteral("Solo — the selection is not on this page"));
+        return false;
+    }
+    m_soloActive = true;
+    m_soloFrom = d.nextId;
+    hint(QStringLiteral("Solo — %1 object%2 on an empty canvas; the eye puts the drawing back")
+                 .arg(m_soloIds.size())
+                 .arg(m_soloIds.size() == 1 ? QString() : QStringLiteral("s")));
+    update();
+    return true;
+}
+
+void CanvasView::leaveSolo()
+{
+    if (!m_soloActive)
+        return;
+    m_soloActive = false;
+    m_soloIds.clear();
+    m_soloFrom = 0;
+    hint(QStringLiteral("Solo off — the whole drawing is back"));
+    update();
+}
+
+QVector<int> CanvasView::soloShowing() const
+{
+    QVector<int> out;
+    if (!m_soloActive)
+        return out;
+    // The *top level* of the active page, which is the level the filter is
+    // applied at — asking allIds() would list a soloed group's children as
+    // well and report more than the frame is actually drawing.
+    if (const Page *page = m_editor->doc().page()) {
+        for (const Layer &l : page->layers) {
+            for (const Node &n : l.children) {
+                if (soloShows(n.id))
+                    out.push_back(n.id);
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 // --------------------------------------------------------------- pictures ---
 
 void CanvasView::setPenPressure(qreal pressure)
@@ -641,7 +763,12 @@ void CanvasView::tabletEvent(QTabletEvent *e)
     // this widget already handles — one drawing path rather than a second one
     // for pens, which is the whole reason this function is short.
     if (e->type() == QEvent::TabletPress || e->type() == QEvent::TabletMove) {
-        setPenPressure(e->pressure());
+        // §K's Tablet page calibration, applied here and nowhere else: this is
+        // the one place in the build that sees a *raw* device reading, so
+        // everything downstream — the stroke's mean, the width, the hint that
+        // says what pressure it was drawn at — is in calibrated terms and only
+        // this line knows the difference (Prefs::calibrate).
+        setPenPressure(Prefs::calibrate(Prefs::current(), e->pressure()));
         // Qt reports the two tilt axes in degrees from vertical, ±60. What the
         // stroke wants is one number for how far over the pen is leaning, so
         // the two are combined and normalised — and a device that reports
@@ -784,10 +911,23 @@ void CanvasView::paintEvent(QPaintEvent *)
     p.save();
     const QRect page = pageRect();
     Q_UNUSED(page);
+    // §12.6's solo mode: the set the renderer is asked for, or nothing at all
+    // when solo is off. Built here rather than kept as a member so that an
+    // object drawn since solo was turned on is in it without any create path
+    // having to remember to say so — see m_soloFrom.
+    Scene::SoloSet showing;
+    const Scene::SoloSet *solo = nullptr;
+    if (m_soloActive) {
+        for (int id : soloShowing())
+            showing.insert(id);
+        solo = &showing;
+    }
     // 4b — §I's onion skin: the neighbouring frames under the live one, at a
     // reducing opacity. Chrome, not artwork: never selectable, never exported
-    // (FORMATS §21.5).
-    const QVector<Anim::Ghost> ghosts = Anim::onionPlan(m_editor->doc());
+    // (FORMATS §21.5). Solo has no neighbouring frame to show, because the
+    // canvas is one stroke on nothing.
+    const QVector<Anim::Ghost> ghosts =
+            m_soloActive ? QVector<Anim::Ghost>() : Anim::onionPlan(m_editor->doc());
     for (const Anim::Ghost &g : ghosts) {
         if (g.index < 0 || g.index >= m_editor->doc().pages.size())
             continue;
@@ -796,7 +936,7 @@ void CanvasView::paintEvent(QPaintEvent *)
         Scene::paintPage(&p, m_editor->doc(), m_editor->doc().pages.at(g.index), m_vp.matrix());
         p.restore();
     }
-    Scene::paintArtwork(&p, m_editor->doc(), m_vp.matrix()); // 5
+    Scene::paintArtwork(&p, m_editor->doc(), m_vp.matrix(), solo); // 5
     p.restore();
     p.setRenderHint(QPainter::Antialiasing, false);
     paintGuides(&p);                                    // 6
@@ -2151,7 +2291,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             return;
         }
 
-        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const int id = pick(doc);
         if (id) {
             m_editor->setSelection({id});
             m_editor->setFill(m_fill);
@@ -2182,7 +2322,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     // active — otherwise the caret and the pointer disagree about where you
     // are typing.
     if (m_textNode) {
-        const int hit = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const int hit = pick(doc);
         if (hit == m_textNode) {
             const int at = textIndexAt(pos);
             moveCaret(at, e->modifiers() & Qt::ShiftModifier);
@@ -2195,7 +2335,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     }
 
     if (m_mode == Mode::Text) {
-        const int hit = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const int hit = pick(doc);
         const Node *n = hit ? Doc::find(m_editor->doc(), hit) : nullptr;
         if (n && n->type == NodeType::Text && !n->locked) {
             m_editor->setSelection({hit});
@@ -2289,7 +2429,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         // g. 134 step 5: the drag starts on an object and ends on one. A press
         // on empty paper is not the start of a blend, so it says so rather
         // than arming a drag that cannot finish.
-        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const int id = pick(doc);
         const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
         if (!n || n->locked) {
             hint(QStringLiteral("Blend — start the drag on an object"));
@@ -2307,7 +2447,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         // to have something to weld, the click because it has to have something
         // to cut. So a press on bare paper is refused once here rather than
         // twice on release.
-        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const int id = pick(doc);
         const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
         if (!n || n->locked) {
             hint(QStringLiteral("Shape Builder — start on a shape: drag to another to join "
@@ -2328,7 +2468,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         // replication already there — "select the Replicate Tool and click the
         // group" is how g. 72 adds and removes copies. A press on empty paper is
         // neither, so it says so rather than arming a drag that cannot finish.
-        const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        const int id = pick(doc);
         const Node *n = id ? Doc::find(m_editor->doc(), id) : nullptr;
         if (!n || n->locked) {
             hint(QStringLiteral("Replicate — start the drag on the object to replicate"));
@@ -2460,7 +2600,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
 
     if (m_mode == Mode::Rotate) {
         if (m_editor->selection().isEmpty()) {
-            const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+            const int id = pick(doc);
             if (id)
                 m_editor->setSelection({id});
         }
@@ -2519,11 +2659,13 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     int id = 0;
     if (const int group = m_editor->groupContext()) {
         id = Scene::hitTestInGroup(m_editor->doc(), group, doc, 4, m_vp.zoom);
+        if (!soloShows(id))
+            id = 0;
         if (!id)
             m_editor->leaveGroup();
     }
     if (!id)
-        id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+        id = pick(doc);
     const bool additive = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
     const bool alt = e->modifiers() & Qt::AltModifier;
 
@@ -2536,7 +2678,8 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
     // Not inside a group: there, a click already resolves one level in, and the
     // two meanings of "the next one down" would fight.
     if (id && alt && !m_editor->groupContext()) {
-        const QVector<int> stack = Scene::hitTestAll(m_editor->doc(), doc, 4, m_vp.zoom);
+        const QVector<int> stack =
+                soloFilter(Scene::hitTestAll(m_editor->doc(), doc, 4, m_vp.zoom));
         if (stack.size() > 1) {
             int at = -1;
             for (int i = 0; i < stack.size(); ++i) {
@@ -3165,7 +3308,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
     case Drag::Marquee:
         if (moved) {
             const QRectF r = m_vp.screenToDoc(QRectF(m_pressPos, pos).normalized());
-            const QVector<int> ids = Scene::hitTestRect(m_editor->doc(), r);
+            const QVector<int> ids = soloFilter(Scene::hitTestRect(m_editor->doc(), r));
             QVector<int> next = ids;
             if (e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
                 next = m_editor->selection();
@@ -3183,7 +3326,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         // The region closes itself, because a lasso you had to finish on the
         // point you started is a lasso nobody can draw.
         const QVector<int> ids = m_lasso.size() > 2
-                ? Scene::hitTestPath(m_editor->doc(), lassoPath())
+                ? soloFilter(Scene::hitTestPath(m_editor->doc(), lassoPath()))
                 : QVector<int>();
         QVector<int> next = ids;
         if (e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
@@ -3263,7 +3406,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
     }
 
     case Drag::BlendTo: {
-        const int to = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
+        const int to = pick(docAt(pos));
         const int from = m_blendFrom;
         m_blendFrom = 0;
         if (!to || to == from) {
@@ -3288,7 +3431,7 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
         const int from = m_shapeBuildFrom;
         m_shapeBuildFrom = 0;
         const QPointF at = docAt(pos);
-        const int to = Scene::hitTest(m_editor->doc(), at, 4, m_vp.zoom);
+        const int to = pick(at);
 
         // The two swatches, read now rather than when the row was built, so
         // "Current defaults" means the defaults as they are.
@@ -3461,7 +3604,15 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                 n.t = Geom::translate(m_pressDoc.x(), m_pressDoc.y());
                 n.p1 = QPointF(0, 0);
                 n.p2 = m_dragDoc - m_pressDoc;
-                n.fill = Paint::none();
+                // §7.10 #11's Fill on Create. One straight segment encloses no
+                // area, so this is the one of the five rows where the flag puts
+                // a fill on the node without changing what is on screen — and
+                // the fill is still the right thing to write, because Close
+                // Curve (#12), Arrange ▸ Join and Convert to Curves all give it
+                // an area later and would otherwise lose the colour that was
+                // chosen when the line was drawn. The row says so rather than
+                // leaving it to be discovered (see wireCreateFlagRows).
+                n.fill = m_fillOnCreate ? m_fill : Paint::none();
                 n.stroke = m_stroke;
                 m_editor->addNode(n, QStringLiteral("Draw Line"));
             }
@@ -3494,7 +3645,11 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
             for (const QPointF &p : m_freehand)
                 local.push_back(p - first);
             n.cmds = Curve::fitFreehand(local, m_smoothness);
-            n.fill = Paint::none();
+            // §7.7 #7 / §7.16 #9's Fill on Create, and the reason the control
+            // is not "close it": the curve stays open and the fill paints the
+            // region its two ends close implicitly, which is exactly the
+            // tutorial's "fill the curve the brush stroke produced".
+            n.fill = m_fillOnCreate ? m_fill : Paint::none();
             n.stroke = m_stroke;
             if (brushing) {
                 n.stroke.brush = brushName();
@@ -3518,7 +3673,9 @@ void CanvasView::mouseReleaseEvent(QMouseEvent *e)
                 factor *= Prefs::tiltFactor(Prefs::current(), tilt);
             if (!qFuzzyCompare(factor, 1.0) && !n.stroke.hairline)
                 n.stroke.width = qMax(qreal(0.05), n.stroke.width * factor);
-            m_editor->addNode(n, n.name);
+            // §7.7 #8 / §7.16 #10's Select on Create. The two freehand tools
+            // are the only rows that declare it; see setSelectOnCreate.
+            m_editor->addNode(n, n.name, m_selectOnCreate);
             const QString what = brushing ? QStringLiteral("%1 brush").arg(brushName()) : n.name;
             hint(pressure < 0
                          ? QStringLiteral("%1 — %2 samples fitted to %3 nodes")
@@ -3618,7 +3775,7 @@ void CanvasView::mouseDoubleClickEvent(QMouseEvent *e)
     // Double-clicking a group enters it by selecting the descendant under the
     // pointer, which is how a vector editor is expected to behave.
     const QPointF doc = docAt(e->position());
-    const int id = Scene::hitTest(m_editor->doc(), doc, 4, m_vp.zoom);
+    const int id = pick(doc);
     if (!id)
         return;
     if (m_mode == Mode::NodeEdit) {
@@ -3928,7 +4085,7 @@ void CanvasView::updateCursorShape(QPointF pos)
         // The change of cursor is the only thing that says the tool needs an
         // object to start from before you press. §7.12 needs one for the same
         // reason and so says the same thing.
-        const int id = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
+        const int id = pick(docAt(pos));
         setCursor(id ? Qt::DragLinkCursor : Qt::CrossCursor);
         return;
     }
@@ -3940,7 +4097,7 @@ void CanvasView::updateCursorShape(QPointF pos)
         setCursor(Handles::cursorFor(frame, m_vp, k));
         return;
     }
-    const int id = Scene::hitTest(m_editor->doc(), docAt(pos), 4, m_vp.zoom);
+    const int id = pick(docAt(pos));
     setCursor(id ? Qt::SizeAllCursor : Qt::ArrowCursor);
 }
 
@@ -3975,7 +4132,11 @@ void CanvasView::finishPen(bool close)
         n.name = QStringLiteral("Curve");
         n.t = Geom::translate(first.x(), first.y());
         n.cmds = Curve::toCmds({sub});
-        n.fill = close ? m_fill : Paint::none();
+        // §7.8 #2 / §7.9 #8's Fill on Create. A closed curve is filled whatever
+        // the flag says — closing it *is* asking for a region — so the flag is
+        // what fills an **open** one, which is the whole of g. 32's "without
+        // closing it".
+        n.fill = (close || m_fillOnCreate) ? m_fill : Paint::none();
         n.stroke = m_stroke;
         m_editor->addNode(n, QStringLiteral("Draw Curve"));
         hint(QStringLiteral("Curve — %1 nodes%2")

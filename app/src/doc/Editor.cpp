@@ -344,7 +344,7 @@ void Editor::clearSelection()
 
 // -------------------------------------------------------------- mutations ---
 
-int Editor::addNode(const Node &n, const QString &what)
+int Editor::addNode(const Node &n, const QString &what, bool select)
 {
     int newId = 0;
     apply(what, QString(), [&](Document &d, QVector<int> &sel) {
@@ -359,7 +359,7 @@ int Editor::addNode(const Node &n, const QString &what)
             copy.name = what;
         l->children.push_back(copy);
         newId = copy.id;
-        sel = {copy.id};
+        sel = select ? QVector<int>{copy.id} : QVector<int>{};
     });
     return newId;
 }

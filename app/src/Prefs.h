@@ -102,6 +102,28 @@ struct Settings
      *  [1, 8]. */
     qreal pressureRange = 3.0;
 
+    /** The **calibration**: the raw range this stylus actually reports, 0..1.
+     *
+     *  A tablet does not hand out the whole range. A worn nib bottoms out at
+     *  0.15 before it registers at all and a light spring tops out around 0.7
+     *  however hard it is pressed, and the application cannot know which
+     *  without being told — so until this pass, `pressureGamma` was the only
+     *  thing anyone could reach for, and it is the wrong tool: it bends the
+     *  response, where what a stylus with no top end needs is the **ends moved
+     *  in**. With the ceiling at 0.7 a hardest press is a hardest press again
+     *  and the gamma goes back to being about taste.
+     *
+     *  Identity by default — floor 0, ceiling 1 — so a device that does report
+     *  the whole range is calibrated correctly by having never been
+     *  calibrated, and `calibrate()` is an exact no-op on every drawing made
+     *  before this existed. Clamped to [0, 1] each, and a ceiling that does not
+     *  clear the floor by at least 0.05 is widened rather than inverted: a
+     *  calibration that mapped every pressure onto one number would be a pen
+     *  that had stopped responding, which is not something a settings file
+     *  should be able to ask for. */
+    qreal pressureFloor = 0.0;
+    qreal pressureCeiling = 1.0;
+
     /** §G's Pressure panel Tilt toggle: whether the pen's lean away from
      *  vertical widens the stroke on top of what pressure does.
      *
@@ -168,9 +190,24 @@ bool save(const Settings &s, const QString &file);
 const Settings &current();
 void setCurrent(const Settings &s);
 
-/** @a pressure (0..1) mapped through the gamma and the range to a width
- *  multiplier. Exactly 1.0 when pressure is off, so the caller never has to
- *  ask whether it is. */
+/** @a raw, as the device reported it, mapped onto the full 0..1 range through
+ *  `pressureFloor` and `pressureCeiling` — the Tablet page's calibration.
+ *
+ *  Applied where the device is read (`CanvasView::tabletEvent`) and not inside
+ *  widthFactor() below, which is the decision worth stating: everything
+ *  downstream of the stylus — the stroke's mean, the width, the hint that says
+ *  what pressure the stroke was drawn at — then talks about **calibrated**
+ *  pressure and only one function in the build knows what a raw reading is. A
+ *  test or a tablet page that supplies a 0..1 figure of its own therefore does
+ *  not get it calibrated twice.
+ *
+ *  Exactly `raw` for the default range, so this is a no-op until somebody
+ *  calibrates. */
+qreal calibrate(const Settings &s, qreal raw);
+
+/** @a pressure (0..1, already calibrated) mapped through the gamma and the
+ *  range to a width multiplier. Exactly 1.0 when pressure is off, so the
+ *  caller never has to ask whether it is. */
 qreal widthFactor(const Settings &s, qreal pressure);
 
 /** The width multiplier @a tilt gives — 0 for an upright pen, 1 for one laid

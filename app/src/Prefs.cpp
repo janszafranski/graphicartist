@@ -65,7 +65,9 @@ bool Settings::operator==(const Settings &o) const
             && restoreLastSession == o.restoreLastSession && autosave == o.autosave
             && autosaveMinutes == o.autosaveMinutes && snap == o.snap
             && pressure == o.pressure && qFuzzyCompare(pressureGamma, o.pressureGamma)
-            && qFuzzyCompare(pressureRange, o.pressureRange) && tilt == o.tilt
+            && qFuzzyCompare(pressureRange, o.pressureRange)
+            && qFuzzyCompare(pressureFloor, o.pressureFloor)
+            && qFuzzyCompare(pressureCeiling, o.pressureCeiling) && tilt == o.tilt
             && undoLimit == o.undoLimit
             && cullOffscreen == o.cullOffscreen && qFuzzyCompare(uiScale, o.uiScale)
             && highContrast == o.highContrast;
@@ -107,6 +109,8 @@ QByteArray write(const Settings &s)
     o.insert(QStringLiteral("pressure"), pressureName(s.pressure));
     o.insert(QStringLiteral("pressureGamma"), s.pressureGamma);
     o.insert(QStringLiteral("pressureRange"), s.pressureRange);
+    o.insert(QStringLiteral("pressureFloor"), s.pressureFloor);
+    o.insert(QStringLiteral("pressureCeiling"), s.pressureCeiling);
     o.insert(QStringLiteral("tilt"), s.tilt);
 
     o.insert(QStringLiteral("undoLimit"), s.undoLimit);
@@ -157,6 +161,20 @@ Settings read(const QByteArray &json, QStringList *fixed)
     s.tilt = o.value(QStringLiteral("tilt")).toBool(s.tilt);
     s.pressureRange = clamped(o, QStringLiteral("pressureRange"), s.pressureRange, qreal(1.0),
                               qreal(8.0), fixed);
+    // The calibration. Each end is clamped to the unit range on its own and
+    // then the pair is made to span at least 0.05, so a hand-edited file that
+    // says "every pressure is 0.4" arrives as a usable range rather than as a
+    // pen that has stopped responding — and says it was corrected.
+    s.pressureFloor = clamped(o, QStringLiteral("pressureFloor"), s.pressureFloor, qreal(0.0),
+                              qreal(1.0), fixed);
+    s.pressureCeiling = clamped(o, QStringLiteral("pressureCeiling"), s.pressureCeiling,
+                                qreal(0.0), qreal(1.0), fixed);
+    if (s.pressureCeiling - s.pressureFloor < 0.05) {
+        s.pressureCeiling = qMin(qreal(1.0), s.pressureFloor + qreal(0.05));
+        s.pressureFloor = s.pressureCeiling - 0.05;
+        if (fixed)
+            *fixed << QStringLiteral("pressureFloor/pressureCeiling");
+    }
 
     s.undoLimit = clamped(o, QStringLiteral("undoLimit"), s.undoLimit, 10, 1000, fixed);
     s.cullOffscreen = boolOr(o, QStringLiteral("cullOffscreen"), s.cullOffscreen);
@@ -196,6 +214,18 @@ const Settings &current()
 void setCurrent(const Settings &s)
 {
     g_current = s;
+}
+
+qreal calibrate(const Settings &s, qreal raw)
+{
+    const qreal lo = qBound(qreal(0), s.pressureFloor, qreal(1));
+    const qreal hi = qBound(qreal(0), s.pressureCeiling, qreal(1));
+    // load() keeps the pair 0.05 apart, but current() can be set directly by
+    // the dialog and by the test, so the guard is here as well and not only
+    // where the file is read.
+    if (hi - lo < 1e-6)
+        return qBound(qreal(0), raw, qreal(1));
+    return qBound(qreal(0), (qBound(qreal(0), raw, qreal(1)) - lo) / (hi - lo), qreal(1));
 }
 
 qreal widthFactor(const Settings &s, qreal pressure)

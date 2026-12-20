@@ -85,6 +85,8 @@
 #include <QSpinBox>
 #include <QContextMenuEvent>
 #include <QMouseEvent>
+#include <QPointingDevice>
+#include <QTabletEvent>
 #include <QWheelEvent>
 #include <QHoverEvent>
 #include <QSplitter>
@@ -387,6 +389,8 @@ private slots:
     void theEditMenuSelectsByTypeAndInvertsWhatIsSelected();
     void pencilDrawsAFreehandPath();
     void theLineToolDrawsALine();
+    void fillOnCreateFillsTheOpenCurveAndSelectOnCreateLetsGoOfIt();
+    void theHintBarsEyeShowsOneStrokeOnItsOwnAndPaintingCarriesOn();
     void undoAndRedoFromTheEditMenu();
     void saveAndReopenKeepsTheDrawing();
     void exportProducesAPictureOfThePage();
@@ -534,6 +538,7 @@ private slots:
     void theRecoveryOfferHandsBackTheWorkAndNotTheFilename();
     void everyPanelAndDialogControlCanBeReachedByKeyboard();
     void penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing();
+    void theTabletPageCalibratesTheRangeThePenActuallyReports();
     void aPressureProfileIsPickedForTheSelectionAndForTheNextStroke();
     void thePressurePanelReshapesAProfileAndSavesItIntoTheDocument();
     void aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow();
@@ -4632,6 +4637,18 @@ void ShellTest::reset()
     // Spacing would otherwise hand that to the next one.
     m_w->canvas()->setReplicateSpacingMode(false);
     m_w->canvas()->setReplicateSettings(Doc::Replicate());
+    // §7.7 #7/#8's two create flags, for exactly the paint's reason: they are
+    // the *tool's* and outlive a document on purpose (§6.4), so a case that
+    // filled a pencil stroke would hand a filled pencil to every case after it
+    // — and `pencilDrawsAFreehandPath` asserts a pencil stroke has no fill.
+    m_w->canvas()->setFillOnCreate(false);
+    m_w->canvas()->setSelectOnCreate(true);
+    // And §12.6's solo mode, which is not document state either: a case that
+    // left the eye down would leave the next one drawing onto a canvas with
+    // nothing else on it and picking nothing it had just drawn.
+    if (QToolButton *eye = m_w->statusButton(QStringLiteral("Solo")))
+        eye->setChecked(false);
+    m_w->canvas()->leaveSolo();
     m_w->selectTool(QStringLiteral("pointer"));
     m_w->canvas()->setZoom(1.0);
     m_w->canvas()->fitPage();
@@ -5062,6 +5079,228 @@ void ShellTest::theLineToolDrawsALine()
     QCOMPARE(n->p1, QPointF(0, 0));
     QVERIFY(qAbs(n->p2.x() - 300) < 2);
     QVERIFY(qAbs(n->p2.y() - 120) < 2);
+}
+
+// JAN-802, from the DrawPlus caption audit: five rows declare `Fill on Create`
+// and two of them `Select on Create`, every one of them was built from the spec
+// and on screen, and nothing in the window was connected to any of them. That is
+// the worst shape a gap can take — a control that takes a click and does
+// nothing is a bug report, where an absent control is a missing feature.
+//
+// So this case is two claims. The controls exist on every row the spec says
+// they do, and each one changes exactly the thing it is named after.
+void ShellTest::fillOnCreateFillsTheOpenCurveAndSelectOnCreateLetsGoOfIt()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    const auto toggleOn = [this](const char *label) {
+        auto *b = qobject_cast<QAbstractButton *>(
+                m_w->contextToolbar()->control(QString::fromUtf8(label)));
+        if (!b)
+            return false;
+        if (!b->isChecked())
+            QTest::mouseClick(b, Qt::LeftButton);
+        qApp->processEvents();
+        return b->isChecked();
+    };
+
+    // §7.7 #7, §7.8 #2, §7.9 #8, §7.10 #11, §7.16 #9 — every row the spec puts
+    // the control on, asked for by the label the spec uses.
+    for (const QString &tool : {QStringLiteral("pencil"), QStringLiteral("pen"),
+                                QStringLiteral("b-spline"), QStringLiteral("straight-line"),
+                                QStringLiteral("brush")}) {
+        QVERIFY(m_w->selectTool(tool));
+        qApp->processEvents();
+        QVERIFY2(m_w->contextToolbar()->control(QStringLiteral("Fill on Create")),
+                 qPrintable(QStringLiteral("%1's row has no Fill on Create").arg(tool)));
+    }
+
+    // --- the Pencil: an open curve that is nonetheless filled (g. 32) ---
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    qApp->processEvents();
+    // The flag is the tool's and the row opens showing it, which is §6.4.
+    QVERIFY2(!canvas->fillOnCreate(), "Fill on Create did not open off, as all five rows say");
+    QVERIFY2(canvas->selectOnCreate(), "Select on Create did not open on");
+    QVERIFY2(toggleOn("Fill on Create"), "the Pencil row's Fill on Create would not latch");
+    QVERIFY2(canvas->fillOnCreate(), "the Pencil row's Fill on Create reached nothing");
+
+    const QColor want = canvas->fillPaint().colour;
+    const QPointF start = screenFor(QPointF(120, 500));
+    QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+    for (int i = 1; i <= 40; ++i)
+        QTest::mouseMove(canvas, screenFor(QPointF(120 + i * 8, 500 + 60 * std::sin(i / 4.0)))
+                                         .toPoint());
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(440, 500)).toPoint());
+    qApp->processEvents();
+
+    QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 1);
+    const Doc::Node *stroke = Doc::find(ed->doc(), ids.first());
+    QVERIFY(stroke);
+    QCOMPARE(stroke->fill.kind, Doc::Paint::Solid);
+    QCOMPARE(stroke->fill.colour, want);
+    // The point of the control, and the reason it is not "close it and fill
+    // it": the curve stays open and the fill paints the region its own ends
+    // close. A 'Z' here would mean the feature had been implemented as the
+    // thing the guide explicitly says it is not.
+    for (const Doc::PathCmd &c : stroke->cmds)
+        QVERIFY2(c.k != 'Z', "Fill on Create closed the curve instead of filling it open");
+
+    // --- the Pen: an open curve, same rule, and closing is still its own ---
+    reset();
+    canvas = m_w->canvas();
+    ed = m_w->editor();
+    QVERIFY(m_w->selectTool(QStringLiteral("pen")));
+    qApp->processEvents();
+    QVERIFY2(toggleOn("Fill on Create"), "the Pen row's Fill on Create would not latch");
+    drag(canvas, screenFor(QPointF(120, 300)), screenFor(QPointF(160, 240)));
+    drag(canvas, screenFor(QPointF(300, 300)), screenFor(QPointF(340, 360)));
+    drag(canvas, screenFor(QPointF(460, 240)), screenFor(QPointF(500, 200)));
+    QTest::keyClick(canvas, Qt::Key_Return);
+    qApp->processEvents();
+    const Doc::Node *curve = Doc::find(ed->doc(), Doc::allIds(ed->doc()).first());
+    QVERIFY(curve);
+    QCOMPARE(curve->fill.kind, Doc::Paint::Solid);
+    QVERIFY(!Curve::fromCmds(curve->cmds).first().closed);
+
+    // --- Select on Create: §7.7 #8, the one row's other toggle ---
+    reset();
+    canvas = m_w->canvas();
+    ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    qApp->processEvents();
+    auto *select = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Select on Create")));
+    QVERIFY2(select, "the Pencil row has no Select on Create");
+    QVERIFY2(select->isChecked(), "Select on Create did not open ticked");
+
+    drag(canvas, screenFor(QPointF(120, 200)), screenFor(QPointF(300, 260)));
+    qApp->processEvents();
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
+    QCOMPARE(ed->selection(), QVector<int>{Doc::allIds(ed->doc()).first()});
+
+    QTest::mouseClick(select, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(!canvas->selectOnCreate(), "the Pencil row's Select on Create reached nothing");
+    drag(canvas, screenFor(QPointF(120, 400)), screenFor(QPointF(300, 460)));
+    qApp->processEvents();
+    // The stroke is still drawn — this is a selection setting, not a draw
+    // setting — and nothing is left selected, the old object included.
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    QVERIFY2(ed->selection().isEmpty(),
+             qPrintable(QStringLiteral("Select on Create off still left %1 selected")
+                                .arg(ed->selection().size())));
+}
+
+// JAN-802: §12.6's eye. From the *Painting* tutorial — select a stroke, click
+// the eye on the hint bar, and that stroke is alone on an empty canvas you can
+// keep painting on; click again and the new strokes are back in the drawing.
+void ShellTest::theHintBarsEyeShowsOneStrokeOnItsOwnAndPaintingCarriesOn()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QToolButton *eye = m_w->statusButton(QStringLiteral("Solo"));
+    QVERIFY2(eye, "the hint bar has no Solo eye");
+    QVERIFY(eye->isCheckable());
+    QVERIFY2(!eye->toolTip().isEmpty(), "the Solo eye carries no hint");
+
+    const int keep = drawARectangle(QRectF(100, 100, 160, 120));
+    const int hide = drawARectangle(QRectF(400, 100, 160, 120));
+    QVERIFY(keep && hide);
+    qApp->processEvents();
+
+    // Nothing selected: the eye refuses and says why, rather than blanking the
+    // canvas into a state the canvas itself cannot explain.
+    ed->clearSelection();
+    qApp->processEvents();
+    QTest::mouseClick(eye, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY2(!canvas->soloActive(), "Solo went on with nothing selected");
+    QVERIFY2(!eye->isChecked(), "the Solo eye stayed pressed after it refused");
+    QVERIFY(m_w->hintText().contains(QStringLiteral("select"), Qt::CaseInsensitive));
+
+    ed->setSelection({keep});
+    qApp->processEvents();
+    const QImage whole = canvas->grab().toImage();
+    const QImage exported = canvas->renderPage(96);
+    QAction *undo = m_w->menuAction(QStringLiteral("Edit ▸ Undo"));
+    QVERIFY(undo);
+    const QString undoWas = undo->text();
+
+    QTest::mouseClick(eye, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(canvas->soloActive());
+    QCOMPARE(canvas->soloShowing(), QVector<int>{keep});
+    const QImage alone = canvas->grab().toImage();
+    QVERIFY2(alone != whole, "turning Solo on changed nothing on the canvas");
+    shot(m_w, QStringLiteral("16-solo-mode"));
+
+    // View state, not an edit. Both objects are still in the document, both are
+    // still visible, nothing went on the undo stack, and the picture the
+    // exporter makes is still the whole drawing — which is the promise at the
+    // top of Scene.h and the whole reason solo is an argument to the walk and
+    // not a switch on it.
+    QCOMPARE(Doc::allIds(ed->doc()).size(), 2);
+    for (int id : {keep, hide}) {
+        const Doc::Node *n = Doc::find(ed->doc(), id);
+        QVERIFY(n);
+        QVERIFY2(n->visible, "Solo switched an object off in the document");
+    }
+    QCOMPARE(undo->text(), undoWas);
+    QVERIFY2(canvas->renderPage(96) == exported,
+             "the export followed the canvas into Solo and lost half the drawing");
+
+    // And it cannot be clicked on, either: picking the front-most object at a
+    // point only solo's own stroke covers must not answer the hidden one.
+    QVERIFY(canvas->soloShows(keep));
+    QVERIFY2(!canvas->soloShows(hide), "Solo is hiding an object the canvas will still pick");
+
+    // Keep painting: the new stroke appears while solo is on, without anything
+    // in the create path having had to say so.
+    QVERIFY(m_w->selectTool(QStringLiteral("pencil")));
+    qApp->processEvents();
+    drag(canvas, screenFor(QPointF(200, 420)), screenFor(QPointF(380, 480)));
+    qApp->processEvents();
+    const QVector<int> ids = Doc::allIds(ed->doc());
+    QCOMPARE(ids.size(), 3);
+    int painted = 0;
+    for (int id : ids) {
+        if (id != keep && id != hide)
+            painted = id;
+    }
+    QVERIFY(painted);
+    QVERIFY2(canvas->soloShowing().contains(painted),
+             "a stroke painted in Solo is not on the canvas it was painted on");
+
+    // Click again: the drawing is back, with the new stroke in it.
+    QTest::mouseClick(eye, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!canvas->soloActive());
+    QVERIFY(canvas->soloShowing().isEmpty());
+    QVERIFY(canvas->soloShows(hide));
+
+    // Hiding the hint bar takes the eye off screen, so it drops solo on the way
+    // out — otherwise the only control that brings the drawing back is the one
+    // that has just been hidden.
+    ed->setSelection({keep});
+    qApp->processEvents();
+    QTest::mouseClick(eye, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(canvas->soloActive());
+    QAction *hintBar = m_w->menuAction(QStringLiteral("View ▸ Hint Bar"));
+    QVERIFY(hintBar);
+    hintBar->trigger();
+    qApp->processEvents();
+    QVERIFY2(!canvas->soloActive(), "hiding the hint bar left the canvas stuck in Solo");
+    hintBar->trigger();
+    qApp->processEvents();
 }
 
 void ShellTest::undoAndRedoFromTheEditMenu()
@@ -12862,6 +13101,144 @@ void ShellTest::penPressureSetsTheWidthOfTheStrokeAndAMouseChangesNothing()
     QVERIFY2(qAbs(drawWith(1.0) - plain) < 1e-6, "pressure still changed the width with it off");
 
     tablet.pressure = Prefs::Pressure::PerStroke;
+    m_w->applyPreferences(tablet);
+}
+
+// JAN-802: the calibration pass §K.4 did not have. The pressure *panel* and its
+// profiles were in; what was missing was any way to say what range this stylus
+// actually reports, and `grep -rilE 'calibrat' app/src` found one comment about
+// colour. The claim here is end to end: the pad hears the pen, the two boxes
+// hold the range, and a hardest press on a stylus that stops at 70% draws the
+// heaviest line it can rather than a middling one.
+void ShellTest::theTabletPageCalibratesTheRangeThePenActuallyReports()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+
+    Prefs::Settings tablet = Prefs::current();
+    tablet.pressure = Prefs::Pressure::PerStroke;
+    tablet.pressureRange = 3.0;
+    tablet.pressureGamma = 1.0;
+    tablet.pressureFloor = 0.0;
+    tablet.pressureCeiling = 1.0;
+    m_w->applyPreferences(tablet);
+
+    // --- the page ---
+    PrefsDialog prefs(Prefs::current());
+    prefs.showPage(QStringLiteral("Tablet"));
+    auto *floorPct = qobject_cast<QSpinBox *>(prefs.control(QStringLiteral("pressure-floor")));
+    auto *ceilingPct = qobject_cast<QSpinBox *>(prefs.control(QStringLiteral("pressure-ceiling")));
+    auto *pad = qobject_cast<PressurePad *>(prefs.control(QStringLiteral("pressure-pad")));
+    auto *use = qobject_cast<QAbstractButton *>(prefs.control(QStringLiteral("pressure-use-range")));
+    auto *clear =
+            qobject_cast<QAbstractButton *>(prefs.control(QStringLiteral("pressure-clear-range")));
+    QVERIFY2(floorPct && ceilingPct && pad && use && clear,
+             "the Tablet page has no calibration controls");
+    QCOMPARE(floorPct->value(), 0);
+    QCOMPARE(ceilingPct->value(), 100);
+
+    // Nothing pressed yet: Use this range must not invent one.
+    QVERIFY(!pad->sawAnything());
+    QTest::mouseClick(use, Qt::LeftButton);
+    QCOMPARE(floorPct->value(), 0);
+    QCOMPARE(ceilingPct->value(), 100);
+
+    // A stylus with a dead nib and a soft spring: nothing below 0.153, nothing
+    // above 0.704, however hard it is pressed.
+    for (qreal raw : {0.4, 0.153, 0.62, 0.704, 0.31})
+        pad->sample(raw);
+    QVERIFY(pad->sawAnything());
+    QVERIFY(qAbs(pad->lowest() - 0.153) < 1e-9);
+    QVERIFY(qAbs(pad->highest() - 0.704) < 1e-9);
+
+    QTest::mouseClick(use, Qt::LeftButton);
+    // Rounded outwards, so the range never excludes a reading the pen has
+    // actually produced: 15 and 71, not 15 and 70.
+    QCOMPARE(floorPct->value(), 15);
+    QCOMPARE(ceilingPct->value(), 71);
+    QVERIFY(qAbs(prefs.settings().pressureFloor - 0.15) < 1e-9);
+    QVERIFY(qAbs(prefs.settings().pressureCeiling - 0.71) < 1e-9);
+
+    // Start again forgets, and does not touch the range already taken.
+    QTest::mouseClick(clear, Qt::LeftButton);
+    QVERIFY(!pad->sawAnything());
+    QCOMPARE(floorPct->value(), 15);
+
+    // The ends cannot cross, and the far one moves rather than the edit being
+    // refused — a drag through the range has to stay usable.
+    floorPct->setValue(90);
+    QVERIFY2(ceilingPct->value() >= 95,
+             qPrintable(QStringLiteral("the ceiling stayed at %1 under a floor of 90")
+                                .arg(ceilingPct->value())));
+    ceilingPct->setValue(20);
+    QVERIFY2(floorPct->value() <= 15,
+             qPrintable(QStringLiteral("the floor stayed at %1 over a ceiling of 20")
+                                .arg(floorPct->value())));
+
+    // Restore Defaults puts an uncalibrated device back, which is the identity.
+    prefs.restoreDefaults();
+    QCOMPARE(floorPct->value(), 0);
+    QCOMPARE(ceilingPct->value(), 100);
+
+    // --- and what it does to a stroke ---
+    //
+    // Driven with real QTabletEvents, because the calibration is applied
+    // exactly where a raw device reading enters the build and nowhere else —
+    // setPenPressure() takes an already-calibrated figure, so a test that went
+    // through it would be testing the wrong half.
+    QPointingDevice stylus(QStringLiteral("jan802 test stylus"), 1,
+                           QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+                           QInputDevice::Capability::Position
+                                   | QInputDevice::Capability::Pressure,
+                           1, 0);
+    const auto drawWithPen = [&](qreal raw) {
+        reset();
+        m_w->selectTool(QStringLiteral("pencil"));
+        const QPointF start = screenFor(QPointF(120, 400));
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start.toPoint());
+        for (int i = 1; i <= 12; ++i) {
+            const QPointF at = screenFor(QPointF(120 + i * 12, 400 + i * 4));
+            QTabletEvent ev(QEvent::TabletMove, &stylus, at, canvas->mapToGlobal(at), raw, 0, 0,
+                            0, 0, 0, Qt::NoModifier, Qt::NoButton, Qt::LeftButton);
+            QCoreApplication::sendEvent(canvas, &ev);
+            QTest::mouseMove(canvas, at.toPoint());
+        }
+        QTest::mouseRelease(canvas, Qt::LeftButton, {},
+                            screenFor(QPointF(264, 448)).toPoint());
+        qApp->processEvents();
+        const QVector<int> ids = Doc::allIds(ed->doc());
+        const Doc::Node *n = ids.isEmpty() ? nullptr : Doc::find(ed->doc(), ids.first());
+        return n ? n->stroke.width : qreal(-1);
+    };
+
+    // Uncalibrated, this pen's hardest press is 0.704 and draws a middling
+    // line: that is the complaint the feature answers.
+    const qreal uncalibrated = drawWithPen(0.704);
+    QVERIFY2(uncalibrated > 0, "no stroke was drawn from the synthesised tablet events");
+    const qreal fullUncalibrated = drawWithPen(1.0);
+    QVERIFY2(fullUncalibrated > uncalibrated,
+             "an uncalibrated 70% press already drew the heaviest line there is");
+
+    tablet.pressureFloor = 0.153;
+    tablet.pressureCeiling = 0.704;
+    m_w->applyPreferences(tablet);
+    const qreal calibrated = drawWithPen(0.704);
+    QVERIFY2(qAbs(calibrated - fullUncalibrated) < 1e-6,
+             qPrintable(QStringLiteral("a calibrated hardest press drew %1 where the heaviest "
+                                       "line is %2")
+                                .arg(calibrated)
+                                .arg(fullUncalibrated)));
+    // And the other end: the lightest touch this pen can report is now the
+    // lightest line, not a middling one either.
+    const qreal lightest = drawWithPen(0.153);
+    QVERIFY2(lightest < calibrated / 2.5,
+             qPrintable(QStringLiteral("the calibrated floor drew %1 against %2")
+                                .arg(lightest)
+                                .arg(calibrated)));
+
+    tablet.pressureFloor = 0.0;
+    tablet.pressureCeiling = 1.0;
     m_w->applyPreferences(tablet);
 }
 
