@@ -10,15 +10,44 @@ name: Hints
 # remembered to type `ctest` (JAN-866).
 #
 # This job is a required status check on `main`, which makes the job `name:`
-# below load-bearing: branch protection names the context `app/tests/tst_shell`,
-# so renaming the job silently stops requiring it.
+# below load-bearing: the gate names the context `app/tests/tst_shell`, so
+# renaming the job silently stops requiring it.
 #
-# Required does not mean impassable. `enforce_admins` is deliberately false
-# here, as it is on the collection, so Jan is never locked out of his own
-# repository -- and janszafranski is the only account with push (the agents
-# push as him too), so the bypass is in reach of everyone who can push. What it
-# buys is that merging over a red run becomes a deliberate act git reports as
-# "Bypassed rule violations" rather than silence.
+# What holds that gate is a repository **ruleset**, not classic branch
+# protection, since JAN-863 swapped the two on 20 December 2026. Measured that
+# afternoon:
+#
+#   $ gh api repos/.../branches/main/protection
+#   Branch not protected (HTTP 404)
+#   $ gh api repos/.../rulesets --jq '.[]|"\(.id) \(.name) \(.enforcement)"'
+#   30041155 main: required checks (JAN-863) active
+#
+# -- so the 404 two paragraphs up is now true again for an entirely different
+# reason: then there was no gate, now the gate is somewhere else. Alongside the
+# required check the ruleset also forbids deletion and non-fast-forward.
+#
+# Required does not mean impassable, and that has not changed. `bypass_actors`
+# is `RepositoryRole 5` (admin) at `bypass_mode: always`, deliberately, as on
+# the collection and on pagedesigner, so a gate we added can never lock Jan out
+# of his own repository -- and janszafranski is the only account with push (the
+# agents push as him too), so `current_user_can_bypass` reads `always` for every
+# actor that exists here. Who can push, and what over, is what it was before
+# the swap.
+#
+# What the swap bought is the record. Classic protection printed "Bypassed rule
+# violations" to the pushing client's stderr and kept nothing server-side, so
+# the twelve pull requests merged over a red run (JAN-841) left nothing anyone
+# could find afterwards. A ruleset keeps one row per push, queryable:
+#
+#   $ gh api 'repos/janszafranski/graphicartist/rulesets/rule-suites
+#             ?ref=refs/heads/main&rule_suite_result=bypass'
+#
+# with actor, timestamp and the sha that landed. It read `[]` here on 20
+# December, and the two rows on `main` at that point both read `pass`: the
+# ledger exists and has not been exercised. Claim no more than that. The daily
+# board sweep runs that query for all three repositories -- pagedesigner's
+# `tools/bypass-sweep.py` (JAN-876) -- so a bypass now reaches the board
+# instead of one terminal.
 #
 # ---------------------------------------------------------------------------
 # What this covers, and what it does not
