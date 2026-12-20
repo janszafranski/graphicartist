@@ -103,6 +103,26 @@ int scalePx(qreal authored);
  *  `derivedMetric` in Tokens.cpp for why it has to be. */
 int px(const QString &name);
 
+/** `--radius-pill` as Qt will actually draw it on a box @a boxPx across.
+ *
+ *  The token is 999 because that is the CSS idiom — a browser clamps an
+ *  over-large radius to half the box and gives you a pill. **Qt does not
+ *  clamp: it drops the rounding entirely.** Measured on a 24px button, a
+ *  radius of 12 rounds and 13 is already a square corner, so `999px` written
+ *  out longhand draws as a rectangle (JAN-216, in the Python suite, where this
+ *  cost four sites).
+ *
+ *  So a pill in this window is `%{pill-<metric>}` in `app.qss` — which is this
+ *  function of `px(<metric>)` — and never `%{radius-pill}`. It is the same
+ *  clamp as the suite's `flat_pill()` and PAGEdesigner's `Flat::pill()`, which
+ *  is what `spec/shared-metrics.json` means by one pill in three builds
+ *  (JAN-871).
+ *
+ *  Takes the box in *scaled* pixels, because that is what `px()` hands back
+ *  and what the stylesheet is laid out in. Half of nothing is nothing, so a
+ *  box of 0 or 1 comes out square, which is what a 1px box is. */
+int pill(int boxPx);
+
 /** Colour token, e.g. colour("surface-chrome"). */
 QColor colour(const QString &name);
 

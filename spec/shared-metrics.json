@@ -1,0 +1,130 @@
+{
+  "$what": "One radius and scroll-bar vocabulary for the three builds (JAN-871).",
+  "$why": [
+    "The colour half of JAN-204 converged and the metrics did not come with it. Each",
+    "build had grown its own radius scale: the same button was 6px round in the Python",
+    "suite, 3px in PAGEdesigner and 4px in just a... GRAPHICartist, and a dialog was 6,",
+    "6 and 8.",
+    "Three green guards in three repositories is how that survived, so the values now",
+    "live in ONE file that is committed byte-identical to all three repositories, and",
+    "each build's own guard reads this file rather than restating the numbers.",
+    "",
+    "The scale is the Python suite's, because that is the build Jan has had installed",
+    "since 4 December without objecting to it, and the only one of the three that had",
+    "a pill in it at all."
+  ],
+  "$peers": [
+    "janszafranski/just-a-collection-of-apps",
+    "janszafranski/graphicartist",
+    "janszafranski/pagedesigner"
+  ],
+  "$identical": [
+    "This file is the same bytes in all three repositories. Change it in one and the",
+    "cross-repo check (tools/check-metrics.py in just-a-collection-of-apps, run with",
+    "--ga and --pd) fails until the other two carry the same change.",
+    "",
+    "Each repository also holds itself against it on its own, with no sibling checkout",
+    "needed: tools/check-metrics.py here (which tools/check-all.py globs),",
+    "tools/check-metrics.mjs in just a... GRAPHICartist (which tools/run-app.sh runs),",
+    "and tst_theme's theThreeBuildsShareOneRadiusVocabulary in PAGEdesigner.",
+    "",
+    "A local check passing in all three does NOT mean they agree: all three pass if",
+    "somebody edits this table in one repository and that build's tokens in the same",
+    "commit. Only comparing the files catches it, and only the cross-repo run can."
+  ],
+
+  "metrics": {
+    "radius-flush": {
+      "px": 0,
+      "what": "anything full-bleed — panels, docks, list rows, bars, the window's own field"
+    },
+    "radius-small": {
+      "px": 3,
+      "what": "a box too small for 6 — a tick box, a spin button, a 4px slider track. Qt drops a radius above half the box rather than clamping it, so 6 on a 10px indicator is a square corner and not a rounder one."
+    },
+    "radius-control": {
+      "px": 6,
+      "what": "what sits on top of something — buttons, fields, menu items, tabs, cards, bubbles"
+    },
+    "radius-floating": {
+      "px": 6,
+      "what": "surfaces that float — dialogs, menus, popups, flyouts. The same 6 as a control on purpose: a menu is a card that happens to be above the window, and the Python suite has never told the two apart."
+    },
+    "radius-pill": {
+      "px": 999,
+      "what": "as round as the box goes. 999 is the CSS idiom and Qt does NOT clamp it — it drops the rounding entirely — so every build turns this into min(999, box / 2) before Qt sees it: flat_pill() in the Python suite, Flat::pill() in PAGEdesigner, Tokens::pill() and the %{pill-*} substitution in just a... GRAPHICartist."
+    },
+    "scrollbar-room": {
+      "px": 8,
+      "what": "the room a scroll bar reserves, at rest and hovered alike — a bar that grew under the pointer would reflow the view it scrolls"
+    },
+    "scrollbar-inset": {
+      "px": 2,
+      "what": "the strip left empty either side of the thumb at rest, as padding on the bar's own rule and never a margin on the thumb. The bar's :hover drops it to 0 and the thumb fills the room."
+    },
+    "scrollbar-thumb": {
+      "px": 4,
+      "what": "scrollbar-room - 2 * scrollbar-inset — the line that shows at rest. Derived, and checked as derived: a build that states a thumb disagreeing with its own room and inset is the bug this row exists to catch."
+    }
+  },
+
+  "$spellings-note": [
+    "What each build calls each row, so that one table names every column and a",
+    "checker reads its own from here instead of restating it. A row a build does not",
+    "spell is a row that build has no token for, and is not checked there:",
+    "",
+    "  * the Python suite has no radius-small — it leaves a tick box's corner to the",
+    "    style and never writes one — and no separate radius-floating: a menu takes",
+    "    FLAT_R_CARD, which is what radius-floating being 6 means.",
+    "  * neither Qt build spells radius-flush as a token; both write a literal 0 in",
+    "    the one place a flush corner is asked for.",
+    "  * only the Python suite names the derived thumb (FLAT_SCROLL_REST). The Qt",
+    "    builds derive it inline, so the derivation is checked and the name is not."
+  ],
+  "spellings": {
+    "just-a-collection-of-apps": {
+      "radius-flush": "FLAT_R_FLUSH",
+      "radius-control": "FLAT_R_CARD",
+      "radius-pill": "FLAT_R_PILL",
+      "scrollbar-room": "FLAT_SCROLL_W",
+      "scrollbar-inset": "FLAT_SCROLL_INSET",
+      "scrollbar-thumb": "FLAT_SCROLL_REST"
+    },
+    "graphicartist": {
+      "radius-small": "--radius-sm",
+      "radius-control": "--radius",
+      "radius-floating": "--radius-lg",
+      "radius-pill": "--radius-pill",
+      "scrollbar-room": "--scrollbar",
+      "scrollbar-inset": "--scrollbar-inset"
+    },
+    "pagedesigner": {
+      "radius-small": "--radius-sm",
+      "radius-control": "--radius",
+      "radius-floating": "--radius-lg",
+      "radius-pill": "--radius-pill",
+      "scrollbar-room": "--scrollbar",
+      "scrollbar-inset": "--scrollbar-inset"
+    }
+  },
+
+  "$scrollbar-why-8-and-not-10": [
+    "The Python suite reserved 8 with a 2px inset and both Qt builds reserved 10 with a",
+    "3px inset. The thumb came out 4px in all three, so only the gutter — and the width",
+    "the thumb grows to under the pointer, 8 against 10 — differed.",
+    "",
+    "8/2 wins on three counts and loses on one. It is the Python suite's, which is the",
+    "scale the rest of this table adopts for the reason above. It is the narrower, and",
+    "narrower is the direction of Jan's ask on 5 December across all three code bases:",
+    "'The scroll bars throughout the new apps seems too wide. Make them narrower",
+    "(possibly practically just lines that grow when hovered over).' And both numbers",
+    "are even, where an inset of 3 is odd — just a... GRAPHICartist's own",
+    "DESIGN-TOKENS.md §1 principle 5 requires every metric token to be divisible by 2",
+    "so that 150% scaling lands on a half pixel at worst, and --scrollbar-inset: 3 was",
+    "in breach of it.",
+    "",
+    "Against: 8 is the smaller hover target. It is still the bar's full width that",
+    "fires the hover and not the 4px thumb, so the target is 8px and not 4, and Jan",
+    "complained about 12."
+  ]
+}

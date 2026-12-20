@@ -390,15 +390,40 @@ QJsonValue lookup(const QString &name)
     return {};
 }
 
-/** The metrics the spec cannot state, because they depend on the platform face
- *  `--font-ui` actually resolved to on this machine.
+/** The width of the box a `%{pill-<metric>}` reference is asking for.
  *
- *  There is one, and adding a second should take an argument: a number in here
- *  is a number not in docs/DESIGN-TOKENS.md, and the whole point of that file
- *  is that the window has no other source of sizes.
+ *  `scroll-rest` is the one that is not a token: the thumb at rest is the bar's
+ *  room less the inset either side of it, which `spec/shared-metrics.json`
+ *  states as `scrollbar-thumb` and checks as the derivation rather than as a
+ *  number of its own. Computed here off the two tokens rather than read from
+ *  the shared file, so that changing `--scrollbar` moves the pill with it and
+ *  the two cannot come apart inside one build. */
+bool pillBox(const QString &metric, int *out)
+{
+    if (metric == QLatin1String("scroll-rest")) {
+        *out = qMax(0, Tokens::px(QStringLiteral("scrollbar"))
+                           - 2 * Tokens::px(QStringLiteral("scrollbar-inset")));
+        return true;
+    }
+    *out = Tokens::px(metric);
+    return *out > 0;
+}
+
+/** The metrics the spec cannot state as a bare number.
  *
- *  `menubar-item-pad-v` is the air above and below the lettering in the menu
- *  bar. `--region-menubar` is 48px — double, §5.3, because Jan could not read
+ *  Two kinds, and neither is a new *value*: both are arithmetic over tokens
+ *  that are in docs/DESIGN-TOKENS.md, which is what keeps that file the only
+ *  source of sizes the window has.
+ *
+ *  `pill-<metric>` is `--radius-pill` clamped to half the box named by
+ *  `<metric>`, which is the whole of what a pill is in a Qt stylesheet (see
+ *  `Tokens::pill`). It takes an argument in its name because a pill is a
+ *  function of the box and not a length — `%{pill-slider-thumb}` and
+ *  `%{pill-scroll-rest}` are different numbers off the same token.
+ *
+ *  `menubar-item-pad-v` depends on the platform face `--font-ui` actually
+ *  resolved to on this machine. It is the air above and below the lettering in
+ *  the menu bar. `--region-menubar` is 48px — double, §5.3, because Jan could not read
  *  the bar at 24 — and it is the one region that is *not* the size of what it
  *  holds, so its items do not fill it and something has to centre them. What
  *  centring costs is `(48 − the lettering's own height − the seam) / 2`, and
@@ -411,6 +436,13 @@ QJsonValue lookup(const QString &name)
  *  the items would silently go back to being flush with the top. */
 bool derivedMetric(const QString &name, int *out)
 {
+    if (name.startsWith(QLatin1String("pill-"))) {
+        int box = 0;
+        if (!pillBox(name.mid(5), &box))
+            return false;   // an unknown box: let lookup() report the token
+        *out = Tokens::pill(box);
+        return true;
+    }
     if (name != QLatin1String("menubar-item-pad-v"))
         return false;
     // The bar draws a hairline along its own bottom edge (app.qss's QMenuBar),
@@ -595,6 +627,13 @@ int px(const QString &name)
     if (name == QLatin1String("win-min-w") || name == QLatin1String("win-min-h"))
         return qRound(v.toDouble());
     return qRound(v.toDouble() * g_scale);
+}
+
+int pill(int boxPx)
+{
+    // Not scaled: `boxPx` is already scaled, being px() of a token, and half of
+    // a scaled box is the scaled half. Scaling here would square the factor.
+    return qMin(px(QStringLiteral("radius-pill")), qMax(0, boxPx / 2));
 }
 
 QColor colour(const QString &name)

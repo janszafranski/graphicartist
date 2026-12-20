@@ -83,12 +83,28 @@
   --btn-split: 11px;
   --icon: 20px;
   --icon-sm: 16px;
-  /* Corner radii. Three steps and no more: a chip or an indicator, a control,
-   * a surface that floats (dialog, menu, popup). A fourth value is a fourth
-   * thing for someone to pick wrongly. */
+  /* Corner radii, and they are not ours alone any more: these four are
+   * spec/shared-metrics.json, the one table the Python suite, PAGEdesigner and
+   * this build are all held to (JAN-871). A control was 6 in the suite, 3 in
+   * PAGEdesigner and 4 here, and a dialog 6, 6 and 8, which is what one table
+   * stops. tools/check-metrics.mjs fails a value here that disagrees with it.
+   *
+   * Four steps: a box too small for 6, a control, a surface that floats, and a
+   * pill. A fifth value is a fifth thing for someone to pick wrongly.
+   *
+   * --radius-lg is the same 6 as --radius on purpose, and that is the suite's
+   * reading rather than a merger of two things: a menu is a card that happens
+   * to be above the window. What tells a float from a control is the elevation
+   * shadow (§5.4), not a rounder corner. */
   --radius-sm: 3px;
-  --radius: 4px;
-  --radius-lg: 8px;
+  --radius: 6px;
+  --radius-lg: 6px;
+  /* As round as the box goes. 999 is the CSS idiom and a browser clamps it;
+   * Qt does not -- it drops the rounding entirely above half the box -- so this
+   * token never reaches a stylesheet as itself. `%{pill-<metric>}` resolves to
+   * Tokens::pill() of that metric, which is the clamp, and that is the only
+   * spelling of a pill in app.qss. */
+  --radius-pill: 999px;
   --hairline: 1px;
   --focus-ring: 2px;
   --swatch: 20px;
@@ -100,15 +116,21 @@
   --slider-track: 4px;
   --slider-thumb: 12px;
   /* And a scroll bar is a line, by Jan's own ask (JAN-351): --scrollbar is the
-     room reserved and has nothing to do with the type size. */
-  --scrollbar: 10px;
+     room reserved and has nothing to do with the type size. Both of these are
+     spec/shared-metrics.json's too (JAN-871) -- they were 10 and 3 here and in
+     PAGEdesigner, 8 and 2 in the Python suite, and the thumb came out 4px in
+     all three, so only the gutter and the hovered width differed. 8 and 2 won:
+     they are the suite's, they are the narrower, which is the direction of
+     Jan's ask, and they are both even where an inset of 3 was in breach of §1
+     principle 5. */
+  --scrollbar: 8px;
   /* The room a scroll bar takes is --scrollbar at every moment; what is painted
    * in it is not. The inset is the strip left either side of the thumb while
    * nothing is pointing at the bar, so at rest the thumb is
    * --scrollbar - 2 * --scrollbar-inset = 4px, a line, and under the pointer it
-   * is the full 10. See DESIGN-TOKENS §5.2 for why it is the bar's padding and
+   * is the full 8. See DESIGN-TOKENS §5.2 for why it is the bar's padding and
    * not the thumb's margin. */
-  --scrollbar-inset: 3px;
+  --scrollbar-inset: 2px;
 
   /* Dialogs breathe where the chrome is dense: a row of toolbar controls is
    * packed because there are thirty of them, and a dialog has six. These are
