@@ -428,6 +428,8 @@ private slots:
     void aGradientFillRendersAsARampOnTheCanvas();
     void thePanelsFollowTheSelection();
     void theInertPanelControlsAreTheOnesWeSaidTheyAre();
+    void theInertRowControlsAreTheOnesWeSaidTheyAre();
+    void theCurveRowsLineStyleAppliesTheStyleItNames();
 
     // Objects, layers and pages.
     void theLayersPanelDrivesTheLayerStack();
@@ -2379,23 +2381,28 @@ void ShellTest::everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt()
     // with a message saying to add it, instead of shipping unhinted under a
     // green suite the way these twelve did under JAN-728's.
     //
-    // Thirteen names for fifteen `new QMenu` sites, and the arithmetic is the
+    // Fourteen names for sixteen `new QMenu` sites, and the arithmetic is the
     // point: Controls.cpp's `gallery` placeholder is the menu the Brush, Bitmap
     // and Picture List rows go on to fill, so those four sites are three names;
     // Panels.cpp's Layers and Styles menus both hang off a button the spec calls
     // "Panel menu".
     //
-    // Three of these thirteen are the mechanism working as designed. "Palette
+    // Four of these fourteen are the mechanism working as designed. "Palette
     // menu", "Gallery" and "Bitmap" arrived on main *after* this case was
     // written — JAN-801's brush editor and JAN-807's transparency mask — and
     // this is where they announced themselves, with the `added` failure below
-    // naming all three. That is the whole claim of the card: a menu added
+    // naming all three. "Line Style" is the fourth and the clearest of them:
+    // §7.10 #3's split had no menu on its button half at all until JAN-820 gave
+    // it the five styles, and the first run after that wiring failed here with
+    // twelve unhinted items — the five new ones and the seven the same wiring
+    // refills the arrow with. That is the whole claim of the card: a menu added
     // tomorrow stops the suite instead of shipping with nothing to show.
     const QStringList expected{
         QStringLiteral("Add"),                // FxDialog.cpp — §7.31's effect kinds
         QStringLiteral("Bitmap"),             // MainWindow.cpp — §7.15's mask library
         QStringLiteral("Brush"),              // MainWindow.cpp — the brush library
         QStringLiteral("Gallery"),            // Panels.cpp — right-click a brush
+        QStringLiteral("Line Style"),         // MainWindow.cpp — §7.10 #3's button half
         QStringLiteral("Palette menu"),       // Panels.cpp — the Swatch panel's own menu
         QStringLiteral("Panel menu"),         // Panels.cpp — Layers and Styles
         QStringLiteral("Picture List"),       // MainWindow.cpp — the queue to place
@@ -7553,6 +7560,273 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
                                     .arg(it.key(), inert.join(QStringLiteral(", ")),
                                          want.join(QStringLiteral(", ")))));
     }
+}
+
+// The same census over the *context rows*, which the one above cannot see: it
+// reads the nine dock panels, and §7's thirty-two rows are the other half of
+// the spec's controls. A row control that is specified and wired to nothing is
+// a widget that quietly does nothing — JAN-820 found four of them at once, the
+// curve tools' Line Style — and until this case existed the only guards were
+// per-row (§7.12's, §7.25's, §7.26's, the two text rows', the picture rows').
+//
+// Inert here means "nothing reached it while the row was built", read off the
+// bar rather than kept by hand, so a lookup that silently finds nothing — a
+// UTF-8 label asked for as Latin-1 — fails here too. The lists below are a
+// census and not a target: every entry is a control this build does not
+// implement, and the way to change one is to wire it.
+void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    const int id = drawARectangle(QRectF(120, 140, 240, 160));
+    QVERIFY(id);
+
+    // Read off the bar on the first run of this case rather than written from
+    // the spec: a list composed by hand would be a list of what somebody
+    // believed, and the belief this case exists to check is exactly the one
+    // that was wrong about §§7.7–7.10. Eleven of the thirty-two rows are not
+    // here at all, which is the stronger claim — every control they carry is
+    // reached, and `expected.value` answering {} for an absent row means a
+    // control that stops being wired fails here without being listed first.
+    //
+    // The shape of what is left, because a flat list of 130 labels hides it:
+    //
+    //   * A row whose *tool* is implemented and whose extra knobs are not —
+    //     Fill on Create and Select on Create on the four drawing rows, the
+    //     B-Spline and Node rows' Clamp/Unclamp/Convert to Bézier, the Straight
+    //     Line row's second copy of the Line panel's caps and mitre.
+    //   * A row for a tool that draws nothing yet: Freeform Paint, Erase,
+    //     Knife, Crop, Shadow, Clone Selection, Colour Picker and Smart Shapes
+    //     are built from §7 and have no handler behind them.
+    //   * A control the Studio dock already owns, duplicated onto a row —
+    //     §7.1's document furniture (Grid, Guides, Snapping, Page Setup, Ruler
+    //     Units), §7.2's Lock aspect and the two Scale toggles, the Rotate
+    //     row's eleven, which the Transform panel does.
+    //   * §7.14's gradient half — Start/End Colour, Mid stops, Spread, Reverse,
+    //     Reset Path, Copy/Paste Fill, Recolour, Apply to — the same ten §7.15
+    //     states as out of scope for its own type (FORMATS §13.18).
+    //
+    // Every entry is a control this build does not implement. The way to change
+    // one is to wire it and take it off the list, which is what JAN-820 did to
+    // the four that used to read `Line Style` here.
+    const QMap<QString, QStringList> expected = {
+            {QStringLiteral("pointer-nothing-selected"),
+             {QStringLiteral("Dynamic Guides"), QStringLiteral("Grid"), QStringLiteral("Guides"),
+              QStringLiteral("Page Setup"), QStringLiteral("Ruler Units"),
+              QStringLiteral("Snapping")}},
+            {QStringLiteral("pointer-object-s-selected"),
+             {QStringLiteral("Lock aspect"), QStringLiteral("Scale effects"),
+              QStringLiteral("Scale line weights")}},
+            {QStringLiteral("node"),
+             {QStringLiteral("Clamp"), QStringLiteral("Convert to Bézier"),
+              QStringLiteral("Unclamp")}},
+            {QStringLiteral("rotate"),
+             {QStringLiteral("Angle"), QStringLiteral("Centre X"), QStringLiteral("Centre Y"),
+              QStringLiteral("Constrain"), QStringLiteral("Copy on transform"),
+              QStringLiteral("Mode"), QStringLiteral("Preset angles"),
+              QStringLiteral("Reset Centre"), QStringLiteral("Reset Transform"),
+              QStringLiteral("Shear X"), QStringLiteral("Shear Y")}},
+            {QStringLiteral("pan"),
+             {QStringLiteral("Actual Size"), QStringLiteral("Fit Page"),
+              QStringLiteral("Scroll with wheel"), QStringLiteral("Zoom"),
+              QStringLiteral("Zoom Out / In")}},
+            {QStringLiteral("zoom"),
+             {QStringLiteral("Actual Size"), QStringLiteral("Direction"),
+              QStringLiteral("Fit Page"), QStringLiteral("Fit Width"), QStringLiteral("Zoom"),
+              QStringLiteral("Zoom to Selection")}},
+            {QStringLiteral("pencil"),
+             {QStringLiteral("Fill on Create"), QStringLiteral("Select on Create")}},
+            {QStringLiteral("pen"), {QStringLiteral("Fill on Create")}},
+            {QStringLiteral("b-spline"),
+             {QStringLiteral("Clamp"), QStringLiteral("Close Shape"),
+              QStringLiteral("Convert to Bézier"), QStringLiteral("Fill on Create"),
+              QStringLiteral("Show control polygon"), QStringLiteral("Unclamp")}},
+            {QStringLiteral("straight-line"),
+             {QStringLiteral("Cap style"), QStringLiteral("Constrain angle"),
+              QStringLiteral("End cap"), QStringLiteral("Fill on Create"),
+              QStringLiteral("Mitre limit"), QStringLiteral("Start cap")}},
+            {QStringLiteral("smart-shapes"),
+             {QStringLiteral("Draw from centre"), QStringLiteral("Fill"),
+              QStringLiteral("Lock aspect"), QStringLiteral("Parameter 1"),
+              QStringLiteral("Parameter 2"), QStringLiteral("Parameter 3"),
+              QStringLiteral("Shape"), QStringLiteral("Sweep end"),
+              QStringLiteral("Sweep start")}},
+            {QStringLiteral("fill"),
+             {QStringLiteral("Apply to"), QStringLiteral("Copy Fill"),
+              QStringLiteral("End Colour"), QStringLiteral("Mid stops"),
+              QStringLiteral("Paste Fill"), QStringLiteral("Recolour"),
+              QStringLiteral("Reset Path"), QStringLiteral("Reverse"), QStringLiteral("Spread"),
+              QStringLiteral("Start Colour")}},
+            {QStringLiteral("brush"),
+             {QStringLiteral("Fill on Create"), QStringLiteral("Select on Create")}},
+            {QStringLiteral("freeform-paint"),
+             {QStringLiteral("Fill"), QStringLiteral("Mode"), QStringLiteral("Nib"),
+              QStringLiteral("Width")}},
+            {QStringLiteral("erase"),
+             {QStringLiteral("Close result"), QStringLiteral("Nib"), QStringLiteral("Scope"),
+              QStringLiteral("Width")}},
+            {QStringLiteral("knife"),
+             {QStringLiteral("Close fragments"), QStringLiteral("Cutting Profile"),
+              QStringLiteral("Keep both sides"), QStringLiteral("Profile Scale"),
+              QStringLiteral("Scope")}},
+            {QStringLiteral("crop"),
+             {QStringLiteral("Fit"), QStringLiteral("Offset X"), QStringLiteral("Offset Y"),
+              QStringLiteral("Scale")}},
+            {QStringLiteral("shadow"),
+             {QStringLiteral("Advanced"), QStringLiteral("Blur"), QStringLiteral("Colour"),
+              QStringLiteral("Lock Point"), QStringLiteral("Offset X"),
+              QStringLiteral("Offset Y"), QStringLiteral("Remove Shadow"),
+              QStringLiteral("Scale X"), QStringLiteral("Scale Y"), QStringLiteral("Shear X"),
+              QStringLiteral("Shear Y")}},
+            {QStringLiteral("clone-selection"),
+             {QStringLiteral("Apply"), QStringLiteral("Count"), QStringLiteral("Offset X"),
+              QStringLiteral("Offset Y"), QStringLiteral("Opacity per copy"),
+              QStringLiteral("Rotate per copy"), QStringLiteral("Scale per copy")}},
+            {QStringLiteral("colour-picker"),
+             {QStringLiteral("Add to Document Palette"), QStringLiteral("Apply to"),
+              QStringLiteral("Gradient Sensitivity"), QStringLiteral("Picked Colour"),
+              QStringLiteral("Picker Size"), QStringLiteral("Picker Type"),
+              QStringLiteral("Sample from")}},
+            {QStringLiteral("frame-text"), {QStringLiteral("Wrap around objects")}},
+    };
+
+    QStringList wrong;
+    for (const UiSpec::ContextToolbar &row : UiSpec::contextToolbars()) {
+        if (row.tool.isEmpty())
+            continue;
+        QVERIFY2(m_w->selectTool(row.tool), qPrintable(row.tool));
+        // §7.2's row is the one that is about a selection; everything else is
+        // measured with nothing selected, so §8's overlays are not appending
+        // controls that belong to a different census.
+        if (row.state == QLatin1String("selection"))
+            ed->setSelection({id});
+        else
+            ed->setSelection({});
+        qApp->processEvents();
+
+        QStringList inert = m_w->contextToolbar()->controlLabels();
+        for (const QString &claimed : m_w->contextToolbar()->claimedLabels())
+            inert.removeAll(claimed);
+        inert.sort();
+        QStringList want = expected.value(row.id);
+        want.sort();
+        if (inert != want) {
+            wrong << QStringLiteral("%1: inert is [%2], expected [%3]")
+                             .arg(row.id, inert.join(QStringLiteral(", ")),
+                                  want.join(QStringLiteral(", ")));
+        }
+    }
+    QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("\n") + wrong.join(QStringLiteral("\n"))));
+}
+
+// §§7.7–7.10 #4's Line Style, which was in the spec and wired to nothing on all
+// four curve rows (JAN-820). The measurement is the control's own claim: each
+// style has to put the stroke into the state its name describes, on the
+// selection *and* on the style the next line will be drawn with, which is the
+// pair Line Colour and Line Width on these same rows already make.
+void ShellTest::theCurveRowsLineStyleAppliesTheStyleItNames()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    CanvasView *canvas = m_w->canvas();
+    const int id = drawARectangle(QRectF(90, 90, 220, 140));
+    QVERIFY(id);
+    const auto stroke = [ed, id] { return Doc::find(ed->doc(), id)->stroke; };
+
+    for (const QString &tool : {QStringLiteral("pencil"), QStringLiteral("pen"),
+                                QStringLiteral("b-spline")}) {
+        QVERIFY(m_w->selectTool(tool));
+        ed->setSelection({id});
+        qApp->processEvents();
+        auto *drop = qobject_cast<QComboBox *>(
+                m_w->contextToolbar()->control(QStringLiteral("Line Style")));
+        QVERIFY2(drop, qPrintable(QStringLiteral("%1: the row has no Line Style").arg(tool)));
+        QCOMPARE(drop->count(), int(Doc::LineStyles::names().size()));
+        // "Solid", which is the default all four rows state — and here it is
+        // read off the stroke the row opened on rather than left as the
+        // builder's placeholder.
+        QCOMPARE(drop->currentText(), QStringLiteral("Solid"));
+
+        drop->setCurrentText(QStringLiteral("Dash"));
+        qApp->processEvents();
+        QVERIFY2(!stroke().dash.isEmpty(),
+                 qPrintable(QStringLiteral("%1: Dash left the stroke solid").arg(tool)));
+        QVERIFY2(!canvas->strokeStyle().dash.isEmpty(),
+                 qPrintable(QStringLiteral("%1: Dash did not reach the next line").arg(tool)));
+
+        drop->setCurrentText(QStringLiteral("Double"));
+        qApp->processEvents();
+        QVERIFY2(stroke().doubleGap > 0,
+                 qPrintable(QStringLiteral("%1: Double left the stroke single").arg(tool)));
+        QVERIFY2(stroke().dash.isEmpty(),
+                 qPrintable(QStringLiteral("%1: Double kept the dash it replaced").arg(tool)));
+
+        drop->setCurrentText(QStringLiteral("Calligraphic"));
+        qApp->processEvents();
+        QCOMPARE(stroke().brush, Doc::LineStyles::calligraphicBrush());
+        QVERIFY2(qFuzzyIsNull(stroke().doubleGap),
+                 qPrintable(QStringLiteral("%1: Calligraphic left the second stroke").arg(tool)));
+
+        drop->setCurrentText(QStringLiteral("None"));
+        qApp->processEvents();
+        QCOMPARE(int(stroke().paint.kind), int(Doc::Paint::None));
+
+        // And back to Solid, which has to put the pen *and* the paint back —
+        // otherwise the five styles are a one-way trip through None.
+        drop->setCurrentText(QStringLiteral("Solid"));
+        qApp->processEvents();
+        const Doc::Stroke solid = stroke();
+        QVERIFY2(solid.paint.kind != Doc::Paint::None,
+                 qPrintable(QStringLiteral("%1: Solid after None drew nothing").arg(tool)));
+        QVERIFY(solid.dash.isEmpty() && solid.brush.isEmpty()
+                && qFuzzyIsNull(solid.doubleGap));
+        QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+                 qPrintable(m_w->hintText()));
+    }
+
+    // §7.10 #3 is the same five styles as a `split`, whose arrow is specified
+    // to drop the dash patterns instead (g. 99). So: the button is the styles,
+    // the arrow is the patterns, and neither half is the Values cell's prose.
+    QVERIFY(m_w->selectTool(QStringLiteral("straight-line")));
+    ed->setSelection({id});
+    qApp->processEvents();
+    auto *split = qobject_cast<QToolButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Line Style")));
+    QVERIFY2(split, "§7.10 #3 is not a button on the row");
+    QVERIFY2(split->menu(), "the split's button half offers no styles at all");
+    QStringList offered;
+    for (QAction *a : split->menu()->actions())
+        offered << a->text();
+    QCOMPARE(offered, Doc::LineStyles::names());
+
+    QMenu *arrow = nullptr;
+    for (QToolButton *b : split->parentWidget()->findChildren<QToolButton *>()) {
+        if (b->objectName() == QLatin1String("splitArrow"))
+            arrow = b->menu();
+    }
+    QVERIFY2(arrow, "§7.10 #3's split has no arrow menu");
+    QStringList patterns;
+    for (QAction *a : arrow->actions())
+        patterns << a->text();
+    QStringList want;
+    for (int i = 1; i < Doc::Dashes::presets().size(); ++i)
+        want << Doc::Dashes::presets().at(i).name;
+    QCOMPARE(patterns, want);
+
+    // The button's styles apply, and the arrow's patterns apply as the Dash
+    // style with that pattern — not as a sixth style of their own.
+    split->menu()->actions().at(Doc::LineStyles::names().indexOf(QStringLiteral("Double")))
+            ->trigger();
+    qApp->processEvents();
+    QVERIFY2(stroke().doubleGap > 0, "the straight line row's Double left the stroke single");
+
+    arrow->actions().constLast()->trigger();
+    qApp->processEvents();
+    QCOMPARE(stroke().dash, Doc::Dashes::presets().constLast().pattern);
+    QVERIFY2(qFuzzyIsNull(stroke().doubleGap),
+             "a dash pattern left the second stroke of the pair behind");
+    QVERIFY2(m_w->hintText().contains(Doc::Dashes::presets().constLast().name),
+             qPrintable(m_w->hintText()));
 }
 
 

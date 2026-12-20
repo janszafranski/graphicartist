@@ -4490,6 +4490,22 @@ one brushed one, and no nib makes two of anything. It has its own geometry now �
 §30.11 — and that section is the argument for why it was right to leave it out
 of this one rather than bend a nib into it.
 
+**One mapping, six controls.** The five base styles of g. 98 — None, Solid,
+Dash, Double, Calligraphic — are reachable from the Line panel's radio
+(UI-SPEC §10.3), the connector row's drop (§7.26 #8) and the Pencil, Pen,
+B-Spline and Straight Line rows (§§7.7–7.10). Which fields of `Doc::Stroke` each
+style sets is `Doc::LineStyles::apply` and nothing else, and the reason is the
+fault it fixes rather than tidiness: the sentence *"Double is the stroke's own
+`doubleGap` and not a dash pattern that looks like one"* used to be written in
+two places and was wrong in one of them, which is how a control labelled Double
+drew a dotted line (JAN-613). `apply` also owns the exclusivity the panel
+states — each style clears the other two mechanisms, since a line style is a
+choice between alternatives and not a pile of them — and `LineStyles::of` reads
+a style back off the field that sets it rather than guessing from the dash
+array, which was the half of that bug that made it invisible. Calligraphic is
+still this engine's: `apply` sets the brush, which is the same thing the panel's
+three-brush path does.
+
 ### 30.8 What the Brushes panel's Add means, beside an editor
 
 Add copies the brush in hand into My Brushes **with a fresh seed**. Two strokes

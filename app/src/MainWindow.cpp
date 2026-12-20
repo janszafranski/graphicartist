@@ -5745,6 +5745,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         s.hairline = false;
         canvas->setStrokeStyle(s);
     });
+    // §§7.7–7.10 #4's Line Style, on whichever curve-tool row is showing. Sits
+    // here with Line Colour and Line Width because it is the third statement
+    // the same four rows make about the line they draw.
+    wireLineStyleRow(rowTool);
     // Object opacity — except on the Brush and Flood rows, where §7.16 #5's
     // Opacity is the brush's own paint and §7.13 #6's is the next flood's fill.
     // One label, three rows, three meanings, and the spec says which is which.
@@ -7225,6 +7229,155 @@ void MainWindow::syncShapeBuilderRow()
     m_syncingRow = false;
 }
 
+// --------------------------------------------------- the curve rows' style ---
+// §§7.7–7.10's Line Style: g. 98's five base styles on the Pencil, Pen,
+// B-Spline and Straight Line rows. Four controls, one wiring, and the mapping
+// from the name to the stroke is `Doc::LineStyles` — the same one the Line
+// panel's radio and the connector row's drop go through (JAN-820).
+
+void MainWindow::wireLineStyleRow(const QString &rowTool)
+{
+    // §7.26 #8 is the connector's own, and means the next connector rather than
+    // the selection; wireConnectorRow has it.
+    if (rowTool == QLatin1String("connector"))
+        return;
+    ContextBar *bar = m_contextToolbar;
+    CanvasView *canvas = m_canvas;
+    Editor *ed = m_editor;
+    if (!bar || !canvas)
+        return;
+
+    /** Both halves of a pick: the selection, in one undo entry, and the style
+     *  the next line will be drawn with. The same pair Line Colour and Line
+     *  Width make on these rows, because a curve tool's row is a statement
+     *  about both — "re-applies to the most recent line" is what §7.7 #1 says
+     *  of its neighbour. */
+    const auto applyStyle = [this, canvas, ed](const QString &name, int dashPreset) {
+        if (m_syncingRow)
+            return;
+        Doc::Stroke s = canvas->strokeStyle();
+        if (!Doc::LineStyles::apply(name, &s, dashPreset)) {
+            // A style the spec grows that this build has not. The drop-down's
+            // entries are read out of `spec/ui-spec.json`, so the two can get
+            // out of step in that one direction without anything failing to
+            // build — the same case §7.14 #1's Fill Type reports. Checked
+            // before the selection is touched, so an unknown name is a hint and
+            // not an undo entry that changed nothing.
+            setHint(tr("Line Style — this build does not know \"%1\"").arg(name));
+            return;
+        }
+        // Named as the Line panel names the same three edits, because they are
+        // the same edits and the undo list is one list.
+        const QString what = name.startsWith(QLatin1String("None"), Qt::CaseInsensitive)
+                ? tr("No line")
+                : name.startsWith(QLatin1String("Dash"), Qt::CaseInsensitive)
+                        ? tr("Dashed line")
+                        : tr("%1 line").arg(name);
+        ed->mutateStroke(what, QString(), [name, dashPreset](Doc::Stroke &on) {
+            Doc::LineStyles::apply(name, &on, dashPreset);
+        });
+        canvas->setStrokeStyle(s);
+        if (dashPreset >= 0) {
+            setHint(tr("Line Style — Dash, \"%1\"")
+                            .arg(Doc::Dashes::presets().at(dashPreset).name));
+            return;
+        }
+        setHint(name.startsWith(QLatin1String("None"), Qt::CaseInsensitive)
+                        ? tr("Line Style — None; the line has no outline left, so only a "
+                             "fill would show")
+                        : tr("Line Style — %1").arg(name));
+    };
+
+    // The three `drop` rows: §7.7 #4, §7.8 #4, §7.9 #5.
+    if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
+        // Opened showing what the next line really will be drawn with, and set
+        // *before* anything is connected — a row rebuild recording the style it
+        // already wears as an edit would put an undo entry on every tool change.
+        const int at = drop->findText(Doc::LineStyles::of(canvas->strokeStyle()),
+                                      Qt::MatchStartsWith);
+        if (at >= 0)
+            drop->setCurrentIndex(at);
+        connect(drop, &QComboBox::currentTextChanged, this,
+                [applyStyle](const QString &name) { applyStyle(name, -1); });
+        return;
+    }
+
+    // And §7.10 #3, which is a `split`: the five styles under the button, the
+    // dash patterns under the arrow (g. 99). Neither menu can be generated —
+    // the builder gives the button no menu at all and puts the whole Values
+    // cell in the arrow's, the arrow's half of the prose included — so both are
+    // filled here, exactly as wireTextRow fills Underline's.
+    auto *split = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Line Style")));
+    if (!split)
+        return;
+    // The arrow is found by the object name the builder gives it rather than
+    // through ContextBar::action(), which answers with the *first* action
+    // carrying the label — and once the button below has a menu of its own,
+    // that is no longer the arrow's. A lookup that can be pointed at the wrong
+    // menu would refill the one it was meant to leave alone.
+    QMenu *arrowMenu = nullptr;
+    if (QWidget *container = split->parentWidget()) {
+        for (QToolButton *b : container->findChildren<QToolButton *>()) {
+            if (b->objectName() == QLatin1String("splitArrow")) {
+                arrowMenu = b->menu();
+                break;
+            }
+        }
+    }
+    if (!arrowMenu)
+        return;
+
+    // The authored hint, read off the button before the sentence below is added
+    // to it: every item of both menus is hinted *from* it, the way Controls.cpp
+    // hints the arrow items it generates.
+    const QString tip = split->toolTip();
+
+    /** Tagged with the two properties every generated control carries, so
+     *  ContextBar::action() finds these exactly as it finds those — which is
+     *  also what keeps them out of the inert census.
+     *
+     *  And hinted, which is the other half of being a generated item: an
+     *  unhinted one fails `everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt`
+     *  (JAN-770) and deserves to. The composition is the `split` builder's own —
+     *  the value, then what the control does with it — because an authored row
+     *  per value would be a second copy of the spec's Values cell. */
+    const auto tagged = [tip](QMenu *menu, const QString &item) {
+        QAction *a = menu->addAction(item);
+        a->setProperty("specLabel", QStringLiteral("Line Style"));
+        a->setProperty("specMember", item);
+        a->setToolTip(QStringLiteral("%1 — %2").arg(item, tip));
+        return a;
+    };
+    if (!split->menu()) {
+        auto *styles = new QMenu(split);
+        // A hint set on an action is not a hint Qt will draw: QMenu reads
+        // toolTipsVisible, which is false by default, and that is exactly where
+        // this call sat missing across twelve menus before JAN-770.
+        Controls::showHintsOnHover(styles);
+        for (const QString &name : Doc::LineStyles::names()) {
+            connect(tagged(styles, name), &QAction::triggered, this,
+                    [applyStyle, name] { applyStyle(name, -1); });
+        }
+        split->setMenu(styles);
+        split->setPopupMode(QToolButton::InstantPopup);
+        // Added to the authored hint rather than over it: the sentence in
+        // data/control-hints.json says what a line style *is*, and what this
+        // adds is the one thing only the split shape needs explaining.
+        split->setToolTip(tip + tr(" · the arrow beside it picks a dash pattern"));
+    }
+    if (!arrowMenu->property("itemsFilled").toBool()) {
+        arrowMenu->setProperty("itemsFilled", true);
+        arrowMenu->clear();
+        const QVector<Doc::Dashes::Preset> &all = Doc::Dashes::presets();
+        // From 1: row 0 of that table is Solid, which is the absence of a dash
+        // pattern and is on the button with the other four styles.
+        for (int i = 1; i < all.size(); ++i) {
+            connect(tagged(arrowMenu, all.at(i).name), &QAction::triggered, this,
+                    [applyStyle, i] { applyStyle(QStringLiteral("Dash"), i); });
+        }
+    }
+}
+
 void MainWindow::wireConnectorRow(const QString &rowTool)
 {
     if (rowTool != QLatin1String("connector"))
@@ -7300,18 +7453,17 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
     // Double is the stroke's own `doubleGap` and not a dash pattern that looks
     // like one. It was `{1, 1}` here until JAN-613 — one on, one off, which is
     // a *dotted* line under a control labelled Double, with nothing saying so.
-    // The two are cleared together, because #8 is a choice between three.
+    // The mapping is `Doc::LineStyles` rather than three lines here, which is
+    // what makes that true of the Line panel's radio and the four curve rows'
+    // drops at the same time (JAN-820); #8 lists three of its five, and a
+    // choice between three is still a choice.
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Line Style")))) {
         connect(drop, &QComboBox::currentTextChanged, this, [this, canvas](const QString &name) {
             if (m_syncingRow)
                 return;
             Doc::Stroke s = canvas->strokeStyle();
-            s.dash.clear();
-            s.doubleGap = 0;
-            if (name.startsWith(QStringLiteral("Dash"), Qt::CaseInsensitive))
-                s.dash = {4, 2};
-            else if (name.startsWith(QStringLiteral("Double"), Qt::CaseInsensitive))
-                s.doubleGap = Doubles::presets().at(Doubles::defaultPreset()).gap;
+            if (!Doc::LineStyles::apply(name, &s))
+                return;
             canvas->setStrokeStyle(s);
         });
     }
