@@ -35,6 +35,45 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# A configure that names no build type gets RelWithDebInfo, which is what
+# `tools/run-app.sh:343` asks for explicitly. RelWithDebInfo and not Release,
+# because that is the one the development entry point uses and so the one every
+# figure in the suite was measured against; `tools/packaging/build.sh:32` asks
+# for Release and keeps on asking for it, which is right for a shipped build and
+# is not what an unspecified local configure should silently become.
+#
+# CMake's own default for an unset CMAKE_BUILD_TYPE is **no optimizer flag at
+# all** — not Debug, which at least says so in the cache, but an empty string
+# that compiles the whole application at -O0 while reporting nothing unusual.
+# The suite then measures that build against budgets that were set on an
+# optimized one, and the fastest way to find out is a timing case going red.
+# `aTwentyNodeFlowchartStaysJoinedWhileItIsDragged`, measured in one worktree at
+# one commit with one source file and nothing differing but this setting, reads
+# **2385ms** against its 2000ms budget unset and **275ms** at RelWithDebInfo.
+# That is 8.7x, and a figure 8.7x the real cost lands 2-3% over a budget with
+# 7.3x of headroom and reads as a regression in connector re-routing (JAN-836).
+# The same trap is under every other wall-clock budget in `tst_engine` and
+# `tst_shell`; this one is simply the tightest and so the first to fall over.
+#
+# Not a FATAL_ERROR on the unset case, because `cmake -S app -B app/build` is a
+# reasonable thing to type and refusing it would help nobody. A default that
+# matches the development entry point is what makes the bare command correct
+# instead of quietly wrong. An explicit -DCMAKE_BUILD_TYPE=Debug is still
+# honoured; the budgets defend themselves against that one (see tst_engine).
+#
+# FORCE because a build dir that was already configured the bare way holds
+# `CMAKE_BUILD_TYPE:STRING=` — an entry that exists and is empty — and a plain
+# `set(... CACHE ...)` will not replace one that exists. Without FORCE the
+# existing -O0 trees would stay -O0 through every reconfigure, which is the only
+# kind of tree this is for. A -D on the command line is read before this runs,
+# so the branch is not taken at all and FORCE never sees it.
+get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT _multi_config AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING
+        "Build type; RelWithDebInfo unless you say otherwise" FORCE)
+    message(STATUS "no build type given, defaulting to ${CMAKE_BUILD_TYPE}")
+endif()
+
 # 6.8 and not 6.5: QPdfWriter's colour model is what writes the CMYK PDF
 # profiles (FORMATS §22.7), and it arrived in 6.8. Nothing else here needs it.
 #

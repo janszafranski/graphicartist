@@ -19195,9 +19195,43 @@ void EngineTest::aTwentyNodeFlowchartStaysJoinedWhileItIsDragged()
     // a twenty-five-object chart, each rebuilding every connector on the page.
     // Printed whether it passes or not, which is the only way the figure is any
     // use to the next person.
-    qInfo("twenty drags of a 20-node flowchart with 24 connectors: %lldms (%.1fms each)",
-          elapsed, elapsed / 20.0);
-    if (elapsed > 2000)
+    //
+    // The budget is enforced only in an **optimized** build, which is the load
+    // gate in `aFiveThousandObjectDocumentPansAndZoomsInTheRealWindow`
+    // (tst_shell.cpp — "It gates the failure rather than the case") applied to
+    // the other thing that can inflate a wall clock. The reasoning
+    // carries over whole: missing optimization can only ever make this figure
+    // larger, never smaller, so a number under budget is sound however it was
+    // compiled, and only a breach has to ask whether the build could be
+    // believed.
+    //
+    // In one worktree at one commit, differing in nothing but the build type,
+    // this case measures 2385ms unoptimized and 275ms at RelWithDebInfo — 8.7x
+    // (JAN-836). The budget it was set against was 242ms, so there is 7.3x of
+    // headroom and no regression at all; what the unoptimized run reports is
+    // 2-3% over, which is what 8.7x of a 242ms cost looks like when it is read
+    // against a 2000ms number.
+    //
+    // This budget is the tightest in either suite and so the first to fall over,
+    // but it is not the only one exposed, so the gate is here and the prevention
+    // is in app/CMakeLists.txt: a configure that names no build type now gets
+    // RelWithDebInfo rather than CMake's own default of no optimizer flag.
+    //
+    // Reported and not skipped. QSKIP would abandon the rest of this case, and
+    // the rest of it — undo, and a deleted box leaving its connectors where
+    // they were — is correctness that holds at any -O. So the figure and the
+    // reason both go into the output and the case carries on.
+#ifdef __OPTIMIZE__ // GCC and Clang, at -O1 and above
+    const bool optimized = true;
+#else
+    const bool optimized = false;
+#endif
+    qInfo("twenty drags of a 20-node flowchart with 24 connectors: %lldms (%.1fms each)%s",
+          elapsed, elapsed / 20.0,
+          optimized ? ""
+                    : " — unoptimized build, so the 2000ms budget is reported and not enforced; "
+                      "configure with -DCMAKE_BUILD_TYPE=RelWithDebInfo for a verdict");
+    if (elapsed > 2000 && optimized)
         failures << QStringLiteral("twenty drags took %1ms, over the 2000ms budget").arg(elapsed);
 
     // Undo all twenty and the chart is the chart it was built as, connectors
