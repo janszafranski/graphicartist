@@ -14567,7 +14567,7 @@ constexpr double kToneMinDL = 2.0;
  *  follow-desktop table and a baked pale blue / deep blue in §3.3/§3.4, so the
  *  plate has always been near the window by construction. What this number is
  *  for is keeping it that way, and the figure comes off this build's own chrome:
- *  the deepest mark GRAPHICartist draws below a bar is `--border-strong`, at
+ *  the deepest mark this build draws below a bar is `--border-strong`, at
  *  **20.2 L\*** under `--surface-chrome` in the baked light set and **10.1** in
  *  the dark one. A plate past the chrome's own strongest line has left the
  *  chrome's vocabulary. 24.0 is the first round figure above that measurement —
