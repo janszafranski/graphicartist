@@ -536,8 +536,27 @@ if [ -z "$REFERENCE" ]; then
         warn "app/build/$ID is not compiled from this checkout."
         warn ""
         warn "  it is older than ${#BUILD_STALE[@]} of the files it is built from:"
-        printf '%s\n' "${BUILD_STALE[@]}" | head -5 | sed 's/^/      /' >&2
-        [ "${#BUILD_STALE[@]}" -gt 5 ] && warn "      ...and $(( ${#BUILD_STALE[@]} - 5 )) more"
+        # `${BUILD_STALE[@]:0:5}` and NOT `printf ... | head -5`, which is what
+        # this was until JAN-900. head closes the pipe at its fifth line, printf
+        # dies of SIGPIPE, and under the `set -o pipefail` at the top of this
+        # file the pipeline then reports 141 — which errexit takes for a failure
+        # and kills this script with everything below this line unprinted. The
+        # refusal exited 141 having named five files, and never reached the
+        # sentence that says what to do or the `die` that says what it is
+        # refusing. Five or fewer never reaches head's fifth line, which is why
+        # it waited: the case that fires it is a `git checkout`, which rewrites
+        # hundreds of mtimes at once. Measured at 822 stale files in
+        # PAGEdesigner's copy of this guard, by a test that reads exactly that
+        # case — this file's own copy had never been run against more than five.
+        #
+        # tools/run-app.sh's `head -8` is the same construct and is deliberately
+        # left alone: it is called as `report_install_drift || true`, and a
+        # function invoked on the left of `||` runs with errexit suppressed, so
+        # the 141 goes nowhere.
+        printf '%s\n' "${BUILD_STALE[@]:0:5}" | sed 's/^/      /' >&2
+        if [ "${#BUILD_STALE[@]}" -gt 5 ]; then
+            warn "      ...and $(( ${#BUILD_STALE[@]} - 5 )) more"
+        fi
         warn ""
         warn "Installing it would stamp ${ISG_COMMIT:-this commit} onto a binary built"
         warn "before it, and --check would then compare that binary against itself and"
