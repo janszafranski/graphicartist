@@ -552,6 +552,7 @@ private slots:
     void theWelcomeSurfaceIsAChildOfTheWindowAndOpensInItsMiddle();
     void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
     void followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows();
+    void aCheckedPlateIsNotAHoleInTheBarItIsCutInto();
     void aFieldLooksTheSameWhetherItsNumbersHaveAFractionOrNot();
     void aDropDownHasOneChevronAndItIsAtTheEndOfTheField();
     void aTickBoxIsOursAndFillsWithTheAccent();
@@ -14552,6 +14553,57 @@ double dl(const QColor &a, const QColor &b)
  *  JAN-509's rungs transfer between the two builds, so the floor has to. */
 constexpr double kToneMinDL = 2.0;
 
+/** How far *below* the bar it is cut into a checked plate may sit (JAN-889).
+ *
+ *  Jan, twice on 20 December: *"the black boxes in the white tabs is still a
+ *  problem"*. In PAGEdesigner (JAN-886) a checked toggle was filled with the
+ *  scheme's `Highlight` straight through, so on a scheme whose highlight is far
+ *  below its own chrome it painted a saturated plate *under* the bar with a pale
+ *  glyph knocked out of it — a hole through the bar rather than a lift of it, and
+ *  at a 16px glyph a hole reads as a solid block whatever is on it.
+ *
+ *  **Derived here and not carried across.** This build never had the fault:
+ *  `--surface-active` is a 22% wash of `Highlight` over `Window` in the
+ *  follow-desktop table and a baked pale blue / deep blue in §3.3/§3.4, so the
+ *  plate has always been near the window by construction. What this number is
+ *  for is keeping it that way, and the figure comes off this build's own chrome:
+ *  the deepest mark GRAPHICartist draws below a bar is `--border-strong`, at
+ *  **20.2 L\*** under `--surface-chrome` in the baked light set and **10.1** in
+ *  the dark one. A plate past the chrome's own strongest line has left the
+ *  chrome's vocabulary. 24.0 is the first round figure above that measurement —
+ *  and it is also PAGEdesigner's `Flat::PlateMaxDrop`, not by copying but because
+ *  both builds cap the plate at their own joinery and the two joineries measure
+ *  within 4 L\* of each other.
+ *
+ *  **One-sided, and that is the whole of it.** The baked dark set puts its plate
+ *  4.4 L\* below its bar and reads correctly, as does a dark wallpaper's wash; a
+ *  light chip in a dark field is lit, a dark block in a light field is a hole.
+ *  There is no symmetric ceiling here because there is no symmetric fault. */
+constexpr double kPlateMaxDrop = 24.0;
+
+/** The commonest colour in @a img — a control's fill, read off what was painted.
+ *
+ *  The fill and not a sampled point: a checked tool is a plate, a border ring
+ *  and a glyph, and any coordinate picked in advance can land on the wrong one
+ *  of the three. The plate is the only one of them that is most of the control,
+ *  which is both why it is the mode here and why the fault was worth a card. */
+QColor commonestColour(const QImage &img)
+{
+    QHash<QRgb, int> tally;
+    for (int y = 0; y < img.height(); ++y)
+        for (int x = 0; x < img.width(); ++x)
+            ++tally[img.pixel(x, y)];
+    QRgb best = 0;
+    int most = -1;
+    for (auto it = tally.cbegin(); it != tally.cend(); ++it) {
+        if (it.value() > most) {
+            most = it.value();
+            best = it.key();
+        }
+    }
+    return QColor::fromRgb(best);
+}
+
 /** Everything the stylesheet declares for @a selector: the bodies of **every**
  *  rule whose selector list names it, joined.
  *
@@ -15157,6 +15209,167 @@ void ShellTest::followDesktopIsTheSameDesktopTheRestOfTheCollectionFollows()
     QCOMPARE(QApplication::palette().color(QPalette::Window).name(), QStringLiteral("#0d0d0d"));
 
     // Back to what this case found, for the pixel cases after it.
+    qunsetenv("JUSTA_SCHEME_FILE");
+    if (!schemeFileWas.isEmpty())
+        qputenv("JUSTA_SCHEME_FILE", schemeFileWas);
+    if (sharedWas.isNull())
+        QFile::remove(SuiteTheme::path());
+    else
+        SuiteTheme::write(sharedWas);
+    m_w->suiteTheme()->check();
+    QApplication::setPalette(desktopWas);
+    m_w->applyPreferences(before);
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+}
+
+// JAN-889, carrying JAN-886's rule across from PAGEdesigner. Jan, twice on 20
+// December: "the black boxes in the white tabs is still a problem". There it was
+// a checked toggle filled with the scheme's `Highlight` straight through, which
+// on his light mode — `mirrorPalette`'s turn of catppuccin-mocha — painted a
+// navy plate 67 L* under a near-white toolbar with a pale glyph knocked out of
+// it, and at a 16px glyph that reads as a solid block.
+//
+// **This build does not have the fault, and that is the finding rather than the
+// fix.** `--surface-active` here has never been the raw role: the follow-desktop
+// table mixes 22% of `Highlight` into `Window` and the two baked sets carry a
+// pale `#e4edfb` / a deep `#24374f` (§3.3, §3.4), so the plate is a wash of the
+// window in every arm. Measured on the four arms below it comes out 2.63 L*
+// *above* the bar at worst on a light scheme, against the 24.0 ceiling.
+//
+// So what is being added is the rule, not a change — this is the case that makes
+// the wash stay a wash. A fraction raised, or the token put back on the role the
+// way PAGEdesigner's was, fails here.
+//
+// Three things it asks, on each arm:
+//
+//   * **the arithmetic**, which is the rule itself: the plate is no further
+//     below the bar than `kPlateMaxDrop`;
+//   * **that it still reads as checked at all** — a plate inside `kToneMinDL` of
+//     the bar is a control with nothing on it, which is the floor the ceiling is
+//     the other end of;
+//   * **the pixels**, because a token that resolves correctly and is then not
+//     painted is a fault this build has had twice (JAN-218, JAN-536). The plate
+//     is read off a real checked tool in the running window as the commonest
+//     colour in its grab, and measured against the bar's own pixels.
+//
+// Driven over both scheme fixtures as well as both baked sets: the rule's input
+// is `Highlight`, which only the follow-desktop arm has, and a light wallpaper
+// and a dark one put that role on opposite sides of the chrome.
+void ShellTest::aCheckedPlateIsNotAHoleInTheBarItIsCutInto()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    const Tokens::Theme themeWas = Tokens::theme();
+    const QPalette desktopWas = QApplication::palette();
+    const QString sharedWas = SuiteTheme::read();
+    const QByteArray schemeFileWas = qgetenv("JUSTA_SCHEME_FILE");
+
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("scheme.json"));
+    qputenv("JUSTA_SCHEME_FILE", file.toUtf8());
+    const auto writeScheme = [&file](const QByteArray &json) {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(json);
+    };
+
+    // Snap is a chrome toggle that is on in a fresh document, so it is a checked
+    // plate without a click — and it is in the status bar, which is
+    // `--surface-chrome` (app.qss), the same bar the main toolbar and the tool
+    // rail are on. One token fills all of them, so one of them stands for all.
+    QToolButton *snap = m_w->statusButton(QStringLiteral("Snap"));
+    QVERIFY2(snap, "no Snap button in the status bar to read a checked plate off");
+    QVERIFY(snap->isCheckable());
+    snap->setChecked(true);
+    QWidget *status = regionNamed(m_w, QStringLiteral("statusBar"));
+    QVERIFY(status);
+
+    // The bar's own fill, off its pixels at the empty right-hand end — the same
+    // read the two Appearance cases above take off the Standard toolbar, and for
+    // the same reason: a stylesheet that was set is not yet a window that was
+    // re-polished.
+    const auto barInk = [status] {
+        const QImage bar = status->grab().toImage();
+        const int inset = qRound(10 * bar.devicePixelRatio());
+        return bar.pixelColor(bar.width() - inset, bar.height() / 2);
+    };
+
+    struct Arm
+    {
+        const char *what;
+        const char *pref;      // "" is Follow desktop
+        QByteArray scheme;     // empty unless Follow desktop
+    };
+    const Arm arms[] = {
+        {"baked Light (§3.3)", "light", {}},
+        {"baked Dark (§3.4)", "dark", {}},
+        {"Follow desktop, his own mocha", "", jansSchemeAsCaelestiaWritesIt()},
+        {"Follow desktop, a light wallpaper", "", aLightWallpapersScheme()},
+    };
+
+    for (const Arm &arm : arms) {
+        if (!arm.scheme.isEmpty())
+            writeScheme(arm.scheme);
+        m_w->setTheme(QString::fromLatin1(arm.pref));
+        m_w->suiteScheme()->check();
+        ModernStyle::reapply();
+        QTest::qWait(20);
+
+        const QColor bar = tone("surface-chrome");
+        const QColor plate = tone("surface-active");
+        // fromUtf8 and not QLatin1String: the labels carry a § and Latin-1 reads
+        // its two UTF-8 bytes as two characters, which prints as "Â§".
+        const QString where = QString::fromUtf8(arm.what);
+
+        // Printed, the way `check-flat.py --ladder` prints the Python suite's
+        // rungs: the figures in `kPlateMaxDrop`'s own argument came off this
+        // table, so the table has to be something a reader can re-run rather
+        // than a paragraph they have to trust.
+        qInfo("%-34s bar %s L*%6.2f   plate %s L*%6.2f   drop %+6.2f",
+              qPrintable(where), qPrintable(bar.name()), lstar(bar),
+              qPrintable(plate.name()), lstar(plate), lstar(bar) - lstar(plate));
+
+        QVERIFY2(lstar(bar) - lstar(plate) <= kPlateMaxDrop,
+                 qPrintable(QStringLiteral("%1: the checked plate %2 (L* %3) sits %4 "
+                                           "below the bar %5 (L* %6), past the %7 a plate "
+                                           "may drop — that is a hole in the bar, and at a "
+                                           "16px glyph a hole reads as a solid block "
+                                           "(JAN-889)")
+                                    .arg(where, plate.name())
+                                    .arg(lstar(plate), 0, 'f', 2)
+                                    .arg(lstar(bar) - lstar(plate), 0, 'f', 2)
+                                    .arg(bar.name())
+                                    .arg(lstar(bar), 0, 'f', 2)
+                                    .arg(kPlateMaxDrop, 0, 'f', 1)));
+        QVERIFY2(dl(plate, bar) >= kToneMinDL,
+                 qPrintable(QStringLiteral("%1: the plate %2 is only %3 L* off the bar %4 "
+                                           "it sits in, so a checked tool is not visibly "
+                                           "checked")
+                                    .arg(where, plate.name())
+                                    .arg(dl(plate, bar), 0, 'f', 2)
+                                    .arg(bar.name())));
+
+        // And the window paints it. The grab is taken after the repaint has
+        // landed, which is a pass of the event loop later than the tokens move:
+        // ModernStyle::reapply coalesces a burst of scheme changes.
+        QTRY_VERIFY2(near(commonestColour(snap->grab().toImage()), plate),
+                     qPrintable(QStringLiteral("%1: the checked Snap button is mostly %2 "
+                                               "and --surface-active is %3")
+                                        .arg(where,
+                                             commonestColour(snap->grab().toImage()).name(),
+                                             plate.name())));
+        const QColor painted = commonestColour(snap->grab().toImage());
+        const QColor barPainted = barInk();
+        QVERIFY2(lstar(barPainted) - lstar(painted) <= kPlateMaxDrop,
+                 qPrintable(QStringLiteral("%1: on the pixels, the plate %2 sits %3 L* "
+                                           "below the bar %4 it is cut into")
+                                    .arg(where, painted.name())
+                                    .arg(lstar(barPainted) - lstar(painted), 0, 'f', 2)
+                                    .arg(barPainted.name())));
+    }
+
     qunsetenv("JUSTA_SCHEME_FILE");
     if (!schemeFileWas.isEmpty())
         qputenv("JUSTA_SCHEME_FILE", schemeFileWas);
