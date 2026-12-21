@@ -305,7 +305,7 @@ in a diff, so they are held as a check rather than as a memory.
 | `--surface-raised` | `Base` | a popup is not a field, but `Base` is the one surface the desktop puts *on top of* `Window`; through the same lift as `--surface-field`, because a menu opens *over* the chrome |
 | `--surface-sunken` | `Window` | **L0** — the window's own field, exactly |
 | `--surface-hover` | `Window` | 12% of `Highlight` mixed in |
-| `--surface-active` | `Window` | 22% of `Highlight` mixed in |
+| `--surface-active` | `Window` | 22% of `Highlight` mixed in — a *wash*, never the role as it comes; see the drop rule below |
 | `--accent-wash` | `Window` | 22% of `Highlight` mixed in |
 | `--accent` | `Highlight` | as it comes |
 | `--accent-strong` | `Highlight` | one step away from the surface (×1.12) |
@@ -331,6 +331,34 @@ in a diff, so they are held as a check rather than as a memory.
 on a dark one. The baked sets already work that way — light's `--accent-press`
 is darker than its `--accent` and dark's is lighter — so this is that rule with
 the desktop's colours in it rather than two hand-picked hexes.
+
+#### A checked plate may not drop past the chrome's own joinery (JAN-889)
+
+`--surface-active` is the one surface here that is not a rung of the ladder, and
+the rule on it is one-sided:
+
+> **A checked plate may sit no further below the bar it is cut into than the
+> strongest line that bar draws does** — measured at 24.0 L\*, which is
+> `kPlateMaxDrop` in `tst_shell.cpp`.
+
+A plate darker than the window's own joinery has left the chrome's vocabulary: it
+is no longer a *lift* of the bar but a hole cut through it, and at a 16px glyph a
+hole reads as a solid block whatever is knocked out of it. Jan said so twice on
+20 December — *"the black boxes in the white tabs is still a problem"* — about
+PAGEdesigner, where `--surface-active` **was** `Highlight` as it comes, and his
+light mode put that 67 L\* under a near-white toolbar (JAN-886).
+
+This build has never had the fault, and the 22% in the table above is why: the
+plate is a wash of the window in both the follow-desktop path and the two baked
+sets, so it comes out 2.6 L\* *above* the bar at worst. The rule is written down
+here and asserted in `aCheckedPlateIsNotAHoleInTheBarItIsCutInto` so that a
+fraction raised, or the token put back on the role, fails rather than ships.
+
+The figure comes off this build's own chrome rather than from PAGEdesigner's:
+`--border-strong` sits 20.2 L\* under `--surface-chrome` in §3.3 and 10.1 in
+§3.4, and 24.0 is the first round figure past that. One-sided on purpose — the
+baked dark set's plate is 4.4 L\* *below* its bar and reads correctly. A light
+chip in a dark field is lit; a dark block in a light field is a hole.
 
 #### The chrome tone ladder (JAN-536, applying JAN-509)
 
