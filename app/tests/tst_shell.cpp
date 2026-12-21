@@ -16190,6 +16190,22 @@ void ShellTest::aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine()
                                          .arg(grip.name(), under.name())
                                          .arg(dl(grip, under), 0, 'f', 2);
 
+            // Every row of it, not just the middle one. The grip inherits
+            // `QToolButton`'s `%{radius}`, and on a band that spans the window
+            // that rounded its ends and antialiased its top and bottom rows
+            // halfway into the chrome behind them — a 12px rung with a soft row
+            // at each of the only two edges anyone reads it by. `#bottomGrip`
+            // is square for that reason, and this is what says so.
+            for (int y = topY; y < botY; ++y) {
+                const QColor row = wi.pixelColor(gx, y);
+                QVERIFY2(near(row, tone("surface-panel"), 2),
+                         qPrintable(QStringLiteral("%1: row %2 of the grip's 12 is %3, not L1's "
+                                                   "%4 — the rung is soft at its own edge")
+                                            .arg(QLatin1String(s.label))
+                                            .arg(y - topY)
+                                            .arg(row.name(), tone("surface-panel").name())));
+            }
+
             // The region is the grip, over its whole extent. A QToolButton is
             // horizontally Fixed by default and an empty one hints 21px, so
             // this was a 12px strip across the window answering clicks in its
@@ -16215,6 +16231,24 @@ void ShellTest::aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine()
                      "-- the region reads as a control over its whole width and is one only at "
                      "its left-hand end");
             QVERIFY(gw->isEnabled());
+            // And it still answers the pointer in both directions. An id
+            // selector out-specifies `QToolButton:hover` *and*
+            // `QToolButton:pressed`, so giving the grip a rung takes both away
+            // unless each is restated; the press is the whole of the feedback a
+            // control that hides itself on release ever gives.
+            const QString gripRule = qssRule(QStringLiteral("#bottomGrip"));
+            QVERIFY2(gripRule.contains(QStringLiteral("background: %{surface-panel}"))
+                             && gripRule.contains(QStringLiteral("border-radius: 0")),
+                     qPrintable(QStringLiteral("the grip is not a square L1 band: %1")
+                                        .arg(gripRule)));
+            for (const char *state : {"hover", "pressed"}) {
+                const QString body =
+                        qssRule(QStringLiteral("#bottomGrip:%1").arg(QLatin1String(state)));
+                QVERIFY2(body.contains(QStringLiteral("background: %{")),
+                         qPrintable(QStringLiteral("the grip has no :%1 fill — the rung's id "
+                                                   "selector swallowed QToolButton:%1")
+                                            .arg(QLatin1String(state))));
+            }
             m_w->bottomDock()->setCollapsed(true);
             qApp->processEvents();
             QTest::qWait(20);

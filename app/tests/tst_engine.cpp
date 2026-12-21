@@ -18058,8 +18058,18 @@ void EngineTest::followTheDesktopTakesItsChromeFromThePalette()
     // The stylesheet is the same resolution by the other route, and the one
     // the window is actually painted from.
     const QString qss = Tokens::styleSheet();
-    QVERIFY(qss.contains(QStringLiteral("#e9eaf4")));
-    QVERIFY(!qss.contains(QStringLiteral("#f2f4f6")));
+    QVERIFY2(qss.contains(QStringLiteral("#e9eaf4")),
+             "the desktop's own chrome is not in the sheet the window is painted from");
+    // Comments are part of the sheet. Substitution replaces `%{token}` and
+    // nothing else, so a measured hex quoted in an app.qss comment lands in this
+    // string exactly as a baked colour in a rule would — and the file header's
+    // "no colour is written here literally" covers the prose as much as the
+    // rules. This failed with nothing to say about it on the two comments
+    // JAN-910 added, and the shell suite is what CI runs, so the message is the
+    // whole of what the next person gets.
+    QVERIFY2(!qss.contains(QStringLiteral("#f2f4f6")),
+             "a baked light colour is in the follow-desktop sheet — if every rule is on "
+             "%{token}, look in app/resources/app.qss's comments for a quoted hex");
     // --theme is the one spelling, shared with the preference; the empty
     // string is the preference's default and is not a mistake.
     bool unknown = true;

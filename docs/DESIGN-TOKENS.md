@@ -194,8 +194,8 @@ upwards from `grey-050`; dark theme walks it downwards from `grey-900`.
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `--surface-chrome` | `--grey-050` | menu bar, toolbars, dock background, status/hint bar |
-| `--surface-panel` | `--grey-025` | Studio panel bodies |
+| `--surface-chrome` | `--grey-050` | the icon bars, the ruler, a block heading, the status bar, dock background, and every border drawn inside a dock or a tab strip |
+| `--surface-panel` | `--grey-025` | Studio panel and dock bodies, and a dock collapsed to a strip |
 | `--surface-field` | `--grey-000` | text inputs, spin boxes, galleries |
 | `--surface-raised` | `--grey-000` | flyouts, popups, floating panels, menus |
 | `--surface-sunken` | `--grey-100` | the menu bar, the hint bar, slider grooves, pressed and disabled fills |
@@ -212,6 +212,15 @@ and nothing anywhere reads `--surface-sunken` for either. What does read it is
 the list above. The "Use" column is prose and no check covers it, which is how
 it drifted for a month — so treat it as a description to verify and not as the
 specification, which is the `Value` column beside it.
+
+The two rows above it had drifted the same way and are reconciled here for the
+same reason. `--surface-chrome`'s row still read *"menu bar … status/hint bar"*,
+which JAN-536 made wrong in both halves at once: the menu bar and the hint bar
+are the two places that went to **L0** — they are the row corrected above, and
+the two lines contradicted each other two apart in the same table. What
+`--surface-chrome` wears is §3.9's L2 list, which is what it now says.
+`--surface-panel`'s row was not wrong, only short: dock bodies took it along
+with the panels, and since JAN-910 so does a dock collapsed to a strip.
 
 ### 3.4 Semantic surfaces — dark theme
 

@@ -442,9 +442,12 @@ QFrame#slidePopup {
  * `#panelStack`, so that surface goes away and the band is left being read
  * against the L2 dock behind it — an edge in the one colour the surface beside
  * it is, which is the exact thing JAN-509's item 3 took out everywhere else.
- * Measured before this rule: eleven consecutive rows of `#f2f4f6` across the
- * full width of the dock, `distinct=1`, with nothing marking where the section
- * stopped (JAN-908's in-situ grab).
+ * Measured before this rule: eleven consecutive rows of the bars' own grey
+ * across the full width of the dock, `distinct=1`, with nothing marking where
+ * the section stopped (JAN-908's in-situ grab). The hex is in the commit and in
+ * DESIGN-TOKENS §3.9 and not here — see the file header; a comment is part of
+ * the sheet, and `tst_engine` holds the follow-desktop sheet to having no baked
+ * colour anywhere in it.
  *
  * So the fix is the ladder and not a line, per DESIGN-TOKENS §3.9 and spec R1:
  * a shrunk group goes to L1 and the band stays L2, which restores the exact
@@ -470,7 +473,7 @@ QTabBar#panelTabs[shrunk="true"] {
 
 /* §2.2's 12px collapsed bottom dock, which had the identical fault and is
  * fixed by the identical rule (JAN-910). Measured before this: the grip and the
- * status bar under it were both L2, so twelve rows of `#f2f4f6` ran into the
+ * status bar under it were both L2, so twelve rows of one colour ran into the
  * bar below with nothing saying which of them was the thing to click. The grip
  * is `setVisible(on)` in `BottomDock::setCollapsed`, i.e. on screen only while
  * collapsed, so it needs no `shrunk` property -- the state and the widget are
@@ -479,13 +482,26 @@ QTabBar#panelTabs[shrunk="true"] {
  * `QToolButton` is `background: transparent`, which is why the grip showed
  * whatever was behind it; an ID selector is needed to give it a rung, and that
  * out-specifies `QToolButton:hover`, so the hover has to be restated or a
- * 1440px button silently stops answering the pointer. */
+ * 1440px button silently stops answering the pointer. `:pressed` is the same
+ * trap one state along and is restated for the same reason: the grip is clicked
+ * exactly once and then hides itself, so the press *is* the whole of the
+ * feedback it ever gives. */
 #bottomGrip {
   background: %{surface-panel};
+  /* Square, alone among the tool buttons, because this one is a band across
+     the whole window rather than a control sitting in a bar. `%{radius}`
+     rounded the ends of a full-width row and left its top and bottom rows
+     antialiased halfway into the chrome behind them, which is a 12px rung with
+     two soft rows at the only two places it has to be read. */
+  border-radius: 0;
 }
 
 #bottomGrip:hover {
   background: %{surface-hover};
+}
+
+#bottomGrip:pressed {
+  background: %{surface-sunken};
 }
 
 QTabBar#panelTabs::tab {
