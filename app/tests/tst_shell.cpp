@@ -7823,17 +7823,18 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
     // Read off the bar on the first run of this case rather than written from
     // the spec: a list composed by hand would be a list of what somebody
     // believed, and the belief this case exists to check is exactly the one
-    // that was wrong about §§7.7–7.10. Eleven of the thirty-two rows are not
+    // that was wrong about §§7.7–7.10. Fourteen of the thirty-two rows are not
     // here at all, which is the stronger claim — every control they carry is
     // reached, and `expected.value` answering {} for an absent row means a
     // control that stops being wired fails here without being listed first.
     //
     // The shape of what is left, because a flat list of 130 labels hides it:
     //
-    //   * A row whose *tool* is implemented and whose extra knobs are not —
-    //     Fill on Create and Select on Create on the four drawing rows, the
-    //     B-Spline and Node rows' Clamp/Unclamp/Convert to Bézier, the Straight
-    //     Line row's second copy of the Line panel's caps and mitre.
+    //   * A row whose *tool* is implemented and whose extra knobs are not — the
+    //     B-Spline and Node rows' Clamp/Unclamp/Convert to Bézier, the
+    //     B-Spline's Close Shape and control polygon, the Straight Line row's
+    //     second copy of the Line panel's caps and mitre. Fill on Create and
+    //     Select on Create were in this bullet until JAN-802 wired them.
     //   * A row for a tool that draws nothing yet: Freeform Paint, Erase,
     //     Knife, Crop, Shadow, Clone Selection, Colour Picker and Smart Shapes
     //     are built from §7 and have no handler behind them.
@@ -7873,17 +7874,17 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
              {QStringLiteral("Actual Size"), QStringLiteral("Direction"),
               QStringLiteral("Fit Page"), QStringLiteral("Fit Width"), QStringLiteral("Zoom"),
               QStringLiteral("Zoom to Selection")}},
-            {QStringLiteral("pencil"),
-             {QStringLiteral("Fill on Create"), QStringLiteral("Select on Create")}},
-            {QStringLiteral("pen"), {QStringLiteral("Fill on Create")}},
+            // The Pencil, Pen and Paintbrush rows are absent on purpose: JAN-802
+            // wired the last control each of them carried, so every label on
+            // those three is now claimed and `expected.value` answers {}.
             {QStringLiteral("b-spline"),
              {QStringLiteral("Clamp"), QStringLiteral("Close Shape"),
-              QStringLiteral("Convert to Bézier"), QStringLiteral("Fill on Create"),
-              QStringLiteral("Show control polygon"), QStringLiteral("Unclamp")}},
+              QStringLiteral("Convert to Bézier"), QStringLiteral("Show control polygon"),
+              QStringLiteral("Unclamp")}},
             {QStringLiteral("straight-line"),
              {QStringLiteral("Cap style"), QStringLiteral("Constrain angle"),
-              QStringLiteral("End cap"), QStringLiteral("Fill on Create"),
-              QStringLiteral("Mitre limit"), QStringLiteral("Start cap")}},
+              QStringLiteral("End cap"), QStringLiteral("Mitre limit"),
+              QStringLiteral("Start cap")}},
             {QStringLiteral("smart-shapes"),
              {QStringLiteral("Draw from centre"), QStringLiteral("Fill"),
               QStringLiteral("Lock aspect"), QStringLiteral("Parameter 1"),
@@ -7896,8 +7897,6 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
               QStringLiteral("Paste Fill"), QStringLiteral("Recolour"),
               QStringLiteral("Reset Path"), QStringLiteral("Reverse"), QStringLiteral("Spread"),
               QStringLiteral("Start Colour")}},
-            {QStringLiteral("brush"),
-             {QStringLiteral("Fill on Create"), QStringLiteral("Select on Create")}},
             {QStringLiteral("freeform-paint"),
              {QStringLiteral("Fill"), QStringLiteral("Mode"), QStringLiteral("Nib"),
               QStringLiteral("Width")}},
