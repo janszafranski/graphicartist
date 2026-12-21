@@ -15820,10 +15820,76 @@ void ShellTest::theSectionChevronShrinksAndExpandsFromTheSamePlace()
                                    ->handleWidth());
 
     // A shrunk section is still a section: it keeps its edge (JAN-270 part 2).
+    //
+    // JAN-908 rewrote this clause, because what it used to assert and what it
+    // actually measured were two different things. It read the bottom row of
+    // the grab against the row halfway up and required them to differ by more
+    // than 6. For a *shrunk* section the halfway row is the middle of the tab
+    // strip -- `#dockStrip` has no rule of its own, `QTabBar#panelTabs` is
+    // `surface-chrome`, and `::tab` is transparent -- so the only pixels there
+    // that are not chrome are the antialiased strokes of a tab label. The
+    // clause therefore passed or failed on whether a letter happened to sit
+    // under the centre column, which is font metrics and nothing else.
+    //
+    // Measured on one build, same commit, offscreen vs xcb vs wayland, the
+    // three grabs were byte-identical (md5 e44cf758..., 272x30 each) -- so the
+    // platform plugin was never the variable. Holding the platform at
+    // offscreen and changing only the font settled it:
+    //
+    //   Noto Sans  (Jan's box)   tabs Brushes 1..94  Styles 95..174
+    //                            (136,15) = #7d848e, a glyph stroke   -> PASS
+    //   DejaVu Sans (the runner) tabs Brushes 1..96  Styles 97..180
+    //                            (136,15) = #f2f4f6, bare chrome      -> FAIL
+    //
+    // `--font-ui` is a CSS stack and Inter is installed on neither box, so the
+    // two resolve differently and the tab widths move. That is the whole of the
+    // 17-hour-red-main-adjacent mystery this case was excused for.
+    //
+    // And the message it failed with was true all along. Grabbing the *dock*
+    // across this section's bottom boundary gives eleven consecutive rows of
+    // #f2f4f6, one distinct colour across the full 272px width, in both font
+    // arms -- including the arm where the clause was green. A shrunk section
+    // really has no drawn bottom edge, and the old clause never saw it.
+    //
+    // That is deliberate and is not this case's to change. `#dockGroup` takes
+    // `border: 1px solid surface-chrome` over `background: surface-chrome` --
+    // JAN-536 applying JAN-509's item 2 -- and the band is meant to read
+    // against the `surface-panel` body *inside* the section, which a collapsed
+    // section does not have. Painting a line there instead would be exactly
+    // what JAN-509's item 3 took out ("an edge drawn in the one colour the
+    // surface beside it is not"), so whether a shrunk section needs a tone step
+    // to be told from the dock behind it is a design question, raised
+    // separately, and not a thing to settle by tightening a test.
+    //
+    // So this asserts what "it keeps its edge" can actually mean here, and
+    // does it font-independently: the 1px frame is still reserved in the
+    // layout on all four sides, and it is still painted in the band's own
+    // token rather than having drifted to a `--border*` one.
     const QImage shrunk = wrap->grab().toImage();
-    QVERIFY2(!near(shrunk.pixelColor(shrunk.width() / 2, shrunk.height() - 1),
-                   shrunk.pixelColor(shrunk.width() / 2, shrunk.height() / 2), 6),
-             "a shrunk section has no bottom edge");
+    const QColor band = tone("surface-chrome");
+    for (int x = 0; x < shrunk.width(); ++x) {
+        QVERIFY2(near(shrunk.pixelColor(x, 0), band, 2),
+                 qPrintable(QStringLiteral("a shrunk section's top edge is %1, not the band's %2")
+                                    .arg(shrunk.pixelColor(x, 0).name(), band.name())));
+        QVERIFY2(near(shrunk.pixelColor(x, shrunk.height() - 1), band, 2),
+                 qPrintable(QStringLiteral("a shrunk section's bottom edge is %1, not the band's %2")
+                                    .arg(shrunk.pixelColor(x, shrunk.height() - 1).name(),
+                                         band.name())));
+    }
+    for (int y = 0; y < shrunk.height(); ++y) {
+        QVERIFY2(near(shrunk.pixelColor(0, y), band, 2)
+                         && near(shrunk.pixelColor(shrunk.width() - 1, y), band, 2),
+                 "a shrunk section lost one of its side edges");
+    }
+    // The frame is geometry as well as paint: the strip is inset by it, which
+    // is what stops the tab bar covering the hairline it is supposed to sit
+    // inside. This is the half the colour check cannot see -- chrome over
+    // chrome looks the same whether the border is there or not.
+    QCOMPARE(wrap->layout()->contentsMargins(),
+             QMargins(StudioDock::groupEdge(), StudioDock::groupEdge(),
+                      StudioDock::groupEdge(), StudioDock::groupEdge()));
+    QCOMPARE(dock->groupTabBar(1)->mapTo(wrap, QPoint(0, 0)),
+             QPoint(StudioDock::groupEdge(), StudioDock::groupEdge()));
     shot(m_w, QStringLiteral("81b-section-shrunk-chevron-still-there"));
 
     // And back, from the same button, without the menu bar and without knowing

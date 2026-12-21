@@ -211,6 +211,12 @@ public:
     /** The height a group shrunk to its tab strip settles at: the strip, plus
      *  JAN-270's hairline above and below it. */
     static int collapsedGroupHeight();
+    /** JAN-270's hairline, as a layout inset. The group's contents are held
+     *  this far in on every side so the strip and the stack cannot cover the
+     *  border the stylesheet paints there. Exposed because chrome drawn over
+     *  chrome looks identical whether the border is present or not, so the
+     *  only way a test can see the frame at all is as geometry (JAN-908). */
+    static int groupEdge();
 
     /** Read-only handles on a group's own widgets, in §10.1's order. The GUI
      *  test drives the real tab strip and the real header buttons through
