@@ -435,8 +435,57 @@ QFrame#slidePopup {
   border: %{hairline}px solid %{surface-chrome};
 }
 
+/* JAN-910: a shrunk section drops a rung, and that is what ends it.
+ *
+ * The paragraph above states the band's precondition: it reads *because what
+ * it is seen against is `surface-panel`, one rung below it*. Collapsing hides
+ * `#panelStack`, so that surface goes away and the band is left being read
+ * against the L2 dock behind it — an edge in the one colour the surface beside
+ * it is, which is the exact thing JAN-509's item 3 took out everywhere else.
+ * Measured before this rule: eleven consecutive rows of `#f2f4f6` across the
+ * full width of the dock, `distinct=1`, with nothing marking where the section
+ * stopped (JAN-908's in-situ grab).
+ *
+ * So the fix is the ladder and not a line, per DESIGN-TOKENS §3.9 and spec R1:
+ * a shrunk group goes to L1 and the band stays L2, which restores the exact
+ * relation the paragraph above describes rather than working around it. The
+ * band is deliberately not touched.
+ *
+ * `#dockStrip` gets no rule on purpose -- it paints nothing, so it shows
+ * whichever rung its wrap is on and follows for free. */
+#dockGroup[shrunk="true"] {
+  background: %{surface-panel};
+}
+
 QTabBar#panelTabs {
   background: %{surface-chrome};
+}
+
+/* The tab bar carries L2 of its own, so without this the strip would change
+ * tone only as far as the tabs reach and leave a vertical seam partway along
+ * it. */
+QTabBar#panelTabs[shrunk="true"] {
+  background: %{surface-panel};
+}
+
+/* §2.2's 12px collapsed bottom dock, which had the identical fault and is
+ * fixed by the identical rule (JAN-910). Measured before this: the grip and the
+ * status bar under it were both L2, so twelve rows of `#f2f4f6` ran into the
+ * bar below with nothing saying which of them was the thing to click. The grip
+ * is `setVisible(on)` in `BottomDock::setCollapsed`, i.e. on screen only while
+ * collapsed, so it needs no `shrunk` property -- the state and the widget are
+ * the same thing here.
+ *
+ * `QToolButton` is `background: transparent`, which is why the grip showed
+ * whatever was behind it; an ID selector is needed to give it a rung, and that
+ * out-specifies `QToolButton:hover`, so the hover has to be restated or a
+ * 1440px button silently stops answering the pointer. */
+#bottomGrip {
+  background: %{surface-panel};
+}
+
+#bottomGrip:hover {
+  background: %{surface-hover};
 }
 
 QTabBar#panelTabs::tab {
@@ -457,6 +506,17 @@ QTabBar#panelTabs::tab:selected {
   color: %{text};
   background: %{surface-panel};
   border-bottom-color: %{accent};
+}
+
+/* JAN-910: inverted while the section is shrunk, and only then. The selected
+ * tab takes `surface-panel` above so that it joins the panel body under it and
+ * the two read as one surface; a shrunk section has no body to join, and on an
+ * L1 strip that fill is the strip's own and the tab disappears. Swapping the
+ * two keeps the same pair of tones in the same place, so the tab still carries
+ * a fill step, the accent underline and `--text` against `--text-muted` -- and
+ * it now reads as standing proud of a rolled-up body, which is what it is. */
+QTabBar#panelTabs[shrunk="true"]::tab:selected {
+  background: %{surface-chrome};
 }
 
 QLabel#panelTitle {

@@ -563,6 +563,7 @@ private slots:
     void aGroupCollapsesToItsTabStripAndAClickOpensIt();
     void theSectionChevronShrinksAndExpandsFromTheSamePlace();
     void eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes();
+    void aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine();
     void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
     void theSplitterResizesTheDockOnlyWithinItsClamp();
     void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
@@ -16005,6 +16006,234 @@ void ShellTest::eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes()
     Tokens::setTheme(themeWas);
     ModernStyle::reapply();
     QTest::qWait(20);
+}
+
+// JAN-910: a shrunk section ends somewhere, and the thing that says so is a
+// rung rather than a line.
+//
+// JAN-908 measured the state this replaces: eleven consecutive rows of #f2f4f6
+// across the full 272px of the dock, `distinct=1`, with nothing at all marking
+// where a collapsed section stopped and the dock behind it began. That was not
+// an oversight on top of JAN-536 but a consequence of it. app.qss states the
+// band's precondition -- it reads "because what it is seen against is
+// `surface-panel`, one rung below it" -- and collapsing hides `#panelStack`,
+// which is the only `surface-panel` a group contains. The band was left being
+// read against the L2 dock, i.e. against its own colour, which is precisely
+// what JAN-509's item 3 calls the mistake.
+//
+// DESIGN-TOKENS §3.9 says whose job this is: the ladder "is what tells one
+// chrome surface from the next, because spec R1 says surfaces are told apart by
+// tone and not by a drawn line". So a shrunk group drops to L1 and the band
+// stays L2, which restores the relation app.qss already describes instead of
+// working around it. No new token, and no line anywhere.
+//
+// What this asserts is the **rung assignment and the token**, not a contrast
+// step. A ΔL* threshold between L1 and L2 is a 6% step toward the ink in the
+// baked sets and is read off the desktop's own palette under `--theme desktop`,
+// where it is whatever the scheme makes it; thresholding that would be the
+// JAN-908 fault in a new costume -- an assertion that passes on the box it was
+// written on. The band grab stands beside it as evidence, asserting only that
+// the boundary is no longer one flat colour, which is the property itself.
+void ShellTest::aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine()
+{
+    const Tokens::Theme themeWas = Tokens::theme();
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    StudioDock *dock = m_w->studio();
+    QWidget *wrap = dockGroupWidget(dock, 1);
+    QVERIFY(wrap);
+    QTabBar *tabs = dock->groupTabBar(1);
+    QVERIFY(tabs);
+
+    // Open, nothing above fires: the group and its strip are both L2, which is
+    // what they were before this rule existed.
+    QVERIFY(!dock->isGroupCollapsed(1));
+    QCOMPARE(wrap->property("shrunk").toBool(), false);
+    QCOMPARE(tabs->property("shrunk").toBool(), false);
+
+    QTest::mouseClick(dock->groupCollapseButton(1), Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(dock->isGroupCollapsed(1));
+    QTRY_COMPARE(wrap->height(), StudioDock::collapsedGroupHeight());
+
+    struct Scheme
+    {
+        const char *label;
+        Tokens::Theme theme;
+    };
+    for (const Scheme &s : {Scheme{"light", Tokens::Theme::Light},
+                            Scheme{"dark", Tokens::Theme::Dark},
+                            Scheme{"desktop", Tokens::Theme::Desktop}}) {
+        Tokens::setTheme(s.theme);
+        ModernStyle::reapply();
+        QTest::qWait(30);
+
+        // 1. The rung assignment, which is the thing the sheet selects on. A
+        //    property that silently stopped being set would take the whole rule
+        //    with it and leave every colour below looking deliberate.
+        QVERIFY2(wrap->property("shrunk").toBool(),
+                 "a collapsed section is not marked as shrunk, so the sheet cannot drop its rung");
+        QVERIFY2(tabs->property("shrunk").toBool(),
+                 "the tab bar did not come down a rung with its section, so the strip changes "
+                 "tone only as far as the tabs reach");
+
+        // 2. The tokens, by identity rather than by threshold. The strip's own
+        //    fill is the commonest colour inside the frame -- sampling a fixed
+        //    point would land on a glyph or not depending on the font, which is
+        //    the JAN-908 trap.
+        const QImage shrunk = wrap->grab().toImage();
+        QCOMPARE(shrunk.height(), StudioDock::collapsedGroupHeight());
+        const int edge = StudioDock::groupEdge();
+        QHash<QRgb, int> tally;
+        for (int y = edge; y < shrunk.height() - edge; ++y)
+            for (int x = edge; x < shrunk.width() - edge; ++x)
+                ++tally[shrunk.pixel(x, y)];
+        QRgb commonest = 0;
+        int most = -1;
+        for (auto it = tally.cbegin(); it != tally.cend(); ++it)
+            if (it.value() > most) {
+                most = it.value();
+                commonest = it.key();
+            }
+        QVERIFY2(near(QColor(commonest), tone("surface-panel"), 2),
+                 qPrintable(QStringLiteral("%1: a shrunk section's field is %2, not L1's %3")
+                                    .arg(QLatin1String(s.label), QColor(commonest).name(),
+                                         tone("surface-panel").name())));
+
+        // 3. The band is untouched and still L2. That is the whole point: it
+        //    now reads for the reason app.qss gives rather than by accident.
+        const int midX = shrunk.width() / 2;
+        const int midY = shrunk.height() / 2;
+        const struct
+        {
+            const char *side;
+            QColor ink;
+        } sides[] = {
+            {"top", shrunk.pixelColor(midX, 0)},
+            {"bottom", shrunk.pixelColor(midX, shrunk.height() - 1)},
+            {"left", shrunk.pixelColor(0, midY)},
+            {"right", shrunk.pixelColor(shrunk.width() - 1, midY)},
+        };
+        for (const auto &side : sides)
+            QVERIFY2(near(side.ink, tone("surface-chrome"), 4),
+                     qPrintable(QStringLiteral("%1: a shrunk section's %2 band is %3, not the "
+                                               "icon bars' own %4 -- JAN-910 moves the field, "
+                                               "never the band")
+                                        .arg(QLatin1String(s.label), QLatin1String(side.side),
+                                             side.ink.name(), tone("surface-chrome").name())));
+
+        // 4. The evidence, as a property rather than a threshold: the dock
+        //    across this section's bottom boundary is no longer one flat
+        //    colour. Before JAN-910 this band was `distinct=1` for eleven rows.
+        const QImage dockImg = dock->grab().toImage();
+        const int edgeY = wrap->mapTo(dock, QPoint(0, wrap->height())).y();
+        QVERIFY(edgeY > 0 && edgeY < dockImg.height());
+        QSet<QRgb> band;
+        for (int y = qMax(0, edgeY - 2); y <= qMin(dockImg.height() - 1, edgeY + 2); ++y)
+            for (int x = 0; x < dockImg.width(); ++x)
+                band.insert(dockImg.pixel(x, y));
+        QVERIFY2(band.size() >= 2,
+                 qPrintable(QStringLiteral("%1: the dock is one flat colour (%2) for five rows "
+                                           "across the whole of the shrunk section's bottom "
+                                           "boundary -- nothing says where it ends")
+                                    .arg(QLatin1String(s.label),
+                                         QColor(*band.cbegin()).name())));
+
+        // The numbers, logged rather than thresholded, as JAN-889's case does.
+        // §3.9 is explicit that the colours of a C++ application do not show up
+        // in a diff; this is the band in the run output so a regression is read
+        // off CI rather than rebuilt by hand. Before JAN-910 `distinct` was 1.
+        qInfo().noquote() << QStringLiteral("%1 shrunk section  field %2  band %3  "
+                                            "boundary distinct %4  dL*(L1,L2) %5")
+                                     .arg(QLatin1String(s.label), -32)
+                                     .arg(QColor(commonest).name(),
+                                          shrunk.pixelColor(midX, shrunk.height() - 1).name())
+                                     .arg(band.size())
+                                     .arg(dl(tone("surface-panel"), tone("surface-chrome")), 0,
+                                          'f', 2);
+
+        shot(m_w, QStringLiteral("81d-section-shrunk-rung-%1").arg(QLatin1String(s.label)));
+        // §2.2's collapsed bottom dock had the identical fault -- its 12px
+        // grip and the status bar under it were both L2, so twelve rows ran
+        // into the bar below with nothing saying which was the thing to click.
+        // Same rule: the grip takes L1. It is `setVisible(on)` in
+        // `BottomDock::setCollapsed`, so the state and the widget coincide and
+        // no property is needed. Checked in the window rather than off the
+        // grip's own grab, because what is in dispute is the grip against its
+        // neighbours and a widget grabbed alone has no neighbours.
+        {
+            m_w->bottomDock()->setCollapsed(true);
+            qApp->processEvents();
+            QTest::qWait(30);
+            auto *bd = m_w->bottomDock();
+            QVERIFY(bd->isCollapsed());
+
+            const QImage wi = m_w->grab().toImage();
+            const int gx = bd->mapTo(m_w, QPoint(bd->width() / 2, 0)).x();
+            const int topY = bd->mapTo(m_w, QPoint(0, 0)).y();
+            const int botY = bd->mapTo(m_w, QPoint(0, bd->height())).y();
+            QVERIFY(topY > 0 && botY < wi.height());
+            const QColor grip = wi.pixelColor(gx, (topY + botY) / 2);
+            const QColor under = wi.pixelColor(gx, qMin(wi.height() - 1, botY + 2));
+            QVERIFY2(near(grip, tone("surface-panel"), 2),
+                     qPrintable(QStringLiteral("%1: the collapsed bottom dock's grip is %2, not "
+                                               "L1's %3")
+                                        .arg(QLatin1String(s.label), grip.name(),
+                                             tone("surface-panel").name())));
+            QVERIFY2(dl(grip, under) >= kToneMinDL,
+                     qPrintable(QStringLiteral("%1: the grip is %2 and the bar under it %3, dL* "
+                                               "%4 apart -- there is no telling which of them is "
+                                               "the thing to click")
+                                        .arg(QLatin1String(s.label), grip.name(), under.name())
+                                        .arg(dl(grip, under))));
+            qInfo().noquote() << QStringLiteral("%1 bottom grip      grip %2  under %3  dL* %4")
+                                         .arg(QLatin1String(s.label), -32)
+                                         .arg(grip.name(), under.name())
+                                         .arg(dl(grip, under), 0, 'f', 2);
+
+            // The region is the grip, over its whole extent. A QToolButton is
+            // horizontally Fixed by default and an empty one hints 21px, so
+            // this was a 12px strip across the window answering clicks in its
+            // leftmost 21px only -- `childAt` was null at the midpoint and a
+            // click there did nothing. Asserted as the click, not as the
+            // width: what was wrong was that it did not come back.
+            QWidget *gw = bd->findChild<QWidget *>(QStringLiteral("bottomGrip"));
+            QVERIFY2(gw && gw->isVisible(), "the collapsed bottom dock has no grip on screen");
+            const QPoint mid(bd->width() / 2, bd->height() / 2);
+            QCOMPARE(gw->width(), bd->width());
+            // The hit test is the assertion, because the hit test is what was
+            // wrong: `childAt` at this point was null, so the pointer fell
+            // through the region on to nothing.
+            //
+            // Deliberately not asserted as "and then it opens": §10.1 gives
+            // the Default workspace no bottom panels, and `setCollapsed(false)`
+            // forces itself back to `true` when `m_names` is empty because
+            // there is nothing to show. So a click here correctly leaves it
+            // collapsed, and that rule is covered where the panel set is.
+            // What was broken is reachability, and that is what this says.
+            QVERIFY2(bd->childAt(mid) == gw,
+                     "the middle of the collapsed bottom dock's own 12px region is not the grip "
+                     "-- the region reads as a control over its whole width and is one only at "
+                     "its left-hand end");
+            QVERIFY(gw->isEnabled());
+            m_w->bottomDock()->setCollapsed(true);
+            qApp->processEvents();
+            QTest::qWait(20);
+            m_w->bottomDock()->setCollapsed(false);
+            qApp->processEvents();
+        }
+    }
+
+    Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+
+    // And back: expanding puts the rung back, so an open section is what it was
+    // before this rule existed and the inverted selected tab does not leak.
+    QTest::mouseClick(dock->groupCollapseButton(1), Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(!dock->isGroupCollapsed(1));
+    QCOMPARE(wrap->property("shrunk").toBool(), false);
+    QCOMPARE(tabs->property("shrunk").toBool(), false);
 }
 
 // §11.3's rail: the whole dock down to 26px, and a rail icon opening its panel

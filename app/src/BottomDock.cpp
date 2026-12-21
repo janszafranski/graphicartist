@@ -101,6 +101,15 @@ BottomDock::BottomDock(QWidget *parent)
     auto *grip = new QToolButton(this);
     grip->setObjectName(QStringLiteral("bottomGrip"));
     grip->setFixedHeight(tk("region-botdock-grip"));
+    // The region *is* the grip. A QToolButton is horizontally Fixed by default
+    // and an empty one hints 21px wide, so this used to be a 12px strip across
+    // the whole window of which the leftmost 21px answered a click and the
+    // other 1419 did not — measured on JAN-910: `childAt(720, 6)` was null and
+    // a click there left it collapsed. Identical in kind to JAN-270's chevron
+    // that hid itself: something that reads as a control over its whole extent
+    // and is one in a corner of it. §2.2 calls this "a real 12px region", so
+    // the button covers the region.
+    grip->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     grip->setCursor(Qt::PointingHandCursor);
     grip->setToolTip(tr("Bottom dock — click to open"));
     connect(grip, &QToolButton::clicked, this, [this] { setCollapsed(false); });

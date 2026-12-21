@@ -16,6 +16,7 @@
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStyle>
 #include <QTabBar>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -647,6 +648,11 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
             });
 
     refreshTabs(index);
+    // State the rung explicitly rather than leaving the property unset, so the
+    // sheet's `[shrunk="false"]` and `[shrunk="true"]` both have something to
+    // match and a group restored into the collapsed state is not styled as an
+    // open one until it is next toggled.
+    applyGroupRung(g);
     return wrap;
 }
 
@@ -1127,6 +1133,42 @@ int StudioDock::groupEdge()
     return kGroupEdge;
 }
 
+/** JAN-910: which rung of the chrome tone ladder a group sits on.
+ *
+ *  An open group is L2 (`--surface-chrome`) with an L1 `--surface-panel` body
+ *  inside it, and `#dockGroup`'s band reads against that body — which is the
+ *  precondition app.qss states for the band working at all. Collapsing hides
+ *  the body, so the band would be left being seen against the L2 dock behind
+ *  it: an edge in the one colour the surface beside it *is*, which is exactly
+ *  what JAN-509's item 3 took out everywhere else. A shrunk group therefore
+ *  drops a rung to L1, and what tells it from the dock is tone rather than a
+ *  line — DESIGN-TOKENS §3.9, and spec R1 before it.
+ *
+ *  The tab bar has to come with it: `QTabBar#panelTabs` carries L2 of its own,
+ *  so dropping only the wrap would leave a vertical seam where the tab bar
+ *  stops mid-strip. The selected tab inverts to L2 in this state, because its
+ *  usual L1 exists to join it to the body below and there is no body to join;
+ *  on an L1 strip it would vanish. `#dockStrip` needs no rule of its own and
+ *  is deliberately not given one — it paints nothing, so it shows whichever
+ *  rung the wrap is on.
+ *
+ *  The 1px band stays L2 throughout. That is the point: it now reads for the
+ *  documented reason rather than by accident. */
+void StudioDock::applyGroupRung(Group *g)
+{
+    const QVariant shrunk(g->collapsed);
+    for (QWidget *w : {static_cast<QWidget *>(g->wrap), static_cast<QWidget *>(g->tabs)}) {
+        if (!w || w->property("shrunk") == shrunk)
+            continue;
+        w->setProperty("shrunk", shrunk);
+        // A dynamic property the sheet selects on is only re-read on a
+        // re-polish; setProperty alone changes nothing on screen.
+        w->style()->unpolish(w);
+        w->style()->polish(w);
+        w->update();
+    }
+}
+
 void StudioDock::setGroupCollapsed(int group, bool on)
 {
     if (group < 0 || group >= m_groups.size())
@@ -1135,6 +1177,7 @@ void StudioDock::setGroupCollapsed(int group, bool on)
     if (g->collapsed == on)
         return;
     g->collapsed = on;
+    applyGroupRung(g);
 
     // The chevron reads the state it would take you to, and says so: ^ to
     // shrink while the section is open, v to expand while it is shrunk.
