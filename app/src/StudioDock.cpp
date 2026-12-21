@@ -1122,6 +1122,11 @@ int StudioDock::collapsedGroupHeight()
     return tk("region-tabstrip") + 2 * kGroupEdge;
 }
 
+int StudioDock::groupEdge()
+{
+    return kGroupEdge;
+}
+
 void StudioDock::setGroupCollapsed(int group, bool on)
 {
     if (group < 0 || group >= m_groups.size())

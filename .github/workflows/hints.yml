@@ -80,36 +80,58 @@ name: Hints
 # 57 seconds, against a build step that takes 12 s warm and ~5 min cold. The
 # old header guessed this would be "nearly free" and was right.
 #
+# JAN-905 had to excuse exactly one case to get here and JAN-908 took that
+# exception back out, so the gate is now **227 of 227 with nothing excused**.
+# The one case was theSectionChevronShrinksAndExpandsFromTheSamePlace, and what
+# it turned out to be is worth keeping, because the original grounds for the
+# list -- "the fonts and the rasteriser of the machine they run on" -- were half
+# right in a way nobody had separated:
+#
+#   * **Not the rasteriser.** `QWidget::grab()` renders through QPainter into a
+#     QPixmap, the raster engine, and never reads the platform window's backing
+#     store. Measured off one build at one commit: offscreen, xcb and wayland
+#     gave byte-identical grabs, md5 e44cf758..., 272x30 each. No pixel
+#     assertion in this suite can differ by platform plugin on that path.
+#
+#   * **The fonts, exactly.** Holding the platform at offscreen and changing
+#     only the font flipped the case on its own -- Noto Sans (Jan's box) put a
+#     glyph of the "Styles" tab label under the centre column and it passed;
+#     DejaVu Sans (the runner's fallback) moved the tab 2px and it failed. The
+#     clause claimed to assert that a shrunk section has a drawn bottom edge
+#     and actually asserted that a letter sat at x = width/2.
+#
+#     It also happened to be *right* and unable to prove it: the dock across
+#     that boundary is eleven consecutive rows of #f2f4f6, one distinct colour
+#     over the full 272px, in both font arms including the green one. The edge
+#     really is absent, by JAN-536's design -- `#dockGroup` takes
+#     `border: 1px solid surface-chrome` over a `surface-chrome` background and
+#     the band is meant to read against the `surface-panel` body inside, which a
+#     collapsed section does not have. JAN-908 rewrote the clause to assert the
+#     frame as geometry and token, which is font-independent, and left whether a
+#     shrunk section needs a tone step as the design question it is.
+#
+# The lesson for anything added here later: a pixel assertion that samples a
+# single point inside a text run is a font check, and it will be green on the
+# box it was written on. Sample the thing being asserted, or assert geometry.
+#
 # Not covered:
 #
-#   * theSectionChevronShrinksAndExpandsFromTheSamePlace -- the one case the
-#     original grounds are actually true of, and the only one. It grabs a
-#     shrunk dock section and asserts its bottom row differs from its middle,
-#     i.e. that the section has a drawn bottom edge; offscreen on this image it
-#     does not. It is named in the step below rather than dropped, so it is red
-#     *here* and still runs under `ctest` on Jan's box. JAN-908 is open to find
-#     out whether that is a rasteriser difference or a real missing edge, and
-#     to take this exception back out.
+#   * The two cases that fail only when run one-process-per-case --
+#     theExportOverlayIsSelectableAndCarriesItsRowAndBar and
+#     theInertEffectControlsAreTheOnesWeSaidTheyAre. Artefacts of the isolation,
+#     not of the runner: "inert" is recorded as controls are reached, so a
+#     census with nothing before it sees controls the suite as a whole does
+#     reach. Hence one process here and not a loop, deliberately. Both are green
+#     in the suite and so are covered by it; what is not covered is running them
+#     alone, which this job does not do and should not.
 #
-#     Three cases fail when run one-process-per-case and only this one fails in
-#     the suite. The other two -- theExportOverlayIsSelectableAndCarriesItsRow-
-#     AndBar and theInertEffectControlsAreTheOnesWeSaidTheyAre -- are artefacts
-#     of the isolation, not of the runner: "inert" is recorded as controls are
-#     reached, so a census with nothing before it sees controls the suite as a
-#     whole does reach. Hence one process here and not a loop, deliberately.
-#
-#   * tst_engine, still. Nothing has been measured about it and this card did
-#     not widen to it; the build step compiles the application it depends on,
+#   * tst_engine, still. Nothing has been measured about it and neither card
+#     widened to it; the build step compiles the application it depends on,
 #     which is all that was ever claimed.
 #
 #   * Anything about how a hint *reads*. The guard is mechanical: a hint
 #     exists, and it is not a copy of the label. Whether it is any good is a
 #     judgement, and docs/UI-SPEC.md is where that argument belongs.
-#
-# The better long-term form of the one exception is Qt's own BLACKLIST resource
-# conditioned on `ci`, which would keep the count in the `blacklisted` column
-# instead of in a grep. It needs an app/CMakeLists.txt resource and so a local
-# build to verify, which the exception below does not.
 #
 # ---------------------------------------------------------------------------
 # Why the build is set up the way it is
@@ -219,15 +241,28 @@ jobs:
         # before: it would hide the per-case output behind a summary, and the
         # output is what a person reads when this goes red.
         #
-        # One case is permitted to be red here and is named below rather than
-        # skipped, so it still runs and still reports. The job fails if any
-        # *other* case is red, if the suite does not reach its own Totals line
-        # (a crash partway through prints no FAIL at all), or if the exception
-        # is the only thing standing between this job and green for a reason
-        # other than the one it was granted for.
+        # **No case is excused here.** JAN-905 had to excuse exactly one,
+        # `theSectionChevronShrinksAndExpandsFromTheSamePlace`, and JAN-908 took
+        # the exception back out by fixing the case rather than by granting it a
+        # permanent home. Worth recording why, because the shape of that fault
+        # is the shape the rest of this file is written against: the clause
+        # asserted that a shrunk dock section has a drawn bottom edge, and
+        # measured whether a letter of a tab label happened to sit under the
+        # centre column. Offscreen, xcb and wayland produced byte-identical
+        # grabs off one build, so the platform was never the variable; holding
+        # the platform still and swapping Noto Sans for DejaVu flipped it green
+        # to red on its own. It was a font-metric coin-flip wearing a pixel
+        # assertion's clothes, and this job is the thing that found it.
+        #
+        # So the gate is 227 of 227 and there is no `ALLOWED` list to grow. If a
+        # case genuinely cannot run on a runner, blacklist it in Qt's own
+        # mechanism so it lands in the `blacklisted` column where `Totals:` can
+        # be read honestly -- do not re-add a grep that subtracts it afterwards.
+        #
+        # The job fails if any case is red, or if the suite does not reach its
+        # own Totals line (a crash partway through prints no FAIL at all, so
+        # counting FAIL lines alone would read a crash as a clean run).
         run: |
-          ALLOWED=theSectionChevronShrinksAndExpandsFromTheSamePlace
-
           rc=0
           ./app/build/tst_shell < /dev/null > /tmp/shell.log 2>&1 || rc=$?
           cat /tmp/shell.log
@@ -238,14 +273,18 @@ jobs:
           fi
 
           failed=$(grep -c '^FAIL!' /tmp/shell.log || true)
-          excused=$(grep '^FAIL!' /tmp/shell.log | grep -c "$ALLOWED" || true)
-          echo "exit $rc; $failed red, $excused of them excused ($ALLOWED)"
+          echo "exit $rc; $failed red"
 
-          if [ "$excused" -eq 0 ]; then
-            echo "::notice::$ALLOWED is no longer red here. Take the exception out of this workflow and close JAN-908."
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::$failed case(s) red."
+            exit 1
           fi
 
-          if [ "$failed" -ne "$excused" ]; then
-            echo "::error::$((failed - excused)) case(s) red that are not the one excused exception."
+          # A non-zero exit with no FAIL line and a Totals line present is not a
+          # case failing -- it is the binary itself unhappy (a QFATAL, an
+          # unhandled signal during teardown). Fail on it rather than let the
+          # FAIL count speak for the whole run.
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::tst_shell reached Totals with no red case but exited $rc."
             exit 1
           fi
