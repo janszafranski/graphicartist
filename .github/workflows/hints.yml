@@ -224,7 +224,14 @@ name: Hints
 # available is deliberate too: it is the floor app/CMakeLists.txt claims, so
 # the gate holds the tree to its own stated minimum.
 #
-# Qt PDF is a separate module in the installer, hence `modules: qtpdf`.
+# Qt PDF is a separate module in the installer, hence `modules: qtpdf`. So are
+# the extra image formats, hence `qtimageformats` beside it: the base install
+# carries png, jpeg, gif, bmp, ico and svg, and TIFF lives in that module. The
+# first run of the engine suite here (JAN-913) was red on exactly that --
+# `everyPictureFormatWritesAFileSomethingElseCanRead` asserts all five of the
+# formats PictureExport offers and got "page.tif: could not write page.tif",
+# while the same case passes on Jan's box because its distribution Qt ships
+# `libqtiff.so` in imageformats. A missing writer, not a broken one.
 #
 # RelWithDebInfo and not Debug, because that is what CLAUDE.md builds with and
 # therefore the only configuration these tests have ever been run in: Debug
@@ -276,8 +283,9 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          # Svg, PrintSupport and Test come with the base install; Pdf does not.
-          modules: qtpdf
+          # Svg, PrintSupport and Test come with the base install; Pdf and the
+          # extra image formats do not.
+          modules: qtpdf qtimageformats
           cache: true
 
       - name: Restore the compiler cache
