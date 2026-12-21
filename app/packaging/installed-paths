@@ -1,0 +1,60 @@
+# installed-paths — the paths in this repository that reach an installed build.
+#
+# Read by `install.sh` and by `app/CMakeLists.txt`, which are the two ways this
+# application gets onto a machine, and handed to tools/install-source-guard.sh
+# as INSTALL_SOURCE_SCOPE: that is what "was the tree this came from clean?" is
+# asked about, and the answer goes into `.installed-from` as `state:`, which
+# `--check` reports. Asked of the whole repository the answer is no almost
+# always and says nothing — an edit to `README.md`, to `mockups/` or to a case
+# in `app/tests` made `--check` report that the installed files "are not
+# necessarily that commit's" about files that provably were (JAN-488).
+#
+# Here once rather than in both callers, because two lists that have to agree
+# and are edited separately eventually do not.
+#
+# In `app/packaging` and not at the repository root, which is where
+# pagedesigner keeps its copy: this tree's packaging directory is that one, and
+# the filename and the format are the convention rather than the location.
+#
+# One path per line, read from the repository root, starting at column 1. A
+# line whose first non-blank character is `#` is a comment; blank lines are
+# ignored. Whole lines only, because the two readers are a `sed` and a CMake
+# `foreach` and the cheap version of this format is the one both can get right.
+
+# The binary, and everything compiled into it. One file is the whole program —
+# the UI spec, the 268 icons, the design tokens, the 64 typefaces, the chrome
+# glyphs and both guides are all inside it, and nothing in the source tree is
+# read at run time.
+VERSION
+app/CMakeLists.txt
+app/resources
+app/src
+assets
+data
+spec
+
+# Copied beside it: the licence texts the packaged build puts in share/doc, and
+# the menu-entry template and copyright file that only the `cmake --install`
+# path reads. `assets` and `data` are up there rather than here, but carry
+# installed files too — the banner, the icon in five raster sizes and the
+# scalable one, the bundled-font notice, the two guides and the `.jai` MIME
+# definition.
+CHANGELOG.md
+app/packaging
+docs/THIRD-PARTY.md
+
+# And the installer itself, which pagedesigner's list does not need: there the
+# menu entry is a checked-in `packaging/*.desktop` that install.sh rewrites one
+# line of, and here it is a here-document inside install.sh. So an edit to this
+# file changes a file that lands on the machine.
+install.sh
+
+# Not here, deliberately: `app/tests` and the `app/tests/data` fixtures, which
+# are their own targets and are never installed; `tools/`, which generates what
+# is in `spec`, `data`, `assets/chrome` and `assets/help` rather than being
+# copied anywhere — the generated files are checked in, so an edit to a
+# generator that has not been run changes nothing that installs; `mockups/`,
+# which is the HTML reference and not the application; `docs/` outside
+# `THIRD-PARTY.md`, including `docs/guide`, whose built output is `assets/help`;
+# `.github/`; `app/build*/` and `release/`, which are output; and `README.md`
+# and `CLAUDE.md`.

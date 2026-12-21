@@ -1,6 +1,7 @@
 name: Hints
 
-# Builds app/tests/tst_shell and app/tests/tst_engine and runs both.
+# Builds app/tests/tst_shell and app/tests/tst_engine and runs both, and runs
+# app/tests/install-scope-test.sh, which needs no build at all.
 #
 # The workflow is called "Hints" and the file is hints.yml because it began as
 # the hint guard and nothing else; since JAN-905 it runs the whole suite. Both
@@ -302,6 +303,20 @@ jobs:
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -g0 -DNDEBUG" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: The install scope
+        # Registered with `add_test` as `install-scope`, and run here rather
+        # than left to `ctest` for the reason the header gives at length: a
+        # guardrail that is written, registered and merged and then run by
+        # nobody is the fault of JAN-728, JAN-866 and JAN-913, and this job
+        # runs binaries rather than `ctest`, so a new ctest case joins nothing
+        # unless it is named here.
+        #
+        # Directly after Configure and before the build, because that is all it
+        # needs: it asks the guard about throwaway repositories of its own and
+        # compares `install.sh`'s scope against the one the configure above
+        # baked into app/build/cmake_install.cmake. Eight seconds, no binary.
+        run: bash app/tests/install-scope-test.sh . app/build
 
       - name: Build tst_shell and tst_engine
         # The test targets only. The application binary is the same object
