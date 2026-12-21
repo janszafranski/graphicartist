@@ -98,6 +98,21 @@ REFERENCE="${GRAPHICARTIST_REFERENCE_BUILD:-}"
 . "$SRC/tools/install-source-guard.sh"
 xdg_session_paths_resolve
 
+# What this installer copies, which is what "is the tree clean" has to be asked
+# of — the whole repository is the wrong scope, and an edit to `README.md`, to
+# `mockups/` or to a case in `app/tests` stamped `uncommitted changes` and had
+# `--check` report that the installed files "are not necessarily that commit's"
+# about files that provably were (JAN-488). The list is in
+# app/packaging/installed-paths, shared with the `cmake --install` path; its own
+# header is the reasoning.
+#
+# Absent from a stripped source tree, in which case the guard asks the whole
+# tree, which is what it did before this was here.
+if [ -r "$SRC/app/packaging/installed-paths" ]; then
+    INSTALL_SOURCE_SCOPE="$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' \
+        "$SRC/app/packaging/installed-paths")"
+fi
+
 # QApplication::setDesktopFileName() in app/src/main.cpp says "graphicartist",
 # so that is the stem of the entry whether or not the label changes: a
 # compositor matches the running window to the file by that name, and a
