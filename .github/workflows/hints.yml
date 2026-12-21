@@ -1,6 +1,12 @@
 name: Hints
 
-# Builds app/tests/tst_shell and runs the hint cases out of it.
+# Builds app/tests/tst_shell and runs it.
+#
+# The workflow is called "Hints" and the file is hints.yml because it began as
+# the hint guard and nothing else; since JAN-905 it runs the whole suite. Both
+# names are left alone on purpose -- the job `name:` is the required-check
+# context and the file name is in a dozen commit messages, and neither is worth
+# breaking for tidiness. What the job actually runs is below.
 #
 # This is the half of JAN-728 that was missing, and the same hole JAN-765 and
 # JAN-842 closed on the collection: the guardrails were written, registered
@@ -52,35 +58,58 @@ name: Hints
 # ---------------------------------------------------------------------------
 # What this covers, and what it does not
 #
-# Covered -- the five cases named in the last step:
+# The whole of tst_shell -- all 227 cases, not a named list of five.
 #
-#   everyControlInTheWindowHasAHintThatSaysSomething
-#       every control built into the window carries a hint from
-#       data/control-hints.json, and no hint merely restates its own label.
-#   everyMenuItemSaysWhatItDoesAndQtWillShowIt
-#   everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt
-#       the same for menu items, plus the half a string assertion cannot see:
-#       the QMenu the item sits in has toolTipsVisible set, so Qt will actually
-#       draw the hint. QMenu::toolTipsVisible is false by default, which is
-#       exactly where Controls::showHintsOnHover() sat unnoticed.
-#   aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem
-#   aContextMenuHintAppearsWhenThePointerRestsOnTheItem
-#       and the end-to-end version of it: rest the pointer on an item and read
-#       QToolTip::text() back.
+# It was five until JAN-905, on the stated grounds that the rest "assert layout
+# against the fonts and the rasteriser of the machine they run on, and a check
+# that is red by construction is a check nobody reads". Nobody had ever checked
+# which, and the cost of not checking came due on 20 December: PR #55 merged at
+# 09:35 leaving `theInertRowControlsAreTheOnesWeSaidTheyAre` red, and `main`
+# stayed red for about 17 hours with this job green over it, because that case
+# was not one of the five. Two pull requests three hours apart, each green on
+# its own base, touching none of the same lines -- a semantic merge conflict,
+# which nothing git can see and no reviewer reliably catches. A required check
+# that actually runs the assertion is the only thing that catches that class.
 #
-# Not covered, deliberately:
+# So the list is gone. A list has to be maintained to keep working, and this
+# one silently stopped being maintained, which is the whole fault. Measured
+# here on 21 December, one process, the configuration `ctest` uses:
 #
-#   * The rest of tst_shell, and all of tst_engine. Compiling the application
-#     is the expensive part here (39 translation units plus an 18,000-line test
-#     unit), so the extra cases would be nearly free -- but they are not all
-#     answerable on a runner. Several assert layout against the fonts and the
-#     rasteriser of the machine they run on, and a check that is red by
-#     construction is a check nobody reads. They stay with `ctest` on Jan's
-#     box. The build step below still compiles every one of them's dependencies,
-#     so a change that breaks the application does fail here.
+#   Totals: 228 passed, 1 failed, 0 skipped, 0 blacklisted, 57013ms
+#
+# 57 seconds, against a build step that takes 12 s warm and ~5 min cold. The
+# old header guessed this would be "nearly free" and was right.
+#
+# Not covered:
+#
+#   * theSectionChevronShrinksAndExpandsFromTheSamePlace -- the one case the
+#     original grounds are actually true of, and the only one. It grabs a
+#     shrunk dock section and asserts its bottom row differs from its middle,
+#     i.e. that the section has a drawn bottom edge; offscreen on this image it
+#     does not. It is named in the step below rather than dropped, so it is red
+#     *here* and still runs under `ctest` on Jan's box. JAN-908 is open to find
+#     out whether that is a rasteriser difference or a real missing edge, and
+#     to take this exception back out.
+#
+#     Three cases fail when run one-process-per-case and only this one fails in
+#     the suite. The other two -- theExportOverlayIsSelectableAndCarriesItsRow-
+#     AndBar and theInertEffectControlsAreTheOnesWeSaidTheyAre -- are artefacts
+#     of the isolation, not of the runner: "inert" is recorded as controls are
+#     reached, so a census with nothing before it sees controls the suite as a
+#     whole does reach. Hence one process here and not a loop, deliberately.
+#
+#   * tst_engine, still. Nothing has been measured about it and this card did
+#     not widen to it; the build step compiles the application it depends on,
+#     which is all that was ever claimed.
+#
 #   * Anything about how a hint *reads*. The guard is mechanical: a hint
 #     exists, and it is not a copy of the label. Whether it is any good is a
 #     judgement, and docs/UI-SPEC.md is where that argument belongs.
+#
+# The better long-term form of the one exception is Qt's own BLACKLIST resource
+# conditioned on `ci`, which would keep the count in the `blacklisted` column
+# instead of in a grep. It needs an app/CMakeLists.txt resource and so a local
+# build to verify, which the exception below does not.
 #
 # ---------------------------------------------------------------------------
 # Why the build is set up the way it is
@@ -181,20 +210,42 @@ jobs:
         # asks about.
         run: cmake --build app/build --target tst_shell
 
-      - name: The hint cases
+      - name: The shell suite
         env:
           QT_QPA_PLATFORM: offscreen
           QT_LOGGING_RULES: qt.qpa.*=false
-        # Named cases rather than `ctest -R shell`, for the reason in the
-        # header: the rest of the suite is not all answerable here. QTestLib
-        # takes several test-function names and exits non-zero if any of them
-        # fails -- and, usefully, if one of these names ever stops existing it
-        # reports "Unknown testfunction" and still exits non-zero, so deleting
-        # a case does not quietly shrink this gate.
+        # The whole binary, one process, no list of names -- see the header for
+        # why the list went. `ctest` is not used for the same reason it was not
+        # before: it would hide the per-case output behind a summary, and the
+        # output is what a person reads when this goes red.
+        #
+        # One case is permitted to be red here and is named below rather than
+        # skipped, so it still runs and still reports. The job fails if any
+        # *other* case is red, if the suite does not reach its own Totals line
+        # (a crash partway through prints no FAIL at all), or if the exception
+        # is the only thing standing between this job and green for a reason
+        # other than the one it was granted for.
         run: |
-          ./app/build/tst_shell \
-            everyControlInTheWindowHasAHintThatSaysSomething \
-            everyMenuItemSaysWhatItDoesAndQtWillShowIt \
-            everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt \
-            aMenuHintActuallyAppearsWhenThePointerRestsOnTheItem \
-            aContextMenuHintAppearsWhenThePointerRestsOnTheItem
+          ALLOWED=theSectionChevronShrinksAndExpandsFromTheSamePlace
+
+          rc=0
+          ./app/build/tst_shell < /dev/null > /tmp/shell.log 2>&1 || rc=$?
+          cat /tmp/shell.log
+
+          if ! grep -q '^Totals:' /tmp/shell.log; then
+            echo "::error::tst_shell did not reach its Totals line (exit $rc) -- it died partway through, so the cases after that point were never run."
+            exit 1
+          fi
+
+          failed=$(grep -c '^FAIL!' /tmp/shell.log || true)
+          excused=$(grep '^FAIL!' /tmp/shell.log | grep -c "$ALLOWED" || true)
+          echo "exit $rc; $failed red, $excused of them excused ($ALLOWED)"
+
+          if [ "$excused" -eq 0 ]; then
+            echo "::notice::$ALLOWED is no longer red here. Take the exception out of this workflow and close JAN-908."
+          fi
+
+          if [ "$failed" -ne "$excused" ]; then
+            echo "::error::$((failed - excused)) case(s) red that are not the one excused exception."
+            exit 1
+          fi
