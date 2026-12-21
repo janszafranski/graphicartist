@@ -1,6 +1,6 @@
 name: Hints
 
-# Builds app/tests/tst_shell and runs it.
+# Builds app/tests/tst_shell and app/tests/tst_engine and runs both.
 #
 # The workflow is called "Hints" and the file is hints.yml because it began as
 # the hint guard and nothing else; since JAN-905 it runs the whole suite. Both
@@ -18,6 +18,16 @@ name: Hints
 # This job is a required status check on `main`, which makes the job `name:`
 # below load-bearing: the gate names the context `app/tests/tst_shell`, so
 # renaming the job silently stops requiring it.
+#
+# That is also why the engine suite arrived as a second *step* in this job and
+# not as a second job (JAN-913). A new job is a new check context, and the
+# ruleset requires the one context it names and no others -- so an engine suite
+# in its own job would have gone green or red *beside* the gate, requiring
+# somebody to notice and add it to the ruleset before it gated anything, which
+# is a second edition of the fault JAN-913 is about. As a step it is
+# load-bearing the moment it merges, with no ruleset change at all. The price
+# is that the required context is now named after one of the two suites it
+# runs; the name stays anyway, for the reason above.
 #
 # What holds that gate is a repository **ruleset**, not classic branch
 # protection, since JAN-863 swapped the two on 20 December 2026. Measured that
@@ -58,7 +68,8 @@ name: Hints
 # ---------------------------------------------------------------------------
 # What this covers, and what it does not
 #
-# The whole of tst_shell -- all 227 cases, not a named list of five.
+# The whole of tst_shell -- all 227 cases, not a named list of five -- and
+# since JAN-913 the whole of tst_engine beside it, on the same terms.
 #
 # It was five until JAN-905, on the stated grounds that the rest "assert layout
 # against the fonts and the rasteriser of the machine they run on, and a check
@@ -114,6 +125,62 @@ name: Hints
 # single point inside a text run is a font check, and it will be green on the
 # box it was written on. Sample the thing being asserted, or assert geometry.
 #
+# ---------------------------------------------------------------------------
+# The engine suite, and what it is here for (JAN-913)
+#
+# tst_engine sat in the "not covered" list below on no stated grounds at all --
+# "nothing has been measured about it and neither card widened to it". The cost
+# of that came due on 21 December, one day after the JAN-905 fault above and in
+# exactly its shape: PR #64 put a measured hex, `#f2f4f6`, into two app.qss
+# *comments*, and `followTheDesktopTakesItsChromeFromThePalette` asserts that
+# the follow-desktop sheet carries no baked colour. `Tokens::styleSheet()`
+# substitutes `%{token}` and nothing else, so a comment is part of that string
+# exactly as a rule is. This job was green over it -- it neither built nor ran
+# that suite -- #64 merged, and `origin/main` stood at 326 passed, 1 failed on
+# the engine suite until #65 took the two hexes back out. Measured on 3290247,
+# and 327 passed, 0 failed with them removed.
+#
+# So the argument that retired the list of five retires the list of suites too.
+# A gate that runs one of the two binaries `ctest` runs is a list, and this one
+# had never been looked at since the day it was written.
+#
+# What tst_engine alone asserts is the whole layer underneath the window: the
+# token and theme resolution (`Tokens::styleSheet()`, the desktop palette
+# mapping, the hairline and menubar-padding substitutions), the geometry rules
+# docs/FORMATS.md says were learned the hard way -- multiplication order,
+# decompose over reflections, zoomAt holding a screen point still, world-space
+# edits through a scaled group -- and the file-format round trips. No window is
+# involved in any of it, which is precisely why none of it is reachable from
+# tst_shell, and why 327 cases of it could be red on `main` indefinitely.
+#
+# It is not a cost problem. tst_engine is the same ${APP_SOURCES} objects as
+# tst_shell plus tests/tst_engine.cpp, so against a warm ccache the second
+# target is about the link and nothing else.
+#
+# One thing to watch, and the reason this step prints figures rather than a
+# verdict. tst_engine carries three wall-clock budgets, and this job is the
+# first time any of them has been measured anywhere but Jan's box:
+#
+#   * `aFiveThousandObjectDrawingPansAndZoomsAtSixtyFrames` -- 16.7ms a frame,
+#     hard-asserted for pan and for zoom. It takes the fastest frame of sixty,
+#     so scheduler noise is already handled; raw CPU is not, and FORMATS §26
+#     records 17.1ms panning before culling existed. The thinnest margin here.
+#   * `fiftyOverlappingShapesCombineInsideTheBudget` -- 200ms, hard-asserted,
+#     five boolean ops over fifty crossing ellipses.
+#   * JAN-836's twenty drags -- 2000ms, and the only one that gates itself: it
+#     enforces only under `__OPTIMIZE__`, and measured 275ms at RelWithDebInfo
+#     against 2385ms unoptimized, so 7.3x of headroom.
+#
+# All three print their number whether they pass or not, which is why the run
+# step below does not fold its output into a collapsible group. If one of them
+# goes red here, read the printed figure before reading it as a regression: a
+# two-core shared runner is not an eight-core desktop. And if a budget
+# genuinely does not fit this runner, the answer is Qt's own blacklist
+# mechanism, so it lands in the `blacklisted` column where `Totals:` can still
+# be read honestly -- **not** a grep that subtracts it afterwards, for the
+# reasons the run step gives at length.
+#
+# ---------------------------------------------------------------------------
 # Not covered:
 #
 #   * The two cases that fail only when run one-process-per-case --
@@ -125,9 +192,11 @@ name: Hints
 #     in the suite and so are covered by it; what is not covered is running them
 #     alone, which this job does not do and should not.
 #
-#   * tst_engine, still. Nothing has been measured about it and neither card
-#     widened to it; the build step compiles the application it depends on,
-#     which is all that was ever claimed.
+#   * Either suite run one-process-per-case. The two shell cases above are the
+#     known casualties of that mode; nothing at all has been measured about
+#     tst_engine in it. Both run here as one process each, which is also how
+#     `ctest` runs them, so what is covered is the mode anybody reproducing a
+#     failure will actually use.
 #
 #   * Anything about how a hint *reads*. The guard is mechanical: a hint
 #     exists, and it is not a copy of the label. Whether it is any good is a
@@ -155,7 +224,14 @@ name: Hints
 # available is deliberate too: it is the floor app/CMakeLists.txt claims, so
 # the gate holds the tree to its own stated minimum.
 #
-# Qt PDF is a separate module in the installer, hence `modules: qtpdf`.
+# Qt PDF is a separate module in the installer, hence `modules: qtpdf`. So are
+# the extra image formats, hence `qtimageformats` beside it: the base install
+# carries png, jpeg, gif, bmp, ico and svg, and TIFF lives in that module. The
+# first run of the engine suite here (JAN-913) was red on exactly that --
+# `everyPictureFormatWritesAFileSomethingElseCanRead` asserts all five of the
+# formats PictureExport offers and got "page.tif: could not write page.tif",
+# while the same case passes on Jan's box because its distribution Qt ships
+# `libqtiff.so` in imageformats. A missing writer, not a broken one.
 #
 # RelWithDebInfo and not Debug, because that is what CLAUDE.md builds with and
 # therefore the only configuration these tests have ever been run in: Debug
@@ -207,8 +283,9 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          # Svg, PrintSupport and Test come with the base install; Pdf does not.
-          modules: qtpdf
+          # Svg, PrintSupport and Test come with the base install; Pdf and the
+          # extra image formats do not.
+          modules: qtpdf qtimageformats
           cache: true
 
       - name: Restore the compiler cache
@@ -226,20 +303,40 @@ jobs:
             -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -g0 -DNDEBUG" \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
-      - name: Build tst_shell
-        # The test target only. The application binary is the same object files
-        # plus src/main.cpp, so building it as well would buy nothing this job
-        # asks about.
-        run: cmake --build app/build --target tst_shell
+      - name: Build tst_shell and tst_engine
+        # The test targets only. The application binary is the same object
+        # files plus src/main.cpp, so building it as well would buy nothing
+        # this job asks about.
+        #
+        # Both targets in one `cmake --build`, rather than two, so ninja builds
+        # the ${APP_SOURCES} objects the two share once and links the two
+        # binaries off them -- which is why adding the engine suite costs about
+        # a link (JAN-913). Two separate invocations would reach the same place
+        # by having the second no-op on nearly everything, but would also let
+        # the two drift apart in flags one day.
+        run: cmake --build app/build --target tst_shell tst_engine
 
-      - name: The shell suite
+      - name: The shell and engine suites
         env:
           QT_QPA_PLATFORM: offscreen
           QT_LOGGING_RULES: qt.qpa.*=false
-        # The whole binary, one process, no list of names -- see the header for
-        # why the list went. `ctest` is not used for the same reason it was not
-        # before: it would hide the per-case output behind a summary, and the
-        # output is what a person reads when this goes red.
+        # Both whole binaries, one process each, no list of names -- see the
+        # header for why the list of names went and why the list of suites went
+        # with it. `ctest` is not used for the same reason it was not before: it
+        # would hide the per-case output behind a summary, and the output is
+        # what a person reads when this goes red.
+        #
+        # The loop is over the two *binaries* and not over cases. Each suite
+        # still runs exactly once, in one process, which is the thing the header
+        # calls deliberate; what the loop buys is that the two checks below are
+        # written once and so cannot drift apart from each other. A copy of them
+        # under a second step would be a list that has to be maintained to keep
+        # working, which is the species of fault this whole file is written
+        # against.
+        #
+        # Both suites run before the step fails, rather than the first red one
+        # ending the run, so one red build answers for both and nobody has to
+        # fix the shell suite to find out about the engine suite.
         #
         # **No case is excused here.** JAN-905 had to excuse exactly one,
         # `theSectionChevronShrinksAndExpandsFromTheSamePlace`, and JAN-908 took
@@ -259,32 +356,45 @@ jobs:
         # mechanism so it lands in the `blacklisted` column where `Totals:` can
         # be read honestly -- do not re-add a grep that subtracts it afterwards.
         #
-        # The job fails if any case is red, or if the suite does not reach its
-        # own Totals line (a crash partway through prints no FAIL at all, so
-        # counting FAIL lines alone would read a crash as a clean run).
+        # The job fails if any case in either suite is red, or if a suite does
+        # not reach its own Totals line (a crash partway through prints no FAIL
+        # at all, so counting FAIL lines alone would read a crash as a clean
+        # run).
         run: |
-          rc=0
-          ./app/build/tst_shell < /dev/null > /tmp/shell.log 2>&1 || rc=$?
-          cat /tmp/shell.log
+          verdict=0
 
-          if ! grep -q '^Totals:' /tmp/shell.log; then
-            echo "::error::tst_shell did not reach its Totals line (exit $rc) -- it died partway through, so the cases after that point were never run."
-            exit 1
-          fi
+          for suite in tst_shell tst_engine; do
+            echo "=================================================================="
+            echo "  $suite"
+            echo "=================================================================="
 
-          failed=$(grep -c '^FAIL!' /tmp/shell.log || true)
-          echo "exit $rc; $failed red"
+            rc=0
+            "./app/build/$suite" < /dev/null > "/tmp/$suite.log" 2>&1 || rc=$?
+            cat "/tmp/$suite.log"
 
-          if [ "$failed" -ne 0 ]; then
-            echo "::error::$failed case(s) red."
-            exit 1
-          fi
+            if ! grep -q '^Totals:' "/tmp/$suite.log"; then
+              echo "::error::$suite did not reach its Totals line (exit $rc) -- it died partway through, so the cases after that point were never run."
+              verdict=1
+              continue
+            fi
 
-          # A non-zero exit with no FAIL line and a Totals line present is not a
-          # case failing -- it is the binary itself unhappy (a QFATAL, an
-          # unhandled signal during teardown). Fail on it rather than let the
-          # FAIL count speak for the whole run.
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::tst_shell reached Totals with no red case but exited $rc."
-            exit 1
-          fi
+            failed=$(grep -c '^FAIL!' "/tmp/$suite.log" || true)
+            echo "$suite: exit $rc; $failed red"
+
+            if [ "$failed" -ne 0 ]; then
+              echo "::error::$suite: $failed case(s) red."
+              verdict=1
+              continue
+            fi
+
+            # A non-zero exit with no FAIL line and a Totals line present is not
+            # a case failing -- it is the binary itself unhappy (a QFATAL, an
+            # unhandled signal during teardown). Fail on it rather than let the
+            # FAIL count speak for the whole run.
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::$suite reached Totals with no red case but exited $rc."
+              verdict=1
+            fi
+          done
+
+          exit $verdict
