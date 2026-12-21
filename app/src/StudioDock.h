@@ -283,6 +283,11 @@ private:
      *  the height it is no longer using among the sections that still are,
      *  rather than leaving it as a hole in the dock. */
     void handBackHeight(int shrunk);
+    /** Put @a g on the rung its collapsed state calls for: L2 open, L1 shrunk,
+     *  so a shrunk section is told from the dock by tone and not by a drawn
+     *  line (JAN-910, DESIGN-TOKENS §3.9). Idempotent, and a no-op for the
+     *  open state, so an open group is pixel-identical to before. */
+    void applyGroupRung(Group *g);
     QWidget *panelBody(const QString &name, QWidget *parent);
     /** Fill in a stack page the first time it is needed. */
     void realise(const QString &name, QWidget *host);

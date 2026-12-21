@@ -198,11 +198,20 @@ upwards from `grey-050`; dark theme walks it downwards from `grey-900`.
 | `--surface-panel` | `--grey-025` | Studio panel bodies |
 | `--surface-field` | `--grey-000` | text inputs, spin boxes, galleries |
 | `--surface-raised` | `--grey-000` | flyouts, popups, floating panels, menus |
-| `--surface-sunken` | `--grey-100` | ruler troughs, tab strip background, slider tracks |
+| `--surface-sunken` | `--grey-100` | the menu bar, the hint bar, slider grooves, pressed and disabled fills |
 | `--surface-hover` | `#e9eef6` | hover on any chrome button |
 | `--surface-active` | `--accent-wash` | checked / current state |
 | `--pasteboard` | `#8d959e` | area around the page |
 | `--page` | `--grey-000` | document page |
+
+`--surface-sunken`'s row said "ruler troughs, tab strip background, slider
+tracks" until JAN-910, and two thirds of that had been wrong since JAN-536.
+Checked against every use in the build: the tab strip is `--surface-chrome`
+(§3.9's L2, with the dock borders), `#rulerCorner` is `--surface-chrome` too,
+and nothing anywhere reads `--surface-sunken` for either. What does read it is
+the list above. The "Use" column is prose and no check covers it, which is how
+it drifted for a month — so treat it as a description to verify and not as the
+specification, which is the `Value` column beside it.
 
 ### 3.4 Semantic surfaces — dark theme
 
@@ -393,6 +402,56 @@ colours.
 A border drawn *inside* a dock or a tab strip takes `--surface-chrome` itself
 rather than a `--border*` token — it is the same token as the bars, so the two
 cannot drift apart. That is JAN-509's items 1 and 2 being one edit and not two.
+
+##### A band in the bars' own grey needs the rung below it to be there (JAN-910)
+
+That border reads *because of what it is seen against*, and the thing it is seen
+against is the L1 body inside the widget it encloses. **So a collapsed widget,
+which has no body, has nothing to show its own edge against** — and the rule
+above turns into the one item 3 forbids: an edge in the one colour the surface
+beside it is.
+
+Measured on `graphicartist` before this card (JAN-908's in-situ grab): a dock
+section shrunk to its tab strip gave **eleven consecutive rows of `#f2f4f6`,
+`distinct=1`, across the full 272px of the dock** — section, band and the dock
+behind it all one value, with nothing marking where the section stopped. The
+collapsed bottom dock was the same fault: its 12px grip and the status bar under
+it were both L2.
+
+**A collapsed chrome widget therefore drops to L1 for as long as it is
+collapsed, and its band stays L2.** Not a line — the ladder, which is this
+section's whole argument. That restores exactly the relation the paragraph above
+describes rather than working around it, and it satisfies JAN-270's "where one
+section ends is painted" and item 3's "never a drawn line" at the same time.
+
+Two consequences worth stating, because both are easy to get wrong:
+
+- **Anything carrying L2 of its own comes down with it.** `QTabBar#panelTabs`
+  has its own `--surface-chrome`, so a shrunk section that moved only its wrap
+  would change tone as far as the tabs reach and leave a vertical seam partway
+  along the strip.
+- **A selected tab inverts, in that state only.** It takes L1 normally so that
+  it joins the body beneath it; with no body, on an L1 strip, that fill *is* the
+  strip and the tab disappears. Shrunk, it takes L2 — the same pair of tones in
+  the same place, so the fill step, the accent underline and `--text` against
+  `--text-muted` all survive, and the tab reads as standing proud of a rolled-up
+  body, which is what it is.
+
+Measured after, in all three Appearance arms, by
+`aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine`:
+
+| arm | field | band | boundary `distinct` | ΔL\* (L1, L2) |
+| --- | --- | --- | --- | --- |
+| light | `#fafbfc` | `#f2f4f6` | 2 | 2.48 |
+| dark | `#2f363d` | `#272d33` | 2 | 4.10 |
+| `--theme desktop` | `#e1e1e1` | `#d2d2d2` | 2 | 5.33 |
+
+The case asserts the **rung assignment and the token**, never a ΔL\* threshold:
+under `--theme desktop` the step is whatever the desktop's own `Window` makes
+it, so a threshold would be an assertion that passes on the box it was written
+on. The band grab stands beside it asserting only that the boundary is no longer
+one flat colour, which is the property itself. See JAN-908 for why that
+distinction is written down this emphatically.
 
 #### A field is not on the ladder, so it has to clear it (JAN-548)
 
