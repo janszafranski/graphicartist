@@ -1626,6 +1626,29 @@ void ShellTest::flyoutOpensOnOneClick()
     QTest::mouseRelease(b, Qt::LeftButton);
 }
 
+namespace {
+
+void buildEverySurface(MainWindow *w, const std::function<void()> &built);
+
+/** What a click on a `split` offers, built the way opening its menu builds it
+ *  (JAN-979) — separators and hidden entries left out. A test cannot click
+ *  the button itself: before Qt 6.12 that click runs the menu's exec(). */
+QList<QAction *> splitEntries(QWidget *face)
+{
+    auto *b = qobject_cast<QToolButton *>(face);
+    if (!b || !b->menu())
+        return {};
+    QMetaObject::invokeMethod(b->menu(), "aboutToShow");
+    QList<QAction *> out;
+    for (QAction *a : b->menu()->actions()) {
+        if (a->isVisible() && !a->isSeparator())
+            out << a;
+    }
+    return out;
+}
+
+} // namespace
+
 void ShellTest::noButtonWithAMenuHidesItBehindAHoldOrAnArrow()
 {
     // The guard JAN-976 asked for, so the press-and-hold or the tiny v cannot
@@ -1644,6 +1667,51 @@ void ShellTest::noButtonWithAMenuHidesItBehindAHoldOrAnArrow()
     QVERIFY2(offenders.isEmpty(),
              qPrintable(QStringLiteral("a button with a menu that one click does not open: ")
                             + offenders.join(QStringLiteral(", "))));
+
+    // And the other half, JAN-979: a `split` was a face plus a separate 11px
+    // arrow, so one click on the face did its own thing and the choices hid
+    // behind the arrow — the PAGE-6 "tiny v". Every surface, because the
+    // context rows and panels only exist while their tool or panel is up. A
+    // menu-carrying button narrower than a button, or the old arrow's name,
+    // anywhere, is that arrow back.
+    const int btn = Tokens::px(QLatin1String("btn"));
+    QStringList arrows;
+    int splits = 0;
+    buildEverySurface(m_w, [&] {
+        for (QToolButton *b : m_w->findChildren<QToolButton *>()) {
+            const QString label = b->property("specLabel").toString();
+            if (b->objectName() == QLatin1String("splitButton")) {
+                ++splits;
+                // A split with items opens them on the click; one without any
+                // is a plain button whose click is its action.
+                if (Controls::splitMenu(b)
+                    && (b->menu() == nullptr
+                        || b->popupMode() != QToolButton::InstantPopup))
+                    arrows << QStringLiteral("%1 (its click does not open its menu)").arg(label);
+            }
+            // Beside a face: the widget laid out just before it is a button.
+            // The dock's 24px panel-menu button stands alone and is not this.
+            bool besideAFace = false;
+            if (QLayout *l = b->parentWidget() ? b->parentWidget()->layout() : nullptr) {
+                const int at = l->indexOf(b);
+                QLayoutItem *before = at > 0 ? l->itemAt(at - 1) : nullptr;
+                besideAFace = before && qobject_cast<QAbstractButton *>(before->widget());
+            }
+            if (b->objectName() == QLatin1String("splitArrow")
+                || (b->menu() && b->width() < btn && besideAFace))
+                arrows << QStringLiteral("%1 (%2px %3 beside its face)")
+                                  .arg(label.isEmpty() ? b->toolTip() : label)
+                                  .arg(b->width())
+                                  .arg(b->objectName());
+        }
+    });
+    arrows.removeDuplicates();
+    QVERIFY2(arrows.isEmpty(),
+             qPrintable(QStringLiteral("a split whose menu is not on its one button: ")
+                            + arrows.join(QStringLiteral(", "))));
+    QVERIFY2(splits >= 19,
+             qPrintable(QStringLiteral("only %1 split buttons were seen, so this proves nothing")
+                                .arg(splits)));
 }
 
 void ShellTest::flyoutMemberBecomesTheSlotsTool()
@@ -2563,7 +2631,8 @@ void ShellTest::everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt()
         QStringLiteral("panelHeaderButton"),  // StudioDock.cpp — filled in aboutToShow
         QStringLiteral("panelTabs"),          // StudioDock.cpp — right-click a tab
         QStringLiteral("rulerMenu"),          // MainWindow.cpp — right-click a ruler
-        QStringLiteral("splitArrow"),         // Controls.cpp — a `split`'s dropdown
+        QStringLiteral("splitItems"),         // Controls.cpp — a `split`'s choices
+        QStringLiteral("splitMenu"),          // Controls.cpp — what a `split`'s click opens
         QStringLiteral("toolButton"),         // MainWindow.cpp — the toolbox flyouts
     };
     QStringList reached(origins.cbegin(), origins.cend());
@@ -2741,9 +2810,8 @@ void ShellTest::aRunOfButtonsShowsADifferentGlyphPerMember()
 
             QStringList ids;
             for (QToolButton *b : buttons) {
-                // A split's arrow is chrome, not a member.
-                if (b->objectName() == QLatin1String("splitArrow")
-                    || b->objectName() == QLatin1String("slideArrow"))
+                // A slide's arrow is chrome, not a member.
+                if (b->objectName() == QLatin1String("slideArrow"))
                     continue;
                 ids << b->property("iconId").toString();
             }
@@ -4307,8 +4375,19 @@ void ShellTest::theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt()
     auto *button = host->findChild<QAbstractButton *>();
     QVERIFY(button);
 
+    // A click opens the button's menu (JAN-979), and its first entry is the
+    // Export Overlay — what the button's own toggle used to be.
+    const auto toggleExport = [button] {
+        const QList<QAction *> entries = splitEntries(button);
+        QVERIFY2(!entries.isEmpty(), "the Overlays button opens no menu");
+        QCOMPARE(entries.first()->text().remove(QLatin1Char('&')),
+                 QStringLiteral("Export Overlay"));
+        QVERIFY(entries.first()->isCheckable());
+        entries.first()->trigger();
+    };
+
     // ------------------------------------------------ the button turns it on ---
-    button->click();
+    toggleExport();
     qApp->processEvents();
     QVERIFY2(d.exportOverlay.visible, "the Overlays button did not turn the Export Overlay on");
     QVERIFY2(!d.printOverlay.visible, "the button turned on the overlay the arrow is for");
@@ -4373,10 +4452,10 @@ void ShellTest::theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt()
     shot(m_w, QStringLiteral("10-export-overlay"));
 
     // ------------------------------- off and on again keeps the region ---
-    button->click();
+    toggleExport();
     qApp->processEvents();
     QVERIFY(!d.exportOverlay.visible);
-    button->click();
+    toggleExport();
     qApp->processEvents();
     QVERIFY2(d.exportOverlay.visible, "the button would not turn the overlay back on");
     QCOMPARE(d.exportOverlay.rect, resized);
@@ -4414,7 +4493,8 @@ void ShellTest::theOverlaysControlPutsARegionOnThePageAndTheExportReadsIt()
     QCOMPARE(labels, QStringList({QStringLiteral("Export Overlay"),
                                   QStringLiteral("Print Overlay")}));
     QVERIFY2(menu->actions().first()->isChecked(),
-             "the arrow menu does not show the overlay that is on");
+             "the Overlays menu does not show the overlay that is on");
+    QVERIFY2(button->isChecked(), "the Overlays button does not show the overlay that is on");
     menu->actions().at(1)->trigger();
     qApp->processEvents();
     QVERIFY(d.printOverlay.visible);
@@ -8215,34 +8295,34 @@ void ShellTest::theCurveRowsLineStyleAppliesTheStyleItNames()
     auto *split = qobject_cast<QToolButton *>(
             m_w->contextToolbar()->control(QStringLiteral("Line Style")));
     QVERIFY2(split, "§7.10 #3 is not a button on the row");
-    QVERIFY2(split->menu(), "the split's button half offers no styles at all");
+    // One button (JAN-979): its click opens the five styles, then the
+    // patterns, in one menu.
+    const QList<QAction *> entries = splitEntries(split);
     QStringList offered;
-    for (QAction *a : split->menu()->actions())
+    for (QAction *a : entries)
         offered << a->text();
-    QCOMPARE(offered, Doc::LineStyles::names());
-
-    QMenu *arrow = nullptr;
-    for (QToolButton *b : split->parentWidget()->findChildren<QToolButton *>()) {
-        if (b->objectName() == QLatin1String("splitArrow"))
-            arrow = b->menu();
-    }
-    QVERIFY2(arrow, "§7.10 #3's split has no arrow menu");
-    QStringList patterns;
-    for (QAction *a : arrow->actions())
-        patterns << a->text();
-    QStringList want;
+    QStringList want = Doc::LineStyles::names();
     for (int i = 1; i < Doc::Dashes::presets().size(); ++i)
         want << Doc::Dashes::presets().at(i).name;
-    QCOMPARE(patterns, want);
+    QCOMPARE(offered, want);
+    QVERIFY2(split->menu()->actions().at(Doc::LineStyles::names().size())->isSeparator(),
+             "the styles and the dash patterns run together with no rule between");
+    // The frame JAN-979 is about: one button, its wedge, and the one menu.
+    if (!qEnvironmentVariable("GRAPHICARTIST_SHOT_DIR").isEmpty()) {
+        split->menu()->popup(split->mapToGlobal(QPoint(0, split->height())));
+        qApp->processEvents();
+        shot(m_w, QStringLiteral("jan979-split-one-menu"), split->menu());
+        split->menu()->close();
+        qApp->processEvents();
+    }
 
     // The button's styles apply, and the arrow's patterns apply as the Dash
     // style with that pattern — not as a sixth style of their own.
-    split->menu()->actions().at(Doc::LineStyles::names().indexOf(QStringLiteral("Double")))
-            ->trigger();
+    entries.at(Doc::LineStyles::names().indexOf(QStringLiteral("Double")))->trigger();
     qApp->processEvents();
     QVERIFY2(stroke().doubleGap > 0, "the straight line row's Double left the stroke single");
 
-    arrow->actions().constLast()->trigger();
+    entries.constLast()->trigger();
     qApp->processEvents();
     QCOMPARE(stroke().dash, Doc::Dashes::presets().constLast().pattern);
     QVERIFY2(qFuzzyIsNull(stroke().doubleGap),
@@ -8630,9 +8710,11 @@ void ShellTest::theTextRowDrivesTheCharacterFormatting()
     QCOMPARE(fmtOf().size, 36.0);
 
     // Underline, and its arrow's three variants.
-    auto *under = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Underline")));
+    auto *under = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Underline")));
     QVERIFY(under);
-    QTest::mouseClick(under, Qt::LeftButton);
+    // Its click opens the menu (JAN-979); the first entry is what the face did.
+    QVERIFY(!splitEntries(under).isEmpty());
+    splitEntries(under).first()->trigger();
     qApp->processEvents();
     QCOMPARE(int(fmtOf().underline), int(Doc::CharFmt::Single));
     QAction *dbl = bar->action(QStringLiteral("Underline"), QStringLiteral("double"));
@@ -9729,7 +9811,8 @@ void ShellTest::theAutoTraceStudioPutsCurvesOnThePage()
     auto *trace = qobject_cast<QAbstractButton *>(
             m_w->contextToolbar()->control(QStringLiteral("AutoTrace")));
     QVERIFY(trace);
-    QTest::mouseClick(trace, Qt::LeftButton);
+    QVERIFY(!splitEntries(trace).isEmpty());
+    splitEntries(trace).first()->trigger();
     qApp->processEvents();
     QVERIFY2(regions >= 2, "a disc on a field traces as at least two regions");
 
@@ -10725,10 +10808,13 @@ void ShellTest::onionSkinningPaintsTheFrameBefore()
     qApp->processEvents();
     const QImage plain = m_w->canvas()->grab().toImage();
 
-    auto *b = qobject_cast<QAbstractButton *>(m_w->bottomDock()->control(
+    // A split: its click opens the menu (JAN-979), and the first entry is the
+    // on/off the button itself used to be — checkable, like the button.
+    const QList<QAction *> entries = splitEntries(m_w->bottomDock()->control(
             QStringLiteral("Frames"), QStringLiteral("Onion Skinning")));
-    QVERIFY(b);
-    QTest::mouseClick(b, Qt::LeftButton);
+    QVERIFY2(!entries.isEmpty(), "the Onion Skinning split opens no menu");
+    QVERIFY(entries.first()->isCheckable() && !entries.first()->isChecked());
+    entries.first()->trigger();
     qApp->processEvents();
     QVERIFY(m_w->editor()->doc().anim.onionSkin);
     const QImage ghosted = m_w->canvas()->grab().toImage();
@@ -18393,11 +18479,13 @@ void ShellTest::theArrangePanelOrdersAndFlips()
     // And the Rotate split button applies the angle its menu last chose — 90°
     // by default. Measured as a delta, because the flip above left the object
     // reflected and decompose reports a reflection as a rotation of its own.
-    auto *rotate = qobject_cast<QAbstractButton *>(
-            panelControl(QStringLiteral("Arrange"), QStringLiteral("Rotate")));
-    QVERIFY(rotate);
+    // Its click opens the menu (JAN-979), whose first entry is that re-apply.
+    QWidget *rotate = panelControl(QStringLiteral("Arrange"), QStringLiteral("Rotate"));
+    const QList<QAction *> entries = splitEntries(rotate);
+    QVERIFY2(!entries.isEmpty(), "the Rotate split opens no menu");
+    QCOMPARE(entries.first()->text(), QStringLiteral("Rotate"));
     const qreal was = m_w->editor()->placement().rotation;
-    QTest::mouseClick(rotate, Qt::LeftButton);
+    entries.first()->trigger();
     qApp->processEvents();
     qreal delta = m_w->editor()->placement().rotation - was;
     while (delta <= -180)

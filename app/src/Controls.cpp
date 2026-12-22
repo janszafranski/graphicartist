@@ -23,11 +23,14 @@
 #include <QRegularExpression>
 #include <QHash>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace {
 
@@ -745,6 +748,107 @@ QToolButton *glyph(const QString &label, const QString &iconId, bool checkable, 
     return b;
 }
 
+QIcon withFlyoutMarker(const QIcon &base, int size)
+{
+    QPixmap pm = base.pixmap(QSize(size, size));
+    if (pm.isNull())
+        return base;
+
+    const qreal dpr = pm.devicePixelRatio();
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(Tokens::colour(QStringLiteral("icon-base")));
+    const qreal w = pm.width() / dpr;
+    const qreal h = pm.height() / dpr;
+    QPolygonF wedge;
+    wedge << QPointF(w, h) << QPointF(w - 4.5, h) << QPointF(w, h - 4.5);
+    p.drawPolygon(wedge);
+    p.end();
+    return QIcon(pm);
+}
+
+namespace {
+
+// Held on the face as properties rather than found by object name, so a menu
+// that came from elsewhere (the Overlays menu is MainWindow's) can be the
+// items without being renamed or re-parented.
+const char *const kSplitEntry = "splitFaceEntry";
+const char *const kSplitItems = "splitItems";
+const char *const kSplitFace = "splitFaceItems";
+
+QMenu *splitPart(QToolButton *face, const char *key)
+{
+    return qobject_cast<QMenu *>(face->property(key).value<QObject *>());
+}
+
+/** Give @a face the one menu a click opens. Idempotent: the first part that
+ *  needs a menu installs it, and later parts are picked up when it opens. */
+void openOnOneClick(QToolButton *face)
+{
+    if (face->menu())
+        return;
+    auto *shown = new QMenu(face);
+    shown->setObjectName(QStringLiteral("splitMenu"));
+    showHintsOnHover(shown);
+    QObject::connect(shown, &QMenu::aboutToShow, face, [face, shown] {
+        shown->clear();
+        if (QMenu *own = splitPart(face, kSplitFace)) {
+            emit own->aboutToShow();
+            shown->addActions(own->actions());
+        } else if (QAction *entry = splitFaceEntry(face)) {
+            // Re-read every time: a face is made checkable by whoever wires
+            // it (Underline, Onion Skinning), long after it was built.
+            const QSignalBlocker quiet(entry);
+            entry->setCheckable(face->isCheckable());
+            entry->setChecked(face->isChecked());
+            shown->addAction(entry);
+        }
+        if (QMenu *items = splitPart(face, kSplitItems)) {
+            // What refills its items as it opens (OpenType features) does so
+            // here, because the items menu itself is never the one shown.
+            emit items->aboutToShow();
+            const bool faceShown = std::any_of(shown->actions().cbegin(), shown->actions().cend(),
+                                               [](QAction *a) { return a->isVisible(); });
+            if (faceShown && !items->actions().isEmpty())
+                shown->addSeparator();
+            shown->addActions(items->actions());
+        }
+    });
+    face->setMenu(shown);
+    face->setPopupMode(QToolButton::InstantPopup);
+    face->setIcon(withFlyoutMarker(face->icon(), face->iconSize().width()));
+}
+
+} // namespace
+
+QAction *splitFaceEntry(QToolButton *face)
+{
+    return qobject_cast<QAction *>(face->property(kSplitEntry).value<QObject *>());
+}
+
+QMenu *splitMenu(QToolButton *face)
+{
+    return splitPart(face, kSplitItems);
+}
+
+void setSplitMenu(QToolButton *face, QMenu *items)
+{
+    QMenu *was = splitPart(face, kSplitItems);
+    if (was == items)
+        return;
+    if (was && was->parent() == face)
+        was->deleteLater();
+    face->setProperty(kSplitItems, QVariant::fromValue<QObject *>(items));
+    openOnOneClick(face);
+}
+
+void setSplitFaceMenu(QToolButton *face, QMenu *items)
+{
+    face->setProperty(kSplitFace, QVariant::fromValue<QObject *>(items));
+    openOnOneClick(face);
+}
+
 QFrame *separator(Qt::Orientation o, QWidget *parent)
 {
     auto *f = new QFrame(parent);
@@ -848,27 +952,37 @@ QWidget *makeContext(const UiSpec::Control &c, QWidget *parent, bool withLabel)
                                   false, w);
             tag(b, c.label);
             b->setToolTip(tip);
-            auto *arrow = new QToolButton(w);
-            arrow->setObjectName(QStringLiteral("splitArrow"));
-            arrow->setFixedSize(tk("btn-split"), tk("btn"));
-            arrow->setArrowType(Qt::DownArrow);
-            arrow->setToolTip(tip);
-            auto *menu = new QMenu(arrow);
-            showHintsOnHover(menu);
+            // One button, not a face and an 11px arrow (JAN-979): see
+            // Controls::splitMenu(). The name is what app.qss keeps Qt's own
+            // drop-down arrow off by.
+            b->setObjectName(QStringLiteral("splitButton"));
+            // Untagged, so ContextBar::action() — which answers with the first
+            // action carrying the label — still finds the items, not this.
+            auto *entry = new QAction(c.label, b);
+            entry->setToolTip(tip);
+            QObject::connect(entry, &QAction::triggered, b, [b] {
+                if (b->isCheckable())
+                    b->toggle();
+                emit b->clicked(b->isChecked());
+            });
+            b->setProperty(kSplitEntry, QVariant::fromValue<QObject *>(entry));
             const QStringList items = valueItems(c);
-            for (const QString &item : items.isEmpty() ? QStringList{c.label} : items) {
-                QAction *a = tag(menu->addAction(item), c.label, item);
-                // The items here are the control's *values*, not commands, so
-                // the hint is composed the way the two-member `drop` above
-                // composes its own: the value, then what the control does with
-                // it. An authored row per value would be a second copy of the
-                // spec's Values cell.
-                a->setToolTip(items.isEmpty() ? tip : QStringLiteral("%1 — %2").arg(item, tip));
+            if (!items.isEmpty()) {
+                auto *menu = new QMenu(b);
+                menu->setObjectName(QStringLiteral("splitItems"));
+                showHintsOnHover(menu);
+                for (const QString &item : items) {
+                    QAction *a = tag(menu->addAction(item), c.label, item);
+                    // The items here are the control's *values*, not commands,
+                    // so the hint is composed the way the two-member `drop`
+                    // above composes its own: the value, then what the control
+                    // does with it. An authored row per value would be a second
+                    // copy of the spec's Values cell.
+                    a->setToolTip(QStringLiteral("%1 — %2").arg(item, tip));
+                }
+                setSplitMenu(b, menu);
             }
-            arrow->setMenu(menu);
-            arrow->setPopupMode(QToolButton::InstantPopup);
             w->layout()->addWidget(b);
-            w->layout()->addWidget(arrow);
         }
         return w;
     }

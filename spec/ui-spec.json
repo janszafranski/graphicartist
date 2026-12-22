@@ -17,8 +17,8 @@
       "metrics": "26×26 each, no gap within the run"
     },
     "split": {
-      "control": "split button: icon half re-applies the current value, 11px arrow half opens a menu or gallery",
-      "metrics": "26+11"
+      "control": "split button: one 26px button whose click opens its menu — what the icon does (re-apply the current value) is the first entry, the choices follow; a corner wedge marks it, with no separate arrow (JAN-979)",
+      "metrics": "26"
     },
     "drop": {
       "control": "dropdown list",

@@ -36,7 +36,7 @@ toolbar, the context toolbar or the on-canvas object bar.
 | `btn` | momentary icon button | 26×26, 16px icon |
 | `tgl` | sticky toggle button | 26×26 |
 | `radio` | mutually exclusive run of `tgl` | 26×26 each, no gap within the run |
-| `split` | split button: icon half re-applies the current value, 11px arrow half opens a menu or gallery | 26+11 |
+| `split` | split button: one 26px button whose click opens its menu — what the icon does (re-apply the current value) is the first entry, the choices follow; a corner wedge marks it, with no separate arrow (JAN-979) | 26 |
 | `drop` | dropdown list | 22 tall, width per content |
 | `combo` | editable dropdown (type a value or pick one) | 22 tall |
 | `spin` | numeric field with up/down steppers | 22 tall, widths in tokens §5.2 |
