@@ -312,11 +312,27 @@ function(graphicartist_add_resources target)
         FILES resources/app.qss)
     target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE APP_VERSION="${APP_VERSION}")
+    # Windows only (JAN-978); nothing here reaches the Linux build. MSVC's
+    # <cmath> hides M_PI unless asked, reads sources in the ANSI code page
+    # unless told they are UTF-8 (the name's ellipsis is U+2026), and needs
+    # /bigobj for the largest translation units.
+    if(MSVC)
+        target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES NOMINMAX)
+        target_compile_options(${target} PRIVATE /utf-8 /bigobj)
+    endif()
 endfunction()
 
 qt_add_executable(graphicartist src/main.cpp ${APP_SOURCES})
 graphicartist_add_resources(graphicartist)
 target_link_libraries(graphicartist PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport)
+if(WIN32)
+    # A GUI-subsystem exe (no console window behind it) with the brand icon
+    # and version in Explorer. .github/workflows/windows.yml builds it.
+    set_target_properties(graphicartist PROPERTIES WIN32_EXECUTABLE TRUE)
+    configure_file(packaging/windows/graphicartist.rc.in
+                   ${CMAKE_CURRENT_BINARY_DIR}/graphicartist.rc @ONLY)
+    target_sources(graphicartist PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/graphicartist.rc)
+endif()
 
 qt_add_executable(tst_shell tests/tst_shell.cpp ${APP_SOURCES})
 graphicartist_add_resources(tst_shell)

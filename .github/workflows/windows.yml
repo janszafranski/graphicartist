@@ -1,0 +1,164 @@
+name: Windows
+
+# The Windows build of just a... GRAPHICartist (JAN-978): MSVC + Qt from
+# install-qt-action, windeployqt, an Inno Setup installer, and a smoke start of
+# the *installed* copy before anything is published.
+#
+#   pull_request     build, install, smoke-start, upload the installer as an
+#                    artifact. Nothing is published.
+#   push to main     the same, then attach the installer to the GitHub Release
+#   workflow_dispatch  tagged v<VERSION>, creating it if it does not exist.
+#
+# The installer's file name never changes, so
+#   https://github.com/janszafranski/graphicartist/releases/latest/download/graphicartist-windows-x64-setup.exe
+# always points at the newest one. The download page links that URL.
+#
+# Unsigned on purpose: no certificate, SmartScreen warns on first run.
+#
+# This job is not a required check in the ruleset. A Windows-only failure shows
+# red on the PR without blocking a Linux change; make it required only once it
+# has been green for a while.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # Same Qt as hints.yml, so both platforms build against one version.
+  QT_VERSION: 6.8.3
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: windows installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write   # the release step; read-only on PRs from forks anyway
+
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtpdf qtimageformats
+          cache: true
+
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build graphicartist.exe
+        shell: bash
+        run: cmake --build app/build --target graphicartist
+
+      - name: Deploy Qt and the C++ runtime beside the exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item app/build/graphicartist.exe dist/
+          windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw dist/graphicartist.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
+          # The offscreen platform plugin, so the exe can run headless
+          # (--screenshot, --export) as it does on Linux. windeployqt only
+          # deploys qwindows.
+          Copy-Item "$env:QT_ROOT_DIR/plugins/platforms/qoffscreen.dll" dist/platforms/
+          # The MSVC runtime, app-local, so a machine without the VC++
+          # redistributable still starts it.
+          $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+          if (-not $crt) { throw "no Microsoft.VC*.CRT under $env:VCToolsRedistDir/x64" }
+          Copy-Item "$($crt.FullName)/*.dll" dist/
+          foreach ($dll in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            if (-not (Test-Path "dist/$dll")) { throw "$dll was not deployed" }
+          }
+          Copy-Item CHANGELOG.md, docs/THIRD-PARTY.md, app/packaging/copyright dist/
+          Get-ChildItem -Recurse dist | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $version = (Get-Content VERSION -Raw).Trim()
+          & $iscc /Qp "/DAppVersion=$version" "/DDistDir=$PWD\dist" "/DOutDir=$PWD\out" app/packaging/windows/graphicartist.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          Get-ChildItem out
+
+      - name: Smoke start -- install it, then screenshot the installed copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\ga-installed"
+          $setup = Start-Process out/graphicartist-windows-x64-setup.exe -Wait -PassThru `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=$dir",'/LOG=setup.log'
+          if ($setup.ExitCode -ne 0) { Get-Content setup.log; throw "installer exited $($setup.ExitCode)" }
+          # Nothing from the build may leak in: no Qt on PATH, no plugin path.
+          # If the installed copy is missing a DLL or plugin, this is where
+          # it shows.
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH -ErrorAction SilentlyContinue
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $png = "$env:RUNNER_TEMP\smoke.png"
+          $app = Start-Process "$dir\graphicartist.exe" -PassThru `
+            -ArgumentList '--screenshot',"`"$png`"" `
+            -RedirectStandardOutput smoke.out -RedirectStandardError smoke.err
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw "graphicartist.exe --screenshot did not exit within 120 s" }
+          Get-Content smoke.out, smoke.err -ErrorAction SilentlyContinue
+          if (-not (Test-Path $png) -or (Get-Item $png).Length -lt 10000) {
+            throw "graphicartist.exe exited $($app.ExitCode) and did not write a screenshot"
+          }
+          Copy-Item $png out/smoke-start.png
+          "smoke start: exit $($app.ExitCode), $((Get-Item $png).Length) bytes of PNG"
+
+      - name: Upload the installer and the smoke screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphicartist-windows-x64
+          path: |
+            out/
+            setup.log
+          if-no-files-found: warn
+
+      - name: Attach to the GitHub Release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          tag="v$version"
+          notes="just a... GRAPHICartist $version for Windows (x64), built from ${GITHUB_SHA::7}.
+
+          Download **graphicartist-windows-x64-setup.exe** and run it. It is not code-signed, so Windows SmartScreen will say it does not recognise the app: choose **More info**, then **Run anyway**. It installs for your user only unless you choose all users."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" out/graphicartist-windows-x64-setup.exe --clobber
+            gh release edit "$tag" --notes "$notes" --latest
+          else
+            gh release create "$tag" out/graphicartist-windows-x64-setup.exe \
+              --target "$GITHUB_SHA" --title "just a... GRAPHICartist $version" --notes "$notes" --latest
+          fi
+          echo "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/graphicartist-windows-x64-setup.exe"
