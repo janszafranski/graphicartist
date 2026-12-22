@@ -191,6 +191,14 @@ private:
     /** The Gallery grid for the current folder, category and search text — the
      *  built-in library plus the document's own My Designs. */
     void rebuildDesignGallery();
+    /** The How-To panel's Topics tree for the current Search text: grouped
+     *  when nothing is typed, one flat `Matches` branch when something is.
+     *  Always leaves a recipe chosen, so the panel is never showing nothing —
+     *  which is the failure JAN-927 exists to avoid. */
+    void rebuildHowToTopics();
+    /** Write the chosen recipe's title and numbered steps into the Steps
+     *  label, and enable Do It for the ones that have a command to run. */
+    void showHowToTopic(const QString &id);
     /** Fill a pressure-profile drop-down — `None`, the seven built-ins and the
      *  document's own My Profiles, each with a preview of its ink. Shared by
      *  the Line panel's row and the Pressure panel's, and a no-op when the
@@ -291,6 +299,12 @@ private:
     // The Storyboard panel's Key time. Panel state too: where inside the
     // current keyframe's segment Key Object plants a key (FORMATS §21.11).
     int m_keyTime = 0;
+    // The How-To panel's Search box and the recipe showing in it. Panel state
+    // like every drop-down's position above, and nothing to do with the
+    // drawing — this is the one panel in the dock that never reads the
+    // document at all.
+    QString m_howToSearch;
+    QString m_howToTopic;
     // Which profile the Pressure panel's chart is editing. Panel state and not
     // document state: a profile is named by the strokes that use it, and
     // "the one the panel is showing" is not something the drawing knows.

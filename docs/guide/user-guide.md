@@ -56,6 +56,24 @@ drawing. While it is on you cannot pick up an object you cannot see, which is
 the point of using it. Hiding the hint bar from **View ▸ Hint Bar** turns solo
 off on the way out, so the eye is never hidden with the drawing still gone.
 
+### The How-To panel
+
+The last tab in the Studio's third group, and the shortest route into the rest
+of this guide. It is a list of jobs — *trace a photograph*, *make a
+frame-by-frame animation*, *print it* — each in three or four steps, grouped,
+and searchable by what you are trying to do rather than by what the feature is
+called. Type `gif` into its Search box and the two recipes that mention one are
+what is left.
+
+Two buttons under the steps. **Do It** runs the menu command the recipe is
+about, so a recipe is a thing you can follow *and* a thing you can set going; it
+greys out on the handful of recipes that are about a tool rather than a command,
+and says so if you hover it. **Open User Guide** opens this document, which is
+where to go when three steps are not enough.
+
+The panel is a tab like any other: `View ▸ Studio ▸ How-To` brings it back if
+you close it, and where you leave it is where it is next time.
+
 ## 2. Documents and pages
 
 ### Creating one

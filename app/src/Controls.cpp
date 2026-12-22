@@ -26,6 +26,7 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace {
@@ -1060,6 +1061,31 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
                 return tag(new FrameStrip(s.kind, panelCellSize(c), parent), c.label);
         }
     }
+    // §10.3's How-To panel. Its two composites need no widget class of their
+    // own: a plain QTreeWidget carrying each recipe's id in the row, and a
+    // wrapped QLabel for the steps. Everything either of them knows is in
+    // HowTo.cpp and is filled in by Panels::wire, so there is no document to
+    // read and nothing to keep in step — which is the whole difference from
+    // the Layers tree next door.
+    if (t == QLatin1String("tree") && panel == QStringLiteral("How-To")) {
+        auto *tree = new QTreeWidget(parent);
+        tree->setHeaderHidden(true);
+        tree->setToolTip(hintFor(c));
+        tree->setMinimumHeight(132);
+        return tag(tree, c.label);
+    }
+    // Not the generic `label` row below, which puts the spec label beside the
+    // widget: these are five sentences and want the panel's whole width, not
+    // the half of it left over after a 72px caption.
+    if (t == QLatin1String("label") && panel == QStringLiteral("How-To")) {
+        auto *steps = new QLabel(parent);
+        steps->setWordWrap(true);
+        steps->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        steps->setToolTip(hintFor(c));
+        steps->setMinimumHeight(132);
+        return tag(steps, c.label);
+    }
+
     // Two panels declare a `curve`, and they are not the same control: §I's
     // Easing envelope is a cubic with two handles off the curve, and §G's
     // Pressure chart is a list of samples with every one of them on it. Matched

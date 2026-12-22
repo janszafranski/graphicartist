@@ -1173,6 +1173,21 @@ const ICONS = {
       p("a", "M2 12C5 4 9 3.5 14 10.5"),
     ],
   ],
+  /* A question mark and nothing round it, because the silhouette has to carry
+   * this one on its own (rule 6) and "a card with lines in it" is already
+   * act-properties. The accent is the three steps the answer comes in. */
+  "panel-how-to": [
+    "panel",
+    "How-To",
+    "Short step-by-step recipes for the job in hand, searchable",
+    [
+      p("b", "M5.3 6.1C5.3 3.9 10.7 3.9 10.7 6.4C10.7 8.4 8 8.3 8 10.2"),
+      c("bf", 8, 12.6, 0.95),
+      l("a", 1.8, 4.5, 3.9, 4.5),
+      l("a", 1.8, 7.5, 3.2, 7.5),
+      l("a", 1.8, 10.5, 3.9, 10.5),
+    ],
+  ],
   "panel-frames": [
     "panel",
     "Frames",
@@ -2033,6 +2048,19 @@ const ICONS = {
   ],
 
   /* ===================== STUDIO PANEL ACTIONS ========================== */
+  /* An open book, which no other icon in the set is: the two leaves are the
+   * silhouette and the fold is the accent. act-properties is the card-with-
+   * lines and std-new the single page, so neither shape was free. */
+  "act-user-guide": [
+    "act",
+    "Open User Guide",
+    "Open the full written guide in a window of its own",
+    [
+      p("b", "M8 4.5 2 3v9l6 1.5z"),
+      p("b", "M8 4.5 14 3v9l-6 1.5z"),
+      l("a", 8, 4.5, 8, 13.5),
+    ],
+  ],
   "act-rename": [
     "act",
     "Rename",

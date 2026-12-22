@@ -316,7 +316,7 @@
     "align stroke": "Whether the outline straddles the edge, or sits wholly inside or outside it",
 
     "gallery": "Pick one to apply it to the selection",
-    "search": "Narrow the gallery to entries whose name matches what you type",
+    "search": "Narrow the list below to the entries matching what you type",
     "add / delete": "Keep what is selected for reuse, or drop an entry you kept",
     "subcategory": "Narrow the gallery to one group within the category",
     "bevel & emboss": "How strongly the edge is raised to look three-dimensional",
@@ -356,6 +356,10 @@
     "tilt": "Let the angle you hold the pen at change the stroke",
     "min / max width": "The thinnest and thickest the stroke may get",
     "save / delete profile": "Keep this pressure curve for reuse, or drop one you kept",
+
+    "topics": "Jobs this application can do, grouped — pick one to read its steps",
+    "steps": "What to do, in order, for the job picked above",
+    "do it / open user guide": "Run the command these steps are about, or open the full written guide",
 
     "frame strip": "The frames of the animation in order — click to edit one, drag to move it",
     "insert / clone / delete": "Manage the frames of the animation",

@@ -24,6 +24,7 @@
 #include "GridSpacingDialog.h"
 #include "PageManagerDialog.h"
 #include "Help.h"
+#include "HowTo.h"
 #include "PaintCanvas.h"
 #include "PrintUi.h"
 #include "Recent.h"
@@ -566,6 +567,7 @@ private slots:
     void theStencilsPanelPutsACardOnThePageAndLiftsIt();
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
     void theGalleryPanelBrowsesByFolderCategoryAndSearch();
+    void theHowToPanelIsFullAndRunsWhatItDescribes();
     void aDesignDraggedOntoThePageLandsWhereItWasDropped();
     void anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut();
     void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
@@ -7853,14 +7855,19 @@ void ShellTest::thePanelsFollowTheSelection()
 
 void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
 {
-    // Every control in these nine panels is either connected to the document or
+    // Every control in these ten panels is either connected to the document or
     // on this list. Adding a control to the spec and forgetting to wire it then
     // shows up here rather than as a widget that quietly does nothing.
+    //
+    // How-To is the one panel in the list that is connected to no document at
+    // all (§16.6) — "wired" there means its search filters, its tree chooses
+    // and its two buttons run something. The census does not care which, which
+    // is why it can hold a panel that reads nothing.
     for (const QString &panel : {QStringLiteral("Colour"), QStringLiteral("Swatch"),
                                  QStringLiteral("Line"), QStringLiteral("Transparency"),
                                  QStringLiteral("Layers"), QStringLiteral("Pages"),
                                  QStringLiteral("Arrange"), QStringLiteral("Align"),
-                                 QStringLiteral("Transform")}) {
+                                 QStringLiteral("Transform"), QStringLiteral("How-To")}) {
         m_w->studio()->showPanel(panel);
     }
     qApp->processEvents();
@@ -7890,6 +7897,11 @@ void ShellTest::theInertPanelControlsAreTheOnesWeSaidTheyAre()
             // "Scale effects" was inert until §H gave it a stack to scale; it
             // now runs through Editor::setPlacementSize.
             {QStringLiteral("Transform"), {}},
+            // All four from the day it landed (JAN-927). "Steps" is the
+            // weakest of the claims — the panel writes it and nothing reads it
+            // back — but it is the true one: showHowToTopic() rewrites it
+            // whenever the chosen recipe changes.
+            {QStringLiteral("How-To"), {}},
     };
     for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
         QStringList inert = m_w->panels()->inertLabels(it.key());
@@ -12224,6 +12236,192 @@ void ShellTest::theGalleryPanelBrowsesByFolderCategoryAndSearch()
     qApp->processEvents();
     QVERIFY(remove->isEnabled());
     QCOMPARE(grid->count(), 0); // My Designs starts empty
+}
+
+// §10.3's How-To panel, and the one failure JAN-927 exists to avoid: a How-To
+// tab with no topics in it. Serif's narration points 22 of its 94 DrawPlus
+// videos at this tab (§16.6), so an empty one is worse than none at all —
+// which is why the first assertions here are about the tree being *full*
+// rather than about it existing.
+//
+// Four claims, and the middle two are the ones a port gets wrong:
+//
+//   1. the tree is populated, grouped, and always has a recipe chosen;
+//   2. **every action a recipe names is a real menu item** — the recipes carry
+//      §3 menu paths as text, so a path that is retyped wrong, or an item the
+//      spec later renames, is a Do It button that silently greys out. That is
+//      checked against the window's own action table, not against a copy;
+//   3. Do It actually runs it, measured by what it does to the document;
+//   4. Search narrows the tree, and a search that matches nothing says so
+//      instead of showing an empty panel with no explanation.
+void ShellTest::theHowToPanelIsFullAndRunsWhatItDescribes()
+{
+    reset();
+    const QString panel = QStringLiteral("How-To");
+    QVERIFY2(m_w->studio()->showPanel(panel), "§10.1 gives the dock no How-To tab");
+    qApp->processEvents();
+
+    auto *search = qobject_cast<QLineEdit *>(
+            m_w->studio()->control(panel, QStringLiteral("Search")));
+    auto *tree = qobject_cast<QTreeWidget *>(
+            m_w->studio()->control(panel, QStringLiteral("Topics")));
+    auto *steps = qobject_cast<QLabel *>(m_w->studio()->control(panel, QStringLiteral("Steps")));
+    auto *doIt = qobject_cast<QAbstractButton *>(
+            m_w->studio()->control(panel, QStringLiteral("Do It / Open User Guide"),
+                                   QStringLiteral("Do It")));
+    auto *guide = qobject_cast<QAbstractButton *>(
+            m_w->studio()->control(panel, QStringLiteral("Do It / Open User Guide"),
+                                   QStringLiteral("Open User Guide")));
+    QVERIFY2(search && tree && steps && doIt && guide,
+             "§10.3's How-To controls are not all there");
+
+    // 1. Populated. The numbers are floors and not the table's length: a
+    // recipe added or removed must not fail this case, an empty table must.
+    const QVector<HowTo::Topic> all = HowTo::topics();
+    QVERIFY2(all.size() >= 20,
+             qPrintable(QStringLiteral("the recipe table holds %1 recipes").arg(all.size())));
+    QVERIFY2(HowTo::groups().size() >= 5,
+             "the recipes are not grouped — the tree would be one long list");
+    int rows = 0;
+    for (int g = 0; g < tree->topLevelItemCount(); ++g)
+        rows += tree->topLevelItem(g)->childCount();
+    QCOMPARE(rows, int(all.size()));
+    QCOMPARE(tree->topLevelItemCount(), int(HowTo::groups().size()));
+    QVERIFY2(tree->currentItem(), "the panel opened with no recipe chosen");
+    QVERIFY2(steps->text().contains(QStringLiteral("<li>")),
+             qPrintable(QStringLiteral("the Steps label reads \"%1\"").arg(steps->text())));
+
+    // Every recipe says something, under a group, findable by a word of its
+    // own. A recipe with no keywords is reachable only by reading the tree.
+    for (const HowTo::Topic &topic : all) {
+        QVERIFY2(!topic.title.isEmpty(), qPrintable(topic.id));
+        QVERIFY2(!topic.group.isEmpty(), qPrintable(topic.id));
+        QVERIFY2(topic.steps.size() >= 2 && topic.steps.size() <= 5,
+                 qPrintable(QStringLiteral("%1 has %2 steps").arg(topic.id)
+                                    .arg(topic.steps.size())));
+        QVERIFY2(topic.keywords.size() >= 3, qPrintable(topic.id));
+        for (const QString &step : topic.steps)
+            QVERIFY2(step.size() > 20, qPrintable(QStringLiteral("%1: \"%2\"")
+                                                          .arg(topic.id, step)));
+    }
+
+    // 2. Every named command exists, and most recipes name one — a panel whose
+    // Do It never lights up is a panel with a dead button on it.
+    int runnable = 0;
+    for (const HowTo::Topic &topic : all) {
+        if (topic.action.isEmpty())
+            continue;
+        ++runnable;
+        QVERIFY2(m_w->menuAction(topic.action),
+                 qPrintable(QStringLiteral("%1 names \"%2\", which is not a menu item")
+                                    .arg(topic.id, topic.action)));
+    }
+    QVERIFY2(runnable * 2 > int(all.size()),
+             qPrintable(QStringLiteral("only %1 of %2 recipes have a command to run")
+                                .arg(runnable).arg(all.size())));
+
+    // 3. Do It runs it. `stopframe` is the recipe measured here because what
+    // its command does is visible in the document rather than in a dialog
+    // nobody can answer offscreen.
+    const auto choose = [tree](const QString &id) {
+        for (int g = 0; g < tree->topLevelItemCount(); ++g) {
+            QTreeWidgetItem *group = tree->topLevelItem(g);
+            for (int t = 0; t < group->childCount(); ++t) {
+                if (group->child(t)->data(0, Qt::UserRole).toString() == id) {
+                    tree->setCurrentItem(group->child(t));
+                    qApp->processEvents();
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    QCOMPARE(m_w->documentMode(), Doc::Mode::Drawing);
+    QVERIFY(choose(QStringLiteral("stopframe")));
+    QVERIFY2(steps->text().contains(QStringLiteral("Onion Skinning")),
+             qPrintable(steps->text()));
+    QVERIFY2(doIt->isEnabled(), "Do It is grey on a recipe that names a command");
+    QTest::mouseClick(doIt, Qt::LeftButton);
+    qApp->processEvents();
+    QCOMPARE(m_w->documentMode(), Doc::Mode::Stopframe);
+    QVERIFY2(!m_w->hintText().contains(QStringLiteral("not implemented")),
+             qPrintable(m_w->hintText()));
+    m_w->setDocumentMode(Doc::Mode::Drawing);
+    qApp->processEvents();
+
+    // And greys out where there is no command — a recipe about a tool. It says
+    // why rather than looking broken.
+    QVERIFY(choose(QStringLiteral("smart-shape")));
+    QVERIFY2(!doIt->isEnabled(), "Do It is live on a recipe with no command");
+    QVERIFY2(doIt->toolTip().contains(QStringLiteral("tool")), qPrintable(doIt->toolTip()));
+
+    // The second button is the bridge to the manual, which is the other half of
+    // what the narration says — "see the how-to tab, the help, or our tutorials".
+    QTest::mouseClick(guide, Qt::LeftButton);
+    qApp->processEvents();
+    bool opened = false;
+    for (QDialog *d : m_w->findChildren<QDialog *>(QStringLiteral("help-window"))) {
+        if (d->windowTitle() == Help::title(Help::Guide::UserGuide)) {
+            opened = true;
+            d->close();
+        }
+    }
+    qApp->processEvents();
+    QVERIFY2(opened, "Open User Guide opened no guide");
+
+    // 4. Search. "gif" is in one recipe's keywords and one other's steps, so
+    // this asserts a narrowing rather than a single hit.
+    search->setText(QStringLiteral("gif"));
+    qApp->processEvents();
+    QCOMPARE(tree->topLevelItemCount(), 1);
+    const int found = tree->topLevelItem(0)->childCount();
+    QVERIFY2(found > 0 && found < int(all.size()),
+             qPrintable(QStringLiteral("\"gif\" matched %1 of %2").arg(found).arg(all.size())));
+    QVERIFY(tree->currentItem());
+    QVERIFY(steps->text().contains(QStringLiteral("<li>")));
+
+    // Two words are an AND, not an OR: both have to be somewhere in the recipe.
+    search->setText(QStringLiteral("gif zzzz"));
+    qApp->processEvents();
+    QCOMPARE(tree->topLevelItem(0)->childCount(), 0);
+    QVERIFY2(steps->text().contains(QStringLiteral("Nothing matches")),
+             qPrintable(QStringLiteral("a search with no hits showed \"%1\"")
+                                .arg(steps->text())));
+    QVERIFY2(!doIt->isEnabled(), "Do It is live with no recipe chosen");
+
+    search->clear();
+    qApp->processEvents();
+    QCOMPARE(tree->topLevelItemCount(), int(HowTo::groups().size()));
+
+    // §11.5 remembers it like any other panel, which is what "across sessions"
+    // means here and is why no preference of its own was added: the layout in
+    // effect at exit is written by closeEvent and applied by the constructor
+    // (threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft drives that
+    // whole path). What this checks is the half specific to this card — that
+    // the panel is *in* what gets written, and comes back where it was put.
+    StudioDock *dock = m_w->studio();
+    QVERIFY(dock->panelNames().contains(panel));
+    dock->closePanel(panel);
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(panel), StudioDock::State::Closed);
+    const QJsonObject closed = dock->saveLayout();
+    dock->dockPanel(panel);
+    qApp->processEvents();
+    QCOMPARE(dock->panelState(panel), StudioDock::State::Tabbed);
+    dock->restoreLayout(closed);
+    qApp->processEvents();
+    QVERIFY2(dock->panelState(panel) == StudioDock::State::Closed,
+             "a closed How-To tab came back open out of a saved layout");
+    // Closed is not gone: View ▸ Studio still offers it back (§11.1).
+    QVERIFY(dock->panelNames().contains(panel));
+    dock->dockPanel(panel);
+    qApp->processEvents();
+    QVERIFY(dock->showPanel(panel));
+    qApp->processEvents();
+    QVERIFY2(qobject_cast<QTreeWidget *>(
+                     m_w->studio()->control(panel, QStringLiteral("Topics")))
+                     ->currentItem(),
+             "the panel came back with no recipe chosen");
 }
 
 void ShellTest::aDesignDraggedOntoThePageLandsWhereItWasDropped()

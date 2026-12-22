@@ -170,7 +170,7 @@ const CARDS = [
  *  Raise these in the same commit as the tick that moved them, with the card
  *  edited to match. `--check` prints the new block when they disagree. */
 const ON_THE_BOARD = {
-  P1: [12, 12],
+  P1: [13, 13],
   P2: [9, 9],
   P3: [11, 11],
   P4: [14, 14],

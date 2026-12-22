@@ -1,6 +1,6 @@
 # Icon set
 
-266 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
+270 icons, 16×16 SVG, two-tone, drawn by us. Source of truth is the geometry
 table in `tools/build-icons.mjs`; the SVG files in `assets/icons/` are generated
 from it.
 
@@ -22,7 +22,7 @@ Commit the table change and the regenerated SVGs together.
 
 ## 1. Why generated
 
-266 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
+270 icons have to agree on a 16px grid, a 1px stroke, half-pixel alignment and a
 two-tone class contract. A table enforces that; 266 separately hand-edited files
 drift within a week. It also means a restyle — different stroke weight, a
 three-tone variant for a high-contrast theme, a 20px grid for the Comfortable
@@ -127,11 +127,11 @@ knowing before anyone adjusts a grey.
 | `shape-` | 14 | Smart Shapes flyout members |
 | `std-` | 29 | standard toolbar: file, clipboard, undo, zoom, order, transform, options |
 | `node-` | 14 | node and curve editing on the Node tool context toolbar |
-| `bool-` | 7 | boolean joins, contour, smart sizing |
+| `bool-` | 8 | boolean joins, contour, smart sizing |
 | `align-` | 8 | align and distribute |
 | `text-` | 14 | character, paragraph, list and text-flow controls |
-| `panel-` | 20 | one per Studio panel, used on the dock tab strip |
-| `act-` | 64 | panel actions, page/frame navigation, view toggles, studio launchers |
+| `panel-` | 21 | one per Studio panel, used on the dock tab strip |
+| `act-` | 67 | panel actions, page/frame navigation, view toggles, studio launchers |
 | `mode-` | 46 | members of `radio` runs, on the context toolbar and in the Studio panels: pen creation modes, brush and eraser nibs, connector types, vertical alignment, linked/embedded pictures, line styles, caps, joins, stroke alignment, paint categories, page view modes |
 | `fx-` | 13 | one per `Fx::Kind` — the Filter Effects dialog's Add menu and its stack list |
 
