@@ -217,12 +217,14 @@ QToolButton#toolButton:checked {
    wedge MainWindow paints into the icon. Qt would add its own drop-down arrow
    beside the icon for a button whose click opens a menu, which is the "tiny v"
    Jan asked to have gone, so it is drawn as nothing and given no room. */
-QToolButton#toolButton::menu-indicator {
+QToolButton#toolButton::menu-indicator,
+QToolButton#splitButton::menu-indicator {
   image: none;
   width: 0px;
 }
 
-QToolButton#splitArrow,
+/* A `split` is one button now (JAN-979): the same wedge, the same no-arrow. */
+
 QToolButton#slideArrow {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;

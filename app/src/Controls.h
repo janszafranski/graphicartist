@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QAction;
+class QIcon;
 class QMenu;
 class QToolButton;
 
@@ -140,6 +141,37 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
  *  blank button. */
 QToolButton *glyph(const QString &label, const QString &iconId, bool checkable, int side,
                    QWidget *parent);
+
+/** An icon with the small corner wedge that marks a button whose click opens
+ *  a menu: the rail's flyout slots (§5.1) and every `split` (JAN-979). */
+QIcon withFlyoutMarker(const QIcon &base, int size);
+
+/** A `split` is one button (JAN-979). It used to be a 26px face plus an 11px
+ *  arrow, and the arrow was the "tiny v" Jan asked to have gone on PAGE-6. Now
+ *  a click on the face opens one menu: what the face itself does comes first,
+ *  as an entry, then the items the arrow used to hold. The menu is put
+ *  together each time it opens, so the parts below can be refilled or
+ *  replaced at any time and what shows is what they hold then.
+ *
+ *  A split with no items is a plain button whose click is its action — the
+ *  standard toolbar's New, Undo, Redo, Paste and Export, whose arrows only
+ *  ever offered their own name again. */
+
+/** The face's own entry. Triggering it does what a click on the face did
+ *  (`toggled` for a checkable face, then `clicked`), so code wired to the
+ *  face's signals needs no change. Hide it where the items say it all. */
+QAction *splitFaceEntry(QToolButton *face);
+
+/** The items the arrow used to hold. Never shown itself: the menu that opens
+ *  emits its aboutToShow first, so a menu rebuilt there is still current. */
+QMenu *splitMenu(QToolButton *face);
+
+/** Replace the items with @a items, which keeps its owner. */
+void setSplitMenu(QToolButton *face, QMenu *items);
+
+/** Put @a items where the face's single entry goes — §7.10 #3's Line Style,
+ *  whose face is five styles rather than one action. */
+void setSplitFaceMenu(QToolButton *face, QMenu *items);
 
 QFrame *separator(Qt::Orientation o, QWidget *parent);
 

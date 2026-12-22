@@ -792,7 +792,7 @@ height.
 | `--ctl-h-sm` | 22 | in-panel compact rows (layer rows, swatch rows) — the same four points below `--ctl-h` it always was |
 | `--btn` | 28 | square icon button in a toolbar — a 20px icon with 4px air |
 | `--btn-sm` | 24 | square icon button inside a panel — a 16px icon with 4px air |
-| `--btn-split` | 11 | width of the dropdown-arrow half of a split button |
+| `--btn-split` | 11 | width of a `slide` field's dropdown arrow (a `split` has no arrow half since JAN-979) |
 | `--icon` | 20 | icon box; JAN-480, and PAGEdesigner's `--icon` exactly |
 | `--icon-sm` | 16 | icon box for `--btn-sm` and tree chevrons |
 | `--radius-sm` | 3 | a box too small for 6: tick boxes, item rows, spin buttons |

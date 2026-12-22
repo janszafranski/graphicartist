@@ -148,29 +148,6 @@ QString themePath(const ThemeMode &m)
     return QStringLiteral("View ▸ Appearance ▸ %1").arg(QLatin1String(m.label));
 }
 
-/** A tool-slot icon with the small corner wedge that marks a flyout (§5.1). */
-QIcon withFlyoutMarker(const QIcon &base, int size)
-{
-    QPixmap pm = base.pixmap(QSize(size, size));
-    if (pm.isNull())
-        return base;
-
-    const qreal dpr = pm.devicePixelRatio();
-    QPainter p(&pm);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(Qt::NoPen);
-    p.setBrush(Tokens::colour(QStringLiteral("icon-base")));
-    const qreal w = pm.width() / dpr;
-    const qreal h = pm.height() / dpr;
-    QPolygonF wedge;
-    wedge << QPointF(w, h) << QPointF(w - 4.5, h) << QPointF(w, h - 4.5);
-    p.drawPolygon(wedge);
-    p.end();
-
-    QIcon out(pm);
-    return out;
-}
-
 /** "Format" -> "F&ormat": the first letter not already taken. */
 QString withAccelerator(const QString &label, QSet<QChar> &taken)
 {
@@ -1939,8 +1916,8 @@ void MainWindow::wireStandardToolbar()
         QAction *action = m_actions.value(QString::fromUtf8(pair.second));
         if (!host || !action)
             continue;
-        // A `split` control is a button plus an arrow; only the button runs the
-        // command, and the arrow keeps its own menu.
+        // A `split` with no items of its own is a plain button (JAN-979), so
+        // its click is the command, as every other button's is.
         QAbstractButton *b = host->findChild<QAbstractButton *>();
         if (!b && !(b = qobject_cast<QAbstractButton *>(host)))
             continue;
@@ -1953,25 +1930,19 @@ void MainWindow::wireStandardToolbar()
     // to reach a menu item: there is no Overlays menu to point at, because an
     // overlay is a thing on the page and not a command. So it is wired here,
     // and it is the only entry below.
+    //
+    // A standard-toolbar row has no Values cell, so the split was built with
+    // no items; these are the two the spec's notes column names. A click opens
+    // them (JAN-979), and the first is the checkable Export Overlay — g. 165's,
+    // the one the spec calls the one people use — which is what the face's own
+    // toggle was. So the face's entry is hidden rather than offered twice, and
+    // the face stays checkable only to show that overlay is on
+    // (syncOverlayControls).
     if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
-        if (auto *b = host->findChild<QAbstractButton *>()) {
+        if (auto *b = host->findChild<QToolButton *>()) {
             b->setCheckable(true);
-            // The button toggles the Export Overlay, which g. 165 is about and
-            // which the spec calls the one people use; the arrow chooses.
-            connect(b, &QAbstractButton::toggled, this, [this](bool on) {
-                m_editor->setOverlayVisible(Editor::OverlayKind::Export, on);
-                syncOverlayControls();
-                setHint(on ? tr("Export Overlay — drag it to aim the region, handles resize it")
-                           : tr("Export Overlay hidden — the region it was aimed at is kept"));
-            });
-        }
-        // The arrow's menu is built by Controls::makeContext from the spec's
-        // Values cell, which a standard-toolbar row has not got — so it comes
-        // up with one item named after the control. Replaced with the two the
-        // spec's notes column names.
-        for (auto *arrow : host->findChildren<QToolButton *>()) {
-            if (arrow->objectName() == QLatin1String("splitArrow"))
-                arrow->setMenu(overlaysMenu());
+            Controls::setSplitMenu(b, overlaysMenu());
+            Controls::splitFaceEntry(b)->setVisible(false);
         }
         syncOverlayControls();
     }
@@ -2126,7 +2097,7 @@ QWidget *MainWindow::buildToolColumn()
         b->setIconSize(QSize(tk("icon"), tk("icon")));
         if (!iconId.isEmpty()) {
             const QIcon icon = Icons::icon(iconId);
-            b->setIcon(slot.flyout ? withFlyoutMarker(icon, tk("icon")) : icon);
+            b->setIcon(slot.flyout ? Controls::withFlyoutMarker(icon, tk("icon")) : icon);
         } else {
             b->setText(slot.label.left(2));
         }
@@ -2160,7 +2131,7 @@ QWidget *MainWindow::buildToolColumn()
                     QToolButton *btn = m_toolButtons.value(slotId);
                     btn->setProperty("currentTool", memberId);
                     if (!memberIcon.isEmpty())
-                        btn->setIcon(withFlyoutMarker(Icons::icon(memberIcon), tk("icon")));
+                        btn->setIcon(Controls::withFlyoutMarker(Icons::icon(memberIcon), tk("icon")));
                     selectTool(memberId);
                 });
             }
@@ -2578,8 +2549,8 @@ void MainWindow::syncOverlayControls()
             items.at(1)->setChecked(d.printOverlay.visible);
         }
     }
-    // The toolbar button is a tgl over the Export Overlay, which the spec
-    // calls "the one people use"; the arrow is how the other one is reached.
+    // The toolbar button shows the Export Overlay, which the spec calls "the
+    // one people use"; its menu reaches both.
     if (QWidget *host = m_standardControls.value(QStringLiteral("Overlays"))) {
         if (auto *b = host->findChild<QAbstractButton *>()) {
             QSignalBlocker blocked(b);
@@ -7454,28 +7425,21 @@ void MainWindow::wireLineStyleRow(const QString &rowTool)
         return;
     }
 
-    // And §7.10 #3, which is a `split`: the five styles under the button, the
-    // dash patterns under the arrow (g. 99). Neither menu can be generated —
-    // the builder gives the button no menu at all and puts the whole Values
-    // cell in the arrow's, the arrow's half of the prose included — so both are
-    // filled here, exactly as wireTextRow fills Underline's.
+    // And §7.10 #3, which is a `split`: the five styles, then the dash
+    // patterns (g. 99), in the one menu a click on it opens (JAN-979). Neither
+    // half can be generated — the builder gives the face no list at all and
+    // puts the whole Values cell in the items, the patterns' half of the prose
+    // included — so both are filled here, exactly as wireTextRow fills
+    // Underline's.
     auto *split = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Line Style")));
     if (!split)
         return;
-    // The arrow is found by the object name the builder gives it rather than
-    // through ContextBar::action(), which answers with the *first* action
-    // carrying the label — and once the button below has a menu of its own,
-    // that is no longer the arrow's. A lookup that can be pointed at the wrong
-    // menu would refill the one it was meant to leave alone.
-    QMenu *arrowMenu = nullptr;
-    if (QWidget *container = split->parentWidget()) {
-        for (QToolButton *b : container->findChildren<QToolButton *>()) {
-            if (b->objectName() == QLatin1String("splitArrow")) {
-                arrowMenu = b->menu();
-                break;
-            }
-        }
-    }
+    // Asked of the split rather than through ContextBar::action(), which
+    // answers with the *first* action carrying the label — and once the styles
+    // below exist, that is no longer the patterns'. A lookup that can be
+    // pointed at the wrong menu would refill the one it was meant to leave
+    // alone.
+    QMenu *arrowMenu = Controls::splitMenu(split);
     if (!arrowMenu)
         return;
 
@@ -7500,7 +7464,8 @@ void MainWindow::wireLineStyleRow(const QString &rowTool)
         a->setToolTip(QStringLiteral("%1 — %2").arg(item, tip));
         return a;
     };
-    if (!split->menu()) {
+    if (!split->property("stylesFilled").toBool()) {
+        split->setProperty("stylesFilled", true);
         auto *styles = new QMenu(split);
         // A hint set on an action is not a hint Qt will draw: QMenu reads
         // toolTipsVisible, which is false by default, and that is exactly where
@@ -7510,12 +7475,11 @@ void MainWindow::wireLineStyleRow(const QString &rowTool)
             connect(tagged(styles, name), &QAction::triggered, this,
                     [applyStyle, name] { applyStyle(name, -1); });
         }
-        split->setMenu(styles);
-        split->setPopupMode(QToolButton::InstantPopup);
+        Controls::setSplitFaceMenu(split, styles);
         // Added to the authored hint rather than over it: the sentence in
         // data/control-hints.json says what a line style *is*, and what this
         // adds is the one thing only the split shape needs explaining.
-        split->setToolTip(tip + tr(" · the arrow beside it picks a dash pattern"));
+        split->setToolTip(tip + tr(" · the dash patterns follow the styles in its menu"));
     }
     if (!arrowMenu->property("itemsFilled").toBool()) {
         arrowMenu->setProperty("itemsFilled", true);
@@ -9059,7 +9023,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
         menu->clear();
         // clear() took the generated items' hints with them, so these compose
         // their own the way Controls' split items do — and off the same
-        // sentence, read back from the arrow the menu hangs under, which
+        // sentence, read back from the button the menu hangs under, which
         // cannot disagree with the control's own hint because it *is* it.
         //
         // This is the thirteenth place in app/src that puts items on a menu and
@@ -9211,11 +9175,9 @@ void MainWindow::wireTextRow(const QString &rowTool)
             rebuildOpenTypeMenu(menu);
             if (auto *b = qobject_cast<QToolButton *>(button("OpenType features"))) {
                 // No one feature stands for the rest — a face has whichever it
-                // has — so the glyph half opens the same list rather than being
-                // the one button on this row that does nothing.
-                connect(b, &QAbstractButton::clicked, this, [b, menu] {
-                    menu->popup(b->mapToGlobal(QPoint(0, b->height())));
-                });
+                // has — so the button has no entry of its own: its click opens
+                // the list and the list is all of it (JAN-979).
+                Controls::splitFaceEntry(b)->setVisible(false);
             }
         }
     }
@@ -9315,7 +9277,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                 return;
             }
             if (m_canvas->applyTextPathPreset(QStringLiteral("arch")))
-                setHint(tr("Preset Text Paths — arch. The arrow has the other presets."));
+                setHint(tr("Preset Text Paths — arch. Its menu has the other presets."));
             else
                 setHint(tr("Preset Text Paths — select a text object first"));
         });
