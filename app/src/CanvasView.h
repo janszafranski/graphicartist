@@ -178,6 +178,21 @@ public:
     void selectOverlay(Editor::OverlayKind kind);
     void clearOverlaySelection();
 
+    /** Delete's canvas half: the two selections `Editor::deleteSelection` has
+     *  no way to see — the Node tool's selected *nodes*, and the overlay above.
+     *  @returns true when it acted, false when Delete means the document
+     *  selection and the caller is to ask the editor instead.
+     *
+     *  Public because `Edit ▸ Delete` has to come through here too, and not
+     *  only the key. `Del` is a **window** shortcut (§3.1) and a QShortcut is
+     *  matched before the focus widget ever sees the key, so on an active
+     *  window — which is every window a user has — `keyPressEvent` below is
+     *  never reached for it and the menu item is the only path there is. With
+     *  the item going straight to the editor, Delete did nothing at all to a
+     *  selected region and silently deleted the whole *object* out from under
+     *  a node edit (JAN-813). */
+    bool deleteOwnSelection();
+
     /** g. 166's Make Bitmap Fill and Make Vector Fill, over the selected
      *  overlay's region: the area becomes a fill in the document's own library
      *  and the active Fill swatch, so the next object drawn wears it.
