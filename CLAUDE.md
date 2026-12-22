@@ -58,9 +58,16 @@ happened.
 So merge with this, from the canonical clone, on `main`, clean:
 
 ```bash
-~/src/just-a-collection-of-apps/tools/land.sh 68     # merge, build, install, prove it
-~/src/just-a-collection-of-apps/tools/land.sh --dry-run 68   # what it would do
+/home/jan/src/just-a-collection-of-apps/tools/land.sh 68     # merge, build, install, prove it
+/home/jan/src/just-a-collection-of-apps/tools/land.sh --dry-run 68   # what it would do
 ```
+
+**The absolute path, not `~/src/…`.** An agent run rewrites `$HOME` into a
+sandbox under `/tmp` that is deleted when the run ends, so `~/src/…` there is
+`no such file or directory` — measured on JAN-932, in the run that wrote this
+section, against the path this section first gave. Same substitution as JAN-78,
+and the reason both scripts resolve Jan's data root through the session
+resolver and never through `$HOME`.
 
 It merges, fast-forwards `main`, and then — **only** if the merge touched
 something in `app/packaging/installed-paths`, so a README or a test does not
@@ -71,7 +78,7 @@ non-zero and says `main` has moved and the machine has not.
 And the question on its own, which needs no build and takes a second:
 
 ```bash
-~/src/just-a-collection-of-apps/tools/installed-vs-landed.sh
+/home/jan/src/just-a-collection-of-apps/tools/installed-vs-landed.sh
 ```
 
 Every application installed on this machine, its stamped commit against its
