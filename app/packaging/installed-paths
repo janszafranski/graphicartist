@@ -44,7 +44,7 @@ spec
 # other half of this directory is manifests — this file and `install-flags` —
 # and a manifest is read by the installer, not installed by it. Listed as
 # `app/packaging`, an edit to either of them read as a payload change: the
-# sweep reported just a... GRAPHICartist as "BEHIND 6, missing from the machine:
+# sweep reported GRAPHICartist "BEHIND 6, missing from the machine:
 # app/packaging/install-flags" twenty minutes after that file landed, about an
 # install that was missing nothing (JAN-932). A gap that is red on a change
 # which installs nothing is the whole fault this manifest exists to avoid, one
