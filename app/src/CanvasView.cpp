@@ -1457,6 +1457,36 @@ void CanvasView::clearOverlaySelection()
     Q_EMIT overlaySelectionChanged();
 }
 
+bool CanvasView::deleteOwnSelection()
+{
+    // In the node tool, Delete means the selected *nodes*. Deleting the whole
+    // object from under a node edit would be a nasty surprise.
+    if (m_mode == Mode::NodeEdit && !m_nodeSel.isEmpty()) {
+        nodeDelete();
+        return true;
+    }
+    // §34.4: with an overlay selected, Delete takes the region **off the
+    // page** and keeps the rectangle — the same thing the menu item's tick
+    // does, because `visible` and `rect` are two fields for exactly this
+    // reason (§34.1). It cannot mean "delete the artwork inside it": nothing
+    // was selected, and a key that threw away a drawing because a chrome
+    // rectangle was over it would be unforgivable. It cannot mean "forget the
+    // region" either — that is the aiming, and it is the only work the feature
+    // asks of anybody.
+    if (m_overlaySel) {
+        const Editor::OverlayKind kind = m_overlaySelKind;
+        m_editor->setOverlayVisible(kind, false);
+        clearOverlaySelection();
+        hint(kind == Editor::OverlayKind::Export
+                     ? tr("Export Overlay is off the page — the region it was aimed at is "
+                          "kept; turn it back on from the Overlays control")
+                     : tr("Print Overlay is off the page — the region it was aimed at is "
+                          "kept; turn it back on from the Overlays control"));
+        return true;
+    }
+    return false;
+}
+
 bool CanvasView::makeBitmapFillFromOverlay()
 {
     if (!m_overlaySel)
@@ -3961,31 +3991,11 @@ void CanvasView::keyPressEvent(QKeyEvent *e)
         break;
     case Qt::Key_Delete:
     case Qt::Key_Backspace:
-        // In the node tool, Delete means the selected *nodes*. Deleting the
-        // whole object from under a node edit would be a nasty surprise.
-        if (m_mode == Mode::NodeEdit && !m_nodeSel.isEmpty()) {
-            nodeDelete();
+        // Backspace's path, and Delete's only on a window that is *not* the
+        // active one — see deleteOwnSelection(). Both keys mean the same thing
+        // and it lives there, so the menu item reaches it as well.
+        if (deleteOwnSelection())
             return;
-        }
-        // §34.4: with an overlay selected, Delete takes the region **off the
-        // page** and keeps the rectangle — the same thing the menu item's
-        // tick does, because `visible` and `rect` are two fields for exactly
-        // this reason (§34.1). It cannot mean "delete the artwork inside it":
-        // nothing was selected, and a key that threw away a drawing because a
-        // chrome rectangle was over it would be unforgivable. It cannot mean
-        // "forget the region" either — that is the aiming, and it is the only
-        // work the feature asks of anybody.
-        if (m_overlaySel) {
-            const Editor::OverlayKind kind = m_overlaySelKind;
-            m_editor->setOverlayVisible(kind, false);
-            clearOverlaySelection();
-            hint(kind == Editor::OverlayKind::Export
-                         ? tr("Export Overlay is off the page — the region it was aimed at is "
-                              "kept; turn it back on from the Overlays control")
-                         : tr("Print Overlay is off the page — the region it was aimed at is "
-                              "kept; turn it back on from the Overlays control"));
-            return;
-        }
         m_editor->deleteSelection();
         return;
     case Qt::Key_Left:

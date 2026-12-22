@@ -114,6 +114,7 @@
 #include <QApplication>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QTimer>
 #include <QAbstractSlider>
 #include <QSlider>
@@ -317,6 +318,48 @@ void drag(QWidget *w, QPointF from, QPointF to, Qt::KeyboardModifiers mods = {},
     QTest::mouseRelease(w, Qt::LeftButton, mods, to.toPoint());
     qApp->processEvents();
 }
+
+/** Makes @a w the active window for as long as this object lives, and puts the
+ *  activation back where it found it on the way out.
+ *
+ *  Any case that presses a key which is **also** a window shortcut (§3.1 —
+ *  `Del`, `F4`, `F11` and §5.1's single letters) needs this, because a
+ *  QShortcut is matched *before* the focus widget sees the key. Such a case
+ *  measures the binding on an active window and the fall-through to the widget
+ *  on an inactive one — two different code paths, and only the first is the one
+ *  a user has. The suite's window starts active and a popup opened by an
+ *  earlier case quietly takes that away, so without this it is whatever ran
+ *  before that decides which of the two is measured. That is how JAN-813's
+ *  export-overlay Delete passed for a fortnight while doing nothing whatever in
+ *  the shipped application; `aTextEditDeclinesTheToolShortcuts` dodges the same
+ *  trap by asserting on the ShortcutOverride event instead of typing.
+ *
+ *  Putting it back matters for the same reason: a case that left the window
+ *  active would hand the *next* one a different keyboard. There is nothing to
+ *  put back if nothing was active, which is the state a stray popup leaves
+ *  behind — `activateWindow()` has no opposite, and an application with no
+ *  active window is not a state to go out of the way to restore. */
+struct ActiveWindow
+{
+    explicit ActiveWindow(QWidget *w) : m_w(w), m_was(QApplication::activeWindow())
+    {
+        if (m_was == w)
+            return;
+        w->activateWindow();
+        qApp->processEvents();
+    }
+    ~ActiveWindow()
+    {
+        if (!m_was || m_was == m_w)
+            return;
+        m_was->activateWindow();
+        qApp->processEvents();
+    }
+    Q_DISABLE_COPY_MOVE(ActiveWindow)
+
+    QWidget *m_w;
+    QPointer<QWidget> m_was;
+};
 
 } // namespace
 
@@ -1780,6 +1823,14 @@ void ShellTest::aTextEditDeclinesTheToolShortcuts()
              "so does the space bar, which is the Pan modifier");
     QVERIFY2(override(Qt::Key_Escape, Qt::NoModifier),
              "and Escape, which is how an edit is finished");
+    // And Delete, which is the one key here that is also a *menu* shortcut
+    // (§3.1, `Edit ▸ Delete`) rather than only a tool letter. Letting it
+    // through would send the keystroke to `Edit ▸ Delete` -- which now asks the
+    // canvas first (JAN-813) and would find no node and no overlay selected
+    // mid-edit, so it would fall to the editor and delete the text object the
+    // caret is inside rather than the character in front of it.
+    QVERIFY2(override(Qt::Key_Delete, Qt::NoModifier),
+             "Delete in a caret must erase a character, not reach Edit ▸ Delete");
     // Modified keys still reach the menus: Ctrl+S has to save while the caret
     // is up.
     QVERIFY2(!override(Qt::Key_S, Qt::ControlModifier),
@@ -1792,6 +1843,29 @@ void ShellTest::aTextEditDeclinesTheToolShortcuts()
     QVERIFY(!m_w->canvas()->textNode());
     QVERIFY2(!override(Qt::Key_N, Qt::NoModifier),
              "and the shortcuts come back when the edit finishes");
+
+    // The same question for a line edit, which is the other place in this
+    // application where letters are typed — the hex field, the width spin, the
+    // search boxes. Those are Qt's own widget rather than ours, so nothing here
+    // decides the answer; this is a measurement of the Qt the suite links
+    // against, pinned because JAN-813's sweep rests on it. QLineEdit claims
+    // every unmodified key below Key_Escape, and Delete and Backspace by name,
+    // which is what keeps a field's keystrokes out of the toolbar and off
+    // `Edit ▸ Delete`. If a future Qt stops doing that, the cases that type
+    // into a field go quietly wrong and this line is what says so.
+    QLineEdit field(m_w);
+    const auto overrideIn = [&field](int key, Qt::KeyboardModifiers mods) {
+        QKeyEvent e(QEvent::ShortcutOverride, key, mods, QString());
+        e.ignore();
+        qApp->sendEvent(&field, &e);
+        return e.isAccepted();
+    };
+    QVERIFY2(overrideIn(Qt::Key_N, Qt::NoModifier),
+             "a letter typed into a field belongs to the field, not to the toolbar");
+    QVERIFY2(overrideIn(Qt::Key_Delete, Qt::NoModifier),
+             "and Delete in a field must not reach Edit ▸ Delete");
+    QVERIFY2(!overrideIn(Qt::Key_S, Qt::ControlModifier),
+             "Ctrl+S must still save with the caret in a field");
 }
 
 void ShellTest::aButtonThatChangesTheSelectionRebuildsItsOwnRowSafely()
@@ -4895,6 +4969,12 @@ void ShellTest::marqueeSelectsAndDeleteRemoves()
     drag(canvas, screenFor(QPointF(60, 60)), screenFor(QPointF(340, 220)));
     QCOMPARE(ed->selection().size(), 2);
 
+    // Active, so this is `Edit ▸ Delete` and not the canvas's own handler — see
+    // ActiveWindow. The outcome is the same either way here, which is why this
+    // case stayed green through JAN-813; it is pinned so that it measures the
+    // path a user takes rather than whichever one the last case left available.
+    const ActiveWindow active(m_w);
+    QVERIFY2(m_w->isActiveWindow(), "Del is a window shortcut and nothing is listening for it");
     QTest::keyClick(canvas, Qt::Key_Delete);
     qApp->processEvents();
     QCOMPARE(Doc::allIds(ed->doc()).size(), 1);
@@ -5832,6 +5912,26 @@ void ShellTest::theNodeToolsContextButtonsDoTheirJob()
     // both now do something.
     QVERIFY(press("Select All Nodes"));
     QCOMPARE(canvas->nodeSelection().size(), 3);
+
+    QVERIFY(press("Add Node"));
+    QCOMPARE(canvas->nodeCount(), 4);
+    QCOMPARE(canvas->nodeSelection().size(), 1);
+
+    // The key for it, on an **active** window — which is the only kind a user
+    // has, and the reason this is not the same press as the button. `Del` is a
+    // window shortcut (§3.1), so it arrives as `Edit ▸ Delete`; that item asking
+    // the editor on its own would have thrown away the whole path from under
+    // the node edit instead of the one selected node (JAN-813).
+    {
+        const ActiveWindow active(m_w);
+        QVERIFY2(m_w->isActiveWindow(),
+                 "the window is not active, so this would measure the canvas's own handler "
+                 "and not the menu item Del actually reaches");
+        QTest::keyClick(canvas, Qt::Key_Delete);
+        qApp->processEvents();
+    }
+    QVERIFY2(Doc::find(ed->doc(), id), "Delete took the whole path from under a node edit");
+    QCOMPARE(canvas->nodeCount(), 3);
 
     QVERIFY(press("Add Node"));
     QCOMPARE(canvas->nodeCount(), 4);
@@ -18374,6 +18474,15 @@ void ShellTest::theExportOverlayIsSelectableAndCarriesItsRowAndBar()
     QVERIFY2(canvas->fillPaint().isBitmap(), "the bitmap fill is not on the Fill swatch");
 
     // ---------------------------- Delete takes the region off the page ---
+    // On an **active** window, which is the only kind a user has: `Del` is a
+    // window shortcut, so the press below goes to `Edit ▸ Delete` and never to
+    // the canvas. Measured on an inactive one this case proves nothing about
+    // the key — and that is exactly how it passed while the region could not be
+    // taken off the page at all (JAN-813).
+    const ActiveWindow active(m_w);
+    QVERIFY2(m_w->isActiveWindow(),
+             "the window is not active, so Del would reach the canvas directly and this "
+             "case would pass without Edit ▸ Delete having to work");
     const int before = ed->undoStack()->count();
     QTest::keyClick(canvas, Qt::Key_Delete);
     qApp->processEvents();

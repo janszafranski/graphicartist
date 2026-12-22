@@ -866,7 +866,17 @@ void MainWindow::wireMenus()
              else
                  ed->pasteFormat();
          }},
-        {"Edit ▸ Delete", [ed] { ed->deleteSelection(); }},
+        // The canvas first, because two of the three things Delete can mean
+        // are selections the editor cannot see — the Node tool's nodes and the
+        // export/print region (§34.4). This item is not just the menu's path
+        // to Delete, it is the *key's*: `Del` is a window shortcut, and a
+        // QShortcut is matched before the focus widget sees the key, so on an
+        // active window CanvasView::keyPressEvent never runs for it (JAN-813).
+        {"Edit ▸ Delete",
+         [this, ed] {
+             if (!m_canvas->deleteOwnSelection())
+                 ed->deleteSelection();
+         }},
         {"Edit ▸ Select All", [ed] { ed->selectAll(); }},
         {"Edit ▸ Deselect",
          [ed] { ed->clearSelection(); }},
