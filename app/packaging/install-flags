@@ -1,0 +1,30 @@
+# install-flags — the flags an install of this application on this machine
+# carries, one per line.
+#
+# Read by the suite's `land.sh`, which installs after a merge that touched
+# something in `installed-paths`. Here and not in that script because the
+# repository is the only thing that knows this, and because it is the same
+# answer for every caller, not just that one.
+#
+# Why it exists, measured on Jan's live menu on 22 December 2026 (JAN-932).
+# A plain `./install.sh` installs under the label "just a... GRAPHICartist
+# (Qt preview)" and leaves the Python build's menu entry alone. `--replace-draw`
+# installs under the plain name and hides that entry instead, and that is what
+# has been in force since JAN-164 — the rename gate opened at 12 of 12 on
+# 6 December and `--replace-draw` was run then. So a bare `./install.sh` here
+# is a complete, successful, byte-correct install that silently renames the
+# entry in Jan's menu back to "(Qt preview)". It did exactly that during
+# JAN-932's reinstall and had to be put back with a second install.
+#
+# `install.sh --check` does not have this problem: it reads the installed
+# label back before comparing, deliberately, because otherwise every --check
+# since JAN-164 would report "graphicartist.desktop is not the version in this
+# checkout" for ever on a correct install. The install path does not read it
+# back, and that is also deliberate — the header documents the plain command as
+# the way *back* from --replace-draw. Both are right. What was missing is
+# anywhere for an automated caller to learn which of the two this machine is
+# on.
+#
+# Same format as installed-paths beside this file: one entry per line starting
+# at column 1, `#` comments, blank lines ignored.
+--replace-draw
