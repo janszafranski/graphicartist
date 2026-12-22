@@ -1326,7 +1326,7 @@ splitter.
 | --- | --- | --- |
 | 1 — Colour | 196 | Colour · Swatch · Line · Transparency |
 | 2 — Assets | 236 | Brushes · Styles · Gallery · Stencils |
-| 3 — Document | flex, min 180 | Layers · Pages · Arrange · Align · Transform · Pressure |
+| 3 — Document | flex, min 180 | Layers · Pages · Arrange · Align · Transform · Pressure · How-To |
 
 The **bottom dock** carries the wide, timeline-shaped panels, which the guide
 places at the bottom of the workspace (g. 144, 148, 172). Drawing mode has
@@ -1343,6 +1343,14 @@ at once (FORMATS §21.1):
 
 **Images** is not a dock panel: it lives inside the Photo Filters studio and is
 hidden there by default (g. 118).
+
+**How-To is in group 3 and not in group 2**, which is the one placement decision
+in this table that is not X8's. It is a task list beside the drawing rather
+than an asset library, so "Assets" would be the wrong neighbours; and it is the
+only panel whose body is *prose*, which wants the height only the flex group
+can give it. It is last in that group's strip for the reason `Buy Me a Coffee ☕`
+is last in Help: the row with one thing appended, not a row reordered around a
+new tab. Why there is a How-To tab at all is §16.6.
 
 ### 10.2 Tab strip
 
@@ -1533,6 +1541,24 @@ Drag a layer row to reorder; the bottom row is drawn first (g. 85).
 | Tilt | `tgl` | use tablet tilt |
 | Min / Max width | `spin` ×2 | 0–100% of the nominal width |
 | Save / Delete profile | `btn` ×2 | |
+
+#### How-To — group 3
+
+| Control | Type | Values |
+| --- | --- | --- |
+| Search | `text` | narrows Topics to the recipes matching every word typed |
+| Topics | `tree` | one branch per group, one row per recipe; the first row is chosen so the panel is never showing nothing |
+| Steps | `label` | the chosen recipe's title and its numbered steps |
+| Do It / Open User Guide | `btn` ×2 | Do It runs the menu command the recipe is about; the second opens `Help ▸ User Guide` |
+
+The recipes are a table in `app/src/HowTo.cpp`, not in this document: the steps
+are sentences, and a sentence in a spec table is a sentence that goes stale
+where nobody reads it. What this section fixes is the panel, which is why the
+Values column above describes behaviour and not content. Each recipe carries
+the **menu path** of the command it is about, and `Do It` triggers that item —
+so a recipe is a thing you read *and* a thing you can run, which is what makes
+it worth having over a page of the guide. A recipe about a *tool* rather than a
+command carries no path and greys `Do It` out, saying so on hover.
 
 #### Frames — bottom dock, Stopframe mode
 
@@ -2111,6 +2137,45 @@ View ▸ Studio already opens.
 
 What is therefore **owed and not pretended**: there is no single door labelled
 "Pressure Studio", and someone following the Serif tutorial will not find one.
+
+### 16.6 The How-To tab is ours, written from this application's own tools
+
+Serif ends nearly every DrawPlus tutorial by pointing at a tab we did not have.
+JAN-622's transcript-grain audit read what Serif's own narration *says* rather
+than what its video titles say — 372 auto-captioned videos off
+`youtube.com/@SerifSoftware`, 215,228 words, of which **94 map to this
+application** — and counted **22 of those 94** closing on some form of *"for
+more information see the how-to tab"*. The audit calls it its strongest
+finding and "the only one the narration hammers", and the whole of the window
+it names was missing.
+`just a... PAGEdesigner` shipped the same panel off 5 mentions in 76 PagePlus
+videos. The corpus itself is not in this tree; the measurement is the `audit`
+document on JAN-622, and this panel is JAN-927.
+
+**What was here instead was documentation, which is a different thing.**
+`Help ▸ User Guide` and `Help ▸ Quick Start Guide` open a `QTextBrowser` in a
+window of their own (§3). That is a manual: a thing you go and read, in front
+of the drawing you then cannot see. The 22 mentions are about something that
+sits *beside* the drawing while you work, is searchable by what you are trying
+to do rather than by what the feature is called, and is short enough to follow
+without losing your place. So the answer is a panel and not a longer guide.
+
+**Decided: a Studio panel, with recipes of our own.** Each recipe is one job
+somebody came to this application to do — trace a photograph, make a stopframe
+animation, put a stencil on the page — in the fewest steps that do it, written
+against *these* tools. None of it is Serif's help text: `docs/CLEAN-ROOM.md`
+forbids shipping their UI strings, and this is a panel whose entire content
+would otherwise be exactly that. The clean-room cost is real and is paid in
+full — the recipes were written from the tools, not from the tutorials — and
+what the corpus supplied is the evidence that the tab is wanted, not a word of
+its contents.
+
+**What is owed and not pretended**: the recipes cover what this build actually
+has. A command that is still specified-and-not-implemented gets no recipe at
+all, rather than a recipe whose `Do It` lands in the hint bar; and a recipe
+about a *tool* — there is no menu item for the Presentation Camera — greys
+`Do It` out and says why on hover. No recipe carries a picture or a video of
+its own: the corpus is evidence, not an asset we may ship.
 
 ---
 

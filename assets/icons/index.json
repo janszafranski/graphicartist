@@ -822,6 +822,12 @@
     "hint": "Pressure profile curve for tablet and simulated input"
   },
   {
+    "name": "panel-how-to",
+    "category": "panel",
+    "label": "How-To",
+    "hint": "Short step-by-step recipes for the job in hand, searchable"
+  },
+  {
     "name": "panel-frames",
     "category": "panel",
     "label": "Frames",
@@ -1546,6 +1552,12 @@
     "category": "mode",
     "label": "Master Pages",
     "hint": "Show the masters the pages are built on"
+  },
+  {
+    "name": "act-user-guide",
+    "category": "act",
+    "label": "Open User Guide",
+    "hint": "Open the full written guide in a window of its own"
   },
   {
     "name": "act-rename",

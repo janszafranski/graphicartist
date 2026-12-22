@@ -6,6 +6,7 @@
 #include "ColourWidgets.h"
 #include "Controls.h"
 #include "DocWidgets.h"
+#include "HowTo.h"
 #include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
@@ -37,6 +38,7 @@
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QToolButton>
+#include <QTreeWidget>
 
 using Doc::Arrow;
 using Doc::Paint;
@@ -756,6 +758,104 @@ void Panels::rebuildDesignGallery()
                     control(panel, QStringLiteral("Add / Delete / Rename"),
                             QString::fromUtf8(member))))
             b->setEnabled(mine);
+    }
+}
+
+void Panels::rebuildHowToTopics()
+{
+    const QString panel = QStringLiteral("How-To");
+    auto *tree = qobject_cast<QTreeWidget *>(control(panel, QStringLiteral("Topics")));
+    if (!tree)
+        return;
+
+    const auto add = [](QTreeWidgetItem *under, const HowTo::Topic &topic) {
+        auto *item = new QTreeWidgetItem(under, {topic.title});
+        item->setData(0, Qt::UserRole, topic.id);
+    };
+
+    // Clearing the tree moves the current item, and the signal that follows
+    // would write an empty recipe into the Steps label on the way past. The
+    // chosen recipe is decided at the bottom of this function, not by the
+    // intermediate states of filling it.
+    QSignalBlocker quiet(tree);
+    tree->clear();
+    if (m_howToSearch.isEmpty()) {
+        for (const QString &group : HowTo::groups()) {
+            auto *node = new QTreeWidgetItem(tree, {group});
+            for (const HowTo::Topic &topic : HowTo::topicsIn(group))
+                add(node, topic);
+            node->setExpanded(true);
+        }
+    } else {
+        // Searching flattens the tree. Somebody who typed "gif" wants the one
+        // recipe, not the branch it happens to live under.
+        auto *node = new QTreeWidgetItem(tree, {tr("Matches")});
+        for (const HowTo::Topic &topic : HowTo::search(m_howToSearch))
+            add(node, topic);
+        node->setExpanded(true);
+    }
+
+    // Keep the recipe that was showing if the new list still has it; otherwise
+    // the first one, so the panel is never showing nothing.
+    QTreeWidgetItem *keep = nullptr;
+    QTreeWidgetItem *first = nullptr;
+    for (int g = 0; g < tree->topLevelItemCount(); ++g) {
+        QTreeWidgetItem *group = tree->topLevelItem(g);
+        for (int t = 0; t < group->childCount(); ++t) {
+            QTreeWidgetItem *item = group->child(t);
+            if (!first)
+                first = item;
+            if (item->data(0, Qt::UserRole).toString() == m_howToTopic)
+                keep = item;
+        }
+    }
+    quiet.unblock();
+    tree->setCurrentItem(keep ? keep : first);
+    // setCurrentItem on an unchanged item emits nothing, and after a clear()
+    // there is nothing it could have matched — so the label is written from
+    // here rather than left to the signal.
+    showHowToTopic(tree->currentItem()
+                           ? tree->currentItem()->data(0, Qt::UserRole).toString()
+                           : QString());
+}
+
+void Panels::showHowToTopic(const QString &id)
+{
+    const QString panel = QStringLiteral("How-To");
+    m_howToTopic = id;
+    const HowTo::Topic topic = HowTo::topic(id);
+
+    if (auto *steps = qobject_cast<QLabel *>(control(panel, QStringLiteral("Steps")))) {
+        if (topic.isNull()) {
+            steps->setText(m_howToSearch.isEmpty()
+                                   ? QString()
+                                   : tr("<i>Nothing matches “%1”.</i>").arg(
+                                             m_howToSearch.toHtmlEscaped()));
+        } else {
+            QString html = QStringLiteral("<b>%1</b><ol>").arg(topic.title.toHtmlEscaped());
+            for (const QString &step : topic.steps)
+                html += QStringLiteral("<li>%1</li>").arg(step.toHtmlEscaped());
+            steps->setText(html + QStringLiteral("</ol>"));
+        }
+    }
+
+    // Do It runs the menu item the recipe is about. A recipe with no item —
+    // one about a *tool*, where there is nothing in §3 to trigger — greys out
+    // and says why on hover, rather than being a button that does nothing.
+    if (auto *b = qobject_cast<QAbstractButton *>(
+                control(panel, QStringLiteral("Do It / Open User Guide"),
+                        QStringLiteral("Do It")))) {
+        const bool runnable = !topic.action.isEmpty();
+        b->setEnabled(runnable);
+        if (runnable)
+            b->setToolTip(tr("Run %1, which is what these steps are about").arg(topic.action));
+        else if (topic.isNull())
+            b->setToolTip(tr("Pick a recipe in Topics above and this runs the command it is "
+                             "about"));
+        else
+            b->setToolTip(tr("“%1” is about a tool rather than a menu command, so there is "
+                             "nothing to run — follow the steps")
+                                  .arg(topic.title));
     }
 }
 
@@ -2465,6 +2565,54 @@ void Panels::wire(const QString &panel, QWidget *body)
             rebuildStencilGallery();
         });
         rebuildStencilGallery();
+    }
+
+    // ------------------------------------------------ How-To (§10.3, §16.6) ---
+    //
+    // The one panel here that never touches the document. A recipe is read,
+    // and — where the spec has a menu item for what it describes — run, which
+    // goes out through onMenuCommand for the reason every other panel command
+    // does: the item is the command, and a second copy of it here would be a
+    // copy that drifts.
+
+    if (panel == QLatin1String("How-To")) {
+        if (auto *box = field("Search")) {
+            claim(panel, QStringLiteral("Search"));
+            connect(box, &QLineEdit::textChanged, this, [this](const QString &text) {
+                m_howToSearch = text.trimmed();
+                rebuildHowToTopics();
+            });
+        }
+        if (auto *tree = qobject_cast<QTreeWidget *>(
+                    control(panel, QStringLiteral("Topics")))) {
+            claim(panel, QStringLiteral("Topics"));
+            connect(tree, &QTreeWidget::currentItemChanged, this,
+                    [this](QTreeWidgetItem *now) {
+                        showHowToTopic(now ? now->data(0, Qt::UserRole).toString() : QString());
+                    });
+        }
+        // The Steps label is written by showHowToTopic and read by nobody, so
+        // there is no signal to connect — but it is a specified control, and a
+        // control this file never claims is one the inert census reports.
+        // Claimed here rather than in showHowToTopic, which a panel built with
+        // an empty recipe table would never reach.
+        if (control(panel, QStringLiteral("Steps")))
+            claim(panel, QStringLiteral("Steps"));
+        onPick("Do It / Open User Guide", "Do It", [this] {
+            const HowTo::Topic topic = HowTo::topic(m_howToTopic);
+            if (topic.action.isEmpty()) {
+                hint(tr("\"%1\" is about a tool rather than a menu command — follow the steps")
+                             .arg(topic.title));
+                return;
+            }
+            if (onMenuCommand)
+                onMenuCommand(topic.action);
+        });
+        onPick("Do It / Open User Guide", "Open User Guide", [this] {
+            if (onMenuCommand)
+                onMenuCommand(QStringLiteral("Help ▸ User Guide"));
+        });
+        rebuildHowToTopics();
     }
 
     if (panel == QLatin1String("Transform")) {

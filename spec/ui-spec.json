@@ -7075,7 +7075,8 @@
           "Arrange",
           "Align",
           "Transform",
-          "Pressure"
+          "Pressure",
+          "How-To"
         ]
       }
     ],
@@ -7850,6 +7851,43 @@
         ]
       },
       {
+        "name": "How-To",
+        "id": "how-to",
+        "placement": "group 3",
+        "group": "3",
+        "defaultHeight": null,
+        "controls": [
+          {
+            "label": "Search",
+            "type": "text",
+            "count": 1,
+            "extra": [],
+            "values": "narrows Topics to the recipes matching every word typed"
+          },
+          {
+            "label": "Topics",
+            "type": "tree",
+            "count": 1,
+            "extra": [],
+            "values": "one branch per group, one row per recipe; the first row is chosen so the panel is never showing nothing"
+          },
+          {
+            "label": "Steps",
+            "type": "label",
+            "count": 1,
+            "extra": [],
+            "values": "the chosen recipe's title and its numbered steps"
+          },
+          {
+            "label": "Do It / Open User Guide",
+            "type": "btn",
+            "count": 2,
+            "extra": [],
+            "values": "Do It runs the menu command the recipe is about; the second opens `Help ▸ User Guide`"
+          }
+        ]
+      },
+      {
         "name": "Frames",
         "id": "frames",
         "placement": "bottom dock, Stopframe mode",
@@ -8137,9 +8175,9 @@
     "controls": 311,
     "drawingToolbarSlots": 19,
     "flyoutMembers": 32,
-    "panels": 20,
-    "panelControls": 119,
+    "panels": 21,
+    "panelControls": 123,
     "overlays": 11,
-    "icons": 268
+    "icons": 270
   }
 }

@@ -185,6 +185,7 @@ set(APP_SOURCES
     src/Templates.h src/Templates.cpp
     src/Fonts.h src/Fonts.cpp
     src/Help.h src/Help.cpp
+    src/HowTo.h src/HowTo.cpp
     src/PaintCanvas.h src/PaintCanvas.cpp
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
@@ -569,7 +570,7 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 #     is an Export dialog that offers TIFF and then writes nothing — so it is
 #     a Depends and not a Recommends.
 #   * qt6-svg-plugins — the same trap one layer in. Linking Qt6::Svg gets us
-#     QSvgRenderer, which is what draws the 268 icons (src/IconLoader.cpp),
+#     QSvgRenderer, which is what draws the 270 icons (src/IconLoader.cpp),
 #     and shlibdeps does see that. What it cannot see is that
 #     QApplication::setWindowIcon is handed a QIcon built from an .svg
 #     (src/main.cpp), and QIcon reaches SVG through the icon-engine plugin,
