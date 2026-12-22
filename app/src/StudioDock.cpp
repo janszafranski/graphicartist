@@ -17,6 +17,8 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QStyleOptionTab>
+#include <QStylePainter>
 #include <QTabBar>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -61,6 +63,87 @@ int openGroupFloor()
 {
     return tk("region-tabstrip") + tk("region-panelhdr") + 40 + 2 * kGroupEdge;
 }
+
+/** §10.2's tab strip, which has a stage between "it all fits" and "scroll it":
+ *  *"When tabs do not fit, labels drop first (icon-only), then the strip gains
+ *  `‹ ›` scroll chevrons."*
+ *
+ *  A plain QTabBar has no such stage. It elides each label to a few characters
+ *  and an ellipsis and then grows its scroll arrows, which is how group 3's
+ *  seven tabs rendered `Layers | Pages | A…  ‹ ›` at Jan's own 272px dock and
+ *  left How-To off the end at 520px as well — the tab the DrawPlus corpus
+ *  names in 22 of its 94 videos, reachable only by somebody who already knew
+ *  it was there (JAN-942). Seven labels never fit at any width Jan would use;
+ *  seven *icons* fit at 260, the narrowest the dock goes.
+ *
+ *  So the labels come off as a whole strip rather than a character at a time.
+ *  The tab's text is left in place — it is the panel's name, and the dock, the
+ *  drag code and the suite all read it — and only what the strip *shows* is
+ *  reduced, which is why this is a paint and a size hint rather than a
+ *  `setTabText("")`. */
+class PanelTabBar : public QTabBar
+{
+public:
+    explicit PanelTabBar(QWidget *parent) : QTabBar(parent) { }
+
+    bool labelsVisible() const { return m_labels; }
+    void setLabelsVisible(bool on) { m_labels = on; }
+
+    /** What the strip would need to show every label, whatever it is showing
+     *  now — the one measurement the fit decision is made against. The base
+     *  class's hint always counts the text, which is what makes it askable
+     *  from inside the icon-only state without flickering through it. */
+    int widthWithLabels() const
+    {
+        int w = 0;
+        for (int i = 0; i < count(); ++i)
+            w += QTabBar::tabSizeHint(i).width();
+        return w;
+    }
+
+protected:
+    QSize tabSizeHint(int index) const override
+    {
+        const QSize full = QTabBar::tabSizeHint(index);
+        if (m_labels)
+            return full;
+        // §10.2's own numbers for an icon-only tab: the icon, 6px either side,
+        // and never under the 28px minimum the same line gives — which is
+        // `btn`, the square every other 28px target in the chrome is cut from.
+        return QSize(qMax(iconSize().width() + 2 * tk("sp-3"), tk("btn")), full.height());
+    }
+
+    void paintEvent(QPaintEvent *e) override
+    {
+        if (m_labels) {
+            QTabBar::paintEvent(e);
+            return;
+        }
+        // The same control the style draws for QTabBar, with the text taken
+        // out of the option. Painting it ourselves is what keeps the label out
+        // of a 28px tab: left to Qt, the text is elided into the space the
+        // size hint above no longer leaves it, and an icon-only strip would
+        // read `…  …  …`. The current tab goes last so it keeps the overlap
+        // the style gives it, exactly as QTabBar's own paint does.
+        QStylePainter p(this);
+        QStyleOptionTab opt;
+        for (int i = 0; i < count(); ++i) {
+            if (i == currentIndex())
+                continue;
+            initStyleOption(&opt, i);
+            opt.text.clear();
+            p.drawControl(QStyle::CE_TabBarTab, opt);
+        }
+        if (currentIndex() >= 0) {
+            initStyleOption(&opt, currentIndex());
+            opt.text.clear();
+            p.drawControl(QStyle::CE_TabBarTab, opt);
+        }
+    }
+
+private:
+    bool m_labels = true;
+};
 
 } // namespace
 
@@ -307,7 +390,7 @@ struct StudioDock::Group
     QWidget *wrap = nullptr;
     QWidget *header = nullptr;
     QLabel *title = nullptr;
-    QTabBar *tabs = nullptr;
+    PanelTabBar *tabs = nullptr;
     QToolButton *chevron = nullptr; // on the strip, so a collapse cannot hide it
     QStackedWidget *stack = nullptr;
     QStringList spec;  // the panels §10.1 puts in this group
@@ -502,19 +585,25 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
     strip->setFixedHeight(tk("region-tabstrip"));
     auto *sl = new QHBoxLayout(strip);
     sl->setContentsMargins(0, 0, tk("sp-1"), 0);
-    // A gap that only shows when the strip has overflowed: the tab bar grows
-    // its own ‹ › scroll arrows then, and three chevrons in a row with nothing
-    // between them is one control too few to read.
+    // A gap between the strip and the group's chevron. It earns its keep when
+    // the strip has overflowed: the tab bar grows its own ‹ › scroll arrows
+    // then, and three chevrons in a row with nothing between them is one
+    // control too few to read.
     sl->setSpacing(tk("sp-3"));
 
-    g->tabs = new QTabBar(strip);
+    g->tabs = new PanelTabBar(strip);
     g->tabs->setObjectName(QStringLiteral("panelTabs"));
     g->tabs->setExpanding(false);
     g->tabs->setDrawBase(false);
     g->tabs->setFixedHeight(tk("region-tabstrip"));
     g->tabs->setIconSize(QSize(tk("icon-sm"), tk("icon-sm")));
-    sl->addWidget(g->tabs);
-    sl->addStretch();
+    // The strip takes all the room the chevron leaves it, rather than only as
+    // much as its tabs want, so that `tabs->width()` *is* the space a tab has
+    // to fit in — which is what fitStrip() decides against. With
+    // `setExpanding(false)` the tabs themselves stay their own width and the
+    // remainder is strip background, which is the tone it already was.
+    g->tabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    sl->addWidget(g->tabs, 1);
 
     g->chevron = headerButton(QStringLiteral("act-collapse"), tr("Shrink this section"), strip);
     g->chevron->setObjectName(QStringLiteral("groupChevron"));
@@ -669,6 +758,12 @@ void StudioDock::refreshTabs(int group, const QString &raise)
         const QString iconId = QStringLiteral("panel-%1").arg(name.toLower());
         if (Icons::exists(iconId))
             g->tabs->setTabIcon(at, Icons::icon(iconId));
+        // While the labels are off, the hint is the only thing left that says
+        // which icon is which — the same reason §11.3's rail buttons carry
+        // their panel's name. With the labels on it would be a tooltip
+        // repeating the word under the pointer, so it is not set then.
+        if (!g->tabs->labelsVisible())
+            g->tabs->setTabToolTip(at, name);
     }
 
     // A group whose every panel is floating or closed has nothing to show, and
@@ -692,6 +787,33 @@ void StudioDock::refreshTabs(int group, const QString &raise)
     } else {
         g->tabs->setCurrentIndex(at);
     }
+
+    // The set of tabs is what the fit is about, so a strip that has just
+    // gained or lost one is asked again. The guard is for the one call back
+    // the other way: fitStrip() changes the state and rebuilds the strip
+    // through here, and that rebuild must not re-decide what put it there.
+    if (!m_fitting) {
+        m_fitting = true;
+        fitStrip(group);
+        m_fitting = false;
+    }
+}
+
+void StudioDock::fitStrip(int group)
+{
+    Group *g = m_groups.at(group);
+    // A rail has no strip to fit, and a hidden widget keeps the width it had
+    // before it was hidden — which is not the width it will come back at.
+    if (m_collapsed || g->tabs->count() == 0 || g->tabs->width() <= 0)
+        return;
+    const bool fits = g->tabs->widthWithLabels() <= g->tabs->width();
+    if (fits == g->tabs->labelsVisible())
+        return;
+    g->tabs->setLabelsVisible(fits);
+    // The size hints and the hints-on-hover both change with the state, and
+    // rebuilding the strip is how both are applied — the same path a panel
+    // joining or leaving the group already takes.
+    refreshTabs(group);
 }
 
 QWidget *StudioDock::panelBody(const QString &name, QWidget *parent)
@@ -910,6 +1032,11 @@ QWidget *StudioDock::groupWidget(int group) const
 QTabBar *StudioDock::groupTabBar(int group) const
 {
     return group >= 0 && group < m_groups.size() ? m_groups.at(group)->tabs : nullptr;
+}
+
+bool StudioDock::groupTabLabelsVisible(int group) const
+{
+    return group >= 0 && group < m_groups.size() && m_groups.at(group)->tabs->labelsVisible();
 }
 
 QToolButton *StudioDock::groupCollapseButton(int group) const
@@ -1346,6 +1473,16 @@ void StudioDock::closeOverlay()
 bool StudioDock::eventFilter(QObject *watched, QEvent *e)
 {
     if (auto *tabs = qobject_cast<QTabBar *>(watched)) {
+        // §10.2's fit, decided on the strip's own resize rather than the
+        // dock's: the dock is told its new width before its children are laid
+        // out in it, so a strip asked from there would be measured against the
+        // width it is leaving (JAN-942).
+        if (e->type() == QEvent::Resize) {
+            for (int i = 0; i < m_groups.size(); ++i) {
+                if (m_groups.at(i)->tabs == tabs)
+                    fitStrip(i);
+            }
+        }
         if (handleTabDrag(tabs, e))
             return true;
     }

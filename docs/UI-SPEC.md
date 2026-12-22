@@ -1352,11 +1352,25 @@ can give it. It is last in that group's strip for the reason `Buy Me a Coffee �
 is last in Help: the row with one thing appended, not a row reordered around a
 new tab. Why there is a How-To tab at all is §16.6.
 
+Seven tabs is more than seven labels' worth of strip at any width this dock
+takes, so **last in the strip is only survivable because of §10.2's icon-only
+stage** — the one that drops the labels before it reaches for scroll arrows.
+Without it the seventh tab is off the end at every dock width, which is where
+JAN-942 found it: the panel the corpus names most often was the one piece of
+chrome you had to already know about to find.
+
 ### 10.2 Tab strip
 
 - 24px tall, tabs are icon + label, 6px padding, minimum 28px.
 - When tabs do not fit, labels drop first (icon-only), then the strip gains
   `‹ ›` scroll chevrons. Tabs never wrap.
+- The labels come off **the whole strip at once**, not a character at a time.
+  A label elided to `A…` is narrower and no more readable, and it spends on
+  five characters the room a seventh *icon* needs: group 3's seven tabs fit at
+  260, the narrowest the dock goes, and did not fit as labels at 520 (JAN-942).
+  An icon-only tab carries its panel's name as its hint — with the label not
+  drawn, that is the only thing left saying which icon is which, so the hint
+  arrives with the label's departure and goes again with its return.
 - The active tab uses the `checked` state; its body is the only one rendered.
 - Right-click a tab: Float, Close, Move to Group ▸, Reset Group.
 - Drag a tab: within the strip to reorder; onto another group's strip to move
