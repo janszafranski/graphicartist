@@ -630,6 +630,12 @@ private:
     /** Help ▸ Keyboard Shortcuts… — the dialog, then the file, then the
      *  window. Runs through studioRunner like every other modal. */
     void openShortcutsDialog();
+    /** Help ▸ About — the build's facts, this application's page and the
+     *  coffee. Its links go through urlOpener, not through QMessageBox's own
+     *  link handling, which is QDesktopServices and opens nothing on Jan's
+     *  desktop; a link that cannot be opened says so with the address written
+     *  out, so it can still be typed. Runs through studioRunner. */
+    void openAbout();
     /** §4's buttons and the menu items they are a second way to reach. One
      *  table: the wiring reads it, `applyShortcuts` reads it for the tips, and
      *  `tools/check-shortcut-parity.mjs` reads it to decide which menu item a

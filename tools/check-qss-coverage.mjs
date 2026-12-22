@@ -49,6 +49,7 @@ const PARENT = {
   QPlainTextEdit: 'QAbstractScrollArea',
   QTextEdit: 'QAbstractScrollArea',
   QTextBrowser: 'QTextEdit',
+  QPrintDialog: 'QDialog',
 };
 
 /** Widgets with nothing of their own to paint, and why. A class here is still

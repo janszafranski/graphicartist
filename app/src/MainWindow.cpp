@@ -1206,22 +1206,14 @@ void MainWindow::wireMenus()
         // keyboard, so it belongs beside the two guides and not under Options
         // (UI-SPEC §3.1, FORMATS §38).
         {"Help ▸ Keyboard Shortcuts…", [this] { openShortcutsDialog(); }},
-        {"Help ▸ About",
+        // Tutorials are the How-To panel's recipes, so the menu item raises
+        // that tab rather than opening a second copy of them (JAN-980).
+        {"Help ▸ Tutorials",
          [this] {
-             QMessageBox::about(
-                     this, tr("About"),
-                     tr("<b>%3</b><br>Version %1<br>"
-                        "A native vector drawing application.<br>"
-                        "Qt %2 · C++17 · no web runtime.<br><br>"
-                        "The window, the menus and all 32 context toolbars are generated from "
-                        "docs/UI-SPEC.md.<br>"
-                        "%4 bundled typefaces, all open-licence — see "
-                        "assets/fonts/README.txt.")
-                             .arg(QString::fromLatin1(App::kVersion),
-                                  QLatin1String(qVersion()),
-                                  QString::fromUtf8(App::kName))
-                             .arg(Fonts::bundledFamilies().size()));
+             m_studio->showPanel(QStringLiteral("How-To"));
+             setHint(tr("Tutorials — the How-To tab: pick a topic, or search for one"));
          }},
+        {"Help ▸ About", [this] { openAbout(); }},
         // The one item in the window that leaves the application. Through
         // urlOpener, so the test can assert *which* page it opens without a
         // browser appearing on the build machine; the hint bar carries the
@@ -2005,6 +1997,52 @@ void MainWindow::applyShortcuts()
         tip(m_toolButtons.value(slot.id), slot.label,
             m_shortcuts.sequence(QStringLiteral("Tool: %1").arg(slot.label)));
     }
+}
+
+void MainWindow::openAbout()
+{
+    QMessageBox box(this);
+    box.setObjectName(QStringLiteral("about-box"));
+    box.setWindowTitle(tr("About"));
+    box.setIconPixmap(windowIcon().pixmap(64, 64));
+    box.setTextFormat(Qt::RichText);
+    box.setText(tr("<b>%3</b><br>Version %1<br>"
+                   "A native vector drawing application.<br>"
+                   "Qt %2 · C++17 · no web runtime.<br><br>"
+                   "The window, the menus and all 32 context toolbars are generated from "
+                   "docs/UI-SPEC.md.<br>"
+                   "%4 bundled typefaces, all open-licence — see "
+                   "assets/fonts/README.txt.<br><br>"
+                   "<a href=\"%5\">This application's page</a> · "
+                   "<a href=\"%6\">Buy Me a Coffee ☕</a>")
+                        .arg(QString::fromLatin1(App::kVersion), QLatin1String(qVersion()),
+                             QString::fromUtf8(App::kName))
+                        .arg(Fonts::bundledFamilies().size())
+                        .arg(QString::fromLatin1(Help::kAppPageUrl),
+                             QString::fromLatin1(Help::kCoffeeUrl)));
+    box.setStandardButtons(QMessageBox::Close);
+    // QMessageBox opens its own links with QDesktopServices. Taken off it, and
+    // handed to the same opener as the Help menu's coffee item.
+    if (auto *label = box.findChild<QLabel *>(QStringLiteral("qt_msgbox_label"))) {
+        label->setOpenExternalLinks(false);
+        connect(label, &QLabel::linkActivated, &box, [this, &box](const QString &url) {
+            if (urlOpener && urlOpener(url)) {
+                setHint(tr("%1 is opening in your browser").arg(url));
+                return;
+            }
+            setHint(tr("Could not open %1 — no browser answered").arg(url));
+            QMessageBox failed(&box);
+            failed.setObjectName(QStringLiteral("about-link-failed"));
+            failed.setWindowTitle(tr("Could not open the link"));
+            failed.setIcon(QMessageBox::Warning);
+            failed.setTextFormat(Qt::PlainText);
+            failed.setText(tr("No browser answered. Copy the address into one:\n\n%1").arg(url));
+            failed.setTextInteractionFlags(Qt::TextSelectableByMouse);
+            failed.setStandardButtons(QMessageBox::Close);
+            studioRunner(&failed);
+        });
+    }
+    studioRunner(&box);
 }
 
 void MainWindow::openShortcutsDialog()

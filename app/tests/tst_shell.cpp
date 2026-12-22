@@ -108,6 +108,9 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QTextBrowser>
+#include <QMessageBox>
+#include <QPrintDialog>
+#include <QPrinter>
 #include <QLabel>
 #include <QMenu>
 #include <QHelpEvent>
@@ -410,6 +413,9 @@ private slots:
     void theStartupAssistantStartsADrawingAndRemembersBeingTurnedOff();
     void theHelpMenuOpensBothGuidesInAWindowOfTheirOwn();
     void theHelpMenuAsksForACoffeeLast();
+    void theGuideWindowPrintsZoomsAndFillsTheScreen();
+    void helpTutorialsRaisesTheHowToTab();
+    void theAboutBoxLinksGoThroughTheOpener();
     void aSavedDocumentGoesToTheTopOfTheRecentList();
     void theLastSessionComesBackOnDemandAndOnLaunchButClosingLeavesIt();
     void aTemplateStartsAnUntitledDrawingAndSaveAsTemplateDoesNotTakeTheDocument();
@@ -4578,6 +4584,158 @@ void ShellTest::theHelpMenuOpensBothGuidesInAWindowOfTheirOwn()
         win->close();
         qApp->processEvents();
     }
+}
+
+// GRAPHIC-1 (JAN-976, JAN-980): the guide window does what the Python suite's
+// does — Close, Print…, Full Screen and a zoom, each with a key. Driven by the
+// keys, because the keys are the half nobody can see is missing.
+void ShellTest::theGuideWindowPrintsZoomsAndFillsTheScreen()
+{
+    reset();
+    QAction *a = m_w->menuAction(QStringLiteral("Help ▸ User Guide"));
+    QVERIFY(a);
+    a->trigger();
+    qApp->processEvents();
+    QDialog *win = nullptr;
+    for (QDialog *d : m_w->findChildren<QDialog *>(QStringLiteral("help-window"))) {
+        if (d->windowTitle() == Help::title(Help::Guide::UserGuide))
+            win = d;
+    }
+    QVERIFY(win);
+    win->show();
+    win->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(win));
+
+    for (const char *name : {"help-back", "help-contents", "help-zoom-out", "help-zoom-in",
+                             "help-print", "help-full-screen", "help-close"})
+        QVERIFY2(win->findChild<QPushButton *>(QString::fromLatin1(name)), name);
+    auto *readout = win->findChild<QLabel *>(QStringLiteral("help-zoom"));
+    auto *view = win->findChild<QTextBrowser *>(QStringLiteral("help"));
+    QVERIFY(readout);
+    QVERIFY(view);
+    QCOMPARE(readout->text(), QStringLiteral("100%"));
+
+    // Zoom: the guide sets its sizes in points in its own style sheet, so a
+    // bigger page is a taller document, not a bigger widget font.
+    const qreal before = view->document()->size().height();
+    QTest::keyClick(win, Qt::Key_Equal, Qt::ControlModifier);
+    QCOMPARE(readout->text(), QStringLiteral("125%"));
+    QVERIFY2(view->document()->size().height() > before * 1.1,
+             qPrintable(QStringLiteral("%1 -> %2").arg(before).arg(
+                     view->document()->size().height())));
+    QTest::keyClick(win, Qt::Key_Minus, Qt::ControlModifier);
+    QTest::keyClick(win, Qt::Key_Minus, Qt::ControlModifier);
+    QCOMPARE(readout->text(), QStringLiteral("80%"));
+    QTest::keyClick(win, Qt::Key_0, Qt::ControlModifier);
+    QCOMPARE(readout->text(), QStringLiteral("100%"));
+    QVERIFY(qAbs(view->document()->size().height() - before) < 2);
+
+    // F11 fills the screen; Esc comes out of full screen and leaves the guide
+    // open, and a second Esc closes it.
+    QTest::keyClick(win, Qt::Key_F11);
+    QVERIFY(QTest::qWaitFor([win] { return win->isFullScreen(); }, 2000));
+    QVERIFY(win->findChild<QPushButton *>(QStringLiteral("help-full-screen"))->isChecked());
+    QTest::keyClick(win, Qt::Key_Escape);
+    QVERIFY(QTest::qWaitFor([win] { return !win->isFullScreen(); }, 2000));
+    QVERIFY(win->isVisible());
+    QVERIFY(!win->findChild<QPushButton *>(QStringLiteral("help-full-screen"))->isChecked());
+
+    // Ctrl+P opens the print dialog over the guide, without blocking.
+    QTest::keyClick(win, Qt::Key_P, Qt::ControlModifier);
+    QPrintDialog *print = nullptr;
+    QVERIFY(QTest::qWaitFor([&] {
+        print = win->findChild<QPrintDialog *>(QStringLiteral("help-print-dialog"));
+        return print && print->isVisible();
+    }, 2000));
+    QCOMPARE(print->printer()->docName(), Help::title(Help::Guide::UserGuide));
+    print->reject();
+    qApp->processEvents();
+
+    // Ctrl+W closes the guide, not the drawing behind it.
+    win->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(win));
+    QAction *closeDoc = m_w->menuAction(QStringLiteral("File ▸ Close"));
+    QVERIFY(closeDoc);
+    QSignalSpy closed(closeDoc, &QAction::triggered);
+    QTest::keyClick(win, Qt::Key_W, Qt::ControlModifier);
+    QVERIFY(QTest::qWaitFor([win] { return !win->isVisible(); }, 2000));
+    QCOMPARE(closed.count(), 0);
+
+    a->trigger();
+    qApp->processEvents();
+    QVERIFY(win->isVisible());
+    QTest::keyClick(win, Qt::Key_Escape);
+    QVERIFY(QTest::qWaitFor([win] { return !win->isVisible(); }, 2000));
+}
+
+// GRAPHIC-2: Help ▸ Tutorials did nothing. The tutorials are the How-To tab's
+// recipes, so it raises that tab — even from closed.
+void ShellTest::helpTutorialsRaisesTheHowToTab()
+{
+    reset();
+    StudioDock *studio = m_w->studio();
+    const QString howTo = QStringLiteral("How-To");
+    studio->closePanel(howTo);
+    QCOMPARE(studio->panelState(howTo), StudioDock::State::Closed);
+
+    QAction *a = m_w->menuAction(QStringLiteral("Help ▸ Tutorials"));
+    QVERIFY(a);
+    a->trigger();
+    qApp->processEvents();
+    QCOMPARE(studio->panelState(howTo), StudioDock::State::Tabbed);
+    QCOMPARE(studio->currentPanel(studio->groupOf(howTo)), howTo);
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("How-To")), qPrintable(m_w->hintText()));
+}
+
+// All-3 (JAN-980): About names this application's page and the coffee, and
+// both links go through urlOpener — QMessageBox's own link handling is
+// QDesktopServices, which opens nothing on Jan's desktop. A link that does not
+// open puts up a box with the address in it.
+void ShellTest::theAboutBoxLinksGoThroughTheOpener()
+{
+    reset();
+    QAction *a = m_w->menuAction(QStringLiteral("Help ▸ About"));
+    QVERIFY(a);
+
+    const auto oldRunner = m_w->studioRunner;
+    const auto oldOpener = m_w->urlOpener;
+    QStringList asked;
+    bool opens = true;
+    m_w->urlOpener = [&](const QString &url) {
+        asked << url;
+        return opens;
+    };
+    QStringList seen;
+    QString failedText;
+    m_w->studioRunner = [&](QDialog *dlg) {
+        seen << dlg->objectName();
+        if (dlg->objectName() == QLatin1String("about-link-failed")) {
+            failedText = static_cast<QMessageBox *>(dlg)->text();
+            return false;
+        }
+        auto *label = dlg->findChild<QLabel *>(QStringLiteral("qt_msgbox_label"));
+        if (!label)
+            return false;
+        const QString text = label->text();
+        if (!text.contains(QString::fromLatin1(Help::kAppPageUrl))
+            || !text.contains(QString::fromLatin1(Help::kCoffeeUrl)))
+            return false;
+        if (label->openExternalLinks())
+            return false;
+        emit label->linkActivated(QString::fromLatin1(Help::kAppPageUrl));
+        opens = false;
+        emit label->linkActivated(QString::fromLatin1(Help::kCoffeeUrl));
+        return true;
+    };
+    a->trigger();
+    m_w->studioRunner = oldRunner;
+    m_w->urlOpener = oldOpener;
+
+    QCOMPARE(seen, (QStringList{QStringLiteral("about-box"), QStringLiteral("about-link-failed")}));
+    QCOMPARE(asked, (QStringList{QString::fromLatin1(Help::kAppPageUrl),
+                                 QString::fromLatin1(Help::kCoffeeUrl)}));
+    QVERIFY2(failedText.contains(QString::fromLatin1(Help::kCoffeeUrl)), qPrintable(failedText));
+    QVERIFY2(m_w->hintText().contains(QStringLiteral("Could not open")), qPrintable(m_w->hintText()));
 }
 
 // Help ▸ Buy Me a Coffee ☕ — the last item in the menu, and the only thing in

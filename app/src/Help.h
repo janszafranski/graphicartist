@@ -13,6 +13,11 @@ class QWidget;
 // works on a machine with a configured default browser is a help window that
 // fails exactly where it is needed.
 //
+// The window has Back and Contents, a zoom, Print…, Full Screen and Close,
+// and a key for each — Esc or Ctrl+W, Ctrl+P, F11, Ctrl+- / Ctrl++ / Ctrl+0 —
+// which are the Python suite's guide window's (JAN-740), so a guide reads the
+// same in every app in the collection (JAN-980).
+//
 // The window is **not modal** — you read the guide with the drawing still in
 // front of you, and nothing waits for it to be closed. That is also why
 // nothing here goes through MainWindow::studioRunner: there is no exec() to
@@ -54,6 +59,10 @@ QString title(Guide guide);
  *  it is a fact about the collection rather than about this application, and
  *  it lives in one place here. */
 constexpr const char *kCoffeeUrl = "https://buymeacoffee.com/IryQXWM5Id";
+
+/** This application's page on the collection's site — Help ▸ About's link. */
+constexpr const char *kAppPageUrl =
+        "https://janszafranski.github.io/just-a-collection-of-apps/graphicartist.html";
 
 /** Hand @a url to the desktop. True when something took it.
  *
