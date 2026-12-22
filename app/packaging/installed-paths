@@ -39,8 +39,20 @@ spec
 # installed files too — the banner, the icon in five raster sizes and the
 # scalable one, the bundled-font notice, the two guides and the `.jai` MIME
 # definition.
+#
+# The two files are named rather than the directory they sit in, because the
+# other half of this directory is manifests — this file and `install-flags` —
+# and a manifest is read by the installer, not installed by it. Listed as
+# `app/packaging`, an edit to either of them read as a payload change: the
+# sweep reported GRAPHICartist "BEHIND 6, missing from the machine:
+# app/packaging/install-flags" twenty minutes after that file landed, about an
+# install that was missing nothing (JAN-932). A gap that is red on a change
+# which installs nothing is the whole fault this manifest exists to avoid, one
+# directory deeper. Add an installed file here and it goes on this list; add
+# another manifest and it does not.
 CHANGELOG.md
-app/packaging
+app/packaging/copyright
+app/packaging/graphicartist.desktop.in
 docs/THIRD-PARTY.md
 
 # And the installer itself, which pagedesigner's list does not need: there the
@@ -57,4 +69,5 @@ install.sh
 # which is the HTML reference and not the application; `docs/` outside
 # `THIRD-PARTY.md`, including `docs/guide`, whose built output is `assets/help`;
 # `.github/`; `app/build*/` and `release/`, which are output; and `README.md`
-# and `CLAUDE.md`.
+# and `CLAUDE.md`. And the two manifests beside this one in `app/packaging` —
+# this file and `install-flags` — for the reason given above them.
