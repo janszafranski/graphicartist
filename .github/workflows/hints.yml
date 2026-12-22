@@ -21,14 +21,24 @@ name: Hints
 # renaming the job silently stops requiring it.
 #
 # That is also why the engine suite arrived as a second *step* in this job and
-# not as a second job (JAN-913). A new job is a new check context, and the
-# ruleset requires the one context it names and no others -- so an engine suite
-# in its own job would have gone green or red *beside* the gate, requiring
-# somebody to notice and add it to the ruleset before it gated anything, which
-# is a second edition of the fault JAN-913 is about. As a step it is
-# load-bearing the moment it merges, with no ruleset change at all. The price
-# is that the required context is now named after one of the two suites it
-# runs; the name stays anyway, for the reason above.
+# not as a second job (JAN-913). A new job is a new check context, and a ruleset
+# requires the contexts it names and no others -- so an engine suite in its own
+# job would have gone green or red *beside* the gate, requiring somebody to
+# notice and add it to the ruleset before it gated anything, which is a second
+# edition of the fault JAN-913 is about. As a step it is load-bearing the moment
+# it merges, with no ruleset change at all. The price is that the required
+# context is now named after one of the two suites it runs; the name stays
+# anyway, for the reason above.
+#
+# That argument is about *this* job and does not generalise to every job. It
+# turned on the engine suite needing the same Qt install the shell suite had
+# already paid for, which made a step free. JAN-940's ten `node` gates need no
+# Qt at all, so a step here would have put them behind that install and this
+# job's 90-minute timeout to report a wrapped comment; they are
+# `.github/workflows/gates.yml`, in their own job, and the ruleset edit was paid
+# once. **So `main` now requires two contexts, not one** -- `app/tests/tst_shell`
+# from here and `tools/run-app.sh gates` from there. Read a claim about "the
+# required check" below as "this one of the two".
 #
 # What holds that gate is a repository **ruleset**, not classic branch
 # protection, since JAN-863 swapped the two on 20 December 2026. Measured that
