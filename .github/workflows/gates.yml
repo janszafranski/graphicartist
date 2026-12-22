@@ -15,9 +15,11 @@ name: Gates
 #
 # A gate enforced by habit goes red on `main` between merges, and on 22 December
 # it did. PR #71 merged at 01:38 with a wrapped comment in
-# `app/packaging/installed-paths` that put a bare `GRAPHICartist` at the start of
-# a line, which `check-app-name.mjs` fails because it wants `just a...` in front
-# of it on the same line. That gate is the first thing `run-app.sh` runs, well
+# `app/packaging/installed-paths` that left the product name at the start of a
+# line with no `just a...` in front of it, which `check-app-name.mjs` fails --
+# and the name is not spelled out here for that exact reason, as
+# `check-app-name.mjs` spells the old one in halves so as not to be its own
+# violation. That gate is the first thing `run-app.sh` runs, well
 # ahead of the compile, so from 01:38 until #73 fixed it at about 02:15 *every*
 # `tools/run-app.sh` on every checkout of this repository exited 1 without
 # building a thing. Two agents hit it independently inside those 37 minutes. The
