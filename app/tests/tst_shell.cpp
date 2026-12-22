@@ -379,7 +379,8 @@ private slots:
     void everyShortcutSelectsItsTool();
     void everyShortcutIsBoundWhereTheSpecSaysAndFires();
     void aRebindSurvivesARestartAndAConflictIsRefused();
-    void flyoutOpensOnPressAndHold();
+    void flyoutOpensOnOneClick();
+    void noButtonWithAMenuHidesItBehindAHoldOrAnArrow();
     void flyoutMemberBecomesTheSlotsTool();
     void menusOpenAndMatchTheSpec();
     void contextToolbarRebuildsForEveryTool();
@@ -1050,6 +1051,49 @@ void ShellTest::theChromeTextIsTheSpecsSizeAndNotTheDesktops()
     qApp->processEvents();
 }
 
+namespace {
+/** Click @a b, which opens its flyout (JAN-976), and pick @a pick out of it.
+ *
+ *  Before Qt 6.12 the click shows the flyout with QMenu's exec(), a nested
+ *  loop that does not return until the flyout closes (JAN-495), so the pick
+ *  and the close come from a timer that runs inside whichever loop is current.
+ *  False if the flyout never opened. */
+bool clickOpensAndPick(QToolButton *b, QAction *pick)
+{
+    bool picked = false;
+    QTimer watch;
+    watch.setInterval(10);
+    QObject::connect(&watch, &QTimer::timeout, &watch, [&] {
+        if (!b->menu()->isVisible())
+            return;
+        picked = true;
+        watch.stop();
+        pick->trigger();
+        b->menu()->close();
+    });
+    watch.start();
+    QTest::mouseClick(b, Qt::LeftButton);
+    QTest::qWaitFor([&picked] { return picked; }, 5000);
+    watch.stop();
+    if (!picked) {
+        if (QWidget *popup = QApplication::activePopupWidget())
+            popup->close();
+    }
+    // Offscreen, the flyout's own window can take the focus *after* it has
+    // closed — its activation is queued behind the close — and every key the
+    // cases after this one press is a window shortcut. So ask again until the
+    // platform's focus window really is the main window.
+    QWidget *window = b->window();
+    QTest::qWaitFor([window] {
+        if (QGuiApplication::focusWindow() == window->windowHandle())
+            return true;
+        window->activateWindow();
+        return false;
+    }, 2000);
+    return picked;
+}
+} // namespace
+
 void ShellTest::everyToolIsReachableByClick()
 {
     int clicked = 0;
@@ -1064,7 +1108,15 @@ void ShellTest::everyToolIsReachableByClick()
                                 .arg(slot.id)
                                 .arg(regionNamed(m_w, QStringLiteral("toolColumn"))->height())));
 
-        QTest::mouseClick(b, Qt::LeftButton);
+        if (b->menu()) {
+            // A flyout slot's click opens the flyout (JAN-976); picking from
+            // it is what selects.
+            QVERIFY2(clickOpensAndPick(b, b->menu()->actions().constFirst()),
+                     qPrintable(QStringLiteral("clicking \"%1\" did not open its flyout")
+                                    .arg(slot.id)));
+        } else {
+            QTest::mouseClick(b, Qt::LeftButton);
+        }
         QVERIFY2(b->isChecked(),
                  qPrintable(QStringLiteral("clicking \"%1\" did not select it").arg(slot.id)));
 
@@ -1511,7 +1563,7 @@ void ShellTest::aRebindSurvivesARestartAndAConflictIsRefused()
     m_w->editor()->markSaved();
 }
 
-void ShellTest::flyoutOpensOnPressAndHold()
+void ShellTest::flyoutOpensOnOneClick()
 {
     const UiSpec::ToolSlot *flyout = nullptr;
     for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
@@ -1528,20 +1580,15 @@ void ShellTest::flyoutOpensOnPressAndHold()
     QCOMPARE(menu->actions().size(), flyout->members.size());
     QVERIFY(!menu->isVisible());
 
-    // §5.2: press and hold, not click. A plain click picks the current member.
+    // One click opens the flyout (JAN-976). Jan, 22 Dec: *"the left side icons
+    // that have a flyout should open the flyout on click"* — §5.2's press and
+    // hold hid every member behind a gesture nobody finds.
+    QCOMPARE(b->popupMode(), QToolButton::InstantPopup);
     //
-    // The hold is served by QToolButton's popup timer, and before Qt 6.12 that
-    // timer's handler shows the flyout with QMenu's exec() — a nested event
-    // loop that does not return until the flyout closes. The timer fires
-    // SH_ToolButton_PopupDelay after the press, so it fires inside whatever
-    // processEvents() is running by then; a qWaitFor() written after the press
-    // is that caller, and it never gets back out to evaluate its predicate a
-    // second time or to notice its own deadline. The case would not fail, it
-    // would stop, until QtTest's 300-second ceiling took the process down and
-    // every case after this one with it — which is how this was found (JAN-495:
-    // the whole suite looked like a crash eight cases in). Qt 6.12 shows the
-    // menu with popup() and returns, which is the only reason this ever passed
-    // on the development machine.
+    // The press shows the flyout with QMenu's exec() — a nested event loop
+    // that does not return until the flyout closes — before Qt 6.12, so a
+    // qWaitFor() written after the press never gets back out to evaluate its
+    // predicate (JAN-495: the suite looked like a crash eight cases in).
     //
     // So look for the flyout from a timer, which runs in whichever event loop
     // is current — the nested one if there is one — and close it from there.
@@ -1553,7 +1600,7 @@ void ShellTest::flyoutOpensOnPressAndHold()
     connect(&watch, &QTimer::timeout, &watch, [&] {
         if (menu->isVisible()) {
             opened = true;
-            shot(m_w, QStringLiteral("03-flyout-held-open"), menu);
+            shot(m_w, QStringLiteral("03-flyout-open-on-click"), menu);
             menu->close();
             watch.stop();
             return;
@@ -1575,14 +1622,34 @@ void ShellTest::flyoutOpensOnPressAndHold()
     QTest::mousePress(b, Qt::LeftButton);
     const bool held = QTest::qWaitFor([&opened] { return opened; }, 6000);
     watch.stop();
-    QVERIFY2(held, "holding a flyout slot did not open its flyout");
+    QVERIFY2(held, "clicking a flyout slot did not open its flyout");
     QTest::mouseRelease(b, Qt::LeftButton);
+}
+
+void ShellTest::noButtonWithAMenuHidesItBehindAHoldOrAnArrow()
+{
+    // The guard JAN-976 asked for, so the press-and-hold or the tiny v cannot
+    // come back on the rail or a context bar: every QToolButton in the window
+    // that carries a menu opens it on one click. Asked of the whole window
+    // rather than a list, so a new one anywhere fails here.
+    QStringList offenders;
+    for (QToolButton *b : m_w->findChildren<QToolButton *>()) {
+        if (!b->menu() || b->popupMode() == QToolButton::InstantPopup)
+            continue;
+        offenders << QStringLiteral("%1 (%2)").arg(
+            b->objectName().isEmpty() ? b->toolTip() : b->objectName(),
+            b->popupMode() == QToolButton::MenuButtonPopup ? QStringLiteral("MenuButtonPopup")
+                                                           : QStringLiteral("DelayedPopup"));
+    }
+    QVERIFY2(offenders.isEmpty(),
+             qPrintable(QStringLiteral("a button with a menu that one click does not open: ")
+                            + offenders.join(QStringLiteral(", "))));
 }
 
 void ShellTest::flyoutMemberBecomesTheSlotsTool()
 {
-    // Choosing a flyout member selects it and makes it what the slot does on a
-    // later plain click (§5.3).
+    // Choosing a flyout member selects it and makes it what the slot's key
+    // picks (§5.3). A click on the slot opens the flyout now (JAN-976).
     const UiSpec::ToolSlot *flyout = nullptr;
     for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
         if (slot.flyout && slot.members.size() > 1) {
@@ -1599,7 +1666,9 @@ void ShellTest::flyoutMemberBecomesTheSlotsTool()
     QCOMPARE(b->property("currentTool").toString(), last);
 
     m_w->selectTool(QStringLiteral("pointer"));
-    QTest::mouseClick(b, Qt::LeftButton);
+    const QKeySequence key(flyout->key);
+    QVERIFY(key.count() == 1);
+    QTest::keyClick(m_w, Qt::Key(key[0].key()), key[0].keyboardModifiers());
     QCOMPARE(m_w->currentTool(), last);
 }
 
