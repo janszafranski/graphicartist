@@ -213,6 +213,15 @@ QToolButton#toolButton:checked {
   border-color: %{accent};
 }
 
+/* A flyout slot opens on one click (JAN-976), and its mark is the corner
+   wedge MainWindow paints into the icon. Qt would add its own drop-down arrow
+   beside the icon for a button whose click opens a menu, which is the "tiny v"
+   Jan asked to have gone, so it is drawn as nothing and given no room. */
+QToolButton#toolButton::menu-indicator {
+  image: none;
+  width: 0px;
+}
+
 QToolButton#splitArrow,
 QToolButton#slideArrow {
   border-top-left-radius: 0;

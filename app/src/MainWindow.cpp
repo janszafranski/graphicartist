@@ -2165,7 +2165,12 @@ QWidget *MainWindow::buildToolColumn()
                 });
             }
             b->setMenu(menu);
-            b->setPopupMode(QToolButton::DelayedPopup); // press and hold, as §5.2
+            // One click anywhere on the slot opens its flyout (JAN-976). Jan,
+            // 22 Dec: *"the left side icons that have a flyout should open the
+            // flyout on click"*. §5.2's press-and-hold hid every member behind
+            // a gesture nobody finds. The slot's current tool is still a click
+            // away — it is in the flyout — and its key still picks it directly.
+            b->setPopupMode(QToolButton::InstantPopup);
         }
 
         const QString slotId = slot.id;
