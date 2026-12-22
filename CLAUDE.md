@@ -44,6 +44,43 @@ common agent shell is zsh, which does not word-split an unquoted expansion, so
 `GUARD="bash $SKILLDIR/guarded-build.sh"; $GUARD …` is parsed as a single
 command *name* and dies at exit **127 before the guard is ever reached**.
 
+## Landing a PR is not finished until it is installed
+
+Merging is half of landing. The other half is that the thing you merged reaches
+`~/.local`, and **eleven cards exist because it did not** — JAN-186, JAN-243,
+JAN-312, JAN-361, JAN-522, JAN-596, JAN-610, JAN-704, JAN-759, JAN-883 and
+JAN-932, every one of them "the installed build is N commits behind `main`".
+On 22 December 2026 that gap was 11 commits and two of them were the dock fixes
+Jan had reported by looking at his own window (JAN-908, JAN-910). Both cards were
+`done` on the board. Neither was on his disk, so from where he sits neither had
+happened.
+
+So merge with this, from the canonical clone, on `main`, clean:
+
+```bash
+~/src/just-a-collection-of-apps/tools/land.sh 68     # merge, build, install, prove it
+~/src/just-a-collection-of-apps/tools/land.sh --dry-run 68   # what it would do
+```
+
+It merges, fast-forwards `main`, and then — **only** if the merge touched
+something in `app/packaging/installed-paths`, so a README or a test does not
+cost anyone four minutes of the build lock — builds through `tools/run-app.sh
+--check`, installs, and checks the result. A build or install that fails exits
+non-zero and says `main` has moved and the machine has not.
+
+And the question on its own, which needs no build and takes a second:
+
+```bash
+~/src/just-a-collection-of-apps/tools/installed-vs-landed.sh
+```
+
+Every application installed on this machine, its stamped commit against its
+repository's `origin/main`, non-zero if any of them differ. Run it before you
+call one of these cards done. `install.sh --check` does **not** answer this —
+it asks whether the install matches *this checkout*, which is a true sentence
+about a stale application when `main` has moved past the worktree you are
+standing in, and it says so as a note rather than a failure, deliberately.
+
 ## Do not hand-roll the cap
 
 The guard exports `CMAKE_BUILD_PARALLEL_LEVEL=2` and `MAKEFLAGS=-j2` itself, and
