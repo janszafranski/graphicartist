@@ -1,0 +1,166 @@
+name: Gates
+
+# Runs the ten guards that `tools/run-app.sh` runs *before* it configures or
+# compiles anything:
+#
+#   check-app-name.mjs        check-brand.mjs            check-undo-coverage.mjs
+#   check-dialog-seams.mjs    check-shortcut-parity.mjs  check-qss-coverage.mjs
+#   phase-status.mjs --check  check-theme.mjs            check-metrics.mjs
+#   check-fonts.mjs
+#
+# Until this file existed, none of them ran on a pull request. `hints.yml` had
+# the only required check on `main`, and it configures with `cmake` and runs the
+# two test binaries directly -- it never invokes `tools/run-app.sh`, so all ten
+# were held by nothing but the habit of running that script locally.
+#
+# A gate enforced by habit goes red on `main` between merges, and on 22 December
+# it did. PR #71 merged at 01:38 with a wrapped comment in
+# `app/packaging/installed-paths` that put a bare `GRAPHICartist` at the start of
+# a line, which `check-app-name.mjs` fails because it wants `just a...` in front
+# of it on the same line. That gate is the first thing `run-app.sh` runs, well
+# ahead of the compile, so from 01:38 until #73 fixed it at about 02:15 *every*
+# `tools/run-app.sh` on every checkout of this repository exited 1 without
+# building a thing. Two agents hit it independently inside those 37 minutes. The
+# fault is the same one JAN-728, JAN-866, JAN-905 and JAN-913 each found in a
+# different place: a guard that is written and merged, and then run by nobody
+# except when somebody remembers.
+#
+# ---------------------------------------------------------------------------
+# Why this is its own job, and its own file
+#
+# These ten need `node` and the repository and nothing else -- no Qt, no
+# compiler, no cache. Bolted onto `hints.yml` as a step they would sit behind
+# the Qt install, the ccache restore and a 90-minute timeout before telling
+# anyone that a comment wraps in the wrong place. As a separate job they start
+# at the same moment the hints job does and finish in well under a minute, so a
+# pull request that trips one learns about it immediately and the two answers
+# arrive independently of each other.
+#
+# That is the opposite of the call JAN-913 made when it added `tst_engine` to
+# `hints.yml` as a *step* rather than a second job, and the difference is worth
+# stating because the reasoning there still holds: a new job is a new check
+# context, the ruleset requires the contexts it names and no others, so a new
+# job goes green or red *beside* the gate and gates nothing until somebody adds
+# it. JAN-913's engine suite needed the same Qt install the shell suite had
+# already paid for, so a step cost it nothing and bought it enforcement on the
+# day it merged. This job would pay that whole install for nothing, so it takes
+# the other trade -- and pays the ruleset edit once, here:
+#
+#   $ gh api repos/janszafranski/graphicartist/rulesets/30041155 \
+#       --jq '.rules[]|select(.type=="required_status_checks")
+#             |.parameters.required_status_checks[].context'
+#   app/tests/tst_shell
+#   tools/run-app.sh gates
+#
+# Which makes the job `name:` below load-bearing in exactly the way
+# `hints.yml`'s header says its own is: **the ruleset names the context
+# `tools/run-app.sh gates`, so renaming this job silently stops requiring it.**
+# Rename it and you must edit the ruleset in the same breath.
+#
+# ---------------------------------------------------------------------------
+# Why the node version is pinned
+#
+# For the reason `hints.yml` pins Qt: a gate whose redness moves when GitHub
+# rolls `ubuntu-latest` is not a gate. Nothing here needs a recent runtime --
+# between them the ten import only `node:fs`, `node:path`, `node:url`,
+# `node:crypto` and `node:child_process`, all of which have been stable for
+# years -- so the pin is about holding one answer still, not about reaching a
+# feature. Jan's box runs 26.x and these pass there; 22 is the LTS the runner
+# installs quickly from its own tool cache.
+#
+# ---------------------------------------------------------------------------
+# Why all ten run before the job fails
+#
+# Same reason `hints.yml` runs both suites before deciding: one red build should
+# answer for everything it can, so nobody has to fix `check-app-name` and push
+# again to find out that `check-theme` was red too. Each gate's own output is
+# printed in full rather than folded into a group -- these scripts say what is
+# wrong and where, and that text is the entire point of reading a red run.
+#
+# The list here is a list, which is the species of thing the `hints.yml` header
+# is rightly suspicious of. It is a list because `run-app.sh` is a list: there
+# is no manifest to read, the gates are ten `node tools/...` lines in a shell
+# script interleaved with four `build-*.mjs` generators that *write* files and
+# so must not run on a read-only check. `check-list.mjs` below is the cheap
+# guard against the two drifting: it re-reads `run-app.sh`, pulls out every
+# `node tools/check-*` and `phase-status --check` invocation ahead of the
+# `cmake` line, and fails if that set is not exactly the set this job runs. Add
+# a gate to `run-app.sh` and this job goes red until it is added here too.
+#
+# ---------------------------------------------------------------------------
+# Not covered
+#
+#   * `build-ui-spec.mjs`, `build-tokens.mjs`, `build-chrome-glyphs.mjs` and
+#     `build-guide.mjs`. They generate tracked files rather than assert
+#     anything, so running them here would either change the tree under the
+#     checks or need a diff afterwards to mean something. Whether a generated
+#     file is stale against its source is a real question and a different card.
+#
+#   * `tools/version.mjs --check`. It is in `run-app.sh` beside these and is
+#     deliberately not here: JAN-940 named ten gates and said changing what is
+#     enforced was out of scope. `check-list.mjs` knows about the exclusion by
+#     name so it does not report it as drift.
+#
+#   * Whether any of the ten assert the right thing. This card moved where they
+#     run and touched none of them.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  gates:
+    # Load-bearing: this string is the required-check context in ruleset
+    # 30041155. See the header before changing it.
+    name: tools/run-app.sh gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the source
+        # check-app-name.mjs walks `git ls-files`, so this needs to be a real
+        # repository and not an unpacked tarball. Depth 1 is enough -- the
+        # index is complete at any depth and no gate reads history.
+        uses: actions/checkout@v4
+
+      - name: Install node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The gates run-app.sh runs before the compile
+        run: |
+          verdict=0
+
+          run_gate() {
+            echo "=================================================================="
+            echo "  $*"
+            echo "=================================================================="
+            if node "$@"; then
+              echo
+            else
+              echo "::error::$* failed -- it is run by tools/run-app.sh before the compile, so this is red on every checkout until it is fixed."
+              verdict=1
+            fi
+          }
+
+          run_gate tools/check-app-name.mjs
+          run_gate tools/check-brand.mjs
+          run_gate tools/check-undo-coverage.mjs
+          run_gate tools/check-dialog-seams.mjs
+          run_gate tools/check-shortcut-parity.mjs
+          run_gate tools/check-qss-coverage.mjs
+          run_gate tools/phase-status.mjs --check
+          run_gate tools/check-theme.mjs
+          run_gate tools/check-metrics.mjs
+          run_gate tools/check-fonts.mjs
+
+          exit $verdict
+
+      - name: This job and run-app.sh still agree on what the gates are
+        # Runs even when a gate above went red: a red gate and a drifted list
+        # are different problems and one should not hide the other.
+        if: always()
+        run: node tools/check-list.mjs
