@@ -31,12 +31,35 @@ name: Gates
 # Why this is its own job, and its own file
 #
 # These ten need `node` and the repository and nothing else -- no Qt, no
-# compiler, no cache. Bolted onto `hints.yml` as a step they would sit behind
-# the Qt install, the ccache restore and a 90-minute timeout before telling
-# anyone that a comment wraps in the wrong place. As a separate job they start
-# at the same moment the hints job does and finish in well under a minute, so a
-# pull request that trips one learns about it immediately and the two answers
-# arrive independently of each other.
+# compiler, no cache. As a step in `hints.yml` they would sit behind everything
+# that job does first. Measured on this branch, 22 December, both jobs warm
+# (run 50975203787 against run 50975203700, same commit, same minute):
+#
+#   apt (ninja + the headless Qt libraries)      9 s
+#   Install Qt 6.8.3, from the action's cache   27 s
+#   Restore the compiler cache                   6 s
+#   ------------------------------------------------
+#   before the earliest a gate could speak      46 s
+#
+#   this job, checkout to all ten reported       6 s
+#
+# So about 50 s against 6 s on a warm cache, and that is the *flattering*
+# comparison -- the 27 s is a cache hit and the ccache restore found a build
+# 12 s from done. `hints.yml`'s own header puts a cold build at ~5 min, and a
+# cold Qt install is minutes more. The 90 in `timeout-minutes: 90` over there is
+# the ceiling, not the runtime; do not read it as one.
+#
+# Fifty seconds is not the real argument, though, and it would be dishonest to
+# rest this on it. The argument is coupling. As a step, these ten inherit every
+# way that job can fail before reaching them: a Qt mirror that is down, an
+# `install-qt-action` release, an apt package renamed under `ubuntu-latest`
+# (which moved to 26.04 between JAN-913 and this card), a red compile. A
+# wrapped comment would then be reported as "Qt install failed" or not reported
+# at all, and the one thing JAN-940 is about is that `check-app-name.mjs` is the
+# *first* thing `run-app.sh` runs, ahead of all of that, because a tree that
+# fails it cannot be built by anybody. The check that enforces it should be
+# reachable on the same terms. Separate jobs also mean the two answers arrive
+# independently, so neither hides the other.
 #
 # That is the opposite of the call JAN-913 made when it added `tst_engine` to
 # `hints.yml` as a *step* rather than a second job, and the difference is worth

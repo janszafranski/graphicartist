@@ -33,12 +33,18 @@ name: Hints
 # That argument is about *this* job and does not generalise to every job. It
 # turned on the engine suite needing the same Qt install the shell suite had
 # already paid for, which made a step free. JAN-940's ten `node` gates need no
-# Qt at all, so a step here would have put them behind that install and this
-# job's 90-minute timeout to report a wrapped comment; they are
+# Qt at all: a step here would have made them wait on the apt install, the Qt
+# install and the ccache restore -- 46 s of it warm, minutes cold -- and, worse,
+# inherit every way those can fail before a gate is reached. They are
 # `.github/workflows/gates.yml`, in their own job, and the ruleset edit was paid
-# once. **So `main` now requires two contexts, not one** -- `app/tests/tst_shell`
-# from here and `tools/run-app.sh gates` from there. Read a claim about "the
-# required check" below as "this one of the two".
+# once; that file's header carries the measurement. **So `main` now requires two
+# contexts, not one** -- `app/tests/tst_shell` from here and
+# `tools/run-app.sh gates` from there. Read a claim about "the required check"
+# below as "this one of the two".
+#
+# `timeout-minutes: 90` below is a ceiling and has never been near the runtime:
+# this job measured 2 m 11 s end to end on 22 December with the Qt and compiler
+# caches warm. Do not quote the 90 as what this job costs.
 #
 # What holds that gate is a repository **ruleset**, not classic branch
 # protection, since JAN-863 swapped the two on 20 December 2026. Measured that
