@@ -611,6 +611,7 @@ private slots:
     void aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine();
     void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
     void theSplitterResizesTheDockOnlyWithinItsClamp();
+    void everyDocumentTabIsOnTheStripBecauseTheLabelsComeOffFirst();
     void aTabsOwnMenuMovesItToAnotherGroupAndResetPutsItBack();
     void aTabDraggedToAnotherStripJoinsItThere();
     void aTabDraggedOutOfTheDockFloatsAndEscapeCancelsTheDrag();
@@ -16653,6 +16654,82 @@ void ShellTest::theSplitterResizesTheDockOnlyWithinItsClamp()
     QTest::mouseRelease(handle, Qt::LeftButton, {}, grab + QPoint(600, 0));
     qApp->processEvents();
     QTRY_COMPARE(dock->width(), tk("region-dock-min"));
+}
+
+// §10.2's overflow has a stage before the arrows: *"When tabs do not fit,
+// labels drop first (icon-only), then the strip gains `‹ ›` scroll chevrons."*
+// Nothing implemented it, so a plain QTabBar did what a plain QTabBar does —
+// elided each label to a few characters and scrolled the rest off the end.
+// Group 3 is where that is paid for: seven tabs, the last of them How-To,
+// which 22 of the DrawPlus corpus's 94 videos end by pointing at. Measured on
+// the installed build at Jan's own 272px dock as `Layers | Pages | A…  ‹ ›`,
+// and still short of How-To at 520 (JAN-942). Seven *icons* fit at 260, the
+// narrowest the dock goes, so the strip has the room — it was spending it on
+// five characters and an ellipsis.
+void ShellTest::everyDocumentTabIsOnTheStripBecauseTheLabelsComeOffFirst()
+{
+    m_w->applyWorkspace(QStringLiteral("Default")); // §10.1's 272px dock
+    StudioDock *dock = m_w->studio();
+    const int group = dock->groupOf(QStringLiteral("How-To"));
+    QCOMPARE(group, 2);
+    QTabBar *tabs = dockTabs(dock, group);
+    QVERIFY(tabs);
+    QCOMPARE(tabLabels(dock, group), UiSpec::dockGroups().at(2).tabs);
+
+    // The premise, asserted rather than assumed: seven labels do not fit in
+    // this dock. If they ever do, this case is measuring nothing and should be
+    // told so here rather than passing on by.
+    QTRY_VERIFY2(!dock->groupTabLabelsVisible(group),
+                 "group 3's seven labels fit in a 272px dock, so nothing here is provoked");
+
+    // The fault itself: the last tab was past the right-hand end of the strip,
+    // and the only ways to it were the ‹ › arrows and View ▸ Studio ▸ How-To.
+    for (int i = 0; i < tabs->count(); ++i) {
+        const QRect tab = tabs->tabRect(i);
+        QVERIFY2(tab.left() >= 0 && tab.right() <= tabs->width(),
+                 qPrintable(QStringLiteral("\"%1\" is at %2..%3 in a %4px strip, so it is off "
+                                           "the end of it")
+                                    .arg(tabs->tabText(i))
+                                    .arg(tab.left())
+                                    .arg(tab.right())
+                                    .arg(tabs->width())));
+        // And the label is the only thing that came off. The text is still the
+        // panel's name — the dock, the drag and this suite all read it — and
+        // the hint is what says which icon is which while it is not drawn.
+        QCOMPARE(tabs->tabToolTip(i), tabs->tabText(i));
+    }
+    QCOMPARE(tabs->tabText(tabs->count() - 1), QStringLiteral("How-To"));
+
+    // And it is not a one-way door. Take tabs out of the group and the labels
+    // come back, because the fit is re-asked whenever the strip changes — one
+    // at a time, because exactly how many fit is a font metric and not a
+    // number this case should be asserting.
+    QStringList closed;
+    for (const QString &name : {QStringLiteral("Pressure"), QStringLiteral("Transform"),
+                                QStringLiteral("Align"), QStringLiteral("Arrange"),
+                                QStringLiteral("Pages")}) {
+        if (dock->groupTabLabelsVisible(group))
+            break;
+        dock->closePanel(name);
+        closed << name;
+        qApp->processEvents();
+    }
+    QVERIFY2(dock->groupTabLabelsVisible(group),
+             qPrintable(QStringLiteral("the labels never came back: %1 closed and the strip is "
+                                       "still icon-only with %2 tab(s) on it")
+                                .arg(closed.join(QStringLiteral(", ")))
+                                .arg(tabs->count())));
+    QVERIFY(tabLabels(dock, group).contains(QStringLiteral("How-To")));
+    // A hint that repeats the label under the pointer is the complaint, not
+    // the fix, so it goes away with the state that needed it.
+    for (int i = 0; i < tabs->count(); ++i)
+        QCOMPARE(tabs->tabToolTip(i), QString());
+
+    // Put the group back, and the strip goes back with it.
+    m_w->applyWorkspace(QStringLiteral("Default"));
+    qApp->processEvents();
+    QCOMPARE(tabLabels(dock, group), UiSpec::dockGroups().at(2).tabs);
+    QTRY_VERIFY(!dock->groupTabLabelsVisible(group));
 }
 
 // §10.2's right-click menu on a tab: Float, Close, Move to Group ▸, Reset

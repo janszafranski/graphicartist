@@ -224,6 +224,11 @@ public:
      *  children in the order they were added to it. */
     QWidget *groupWidget(int group) const;
     QTabBar *groupTabBar(int group) const;
+    /** Whether that group's strip is showing its labels, or is in §10.2's
+     *  icon-only state because they stopped fitting. The tab *text* is the
+     *  panel's name in either state — what the strip paints is the difference
+     *  — so this is the only way to ask which one is on screen (JAN-942). */
+    bool groupTabLabelsVisible(int group) const;
     /** The group's shrink/expand chevron. It is on the tab strip and not in the
      *  panel header, because the header is what a collapse hides — a button
      *  that disappears at the moment it would read "expand" is not a toggle
@@ -273,6 +278,10 @@ private:
     /** Rebuild a group's tab strip from the panels currently docked in it,
      *  keeping @a raise up if it is one of them. */
     void refreshTabs(int group, const QString &raise = QString());
+    /** §10.2's overflow decision for one group: the labels are on while every
+     *  label fits in the strip, and come off as a set when they stop fitting.
+     *  Re-asked whenever the strip changes width or changes tabs. */
+    void fitStrip(int group);
     /** Give the group holding @a panel enough height to show it, taking the
      *  space from the roomiest other group. */
     void growGroupFor(const QString &panel);
@@ -351,6 +360,7 @@ private:
 
     QVector<int> m_defaultHeights;
     bool m_sized = false;
+    bool m_fitting = false; // fitStrip() is rebuilding a strip through refreshTabs()
     bool m_collapsed = false;
     int m_openWidth = 0;
 };
