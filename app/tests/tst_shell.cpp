@@ -4707,6 +4707,17 @@ void ShellTest::helpTutorialsRaisesTheHowToTab()
     QCOMPARE(studio->currentPanel(group), howTo);
     QVERIFY2(m_w->hintText().contains(QStringLiteral("How-To")), qPrintable(m_w->hintText()));
 
+    // And from closed, which is the state GRAPHIC-2 was about. JAN-980 had to
+    // drop this half because the banding census then failed; JAN-985 measured
+    // that close → re-dock leaves the panel pixel-identical to a plain raise,
+    // and the failure was the census sampling a control rather than the body.
+    studio->closePanel(howTo);
+    QCOMPARE(studio->panelState(howTo), StudioDock::State::Closed);
+    a->trigger();
+    qApp->processEvents();
+    QCOMPARE(studio->panelState(howTo), StudioDock::State::Tabbed);
+    QCOMPARE(studio->currentPanel(group), howTo);
+
     if (!wasShowing.isEmpty())
         studio->showPanel(wasShowing);
 }
@@ -16680,15 +16691,23 @@ void ShellTest::eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes()
             const int midY = img.height() / 2;
             // Each of the four sides against what it encloses. `inside` is the
             // panel body, which is the surface the edge has to be told from —
-            // sampled in the middle of the body itself, not of the group: a
-            // group the cases before this one left near its floor has its tab
-            // strip and header across its own midpoint (JAN-983 measured 102px,
-            // midpoint on the strip, once the chevron case that used to reset
-            // it went).
+            // sampled in the body itself, not in the group: a group the cases
+            // before this one left near its floor has its tab strip and header
+            // across its own midpoint (JAN-983 measured 102px, midpoint on the
+            // strip, once the chevron case that used to reset it went).
+            //
+            // And in the body's left margin, not at its midpoint: the midpoint
+            // lands on whatever control is there at the height the cases before
+            // left the group, and a control is not the surface. JAN-985 grabbed
+            // Layers at 393px with the midpoint on the Object tree's header row,
+            // which is chrome by design — the band was plainly there against the
+            // white body, and the case failed. The margin is `sp-3` of body and
+            // nothing else at any height.
             auto *body = wrap->findChild<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly);
             QVERIFY(body && body->isVisible());
-            const QPoint bodyMid = body->mapTo(wrap, body->rect().center());
-            const QColor inside = img.pixelColor(bodyMid.x(), bodyMid.y());
+            const QPoint bodyEdge =
+                    body->mapTo(wrap, QPoint(tk("sp-3") / 2, body->height() / 2));
+            const QColor inside = img.pixelColor(bodyEdge.x(), bodyEdge.y());
             const struct
             {
                 const char *side;
