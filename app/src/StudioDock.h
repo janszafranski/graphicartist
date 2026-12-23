@@ -229,11 +229,6 @@ public:
      *  panel's name in either state — what the strip paints is the difference
      *  — so this is the only way to ask which one is on screen (JAN-942). */
     bool groupTabLabelsVisible(int group) const;
-    /** The group's shrink/expand chevron. It is on the tab strip and not in the
-     *  panel header, because the header is what a collapse hides — a button
-     *  that disappears at the moment it would read "expand" is not a toggle
-     *  (JAN-270). */
-    QToolButton *groupCollapseButton(int group) const;
 
     /** The whole dock, down to §11.3's 26px rail and back. */
     void setCollapsed(bool on);
