@@ -53,6 +53,18 @@ void setDesktopPalette(const QPalette &palette);
 void clearDesktopPalette();
 QPalette desktopPalette();
 
+/** The desktop's accent for the polarity it is *not* wearing: Material You's
+ *  `inversePrimary`, and the ink that reads on it. `SuiteTheme::applyScheme`
+ *  sets it from the scheme file; invalid (the default) when there is none.
+ *
+ *  Under an explicit Light or Dark the accent tokens — every §3.9 token read
+ *  off Highlight or HighlightedText — are still the desktop's (JAN-982,
+ *  Sites-1: "the light highlight is not the system colour"). The surfaces stay
+ *  baked. When the desktop is already the polarity picked its own Highlight is
+ *  used; when it is the other one this is, and with neither the baked accent
+ *  stays. */
+void setOppositeAccent(const QColor &fill, const QColor &ink);
+
 /** The colour tokens Desktop takes from the palette, in the order
  *  docs/DESIGN-TOKENS.md §3.9 lists them. Everything else keeps the baked
  *  value, which §3.10 says is deliberate for each one. */

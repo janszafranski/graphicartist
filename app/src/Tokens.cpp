@@ -345,11 +345,43 @@ const QHash<QString, QColor> &desktopColours()
     return cache;
 }
 
+QColor g_oppositeFill;
+QColor g_oppositeInk;
+
+/** Under an explicit Light or Dark, the desktop's accent for that polarity —
+ *  see `Tokens::setOppositeAccent`. False for every token that is not read off
+ *  the accent, and when there is no accent of the right polarity to take. */
+bool chosenAccent(const QString &name, QColor *out)
+{
+    static const QHash<QString, const DesktopColour *> accents = [] {
+        QHash<QString, const DesktopColour *> out;
+        for (const DesktopColour &d : kDesktop) {
+            if (qstrcmp(d.role, "Highlight") == 0 || qstrcmp(d.role, "HighlightedText") == 0)
+                out.insert(QLatin1String(d.token), &d);
+        }
+        return out;
+    }();
+    const DesktopColour *entry = accents.value(name);
+    if (!entry)
+        return false;
+
+    const bool dark = g_theme == Tokens::Theme::Dark;
+    QPalette p = Tokens::desktopPalette();
+    if (Tokens::desktopIsDark() != dark) {
+        if (!g_oppositeFill.isValid() || !g_oppositeInk.isValid())
+            return false;
+        p.setColor(QPalette::Highlight, g_oppositeFill);
+        p.setColor(QPalette::HighlightedText, g_oppositeInk);
+    }
+    *out = entry->resolve(p, dark);
+    return true;
+}
+
 /** The desktop's colour for @a name, if it has one and we are following it. */
 bool desktopColour(const QString &name, QColor *out)
 {
     if (g_theme != Tokens::Theme::Desktop)
-        return false;
+        return chosenAccent(name, out);
     const QHash<QString, QColor> &colours = desktopColours();
     const auto it = colours.constFind(name);
     if (it == colours.cend())
@@ -525,6 +557,12 @@ Theme themeFromName(const QString &name, bool *unknown)
     if (unknown)
         *unknown = !name.isEmpty() && name.compare(QLatin1String("desktop"), Qt::CaseInsensitive) != 0;
     return Theme::Desktop;
+}
+
+void setOppositeAccent(const QColor &fill, const QColor &ink)
+{
+    g_oppositeFill = fill;
+    g_oppositeInk = ink;
 }
 
 void setDesktopPalette(const QPalette &palette)
