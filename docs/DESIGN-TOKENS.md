@@ -132,23 +132,24 @@ plausible:
 - **Rounding region-metric style, to the nearest even integer**, is the same
   mistake with a smaller step.
 
-What would work, at a cost worth deciding rather than assuming: rounding the
-raster down to a multiple of **8** (16 / 24 / 24 / 32 / 40, all with at most
-one soft edge and two of them with none), which makes the glyph up to 6px
-smaller than its box at 150% and shrinks the 100% icon back to 16px; or
-re-authoring the set on a grid that matches the box, which is one change to
-`tools/build-icons.mjs` (`docs/ICONS.md` §1) and puts 100% and 200% back on the
-grid while leaving the three intermediate scales where they already are. Both
-change how the chrome looks, so neither is taken here. `Icons::pixmap`
-rasterises at the size it is asked for, the box is `px("icon")`, and
-`aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt` in `tst_engine` holds the
-measurement so the multiple-of-4 idea cannot come back as a silent no-op.
+What would work, at a cost worth deciding rather than assuming: drawing the art
+at a whole multiple of 16 inside the box, which shrinks the 100% glyph back to
+16px; or re-authoring the set on a grid that matches the box, which is one
+change to `tools/build-icons.mjs` (`docs/ICONS.md` §1).
 
-Jan's answer on JAN-500 was to **leave it**: nothing here is a regression from
-what is on his machine today, and re-authoring 268 glyphs is a second visual
-change that wants his eyes on a contact sheet rather than a landing alongside a
-chrome pass. So the numbers above are the state of the thing, not a to-do; the
-re-grid is carried as its own card.
+Jan's answer on JAN-500 was to **leave it**. On JAN-991 (23 Dec 2026) he asked
+for the opposite in so many words — PAGEdesigner's left icon bar, which uses
+this same loader and the same 16px grid at the same 20px box, was *"too dark...
+like they are 'bold'. They should be clearer"*. So `Icons::pixmap` now draws
+the art at the **largest whole multiple of 16 device pixels that fits the box,
+centred**: 16 inside 20 at 100%, 16 inside 24 and 30, 32 inside 35 and 40. The
+box, the button and every region metric are unchanged; only the glyph inside
+is smaller at the scales between grid multiples, and every 1px line is one
+solid pixel again. A box smaller than 16 still stretches. Re-authoring on a
+20px grid remains the way to get a larger glyph that is also crisp.
+`aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt` in `tst_engine` keeps the
+arithmetic measured through the bare renderer and holds `Icons::pixmap` to the
+grid's crispness at every box above 16.
 
 ---
 

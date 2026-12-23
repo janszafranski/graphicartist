@@ -16,6 +16,9 @@
 
 namespace {
 
+/** The side of the grid every icon in the set is drawn on. */
+constexpr int kIconGrid = 16;
+
 QHash<QString, QPixmap> g_cache;
 QSet<QString> g_missing;
 /** Bumped whenever the cache is dropped, so an icon can tell its pixmaps are
@@ -117,11 +120,21 @@ QPixmap pixmap(const QString &id, int size, Tone tone)
     }
 
     // Render at device resolution so a 16px icon stays crisp at 150% and 200%.
-    QImage img(QSize(size, size) * dpr, QImage::Format_ARGB32_Premultiplied);
+    //
+    // And draw the art at a whole multiple of its 16px grid, centred in the
+    // box. Every stroke is 1 unit on a half-unit, which covers exactly one
+    // device pixel at 16 and two at 32. `--icon` is 20, and at 20/16 = 1.25
+    // each line landed across two pixel columns as a 1.25px grey smear — the
+    // set read as bold, the tool column most of all (JAN-991). A box smaller
+    // than one grid keeps the old scaling.
+    const int device = qRound(size * dpr);
+    const int art = device >= kIconGrid ? device / kIconGrid * kIconGrid : device;
+    const int inset = (device - art) / 2;
+    QImage img(device, device, QImage::Format_ARGB32_Premultiplied);
     img.fill(Qt::transparent);
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
-    renderer.render(&p, QRectF(0, 0, size * dpr, size * dpr));
+    renderer.render(&p, QRectF(inset, inset, art, art));
     p.end();
 
     QPixmap pm = QPixmap::fromImage(img);
