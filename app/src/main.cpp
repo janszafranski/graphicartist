@@ -455,6 +455,12 @@ int main(int argc, char **argv)
 
     MainWindow window;
     window.resize(parseSize(parser.value(sizeOpt), QSize(1440, 900)));
+    // The size and place the last run was closed at (JAN-981), unless a size
+    // was asked for, or the run is a screenshot or a measurement, whose output
+    // must not depend on how this machine's window was last left.
+    if (!parser.isSet(sizeOpt) && !parser.isSet(shotOpt) && !parser.isSet(measureOpt)
+        && !parser.isSet(reportOpt))
+        window.restoreWindowGeometry();
 
     if (parser.isSet(toolOpt) && !window.selectTool(parser.value(toolOpt))) {
         err() << QStringLiteral("unknown tool \"%1\"; try --list-tools\n")
