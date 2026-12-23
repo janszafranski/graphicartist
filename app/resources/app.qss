@@ -240,6 +240,15 @@ QToolButton#splitButton::menu-indicator {
   width: 0px;
 }
 
+/* A flyout slot's members, a row of icon buttons the column's own size that
+   opens on hover beside the slot (JAN-996). On the column's own surface and
+   with no edge, so it reads as more of the column rather than as a menu: the
+   tone step against the drawing is the edge, as it is for the column. */
+ToolFlyout {
+  background: %{surface-chrome};
+  border: 0;
+}
+
 /* A `split` is one button now (JAN-979): the same wedge, the same no-arrow. */
 
 QToolButton#slideArrow {

@@ -31,6 +31,7 @@
 #include "Templates.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "ToolFlyout.h"
 #include "Version.h"
 #include "DocWidgets.h"
 #include "doc/Anim.h"
@@ -2182,45 +2183,50 @@ QWidget *MainWindow::buildToolColumn()
         m_toolButtons.insert(slot.id, b);
         b->setProperty("currentTool", current);
 
-        if (slot.flyout) {
-            auto *menu = new QMenu(b);
-            Controls::showHintsOnHover(menu);
-            for (const UiSpec::ToolMember &m : slot.members) {
-                QAction *a = menu->addAction(m.label);
-                // A flyout member is a tool, and the toolbox button it hides
-                // under is hinted off the same file — so this is the same
-                // lookup, pathed under the slot so an ambiguous member label
-                // can be keyed separately.
-                Controls::hintMenuAction(
-                        a, QStringLiteral("%1 ▸ %2").arg(slot.label, m.label));
-                const QString memberIcon = Icons::firstExisting(
-                    {QStringLiteral("tool-%1").arg(m.id), QStringLiteral("shape-%1").arg(m.id)});
-                if (!memberIcon.isEmpty())
-                    a->setIcon(Icons::icon(memberIcon));
-                m_memberOwner.insert(m.id, slot.id);
-                const QString memberId = m.id;
-                const QString slotId = slot.id;
-                connect(a, &QAction::triggered, this, [this, slotId, memberId, memberIcon] {
-                    QToolButton *btn = m_toolButtons.value(slotId);
-                    btn->setProperty("currentTool", memberId);
-                    if (!memberIcon.isEmpty())
-                        btn->setIcon(Controls::withFlyoutMarker(Icons::icon(memberIcon), tk("icon")));
-                    selectTool(memberId);
-                });
-            }
-            b->setMenu(menu);
-            // One click anywhere on the slot opens its flyout (JAN-976). Jan,
-            // 22 Dec: *"the left side icons that have a flyout should open the
-            // flyout on click"*. §5.2's press-and-hold hid every member behind
-            // a gesture nobody finds. The slot's current tool is still a click
-            // away — it is in the flyout — and its key still picks it directly.
-            b->setPopupMode(QToolButton::InstantPopup);
-        }
 
         const QString slotId = slot.id;
         connect(b, &QToolButton::clicked, this, [this, slotId] {
             selectTool(m_toolButtons.value(slotId)->property("currentTool").toString());
         });
+
+        if (slot.flyout) {
+            // The flyout is a row of icons that opens on hover (JAN-996), and
+            // the slot is a plain button again whose click picks the tool it
+            // shows: Jan, 23 Dec, *"the submenus should flyout on hover over
+            // the icon, and not by clicking it. Also, the flyout should be a
+            // row of icons, not a menu list, with hint tips... that way all the
+            // flyout icons can be chosen, as well as the original one in the
+            // actual iconbar"*. That replaces JAN-976's one click opening a
+            // menu, which had replaced §5.2's press-and-hold. The tips are the
+            // members' own hints the menu carried, under the same
+            // "<slot> ▸ <member>" path, with the name first because an icon
+            // does not say it. PAGEdesigner's rail is the same (ToolFlyout).
+            QVector<ToolFlyout::Item> items;
+            for (const UiSpec::ToolMember &m : slot.members) {
+                const QString memberIcon = Icons::firstExisting(
+                    {QStringLiteral("tool-%1").arg(m.id), QStringLiteral("shape-%1").arg(m.id)});
+                items.append({m.id, m.label,
+                              memberIcon.isEmpty() ? QIcon() : Icons::icon(memberIcon),
+                              Controls::menuHint(QStringLiteral("%1 ▸ %2").arg(slot.label, m.label),
+                                                 m.label),
+                              QString(), true});
+                m_memberOwner.insert(m.id, slot.id);
+            }
+            auto *row = new ToolFlyout(slot.id, b, items, this);
+            row->setCurrent(current);
+            connect(row, &ToolFlyout::chosen, this, [this, slotId](const QString &memberId) {
+                QToolButton *btn = m_toolButtons.value(slotId);
+                btn->setProperty("currentTool", memberId);
+                const QString memberIcon = Icons::firstExisting(
+                    {QStringLiteral("tool-%1").arg(memberId),
+                     QStringLiteral("shape-%1").arg(memberId)});
+                if (!memberIcon.isEmpty())
+                    btn->setIcon(Controls::withFlyoutMarker(Icons::icon(memberIcon), tk("icon")));
+                selectTool(memberId);
+            });
+            connect(b, &QToolButton::clicked, row, &ToolFlyout::dismiss);
+            m_toolFlyouts.append(row);
+        }
 
         // The key is the map's, not the spec's: §5.1's column is the default
         // and lives in Shortcuts::defaults(), and this is created empty for
@@ -9892,6 +9898,8 @@ bool MainWindow::selectTool(const QString &toolId)
     m_tool = toolId;
     for (auto it = m_toolButtons.cbegin(); it != m_toolButtons.cend(); ++it)
         it.value()->setChecked(it.key() == owner);
+    for (ToolFlyout *row : std::as_const(m_toolFlyouts))
+        row->setCurrent(toolId);
 
     rebuildContextToolbar(spec ? spec->tool : toolId);
     if (m_canvas)

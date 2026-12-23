@@ -45,6 +45,7 @@
 #include "FxDialog.h"
 #include "IconLoader.h"
 #include "MainWindow.h"
+#include "ToolFlyout.h"
 #include "ModernStyle.h"
 #include "Panels.h"
 #include "Prefs.h"
@@ -384,7 +385,8 @@ private slots:
     void everyShortcutSelectsItsTool();
     void everyShortcutIsBoundWhereTheSpecSaysAndFires();
     void aRebindSurvivesARestartAndAConflictIsRefused();
-    void flyoutOpensOnOneClick();
+    void flyoutOpensOnHoverAsARowOfIconsWithTips();
+    void flyoutRowIsReachedByKeyboardAndByTouch();
     void noButtonWithAMenuHidesItBehindAHoldOrAnArrow();
     void flyoutMemberBecomesTheSlotsTool();
     void menusOpenAndMatchTheSpec();
@@ -1065,48 +1067,6 @@ void ShellTest::theChromeTextIsTheSpecsSizeAndNotTheDesktops()
     qApp->processEvents();
 }
 
-namespace {
-/** Click @a b, which opens its flyout (JAN-976), and pick @a pick out of it.
- *
- *  Before Qt 6.12 the click shows the flyout with QMenu's exec(), a nested
- *  loop that does not return until the flyout closes (JAN-495), so the pick
- *  and the close come from a timer that runs inside whichever loop is current.
- *  False if the flyout never opened. */
-bool clickOpensAndPick(QToolButton *b, QAction *pick)
-{
-    bool picked = false;
-    QTimer watch;
-    watch.setInterval(10);
-    QObject::connect(&watch, &QTimer::timeout, &watch, [&] {
-        if (!b->menu()->isVisible())
-            return;
-        picked = true;
-        watch.stop();
-        pick->trigger();
-        b->menu()->close();
-    });
-    watch.start();
-    QTest::mouseClick(b, Qt::LeftButton);
-    QTest::qWaitFor([&picked] { return picked; }, 5000);
-    watch.stop();
-    if (!picked) {
-        if (QWidget *popup = QApplication::activePopupWidget())
-            popup->close();
-    }
-    // Offscreen, the flyout's own window can take the focus *after* it has
-    // closed — its activation is queued behind the close — and every key the
-    // cases after this one press is a window shortcut. So ask again until the
-    // platform's focus window really is the main window.
-    QWidget *window = b->window();
-    QTest::qWaitFor([window] {
-        if (QGuiApplication::focusWindow() == window->windowHandle())
-            return true;
-        window->activateWindow();
-        return false;
-    }, 2000);
-    return picked;
-}
-} // namespace
 
 void ShellTest::everyToolIsReachableByClick()
 {
@@ -1122,15 +1082,10 @@ void ShellTest::everyToolIsReachableByClick()
                                 .arg(slot.id)
                                 .arg(regionNamed(m_w, QStringLiteral("toolColumn"))->height())));
 
-        if (b->menu()) {
-            // A flyout slot's click opens the flyout (JAN-976); picking from
-            // it is what selects.
-            QVERIFY2(clickOpensAndPick(b, b->menu()->actions().constFirst()),
-                     qPrintable(QStringLiteral("clicking \"%1\" did not open its flyout")
-                                    .arg(slot.id)));
-        } else {
-            QTest::mouseClick(b, Qt::LeftButton);
-        }
+        // A click picks the tool the slot shows, flyout or not: the flyout
+        // opens on hover since JAN-996, not on JAN-976's click.
+        QVERIFY2(!b->menu(), qPrintable(slot.id));
+        QTest::mouseClick(b, Qt::LeftButton);
         QVERIFY2(b->isChecked(),
                  qPrintable(QStringLiteral("clicking \"%1\" did not select it").arg(slot.id)));
 
@@ -1577,67 +1532,168 @@ void ShellTest::aRebindSurvivesARestartAndAConflictIsRefused()
     m_w->editor()->markSaved();
 }
 
-void ShellTest::flyoutOpensOnOneClick()
+namespace {
+
+void pointerEnters(QWidget *w)
 {
-    const UiSpec::ToolSlot *flyout = nullptr;
+    const QPointF at(w->width() / 2.0, w->height() / 2.0);
+    QEnterEvent e(at, at, w->mapToGlobal(at));
+    QCoreApplication::sendEvent(w, &e);
+}
+
+void pointerLeaves(QWidget *w)
+{
+    QEvent e(QEvent::Leave);
+    QCoreApplication::sendEvent(w, &e);
+}
+
+ToolFlyout *flyoutOf(MainWindow *w, const QString &slot)
+{
+    return w->findChild<ToolFlyout *>(QStringLiteral("flyout:%1").arg(slot));
+}
+
+const UiSpec::ToolSlot *firstRealFlyout()
+{
     for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
-        if (slot.flyout && slot.members.size() > 1) {
-            flyout = &slot;
-            break;
-        }
+        if (slot.flyout && slot.members.size() > 1)
+            return &slot;
     }
-    QVERIFY2(flyout, "the spec declares no flyout slots");
+    return nullptr;
+}
 
-    QToolButton *b = m_w->toolButton(flyout->id);
-    QMenu *menu = b->menu();
-    QVERIFY(menu);
-    QCOMPARE(menu->actions().size(), flyout->members.size());
-    QVERIFY(!menu->isVisible());
+} // namespace
 
-    // One click opens the flyout (JAN-976). Jan, 22 Dec: *"the left side icons
-    // that have a flyout should open the flyout on click"* — §5.2's press and
-    // hold hid every member behind a gesture nobody finds.
-    QCOMPARE(b->popupMode(), QToolButton::InstantPopup);
-    //
-    // The press shows the flyout with QMenu's exec() — a nested event loop
-    // that does not return until the flyout closes — before Qt 6.12, so a
-    // qWaitFor() written after the press never gets back out to evaluate its
-    // predicate (JAN-495: the suite looked like a crash eight cases in).
-    //
-    // So look for the flyout from a timer, which runs in whichever event loop
-    // is current — the nested one if there is one — and close it from there.
-    // That ends the nested loop, and is a plain close if there was none.
-    bool opened = false;
-    QElapsedTimer since;
-    QTimer watch;
-    watch.setInterval(10);
-    connect(&watch, &QTimer::timeout, &watch, [&] {
-        if (menu->isVisible()) {
-            opened = true;
-            shot(m_w, QStringLiteral("03-flyout-open-on-click"), menu);
-            menu->close();
-            watch.stop();
-            return;
+void ShellTest::flyoutOpensOnHoverAsARowOfIconsWithTips()
+{
+    // JAN-996. Jan, 23 Dec: *"the submenus should flyout on hover over the
+    // icon, and not by clicking it. Also, the flyout should be a row of icons,
+    // not a menu list, with hint tips... that way all the flyout icons can be
+    // chosen, as well as the original one in the actual iconbar"*. Every
+    // flyout slot, so one added later as a menu fails here.
+    reset();
+    m_w->selectTool(QStringLiteral("pointer"));
+    int flyouts = 0;
+    for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
+        if (slot.isSeparator || !slot.flyout)
+            continue;
+        ++flyouts;
+        QToolButton *b = m_w->toolButton(slot.id);
+        ToolFlyout *row = flyoutOf(m_w, slot.id);
+        QVERIFY2(row, qPrintable(slot.id));
+        QVERIFY2(!b->menu(), qPrintable(slot.id));
+        QVERIFY2(!row->isVisible(), qPrintable(slot.id));
+
+        // Not at once — a pointer crossing the column is not asking — and
+        // then without a click.
+        pointerEnters(b);
+        QTest::qWait(ToolFlyout::kOpenDelayMs / 3);
+        QVERIFY2(!row->isVisible(), qPrintable(slot.id));
+        QTRY_VERIFY2_WITH_TIMEOUT(row->isVisible(), qPrintable(slot.id), 2000);
+
+        // A row of icons, one per member, the slot's own size, to the right
+        // of the slot and on its line, each with a tip that names it.
+        QVERIFY2(row->findChildren<QMenu *>().isEmpty(), qPrintable(slot.id));
+        QCOMPARE(row->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly).size(),
+                 slot.members.size());
+        QVERIFY2(row->x() >= b->mapTo(m_w, QPoint(b->width(), 0)).x() - 1, qPrintable(slot.id));
+        for (const UiSpec::ToolMember &m : slot.members) {
+            QToolButton *icon = row->itemButton(m.id);
+            QVERIFY2(icon, qPrintable(m.id));
+            QCOMPARE(icon->size(), b->size());
+            QCOMPARE(icon->toolButtonStyle(), Qt::ToolButtonIconOnly);
+            QVERIFY2(icon->toolTip().startsWith(m.label), qPrintable(icon->toolTip()));
+            if (slot.members.size() * b->width() < m_w->width() / 2)
+                QCOMPARE(icon->mapTo(m_w, QPoint()).y(), b->mapTo(m_w, QPoint()).y());
         }
-        // Still nothing after the deadline. If the press did enter a nested
-        // loop and what it put up is not the flyout being watched — a lazily
-        // rebuilt menu, say — then closing *that* popup is the only way back
-        // out, and without it this would hang again instead of failing. The
-        // deadline has to be enforced from in here, because the qWaitFor()
-        // below cannot enforce its own from outside a loop it never re-enters.
-        if (since.elapsed() < 5000)
-            return;
-        if (QWidget *popup = QApplication::activePopupWidget())
-            popup->close();
-        watch.stop();
-    });
-    since.start();
-    watch.start();
-    QTest::mousePress(b, Qt::LeftButton);
-    const bool held = QTest::qWaitFor([&opened] { return opened; }, 6000);
-    watch.stop();
-    QVERIFY2(held, "clicking a flyout slot did not open its flyout");
-    QTest::mouseRelease(b, Qt::LeftButton);
+        if (flyouts == 1 && !qEnvironmentVariableIsEmpty("GRAPHICARTIST_SHOT_DIR")) {
+            // The row with one member's hint tip up, the frame Jan asked for.
+            QToolButton *tipped = row->itemButton(slot.members.constFirst().id);
+            QToolTip::showText(tipped->mapToGlobal(QPoint(tipped->width() / 2,
+                                                          tipped->height() + 4)),
+                               tipped->toolTip(), tipped);
+            QWidget *tip = nullptr;
+            for (QWidget *top : QApplication::topLevelWidgets()) {
+                if (top->inherits("QTipLabel") && top->isVisible())
+                    tip = top;
+            }
+            shot(m_w, QStringLiteral("03-flyout-row-on-hover"), tip);
+            QToolTip::hideText();
+        }
+
+        // The pointer crosses the gap into the row: it stays open.
+        pointerLeaves(b);
+        QTest::qWait(ToolFlyout::kCloseGraceMs / 3);
+        pointerEnters(row);
+        QTest::qWait(ToolFlyout::kCloseGraceMs * 2);
+        QVERIFY2(row->isVisible(), qPrintable(slot.id));
+        // And out of both: it closes.
+        pointerLeaves(row);
+        QTRY_VERIFY2_WITH_TIMEOUT(!row->isVisible(), qPrintable(slot.id), 2000);
+    }
+    QVERIFY2(flyouts > 0, "the spec declares no flyout slots");
+
+    // A member picked from the row is the tool, is what the slot shows and
+    // what a click on the slot picks again (§5.3).
+    const UiSpec::ToolSlot *flyout = firstRealFlyout();
+    QVERIFY(flyout);
+    QToolButton *b = m_w->toolButton(flyout->id);
+    ToolFlyout *row = flyoutOf(m_w, flyout->id);
+    pointerEnters(b);
+    QTRY_VERIFY_WITH_TIMEOUT(row->isVisible(), 2000);
+    const QString second = flyout->members.at(1).id;
+    QTest::mouseClick(row->itemButton(second), Qt::LeftButton);
+    QCOMPARE(m_w->currentTool(), second);
+    QVERIFY(!row->isVisible());
+    QVERIFY(b->isChecked());
+    QVERIFY(row->itemButton(second)->isChecked());
+    m_w->selectTool(QStringLiteral("pointer"));
+    QVERIFY(!row->itemButton(second)->isChecked());
+    QTest::mouseClick(b, Qt::LeftButton);
+    QCOMPARE(m_w->currentTool(), second);
+    QVERIFY(b->isChecked());
+}
+
+void ShellTest::flyoutRowIsReachedByKeyboardAndByTouch()
+{
+    // Hover is the way in for a mouse, and only for a mouse.
+    reset();
+    m_w->selectTool(QStringLiteral("pointer"));
+    const UiSpec::ToolSlot *flyout = firstRealFlyout();
+    QVERIFY(flyout);
+    QToolButton *b = m_w->toolButton(flyout->id);
+    ToolFlyout *row = flyoutOf(m_w, flyout->id);
+
+    // Keyboard: Down on the focused slot opens the row with focus in it, the
+    // arrows walk it, Esc closes it and gives the slot its focus back.
+    b->setFocus();
+    QTest::keyClick(b, Qt::Key_Down);
+    QVERIFY(row->isVisible());
+    QWidget *first = QApplication::focusWidget();
+    QVERIFY(row->isAncestorOf(first));
+    QTest::keyClick(first, Qt::Key_Right);
+    QVERIFY(QApplication::focusWidget() != first);
+    QVERIFY(row->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QVERIFY(!row->isVisible());
+    QCOMPARE(QApplication::focusWidget(), b);
+
+    // Touch: a press on the corner mark opens the row and picks nothing.
+    const QPoint corner(b->width() - 3, b->height() - 3);
+    QTest::mousePress(b, Qt::LeftButton, {}, corner);
+    QTest::mouseRelease(b, Qt::LeftButton, {}, corner);
+    QVERIFY(row->isVisible());
+    QCOMPARE(m_w->currentTool(), QStringLiteral("pointer"));
+    QTest::keyClick(m_w, Qt::Key_Escape);
+    QVERIFY(!row->isVisible());
+
+    // Touch: so does a long press anywhere on the slot.
+    const QPoint middle = b->rect().center();
+    QTest::mousePress(b, Qt::LeftButton, {}, middle);
+    QTest::qWait(ToolFlyout::kLongPressMs + 100);
+    QVERIFY(row->isVisible());
+    QTest::mouseRelease(b, Qt::LeftButton, {}, middle);
+    QCOMPARE(m_w->currentTool(), QStringLiteral("pointer"));
+    row->dismiss();
 }
 
 namespace {
@@ -1731,7 +1787,7 @@ void ShellTest::noButtonWithAMenuHidesItBehindAHoldOrAnArrow()
 void ShellTest::flyoutMemberBecomesTheSlotsTool()
 {
     // Choosing a flyout member selects it and makes it what the slot's key
-    // picks (§5.3). A click on the slot opens the flyout now (JAN-976).
+    // picks (§5.3). The flyout is a row of icons on hover now (JAN-996).
     const UiSpec::ToolSlot *flyout = nullptr;
     for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
         if (slot.flyout && slot.members.size() > 1) {
@@ -1743,7 +1799,7 @@ void ShellTest::flyoutMemberBecomesTheSlotsTool()
 
     QToolButton *b = m_w->toolButton(flyout->id);
     const QString last = flyout->members.last().id;
-    b->menu()->actions().last()->trigger();
+    flyoutOf(m_w, flyout->id)->itemButton(last)->click();
     QCOMPARE(m_w->currentTool(), last);
     QCOMPARE(b->property("currentTool").toString(), last);
 
@@ -2647,7 +2703,8 @@ void ShellTest::everyMenuOffTheMenuBarSaysWhatItDoesAndQtWillShowIt()
         QStringLiteral("rulerMenu"),          // MainWindow.cpp — right-click a ruler
         QStringLiteral("splitItems"),         // Controls.cpp — a `split`'s choices
         QStringLiteral("splitMenu"),          // Controls.cpp — what a `split`'s click opens
-        QStringLiteral("toolButton"),         // MainWindow.cpp — the toolbox flyouts
+        // Not the toolbox flyouts since JAN-996: they are rows of icon buttons
+        // now, and flyoutOpensOnHoverAsARowOfIconsWithTips holds their tips.
     };
     QStringList reached(origins.cbegin(), origins.cend());
     reached.sort();

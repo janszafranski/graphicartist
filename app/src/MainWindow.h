@@ -965,6 +965,7 @@ private:
      *  then told the field it had not moved. */
     bool m_rowOwnsGeometry = true;
     QMap<QString, QToolButton *> m_toolButtons;
+    QList<class ToolFlyout *> m_toolFlyouts;
     QMap<QString, QWidget *> m_standardControls; // "Save" -> its button
     QMap<QString, QString> m_memberOwner; // flyout member id -> slot id
     QHash<QString, QAction *> m_actions;  // "File ▸ Save" -> the action
