@@ -78,6 +78,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QSvgRenderer>
 #include <QPrinter>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -17055,11 +17056,10 @@ void EngineTest::aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt()
     QVERIFY2(Tokens::load(&error), qPrintable(error));
     Tokens::setScale(1.0);
 
-    // The share of an icon's ink that comes out fully opaque. A 1px stroke on a
-    // pixel boundary is one solid pixel; the same stroke half a pixel over is
+    // The share of an image's ink that comes out fully opaque. A 1px stroke on
+    // a pixel boundary is one solid pixel; the same stroke half a pixel over is
     // two translucent ones, which is what "soft" means a pixel at a time.
-    const auto solidShare = [](const QString &id, int size) {
-        const QImage img = Icons::pixmap(id, size).toImage();
+    const auto solidShare = [](const QImage &img) {
         int ink = 0, solid = 0;
         for (int y = 0; y < img.height(); ++y) {
             for (int x = 0; x < img.width(); ++x) {
@@ -17081,10 +17081,28 @@ void EngineTest::aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt()
     const QString id = QStringLiteral("std-save");
     QVERIFY2(Icons::exists(id), "std-save is not in the set any more");
 
-    // 32 is 16 × 2 and its two neighbours are not multiples of 16 at all.
-    const double onGrid = solidShare(id, 32);
-    const double below = solidShare(id, 30);
-    const double above = solidShare(id, 35);
+    // The arithmetic itself, through the bare renderer stretched to fill the
+    // box: 32 is 16 × 2 and its two neighbours are not multiples of 16 at all.
+    // QSvgRenderer has no CSS custom properties, so the tones are made literal
+    // first, as `Icons::pixmap` does.
+    QFile file(QStringLiteral(":/assets/icons/%1.svg").arg(id));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QString svg = QString::fromUtf8(file.readAll());
+    svg.replace(QRegularExpression(QStringLiteral("var\\([^)]*\\)")), QStringLiteral("#000000"));
+    QSvgRenderer renderer(svg.toUtf8());
+    QVERIFY(renderer.isValid());
+    const auto stretched = [&](int size) {
+        QImage img(size, size, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        renderer.render(&p, QRectF(0, 0, size, size));
+        p.end();
+        return solidShare(img);
+    };
+    const double onGrid = stretched(32);
+    const double below = stretched(30);
+    const double above = stretched(35);
     QVERIFY2(onGrid > 80.0,
              qPrintable(QStringLiteral("a 32px raster is 16×2 and should be almost all solid "
                                        "ink, but only %1% of it is")
@@ -17096,23 +17114,28 @@ void EngineTest::aStrokeOnTheIconGridIsOnlyCrispAtAWholeMultipleOfIt()
                                 .arg(below, 0, 'f', 1)
                                 .arg(above, 0, 'f', 1)));
 
-    // And the one that matters for the window as it ships: --icon was 16 before
-    // JAN-480 and is 20 now, so 100% — the default, and the scale Jan actually
-    // runs — moved *off* the grid rather than onto it. 20 is a multiple of 4,
-    // and that is exactly why rounding to a multiple of 4 cannot be the fix.
-    const double wholeGrid = solidShare(id, 16);
-    const double iconToday = solidShare(id, Tokens::px(QStringLiteral("icon")));
+    // And what the window ships. `--icon` is 20, which stretched is the softest
+    // raster in the range (JAN-480, JAN-500). JAN-991 — "the icons are too
+    // dark... like they are bold" — had `Icons::pixmap` draw the art at the
+    // largest whole multiple of 16 that fits the box instead, so every box
+    // above 16 is as crisp as the grid. A return to stretching fails here.
     QCOMPARE(Tokens::px(QStringLiteral("icon")), 20);
+    const double wholeGrid = solidShare(Icons::pixmap(id, 16).toImage());
     QVERIFY2(wholeGrid > 60.0,
              qPrintable(QStringLiteral("16px is the grid itself and should be solid, got %1%")
                                 .arg(wholeGrid, 0, 'f', 1)));
-    QVERIFY2(iconToday < wholeGrid / 2,
-             qPrintable(QStringLiteral("docs/DESIGN-TOKENS.md §2 records that the 20px raster "
-                                       "is softer than the 16px one it replaced; it now "
-                                       "measures %1% against %2%, so §2 needs rewriting "
-                                       "rather than this assertion relaxing")
-                                .arg(iconToday, 0, 'f', 1)
-                                .arg(wholeGrid, 0, 'f', 1)));
+    for (int size : {Tokens::px(QStringLiteral("icon")), 24, 30, 35, 40}) {
+        const QImage img = Icons::pixmap(id, size).toImage();
+        QCOMPARE(img.width(), size);
+        const double share = solidShare(img);
+        QVERIFY2(share >= wholeGrid - 5.0,
+                 qPrintable(QStringLiteral("a %1px icon is %2% solid against the grid's %3% — "
+                                           "it has been stretched off its grid again "
+                                           "(docs/DESIGN-TOKENS.md §2, JAN-991)")
+                                    .arg(size)
+                                    .arg(share, 0, 'f', 1)
+                                    .arg(wholeGrid, 0, 'f', 1)));
+    }
 }
 
 // `menubar-item-pad-v`, the one length in app.qss that is computed rather than
