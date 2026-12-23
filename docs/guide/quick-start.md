@@ -110,3 +110,14 @@ and master pages, the three animation modes, and printing.
 | `Ctrl+1` | Actual size |
 | `Ctrl+G` / `Ctrl+Shift+G` | Group / Ungroup |
 | `Ctrl+Shift+Q` | Convert to curves |
+
+## Every keyboard shortcut
+
+The whole keyboard, from the same list the User Guide's and the window's come
+from. **Help ▸ Keyboard Shortcuts…** changes any of them.
+
+@shortcuts
+
+In this guide's own window: `Esc` or `Ctrl+W` closes it, `Ctrl+P` prints it,
+`F11` fills the screen with it, `Ctrl+-` and `Ctrl++` make the text smaller and
+bigger, and `Ctrl+0` puts it back to 100%.

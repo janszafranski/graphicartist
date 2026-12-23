@@ -186,8 +186,18 @@ compiled help file; we ship two guides written for this application —
 (`app/src/Help.*`), because there is no web runtime to hand them to. Both items
 open something real, and so does `Keyboard Shortcuts…` — §3.1's dialog, which
 is the keyboard and therefore belongs in this row rather than under
-`Tools ▸ Options…`. `Tutorials` and `Release Notes` are still inert and say so
-in the hint bar.
+`Tools ▸ Options…`. `Tutorials` raises the Studio's How-To tab, which is where
+the tutorials are. `Release Notes` is still inert and says so in the hint bar.
+
+The guide window has Back, Contents, a zoom (−, the percentage, +), `Print…`,
+`Full Screen` and `Close`, and a key for each: `Esc` or `Ctrl+W` closes (`Esc`
+leaves full screen first), `Ctrl+P` prints, `F11` fills the screen, `Ctrl+-` /
+`Ctrl++` zoom and `Ctrl+0` goes back to 100%. They are the Python suite's guide
+window's keys (JAN-740), so a guide reads the same in every app.
+
+`About` names this application's page on the collection's site and the coffee
+page, and both links go through the same `xdg-open`-first opener as the menu
+item below; a link that does not open says so, with the address written out.
 
 **`Buy Me a Coffee ☕` is last, after `About`, behind its own separator**, which
 is where it sits in every other app in the collection — Jan asked for it here

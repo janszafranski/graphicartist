@@ -492,24 +492,18 @@ history.
 
 ## 16. Keyboard shortcuts
 
-| | |
-| --- | --- |
-| `Ctrl+N` `Ctrl+O` `Ctrl+S` `Ctrl+Shift+S` `Ctrl+W` | New, Open, Save, Save As, Close |
-| `Ctrl+P` `Ctrl+Q` | Print, Exit |
-| `Ctrl+Z` `Ctrl+Y` | Undo, Redo |
-| `Ctrl+X` `Ctrl+C` `Ctrl+V` | Cut, Copy, Paste |
-| `Ctrl+Shift+V` `Ctrl+Shift+E` | Paste in Place, Paste Format |
-| `Ctrl+A` `Ctrl+Shift+A` `Delete` | Select All, Deselect, Delete |
-| `Ctrl++` `Ctrl+-` `Ctrl+Shift+P` `Ctrl+1` | Zoom in, out, fit page, actual size |
-| `Ctrl+Shift+↑` `Ctrl+↑` `Ctrl+↓` `Ctrl+Shift+↓` | To front, forward, back, to back |
-| `Ctrl+G` `Ctrl+Shift+G` | Group, Ungroup |
-| `Ctrl+K` `Ctrl+Shift+K` | Combine, Split |
-| `Ctrl+Shift+Q` | Convert to Curves |
-| `Ctrl+Shift+F` | Filter Effects |
-| `Ctrl+Shift+I` | Insert Picture |
-| `Space` (held) | Pan with any tool |
+Every key the application starts with. **Help ▸ Keyboard Shortcuts…** shows the
+ones you have now and changes them; this table is the defaults, and it is
+generated from the same list the window binds from, so it cannot name a key
+that does nothing.
 
-The tool keys are in the table in section 3.
+@shortcuts
+
+`Space`, held, pans with any tool.
+
+In this guide's own window: `Esc` or `Ctrl+W` closes it, `Ctrl+P` prints it,
+`F11` fills the screen with it, `Ctrl+-` and `Ctrl++` make the text smaller and
+bigger, and `Ctrl+0` puts it back to 100%.
 
 ## 17. What is not built yet
 

@@ -22,6 +22,7 @@
  *   ---             horizontal rule
  *   **b** *i* `c`   inline bold, italic, code
  *   [text](url)     link
+ *   @shortcuts      the keyboard register, as a table — see shortcutTable()
  *
  * Anything else is a build error rather than something that renders oddly in
  * the one place nobody looks.
@@ -247,6 +248,39 @@ function page({ title, html, contents }) {
   );
 }
 
+/* ------------------------------------------------------------- shortcuts --- */
+
+/** `@shortcuts`, on a line of its own: every default key, read out of
+ *  `Shortcuts::defaults()` in app/src/Shortcuts.cpp — the register the window
+ *  binds from and `tools/check-shortcut-parity.mjs` holds to the spec. Both
+ *  guides use it, so the manual and the Quick Start list one keyboard and a key
+ *  that changes changes in both the next time this runs (JAN-980). The row
+ *  pattern is the parity check's, so the two cannot read the table
+ *  differently. */
+function shortcutTable() {
+  const text = readFileSync(resolve(ROOT, 'app/src/Shortcuts.cpp'), 'utf8');
+  const from = text.indexOf('const QVector<Binding> &table()');
+  if (from < 0) throw new Error('app/src/Shortcuts.cpp has no table() to read');
+  const region = text.slice(from, text.indexOf('\n}', from));
+  const ROW = /\b(menu|tool|window)\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*(?:,\s*QKeySequence::(\w+)\s*)?\)/g;
+  const arrows = { Up: '↑', Down: '↓', Left: '←', Right: '→' };
+  const keys = (k) => k.replace(/\b(Up|Down|Left|Right)\b/g, (m) => arrows[m]);
+  const rows = { menu: [], tool: [], window: [] };
+  for (const [, kind, name, key] of region.matchAll(ROW)) {
+    const what = kind === 'tool' ? `the **${name}** tool` : kind === 'window' ? name : `**${name}**`;
+    rows[kind].push(`| \`${keys(key)}\` | ${what} |`);
+  }
+  if (!rows.menu.length || !rows.tool.length)
+    throw new Error('app/src/Shortcuts.cpp: table() parsed to nothing');
+  return ['| Key | |', '| --- | --- |', ...rows.menu, ...rows.window, ...rows.tool];
+}
+
+const expand = (md) =>
+  md
+    .split('\n')
+    .flatMap((line) => (line.trim() === '@shortcuts' ? shortcutTable() : [line]))
+    .join('\n');
+
 /* ------------------------------------------------------------------ main --- */
 
 mkdirSync(OUT, { recursive: true });
@@ -258,9 +292,9 @@ if (!sources.length) {
 
 const written = [];
 for (const file of sources) {
-  const md = readFileSync(join(SRC, file), 'utf8');
   let out;
   try {
+    const md = expand(readFileSync(join(SRC, file), 'utf8'));
     out = page(convert(md, `docs/guide/${file}`));
   } catch (e) {
     console.error(`build-guide: ${e.message}`);
