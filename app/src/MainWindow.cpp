@@ -1738,6 +1738,16 @@ void MainWindow::applyLayout(const QJsonObject &layout)
     syncStudioMenu();
 }
 
+bool MainWindow::restoreWindowGeometry()
+{
+    if (m_workspaces.geometry.isEmpty())
+        return false;
+    if (restoreGeometry(m_workspaces.geometry))
+        return true;
+    m_workspaces.geometry.clear();
+    return false;
+}
+
 bool MainWindow::applyWorkspace(const QString &name)
 {
     const QJsonObject layout = Workspace::layoutFor(name, m_workspaces);
@@ -5555,6 +5565,9 @@ void MainWindow::closeEvent(QCloseEvent *e)
     // workspace it started from.
     m_workspaces.current = currentLayout();
     m_workspaces.currentName = m_workspaceName;
+    // And the window's own size and place, which the layout does not carry
+    // (JAN-981).
+    m_workspaces.geometry = saveGeometry();
     Workspace::save(m_workspaces, Workspace::path());
     e->accept();
 }

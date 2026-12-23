@@ -109,7 +109,8 @@ QString path()
 
 bool File::operator==(const File &o) const
 {
-    return current == o.current && currentName == o.currentName && saved == o.saved;
+    return current == o.current && currentName == o.currentName && geometry == o.geometry
+            && saved == o.saved;
 }
 
 File load(const QString &file)
@@ -121,6 +122,8 @@ File load(const QString &file)
     const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
     out.current = root.value(QStringLiteral("current")).toObject();
     out.currentName = root.value(QStringLiteral("currentName")).toString();
+    out.geometry =
+            QByteArray::fromBase64(root.value(QStringLiteral("geometry")).toString().toLatin1());
     const QJsonObject saved = root.value(QStringLiteral("saved")).toObject();
     for (auto it = saved.constBegin(); it != saved.constEnd(); ++it)
         out.saved.insert(it.key(), it.value().toObject());
@@ -134,6 +137,8 @@ bool save(const File &f, const QString &file)
     root.insert(QStringLiteral("schema"), 1);
     root.insert(QStringLiteral("current"), f.current);
     root.insert(QStringLiteral("currentName"), f.currentName);
+    if (!f.geometry.isEmpty())
+        root.insert(QStringLiteral("geometry"), QString::fromLatin1(f.geometry.toBase64()));
     QJsonObject saved;
     for (auto it = f.saved.cbegin(); it != f.saved.cend(); ++it)
         saved.insert(it.key(), it.value());

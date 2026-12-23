@@ -7,10 +7,12 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScreen>
 #include <QSpinBox>
 #include <QPainter>
 #include <QStackedWidget>
@@ -458,6 +460,12 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
 
     setSettings(initial);
     m_pages->setCurrentRow(0);
+
+    // Its own size, but never more than 0.8 of the screen it opens on
+    // (JAN-981, the Python app's JAN-758): the tallest page sets the height,
+    // and on a short or scaled screen that put OK and Cancel under the panel.
+    if (QScreen *screen = parent ? parent->screen() : QGuiApplication::primaryScreen())
+        resize(sizeHint().boundedTo(screen->availableGeometry().size() * 0.8));
 }
 
 QWidget *PrefsDialog::addPage(const QString &name)

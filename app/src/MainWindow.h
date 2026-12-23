@@ -331,6 +331,11 @@ public:
      *  user's own. False for a name that is neither. */
     bool applyWorkspace(const QString &name);
     QString workspaceName() const { return m_workspaceName; }
+    /** Put the window back the size and place it was closed at (JAN-981).
+     *  False, with the window untouched, when nothing is remembered or Qt
+     *  cannot read what is; an unreadable one is dropped, and the next close
+     *  writes a good one over it. */
+    bool restoreWindowGeometry();
     /** Save the chrome as it is now. An empty @a name asks for one through
      *  textChooser; a built-in's name becomes a copy (§11.5). Returns the name
      *  it was saved under, empty if the request was cancelled. */

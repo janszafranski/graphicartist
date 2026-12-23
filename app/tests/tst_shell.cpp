@@ -626,6 +626,8 @@ private slots:
     void threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft();
     void aWorkspaceRemembersTheWholeLayoutAndABuiltInResetsIt();
     void theWorkspaceFileRoundTripsAndABuiltInIsNeverOverwritten();
+    void theWindowComesBackTheSizeItWasClosedAt();
+    void theOptionsDialogFitsTheScreen();
 
     void aRightDragPansAndARightClickStillDoesWhatItDid();
     void aRightPressUnderTheThresholdIsStillAClick();
@@ -17335,6 +17337,61 @@ void ShellTest::theDrawingToolbarFloatsOffItsEdgeAndGoesBackToIt()
 // and left there is in the same place after a restart. Through the real launch
 // path — the layout written at exit, read back by a second window's
 // constructor — because that is where it has to work.
+void ShellTest::theOptionsDialogFitsTheScreen()
+{
+    // JAN-981: at its own size, never more than 0.8 of the screen.
+    PrefsDialog prefs(Prefs::current(), m_w);
+    const QSize room = m_w->screen()->availableGeometry().size();
+    qInfo() << "Options opens at" << prefs.size() << "hint" << prefs.sizeHint() << "minimum"
+            << prefs.minimumSizeHint() << "screen" << room;
+    QVERIFY(prefs.width() <= room.width() * 0.8 + 1);
+    QVERIFY(prefs.height() <= room.height() * 0.8 + 1);
+}
+
+void ShellTest::theWindowComesBackTheSizeItWasClosedAt()
+{
+    // JAN-981: closeEvent writes the window's geometry beside its layout, and
+    // the next window can be put back at that size.
+    const Workspace::File before = Workspace::load(Workspace::path());
+    QSize closedAt;
+    {
+        // Its minimum: a size the offscreen screen has room for, and not the
+        // 1440x900 default. restoreGeometry() shrinks a window bigger than
+        // the screen, which is right, and would make a bigger one a test of Qt.
+        MainWindow w;
+        w.resize(w.minimumSize());
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        closedAt = w.size();
+        QVERIFY(closedAt != QSize(1440, 900));
+        QVERIFY2(w.close(), "closing an untouched window was refused");
+    }
+    QVERIFY2(!Workspace::load(Workspace::path()).geometry.isEmpty(),
+             "closing wrote no window geometry");
+    {
+        MainWindow w;
+        w.resize(1440, 900);
+        QVERIFY(w.restoreWindowGeometry());
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QCOMPARE(w.size(), closedAt);
+    }
+
+    // A blob Qt cannot read leaves the window at its default size.
+    Workspace::File junk = Workspace::load(Workspace::path());
+    junk.geometry = QByteArrayLiteral("not a geometry");
+    QVERIFY(Workspace::save(junk, Workspace::path()));
+    {
+        MainWindow w;
+        w.resize(1440, 900);
+        QVERIFY(!w.restoreWindowGeometry());
+        QCOMPARE(w.size(), QSize(1440, 900));
+    }
+
+    QVERIFY(Workspace::save(before, Workspace::path()));
+    m_w->activateWindow();
+}
+
 void ShellTest::threeFloatsAndTheToolbarSurviveARestartWhereTheyWereLeft()
 {
     reset();

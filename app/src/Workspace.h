@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QString>
@@ -43,6 +44,10 @@ struct File
      *  restart; the layout is what is actually applied. */
     QJsonObject current;
     QString currentName;
+    /** The window's own size and place at the last close,
+     *  `QWidget::saveGeometry()` (JAN-981). Empty on a first run, and then
+     *  the window opens at its default size. */
+    QByteArray geometry;
     /** The user's own, by name. */
     QMap<QString, QJsonObject> saved;
 
