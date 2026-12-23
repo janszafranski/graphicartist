@@ -190,6 +190,7 @@ set(APP_SOURCES
     src/IconLoader.h src/IconLoader.cpp
     src/UiSpec.h src/UiSpec.cpp
     src/Controls.h src/Controls.cpp
+    src/ToolFlyout.h src/ToolFlyout.cpp
     src/ColourWidgets.h src/ColourWidgets.cpp
     src/DocWidgets.h src/DocWidgets.cpp
     src/AnimWidgets.h src/AnimWidgets.cpp
