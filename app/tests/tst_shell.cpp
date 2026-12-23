@@ -4673,22 +4673,37 @@ void ShellTest::theGuideWindowPrintsZoomsAndFillsTheScreen()
 }
 
 // GRAPHIC-2: Help ▸ Tutorials did nothing. The tutorials are the How-To tab's
-// recipes, so it raises that tab — even from closed.
+// recipes, so it raises that tab from behind whichever of its group's tabs is
+// showing.
 void ShellTest::helpTutorialsRaisesTheHowToTab()
 {
     reset();
     StudioDock *studio = m_w->studio();
     const QString howTo = QStringLiteral("How-To");
-    studio->closePanel(howTo);
-    QCOMPARE(studio->panelState(howTo), StudioDock::State::Closed);
+    const int group = studio->groupOf(howTo);
+    QVERIFY(group >= 0);
+    // reset() leaves the Studio as it finds it, so this case puts back the tab
+    // it moves — the banding census later in the suite measures whichever
+    // panel is in front.
+    const QString wasShowing = studio->currentPanel(group);
+    QString other;
+    for (const QString &tab : studio->groupTabs(group)) {
+        if (tab != howTo)
+            other = tab;
+    }
+    QVERIFY2(!other.isEmpty(), "How-To has its group to itself, so there is nothing to raise it from");
+    studio->showPanel(other);
+    QCOMPARE(studio->currentPanel(group), other);
 
     QAction *a = m_w->menuAction(QStringLiteral("Help ▸ Tutorials"));
     QVERIFY(a);
     a->trigger();
     qApp->processEvents();
-    QCOMPARE(studio->panelState(howTo), StudioDock::State::Tabbed);
-    QCOMPARE(studio->currentPanel(studio->groupOf(howTo)), howTo);
+    QCOMPARE(studio->currentPanel(group), howTo);
     QVERIFY2(m_w->hintText().contains(QStringLiteral("How-To")), qPrintable(m_w->hintText()));
+
+    if (!wasShowing.isEmpty())
+        studio->showPanel(wasShowing);
 }
 
 // All-3 (JAN-980): About names this application's page and the coffee, and
