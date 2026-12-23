@@ -145,6 +145,23 @@ QMenuBar::item {
   border-radius: %{radius}px;
 }
 
+/* View ▸ Appearance ▸'s toggle at the right-hand end of the bar (JAN-982). A
+ * corner widget is a child of the bar and not one of its items, so
+ * `QMenuBar::item` does not reach it: same ink, padding, hover and radius as an
+ * item, so it reads as part of the bar rather than a button stuck on it. */
+QMenuBar QToolButton#appearanceToggle {
+  background: transparent;
+  color: %{text};
+  border: none;
+  border-radius: %{radius}px;
+  padding: %{menubar-item-pad-v}px %{sp-4}px;
+}
+
+QMenuBar QToolButton#appearanceToggle:hover,
+QMenuBar QToolButton#appearanceToggle:pressed {
+  background: %{surface-active};
+}
+
 QMenu {
   background: %{surface-raised};
   border: %{hairline}px solid %{border};

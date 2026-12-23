@@ -999,6 +999,8 @@ private:
     /** The suite's colour-scheme mode, watched so that a Light or Dark picked
      *  in another "just a..." window reaches this one without a restart. */
     SuiteTheme::Follower *m_suiteTheme = nullptr;
+    /** The menu bar's Follow desktop / Light / Dark toggle (JAN-982). */
+    QToolButton *m_appearanceToggle = nullptr;
 
     /** The desktop's own scheme, watched so that a new wallpaper reaches this
      *  window in the colours the other seven read it in. */

@@ -3,7 +3,6 @@
 #include "IconLoader.h"
 #include "Tokens.h"
 
-#include <QAbstractButton>
 #include <QApplication>
 #include <QDialog>
 #include <QEvent>
@@ -163,10 +162,10 @@ class SchemeWatcher : public QWidget
 public:
     bool event(QEvent *e) override
     {
-        if (e->type() == QEvent::ApplicationPaletteChange
-            && Tokens::theme() == Tokens::Theme::Desktop) {
+        // Under any theme: a fixed Light or Dark still takes its accent from
+        // the desktop (JAN-982, `Tokens::setOppositeAccent`).
+        if (e->type() == QEvent::ApplicationPaletteChange)
             ModernStyle::reapply();
-        }
         return QWidget::event(e);
     }
 };
@@ -206,19 +205,9 @@ void ModernStyle::reapply()
         // asked directly.
         qApp->setStyleSheet(Tokens::styleSheet());
         for (QWidget *w : QApplication::allWidgets()) {
-            // A QIcon already on a button is a set of *rendered* pixmaps and
-            // clearing the cache does not touch it. Every glyph button carries
-            // the id it was built from (Controls::glyphButton keeps it so the
-            // suite can ask), so the toolbars can be re-rendered in the new
-            // tones here. A menu item's or a tab's icon cannot — it has no id
-            // on it — and comes back in the new tones when it is next built;
-            // docs/DESIGN-TOKENS.md §3.9 says so rather than leaving it to be
-            // discovered.
-            const QVariant iconId = w->property("iconId");
-            if (iconId.isValid()) {
-                if (auto *button = qobject_cast<QAbstractButton *>(w))
-                    button->setIcon(Icons::icon(iconId.toString()));
-            }
+            // Every icon Icons::icon handed out — on a tab, a header button, a
+            // menu item, a toolbar — re-renders itself in the new tones on its
+            // next paint (JAN-982), so a repaint is all it needs.
             w->update();
         }
     });

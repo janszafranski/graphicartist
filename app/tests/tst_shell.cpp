@@ -600,6 +600,7 @@ private slots:
     void aScrollBarIsALineUntilItIsPointedAt();
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
     void theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow();
+    void theMenuBarToggleCyclesTheAppearanceAndEveryIconFollows();
     void theIconBarsAreTheirOwnSurfaceAndNothingDarkerIsDrawnOnThem();
     void theWelcomeSurfaceIsAChildOfTheWindowAndOpensInItsMiddle();
     void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
@@ -14915,7 +14916,10 @@ void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
     // would be a second copy of the Light set living in the test.
     Tokens::setTheme(Tokens::Theme::Light);
     ModernStyle::reapply();
-    QTRY_VERIFY(qApp->styleSheet().contains(tone("surface-chrome").name()));
+    // The sheet the tokens give now, not one that merely contains the chrome
+    // colour: the Desktop sheet carries `#f2f4f6` too, so started from Desktop
+    // that wait passed before the re-apply had landed (JAN-982).
+    QTRY_COMPARE(qApp->styleSheet(), Tokens::styleSheet());
 
     const QString bakedLight = qApp->styleSheet();
     QVERIFY(!bakedLight.isEmpty());
@@ -14948,17 +14952,35 @@ void ShellTest::aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart()
     QTRY_VERIFY(qApp->styleSheet().contains(QStringLiteral("#123456")));
     QVERIFY(qApp->styleSheet().contains(QStringLiteral("#4b6723")));
 
-    // A fixed theme is fixed: someone who picked Light does not get the
-    // desktop's colours the next time the wallpaper changes.
+    // A fixed theme keeps its surfaces: someone who picked Light does not get
+    // the desktop's wallpaper the next time it changes. Only the accent is the
+    // desktop's (JAN-982, Sites-1) — and never the accent of the *other*
+    // polarity: this desktop is dark, so its Highlight is not painted on Light.
     Tokens::setTheme(Tokens::Theme::Light);
     ModernStyle::reapply();
-    QTRY_COMPARE(qApp->styleSheet(), bakedLight);
+    QTRY_COMPARE(tone("surface-chrome"), QColor(QStringLiteral("#f2f4f6")));
+    const QColor bakedSunken = tone("surface-sunken");
+    QVERIFY(bakedSunken != QColor(QStringLiteral("#123456")));
+    QVERIFY2(tone("accent") != QColor(QStringLiteral("#4b6723")),
+             "Light is painting a dark desktop's accent");
     QPalette later = next;
     later.setColor(QPalette::Window, QColor(QStringLiteral("#654321")));
     QApplication::setPalette(later);
     QTest::qWait(20);
-    QCOMPARE(qApp->styleSheet(), bakedLight);
     QCOMPARE(tone("surface-chrome"), QColor(QStringLiteral("#f2f4f6")));
+    QCOMPARE(tone("surface-sunken"), bakedSunken);
+    QTRY_VERIFY(!qApp->styleSheet().contains(QStringLiteral("#654321")));
+
+    // A light desktop under Light: the surfaces are still baked, and the
+    // accent is the desktop's own Highlight, in the sheet without a restart.
+    QPalette lightDesk = desktopWas;
+    lightDesk.setColor(QPalette::Window, QColor(QStringLiteral("#eeeeee")));
+    lightDesk.setColor(QPalette::Highlight, QColor(QStringLiteral("#8a2be2")));
+    QApplication::setPalette(lightDesk);
+    QCOMPARE(tone("accent").name(), QStringLiteral("#8a2be2"));
+    QCOMPARE(tone("surface-chrome"), QColor(QStringLiteral("#f2f4f6")));
+    QCOMPARE(tone("surface-sunken"), bakedSunken);
+    QTRY_VERIFY(qApp->styleSheet().contains(QStringLiteral("#8a2be2")));
 
     // And the scheme put back as well as the palette, which is the half that
     // was missing. This case walks the window through three schemes and used to
@@ -15152,6 +15174,160 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     QApplication::setPalette(desktopWas);
     m_w->applyPreferences(before);
     Tokens::setTheme(themeWas);
+    ModernStyle::reapply();
+    QTest::qWait(20);
+}
+
+// JAN-982. Three rows of the JAN-737 re-audit, one window:
+//  All-1 — the Follow desktop / Light / Dark toggle at the right of the menu
+//          bar, which PAGEdesigner and the Python suite have and this had not;
+//  All-6 — an icon already on a Studio tab or a panel header button kept the
+//          old theme's ink until it was next built ("changes next style");
+//  Sites-1 — an explicit Light painted the baked #2f6fd0 accent and not the
+//          desktop's own.
+namespace {
+QByteArray jansSchemeAsCaelestiaWritesIt();
+}
+
+void ShellTest::theMenuBarToggleCyclesTheAppearanceAndEveryIconFollows()
+{
+    reset();
+    const Prefs::Settings before = Prefs::current();
+    const QPalette desktopWas = QApplication::palette();
+    const QByteArray schemeFileWas = qgetenv("JUSTA_SCHEME_FILE");
+
+    // Jan's scheme with the role this case is about: Mocha's `inversePrimary`.
+    // Off a real file, not set on Tokens directly -- a theme switch writes the
+    // shared mode next door and the scheme follower re-reads this file, so a
+    // value that was only injected would be gone by the time it is measured.
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("scheme.json"));
+    qputenv("JUSTA_SCHEME_FILE", file.toUtf8());
+    const auto writeScheme = [&file](const QByteArray &json) {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(json);
+    };
+    QByteArray withInverse = jansSchemeAsCaelestiaWritesIt();
+    withInverse.replace(QByteArrayLiteral(R"("primary": "c2c1ff")"),
+                        QByteArrayLiteral(R"("primary": "c2c1ff", "inversePrimary": "595992")"));
+    QVERIFY(withInverse.contains("inversePrimary"));
+    writeScheme(withInverse);
+    QVERIFY(SuiteTheme::applyScheme());
+    QApplication::setPalette(catppuccinMocha());
+
+    auto *toggle = qobject_cast<QToolButton *>(m_w->menuBar()->cornerWidget(Qt::TopRightCorner));
+    QVERIFY2(toggle, "there is no appearance toggle at the right-hand end of the menu bar");
+    QCOMPARE(toggle->objectName(), QStringLiteral("appearanceToggle"));
+    QVERIFY(toggle->isVisible());
+    QVERIFY2(toggle->geometry().left() > m_w->menuBar()->width() / 2,
+             "the toggle is not at the right-hand end of the bar");
+
+    // Start from Dark, said out loud.
+    m_w->setTheme(QStringLiteral("dark"));
+    QTRY_VERIFY(qApp->styleSheet().contains(tone("surface-chrome").name()));
+    QVERIFY2(toggle->text().contains(QStringLiteral("Dark")), qPrintable(toggle->text()));
+
+    // Every chrome icon on the window now, with the ink it is wearing.
+    const int side = tk("icon");
+    const auto ink = [side](const QIcon &icon) {
+        QSet<QRgb> out;
+        const QImage img = icon.pixmap(QSize(side, side)).toImage().convertToFormat(
+                QImage::Format_ARGB32);
+        for (int y = 0; y < img.height(); ++y)
+            for (int x = 0; x < img.width(); ++x)
+                if (qAlpha(img.pixel(x, y)) == 255)
+                    out.insert(img.pixel(x, y));
+        return out;
+    };
+    const auto base = [] { return tone("icon-base").rgba(); };
+    struct Seen
+    {
+        QString where;
+        std::function<QIcon()> icon;
+    };
+    QList<Seen> seen;
+    const QRgb darkBase = base();
+    int tabs = 0;
+    int headers = 0;
+    for (QTabBar *bar : m_w->findChildren<QTabBar *>()) {
+        for (int i = 0; i < bar->count(); ++i) {
+            QPointer<QTabBar> b(bar);
+            const auto get = [b, i] { return b && i < b->count() ? b->tabIcon(i) : QIcon(); };
+            if (ink(get()).contains(darkBase)) {
+                ++tabs;
+                seen.append({QStringLiteral("tab \"%1\"").arg(bar->tabText(i)), get});
+            }
+        }
+    }
+    for (QToolButton *b : m_w->findChildren<QToolButton *>(QStringLiteral("panelHeaderButton"))) {
+        QPointer<QToolButton> p(b);
+        const auto get = [p] { return p ? p->icon() : QIcon(); };
+        if (ink(get()).contains(darkBase)) {
+            ++headers;
+            seen.append({QStringLiteral("header button \"%1\"").arg(b->toolTip()), get});
+        }
+    }
+    QVERIFY2(tabs > 0, "no Studio tab carries an icon in the dark ink");
+    QVERIFY2(headers > 0, "no panel header button carries an icon in the dark ink");
+
+    // One click: Dark → Follow desktop. Another: → Light.
+    toggle->click();
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Desktop);
+    QVERIFY2(toggle->text().contains(QStringLiteral("Follow desktop")), qPrintable(toggle->text()));
+    toggle->click();
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Light);
+    QVERIFY2(toggle->text().contains(QStringLiteral("Light")), qPrintable(toggle->text()));
+    QCOMPARE(Prefs::current().theme, QStringLiteral("light"));
+    QTRY_VERIFY(qApp->styleSheet().contains(tone("surface-chrome").name()));
+
+    const QRgb lightBase = base();
+    QVERIFY(lightBase != darkBase);
+    QStringList stale;
+    for (const Seen &one : seen) {
+        const QSet<QRgb> now = ink(one.icon());
+        if (now.contains(darkBase) || !now.contains(lightBase))
+            stale << one.where;
+    }
+    QVERIFY2(stale.isEmpty(),
+             qPrintable(QStringLiteral("%1 of %2 icons kept the dark ink after one switch: %3")
+                                .arg(stale.size())
+                                .arg(seen.size())
+                                .arg(stale.mid(0, 6).join(QStringLiteral(", ")))));
+
+    // Sites-1: Light over a dark desktop is the scheme's own light-polarity
+    // accent, not the baked one. The surfaces stay baked.
+    QCOMPARE(tone("accent").name(), QStringLiteral("#595992"));
+    QCOMPARE(tone("text-on-accent").name(), QStringLiteral("#e5e1e7"));
+    QCOMPARE(tone("surface-chrome").name(), QStringLiteral("#f2f4f6"));
+    // And Dark over it is the desktop's Highlight as it stands.
+    m_w->setTheme(QStringLiteral("dark"));
+    QCOMPARE(tone("accent").name(), QStringLiteral("#c2c1ff"));
+    // A scheme with no `inversePrimary`: Light keeps the baked accent.
+    writeScheme(jansSchemeAsCaelestiaWritesIt());
+    QVERIFY(SuiteTheme::applyScheme());
+    m_w->setTheme(QStringLiteral("light"));
+    QCOMPARE(tone("accent").name(), QStringLiteral("#2f6fd0"));
+
+    // The toggle follows the menu too, not only its own clicks.
+    for (QAction *a : m_w->findChildren<QAction *>()) {
+        if (a->text() == QStringLiteral("Dark") && a->isCheckable())
+            a->trigger();
+    }
+    QCOMPARE(Tokens::theme(), Tokens::Theme::Dark);
+    QVERIFY2(toggle->text().contains(QStringLiteral("Dark")), qPrintable(toggle->text()));
+
+    if (schemeFileWas.isNull())
+        qunsetenv("JUSTA_SCHEME_FILE");
+    else
+        qputenv("JUSTA_SCHEME_FILE", schemeFileWas);
+    SuiteTheme::applyScheme();
+    QApplication::setPalette(desktopWas);
+    m_w->applyPreferences(before);
+    m_w->setTheme(before.theme);
+    // Absorb the shared-mode write now, or the follower's settle timer lands
+    // it in the next case and flips that case's theme under it.
+    m_w->suiteTheme()->check();
     ModernStyle::reapply();
     QTest::qWait(20);
 }

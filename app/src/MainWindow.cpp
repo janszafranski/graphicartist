@@ -112,6 +112,7 @@
 
 #include <cmath>
 #include <functional>
+#include <iterator>
 
 using namespace Doc;
 
@@ -1437,6 +1438,30 @@ void MainWindow::wireMenus()
         const QString pref = QString::fromLatin1(m.pref);
         connect(a, &QAction::triggered, this, [this, pref] { setTheme(pref); });
     }
+
+    // And the same three at the right-hand end of the menu bar, one click
+    // each way round: Follow desktop → Light → Dark → Follow desktop (JAN-982,
+    // All-1 — PAGEdesigner's `appearanceToggle` and the Python suite's). A
+    // glyph and the word, because nobody reads a half-disc as "following the
+    // desktop". It does not relabel itself on click: setTheme ends in
+    // syncAppearance, which is also where a scheme picked from the menu or in
+    // another "just a..." window relabels it, so the routes cannot drift.
+    m_appearanceToggle = new QToolButton(menuBar());
+    m_appearanceToggle->setObjectName(QStringLiteral("appearanceToggle"));
+    m_appearanceToggle->setAutoRaise(true);
+    m_appearanceToggle->setFocusPolicy(Qt::NoFocus);
+    m_appearanceToggle->setCursor(Qt::PointingHandCursor);
+    m_appearanceToggle->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    connect(m_appearanceToggle, &QToolButton::clicked, this, [this] {
+        const int count = int(std::size(kThemeModes));
+        for (int i = 0; i < count; ++i) {
+            if (kThemeModes[i].theme == Tokens::theme()) {
+                setTheme(QString::fromLatin1(kThemeModes[(i + 1) % count].pref));
+                return;
+            }
+        }
+    });
+    menuBar()->setCornerWidget(m_appearanceToggle, Qt::TopRightCorner);
     syncAppearance();
 
     // The discrete zoom steps.
@@ -4354,6 +4379,23 @@ void MainWindow::syncAppearance()
             continue;
         QSignalBlocker block(a);
         a->setChecked(m.theme == Tokens::theme());
+    }
+
+    if (!m_appearanceToggle)
+        return;
+    const int count = int(std::size(kThemeModes));
+    for (int i = 0; i < count; ++i) {
+        if (kThemeModes[i].theme != Tokens::theme())
+            continue;
+        const QString label = QString::fromLatin1(kThemeModes[i].label);
+        const QString next = QString::fromLatin1(kThemeModes[(i + 1) % count].label);
+        const char *glyph = kThemeModes[i].theme == Tokens::Theme::Light  ? "☀"
+                            : kThemeModes[i].theme == Tokens::Theme::Dark ? "☾"
+                                                                          : "◐";
+        m_appearanceToggle->setText(QStringLiteral("%1  %2").arg(QString::fromUtf8(glyph), label));
+        m_appearanceToggle->setToolTip(tr("Appearance — %1\nClick for %2.").arg(label, next));
+        m_appearanceToggle->setAccessibleName(tr("Appearance: %1").arg(label));
+        break;
     }
 }
 

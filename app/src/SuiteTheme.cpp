@@ -1,5 +1,7 @@
 #include "SuiteTheme.h"
 
+#include "Tokens.h"
+
 #include <QColor>
 #include <QDir>
 #include <QFile>
@@ -11,6 +13,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QTimer>
+
+#include <cmath>
 
 namespace SuiteTheme {
 
@@ -320,8 +324,50 @@ QPalette schemePalette(bool *found)
     return pal;
 }
 
+namespace {
+
+/** WCAG relative luminance, for picking the ink that reads on a fill. */
+double luminance(const QColor &c)
+{
+    const auto lin = [](double v) {
+        return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
+}
+
+double contrast(const QColor &a, const QColor &b)
+{
+    const double la = luminance(a);
+    const double lb = luminance(b);
+    return (qMax(la, lb) + 0.05) / (qMin(la, lb) + 0.05);
+}
+
+/** The scheme's accent for the other polarity, for `Tokens::setOppositeAccent`
+ *  (JAN-982, Sites-1). Material You's `inversePrimary` *is* primary for the
+ *  opposite polarity; the ink on it is whichever of the scheme's two surface
+ *  extremes reads on it, by contrast ratio. Python's `theme_mirror_accent`
+ *  (JAN-743) is the twin. Both invalid when the scheme has no such role. */
+void stateOppositeAccent(const QHash<QString, QColor> &colours)
+{
+    const QColor fill = colours.value(QStringLiteral("inversePrimary"));
+    const QColor onSurface = colours.value(QStringLiteral("onSurface"),
+                                           colours.value(QStringLiteral("onBackground")));
+    const QColor surface = colours.value(QStringLiteral("surface"),
+                                         colours.value(QStringLiteral("background")));
+    if (!fill.isValid() || !onSurface.isValid() || !surface.isValid()) {
+        Tokens::setOppositeAccent({}, {});
+        return;
+    }
+    Tokens::setOppositeAccent(fill, contrast(fill, surface) > contrast(fill, onSurface)
+                                        ? surface
+                                        : onSurface);
+}
+
+} // namespace
+
 bool applyScheme()
 {
+    stateOppositeAccent(schemeColours());
     bool found = false;
     const QPalette pal = schemePalette(&found);
     if (!found || !qGuiApp)
@@ -428,8 +474,8 @@ void SchemeFollower::check()
     // the mode is — the palette is what Qt paints with where the stylesheet
     // does not reach, in every mode — and `--theme` pins which *scheme* the
     // chrome is in, not what the desktop is wearing. Under a fixed Light or
-    // Dark the tokens ignore the palette, so nothing visible in the chrome
-    // moves; ModernStyle only repaints when the theme is Desktop.
+    // Dark only the accent tokens read it (JAN-982), and ModernStyle repaints
+    // for that too.
     applyScheme();
 }
 
