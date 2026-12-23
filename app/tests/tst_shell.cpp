@@ -90,7 +90,9 @@
 #include <QTabletEvent>
 #include <QWheelEvent>
 #include <QHoverEvent>
+#include <QScopeGuard>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QSplitterHandle>
 #include <QTabBar>
 #include <QTableWidget>
@@ -614,7 +616,7 @@ private slots:
     void aPanelFloatsIntoItsOwnWindowAndComesBackWired();
     void aClosedPanelIsStillInTheViewMenuToBringBack();
     void aGroupCollapsesToItsTabStripAndAClickOpensIt();
-    void theSectionChevronShrinksAndExpandsFromTheSamePlace();
+    void aSectionHasNoChevronAndIsResizedByItsHandle();
     void eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes();
     void aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine();
     void theDockCollapsesToItsRailAndAPanelOpensOverTheCanvas();
@@ -16578,138 +16580,63 @@ void ShellTest::aGroupCollapsesToItsTabStripAndAClickOpensIt()
     QVERIFY(wasTall > 0);
 }
 
-// JAN-270, and the whole of Jan's complaint: the chevron that shrinks a section
-// used to live in the panel header, and collapsing a group hides that header —
-// so the one control that could have brought the section back deleted itself on
-// its own first click. It is on the tab strip now, which is the piece of a
-// collapsed group that stays on screen, and it reads `^` or `v` depending on
-// which way it goes.
-void ShellTest::theSectionChevronShrinksAndExpandsFromTheSamePlace()
+// JAN-983, Jan's PAGE-4 (18 Dec, on PAGEdesigner, done here for parity): the
+// '∧' that shrank a section is gone, and a section is made smaller by dragging
+// the handle between it and the next. JAN-270's chevron used to be on the tab
+// strip; nothing that folds the section away is on the strip or the header now.
+void ShellTest::aSectionHasNoChevronAndIsResizedByItsHandle()
 {
     m_w->applyWorkspace(QStringLiteral("Default"));
     StudioDock *dock = m_w->studio();
-    QWidget *wrap = dockGroupWidget(dock, 1);
-    QVERIFY(wrap);
-    QToolButton *chevron = dock->groupCollapseButton(1);
-    QVERIFY2(chevron, "a dock section with no chevron has no visible way to shrink");
+    QWidget *upper = dockGroupWidget(dock, 0);
+    QWidget *lower = dockGroupWidget(dock, 1);
+    QVERIFY(upper && lower);
+    for (int i = 0; i < 3; ++i) {
+        QWidget *wrap = dockGroupWidget(dock, i);
+        if (!wrap)
+            continue;
+        QVERIFY2(!wrap->findChild<QToolButton *>(QStringLiteral("groupChevron")),
+                 "a section still has the collapse chevron");
+        QVERIFY2(!panelHeaderButton(dock, i, QStringLiteral("Collapse")),
+                 "a one-way Collapse button is in the panel header");
+    }
+    QVERIFY(!dock->isGroupCollapsed(0));
     QVERIFY(!dock->isGroupCollapsed(1));
-    QVERIFY2(!panelHeaderButton(dock, 1, QStringLiteral("Collapse")),
-             "the one-way Collapse button is still in the panel header (JAN-270)");
 
-    // Where it sits on its own section: the right-hand end of the tab strip,
-    // in both states. The section itself moves up the column when a shrunk
-    // neighbour hands its height back, so the window is the wrong frame of
-    // reference; the strip is the one the eye uses.
-    const QRect was(chevron->mapTo(wrap, QPoint(0, 0)), chevron->size());
-    const QString openTip = chevron->toolTip();
-    const QImage openIcon = chevron->icon().pixmap(tk("icon-sm"), tk("icon-sm")).toImage();
-    QVERIFY(!openTip.isEmpty());
+    auto *splitter = qobject_cast<QSplitter *>(upper->parentWidget());
+    QVERIFY2(splitter, "the Studio groups are not in one splitter");
+    const int at = splitter->indexOf(lower);
+    QVERIFY(at > 0);
+    QSplitterHandle *handle = splitter->handle(at);
+    QVERIFY(handle && handle->isVisible());
 
-    QTest::mouseClick(chevron, Qt::LeftButton);
+    const int upperBefore = upper->height();
+    const int lowerBefore = lower->height();
+    // Put back as found: the cases after this one sample the middle of each
+    // group, and a section left 60px shorter puts its tab strip there.
+    const QList<int> sizesBefore = splitter->sizes();
+    const auto restore = qScopeGuard([splitter, sizesBefore] {
+        splitter->setSizes(sizesBefore);
+        qApp->processEvents();
+    });
+    const int pull = qMin(60, (lowerBefore - StudioDock::collapsedGroupHeight()) / 3);
+    QVERIFY(pull > 10);
+    const QPoint grip = handle->rect().center();
+    QTest::mousePress(handle, Qt::LeftButton, Qt::NoModifier, grip);
+    for (int step = 1; step <= 6; ++step)
+        QTest::mouseMove(handle, grip + QPoint(0, pull * step / 6));
+    QTest::mouseRelease(handle, Qt::LeftButton, Qt::NoModifier, grip + QPoint(0, pull));
     qApp->processEvents();
-    QVERIFY2(dock->isGroupCollapsed(1), "the chevron did not shrink the section");
-    QTRY_COMPARE(wrap->height(), StudioDock::collapsedGroupHeight());
 
-    // The complaint, as an assertion. The control is still on screen, in the
-    // place it was clicked, and it now points the other way.
-    QVERIFY2(chevron->isVisible(),
-             "the chevron went with the header it used to live in — there is no way back");
-    QCOMPARE(QRect(chevron->mapTo(wrap, QPoint(0, 0)), chevron->size()), was);
-    QVERIFY2(chevron->toolTip() != openTip,
-             qPrintable(QStringLiteral("a shrunk section still offers \"%1\"").arg(openTip)));
-    QVERIFY2(chevron->icon().pixmap(tk("icon-sm"), tk("icon-sm")).toImage() != openIcon,
-             "the chevron still points the way it did before it was used");
-    // The height it gave up goes to the sections that are still open, rather
-    // than staying as a slot the shrunk section no longer fills: a QSplitter
-    // keeps the sizes it was last handed, so capping the widget on its own
-    // leaves a strip of bare dock where the section used to be.
-    QWidget *below = dockGroupWidget(dock, 2);
-    QTRY_COMPARE(below->mapTo(dock, QPoint(0, 0)).y(),
-                 wrap->mapTo(dock, QPoint(0, wrap->height())).y()
-                         + m_w->findChild<QSplitter *>(QStringLiteral("dockSplitter"))
-                                   ->handleWidth());
-
-    // A shrunk section is still a section: it keeps its edge (JAN-270 part 2).
-    //
-    // JAN-908 rewrote this clause, because what it used to assert and what it
-    // actually measured were two different things. It read the bottom row of
-    // the grab against the row halfway up and required them to differ by more
-    // than 6. For a *shrunk* section the halfway row is the middle of the tab
-    // strip -- `#dockStrip` has no rule of its own, `QTabBar#panelTabs` is
-    // `surface-chrome`, and `::tab` is transparent -- so the only pixels there
-    // that are not chrome are the antialiased strokes of a tab label. The
-    // clause therefore passed or failed on whether a letter happened to sit
-    // under the centre column, which is font metrics and nothing else.
-    //
-    // Measured on one build, same commit, offscreen vs xcb vs wayland, the
-    // three grabs were byte-identical (md5 e44cf758..., 272x30 each) -- so the
-    // platform plugin was never the variable. Holding the platform at
-    // offscreen and changing only the font settled it:
-    //
-    //   Noto Sans  (Jan's box)   tabs Brushes 1..94  Styles 95..174
-    //                            (136,15) = #7d848e, a glyph stroke   -> PASS
-    //   DejaVu Sans (the runner) tabs Brushes 1..96  Styles 97..180
-    //                            (136,15) = #f2f4f6, bare chrome      -> FAIL
-    //
-    // `--font-ui` is a CSS stack and Inter is installed on neither box, so the
-    // two resolve differently and the tab widths move. That is the whole of the
-    // 17-hour-red-main-adjacent mystery this case was excused for.
-    //
-    // And the message it failed with was true all along. Grabbing the *dock*
-    // across this section's bottom boundary gives eleven consecutive rows of
-    // #f2f4f6, one distinct colour across the full 272px width, in both font
-    // arms -- including the arm where the clause was green. A shrunk section
-    // really has no drawn bottom edge, and the old clause never saw it.
-    //
-    // That is deliberate and is not this case's to change. `#dockGroup` takes
-    // `border: 1px solid surface-chrome` over `background: surface-chrome` --
-    // JAN-536 applying JAN-509's item 2 -- and the band is meant to read
-    // against the `surface-panel` body *inside* the section, which a collapsed
-    // section does not have. Painting a line there instead would be exactly
-    // what JAN-509's item 3 took out ("an edge drawn in the one colour the
-    // surface beside it is not"), so whether a shrunk section needs a tone step
-    // to be told from the dock behind it is a design question, raised
-    // separately, and not a thing to settle by tightening a test.
-    //
-    // So this asserts what "it keeps its edge" can actually mean here, and
-    // does it font-independently: the 1px frame is still reserved in the
-    // layout on all four sides, and it is still painted in the band's own
-    // token rather than having drifted to a `--border*` one.
-    const QImage shrunk = wrap->grab().toImage();
-    const QColor band = tone("surface-chrome");
-    for (int x = 0; x < shrunk.width(); ++x) {
-        QVERIFY2(near(shrunk.pixelColor(x, 0), band, 2),
-                 qPrintable(QStringLiteral("a shrunk section's top edge is %1, not the band's %2")
-                                    .arg(shrunk.pixelColor(x, 0).name(), band.name())));
-        QVERIFY2(near(shrunk.pixelColor(x, shrunk.height() - 1), band, 2),
-                 qPrintable(QStringLiteral("a shrunk section's bottom edge is %1, not the band's %2")
-                                    .arg(shrunk.pixelColor(x, shrunk.height() - 1).name(),
-                                         band.name())));
-    }
-    for (int y = 0; y < shrunk.height(); ++y) {
-        QVERIFY2(near(shrunk.pixelColor(0, y), band, 2)
-                         && near(shrunk.pixelColor(shrunk.width() - 1, y), band, 2),
-                 "a shrunk section lost one of its side edges");
-    }
-    // The frame is geometry as well as paint: the strip is inset by it, which
-    // is what stops the tab bar covering the hairline it is supposed to sit
-    // inside. This is the half the colour check cannot see -- chrome over
-    // chrome looks the same whether the border is there or not.
-    QCOMPARE(wrap->layout()->contentsMargins(),
-             QMargins(StudioDock::groupEdge(), StudioDock::groupEdge(),
-                      StudioDock::groupEdge(), StudioDock::groupEdge()));
-    QCOMPARE(dock->groupTabBar(1)->mapTo(wrap, QPoint(0, 0)),
-             QPoint(StudioDock::groupEdge(), StudioDock::groupEdge()));
-    shot(m_w, QStringLiteral("81b-section-shrunk-chevron-still-there"));
-
-    // And back, from the same button, without the menu bar and without knowing
-    // that the tab strip happens to be clickable.
-    QTest::mouseClick(chevron, Qt::LeftButton);
-    qApp->processEvents();
-    QVERIFY2(!dock->isGroupCollapsed(1), "the same button did not expand the section again");
-    QTRY_VERIFY(wrap->height() > StudioDock::collapsedGroupHeight());
-    QCOMPARE(chevron->toolTip(), openTip);
-    QCOMPARE(chevron->icon().pixmap(tk("icon-sm"), tk("icon-sm")).toImage(), openIcon);
+    const QString measured = QStringLiteral("upper %1 -> %2, lower %3 -> %4, pulled %5")
+                                     .arg(upperBefore)
+                                     .arg(upper->height())
+                                     .arg(lowerBefore)
+                                     .arg(lower->height())
+                                     .arg(pull);
+    QVERIFY2(upper->height() > upperBefore + pull / 2, qPrintable(measured));
+    QVERIFY2(lower->height() < lowerBefore - pull / 2, qPrintable(measured));
+    QVERIFY(!dock->isGroupCollapsed(1));
 }
 
 // JAN-270 part 2: `#dockGroup` had a background and no border, and the splitter
@@ -16752,8 +16679,16 @@ void ShellTest::eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes()
             const int midX = img.width() / 2;
             const int midY = img.height() / 2;
             // Each of the four sides against what it encloses. `inside` is the
-            // panel body, which is the surface the edge has to be told from.
-            const QColor inside = img.pixelColor(midX, midY);
+            // panel body, which is the surface the edge has to be told from —
+            // sampled in the middle of the body itself, not of the group: a
+            // group the cases before this one left near its floor has its tab
+            // strip and header across its own midpoint (JAN-983 measured 102px,
+            // midpoint on the strip, once the chevron case that used to reset
+            // it went).
+            auto *body = wrap->findChild<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly);
+            QVERIFY(body && body->isVisible());
+            const QPoint bodyMid = body->mapTo(wrap, body->rect().center());
+            const QColor inside = img.pixelColor(bodyMid.x(), bodyMid.y());
             const struct
             {
                 const char *side;
@@ -16768,12 +16703,14 @@ void ShellTest::eachDockSectionIsBandedInTheIconBarsGreyInBothSchemes()
                 QVERIFY2(dl(side.ink, inside) >= kToneMinDL,
                          qPrintable(QStringLiteral("%1: group %2's %3 band is %4 and the %5 it "
                                                    "encloses is dL* %6 away — nothing separates "
-                                                   "them")
+                                                   "them (group %7px high, shrunk %8)")
                                             .arg(QLatin1String(s.label))
                                             .arg(group)
                                             .arg(QLatin1String(side.side), side.ink.name(),
                                                  inside.name())
-                                            .arg(dl(side.ink, inside))));
+                                            .arg(dl(side.ink, inside))
+                                            .arg(wrap->height())
+                                            .arg(dock->isGroupCollapsed(group))));
                 QVERIFY2(near(side.ink, tone("surface-chrome"), 4),
                          qPrintable(QStringLiteral("%1: group %2's %3 band is %4, not the icon "
                                                    "bars' own %5")
@@ -16859,7 +16796,7 @@ void ShellTest::aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine()
     QCOMPARE(wrap->property("shrunk").toBool(), false);
     QCOMPARE(tabs->property("shrunk").toBool(), false);
 
-    QTest::mouseClick(dock->groupCollapseButton(1), Qt::LeftButton);
+    dock->setGroupCollapsed(1, true);
     qApp->processEvents();
     QVERIFY(dock->isGroupCollapsed(1));
     QTRY_COMPARE(wrap->height(), StudioDock::collapsedGroupHeight());
@@ -17072,7 +17009,7 @@ void ShellTest::aShrunkSectionDropsARungSoItsEndIsPaintedInToneNotALine()
 
     // And back: expanding puts the rung back, so an open section is what it was
     // before this rule existed and the inverted selected tab does not leak.
-    QTest::mouseClick(dock->groupCollapseButton(1), Qt::LeftButton);
+    dock->setGroupCollapsed(1, false);
     qApp->processEvents();
     QVERIFY(!dock->isGroupCollapsed(1));
     QCOMPARE(wrap->property("shrunk").toBool(), false);

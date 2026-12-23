@@ -391,7 +391,6 @@ struct StudioDock::Group
     QWidget *header = nullptr;
     QLabel *title = nullptr;
     PanelTabBar *tabs = nullptr;
-    QToolButton *chevron = nullptr; // on the strip, so a collapse cannot hide it
     QStackedWidget *stack = nullptr;
     QStringList spec;  // the panels §10.1 puts in this group
     QStringList names; // the panels in it now — Move to Group ▸ changes this
@@ -574,22 +573,18 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
     l->setContentsMargins(kGroupEdge, kGroupEdge, kGroupEdge, kGroupEdge);
     l->setSpacing(0);
 
-    // The tab strip row: the strip itself, and at its right end the group's
-    // shrink/expand chevron. The chevron is here and not in the §10.2 header
-    // because collapsing a group hides the header — a toggle that deletes
-    // itself on its own first click leaves no way back that anyone can see
-    // (JAN-270). The strip is the one piece of a collapsed group still on
-    // screen, which is why it is also what a collapsed group is clicked on.
+    // The tab strip row. It used to end in the group's shrink/expand chevron
+    // (JAN-270); that went on JAN-983, with PAGEdesigner's, after Jan asked
+    // for the '∧' to go and the section to be resized instead — which the
+    // splitter handle between two groups already does. The strip is still
+    // the one piece of a collapsed group on screen, so a group a saved layout
+    // brings back shrunk is opened again by clicking its tab.
     auto *strip = new QWidget(wrap);
     strip->setObjectName(QStringLiteral("dockStrip"));
     strip->setFixedHeight(tk("region-tabstrip"));
     auto *sl = new QHBoxLayout(strip);
     sl->setContentsMargins(0, 0, tk("sp-1"), 0);
-    // A gap between the strip and the group's chevron. It earns its keep when
-    // the strip has overflowed: the tab bar grows its own ‹ › scroll arrows
-    // then, and three chevrons in a row with nothing between them is one
-    // control too few to read.
-    sl->setSpacing(tk("sp-3"));
+    sl->setSpacing(0);
 
     g->tabs = new PanelTabBar(strip);
     g->tabs->setObjectName(QStringLiteral("panelTabs"));
@@ -597,20 +592,13 @@ QWidget *StudioDock::buildGroup(int index, QWidget *parent)
     g->tabs->setDrawBase(false);
     g->tabs->setFixedHeight(tk("region-tabstrip"));
     g->tabs->setIconSize(QSize(tk("icon-sm"), tk("icon-sm")));
-    // The strip takes all the room the chevron leaves it, rather than only as
+    // The strip takes all the room the row has, rather than only as
     // much as its tabs want, so that `tabs->width()` *is* the space a tab has
     // to fit in — which is what fitStrip() decides against. With
     // `setExpanding(false)` the tabs themselves stay their own width and the
     // remainder is strip background, which is the tone it already was.
     g->tabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     sl->addWidget(g->tabs, 1);
-
-    g->chevron = headerButton(QStringLiteral("act-collapse"), tr("Shrink this section"), strip);
-    g->chevron->setObjectName(QStringLiteral("groupChevron"));
-    g->chevron->setCursor(Qt::PointingHandCursor);
-    connect(g->chevron, &QToolButton::clicked, this,
-            [this, g, index] { setGroupCollapsed(index, !g->collapsed); });
-    sl->addWidget(g->chevron);
     l->addWidget(strip);
 
     // §10.2: the panel header names the visible panel and carries its actions.
@@ -1039,11 +1027,6 @@ bool StudioDock::groupTabLabelsVisible(int group) const
     return group >= 0 && group < m_groups.size() && m_groups.at(group)->tabs->labelsVisible();
 }
 
-QToolButton *StudioDock::groupCollapseButton(int group) const
-{
-    return group >= 0 && group < m_groups.size() ? m_groups.at(group)->chevron : nullptr;
-}
-
 QStringList StudioDock::groupTabs(int group) const
 {
     return group >= 0 && group < m_groups.size() ? m_groups.at(group)->order : QStringList();
@@ -1249,7 +1232,7 @@ bool StudioDock::isGroupCollapsed(int group) const
 
 /** A group shrunk to its tab strip: the strip, plus the edge above and below
  *  it. The strip is what stays on screen, which is why it is also what a
- *  collapsed group is clicked on — and, since JAN-270, where its chevron is. */
+ *  collapsed group is clicked on. */
 int StudioDock::collapsedGroupHeight()
 {
     return tk("region-tabstrip") + 2 * kGroupEdge;
@@ -1305,14 +1288,6 @@ void StudioDock::setGroupCollapsed(int group, bool on)
         return;
     g->collapsed = on;
     applyGroupRung(g);
-
-    // The chevron reads the state it would take you to, and says so: ^ to
-    // shrink while the section is open, v to expand while it is shrunk.
-    if (g->chevron) {
-        g->chevron->setIcon(Icons::icon(on ? QStringLiteral("act-expand")
-                                           : QStringLiteral("act-collapse")));
-        g->chevron->setToolTip(on ? tr("Expand this section") : tr("Shrink this section"));
-    }
 
     if (on) {
         const QList<int> sizes = m_splitter->sizes();
