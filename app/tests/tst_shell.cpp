@@ -4603,8 +4603,12 @@ void ShellTest::theGuideWindowPrintsZoomsAndFillsTheScreen()
     }
     QVERIFY(win);
     win->show();
+    // Waited on as QApplication sees it: qWaitForWindowActive() returns when
+    // the QWindow is active, a turn of the event loop before
+    // QApplication::activeWindow() follows, and a window shortcut goes to the
+    // window QApplication thinks is active.
     win->activateWindow();
-    QVERIFY(QTest::qWaitForWindowActive(win));
+    QTRY_COMPARE(QApplication::activeWindow(), win);
 
     for (const char *name : {"help-back", "help-contents", "help-zoom-out", "help-zoom-in",
                              "help-print", "help-full-screen", "help-close"})
@@ -4653,7 +4657,7 @@ void ShellTest::theGuideWindowPrintsZoomsAndFillsTheScreen()
 
     // Ctrl+W closes the guide, not the drawing behind it.
     win->activateWindow();
-    QVERIFY(QTest::qWaitForWindowActive(win));
+    QTRY_COMPARE(QApplication::activeWindow(), win);
     QAction *closeDoc = m_w->menuAction(QStringLiteral("File ▸ Close"));
     QVERIFY(closeDoc);
     QSignalSpy closed(closeDoc, &QAction::triggered);
