@@ -1668,12 +1668,26 @@ would be a toggle that means two things.
 of the edit rather than being left behind by it, so one undo takes the whole
 smart resize *and* the re-routing back.
 
-**Not in:** g. 68's key object — "DrawPlus will pick a particular object for
-smart sizing, but you can change it … resize using the selected object's nodes
-within your bounding box". The proportions here come off the selection frame,
-which is the same arithmetic with that frame as the key object; picking a
-*nested* object to drag by instead needs a second handle frame inside the first,
-and that is a separate piece of work.
+**The primary member** (guide p. 69 steps 2–4, JAN-812). "DrawPlus will pick a
+particular object for smart sizing, but you can change it … resize, rotate or
+shear using the selected object's nodes within your bounding box." Under the
+mode one member of the selection is primary, and `CanvasView::selectionFrame()`
+puts the frame's box on *its* world box. That one swap is the whole
+mechanism: `hitHandle()`, the cursor and `Drag::Scale`'s `sx`/`sy` now all read
+the primary, so the factor every member takes is the primary's own proportions.
+The frame stays the identity, so the per-object maths above is unchanged.
+
+- **Which one.** The member selected last. The guide does not say which one
+  DrawPlus picks, and the last one you added is the one you were looking at.
+- **Changing it.** A plain click on a member that is already selected makes it
+  primary. That click never did anything to the selection, so the gesture is
+  unchanged and only the re-pick is new. Under the mode the re-pick is checked
+  before g. 24's Alt+click stepping, because Alt is also the momentary way into
+  the mode, and stepping through the pile would collapse the very selection
+  being sized.
+- **The union box** is still drawn, dashed, to show how far the selection
+  reaches. It has no handles. The primary member is outlined at twice the
+  weight of the others, and that outline is the marker.
 
 ### 14.4 Align and distribute
 

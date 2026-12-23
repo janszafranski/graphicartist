@@ -517,6 +517,7 @@ private slots:
     void everyControlOnTheDimensionAndConnectorRowsIsWired();
     void smartSizingResizesTheObjectsAndLeavesTheLayoutAlone();
     void smartSizingRotatesAndShearsEachObjectAboutItsOwnCentre();
+    void smartSizingMeasuresFromThePrimaryMember();
     void theMultipleSelectionOverlayAlignsAndDistributesOnTheRotateRow();
     void theInertTransformRowControlsAreTheOnesWeSaidTheyAre();
     void theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike();
@@ -19788,6 +19789,122 @@ void ShellTest::smartSizingResizesTheObjectsAndLeavesTheLayoutAlone()
     shot(m_w, QStringLiteral("53-smart-sizing"));
 }
 
+// Guide p. 69 steps 2–4 (JAN-812): under Smart Sizing one member of the
+// selection is the *primary* — picked for you, re-pickable by clicking another
+// member — and the handles you drag are that object's, so the proportions every
+// member takes are measured against it.
+//
+// So the measurement is the one only a primary member can explain: the *same*
+// drag distance on the two boxes' own SE handles yields *different* scale
+// factors, because one box is twice as wide as the other. Against the union
+// frame's handles both drags would have been the same drag.
+void ShellTest::smartSizingMeasuresFromThePrimaryMember()
+{
+    reset();
+    CanvasView *canvas = m_w->canvas();
+    Editor *ed = m_w->editor();
+    ed->setSnap(Doc::Snap{false, false, false, false, false, 7});
+
+    QVERIFY(m_w->selectTool(QStringLiteral("square")));
+    drag(canvas, screenFor(QPointF(80, 200)), screenFor(QPointF(240, 290)));  // wide
+    drag(canvas, screenFor(QPointF(480, 360)), screenFor(QPointF(560, 405))); // half that
+    const QVector<int> boxes = Doc::allIds(ed->doc());
+    QCOMPARE(boxes.size(), 2);
+    const int wide = boxes.value(0);
+    const int narrow = boxes.value(1);
+    const auto boxOf = [&](int id) { return Doc::worldBounds(ed->doc(), id); };
+    QVERIFY2(boxOf(wide).width() > 1.5 * boxOf(narrow).width(),
+             "the fixture needs two members of clearly different widths");
+
+    QVERIFY(m_w->selectTool(QStringLiteral("pointer")));
+    ed->setSelection({wide, narrow});
+    qApp->processEvents();
+    QCOMPARE(canvas->primaryMember(), 0); // the mode is off, so nothing is primary
+
+    auto *smart = qobject_cast<QAbstractButton *>(
+            m_w->contextToolbar()->control(QStringLiteral("Smart Sizing")));
+    QVERIFY(smart);
+    smart->setChecked(true);
+    qApp->processEvents();
+
+    // Step 2: "DrawPlus will pick a particular object" — the last one selected.
+    QCOMPARE(canvas->primaryMember(), narrow);
+    // And it is the one the frame is drawn on: its box, not the union's.
+    Handles::Frame f = canvas->selectionFrame();
+    QVERIFY(f.smart);
+    QCOMPARE(f.primary, narrow);
+    QCOMPARE(f.box, boxOf(narrow));
+    QVERIFY(f.box != Doc::worldBounds(ed->doc(), ed->selection()));
+
+    /** One smart drag of the primary's own SE handle, a fixed 40px right;
+     *  returns the factor the *other* member took, then puts it all back. */
+    const qreal zoom = canvas->viewport().zoom;
+    const auto dragPrimary = [&](int other, qreal *primaryGrewBy) {
+        const int primary = canvas->primaryMember();
+        const QRectF primaryWas = boxOf(primary);
+        const QRectF otherWas = boxOf(other);
+        const QPointF se =
+                Handles::screenPos(canvas->selectionFrame(), canvas->viewport(), Handles::Kind::SE);
+        drag(canvas, se, se + QPointF(40, 0));
+        qApp->processEvents();
+        *primaryGrewBy = boxOf(primary).width() - primaryWas.width();
+        const qreal factor = boxOf(other).width() / otherWas.width();
+        // The proportions reach every member: both took the same factor.
+        const qreal own = boxOf(primary).width() / primaryWas.width();
+        ed->undoStack()->undo();
+        qApp->processEvents();
+        return qAbs(own - factor) < 0.01 ? factor : -1.0;
+    };
+
+    qreal grewNarrow = 0;
+    const qreal fromNarrow = dragPrimary(wide, &grewNarrow);
+    QVERIFY2(fromNarrow > 0, "both members should take the primary's factor");
+    // The handle dragged was the primary's own: its right edge followed the
+    // pointer, 40px of screen, to within a pixel.
+    QVERIFY2(qAbs(grewNarrow - 40 / zoom) < 1.0 / zoom,
+             qPrintable(QStringLiteral("the primary should have grown by the drag (%1), not %2")
+                                .arg(40 / zoom)
+                                .arg(grewNarrow)));
+
+    // Step 3: "select another object in the bounding box" — a click inside the
+    // wide box re-picks it, and does not collapse the selection to it.
+    const QRectF wideBeforeClick = boxOf(wide);
+    const int undoBeforeClick = ed->undoStack()->index();
+    QTest::mouseClick(canvas, Qt::LeftButton, {}, screenFor(boxOf(wide).center()).toPoint());
+    qApp->processEvents();
+    QCOMPARE(ed->selection().size(), 2);
+    QCOMPARE(canvas->primaryMember(), wide);
+    f = canvas->selectionFrame();
+    QCOMPARE(f.primary, wide);
+    QCOMPARE(f.box, boxOf(wide));
+    QCOMPARE(boxOf(wide), wideBeforeClick); // a click, not a drag: nothing moved
+    QCOMPARE(ed->undoStack()->index(), undoBeforeClick);
+
+    qreal grewWide = 0;
+    const qreal fromWide = dragPrimary(narrow, &grewWide);
+    QVERIFY2(fromWide > 0, "both members should take the re-picked primary's factor");
+    QVERIFY2(qAbs(grewWide - 40 / zoom) < 1.0 / zoom, "the wide box's own handle was dragged");
+
+    // Step 4's point: the same 40px, measured against an object twice the
+    // width, is about half the factor.
+    QVERIFY2(fromNarrow > fromWide + 0.05,
+             qPrintable(QStringLiteral("re-picking should change the factor: %1 from the narrow "
+                                       "box, %2 from the wide one")
+                                .arg(fromNarrow)
+                                .arg(fromWide)));
+    QVERIFY2(qAbs((fromNarrow - 1) / (fromWide - 1)
+                  - boxOf(wide).width() / boxOf(narrow).width())
+                     < 0.1,
+             "the factor's growth should be inversely the primary's width");
+
+    // Off again: nothing is primary and the frame is the union.
+    smart->setChecked(false);
+    qApp->processEvents();
+    QCOMPARE(canvas->primaryMember(), 0);
+    QCOMPARE(canvas->selectionFrame().primary, 0);
+    QCOMPARE(canvas->selectionFrame().box, Doc::worldBounds(ed->doc(), ed->selection()));
+}
+
 // §7.4 #9's half of the same mode — "rotates each object about its own centre"
 // — and the shear the caption gives the same treatment. Rotate and shear are
 // measured the same way and for the same reason: each object's own centre is
@@ -19834,8 +19951,10 @@ void ShellTest::smartSizingRotatesAndShearsEachObjectAboutItsOwnCentre()
     const QPointF shared = Doc::worldBounds(ed->doc(), ed->selection()).center();
     QVERIFY(QLineF(shared, leftWas).length() > 10 && QLineF(shared, rightWas).length() > 10);
 
-    // The rotation grip, dragged a good way round the frame.
-    const Handles::Frame frame = Handles::frameFor(ed->doc(), ed->selection());
+    // The rotation grip, dragged a good way round the frame. The frame the
+    // canvas paints, since under the mode the grip is the primary member's
+    // (guide p. 69 step 4, JAN-812) and the union box carries no handles.
+    const Handles::Frame frame = canvas->selectionFrame();
     const QPointF grip = Handles::screenPos(frame, canvas->viewport(), Handles::Kind::Rotate);
     drag(canvas, grip, Handles::screenPos(frame, canvas->viewport(), Handles::Kind::E));
     qApp->processEvents();
