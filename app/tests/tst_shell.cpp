@@ -1601,6 +1601,11 @@ void ShellTest::flyoutOpensOnHoverAsARowOfIconsWithTips()
             QVERIFY2(icon, qPrintable(m.id));
             QCOMPARE(icon->size(), b->size());
             QCOMPARE(icon->toolButtonStyle(), Qt::ToolButtonIconOnly);
+            // An icon, not two letters: five members' glyphs are drawn under
+            // a shorter name than their id (docs/ICONS.md), and in a row of
+            // icons a missing one is the first thing the eye lands on.
+            QVERIFY2(!icon->icon().isNull(), qPrintable(m.id));
+            QVERIFY2(icon->text().isEmpty(), qPrintable(m.id));
             QVERIFY2(icon->toolTip().startsWith(m.label), qPrintable(icon->toolTip()));
             if (slot.members.size() * b->width() < m_w->width() / 2)
                 QCOMPARE(icon->mapTo(m_w, QPoint()).y(), b->mapTo(m_w, QPoint()).y());

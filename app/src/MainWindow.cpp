@@ -124,6 +124,25 @@ int tk(const char *name)
     return Tokens::px(QLatin1String(name));
 }
 
+/** The icon for a Drawing toolbar flyout member: `tool-<id>` or `shape-<id>`,
+ *  except for the five docs/ICONS.md drew under a shorter name. Those five
+ *  had no icon in the flyout menu and nobody saw it; with the flyout a row of
+ *  icons (JAN-996) a member with no icon is two letters in a row of glyphs. */
+QString memberIcon(const QString &id)
+{
+    static const QHash<QString, QString> drawnAs{
+        {QStringLiteral("b-spline"), QStringLiteral("tool-bspline")},
+        {QStringLiteral("rounded-square"), QStringLiteral("shape-rounded")},
+        {QStringLiteral("speech-bubble"), QStringLiteral("shape-bubble")},
+        {QStringLiteral("freeform-paint"), QStringLiteral("tool-paint")},
+        {QStringLiteral("clone-selection"), QStringLiteral("tool-clone")},
+    };
+    QStringList candidates{QStringLiteral("tool-%1").arg(id), QStringLiteral("shape-%1").arg(id)};
+    if (drawnAs.contains(id))
+        candidates.prepend(drawnAs.value(id));
+    return Icons::firstExisting(candidates);
+}
+
 /** View ▸ Appearance ▸ — §3's three colour schemes, in the order the spec
  *  lists them.
  *
@@ -2153,8 +2172,7 @@ QWidget *MainWindow::buildToolColumn()
         QString current = slot.id;
         if (iconId.isEmpty() && !slot.members.isEmpty()) {
             for (const UiSpec::ToolMember &m : slot.members) {
-                const QString candidate = Icons::firstExisting(
-                    {QStringLiteral("tool-%1").arg(m.id), QStringLiteral("shape-%1").arg(m.id)});
+                const QString candidate = memberIcon(m.id);
                 if (!candidate.isEmpty()) {
                     iconId = candidate;
                     current = m.id;
@@ -2203,10 +2221,8 @@ QWidget *MainWindow::buildToolColumn()
             // does not say it. PAGEdesigner's rail is the same (ToolFlyout).
             QVector<ToolFlyout::Item> items;
             for (const UiSpec::ToolMember &m : slot.members) {
-                const QString memberIcon = Icons::firstExisting(
-                    {QStringLiteral("tool-%1").arg(m.id), QStringLiteral("shape-%1").arg(m.id)});
-                items.append({m.id, m.label,
-                              memberIcon.isEmpty() ? QIcon() : Icons::icon(memberIcon),
+                const QString icon = memberIcon(m.id);
+                items.append({m.id, m.label, icon.isEmpty() ? QIcon() : Icons::icon(icon),
                               Controls::menuHint(QStringLiteral("%1 ▸ %2").arg(slot.label, m.label),
                                                  m.label),
                               QString(), true});
@@ -2217,11 +2233,9 @@ QWidget *MainWindow::buildToolColumn()
             connect(row, &ToolFlyout::chosen, this, [this, slotId](const QString &memberId) {
                 QToolButton *btn = m_toolButtons.value(slotId);
                 btn->setProperty("currentTool", memberId);
-                const QString memberIcon = Icons::firstExisting(
-                    {QStringLiteral("tool-%1").arg(memberId),
-                     QStringLiteral("shape-%1").arg(memberId)});
-                if (!memberIcon.isEmpty())
-                    btn->setIcon(Controls::withFlyoutMarker(Icons::icon(memberIcon), tk("icon")));
+                const QString icon = memberIcon(memberId);
+                if (!icon.isEmpty())
+                    btn->setIcon(Controls::withFlyoutMarker(Icons::icon(icon), tk("icon")));
                 selectTool(memberId);
             });
             connect(b, &QToolButton::clicked, row, &ToolFlyout::dismiss);
