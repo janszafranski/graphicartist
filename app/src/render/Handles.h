@@ -29,6 +29,13 @@ struct Frame
      *  the canvas's business and not the document's, so the canvas stamps it on
      *  the frame it is about to paint. */
     bool smart = false;
+    /** Guide p. 69's primary member: under Smart Sizing, the one object of the
+     *  selection whose own handles you drag ("using the selected object's
+     *  nodes within your bounding box"), and so the one the proportions are
+     *  measured against. When it is set, `box` is *that object's* world box
+     *  rather than the union, and paint() outlines the union separately. Set by
+     *  the canvas alongside `smart`, for the same reason; 0 otherwise. */
+    int primary = 0;
 
     QPointF localFor(Kind k) const;
 };

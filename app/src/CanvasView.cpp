@@ -2634,7 +2634,7 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
             if (id)
                 m_editor->setSelection({id});
         }
-        m_frame = Handles::frameFor(m_editor->doc(), m_editor->selection());
+        m_frame = selectionFrame();
         if (m_frame.valid) {
             m_drag = Drag::Rotate;
             latchSmartDrag(e->modifiers());
@@ -2670,8 +2670,10 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         }
     }
 
-    // Pointer, and the node tool's fallback.
-    const Handles::Frame frame = Handles::frameFor(m_editor->doc(), m_editor->selection());
+    // Pointer, and the node tool's fallback. selectionFrame() and not the bare
+    // frameFor(), so under Smart Sizing the handles a press can land on are the
+    // primary member's (guide p. 69 step 4) and the union's are not handles.
+    const Handles::Frame frame = selectionFrame();
     const Handles::Kind handle = Handles::hitHandle(frame, m_vp, pos);
     if (handle != Handles::Kind::None) {
         m_frame = frame;
@@ -2698,6 +2700,28 @@ void CanvasView::mousePressEvent(QMouseEvent *e)
         id = pick(doc);
     const bool additive = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
     const bool alt = e->modifiers() & Qt::AltModifier;
+
+    // Guide p. 69 step 3: "select another object in the bounding box". Under
+    // Smart Sizing a plain click on a member of the selection re-picks the
+    // primary member instead of doing anything to the selection — which a
+    // click on an already selected object never did anyway, so all this adds
+    // is the re-pick. Ahead of g. 24's Alt+click because Alt is also the
+    // momentary way into this mode, and stepping through the pile would
+    // collapse the very selection being sized. Still a Move gesture, as any
+    // press on a selected object is, so a drag from here moves them all.
+    if (id && !additive && primaryMember() && m_editor->isSelected(id)) {
+        if (primaryMember() != id) {
+            m_primary = id;
+            update();
+        }
+        hint(QStringLiteral("Smart Sizing — sizing from %1 of %2; click another to change it")
+                     .arg(m_editor->selection().indexOf(id) + 1)
+                     .arg(m_editor->selection().size()));
+        m_drag = Drag::Move;
+        m_gestureUndoIndex = m_editor->undoStack()->index();
+        m_editor->beginGesture(QStringLiteral("Move"));
+        return;
+    }
 
     // g. 24: "if objects overlap, use the Alt key while clicking repeatedly
     // until the desired item is selected." The whole stack under the pointer in
@@ -3046,7 +3070,9 @@ void CanvasView::mouseMoveEvent(QMouseEvent *e)
         //
         // The frame is identity for a multiple selection (Handles::frameFor),
         // which is the only selection where this differs from the branch below,
-        // so the per-object matrix needs no re-framing.
+        // so the per-object matrix needs no re-framing. Its box is the primary
+        // member's (selectionFrame()), so sx/sy above are that object's
+        // proportions — guide p. 69 step 4 — and this hands them to the rest.
         //
         // Both flags were latched at the press — see latchSmartDrag().
         if (m_smartDrag && !m_frame.single) {
@@ -4101,7 +4127,7 @@ void CanvasView::updateCursorShape(QPointF pos)
     }
     if (m_mode != Mode::Select && m_mode != Mode::NodeEdit)
         return;
-    const Handles::Frame frame = Handles::frameFor(m_editor->doc(), m_editor->selection());
+    const Handles::Frame frame = selectionFrame();
     const Handles::Kind k = Handles::hitHandle(frame, m_vp, pos);
     if (k != Handles::Kind::None) {
         setCursor(Handles::cursorFor(frame, m_vp, k));
@@ -4426,7 +4452,30 @@ Handles::Frame CanvasView::selectionFrame() const
     // selection the mode does anything to — one object's own box *is* the
     // frame, so a dashed box would promise a difference there is none of.
     f.smart = f.valid && !f.single && smartSizingActive();
+    // Guide p. 69 step 4: under the mode you drag "the selected object's nodes
+    // within your bounding box", so the frame's box *is* that member's — which
+    // is all it takes for hitHandle(), the cursor and Drag::Scale's sx/sy to be
+    // about it. Its world box and not its local one, so the frame stays the
+    // identity the smart branches of Drag::Scale and Drag::Rotate rely on.
+    // A captured frame already carries it, which is why this is skipped then.
+    if (f.smart && !f.primary) {
+        if (const int id = primaryMember()) {
+            const QRectF box = Doc::worldBounds(m_editor->doc(), id);
+            if (!box.isNull()) {
+                f.primary = id;
+                f.box = box;
+            }
+        }
+    }
     return f;
+}
+
+int CanvasView::primaryMember() const
+{
+    const QVector<int> &sel = m_editor->selection();
+    if (sel.size() < 2 || !smartSizingActive())
+        return 0;
+    return sel.contains(m_primary) ? m_primary : sel.last();
 }
 
 namespace {

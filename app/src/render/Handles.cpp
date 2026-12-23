@@ -179,8 +179,24 @@ void paint(QPainter *p, const Document &d, const Frame &f, const Viewport &v)
     // reach. The guide asks for the box to "change appearance to signify it is
     // active", and reversing the two is a change that says *what* is active
     // rather than merely that something is.
+    //
+    // With a primary member the handles below sit on *its* box, so `quad` is
+    // that member and the union is drawn here from the members instead: the
+    // bounding box is still on screen, dashed, but it is only where the
+    // selection reaches — nothing on it is a handle.
     p->setBrush(Qt::NoBrush);
-    p->setPen(f.smart ? QPen(accent, 1, Qt::DashLine) : QPen(accent, 1));
+    if (f.primary) {
+        const QRectF all = worldBounds(d, f.ids);
+        const QTransform m = v.matrix();
+        p->setPen(QPen(accent, 1, Qt::DashLine));
+        p->drawPolygon(QPolygonF() << m.map(all.topLeft()) << m.map(all.topRight())
+                                   << m.map(all.bottomRight()) << m.map(all.bottomLeft()));
+        // The marker: the member you are sizing from, twice the weight of the
+        // others, so "this is the one" reads before you reach for a handle.
+        p->setPen(QPen(accent, 2));
+    } else {
+        p->setPen(f.smart ? QPen(accent, 1, Qt::DashLine) : QPen(accent, 1));
+    }
     p->drawPolygon(quad);
 
     // Several selected: outline each member as well as the union box.

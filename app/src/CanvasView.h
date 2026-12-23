@@ -254,6 +254,16 @@ public:
      *  appearance included. The suite reads this; the canvas paints from it. */
     Handles::Frame selectionFrame() const;
 
+    /** Guide p. 69 steps 2–3: "DrawPlus will pick a particular object for smart
+     *  sizing, but you can change it" by selecting "another object in the
+     *  bounding box". The member whose own handles a Smart Sizing drag uses and
+     *  whose size the drag's proportions are measured against — the one picked
+     *  last (the guide does not say which it picks, and the last one you added
+     *  is the one you were just looking at) until a click inside the selection
+     *  re-picks it. 0 whenever the mode is not doing anything: off, or fewer
+     *  than two objects selected. */
+    int primaryMember() const;
+
     /** The active tool, as a spec tool id. Unknown ids leave the canvas inert
      *  rather than guessing at a behaviour. */
     void setTool(const QString &toolId);
@@ -964,6 +974,10 @@ private:
      *  on for it, and whether Ctrl asked for each object's own centre. */
     bool m_smartDrag = false;
     bool m_smartAboutCentres = false;
+    /** The primary member a click re-picked, kept only while it is still in
+     *  the selection — primaryMember() falls back to the automatic pick when it
+     *  is not, so this never needs clearing on a selection change. */
+    int m_primary = 0;
     Snapping::Result m_snap;
     QVector<QPointF> m_freehand;
     /** g. 26's lasso, in **document** space — the same choice m_freehand makes,
