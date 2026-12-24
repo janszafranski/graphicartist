@@ -7,6 +7,7 @@
 #include "Controls.h"
 #include "DocWidgets.h"
 #include "HowTo.h"
+#include "UiState.h"
 #include "Prefs.h"
 #include "StudioDock.h"
 #include "Tokens.h"
@@ -23,6 +24,16 @@
 #include "doc/Anim.h"
 #include "render/Arrows.h"
 
+#include <QImage>
+#include <QUrl>
+#include <QTimer>
+#include <QResizeEvent>
+#include <QBoxLayout>
+#include <QScrollBar>
+#include <QDialog>
+#include <QDateTime>
+#include <QCheckBox>
+#include <QTextBrowser>
 #include <QAbstractButton>
 #include <QAction>
 #include <QComboBox>
@@ -825,17 +836,66 @@ void Panels::showHowToTopic(const QString &id)
     m_howToTopic = id;
     const HowTo::Topic topic = HowTo::topic(id);
 
-    if (auto *steps = qobject_cast<QLabel *>(control(panel, QStringLiteral("Steps")))) {
+    if (id != m_howToShown)
+        m_howToStep = -1;
+    m_howToShown = id;
+    if (auto *steps = qobject_cast<QTextBrowser *>(control(panel, QStringLiteral("Steps")))) {
         if (topic.isNull()) {
-            steps->setText(m_howToSearch.isEmpty()
+            steps->setHtml(m_howToSearch.isEmpty()
                                    ? QString()
                                    : tr("<i>Nothing matches “%1”.</i>").arg(
                                              m_howToSearch.toHtmlEscaped()));
         } else {
+            // Each picture under its step (JAN-1005), in the theme the panel
+            // is wearing, as wide as the panel and never wider than it was
+            // taken, and capped in height — a click shows it whole.
+            const bool dark = Tokens::theme() == Tokens::Theme::Dark
+                              || (Tokens::theme() == Tokens::Theme::Desktop
+                                  && Tokens::desktopIsDark());
+            // From the browser's own width, not its viewport's: a scroll bar
+            // coming and going must not re-fit the pictures, or it could
+            // decide its own presence. The slack is the list's indent.
+            m_howToWidth = steps->width();
+            const int room = qMax(80, steps->width() - Tokens::px(QStringLiteral("scrollbar")) - 4
+                                              - 2 * int(steps->document()->documentMargin()) - 40);
             QString html = QStringLiteral("<b>%1</b><ol>").arg(topic.title.toHtmlEscaped());
-            for (const QString &step : topic.steps)
-                html += QStringLiteral("<li>%1</li>").arg(step.toHtmlEscaped());
-            steps->setText(html + QStringLiteral("</ol>"));
+            for (int i = 0; i < topic.steps.size(); ++i) {
+                html += QStringLiteral("<li><a name=\"step-%1\"></a>%2")
+                                .arg(i)
+                                .arg(topic.steps.at(i).toHtmlEscaped());
+                for (const HowTo::Shot &shot : topic.shots) {
+                    if (shot.step != i)
+                        continue;
+                    const QString path = HowTo::shotPath(shot.key, dark);
+                    const QSize full = QImage(path).size();
+                    if (full.isEmpty())
+                        continue;
+                    QSize shown = full;
+                    if (shown.width() > room)
+                        shown = QSize(room, qRound(double(full.height()) * room / full.width()));
+                    if (shown.height() > kShotMaxHeight)
+                        shown = QSize(qRound(double(shown.width()) * kShotMaxHeight / shown.height()),
+                                      kShotMaxHeight);
+                    html += QStringLiteral("<br><a href=\"shot:%1\"><img src=\"qrc%2\" "
+                                           "width=\"%3\" height=\"%4\"></a>")
+                                    .arg(shot.key, path)
+                                    .arg(shown.width())
+                                    .arg(shown.height());
+                }
+                html += QStringLiteral("</li>");
+            }
+            // Keep the reader's place on a redraw of the same recipe — a
+            // resize or a theme change is not a reason to jump to the top.
+            const int keep = steps->verticalScrollBar()->value();
+            steps->setHtml(html + QStringLiteral("</ol>"));
+            // Follow lands on the step once; after that the scroll is the
+            // reader's.
+            if (m_howToJump && m_howToStep >= 0)
+                steps->scrollToAnchor(QStringLiteral("step-%1").arg(m_howToStep));
+            else if (id == m_howToRendered)
+                steps->verticalScrollBar()->setValue(keep);
+            m_howToJump = false;
+            m_howToRendered = id;
         }
     }
 
@@ -857,6 +917,102 @@ void Panels::showHowToTopic(const QString &id)
                              "nothing to run — follow the steps")
                                   .arg(topic.title));
     }
+}
+
+void Panels::setHowToFollows(bool on)
+{
+    m_howToFollow = on;
+    UiState::setFlag(QLatin1String(kFollowKey), on);
+    if (auto *box = m_dock ? m_dock->panelWidget(QStringLiteral("How-To")) : nullptr) {
+        if (auto *follow = box->findChild<QCheckBox *>(QStringLiteral("howToFollow"))) {
+            const QSignalBlocker quiet(follow);
+            follow->setChecked(on);
+        }
+    }
+}
+
+void Panels::followHowTo(const HowTo::Place &place)
+{
+    if (!m_howToFollow || place.isNull() || HowTo::topic(place.topic).isNull())
+        return;
+    // A query typed in Search is somebody reading; a recipe it does not match
+    // is not in the tree to be turned to.
+    if (!m_howToSearch.isEmpty())
+        return;
+    // Nor while the steps are being scrolled by hand.
+    if (QDateTime::currentMSecsSinceEpoch() - m_howToScrolledAt < 1500)
+        return;
+    if (place.topic == m_howToTopic && place.step == m_howToStep)
+        return;
+    auto *tree = qobject_cast<QTreeWidget *>(control(QStringLiteral("How-To"), QStringLiteral("Topics")));
+    if (!tree)
+        return;
+    for (int g = 0; g < tree->topLevelItemCount(); ++g) {
+        QTreeWidgetItem *group = tree->topLevelItem(g);
+        for (int t = 0; t < group->childCount(); ++t) {
+            QTreeWidgetItem *item = group->child(t);
+            if (item->data(0, Qt::UserRole).toString() != place.topic)
+                continue;
+            {
+                const QSignalBlocker quiet(tree);
+                tree->setCurrentItem(item);
+            }
+            tree->scrollToItem(item);
+            m_howToShown = place.topic;
+            m_howToStep = place.step;
+            m_howToJump = true;
+            showHowToTopic(place.topic);
+            return;
+        }
+    }
+}
+
+void Panels::refreshHowTo()
+{
+    if (!m_wired.contains(QStringLiteral("How-To")))
+        return;
+    showHowToTopic(m_howToTopic);
+}
+
+void Panels::enlargeHowToShot(const QString &key)
+{
+    const bool dark = Tokens::theme() == Tokens::Theme::Dark
+                      || (Tokens::theme() == Tokens::Theme::Desktop && Tokens::desktopIsDark());
+    const QPixmap pm(HowTo::shotPath(key, dark));
+    if (pm.isNull())
+        return;
+    QWidget *anchor = m_dock ? m_dock->window() : nullptr;
+    if (m_howToEnlarged)
+        m_howToEnlarged->close();
+    auto *view = new QDialog(anchor);
+    view->setObjectName(QStringLiteral("howToEnlarged"));
+    view->setAttribute(Qt::WA_DeleteOnClose);
+    view->setWindowTitle(tr("How-To picture"));
+    auto *v = new QVBoxLayout(view);
+    auto *picture = new QLabel(view);
+    picture->setObjectName(QStringLiteral("howToEnlargedPicture"));
+    picture->setPixmap(pm);
+    picture->setToolTip(tr("Click or press Esc to close"));
+    v->addWidget(picture);
+    picture->installEventFilter(this);
+    m_howToEnlarged = view;
+    view->show();
+}
+
+bool Panels::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_howToEnlarged && watched->parent() == m_howToEnlarged
+        && event->type() == QEvent::MouseButtonRelease) {
+        m_howToEnlarged->close();
+        return true;
+    }
+    if (auto *steps = qobject_cast<QTextBrowser *>(watched->parent())) {
+        if (event->type() == QEvent::Wheel)
+            m_howToScrolledAt = QDateTime::currentMSecsSinceEpoch();
+        else if (event->type() == QEvent::Resize && steps->width() != m_howToWidth)
+            QTimer::singleShot(0, this, [this] { refreshHowTo(); });
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 void Panels::fillProfileDrop(QComboBox *box) const
@@ -2596,8 +2752,38 @@ void Panels::wire(const QString &panel, QWidget *body)
         // control this file never claims is one the inert census reports.
         // Claimed here rather than in showHowToTopic, which a panel built with
         // an empty recipe table would never reach.
-        if (control(panel, QStringLiteral("Steps")))
+        if (auto *steps = qobject_cast<QTextBrowser *>(control(panel, QStringLiteral("Steps")))) {
             claim(panel, QStringLiteral("Steps"));
+            connect(steps, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+                if (url.scheme() == QLatin1String("shot"))
+                    enlargeHowToShot(url.path());
+            });
+            // A resize re-fits the pictures; a hand on the wheel or the bar
+            // keeps Follow from scrolling out from under it.
+            steps->viewport()->installEventFilter(this);
+            connect(steps->verticalScrollBar(), &QScrollBar::sliderPressed, this,
+                    [this] { m_howToScrolledAt = QDateTime::currentMSecsSinceEpoch(); });
+            // The steps take the panel's spare height rather than a trailing
+            // stretch, which is where a picture-length recipe wants it to go.
+            if (auto *l = qobject_cast<QBoxLayout *>(steps->parentWidget()->layout())) {
+                const int last = l->count() - 1;
+                if (last >= 0 && l->itemAt(last)->spacerItem())
+                    delete l->takeAt(last);
+                l->setStretchFactor(steps, 1);
+                // Follow (JAN-1005): on by default, and remembered. Off, the
+                // panel stays on the recipe somebody chose.
+                auto *follow = new QCheckBox(tr("Follow"), steps->parentWidget());
+                follow->setObjectName(QStringLiteral("howToFollow"));
+                follow->setFocusPolicy(Qt::TabFocus);
+                follow->setToolTip(tr("Follow — How-To turns to the recipe about the tool, "
+                                      "panel or menu you click. Untick to keep this one."));
+                m_howToFollow = UiState::flag(QLatin1String(kFollowKey), true);
+                follow->setChecked(m_howToFollow);
+                connect(follow, &QCheckBox::toggled, this,
+                        [this](bool on) { setHowToFollows(on); });
+                l->insertWidget(1, follow);
+            }
+        }
         onPick("Do It / Open User Guide", "Do It", [this] {
             const HowTo::Topic topic = HowTo::topic(m_howToTopic);
             if (topic.action.isEmpty()) {

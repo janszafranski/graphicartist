@@ -3,7 +3,9 @@
 #include "PanelHost.h"
 
 #include <QHash>
+#include <QColor>
 #include <QJsonObject>
+#include <QPixmap>
 #include <QPoint>
 #include <QRect>
 #include <QStringList>
@@ -108,6 +110,63 @@ private:
     QRect m_wanted;     // where it was put, before the host had its say
 };
 
+/** The app's own banner across the top of the Studio dock (JAN-1005, the
+ *  JAN-1000 banner PAGEdesigner wears over its left-hand column). This window's
+ *  panel column is the dock on the right, so that is where it goes; nothing
+ *  sits above it, so there is no title to take away (JAN-1003 c).
+ *
+ *  **It asks for no width.** The art is 1200 × 320, and a pixmap's size as a
+ *  minimum would stop the dock narrowing to §11.4's 220. So the hints carry no
+ *  width, the art is scaled to the width it is given, and the height follows
+ *  up to `kMaxHeight`.
+ *
+ *  **It fills the column, edge to edge.** Past the cap the art is narrower
+ *  than the dock, and the gaps either side are painted with the art's own
+ *  outermost columns, so the gradient carries on and nothing is cropped.
+ *
+ *  **A click folds it to one line** — the art's top row (background only)
+ *  stretched across, with the name left-aligned on it. Space or Return does
+ *  the same with focus, and the choice is kept under `kCollapsedKey`. */
+class PanelBanner : public QWidget
+{
+    Q_OBJECT
+public:
+    static constexpr int kMaxHeight = 64;
+    static constexpr const char *kCollapsedKey = "panelBannerCollapsed";
+
+    explicit PanelBanner(QWidget *parent = nullptr);
+
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override;
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+    const QPixmap &art() const { return m_art; }
+    bool isCollapsed() const { return m_collapsed; }
+    /** Folds or unfolds it, and remembers which for the next start. */
+    void setCollapsed(bool collapsed);
+    /** The strip's height: one line of the banner's font. */
+    int collapsedHeight() const;
+    /** White or near-black, whichever reads on the art's background. */
+    QColor stripTextColor() const { return m_stripText; }
+    /** What the strip says. */
+    static QString name();
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
+
+private:
+    void syncHint();
+
+    QPixmap m_art;
+    QPixmap m_scaled;
+    QColor m_stripText;
+    bool m_collapsed = false;
+};
+
 // The Studio dock: §10 of the UI spec, with §11's docking rules.
 //
 // Three tab groups at the right edge, each a tab strip over one visible panel,
@@ -139,6 +198,10 @@ public:
     /** Raise the named panel, switching group, re-docking or expanding as
      *  needed. Returns false if unknown. */
     bool showPanel(const QString &name) override;
+    /** Make the named panel the open tab of its group, and nothing else: no
+     *  group grown or expanded, no closed or floating panel brought back.
+     *  How-To at launch (JAN-1005) — the tab wins, the layout stays. */
+    void raiseTab(const QString &name);
 
     /** Every panel the spec gives the dock, including the ones currently closed
      *  — View ▸ Studio has to be able to offer one back. */
@@ -239,6 +302,8 @@ public:
     QToolButton *railButton(const QString &name) const;
     /** The temporary overlay a rail icon opened, or null. */
     QWidget *overlay() const { return m_overlay; }
+    /** The app's banner over the groups (JAN-1005). Hidden while collapsed. */
+    PanelBanner *banner() const { return m_banner; }
     void closeOverlay();
 
     // ----------------------------------------------------------- §11.5 ---
@@ -330,6 +395,7 @@ private:
 
     QVector<Group *> m_groups;
     QSplitter *m_splitter = nullptr;
+    PanelBanner *m_banner = nullptr;
     QWidget *m_rail = nullptr;
     QWidget *m_floatHost = nullptr;
     QWidget *m_overlay = nullptr;

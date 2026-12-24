@@ -33,6 +33,7 @@
 #include "UiSpec.h"
 #include "ToolFlyout.h"
 #include "Version.h"
+#include "HowTo.h"
 #include "DocWidgets.h"
 #include "doc/Anim.h"
 #include "doc/Brushes.h"
@@ -91,6 +92,7 @@
 #include <QIcon>
 #include <QMenu>
 #include <QMenuBar>
+#include <QTabBar>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPrinter>
@@ -260,6 +262,45 @@ QVector<UiSpec::MenuItem> graphicStyleMenu()
 
 } // namespace
 
+/** Turns How-To to the recipe about what was just clicked (JAN-1005). One per
+ *  window, on the application because menus and flyouts are windows of their
+ *  own. Watches and never eats: the click goes where it was going, and How-To
+ *  turns after it has been handled. */
+class HowToFollower : public QObject
+{
+public:
+    explicit HowToFollower(MainWindow *window)
+        : QObject(window)
+        , m_window(window)
+    {
+        qApp->installEventFilter(this);
+    }
+    ~HowToFollower() override { qApp->removeEventFilter(this); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() != QEvent::MouseButtonRelease)
+            return false;
+        auto *me = static_cast<QMouseEvent *>(event);
+        auto *widget = qobject_cast<QWidget *>(watched);
+        if (me->button() != Qt::LeftButton || !widget || !widget->isWidgetType())
+            return false;
+        const HowTo::Place place = m_window->howToPlaceAt(widget, me->globalPosition().toPoint());
+        if (place.isNull())
+            return false;
+        QPointer<MainWindow> window = m_window;
+        QTimer::singleShot(0, this, [window, place] {
+            if (window && window->panels())
+                window->panels()->followHowTo(place);
+        });
+        return false;
+    }
+
+private:
+    MainWindow *m_window;
+};
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
@@ -413,11 +454,15 @@ MainWindow::MainWindow(QWidget *parent)
         openBrushEditor(start, spray);
     };
     m_panels->onApplyPreferences = [this](const Prefs::Settings &s) { applyPreferences(s); };
+    // Each panel's host says which panel it is, so a click anywhere inside
+    // one can be told to How-To (JAN-1005).
     m_studio->onPanelBuilt = [this](const QString &name, QWidget *body) {
+        body->setProperty("howToPanel", name);
         m_panels->wire(name, body);
     };
     m_panels->setBottomDock(m_bottom);
     m_bottom->onPanelBuilt = [this](const QString &name, QWidget *body) {
+        body->setProperty("howToPanel", name);
         m_panels->wire(name, body);
     };
     m_bottom->announceBuiltPanels();
@@ -481,6 +526,12 @@ MainWindow::MainWindow(QWidget *parent)
     if (!m_workspaces.current.isEmpty())
         applyLayout(m_workspaces.current);
     syncStudioMenu();
+
+    // How-To is the open tab of its group at launch, over whatever the saved
+    // layout had up there, and it turns to what is clicked (JAN-1005,
+    // PAGEdesigner's JAN-1003 e).
+    m_studio->raiseTab(QStringLiteral("How-To"));
+    new HowToFollower(this);
 
     connect(m_editor, &Editor::changed, this, [this] {
         // First: an opened file can be in a different mode, and the bottom
@@ -2401,6 +2452,65 @@ void MainWindow::dockToolColumn()
     gone->hide();
     gone->deleteLater();
     setHint(tr("Drawing toolbar — docked at the left edge"));
+}
+
+HowTo::Place MainWindow::howToPlaceAt(QWidget *widget, const QPoint &global) const
+{
+    // This window's, menus and flyouts included — they are windows of their
+    // own, so the walk is up parents and not QWidget::isAncestorOf.
+    bool ours = false;
+    for (QWidget *w = widget; w && !ours; w = w->parentWidget())
+        ours = w == this;
+    if (!ours)
+        return {};
+
+    if (auto *menu = qobject_cast<QMenu *>(widget)) {
+        QAction *a = menu->actionAt(menu->mapFromGlobal(global));
+        if (!a || a->menu() || a->isSeparator())
+            return {};
+        const QString path = m_actions.key(a);
+        return path.isEmpty() ? HowTo::Place() : HowTo::placeForCommand(path);
+    }
+    if (auto *bar = qobject_cast<QMenuBar *>(widget)) {
+        QAction *a = bar->actionAt(bar->mapFromGlobal(global));
+        if (!a || !a->menu())
+            return {};
+        return {HowTo::topicForMenu(a->text().remove(QLatin1Char('&'))), -1};
+    }
+    for (QWidget *w = widget; w; w = w->parentWidget()) {
+        if (w == m_canvas)
+            return {};
+        const QString name = w->objectName();
+        if (name.startsWith(QLatin1String("flyout-item:"))) {
+            QString slot;
+            for (QWidget *up = w->parentWidget(); up && slot.isEmpty(); up = up->parentWidget()) {
+                if (up->objectName().startsWith(QLatin1String("flyout:")))
+                    slot = up->objectName().section(QLatin1Char(':'), 1);
+            }
+            return HowTo::placeForTool(name.section(QLatin1Char(':'), 1), slot);
+        }
+        if (auto *b = qobject_cast<QToolButton *>(w)) {
+            const QString slot = m_toolButtons.key(b);
+            if (!slot.isEmpty())
+                return HowTo::placeForTool(b->property("currentTool").toString(), slot);
+        }
+        if (auto *tabs = qobject_cast<QTabBar *>(w)) {
+            const int at = tabs->tabAt(tabs->mapFromGlobal(global));
+            const QString panel = at >= 0 ? tabs->tabText(at) : QString();
+            // Opening How-To itself is not a question about How-To.
+            if (!UiSpec::panel(panel) || panel == QLatin1String("How-To"))
+                return {};
+            return HowTo::placeForPanel(panel);
+        }
+        const QString panel = w->property("howToPanel").toString();
+        if (!panel.isEmpty()) {
+            // Nor is a click in How-To's own body.
+            if (panel == QLatin1String("How-To"))
+                return {};
+            return HowTo::placeForPanel(panel);
+        }
+    }
+    return {};
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *e)
@@ -5057,6 +5167,9 @@ void MainWindow::applyTheme(const QString &name)
     Tokens::setTheme(Tokens::themeFromName(name));
     ModernStyle::reapply();
     syncAppearance();
+    // How-To's pictures come in a light and a dark set.
+    if (m_panels)
+        m_panels->refreshHowTo();
 }
 
 void MainWindow::setTheme(const QString &name)

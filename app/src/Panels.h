@@ -1,11 +1,14 @@
 #pragma once
 
+#include "HowTo.h"
 #include "Prefs.h"
 
 #include "doc/Editor.h"
 
 #include <QHash>
 #include <QObject>
+#include <QPointer>
+#include <QWidget>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -133,7 +136,33 @@ public:
      *  dialog nobody can answer. Answers an empty string for cancel. */
     std::function<QString(QString title, QString label, QString initial)> textChooser;
 
+    // ------------------------------------------------- How-To (JAN-1005) ---
+    /** Turn How-To to @a place: the recipe, and the step when there is one.
+     *  Does nothing when Follow is off, when @a place is null (nothing
+     *  matches, so the recipe showing stays), while the Search box holds a
+     *  query, or for a moment after the steps were scrolled by hand. Never
+     *  takes focus and never raises the panel's tab. */
+    void followHowTo(const HowTo::Place &place);
+    bool howToFollows() const { return m_howToFollow; }
+    /** The Follow toggle, remembered between runs. */
+    void setHowToFollows(bool on);
+    QString howToTopic() const { return m_howToTopic; }
+    /** The step the recipe showing was turned to, or -1. */
+    int howToStep() const { return m_howToStep; }
+    /** Write the recipe out again — the theme changed, so its pictures did. */
+    void refreshHowTo();
+    /** The widget showing a picture at full size, while one is open. */
+    QWidget *howToEnlarged() const { return m_howToEnlarged.data(); }
+    static constexpr const char *kFollowKey = "howToFollow";
+    /** The tallest a picture under a step is drawn; a click shows it whole. */
+    static constexpr int kShotMaxHeight = 220;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
+    /** Open @a key's picture at its own size, over the window. */
+    void enlargeHowToShot(const QString &key);
     /** Whichever dock carries @a panel right now, or nullptr. */
     PanelHost *hostFor(const QString &panel) const;
     /** A control by panel and spec label, from either dock. */
@@ -305,6 +334,14 @@ private:
     // document at all.
     QString m_howToSearch;
     QString m_howToTopic;
+    int m_howToStep = -1;
+    bool m_howToJump = false; // scroll to m_howToStep on the next write
+    QString m_howToShown;    // the recipe m_howToStep belongs to
+    QString m_howToRendered; // the recipe last written into the steps
+    int m_howToWidth = -1;   // the browser's width the pictures were fitted to
+    bool m_howToFollow = true;
+    qint64 m_howToScrolledAt = 0; // msecs since epoch, a hand on the scroll
+    QPointer<QWidget> m_howToEnlarged;
     // Which profile the Pressure panel's chart is editing. Panel state and not
     // document state: a profile is named by the strokes that use it, and
     // "the one the panel is showing" is not something the drawing knows.

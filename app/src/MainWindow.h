@@ -1,5 +1,9 @@
 #pragma once
 
+#include "HowTo.h"
+
+#include <QImage>
+
 #include "Prefs.h"
 #include "Shortcuts.h"
 #include "SuiteTheme.h"
@@ -566,6 +570,15 @@ public:
     QToolButton *toolButton(const QString &slotId) const { return m_toolButtons.value(slotId); }
     ContextBar *contextToolbar() const { return m_contextToolbar; }
     StudioDock *studio() const { return m_studio; }
+    /** What How-To should turn to for a left click on @a widget at @a global
+     *  (JAN-1005): a tool, a flyout member, a Studio tab or panel, a menu
+     *  title or command. Null for anything else — the canvas, How-To itself,
+     *  another window — which leaves the recipe showing where it is. */
+    HowTo::Place howToPlaceAt(QWidget *widget, const QPoint &global) const;
+    /** Stage one How-To picture's target in this window and cut it out
+     *  (HowToShots.cpp). Null, with the reason in @a why, when the target names
+     *  a menu item, tool or panel the window does not have. */
+    QImage howToShot(const QString &target, QString *why = nullptr);
     BottomDock *bottomDock() const { return m_bottom; }
     Panels *panels() const { return m_panels; }
     CanvasView *canvas() const { return m_canvas; }
