@@ -30,6 +30,7 @@
 // copy of this renderer (src/io/ExportCommand.h).
 
 #include "Controls.h"
+#include "HowTo.h"
 #include "IconLoader.h"
 #include "BottomDock.h"
 #include "MainWindow.h"
@@ -56,6 +57,8 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QDir>
+#include <QImage>
 #include <QTimer>
 
 namespace {
@@ -252,6 +255,11 @@ int main(int argc, char **argv)
     const QCommandLineOption panelOpt({QStringLiteral("panel")},
                                       QStringLiteral("Raise a Studio panel, e.g. Colour."),
                                       QStringLiteral("name"));
+    const QCommandLineOption howToShotsOpt(
+            {QStringLiteral("howto-shots")},
+            QStringLiteral("Take every How-To picture in the current theme into this directory "
+                           "and exit (tools/howto-shots.sh runs it once per theme)."),
+            QStringLiteral("dir"));
     const QCommandLineOption pathsOpt({QStringLiteral("paths")},
                                       QStringLiteral("Print the directories this build reads "
                                                      "and writes, and exit."));
@@ -259,6 +267,7 @@ int main(int argc, char **argv)
     parser.addOption(toolOpt);
     parser.addOption(sizeOpt);
     parser.addOption(shotOpt);
+    parser.addOption(howToShotsOpt);
     parser.addOption(exportOpt);
     parser.addOption(dpiOpt);
     parser.addOption(pageOpt);
@@ -536,8 +545,8 @@ int main(int argc, char **argv)
     // double-clicked with an autosave of something else is the same harm the
     // Startup Assistant is kept back for, and the snapshot is left alone, so
     // the next plain launch still offers it.
-    const bool unattended =
-            parser.isSet(shotOpt) || parser.isSet(measureOpt) || parser.isSet(reportOpt);
+    const bool unattended = parser.isSet(shotOpt) || parser.isSet(measureOpt)
+                            || parser.isSet(reportOpt) || parser.isSet(howToShotsOpt);
     const int recovered = (unattended || openedFile) ? 0 : window.offerRecovery();
 
     // §3's Startup Assistant, last of the three things that can be in front of
@@ -571,6 +580,37 @@ int main(int argc, char **argv)
         }
         printReport();
         return 0;
+    }
+
+    if (parser.isSet(howToShotsOpt)) {
+        const QString dir = parser.value(howToShotsOpt);
+        QTimer::singleShot(200, &app, [&app, &window, dir] {
+            const bool dark = Tokens::theme() == Tokens::Theme::Dark
+                              || (Tokens::theme() == Tokens::Theme::Desktop
+                                  && Tokens::desktopIsDark());
+            const QString theme = dark ? QStringLiteral("dark") : QStringLiteral("light");
+            QDir().mkpath(dir);
+            int written = 0;
+            for (const HowTo::Topic &topic : HowTo::topics()) {
+                for (const HowTo::Shot &shot : topic.shots) {
+                    QString why;
+                    const QImage img = window.howToShot(shot.target, &why);
+                    const QString path =
+                            QDir(dir).filePath(QStringLiteral("%1-%2.png").arg(shot.key, theme));
+                    if (img.isNull() || !img.save(path)) {
+                        err() << QStringLiteral("%1 (%2): %3\n")
+                                         .arg(shot.key, shot.target,
+                                              img.isNull() ? why : QStringLiteral("could not write"))
+                              << Qt::flush;
+                        app.exit(3);
+                        return;
+                    }
+                    ++written;
+                }
+            }
+            out() << QStringLiteral("wrote %1 %2 pictures\n").arg(written).arg(theme) << Qt::flush;
+            app.quit();
+        });
     }
 
     if (parser.isSet(shotOpt)) {

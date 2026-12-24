@@ -55,6 +55,7 @@
 #include "Workspace.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "UiState.h"
 #include "Version.h"
 #include "doc/Curve.h"
 #include "doc/Anim.h"
@@ -93,6 +94,7 @@
 #include <QHoverEvent>
 #include <QScopeGuard>
 #include <QSplitter>
+#include <QToolBar>
 #include <QStackedWidget>
 #include <QSplitterHandle>
 #include <QTabBar>
@@ -110,6 +112,10 @@
 #include <QImage>
 #include <QPainter>
 #include <QPushButton>
+#include <QTextDocument>
+#include <QTextBlock>
+#include <QTextImageFormat>
+#include <QUrl>
 #include <QTextBrowser>
 #include <QMessageBox>
 #include <QPrintDialog>
@@ -582,6 +588,13 @@ private slots:
     void theStencilsPanelMakesOneFromTheSelectionAndRefusesTheBuiltIns();
     void theGalleryPanelBrowsesByFolderCategoryAndSearch();
     void theHowToPanelIsFullAndRunsWhatItDescribes();
+    void everyToolPanelAndMenuHasAHowToTopic();
+    void everyHowToPictureIsThereAndNoneIsLeftOver();
+    void everyHowToPictureCanStillBeTakenFromTheWindow();
+    void howToShowsEachPictureUnderItsStepAndEnlargesIt_data();
+    void howToShowsEachPictureUnderItsStepAndEnlargesIt();
+    void howToIsTheOpenTabAtLaunchEvenOverASavedOne();
+    void howToFollowsClicksWithoutTakingFocus();
     void aDesignDraggedOntoThePageLandsWhereItWasDropped();
     void anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut();
     void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
@@ -608,6 +621,12 @@ private slots:
     void aChangeOfDesktopSchemeRepaintsTheWindowWithoutARestart();
     void theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow();
     void theMenuBarToggleCyclesTheAppearanceAndEveryIconFollows();
+    void theAppearanceToggleKeepsItsWholeWord();
+    void aSwitchedWindowLooksLikeOneOpenedInThatMode_data();
+    void aSwitchedWindowLooksLikeOneOpenedInThatMode();
+    void theStudioBannerFillsTheDockAndFoldsToANameStrip();
+    void everyAssetThumbnailIsWholeAtEveryWidth_data();
+    void everyAssetThumbnailIsWholeAtEveryWidth();
     void theIconBarsAreTheirOwnSurfaceAndNothingDarkerIsDrawnOnThem();
     void theWelcomeSurfaceIsAChildOfTheWindowAndOpensInItsMiddle();
     void theSchemeIsSharedWithTheRestOfTheCollectionInBothDirections();
@@ -12727,7 +12746,7 @@ void ShellTest::theHowToPanelIsFullAndRunsWhatItDescribes()
             m_w->studio()->control(panel, QStringLiteral("Search")));
     auto *tree = qobject_cast<QTreeWidget *>(
             m_w->studio()->control(panel, QStringLiteral("Topics")));
-    auto *steps = qobject_cast<QLabel *>(m_w->studio()->control(panel, QStringLiteral("Steps")));
+    auto *steps = qobject_cast<QTextBrowser *>(m_w->studio()->control(panel, QStringLiteral("Steps")));
     auto *doIt = qobject_cast<QAbstractButton *>(
             m_w->studio()->control(panel, QStringLiteral("Do It / Open User Guide"),
                                    QStringLiteral("Do It")));
@@ -12750,8 +12769,8 @@ void ShellTest::theHowToPanelIsFullAndRunsWhatItDescribes()
     QCOMPARE(rows, int(all.size()));
     QCOMPARE(tree->topLevelItemCount(), int(HowTo::groups().size()));
     QVERIFY2(tree->currentItem(), "the panel opened with no recipe chosen");
-    QVERIFY2(steps->text().contains(QStringLiteral("<li>")),
-             qPrintable(QStringLiteral("the Steps label reads \"%1\"").arg(steps->text())));
+    QVERIFY2(steps->toHtml().contains(QStringLiteral("<li")),
+             qPrintable(QStringLiteral("the Steps label reads \"%1\"").arg(steps->toPlainText())));
 
     // Every recipe says something, under a group, findable by a word of its
     // own. A recipe with no keywords is reachable only by reading the tree.
@@ -12800,8 +12819,8 @@ void ShellTest::theHowToPanelIsFullAndRunsWhatItDescribes()
     };
     QCOMPARE(m_w->documentMode(), Doc::Mode::Drawing);
     QVERIFY(choose(QStringLiteral("stopframe")));
-    QVERIFY2(steps->text().contains(QStringLiteral("Onion Skinning")),
-             qPrintable(steps->text()));
+    QVERIFY2(steps->toPlainText().contains(QStringLiteral("Onion Skinning")),
+             qPrintable(steps->toPlainText()));
     QVERIFY2(doIt->isEnabled(), "Do It is grey on a recipe that names a command");
     QTest::mouseClick(doIt, Qt::LeftButton);
     qApp->processEvents();
@@ -12840,15 +12859,15 @@ void ShellTest::theHowToPanelIsFullAndRunsWhatItDescribes()
     QVERIFY2(found > 0 && found < int(all.size()),
              qPrintable(QStringLiteral("\"gif\" matched %1 of %2").arg(found).arg(all.size())));
     QVERIFY(tree->currentItem());
-    QVERIFY(steps->text().contains(QStringLiteral("<li>")));
+    QVERIFY(steps->toHtml().contains(QStringLiteral("<li")));
 
     // Two words are an AND, not an OR: both have to be somewhere in the recipe.
     search->setText(QStringLiteral("gif zzzz"));
     qApp->processEvents();
     QCOMPARE(tree->topLevelItem(0)->childCount(), 0);
-    QVERIFY2(steps->text().contains(QStringLiteral("Nothing matches")),
+    QVERIFY2(steps->toPlainText().contains(QStringLiteral("Nothing matches")),
              qPrintable(QStringLiteral("a search with no hits showed \"%1\"")
-                                .arg(steps->text())));
+                                .arg(steps->toPlainText())));
     QVERIFY2(!doIt->isEnabled(), "Do It is live with no recipe chosen");
 
     search->clear();
@@ -15456,6 +15475,715 @@ void ShellTest::theMenuBarToggleCyclesTheAppearanceAndEveryIconFollows()
     m_w->suiteTheme()->check();
     ModernStyle::reapply();
     QTest::qWait(20);
+}
+
+namespace {
+
+/** The Studio's section heights, put back when this goes out of scope. A
+ *  case that raises panels grows their groups (StudioDock::showPanel), and
+ *  the cases after it measure sections at the heights they were left at. */
+struct DockSections
+{
+    explicit DockSections(StudioDock *dock)
+        : m_split(dock->findChild<QSplitter *>(QStringLiteral("dockSplitter")))
+        , m_sizes(m_split ? m_split->sizes() : QList<int>())
+    {
+        for (int i = 0; i < dock->groupCount(); ++i)
+            m_tabs << dock->currentPanel(i);
+        m_dock = dock;
+    }
+    ~DockSections()
+    {
+        for (const QString &tab : std::as_const(m_tabs))
+            if (!tab.isEmpty())
+                m_dock->raiseTab(tab);
+        if (m_split)
+            m_split->setSizes(m_sizes);
+        qApp->processEvents();
+    }
+    Q_DISABLE_COPY_MOVE(DockSections)
+
+    StudioDock *m_dock = nullptr;
+    QSplitter *m_split;
+    QList<int> m_sizes;
+    QStringList m_tabs;
+};
+
+} // namespace
+
+// JAN-1005, PAGEdesigner's JAN-1003 (b): Dark → Follow desktop left its toggle
+// reading "…top". That one sits in a row inside the bar's corner, and QMenuBar
+// does not re-measure a corner when a child of it grows. Here the toggle *is*
+// the corner widget, which the bar does re-measure — measured: this case
+// passes with no fix at all — so this is the guard that keeps it that way.
+void ShellTest::theAppearanceToggleKeepsItsWholeWord()
+{
+    reset();
+    const QString was = Prefs::current().theme;
+    auto *toggle = qobject_cast<QToolButton *>(m_w->menuBar()->cornerWidget(Qt::TopRightCorner));
+    QVERIFY(toggle);
+    for (const char *mode : {"light", "dark", "desktop", "light", "desktop", "dark"}) {
+        m_w->setTheme(QString::fromLatin1(mode));
+        qApp->processEvents();
+        const int need = toggle->fontMetrics().horizontalAdvance(toggle->text());
+        QVERIFY2(toggle->width() >= need,
+                 qPrintable(QStringLiteral("%1: the toggle is %2px and \"%3\" needs %4px")
+                                    .arg(QString::fromLatin1(mode))
+                                    .arg(toggle->width())
+                                    .arg(toggle->text())
+                                    .arg(need)));
+        QVERIFY(toggle->isVisible());
+        QVERIFY2(toggle->geometry().right() <= m_w->menuBar()->width(),
+                 "the toggle runs off the end of the bar");
+    }
+    m_w->setTheme(was);
+    m_w->suiteTheme()->check();
+    QTest::qWait(20);
+}
+
+// JAN-1005, PAGEdesigner's JAN-1003 (b), Jan: "the tabs get confused when
+// light/dark is toggled". The check he makes by eye: a window switched into a
+// mode is compared, widget for widget, with one opened in it — the colours its
+// palette paints with, whether it is enabled, the size of the bars and tabs.
+void ShellTest::aSwitchedWindowLooksLikeOneOpenedInThatMode_data()
+{
+    QTest::addColumn<QString>("from");
+    QTest::addColumn<QString>("to");
+    QTest::newRow("light to dark") << QStringLiteral("light") << QStringLiteral("dark");
+    QTest::newRow("dark to light") << QStringLiteral("dark") << QStringLiteral("light");
+}
+
+void ShellTest::aSwitchedWindowLooksLikeOneOpenedInThatMode()
+{
+    QFETCH(QString, from);
+    QFETCH(QString, to);
+    reset();
+    const QString was = Prefs::current().theme;
+
+    const auto look = [](QWidget &w) {
+        QHash<QString, QString> by;
+        QHash<QString, int> seen;
+        for (QWidget *x : w.findChildren<QWidget *>()) {
+            if (!x->isVisible())
+                continue;
+            QString k = QString::fromLatin1(x->metaObject()->className()) + QLatin1Char('/')
+                        + x->objectName();
+            for (QWidget *p = x->parentWidget(); p; p = p->parentWidget()) {
+                if (!p->objectName().isEmpty()) {
+                    k += QLatin1Char('@') + p->objectName();
+                    break;
+                }
+            }
+            k += QLatin1Char('#') + QString::number(seen[k]++);
+            const QPalette pal = x->palette();
+            QString v = QStringLiteral("text %1 window %2 base %3 ph %4 button %5 en %6")
+                                .arg(pal.color(QPalette::Text).name(),
+                                     pal.color(QPalette::WindowText).name(),
+                                     pal.color(QPalette::Base).name(),
+                                     pal.color(QPalette::PlaceholderText).name(),
+                                     pal.color(QPalette::ButtonText).name())
+                                .arg(x->isEnabled());
+            if (auto *bar = qobject_cast<QTabBar *>(x)) {
+                v += QStringLiteral(" tabs %1 current %2 size %3x%4")
+                             .arg(bar->count())
+                             .arg(bar->currentIndex())
+                             .arg(x->width())
+                             .arg(x->height());
+                for (int i = 0; i < bar->count(); ++i)
+                    v += QStringLiteral(" [%1 %2]").arg(bar->tabText(i)).arg(bar->tabRect(i).width());
+            }
+            if (qobject_cast<QToolBar *>(x) || qobject_cast<QLabel *>(x))
+                v += QStringLiteral(" size %1x%2").arg(x->width()).arg(x->height());
+            by.insert(k, v);
+        }
+        return by;
+    };
+    const auto settle = [] {
+        for (int i = 0; i < 6; ++i) {
+            QTest::qWait(10);
+            qApp->processEvents();
+        }
+    };
+    const auto build = [&settle](MainWindow &w) {
+        w.setAttribute(Qt::WA_DontShowOnScreen, true);
+        w.resize(1440, 900);
+        w.show();
+        settle();
+    };
+
+    // Pixels as well as properties: most of this window is painted by the
+    // stylesheet, which a palette never shows.
+    const auto differing = [](const QImage &a, const QImage &b) {
+        if (a.size() != b.size())
+            return a.width() * a.height();
+        int n = 0;
+        for (int y = 0; y < a.height(); ++y)
+            for (int x = 0; x < a.width(); ++x) {
+                const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+                if (qAbs(qRed(p) - qRed(q)) > 8 || qAbs(qGreen(p) - qGreen(q)) > 8
+                    || qAbs(qBlue(p) - qBlue(q)) > 8)
+                    ++n;
+            }
+        return n;
+    };
+
+    m_w->setTheme(to);
+    settle();
+    QHash<QString, QString> fresh;
+    QImage freshShot;
+    {
+        MainWindow window;
+        build(window);
+        fresh = look(window);
+        freshShot = window.grab().toImage();
+    }
+
+    m_w->setTheme(from);
+    settle();
+    QHash<QString, QString> switched;
+    QImage beforeShot;
+    QImage switchedShot;
+    {
+        MainWindow window;
+        build(window);
+        beforeShot = window.grab().toImage();
+        m_w->setTheme(to);
+        settle();
+        switched = look(window);
+        switchedShot = window.grab().toImage();
+    }
+    m_w->setTheme(was);
+    m_w->suiteTheme()->check();
+    settle();
+
+    // The probe can see a theme at all: before the switch, most of the window
+    // is a different colour from the one opened in the other mode.
+    const int area = freshShot.width() * freshShot.height();
+    QVERIFY2(differing(beforeShot, freshShot) > area / 2,
+             "the two modes look alike, so this comparison could not catch anything");
+    const int off = differing(switchedShot, freshShot);
+    QVERIFY2(off * 500 < area,
+             qPrintable(QStringLiteral("%1 of %2 pixels differ from a window opened in the mode")
+                                .arg(off).arg(area)));
+
+    QStringList wrong;
+    for (auto it = fresh.constBegin(); it != fresh.constEnd(); ++it) {
+        const auto there = switched.constFind(it.key());
+        if (there != switched.cend() && *there != *it)
+            wrong << QStringLiteral("%1\n    opened:   %2\n    switched: %3").arg(it.key(), *it, *there);
+    }
+    std::sort(wrong.begin(), wrong.end());
+    QVERIFY2(wrong.isEmpty(),
+             qPrintable(QStringLiteral("%1 widgets differ from a window opened in the mode:\n%2")
+                                .arg(wrong.size())
+                                .arg(wrong.mid(0, 40).join(QLatin1Char('\n')))));
+}
+
+// JAN-1005: the JAN-1000 banner, at the top of this window's panel column. It
+// fills the dock edge to edge at every width the dock takes, has nothing above
+// it, a click folds it to a one-line strip with the name on the left, and the
+// fold is still there in the next window.
+void ShellTest::theStudioBannerFillsTheDockAndFoldsToANameStrip()
+{
+    reset();
+    const DockSections sections(m_w->studio());
+    StudioDock *studio = m_w->studio();
+    PanelBanner *banner = studio->banner();
+    QVERIFY2(banner, "the Studio dock has no banner");
+    QVERIFY(!banner->art().isNull());
+    QVERIFY(banner->isVisible());
+    if (banner->isCollapsed())
+        banner->setCollapsed(false);
+    qApp->processEvents();
+    QCOMPARE(banner->y(), 0);
+    QVERIFY2(banner->geometry().bottom() < studio->groupWidget(0)->mapTo(studio, QPoint()).y(),
+             "the banner is not above the first group");
+    QCOMPARE(studio->minimumWidth(), tk("region-dock-min"));
+
+    auto *split = qobject_cast<QSplitter *>(studio->parentWidget());
+    QVERIFY(split);
+    const QList<int> sizesWere = split->sizes();
+    const QImage art = banner->art().toImage();
+    const auto near = [](QRgb a, QRgb b) {
+        return qAbs(qRed(a) - qRed(b)) < 24 && qAbs(qGreen(a) - qGreen(b)) < 24
+               && qAbs(qBlue(a) - qBlue(b)) < 24;
+    };
+    for (const int want : {tk("region-dock-min"), tk("region-dock"), tk("region-dock-max")}) {
+        split->setSizes({split->width() - want - split->handleWidth(), want});
+        QTest::qWait(20);
+        qApp->processEvents();
+        QCOMPARE(banner->width(), studio->width());
+        QVERIFY(banner->height() > 0 && banner->height() <= PanelBanner::kMaxHeight);
+        const QImage g = banner->grab().toImage();
+        const int y = g.height() / 2;
+        const int sy = art.height() / 2;
+        QVERIFY2(near(g.pixel(1, y), art.pixel(0, sy)),
+                 qPrintable(QStringLiteral("at %1px the left edge is %2, the art's is %3")
+                                    .arg(want).arg(QColor(g.pixel(1, y)).name(),
+                                                   QColor(art.pixel(0, sy)).name())));
+        QVERIFY2(near(g.pixel(g.width() - 2, y), art.pixel(art.width() - 1, sy)),
+                 qPrintable(QStringLiteral("at %1px the right edge is %2, the art's is %3")
+                                    .arg(want).arg(QColor(g.pixel(g.width() - 2, y)).name(),
+                                                   QColor(art.pixel(art.width() - 1, sy)).name())));
+    }
+
+    const int open = banner->height();
+    QTest::mouseClick(banner, Qt::LeftButton, {}, banner->rect().center());
+    QTRY_VERIFY(banner->isCollapsed());
+    QTRY_COMPARE(banner->height(), banner->collapsedHeight());
+    QVERIFY(banner->height() < open);
+    QCOMPARE(banner->toolTip(), QStringLiteral("Click to show banner"));
+    {
+        const QImage g = banner->grab().toImage();
+        QVERIFY2(near(g.pixel(g.width() - 2, g.height() / 2), art.pixel(art.width() - 1, 0)),
+                 "the strip's background is not the art's");
+        // The name's ink starts at the left.
+        int first = -1;
+        const QColor ink = banner->stripTextColor();
+        for (int x = 0; x < g.width() && first < 0; ++x)
+            for (int yy = 0; yy < g.height(); ++yy)
+                if (near(g.pixel(x, yy), ink.rgb())) {
+                    first = x;
+                    break;
+                }
+        QVERIFY2(first >= 0 && first < g.width() / 4,
+                 qPrintable(QStringLiteral("the name's ink starts at %1 of %2").arg(first).arg(g.width())));
+    }
+    QCOMPARE(UiState::flag(QLatin1String(PanelBanner::kCollapsedKey), false), true);
+    {
+        PanelBanner next;
+        QVERIFY2(next.isCollapsed(), "the fold did not survive a restart");
+    }
+    // Space with focus unfolds it.
+    banner->setFocus();
+    QTest::keyClick(banner, Qt::Key_Space);
+    QVERIFY(!banner->isCollapsed());
+    QTRY_COMPARE(banner->height(), open);
+
+    // Folding the dock to its rail takes the banner with it.
+    studio->setCollapsed(true);
+    QVERIFY(!banner->isVisible());
+    studio->setCollapsed(false);
+    QVERIFY(banner->isVisible());
+    split->setSizes(sizesWere);
+    qApp->processEvents();
+}
+
+// JAN-1005, PAGEdesigner's JAN-1003 (d): clip art showed its top half, because
+// the cell had been measured before the picture was drawn. Every thumbnail
+// grid in the Studio is checked here: each cell holds its whole picture at the
+// dock's narrowest, default and widest, light and dark.
+void ShellTest::everyAssetThumbnailIsWholeAtEveryWidth_data()
+{
+    QTest::addColumn<QString>("theme");
+    QTest::newRow("light") << QStringLiteral("light");
+    QTest::newRow("dark") << QStringLiteral("dark");
+}
+
+void ShellTest::everyAssetThumbnailIsWholeAtEveryWidth()
+{
+    QFETCH(QString, theme);
+    reset();
+    const DockSections sections(m_w->studio());
+    const QString was = Prefs::current().theme;
+    m_w->setTheme(theme);
+    QTest::qWait(20);
+    StudioDock *studio = m_w->studio();
+    auto *split = qobject_cast<QSplitter *>(studio->parentWidget());
+    QVERIFY(split);
+    const QList<int> sizesWere = split->sizes();
+
+    const QList<QPair<QString, QString>> grids = {
+            {QStringLiteral("Brushes"), QStringLiteral("Gallery")},
+            {QStringLiteral("Styles"), QStringLiteral("Gallery")},
+            {QStringLiteral("Gallery"), QStringLiteral("Grid")},
+            {QStringLiteral("Stencils"), QStringLiteral("Grid")}};
+    QStringList cut;
+    int checked = 0;
+    for (const int want : {tk("region-dock-min"), tk("region-dock"), tk("region-dock-max")}) {
+        split->setSizes({split->width() - want - split->handleWidth(), want});
+        for (const auto &[panel, label] : grids) {
+            QVERIFY(studio->showPanel(panel));
+            QTest::qWait(20);
+            qApp->processEvents();
+            auto *grid = qobject_cast<QListWidget *>(studio->control(panel, label));
+            QVERIFY2(grid, qPrintable(panel));
+            // A case before this one may have left the panel on a category
+            // with nothing in it, or a search that matches nothing.
+            if (auto *search = qobject_cast<QLineEdit *>(studio->control(panel, QStringLiteral("Search"))))
+                search->clear();
+            auto *folder = qobject_cast<QComboBox *>(studio->control(panel, QStringLiteral("Folder")));
+            auto *category = qobject_cast<QComboBox *>(studio->control(panel, QStringLiteral("Category")));
+            for (int f = 0; grid->count() == 0 && f < (folder ? folder->count() : 1); ++f) {
+                if (folder) {
+                    folder->setCurrentIndex(f);
+                    qApp->processEvents();
+                }
+                for (int c = 0; category && grid->count() == 0 && c < category->count(); ++c) {
+                    category->setCurrentIndex(c);
+                    qApp->processEvents();
+                }
+            }
+            QVERIFY2(grid->count() > 0, qPrintable(panel + QStringLiteral(" is empty")));
+            const QSize icon = grid->iconSize();
+            for (int i = 0; i < grid->count(); ++i) {
+                QListWidgetItem *item = grid->item(i);
+                const QRect cell = grid->visualItemRect(item);
+                const QPixmap pm = item->icon().pixmap(icon);
+                ++checked;
+                if (cell.width() < icon.width() || cell.height() < icon.height()
+                    || pm.isNull() || pm.deviceIndependentSize().toSize() != icon)
+                    cut << QStringLiteral("%1 #%2 at %3px: cell %4x%5, picture %6x%7, wants %8x%9")
+                                   .arg(panel).arg(i).arg(want)
+                                   .arg(cell.width()).arg(cell.height())
+                                   .arg(pm.deviceIndependentSize().width())
+                                   .arg(pm.deviceIndependentSize().height())
+                                   .arg(icon.width()).arg(icon.height());
+            }
+        }
+    }
+    split->setSizes(sizesWere);
+    m_w->setTheme(was);
+    m_w->suiteTheme()->check();
+    QTest::qWait(20);
+    QVERIFY(checked > 0);
+    QVERIFY2(cut.isEmpty(), qPrintable(QStringLiteral("%1 of %2 thumbnails are not whole:\n%3")
+                                               .arg(cut.size()).arg(checked)
+                                               .arg(cut.mid(0, 20).join(QLatin1Char('\n')))));
+}
+
+// JAN-1005, PAGEdesigner's JAN-1003 (e): a click on any tool, flyout member,
+// panel, menu title or menu command turns How-To to a recipe about it. This
+// fails on one that has none — the case Jan's "where nothing matches, keep
+// the current topic" is the fallback for, and not an excuse for.
+void ShellTest::everyToolPanelAndMenuHasAHowToTopic()
+{
+    QStringList missing;
+    const auto known = [](const QString &id) { return !id.isEmpty() && !HowTo::topic(id).isNull(); };
+    for (const UiSpec::ToolSlot &slot : UiSpec::drawingToolbar()) {
+        if (slot.isSeparator)
+            continue;
+        if (!known(HowTo::topicForTool(slot.id)))
+            missing << QStringLiteral("tool %1").arg(slot.id);
+        for (const UiSpec::ToolMember &m : slot.members)
+            if (!known(HowTo::topicForTool(m.id, slot.id)))
+                missing << QStringLiteral("tool %1/%2").arg(slot.id, m.id);
+    }
+    for (const UiSpec::Panel &panel : UiSpec::panels())
+        if (!known(HowTo::topicForPanel(panel.name)))
+            missing << QStringLiteral("panel %1").arg(panel.name);
+    int commands = 0;
+    for (const UiSpec::Menu &menu : UiSpec::menus()) {
+        if (!known(HowTo::topicForMenu(menu.label)))
+            missing << QStringLiteral("menu %1").arg(menu.label);
+        std::function<void(const QVector<UiSpec::MenuItem> &, const QString &)> walk;
+        walk = [&](const QVector<UiSpec::MenuItem> &items, const QString &path) {
+            for (const UiSpec::MenuItem &item : items) {
+                const QString here = path + QStringLiteral(" ▸ ") + item.label;
+                if (item.kind == QLatin1String("submenu"))
+                    walk(item.items, here);
+                else if (item.kind == QLatin1String("item") && m_w->menuAction(here)) {
+                    ++commands;
+                    if (!known(HowTo::placeForCommand(here).topic))
+                        missing << QStringLiteral("command %1").arg(here);
+                }
+            }
+        };
+        walk(menu.items, menu.label);
+    }
+    QVERIFY(commands > 100);
+    QVERIFY2(missing.isEmpty(),
+             qPrintable(QStringLiteral("no How-To topic for: %1").arg(missing.join(QStringLiteral(", ")))));
+
+    // A command a picture shows lands on that picture's step.
+    const HowTo::Place fit = HowTo::placeForCommand(QStringLiteral("View ▸ Fit Page"));
+    QCOMPARE(fit.topic, QStringLiteral("move-around"));
+    QCOMPARE(fit.step, 1);
+    const HowTo::Place pen = HowTo::placeForTool(QStringLiteral("pen"), QStringLiteral("line-tools"));
+    QCOMPARE(pen.topic, QStringLiteral("draw-a-curve"));
+    QCOMPARE(pen.step, 1);
+}
+
+// JAN-1005, PAGEdesigner's JAN-998: every recipe has a picture, every picture
+// is compiled in for both themes, and nothing in assets/howto/ is left over
+// from a recipe or a step that has gone.
+void ShellTest::everyHowToPictureIsThereAndNoneIsLeftOver()
+{
+    QSet<QString> wanted;
+    QStringList wrong;
+    for (const HowTo::Topic &topic : HowTo::topics()) {
+        if (topic.shots.isEmpty())
+            wrong << QStringLiteral("%1 has no picture").arg(topic.id);
+        for (const HowTo::Shot &shot : topic.shots) {
+            if (shot.step < 0 || shot.step >= topic.steps.size())
+                wrong << QStringLiteral("%1 is under step %2 of %3").arg(shot.key).arg(shot.step + 1)
+                                 .arg(topic.steps.size());
+            for (const bool dark : {false, true}) {
+                const QString path = HowTo::shotPath(shot.key, dark);
+                wanted << QFileInfo(path).fileName();
+                if (QImage(path).isNull())
+                    wrong << QStringLiteral("%1 is missing").arg(path);
+            }
+        }
+    }
+    for (const QString &file : QDir(QStringLiteral(":/assets/howto")).entryList(QDir::Files))
+        if (!wanted.contains(file))
+            wrong << QStringLiteral("%1 belongs to no recipe").arg(file);
+    QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(QLatin1Char('\n'))
+                                         + QStringLiteral("\n— run tools/howto-shots.sh")));
+}
+
+// The stale-reference guard: every target a picture names is staged in the
+// live window. A renamed menu item, a tool gone from the column or a panel
+// renamed fails here by name, before its picture can go out of date.
+void ShellTest::everyHowToPictureCanStillBeTakenFromTheWindow()
+{
+    reset();
+    const DockSections sections(m_w->studio());
+    QStringList stale;
+    int taken = 0;
+    for (const HowTo::Topic &topic : HowTo::topics()) {
+        for (const HowTo::Shot &shot : topic.shots) {
+            QString why;
+            const QImage img = m_w->howToShot(shot.target, &why);
+            if (img.isNull())
+                stale << QStringLiteral("%1 (%2): %3").arg(shot.key, shot.target, why);
+            else
+                ++taken;
+        }
+    }
+    QVERIFY(!QApplication::activePopupWidget());
+    QVERIFY2(stale.isEmpty(), qPrintable(stale.join(QLatin1Char('\n'))));
+    QVERIFY(taken > 40);
+}
+
+void ShellTest::howToShowsEachPictureUnderItsStepAndEnlargesIt_data()
+{
+    QTest::addColumn<QString>("theme");
+    QTest::newRow("light") << QStringLiteral("light");
+    QTest::newRow("dark") << QStringLiteral("dark");
+}
+
+void ShellTest::howToShowsEachPictureUnderItsStepAndEnlargesIt()
+{
+    QFETCH(QString, theme);
+    reset();
+    const DockSections sections(m_w->studio());
+    const QString was = Prefs::current().theme;
+    m_w->setTheme(theme);
+    QTest::qWait(20);
+    const QString panel = QStringLiteral("How-To");
+    QVERIFY(m_w->studio()->showPanel(panel));
+    auto *tree = qobject_cast<QTreeWidget *>(m_w->studio()->control(panel, QStringLiteral("Topics")));
+    auto *steps = qobject_cast<QTextBrowser *>(m_w->studio()->control(panel, QStringLiteral("Steps")));
+    QVERIFY(tree && steps);
+    const auto choose = [tree](const QString &id) {
+        for (int g = 0; g < tree->topLevelItemCount(); ++g)
+            for (int t = 0; t < tree->topLevelItem(g)->childCount(); ++t)
+                if (tree->topLevelItem(g)->child(t)->data(0, Qt::UserRole).toString() == id) {
+                    tree->setCurrentItem(tree->topLevelItem(g)->child(t));
+                    return true;
+                }
+        return false;
+    };
+    const bool dark = theme == QLatin1String("dark");
+    for (const QString id : {QStringLiteral("replicate-and-blend"), QStringLiteral("layers"),
+                             QStringLiteral("draw-a-curve")}) {
+        QVERIFY(choose(id));
+        qApp->processEvents();
+        const HowTo::Topic topic = HowTo::topic(id);
+        const QString html = steps->toHtml();
+        int at = 0;
+        for (const HowTo::Shot &shot : topic.shots) {
+            // In step order, each after its own step's text and before the next's.
+            const int img = html.indexOf(HowTo::shotPath(shot.key, dark), at);
+            QVERIFY2(img > 0, qPrintable(QStringLiteral("%1: no picture %2 in the steps")
+                                                 .arg(id, HowTo::shotPath(shot.key, dark))));
+            const QString own = topic.steps.at(shot.step).left(24).toHtmlEscaped();
+            QVERIFY2(html.lastIndexOf(own, img) >= 0, qPrintable(shot.key));
+            if (shot.step + 1 < topic.steps.size())
+                QVERIFY2(html.indexOf(topic.steps.at(shot.step + 1).left(24).toHtmlEscaped()) > img,
+                         qPrintable(QStringLiteral("%1 is not under step %2").arg(shot.key).arg(shot.step + 1)));
+            QVERIFY2(!html.contains(HowTo::shotPath(shot.key, !dark)),
+                     "a picture from the other theme is showing");
+            at = img;
+        }
+        // None is wider than the panel: there is nothing to scroll sideways to.
+        QTextDocument *doc = steps->document();
+        for (QTextBlock b = doc->begin(); b.isValid(); b = b.next())
+            for (auto it = b.begin(); !it.atEnd(); ++it) {
+                const QTextImageFormat f = it.fragment().charFormat().toImageFormat();
+                if (f.isValid())
+                    QVERIFY2(f.width() <= steps->viewport()->width() && f.height() <= Panels::kShotMaxHeight,
+                             qPrintable(QStringLiteral("%1: a %2x%3 picture in a %4px panel")
+                                                .arg(id).arg(f.width()).arg(f.height())
+                                                .arg(steps->viewport()->width())));
+            }
+        QCOMPARE(steps->horizontalScrollBar()->maximum(), 0);
+    }
+
+    // A click shows it whole, and a click on it closes it again.
+    const HowTo::Shot shot = HowTo::topic(QStringLiteral("draw-a-curve")).shots.first();
+    Q_EMIT steps->anchorClicked(QUrl(QStringLiteral("shot:") + shot.key));
+    QWidget *big = m_w->panels()->howToEnlarged();
+    QVERIFY2(big && big->isVisible(), "the picture did not open at full size");
+    auto *picture = big->findChild<QLabel *>(QStringLiteral("howToEnlargedPicture"));
+    QVERIFY(picture);
+    QCOMPARE(picture->pixmap().size(), QImage(HowTo::shotPath(shot.key, dark)).size());
+    QTest::mouseClick(picture, Qt::LeftButton);
+    QTRY_VERIFY(!m_w->panels()->howToEnlarged());
+
+    m_w->setTheme(was);
+    m_w->suiteTheme()->check();
+    QTest::qWait(20);
+}
+
+// JAN-1005, PAGEdesigner's JAN-1003 (e): How-To is the tab its group opens on,
+// for a new user and for one whose saved layout had another tab up there.
+void ShellTest::howToIsTheOpenTabAtLaunchEvenOverASavedOne()
+{
+    reset();
+    const QString howTo = QStringLiteral("How-To");
+    QFile saved(Workspace::path());
+    const QByteArray was = saved.open(QIODevice::ReadOnly) ? saved.readAll() : QByteArray();
+    saved.close();
+    {
+        MainWindow first;
+        first.setAttribute(Qt::WA_DontShowOnScreen, true);
+        first.show();
+        qApp->processEvents();
+        const int group = first.studio()->groupOf(howTo);
+        QCOMPARE(first.studio()->currentPanel(group), howTo);
+        // Leave it on another tab, the way somebody would, and close.
+        first.studio()->showPanel(QStringLiteral("Layers"));
+        QCOMPARE(first.studio()->currentPanel(group), QStringLiteral("Layers"));
+        QVERIFY(first.close());
+    }
+    {
+        MainWindow next;
+        const int group = next.studio()->groupOf(howTo);
+        QCOMPARE(next.studio()->groupTabs(group).contains(QStringLiteral("Layers")), true);
+        QCOMPARE(next.studio()->currentPanel(group), howTo);
+        next.setAttribute(Qt::WA_DontShowOnScreen, true);
+        next.show();
+        qApp->processEvents();
+        QCOMPARE(next.studio()->currentPanel(group), howTo);
+    }
+    if (was.isEmpty())
+        QFile::remove(Workspace::path());
+    else if (saved.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        saved.write(was);
+}
+
+// JAN-1005, PAGEdesigner's JAN-1003 (e): a click on a tool, a Studio tab, a
+// panel, a menu title or a command turns How-To, without taking focus and
+// without raising its tab. Nothing matching — the canvas, How-To itself —
+// leaves the recipe where it is. Follow off, nothing moves it.
+void ShellTest::howToFollowsClicksWithoutTakingFocus()
+{
+    reset();
+    const DockSections sections(m_w->studio());
+    StudioDock *studio = m_w->studio();
+    Panels *panels = m_w->panels();
+    const QString howTo = QStringLiteral("How-To");
+    QVERIFY(studio->showPanel(howTo));
+    auto *follow = studio->panelWidget(howTo)->findChild<QCheckBox *>(QStringLiteral("howToFollow"));
+    QVERIFY2(follow, "How-To has no Follow toggle");
+    QVERIFY2(follow->isChecked() && panels->howToFollows(), "Follow is not on by default");
+    const int group = studio->groupOf(howTo);
+    studio->showPanel(QStringLiteral("Layers")); // How-To behind another tab
+    ActiveWindow active(m_w);
+    QLineEdit *typing = nullptr;
+    for (QLineEdit *e : m_w->findChildren<QLineEdit *>())
+        if (e->isVisible() && e->isEnabled() && !e->isReadOnly())
+            typing = e;
+    QVERIFY(typing);
+    typing->setFocus();
+    qApp->processEvents();
+    QWidget *focused = QApplication::focusWidget();
+
+    const auto turnedTo = [&](const QString &topic) {
+        for (int i = 0; i < 20 && panels->howToTopic() != topic; ++i)
+            QTest::qWait(10);
+        return panels->howToTopic() == topic;
+    };
+
+    // A tool.
+    QToolButton *node = nullptr;
+    for (QToolButton *b : m_w->toolColumn()->findChildren<QToolButton *>(QStringLiteral("toolButton")))
+        if (b->toolTip().startsWith(QStringLiteral("Node")))
+            node = b;
+    QVERIFY(node);
+    QTest::mouseClick(node, Qt::LeftButton);
+    QVERIFY2(turnedTo(QStringLiteral("reshape-an-object")), qPrintable(panels->howToTopic()));
+    QCOMPARE(panels->howToStep(), 1);
+    QCOMPARE(studio->currentPanel(group), QStringLiteral("Layers"));
+    QCOMPARE(QApplication::focusWidget(), focused);
+
+    // A Studio tab: that tab opens, as it always did, and How-To turns behind it.
+    QTabBar *tabs = studio->groupTabBar(0);
+    int colour = -1;
+    for (int i = 0; i < tabs->count(); ++i)
+        if (tabs->tabText(i) == QStringLiteral("Line"))
+            colour = i;
+    QVERIFY(colour >= 0);
+    QTest::mouseClick(tabs, Qt::LeftButton, {}, tabs->tabRect(colour).center());
+    QVERIFY2(turnedTo(QStringLiteral("line-properties")), qPrintable(panels->howToTopic()));
+    QCOMPARE(studio->currentPanel(0), QStringLiteral("Line"));
+    QCOMPARE(QApplication::focusWidget(), focused);
+
+    // The canvas is not a question.
+    QTest::mouseClick(m_w->canvas(), Qt::LeftButton, {}, m_w->canvas()->rect().center());
+    QTest::qWait(30);
+    QCOMPARE(panels->howToTopic(), QStringLiteral("line-properties"));
+
+    // A menu title, and then a command in it.
+    QMenuBar *bar = m_w->menuBar();
+    QAction *view = nullptr;
+    for (QAction *a : bar->actions())
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("Arrange"))
+            view = a;
+    QVERIFY(view);
+    QTest::mouseClick(bar, Qt::LeftButton, {}, bar->actionGeometry(view).center());
+    QVERIFY2(turnedTo(QStringLiteral("align-and-order")), qPrintable(panels->howToTopic()));
+    if (QWidget *open = QApplication::activePopupWidget())
+        open->close();
+    QMenu *viewMenu = nullptr;
+    for (QAction *a : bar->actions())
+        if (a->text().remove(QLatin1Char('&')) == QStringLiteral("View"))
+            viewMenu = a->menu();
+    QVERIFY(viewMenu);
+    viewMenu->popup(bar->mapToGlobal(QPoint(0, bar->height())));
+    qApp->processEvents();
+    QAction *fit = m_w->menuAction(QStringLiteral("View ▸ Fit Page"));
+    QVERIFY(fit);
+    QTest::mouseClick(viewMenu, Qt::LeftButton, {}, viewMenu->actionGeometry(fit).center());
+    QVERIFY2(turnedTo(QStringLiteral("move-around")), qPrintable(panels->howToTopic()));
+    QCOMPARE(panels->howToStep(), 1);
+    if (QWidget *open = QApplication::activePopupWidget())
+        open->close();
+
+    // Follow off: nothing moves it.
+    follow->setChecked(false);
+    QVERIFY(!panels->howToFollows());
+    QCOMPARE(UiState::flag(QLatin1String(Panels::kFollowKey), true), false);
+    QTest::mouseClick(node, Qt::LeftButton);
+    QTest::qWait(30);
+    QCOMPARE(panels->howToTopic(), QStringLiteral("move-around"));
+    follow->setChecked(true);
+    QCOMPARE(UiState::flag(QLatin1String(Panels::kFollowKey), false), true);
+
+    // How-To itself, opened by its own tab, is not a question about How-To.
+    QVERIFY(studio->showPanel(howTo));
+    int own = -1;
+    QTabBar *strip = studio->groupTabBar(group);
+    for (int i = 0; i < strip->count(); ++i)
+        if (strip->tabText(i) == howTo)
+            own = i;
+    QTest::mouseClick(strip, Qt::LeftButton, {}, strip->tabRect(own).center());
+    QTest::qWait(30);
+    QCOMPARE(panels->howToTopic(), QStringLiteral("move-around"));
+    m_w->selectTool(QStringLiteral("pointer"));
 }
 
 namespace {

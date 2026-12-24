@@ -169,6 +169,12 @@ if(NOT CHROME_FILES)
         "assets/chrome/ is empty. Run:\n  node tools/build-chrome-glyphs.mjs")
 endif()
 
+# How-To's pictures (JAN-1005): one per step that has one, light and dark,
+# taken from the real window by tools/howto-shots.sh. Not fatal when missing —
+# the script needs a built application to take them with — but tst_shell's
+# everyHowToPictureIsThereAndNoneIsLeftOver fails on a missing or orphaned one.
+file(GLOB HOWTO_FILES CONFIGURE_DEPENDS ${REPO_ROOT}/assets/howto/*.png)
+
 # The window and everything it is built from. The application and the GUI
 # smoke test compile the same list, so the test cannot drift onto a different
 # copy of the code than the one that ships.
@@ -255,10 +261,12 @@ set(APP_SOURCES
     src/CanvasView.h src/CanvasView.cpp
     src/PanelHost.h
     src/Workspace.h src/Workspace.cpp
+    src/UiState.h src/UiState.cpp
     src/StudioDock.h src/StudioDock.cpp
     src/BottomDock.h src/BottomDock.cpp
     src/Panels.h src/Panels.cpp
-    src/MainWindow.h src/MainWindow.cpp)
+    src/MainWindow.h src/MainWindow.cpp
+    src/HowToShots.cpp)
 
 # The spec, the icons and the stylesheet are compiled in, so a target that has
 # the sources but not the resources would fail at run time rather than at link.
@@ -279,6 +287,12 @@ function(graphicartist_add_resources target)
         PREFIX "/"
         BASE ${REPO_ROOT}
         FILES ${BRAND_FILES})
+    if(HOWTO_FILES)
+        qt_add_resources(${target} "howto"
+            PREFIX "/"
+            BASE ${REPO_ROOT}
+            FILES ${HOWTO_FILES})
+    endif()
     qt_add_resources(${target} "help"
         PREFIX "/"
         BASE ${REPO_ROOT}

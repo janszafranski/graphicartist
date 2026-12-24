@@ -23,6 +23,38 @@
 // it describes — §16.6 says so at more length.
 namespace HowTo {
 
+/** One picture in a recipe (JAN-1005, PAGEdesigner's JAN-998): the part of the
+ *  window a step points at, cut out of the real window with the thing to
+ *  click ringed in the theme's accent.
+ *
+ *  The pictures are *captured*, not drawn — `graphicartist --howto-shots`
+ *  stages @a target in a live window and photographs it, once per theme — so
+ *  when the window changes, `tools/howto-shots.sh` again is the whole of
+ *  keeping them true. @a target is what that capture stages:
+ *
+ *    menu:<§3 menu path>        the menu open on that item, submenus cascaded
+ *    tool:<slot>[/<member>]     the tool column round that tool, its flyout
+ *                               open on @a member when one is named
+ *    panel:<panel name>         the Studio group with that panel up */
+struct Shot
+{
+    /** `<topic>-<n>`, counting from 1 — the file's name without the theme. */
+    QString key;
+    /** The step it sits under, counting from 0. */
+    int step = 0;
+    QString target;
+};
+
+/** Where in How-To a part of the window is explained: a recipe, and the step
+ *  in it, counted from 0, or -1 for the recipe as a whole. */
+struct Place
+{
+    QString topic;
+    int step = -1;
+
+    bool isNull() const { return topic.isEmpty(); }
+};
+
 struct Topic
 {
     QString id;
@@ -35,6 +67,8 @@ struct Topic
      *  about a *tool* and there is no menu item to run. */
     QString action;
     QStringList keywords;
+    /** At least one per recipe, in step order. */
+    QVector<Shot> shots;
 
     bool isNull() const { return id.isEmpty(); }
 };
@@ -50,5 +84,29 @@ Topic topic(const QString &id);
  *  @a query. Empty for an empty query — "everything" is what the unfiltered
  *  tree already shows. */
 QVector<Topic> search(const QString &query);
+
+/** The resource a shot is compiled in as — `:/assets/howto/<key>-dark.png` or
+ *  `-light.png`. */
+QString shotPath(const QString &key, bool dark);
+
+// ------------------------------------------------------------ in context ---
+// What How-To turns to when something is clicked (JAN-1005, PAGEdesigner's
+// JAN-1003 e). Every tool slot, every flyout member, every Studio panel and
+// every menu title has one; the suite fails on one that does not.
+
+/** The recipe for a drawing-toolbar tool. @a slot is the slot a flyout member
+ *  belongs to, whose recipe it takes if it has none of its own. Empty if none. */
+QString topicForTool(const QString &tool, const QString &slot = QString());
+/** The recipe for a Studio or bottom-dock panel, by its spec name. */
+QString topicForPanel(const QString &panel);
+/** The recipe for a menu-bar title — "File", "Arrange". */
+QString topicForMenu(const QString &menu);
+/** topicForTool, with the step whose picture shows that tool when it has one. */
+Place placeForTool(const QString &tool, const QString &slot = QString());
+/** topicForPanel, with the step whose picture shows that panel. */
+Place placeForPanel(const QString &panel);
+/** The recipe and step for a menu command, by its §3 path: the recipe whose
+ *  picture shows it, else the one whose Do It runs it, else its menu's. */
+Place placeForCommand(const QString &path);
 
 } // namespace HowTo

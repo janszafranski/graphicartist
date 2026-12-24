@@ -26,6 +26,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QTextBrowser>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -1191,10 +1192,25 @@ QWidget *makePanel(const UiSpec::Control &c, QWidget *parent, const QString &pan
     // Not the generic `label` row below, which puts the spec label beside the
     // widget: these are five sentences and want the panel's whole width, not
     // the half of it left over after a 72px caption.
+    //
+    // A browser rather than a label since JAN-1005: each step has a picture
+    // of the window under it, a click on one enlarges it, and How-To turning
+    // to follow a click lands on the step — which a label cannot scroll to.
     if (t == QLatin1String("label") && panel == QStringLiteral("How-To")) {
-        auto *steps = new QLabel(parent);
-        steps->setWordWrap(true);
-        steps->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        auto *steps = new QTextBrowser(parent);
+        steps->setOpenLinks(false);
+        steps->setFrameShape(QFrame::NoFrame);
+        // The panel's own background: the pictures are cut from the window
+        // on its chrome colour, and on a browser's base colour each would sit
+        // in a box of the wrong grey.
+        steps->setStyleSheet(QStringLiteral("QTextBrowser { background: transparent; }"));
+        steps->viewport()->setAutoFillBackground(false);
+        // A picture is never wider than the panel, so there is nothing to
+        // scroll sideways to.
+        steps->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        steps->setContextMenuPolicy(Qt::NoContextMenu);
+        steps->setFocusPolicy(Qt::NoFocus);
+        steps->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
         steps->setToolTip(hintFor(c));
         steps->setMinimumHeight(132);
         return tag(steps, c.label);

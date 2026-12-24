@@ -4,6 +4,8 @@
 #include "IconLoader.h"
 #include "Tokens.h"
 #include "UiSpec.h"
+#include "UiState.h"
+#include "Version.h"
 
 #include <QApplication>
 #include <QHBoxLayout>
@@ -12,6 +14,8 @@
 #include <QMenu>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPen>
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QSplitter>
@@ -146,6 +150,160 @@ private:
 };
 
 } // namespace
+
+// ============================================================== PanelBanner ===
+
+PanelBanner::PanelBanner(QWidget *parent)
+    : QWidget(parent)
+    , m_art(QStringLiteral(":/assets/brand/banner.png"))
+    , m_collapsed(UiState::flag(QLatin1String(kCollapsedKey), false))
+{
+    setObjectName(QStringLiteral("studioBanner"));
+    // Ignored across: the hint is not a request for width. Preferred down,
+    // with heightForWidth, so the strip is as tall as the art at that width.
+    QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    policy.setHeightForWidth(true);
+    setSizePolicy(policy);
+    setMinimumWidth(0);
+    setCursor(Qt::PointingHandCursor);
+    // Tab reaches it for Space and Return; a click does not take focus from
+    // whatever the user was typing in.
+    setFocusPolicy(Qt::TabFocus);
+    setAccessibleName(name());
+    syncHint();
+    m_stripText = m_art.isNull() || qGray(m_art.toImage().pixel(0, 0)) < 140
+                          ? QColor(Qt::white)
+                          : QColor(0x1a, 0x1a, 0x1a);
+    setVisible(!m_art.isNull());
+}
+
+QString PanelBanner::name()
+{
+    return QString::fromUtf8(App::kName);
+}
+
+int PanelBanner::collapsedHeight() const
+{
+    return fontMetrics().height() + 2 * tk("sp-1");
+}
+
+int PanelBanner::heightForWidth(int width) const
+{
+    if (m_art.isNull() || m_art.width() <= 0 || width <= 0)
+        return 0;
+    if (m_collapsed)
+        return collapsedHeight();
+    return qBound(1, qRound(double(width) * m_art.height() / m_art.width()), kMaxHeight);
+}
+
+QSize PanelBanner::sizeHint() const
+{
+    return QSize(0, heightForWidth(tk("region-dock")));
+}
+
+QSize PanelBanner::minimumSizeHint() const
+{
+    return QSize(0, 0);
+}
+
+void PanelBanner::setCollapsed(bool collapsed)
+{
+    if (collapsed == m_collapsed)
+        return;
+    m_collapsed = collapsed;
+    UiState::setFlag(QLatin1String(kCollapsedKey), collapsed);
+    syncHint();
+    updateGeometry();
+    update();
+}
+
+void PanelBanner::syncHint()
+{
+    const QString tip = m_collapsed ? tr("Click to show banner") : tr("Click to shrink banner");
+    setToolTip(tip);
+    setAccessibleDescription(tip);
+}
+
+void PanelBanner::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    m_scaled = QPixmap();
+    const QSize size = e->size();
+    if (m_art.isNull() || size.isEmpty())
+        return;
+    const qreal dpr = devicePixelRatioF();
+    m_scaled = m_art.scaled(size * dpr, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    m_scaled.setDevicePixelRatio(dpr);
+}
+
+void PanelBanner::paintEvent(QPaintEvent *)
+{
+    if (m_art.isNull())
+        return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    const QRect r = rect();
+
+    if (m_collapsed) {
+        // The art's top row is all background: the lettering starts below it.
+        p.drawPixmap(r, m_art, QRect(0, 0, m_art.width(), 1));
+        p.setPen(stripTextColor());
+        const int pad = tk("sp-3");
+        p.drawText(r.adjusted(pad, 0, -pad, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                   fontMetrics().elidedText(name(), Qt::ElideRight, r.width() - 2 * pad));
+    } else if (!m_scaled.isNull()) {
+        const QSizeF shown = m_scaled.deviceIndependentSize();
+        const int left = qRound((r.width() - shown.width()) / 2.0);
+        const int right = left + qRound(shown.width());
+        // The gaps either side carry the art's own edge columns out to the edge.
+        if (left > 0)
+            p.drawPixmap(QRect(0, 0, left, r.height()), m_art, QRect(0, 0, 1, m_art.height()));
+        if (right < r.width())
+            p.drawPixmap(QRect(right, 0, r.width() - right, r.height()), m_art,
+                         QRect(m_art.width() - 1, 0, 1, m_art.height()));
+        p.drawPixmap(QPointF(left, (r.height() - shown.height()) / 2.0), m_scaled);
+    }
+
+    if (hasFocus()) {
+        p.setPen(QPen(stripTextColor(), 1, Qt::DotLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(r.adjusted(0, 0, -1, -1));
+    }
+}
+
+void PanelBanner::mousePressEvent(QMouseEvent *e)
+{
+    // Taken, so the release comes back here and not to the dock beneath.
+    if (e->button() == Qt::LeftButton) {
+        e->accept();
+        return;
+    }
+    QWidget::mousePressEvent(e);
+}
+
+void PanelBanner::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint())) {
+        setCollapsed(!m_collapsed);
+        e->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(e);
+}
+
+void PanelBanner::keyPressEvent(QKeyEvent *e)
+{
+    switch (e->key()) {
+    case Qt::Key_Space:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        setCollapsed(!m_collapsed);
+        e->accept();
+        return;
+    default:
+        QWidget::keyPressEvent(e);
+    }
+}
 
 // ============================================================ FloatingPanel ===
 
@@ -417,6 +575,10 @@ StudioDock::StudioDock(QWidget *parent)
     // defaults and not a cage. They have to be — the Colour panel's own
     // contents are taller than its 196px default, and a panel you cannot make
     // taller is a panel with a colour wheel sliced in half.
+    // The app's banner, across the top of the column (JAN-1005).
+    m_banner = new PanelBanner(this);
+    layout->addWidget(m_banner);
+
     m_splitter = new QSplitter(Qt::Vertical, this);
     m_splitter->setObjectName(QStringLiteral("dockSplitter"));
     m_splitter->setChildrenCollapsible(false);
@@ -897,6 +1059,14 @@ bool StudioDock::showPanel(const QString &name)
     return true;
 }
 
+void StudioDock::raiseTab(const QString &name)
+{
+    const int group = groupOf(name);
+    if (group < 0 || panelState(name) != State::Tabbed || currentPanel(group) == name)
+        return;
+    refreshTabs(group, name);
+}
+
 QWidget *StudioDock::panelWidget(const QString &name)
 {
     return hostOf(name);
@@ -1321,6 +1491,7 @@ void StudioDock::setCollapsed(bool on)
     if (on) {
         m_openWidth = width();
         m_splitter->hide();
+        m_banner->hide();
         buildRail();
         setMinimumWidth(tk("region-dock-collapsed"));
         setMaximumWidth(tk("region-dock-collapsed"));
@@ -1332,6 +1503,7 @@ void StudioDock::setCollapsed(bool on)
             m_railButtons.clear();
         }
         m_splitter->show();
+        m_banner->setVisible(!m_banner->art().isNull());
         setMinimumWidth(tk("region-dock-min"));
         setMaximumWidth(tk("region-dock-max"));
     }
