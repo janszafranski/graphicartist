@@ -2019,6 +2019,8 @@ void Panels::wire(const QString &panel, QWidget *body)
     if (panel == QLatin1String("Brushes")) {
         if (auto *grid = qobject_cast<BrushGrid *>(control(panel, QStringLiteral("Gallery")))) {
             claim(panel, QStringLiteral("Gallery"));
+            // A theme change: the same brushes, painted again in the new ink.
+            connect(grid, &BrushGrid::inkChanged, this, &Panels::rebuildBrushGallery);
             connect(grid, &BrushGrid::brushChosen, this, [this, ed](const Doc::BrushDef &b) {
                 // Two things at once, and both are what the click means: the
                 // Brush tool picks the brush up, and anything selected is

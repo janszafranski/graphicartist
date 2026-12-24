@@ -599,6 +599,7 @@ private slots:
     void anObjectDraggedOntoTheGalleryBecomesADesignAndStaysPut();
     void theBrushToolPaintsWithWhatItsOwnRowIsHolding();
     void theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument();
+    void theBrushThumbnailsReadOnTheirCellInLightAndDark();
     void theBrushEditorMakesABrushFromArtworkAndTheGalleryOpensIt();
     void aPhotoBrushPaintsPixelsAndTheRowsRepeatIsLiveOnlyForOne();
     void theWarpMenuPutsOneOnAndTheRowShowsTheObjectsOwn();
@@ -12270,6 +12271,93 @@ void ShellTest::theBrushesPanelAppliesABrushAndKeepsYourOwnInTheDocument()
     qApp->processEvents();
     QVERIFY2(Doc::find(ed->doc(), id)->stroke.brush.isEmpty(),
              "Solid left the brush on the stroke");
+}
+
+// JAN-1011: the gallery's strokes were drawn in a fixed `#1b2026` — Light's
+// `text` — so in Dark they were near-black on `#1f242a` and the eight Natural
+// Media brushes were all but invisible. Measured on the icons the grid actually
+// holds, laid on the field the stylesheet puts behind them
+// (`QAbstractItemView { background: surface-field }`), and in Dark *after* a
+// switch from Light: a grid painted at start-up in Dark would pass with no
+// repaint at all, and the cells keeping the old ink is the other half of the
+// bug.
+//
+// The bar is WCAG's 3:1 for a graphical object, asked of the pixel and not of
+// the token: a cell passes when a fair share of it — 2% of its area, a thin
+// S-stroke is a few times that — stands 3:1 off the field. Measured before the
+// fix in Dark: no pixel of any cell does.
+void ShellTest::theBrushThumbnailsReadOnTheirCellInLightAndDark()
+{
+    reset();
+    const QString was = Prefs::current().theme;
+    QVERIFY(m_w->studio()->showPanel(QStringLiteral("Brushes")));
+    qApp->processEvents();
+    auto *grid = qobject_cast<BrushGrid *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Gallery")));
+    QVERIFY(grid);
+    // Said, not inherited: the panel keeps its category across reset(), and
+    // the case before this one in the suite leaves it on My Brushes.
+    auto *category = qobject_cast<QComboBox *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Category")));
+    QVERIFY(category);
+    category->setCurrentText(QStringLiteral("Natural Media"));
+    qApp->processEvents();
+
+    const auto luminance = [](const QColor &c) {
+        const auto lin = [](qreal v) {
+            return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
+    };
+    const auto contrast = [&](const QColor &a, const QColor &b) {
+        const qreal la = luminance(a), lb = luminance(b);
+        return (qMax(la, lb) + 0.05) / (qMin(la, lb) + 0.05);
+    };
+
+    for (const char *mode : {"light", "dark"}) {
+        m_w->setTheme(QString::fromLatin1(mode));
+        // The sheet is re-set a pass of the event loop later, and the grid
+        // repaints on the StyleChange that brings.
+        QTRY_COMPARE(qApp->styleSheet(), Tokens::styleSheet());
+        qApp->processEvents();
+        const QColor field = Tokens::colour(QStringLiteral("surface-field"));
+        QVERIFY2(grid->count() >= 5,
+                 qPrintable(QStringLiteral("%1: the Natural Media category came up with %2")
+                                    .arg(QString::fromLatin1(mode))
+                                    .arg(grid->count())));
+
+        QStringList faint;
+        for (int i = 0; i < grid->count(); ++i) {
+            const QImage cell = grid->item(i)->icon().pixmap(grid->iconSize()).toImage()
+                                        .convertToFormat(QImage::Format_ARGB32);
+            QImage onField(cell.size(), QImage::Format_ARGB32);
+            onField.fill(field);
+            {
+                QPainter p(&onField);
+                p.drawImage(0, 0, cell);
+            }
+            int legible = 0;
+            for (int y = 0; y < onField.height(); ++y) {
+                for (int x = 0; x < onField.width(); ++x) {
+                    if (contrast(QColor(onField.pixel(x, y)), field) >= 3.0)
+                        ++legible;
+                }
+            }
+            const qreal share = qreal(legible) / (onField.width() * onField.height());
+            if (share < 0.02)
+                faint << QStringLiteral("%1 (%2%)").arg(grid->brushAt(i)->name)
+                                 .arg(share * 100, 0, 'f', 1);
+        }
+        QVERIFY2(faint.isEmpty(),
+                 qPrintable(QStringLiteral("%1: brush thumbnails that do not read on %2: %3")
+                                    .arg(QString::fromLatin1(mode), field.name(),
+                                         faint.join(QStringLiteral(", ")))));
+    }
+    shot(m_w, QStringLiteral("84b-brushes-panel-dark"));
+
+    m_w->setTheme(was);
+    m_w->suiteTheme()->check();
+    QTest::qWait(20);
 }
 
 void ShellTest::theBrushEditorMakesABrushFromArtworkAndTheGalleryOpensIt()
