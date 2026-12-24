@@ -12295,6 +12295,13 @@ void ShellTest::theBrushThumbnailsReadOnTheirCellInLightAndDark()
     auto *grid = qobject_cast<BrushGrid *>(
             m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Gallery")));
     QVERIFY(grid);
+    // Said, not inherited: the panel keeps its category across reset(), and
+    // the case before this one in the suite leaves it on My Brushes.
+    auto *category = qobject_cast<QComboBox *>(
+            m_w->studio()->control(QStringLiteral("Brushes"), QStringLiteral("Category")));
+    QVERIFY(category);
+    category->setCurrentText(QStringLiteral("Natural Media"));
+    qApp->processEvents();
 
     const auto luminance = [](const QColor &c) {
         const auto lin = [](qreal v) {
@@ -12314,7 +12321,10 @@ void ShellTest::theBrushThumbnailsReadOnTheirCellInLightAndDark()
         QTRY_COMPARE(qApp->styleSheet(), Tokens::styleSheet());
         qApp->processEvents();
         const QColor field = Tokens::colour(QStringLiteral("surface-field"));
-        QVERIFY2(grid->count() >= 5, "the Natural Media category came up nearly empty");
+        QVERIFY2(grid->count() >= 5,
+                 qPrintable(QStringLiteral("%1: the Natural Media category came up with %2")
+                                    .arg(QString::fromLatin1(mode))
+                                    .arg(grid->count())));
 
         QStringList faint;
         for (int i = 0; i < grid->count(); ++i) {
