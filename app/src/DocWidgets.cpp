@@ -774,17 +774,43 @@ QPixmap BrushGrid::thumbnail(const Doc::BrushDef &b, int cell, qreal dpr, const 
     // Painted by the engine rather than filled here, because a photo brush's
     // preview is not a path: a cell that drew only `preview()`'s outline would
     // show all six of them as the same grey ribbon (FORMATS §30.10).
-    Brushes::paintPreview(&p, b, cell, cell, QColor(0x1b, 0x20, 0x26), ratio, d);
+    //
+    // The ink is the theme's `text`, because the cell is transparent and what
+    // shows through it is the view's `surface-field`. It was a fixed
+    // `#1b2026` — Light's `text`, so Light looks exactly as it did — which in
+    // Dark is near-black on `#1f242a` and left the gallery all but empty
+    // (JAN-1011).
+    Brushes::paintPreview(&p, b, cell, cell, inkColour(), ratio, d);
     return pm;
+}
+
+QColor BrushGrid::inkColour()
+{
+    return Tokens::colour(QStringLiteral("text"));
+}
+
+void BrushGrid::changeEvent(QEvent *event)
+{
+    QListWidget::changeEvent(event);
+    // A theme change re-sets the stylesheet, which re-polishes every widget —
+    // that is the StyleChange; a desktop's new scheme under Follow desktop is
+    // the PaletteChange. Either can move `text`, and the cells keep the ink
+    // they were painted with, so the panel is asked to paint them again: it is
+    // the one holding the document a My Brushes cell needs.
+    if ((event->type() == QEvent::StyleChange || event->type() == QEvent::PaletteChange)
+        && count() > 0 && m_ink != inkColour())
+        Q_EMIT inkChanged();
 }
 
 void BrushGrid::setBrushes(const QVector<Doc::BrushDef> &brushes, const Doc::Document *d)
 {
     // An unchanged list is left alone: the panels sync on every document
     // change, including every frame of a drag, and every thumbnail here is a
-    // whole stroke built stamp by stamp.
-    if (brushes == m_brushes && count() == brushes.size())
+    // whole stroke built stamp by stamp. Unless the ink has moved, which is a
+    // theme change and leaves every cell painted in the old one.
+    if (brushes == m_brushes && count() == brushes.size() && m_ink == inkColour())
         return;
+    m_ink = inkColour();
     const QString was = currentRow() >= 0 && currentRow() < m_brushes.size()
             ? m_brushes.at(currentRow()).name
             : QString();

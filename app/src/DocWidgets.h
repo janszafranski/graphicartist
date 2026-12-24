@@ -263,6 +263,9 @@ public:
      *  same picture at 20px and has no grid to ask. */
     static QPixmap thumbnail(const Doc::BrushDef &b, int cell, qreal dpr = 1.0,
                              const Doc::Document *d = nullptr);
+    /** What a thumbnail's stroke is drawn in: the theme's `text`, which is
+     *  the one colour every theme guarantees reads on `surface-field`. */
+    static QColor inkColour();
 
 Q_SIGNALS:
     void brushChosen(const Doc::BrushDef &b);
@@ -270,16 +273,22 @@ Q_SIGNALS:
      *  reason it is a *double* click is that a single one already means
      *  something here, and it is the thing you do far more often. */
     void brushEditRequested(const Doc::BrushDef &b);
+    /** The theme's ink moved under cells painted in the old one. Whoever fills
+     *  the grid answers with `setBrushes` again, because only it holds the
+     *  document a My Brushes cell is drawn from. */
+    void inkChanged();
 
 protected:
     /** Reads the double-click straight off the item under the cursor, because
      *  `itemDoubleClicked` does not survive the gallery being rebuilt by the
      *  single click that precedes it. The implementation carries the account. */
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     int m_cell;
     QVector<Doc::BrushDef> m_brushes;
+    QColor m_ink; // what the cells were last painted in
 };
 
 /** §10.3's Pressure panel chart: the profile's width along the stroke, with

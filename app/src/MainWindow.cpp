@@ -5167,6 +5167,9 @@ void MainWindow::applyTheme(const QString &name)
     Tokens::setTheme(Tokens::themeFromName(name));
     ModernStyle::reapply();
     syncAppearance();
+    // The context toolbar's brush thumbnails are drawn in the theme's ink
+    // (JAN-1011); the Brushes panel's grid repaints itself.
+    syncBrushRow(m_brushCategory);
     // How-To's pictures come in a light and a dark set.
     if (m_panels)
         m_panels->refreshHowTo();
