@@ -5003,6 +5003,7 @@ void MainWindow::wirePointerGeometry()
             run();
             syncPointerGeometry();
         });
+        m_contextToolbar->claim(b);
     };
 
     // §7.2 #8 is on the same row as these fields, so it governs them too: W, H,
@@ -5902,9 +5903,13 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                 bar->control(QString::fromUtf8(label),
                              member ? QString::fromUtf8(member) : QLatin1String("")));
     };
-    const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
-        if (b)
-            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    // The claim is here and not in the lookup: a button() that found a widget
+    // of another type returns null, connects nothing, and must not count.
+    const auto onClick = [this, bar](QAbstractButton *b, std::function<void()> run) {
+        if (!b)
+            return;
+        connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+        bar->claim(b);
     };
     const auto onPick = [this, &button, &onClick](const char *label, const char *member,
                                                   std::function<void()> run) {
@@ -5920,8 +5925,10 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         for (QWidget *w : bar->allControls(QString::fromUtf8(label),
                                            member ? QString::fromUtf8(member)
                                                   : QLatin1String(""))) {
-            if (auto *b = qobject_cast<QAbstractButton *>(w))
+            if (auto *b = qobject_cast<QAbstractButton *>(w)) {
                 connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+                bar->claim(b);
+            }
         }
     };
     /** A `slide`'s field, read as a number when the user commits it. */
@@ -5941,6 +5948,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
             const Editor::EditRun one(ed, key);
             run(v);
         });
+        bar->claim(edit);
     };
     /** A `swatch` already opens the colour dialog itself and stores the result
      *  in its `colour` property. Slots run in connection order, so this one —
@@ -5954,6 +5962,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
             if (c.isValid())
                 run(c);
         });
+        bar->claim(b);
     };
 
     // --- Smart Sizing, wherever a row declares it (§7.2 #8, §7.4 #9, §8) ---
@@ -5979,6 +5988,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                        : tr("Smart Sizing off — a resize scales the whole selection, spacing "
                             "and all"));
         });
+        bar->claim(tgl);
     }
 
     // --- appearance, wherever a row declares it ---
@@ -6088,6 +6098,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
             // direction without anything failing to build.
             setHint(tr("Fill Type — this build does not know \"%1\"").arg(name));
         });
+        bar->claim(fillType);
     }
 
     // §7.14 #8–#11, the four controls a textured fill has and a ramp has not.
@@ -6119,6 +6130,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                                 return;
                             (ed->*setter)(v * toValue);
                         });
+                bar->claim(d);
             } else if (auto *i = qobject_cast<QSpinBox *>(w)) {
                 connect(i, &QSpinBox::valueChanged, this,
                         [this, ed, setter, toValue](int v) {
@@ -6126,6 +6138,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                                 return;
                             (ed->*setter)(v * toValue);
                         });
+                bar->claim(i);
             }
         };
         // The spec's Scale and Spacing are percentages and the model's are
@@ -6150,6 +6163,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
                 b->setProperty("colour", c);
                 (m_editor->*setter)(c);
             });
+            bar->claim(b);
         };
         recolour("ink", &Editor::setFillPatternInk);
         recolour("paper", &Editor::setFillPatternPaper);
@@ -6182,6 +6196,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         drop->setCurrentText(overlayChoice());
         connect(drop, &QComboBox::currentTextChanged, this,
                 [this](const QString &name) { setOverlayChoice(name); });
+        bar->claim(drop);
     }
     // §7.1 #2 and §7.25 #14 — g. 20 reaches the drawing scale from the context
     // toolbar with the Pointer tool selected, and the Dimension row carries
@@ -6213,6 +6228,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         lock->setChecked(false);
         connect(lock, &QAbstractButton::toggled, this,
                 [ed](bool on) { ed->setSelectionLocked(on); });
+        bar->claim(lock);
     }
     // Not on the Fill row: its only field of these names is §7.14 #10's
     // Rotation, which is the *pattern's* angle and not the object's. Wiring
@@ -6294,6 +6310,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
             setHint(name.isEmpty() ? tr("Pressure Profile — none; the stroke keeps one width")
                                    : tr("Pressure Profile — %1").arg(name));
         });
+        bar->claim(box);
     }
 
     // --- §7.16's Brush row ---
@@ -6322,6 +6339,7 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
         connect(field, &QLineEdit::textEdited, this, [this](const QString &t) {
             m_editor->setOverlayName(Editor::OverlayKind::Export, t);
         });
+        bar->claim(field);
     }
     onClick(button("Export"),
             [canvas] { canvas->runObjectBarCommand(QStringLiteral("Export")); });
@@ -6408,9 +6426,11 @@ void MainWindow::wireEffectsRow(const QString &rowTool)
     const auto button = [bar](const char *label) {
         return qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)));
     };
-    const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
-        if (b)
-            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    const auto onClick = [this, bar](QAbstractButton *b, std::function<void()> run) {
+        if (!b)
+            return;
+        connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+        bar->claim(b);
     };
 
     // Control 1: the stack itself. The index into the chosen effect is the
@@ -6421,6 +6441,7 @@ void MainWindow::wireEffectsRow(const QString &rowTool)
             if (!m_syncingRow)
                 syncEffectsRow();
         });
+        bar->claim(drop);
     }
 
     const auto currentEffect = [bar]() -> int {
@@ -6435,6 +6456,7 @@ void MainWindow::wireEffectsRow(const QString &rowTool)
                         return;
                     ed->setEffectEnabled(currentEffect(), on);
                 });
+        bar->claim(toggle);
     }
 
     const QStringList members = parameterMembers();
@@ -6444,6 +6466,7 @@ void MainWindow::wireEffectsRow(const QString &rowTool)
             ed->moveEffect(currentEffect(), -1);
             syncEffectsRow();
         });
+        bar->claim(up);
     }
     if (auto *down = qobject_cast<QAbstractButton *>(
                 bar->control(QStringLiteral("Move up / down"), QStringLiteral("down")))) {
@@ -6451,6 +6474,7 @@ void MainWindow::wireEffectsRow(const QString &rowTool)
             ed->moveEffect(currentEffect(), 1);
             syncEffectsRow();
         });
+        bar->claim(down);
     }
 
     // Controls 4a–c: each slider takes the next parameter of the chosen
@@ -6474,6 +6498,7 @@ void MainWindow::wireEffectsRow(const QString &rowTool)
                         ed->setEffectParam(currentEffect(), key, v,
                                            QStringLiteral("fx-%1").arg(key));
                 });
+        bar->claim(edit);
     }
 
     onClick(button("Edit…"), [this] { openFilterEffects(); });
@@ -6585,6 +6610,7 @@ void MainWindow::wireBrushRow(const QString &rowTool)
         box->setCurrentText(m_brushCategory);
         connect(box, &QComboBox::currentTextChanged, this,
                 [this](const QString &name) { syncBrushRow(name); });
+        bar->claim(box);
     }
 
     // #4's Width is in points and the document is in pixels of 1/96 inch, so
@@ -6598,6 +6624,7 @@ void MainWindow::wireBrushRow(const QString &rowTool)
             if (ok)
                 canvas->setBrushWidth(Geom::fromUnit(pt, Geom::Unit::Pt));
         });
+        bar->claim(edit);
     }
     if (auto *edit = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Opacity")))) {
         edit->setText(QString::number(qRound(canvas->brushOpacity())));
@@ -6607,6 +6634,7 @@ void MainWindow::wireBrushRow(const QString &rowTool)
             if (ok)
                 canvas->setBrushOpacity(v);
         });
+        bar->claim(edit);
     }
 
     // #6's Pressure Profile is wired with the Pencil's, because it is the same
@@ -6636,6 +6664,7 @@ void MainWindow::wireBrushRow(const QString &rowTool)
             setHint(tr("Repeat — %1 maps a photo brush's bitmap along the stroke")
                             .arg(Doc::brushRepeatLabel(all.at(at))));
         });
+        bar->claim(box);
     }
 
     syncBrushRow(m_brushCategory);
@@ -6668,6 +6697,10 @@ void MainWindow::syncBrushRow(const QString &category)
     auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Brush")));
     if (!gallery)
         return;
+    // Claimed here, in a sync, because this is where the gallery gets its
+    // menu: wireBrushRow calls this during the build, and a category with no
+    // brushes yet still has a working gallery, saying so.
+    bar->claim(gallery);
 
     const QVector<Doc::BrushDef> shown =
             Brushes::forCategory(m_editor->doc(), m_brushCategory);
@@ -6781,6 +6814,7 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
                                "not got, for colour either (FEATURE-PARITY §D)")
                                     .arg(name));
                 });
+        bar->claim(box);
     }
 
     // #2–#6 are the **gradient** half's controls and this card is the bitmap
@@ -6849,6 +6883,7 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
             connect(a, &QAction::triggered, this,
                     [this, name] { applyTransparencyMask(name); });
         }
+        bar->claim(gallery);
     }
 
     // #8 and #9, the two knobs a mask has. Scoped to this row by name for the
@@ -6864,12 +6899,14 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
                             return;
                         (ed->*setter)(v * toValue);
                     });
+            bar->claim(d);
         } else if (auto *i = qobject_cast<QSpinBox *>(w)) {
             connect(i, &QSpinBox::valueChanged, this, [this, ed, setter, toValue](int v) {
                 if (m_syncingRow)
                     return;
                 (ed->*setter)(v * toValue);
             });
+            bar->claim(i);
         }
     };
     maskSpin("Scale", &Editor::setTransparencyScale, 0.01);
@@ -6882,6 +6919,7 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
             setHint(tr("Remove — the ramp and the mask are both off (FORMATS §13.18)"));
             syncTransparencyRow();
         });
+        bar->claim(b);
     }
 }
 
@@ -7011,6 +7049,7 @@ void MainWindow::wireFloodRow(const QString &rowTool)
             if (ok)
                 edit([v](Flood::Options &o) { o.tolerance = v; });
         });
+        bar->claim(edit0);
     }
     // #6's Opacity is the next flood's *fill* opacity, which is the same place
     // a gradient's own alpha lives (FORMATS §13.2) — so it goes on the paint
@@ -7027,6 +7066,7 @@ void MainWindow::wireFloodRow(const QString &rowTool)
             p.alpha = qBound(0.0, v / 100.0, 1.0);
             canvas->setFillPaint(p);
         });
+        bar->claim(opacity);
     }
 
     // #2 Feature Size and #3 Inflate / Deflate are whole pixels, so the spec's
@@ -7036,12 +7076,14 @@ void MainWindow::wireFloodRow(const QString &rowTool)
         connect(spin, &QSpinBox::valueChanged, this, [edit](int v) {
             edit([v](Flood::Options &o) { o.featureSize = v; });
         });
+        bar->claim(spin);
     }
     if (auto *spin =
                 qobject_cast<QSpinBox *>(bar->control(QStringLiteral("Inflate / Deflate")))) {
         connect(spin, &QSpinBox::valueChanged, this, [edit](int v) {
             edit([v](Flood::Options &o) { o.inflate = v; });
         });
+        bar->claim(spin);
     }
 
     // #4 Sample. The spec's two entries, matched on the one word that differs,
@@ -7051,6 +7093,7 @@ void MainWindow::wireFloodRow(const QString &rowTool)
             const bool all = !name.contains(QStringLiteral("Current"), Qt::CaseInsensitive);
             edit([all](Flood::Options &o) { o.allLayers = all; });
         });
+        bar->claim(drop);
     }
 
     // #5 Fill. The row's swatch is the *next* flood's colour and deliberately
@@ -7063,6 +7106,7 @@ void MainWindow::wireFloodRow(const QString &rowTool)
             canvas->setFillPaint(Doc::Paint::solid(c, canvas->fillPaint().alpha));
             setHint(tr("Flood — the next flood is %1").arg(c.name()));
         });
+        bar->claim(swatch);
     }
 
     // #7 and #8, both `tgl`.
@@ -7071,12 +7115,14 @@ void MainWindow::wireFloodRow(const QString &rowTool)
         connect(line, &QAbstractButton::toggled, this, [edit](bool on) {
             edit([on](Flood::Options &o) { o.applyLineStyle = on; });
         });
+        bar->claim(line);
     }
     if (auto *select = toggle("Select on Create")) {
         select->setCheckable(true);
         connect(select, &QAbstractButton::toggled, this, [edit](bool on) {
             edit([on](Flood::Options &o) { o.selectOnCreate = on; });
         });
+        bar->claim(select);
     }
 
     // #9 Clean Curves. The Node row's own command, over the flood the click
@@ -7090,6 +7136,7 @@ void MainWindow::wireFloodRow(const QString &rowTool)
             }
             canvas->floodClean();
         });
+        bar->claim(clean);
     }
 }
 
@@ -7178,6 +7225,7 @@ void MainWindow::wireCreateFlagRows(const QString &rowTool)
                                    : tr("Fill on Create — off; the next curve is an "
                                         "unfilled outline"));
                 });
+        bar->claim(fill);
     }
 
     // Only §7.7 and §7.16 declare Select on Create, so on the other three rows
@@ -7195,6 +7243,7 @@ void MainWindow::wireCreateFlagRows(const QString &rowTool)
                        : tr("Select on Create — off; drawing leaves nothing selected, so "
                             "the next stroke starts on a clear page"));
         });
+        bar->claim(select);
     }
 }
 
@@ -7229,10 +7278,13 @@ void onSpin(QObject *ctx, ContextBar *bar, const char *label,
     QWidget *w = bar->control(QString::fromUtf8(label));
     if (auto *d = qobject_cast<QDoubleSpinBox *>(w)) {
         QObject::connect(d, &QDoubleSpinBox::valueChanged, ctx, [run](double v) { run(v); });
+        bar->claim(d);
         return;
     }
-    if (auto *i = qobject_cast<QSpinBox *>(w))
+    if (auto *i = qobject_cast<QSpinBox *>(w)) {
         QObject::connect(i, &QSpinBox::valueChanged, ctx, [run](int v) { run(v); });
+        bar->claim(i);
+    }
 }
 
 void setSpin(ContextBar *bar, const char *label, qreal value, const QString &suffix = QString())
@@ -7342,6 +7394,7 @@ void MainWindow::wireDimensionRow(const QString &rowTool)
             edit([kind](Doc::Dimension &o) { o.kind = kind; });
             setHint(tr("Dimension — %1").arg(name));
         });
+        bar->claim(b);
     }
 
     // #2 Units. The document's own unit first, as the default the spec states,
@@ -7355,6 +7408,7 @@ void MainWindow::wireDimensionRow(const QString &rowTool)
                     o.unit = Geom::Unit(at - 1);
             });
         });
+        bar->claim(drop);
     }
 
     onSpin(this, bar, "Precision",
@@ -7363,16 +7417,19 @@ void MainWindow::wireDimensionRow(const QString &rowTool)
         connect(tgl, &QAbstractButton::toggled, this, [edit](bool on) {
             edit([on](Doc::Dimension &o) { o.showUnits = on; });
         });
+        bar->claim(tgl);
     }
     if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Prefix")))) {
         connect(field, &QLineEdit::textChanged, this, [edit](const QString &t) {
             edit([t](Doc::Dimension &o) { o.prefix = t; });
         });
+        bar->claim(field);
     }
     if (auto *field = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Suffix")))) {
         connect(field, &QLineEdit::textChanged, this, [edit](const QString &t) {
             edit([t](Doc::Dimension &o) { o.suffix = t; });
         });
+        bar->claim(field);
     }
 
     // #7 Label position. Matched on the spec's own first word, so "Centre
@@ -7387,6 +7444,7 @@ void MainWindow::wireDimensionRow(const QString &rowTool)
                 pos = Doc::DimLabelPos::Below;
             edit([pos](Doc::Dimension &o) { o.labelPos = pos; });
         });
+        bar->claim(drop);
     }
     onSpin(this, bar, "Label size",
            [edit](qreal v) { edit([v](Doc::Dimension &o) { o.labelSize = v; }); });
@@ -7409,6 +7467,7 @@ void MainWindow::wireDimensionRow(const QString &rowTool)
             Doc::arrowFromName(name, &a);
             edit([a](Doc::Dimension &o) { o.arrow = a; });
         });
+        bar->claim(drop);
     }
 }
 
@@ -7488,6 +7547,7 @@ void MainWindow::wireShapeBuilderRow(const QString &rowTool)
             edit([mode](ShapeBuild::Options &o) { o.mode = mode; });
             setHint(tr("Shape Builder — %1. Alt inverts it while you hold it.").arg(name));
         });
+        bar->claim(b);
     }
 
     // #2 and #3, both `drop`.
@@ -7497,6 +7557,7 @@ void MainWindow::wireShapeBuilderRow(const QString &rowTool)
             if (ShapeBuild::resultFromName(name, &r))
                 edit([r](ShapeBuild::Options &o) { o.result = r; });
         });
+        bar->claim(drop);
     }
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Take style from")))) {
         connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
@@ -7504,6 +7565,7 @@ void MainWindow::wireShapeBuilderRow(const QString &rowTool)
             if (ShapeBuild::styleFromName(name, &s))
                 edit([s](ShapeBuild::Options &o) { o.style = s; });
         });
+        bar->claim(drop);
     }
 
     // #4 and #5, both `tgl`.
@@ -7512,12 +7574,14 @@ void MainWindow::wireShapeBuilderRow(const QString &rowTool)
         connect(keep, &QAbstractButton::toggled, this, [edit](bool on) {
             edit([on](ShapeBuild::Options &o) { o.keepOriginals = on; });
         });
+        bar->claim(keep);
     }
     if (auto *clean = toggle("Clean result")) {
         clean->setCheckable(true);
         connect(clean, &QAbstractButton::toggled, this, [edit](bool on) {
             edit([on](ShapeBuild::Options &o) { o.cleanResult = on; });
         });
+        bar->claim(clean);
     }
 
     // #7 Fill. The *next* result's fill, and deliberately not the selection's —
@@ -7535,6 +7599,7 @@ void MainWindow::wireShapeBuilderRow(const QString &rowTool)
             setHint(tr("Shape Builder — a result taking the current defaults will be %1")
                             .arg(c.name()));
         });
+        bar->claim(swatch);
     }
 
     // #8 Release: the selection back into one object per region. Says so when
@@ -7546,6 +7611,7 @@ void MainWindow::wireShapeBuilderRow(const QString &rowTool)
                          : tr("Release — select a shape that was built from more than one "
                               "region"));
         });
+        bar->claim(release);
     }
 }
 
@@ -7651,6 +7717,7 @@ void MainWindow::wireLineStyleRow(const QString &rowTool)
             drop->setCurrentIndex(at);
         connect(drop, &QComboBox::currentTextChanged, this,
                 [applyStyle](const QString &name) { applyStyle(name, -1); });
+        bar->claim(drop);
         return;
     }
 
@@ -7721,6 +7788,7 @@ void MainWindow::wireLineStyleRow(const QString &rowTool)
                     [applyStyle, i] { applyStyle(QStringLiteral("Dash"), i); });
         }
     }
+    bar->claim(split);
 }
 
 void MainWindow::wireConnectorRow(const QString &rowTool)
@@ -7754,6 +7822,7 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
             edit([kind](Doc::Connector &o) { o.kind = kind; });
             setHint(tr("Connector — %1").arg(name));
         });
+        bar->claim(b);
     }
 
     if (auto *tgl = qobject_cast<QAbstractButton *>(
@@ -7761,6 +7830,7 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
         connect(tgl, &QAbstractButton::toggled, this, [edit](bool on) {
             edit([on](Doc::Connector &o) { o.routeAround = on; });
         });
+        bar->claim(tgl);
     }
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Jump style")))) {
         connect(drop, &QComboBox::currentTextChanged, this, [edit](const QString &name) {
@@ -7768,6 +7838,7 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
             Doc::jumpStyleFromName(name, &j);
             edit([j](Doc::Connector &o) { o.jump = j; });
         });
+        bar->claim(drop);
     }
     onSpin(this, bar, "Corner radius",
            [edit](qreal v) { edit([v](Doc::Connector &o) { o.cornerRadius = v; }); });
@@ -7786,6 +7857,7 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
                     o.endCap = a;
             });
         });
+        bar->claim(drop);
     };
     cap("Start cap", true);
     cap("End cap", false);
@@ -7811,6 +7883,7 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
                 return;
             canvas->setStrokeStyle(s);
         });
+        bar->claim(drop);
     }
 
     // #10 Show connection points. The overlay is the one control here that is
@@ -7820,6 +7893,7 @@ void MainWindow::wireConnectorRow(const QString &rowTool)
                 bar->control(QStringLiteral("Show connection points")))) {
         connect(tgl, &QAbstractButton::toggled, this,
                 [canvas](bool on) { canvas->setShowConnectionPoints(on); });
+        bar->claim(tgl);
     }
 }
 
@@ -7899,6 +7973,7 @@ void MainWindow::wireBlendRow()
             edit(QStringLiteral("context-row/Blend Steps"), [v](Doc::Blend &b) { b.steps = v; },
                  [v](Editor *e) { e->setBlendSteps(v); });
         });
+        bar->claim(steps);
     }
     for (const bool position : {true, false}) {
         const QString label = position ? QStringLiteral("Position Profile")
@@ -7917,6 +7992,7 @@ void MainWindow::wireBlendRow()
                                 b.attribute = e;
                         }, [position, e](Editor *ed) { ed->setBlendProfile(position, e); });
                     });
+            bar->claim(drop);
         }
     }
     if (auto *drop = qobject_cast<QComboBox *>(
@@ -7932,6 +8008,7 @@ void MainWindow::wireBlendRow()
                  [space](Doc::Blend &b) { b.colour = space; },
                  [space](Editor *ed) { ed->setBlendColourSpace(space); });
         });
+        bar->claim(drop);
     }
     if (auto *toggle = qobject_cast<QAbstractButton *>(
                 bar->control(QStringLiteral("Blend line")))) {
@@ -7940,13 +8017,16 @@ void MainWindow::wireBlendRow()
             edit(QStringLiteral("Blend line"), [on](Doc::Blend &b) { b.line = on; },
                  [on](Editor *ed) { ed->setBlendLine(on); });
         });
+        bar->claim(toggle);
     }
 
     // The three actions. Each one needs a blend selected and says so when
     // there is not, rather than appearing to have worked.
     const auto action = [this, bar](const char *label, std::function<void()> run) {
-        if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label))))
+        if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QString::fromUtf8(label)))) {
             connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+            bar->claim(b);
+        }
     };
     action("Reverse", [this, ed] {
         if (!ed->selectedBlend()) {
@@ -8070,6 +8150,7 @@ void MainWindow::wireReplicateRow()
                      },
                      [columns, rows](Editor *e) { e->setReplicateCounts(columns, rows); });
             });
+            bar->claim(box);
         }
     }
 
@@ -8088,6 +8169,7 @@ void MainWindow::wireReplicateRow()
                      },
                      [wantH, wantV](Editor *e) { e->setReplicateSpacing(wantH, wantV); });
             });
+            bar->claim(box);
         }
     }
 
@@ -8097,6 +8179,7 @@ void MainWindow::wireReplicateRow()
                  [v](Doc::Replicate &r) { r.angle = v; },
                  [v](Editor *e) { e->setReplicateAngle(v); });
         });
+        bar->claim(box);
     }
 
     if (auto *toggle = qobject_cast<QAbstractButton *>(
@@ -8106,6 +8189,7 @@ void MainWindow::wireReplicateRow()
             edit(QStringLiteral("Group result"), [on](Doc::Replicate &r) { r.group = on; },
                  [on](Editor *e) { e->setReplicateGroupResult(on); });
         });
+        bar->claim(toggle);
     }
 
     // §7.23 #1's Mode. Tool state, not document state, so it makes no undo
@@ -8122,15 +8206,18 @@ void MainWindow::wireReplicateRow()
                 canvas->runObjectBarCommand(spacing ? QStringLiteral("Spacing")
                                                     : QStringLiteral("Replicate"));
             });
+            bar->claim(b);
         }
     }
 
     // §7.23 #8's Release, into the same dispatcher §7.21's goes through. See
     // the note on wireBlendRow's: one implementation, one connection per row
     // that means it.
-    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Release"))))
+    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Release")))) {
         connect(b, &QAbstractButton::clicked, this,
                 [canvas] { canvas->runObjectBarCommand(QStringLiteral("Release")); });
+        bar->claim(b);
+    }
 }
 
 void MainWindow::syncReplicateRow()
@@ -8247,6 +8334,7 @@ void MainWindow::wireWarpRow()
                 return;
             }
         });
+        bar->claim(drop);
     }
 
     if (auto *drop = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Envelope")))) {
@@ -8257,6 +8345,7 @@ void MainWindow::wireWarpRow()
             setHint(took ? tr("Envelope — %1").arg(name)
                          : tr("Envelope — select a shape or a text object first"));
         });
+        bar->claim(drop);
     }
 
     // The two angles are one call, because a projection is one thing: setting
@@ -8278,6 +8367,7 @@ void MainWindow::wireWarpRow()
                 return;
             ed->setWarpRotation(isX ? v : n->warp.rx, isX ? n->warp.ry : v, n->warp.rz);
         });
+        bar->claim(spin);
     };
     angle("X", true);
     angle("Y", false);
@@ -8291,6 +8381,7 @@ void MainWindow::wireWarpRow()
                 return;
             ed->setWarpDistance(v);
         });
+        bar->claim(spin);
     }
 
     if (auto *b = qobject_cast<QAbstractButton *>(
@@ -8304,6 +8395,7 @@ void MainWindow::wireWarpRow()
                                "object; a group and a picture have no single outline to "
                                "become curves"));
         });
+        bar->claim(b);
     }
 }
 
@@ -8790,12 +8882,14 @@ void MainWindow::wireCameraRow(const QString &rowTool)
             ed->setSlideRatio(box->itemText(index));
             setHint(tr("Slide ratio %1 — every camera follows it").arg(box->itemText(index)));
         });
+        bar->claim(box);
     }
     if (auto *b = button("Insert Slide")) {
         connect(b, &QAbstractButton::clicked, this, [this, ed] {
             ed->addSlide(m_canvas->visibleDocRect());
             setHint(tr("Insert Slide — %1 slides").arg(ed->doc().slides.size()));
         });
+        bar->claim(b);
     }
     if (auto *b = button("Delete Slide")) {
         connect(b, &QAbstractButton::clicked, this, [this, ed] {
@@ -8804,6 +8898,7 @@ void MainWindow::wireCameraRow(const QString &rowTool)
             else
                 setHint(tr("Delete Slide — there is no slide to delete"));
         });
+        bar->claim(b);
     }
     if (auto *box = combo("Transition")) {
         if (const Slide *s = ed->activeSlide())
@@ -8818,6 +8913,7 @@ void MainWindow::wireCameraRow(const QString &rowTool)
             ed->mutateSlide(s->id, tr("Transition"),
                             [name](Slide &slide) { slide.transition = name; });
         });
+        bar->claim(box);
     }
     const struct
     {
@@ -8839,6 +8935,7 @@ void MainWindow::wireCameraRow(const QString &rowTool)
                     ed->mutateSlide(s->id, tr("Slide Timing"),
                                     [setter, ms](Slide &slide) { setter(slide, ms); });
             });
+            bar->claim(box);
         }
     }
     if (auto *box = combo("Reveal")) {
@@ -8854,6 +8951,7 @@ void MainWindow::wireCameraRow(const QString &rowTool)
                             .arg(name)
                             .arg(Anim::revealSteps(ed->doc(), *ed->activeSlide())));
         });
+        bar->claim(box);
     }
     if (auto *b = button("Loop")) {
         b->setCheckable(true);
@@ -8865,14 +8963,18 @@ void MainWindow::wireCameraRow(const QString &rowTool)
             setHint(on ? tr("Loop — the presentation starts again at the end")
                        : tr("Loop off — the presentation stops on the last slide"));
         });
+        bar->claim(b);
     }
-    if (auto *b = button("Preview"))
+    if (auto *b = button("Preview")) {
         connect(b, &QAbstractButton::clicked, this, [this] { openPreview(); });
+        bar->claim(b);
+    }
     if (auto *b = button("Export…")) {
         connect(b, &QAbstractButton::clicked, this, [this] {
             if (QAction *a = menuAction(QStringLiteral("File ▸ Export ▸ Animated GIF…")))
                 a->trigger();
         });
+        bar->claim(b);
     }
 }
 
@@ -8975,9 +9077,11 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                 bar->control(QString::fromUtf8(label),
                              member ? QString::fromUtf8(member) : QLatin1String("")));
     };
-    const auto onClick = [this](QAbstractButton *b, std::function<void()> run) {
-        if (b)
-            connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+    const auto onClick = [this, bar](QAbstractButton *b, std::function<void()> run) {
+        if (!b)
+            return;
+        connect(b, &QAbstractButton::clicked, this, [run] { run(); });
+        bar->claim(b);
     };
     const auto combo = [bar](const char *label) {
         return qobject_cast<QComboBox *>(bar->control(QString::fromUtf8(label)));
@@ -9009,6 +9113,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                                      QString::fromUtf8(profile))) {
             const QString name = QString::fromUtf8(profile);
             connect(a, &QAction::triggered, this, [this, name] { openAutoTrace(name); });
+            bar->claim(a);
         }
     }
     if (QComboBox *link = combo("Link/Embed")) {
@@ -9031,6 +9136,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                 setHint(linked ? tr("Linked — the drawing now reads the file on disk")
                                : tr("Embedded — the pixels are inside the drawing"));
         });
+        bar->claim(link);
     }
     // §8's Enter Group and the curve overlay's Join, which the Pointer row
     // does not carry.
@@ -9048,6 +9154,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
         if (QAction *a = bar->action(QStringLiteral("Join"), QString::fromUtf8(join.first))) {
             const Editor::Boolean op = join.second;
             connect(a, &QAction::triggered, this, [ed, op] { ed->booleanSelection(op); });
+            bar->claim(a);
         }
     }
     onClick(button("Join"), [ed] { ed->booleanSelection(Editor::Boolean::Unite); });
@@ -9065,6 +9172,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                 canvas->setPicturePlacement(i == 1 ? CanvasView::Placement::Drag
                                                    : CanvasView::Placement::Click);
             });
+            bar->claim(placement);
         }
         // The radio run's two members, which set what the *next* placement
         // does — not what is already on the page.
@@ -9072,11 +9180,13 @@ void MainWindow::wirePictureRows(const QString &rowTool)
             linked->setChecked(!canvas->pictureEmbeds());
             connect(linked, &QAbstractButton::clicked, this,
                     [canvas] { canvas->setPictureEmbeds(false); });
+            bar->claim(linked);
         }
         if (auto *embedded = button("Link / Embed", "Embedded")) {
             embedded->setChecked(canvas->pictureEmbeds());
             connect(embedded, &QAbstractButton::clicked, this,
                     [canvas] { canvas->setPictureEmbeds(true); });
+            bar->claim(embedded);
         }
         onClick(button("Browse…"), [this] {
             const QStringList paths = pictureChooser ? pictureChooser() : QStringList();
@@ -9137,6 +9247,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                                             .arg(QFileInfo(pending.first()).fileName())
                                             .arg(pending.size()));
             list->setEnabled(!pending.isEmpty());
+            bar->claim(list);
         }
     }
 
@@ -9149,6 +9260,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                 canvas->setCropMode(CanvasView::CropMode::Crop);
                 setHint(tr("Crop to Shape — drag over a picture; Release Crop puts it back"));
             });
+            bar->claim(crop);
         }
         if (auto *clip = button("Mode", "Clip to Shape")) {
             clip->setChecked(canvas->cropMode() == CanvasView::CropMode::Clip);
@@ -9156,6 +9268,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                 canvas->setCropMode(CanvasView::CropMode::Clip);
                 setHint(tr("Clip to Shape — drag over anything; the object stays whole"));
             });
+            bar->claim(clip);
         }
         if (auto *feather = qobject_cast<QLineEdit *>(
                     bar->control(QStringLiteral("Feather")))) {
@@ -9169,6 +9282,7 @@ void MainWindow::wirePictureRows(const QString &rowTool)
                     m_editor->mutatePicture(tr("Feather"), QStringLiteral("feather"),
                                             [v](Picture &p) { p.feather = qBound(0.0, v, 100.0); });
             });
+            bar->claim(feather);
         }
         onClick(button("Release Crop"), [this] {
             m_editor->releaseCrop();
@@ -9328,6 +9442,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                         return;
                     charFmt("Font", [family](Doc::CharFmt &f) { f.family = family; });
                 });
+        bar->claim(box);
     }
 
     // --- #2 Size ----------------------------------------------------------
@@ -9347,17 +9462,20 @@ void MainWindow::wireTextRow(const QString &rowTool)
             const qreal clamped = qBound(4.0, pt, 1638.0); // §7.28 #2
             charFmt("Size", [clamped](Doc::CharFmt &f) { f.size = clamped; });
         });
+        bar->claim(box);
     }
 
     // --- #3–6 the character toggles --------------------------------------
     if (auto *b = button("Bold")) {
         connect(b, &QAbstractButton::toggled, this,
                 [charFmt](bool on) { charFmt("Bold", [on](Doc::CharFmt &f) { f.bold = on; }); });
+        bar->claim(b);
     }
     if (auto *b = button("Italic")) {
         connect(b, &QAbstractButton::toggled, this, [charFmt](bool on) {
             charFmt("Italic", [on](Doc::CharFmt &f) { f.italic = on; });
         });
+        bar->claim(b);
     }
     if (auto *b = button("Underline")) {
         b->setCheckable(true);
@@ -9366,6 +9484,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                 f.underline = on ? Doc::CharFmt::Single : Doc::CharFmt::NoUnderline;
             });
         });
+        bar->claim(b);
     }
     for (const auto &pair : {std::make_pair("single", Doc::CharFmt::Single),
                              std::make_pair("double", Doc::CharFmt::Double),
@@ -9375,6 +9494,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             connect(a, &QAction::triggered, this, [charFmt, u] {
                 charFmt("Underline", [u](Doc::CharFmt &f) { f.underline = u; });
             });
+            bar->claim(a);
         }
     }
     for (const auto &pair : {std::make_pair("Superscript", Doc::CharFmt::Super),
@@ -9388,6 +9508,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                     f.script = on ? sc : Doc::CharFmt::Baseline;
                 });
             });
+            bar->claim(b);
         }
     }
 
@@ -9398,6 +9519,9 @@ void MainWindow::wireTextRow(const QString &rowTool)
     if (QAction *first = bar->action(QStringLiteral("OpenType features"), QString())) {
         if (auto *menu = qobject_cast<QMenu *>(first->parent())) {
             connect(menu, &QMenu::aboutToShow, this, [this, menu] { rebuildOpenTypeMenu(menu); });
+            // Claimed before the rebuild below, which clears the menu and so
+            // deletes `first`.
+            bar->claim(first);
             // Once now as well: the generated items are the Values cell's four
             // group names ("ligatures, alternates, …"), which are prose about
             // the control and not features anything could apply.
@@ -9421,6 +9545,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             connect(b, &QAbstractButton::clicked, this, [paraFmt, a] {
                 paraFmt("Align", [a](Doc::ParaFmt &p) { p.align = a; });
             });
+            bar->claim(b);
         }
     }
     if (auto *e = slide("Tracking")) {
@@ -9433,6 +9558,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             const Editor::EditRun one(ed, QStringLiteral("text-row/Tracking"));
             charFmt("Tracking", [t](Doc::CharFmt &f) { f.tracking = t; });
         });
+        bar->claim(e);
     }
     if (auto *e = slide("Leading")) {
         connect(e, &QLineEdit::textChanged, this, [ed, paraFmt](const QString &text) {
@@ -9444,6 +9570,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             const Editor::EditRun one(ed, QStringLiteral("text-row/Leading"));
             paraFmt("Leading", [l](Doc::ParaFmt &p) { p.leading = l; });
         });
+        bar->claim(e);
     }
 
     // --- #11 Bullets, #12 Level ------------------------------------------
@@ -9458,6 +9585,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             connect(a, &QAction::triggered, this, [paraFmt, b] {
                 paraFmt("Bullets", [b](Doc::ParaFmt &p) { p.bullet = b; });
             });
+            bar->claim(a);
         }
     }
     if (auto *b = button("Bullets / Numbering")) {
@@ -9469,6 +9597,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                                                               : Doc::ParaFmt::NoBullet;
             });
         });
+        bar->claim(b);
     }
     for (const auto &pair : {std::make_pair("promote", -1), std::make_pair("demote", 1)}) {
         if (auto *b = button("Level", pair.first)) {
@@ -9482,6 +9611,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                     p.indent = qMax(0.0, p.indent + (p.level - was) * 24.0);
                 });
             });
+            bar->claim(b);
         }
     }
 
@@ -9494,6 +9624,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             ed->setFill(Doc::Paint::solid(c));
             canvas->setFillPaint(Doc::Paint::solid(c));
         });
+        bar->claim(b);
     }
 
     // --- #15 Preset Text Paths, #16 Text Fitting, #17 Edit Text ----------
@@ -9510,6 +9641,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             else
                 setHint(tr("Preset Text Paths — select a text object first"));
         });
+        bar->claim(b);
     }
     for (const char *preset : {"arch", "arc", "circle", "wave"}) {
         if (auto *a = bar->action(QStringLiteral("Preset Text Paths"), QLatin1String(preset))) {
@@ -9518,6 +9650,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                 if (m_canvas->applyTextPathPreset(which))
                     setHint(tr("Preset Text Paths — %1").arg(which));
             });
+            bar->claim(a);
         }
     }
     // The last item on the same arrow is the way back off the curve, so the
@@ -9526,6 +9659,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
     if (auto *a = bar->action(QStringLiteral("Preset Text Paths"), QStringLiteral("detach"))) {
         a->setText(tr("Detach Text from Path"));
         connect(a, &QAction::triggered, this, [this] { detachTextFromPath(); });
+        bar->claim(a);
     }
     if (auto *box = combo("Text Fitting")) {
         connect(box, &QComboBox::currentTextChanged, this, [this, ed](const QString &name) {
@@ -9541,9 +9675,12 @@ void MainWindow::wireTextRow(const QString &rowTool)
             ed->editText(id, tr("Text Fitting"), QString(),
                          [fit](Doc::TextBody &b) { b.fit = fit; });
         });
+        bar->claim(box);
     }
-    if (auto *b = button("Edit Text window"))
+    if (auto *b = button("Edit Text window")) {
         connect(b, &QAbstractButton::clicked, this, [this] { editTextWindow(); });
+        bar->claim(b);
+    }
 
     if (rowTool != QLatin1String("frame-text"))
         return;
@@ -9567,6 +9704,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
         connect(box, &QSpinBox::valueChanged, this, [onFrame](int v) {
             onFrame("Columns", [v](Doc::Node &n) { n.text.columns = qBound(1, v, 20); });
         });
+        bar->claim(box);
     }
     for (const auto &pair : {std::make_pair("Gutter", true), std::make_pair("Inset", false)}) {
         auto *box = qobject_cast<QDoubleSpinBox *>(spin(pair.first));
@@ -9584,6 +9722,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                     n.text.inset = qMax(0.0, px);
             });
         });
+        bar->claim(box);
     }
     for (const auto &pair : {std::make_pair("top", Doc::TextBody::Top),
                              std::make_pair("middle", Doc::TextBody::Middle),
@@ -9593,6 +9732,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
             connect(b, &QAbstractButton::clicked, this, [onFrame, v] {
                 onFrame("Vertical Align", [v](Doc::Node &n) { n.text.vAlign = v; });
             });
+            bar->claim(b);
         }
     }
     if (auto *b = button("Link Frames")) {
@@ -9602,12 +9742,14 @@ void MainWindow::wireTextRow(const QString &rowTool)
             else
                 setHint(tr("Link Frames — select two frames; the second must be empty"));
         });
+        bar->claim(b);
     }
     if (auto *b = button("Unlink")) {
         connect(b, &QAbstractButton::clicked, this, [this, ed] {
             ed->unlinkTextFrames();
             setHint(tr("Unlink — each frame keeps the text it was showing"));
         });
+        bar->claim(b);
     }
     if (auto *box = combo("Autofit")) {
         connect(box, &QComboBox::currentTextChanged, this, [this, onFrame](const QString &name) {
@@ -9617,6 +9759,7 @@ void MainWindow::wireTextRow(const QString &rowTool)
                                                               : Doc::TextBody::NoFit);
             onFrame("Autofit", [fit](Doc::Node &n) { n.text.fit = fit; });
         });
+        bar->claim(box);
     }
 }
 

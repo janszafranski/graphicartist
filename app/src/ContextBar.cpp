@@ -194,7 +194,6 @@ QVector<QWidget *> ContextBar::match(const QString &label, const QString &member
             found = it.w;
         if (!found)
             continue;
-        m_claimed.insert(found->property("specLabel").toString());
         out.push_back(found);
         if (firstOnly)
             return out;
@@ -210,10 +209,8 @@ QAction *ContextBar::action(const QString &label, const QString &member) const
         for (QAction *a : it.w->findChildren<QAction *>()) {
             if (a->property("specLabel").toString().compare(label, Qt::CaseInsensitive) != 0)
                 continue;
-            if (a->property("specMember").toString().startsWith(member, Qt::CaseInsensitive)) {
-                m_claimed.insert(a->property("specLabel").toString());
+            if (a->property("specMember").toString().startsWith(member, Qt::CaseInsensitive))
                 return a;
-            }
         }
     }
     return nullptr;
@@ -228,6 +225,11 @@ QStringList ContextBar::controlLabels() const
             out << label;
     }
     return out;
+}
+
+void ContextBar::claim(const QObject *wired)
+{
+    m_claimed.insert(wired->property("specLabel").toString());
 }
 
 QStringList ContextBar::claimedLabels() const

@@ -70,11 +70,19 @@ public:
      *  inert" is a list rather than a vibe. */
     QStringList controlLabels() const;
 
-    /** Labels that something has successfully looked up through control() or
-     *  action() since this row was built. The wiring runs during the build, so
-     *  a label missing from this set is a control nobody could reach — which
-     *  is how a lookup that silently fails (a UTF-8 label asked for as Latin-1,
-     *  say) becomes a test failure rather than a widget that does nothing. */
+    /** Record that @a wired — a widget or action control() / allControls() /
+     *  action() returned — has been given behaviour. The wiring calls this
+     *  *after* its qobject_cast succeeded and its connection is made, not the
+     *  lookup: a lookup that finds a `spin` where the wiring asked for a combo
+     *  has matched the label and connected nothing (JAN-669), and claiming on
+     *  the lookup counted that control live. The shape Panels::claim has. */
+    void claim(const QObject *wired);
+
+    /** Labels the wiring has claim()ed since this row was built. The wiring
+     *  runs during the build, so a label missing from this set is a control
+     *  nothing gave behaviour to — which is how a lookup that silently fails
+     *  (a UTF-8 label asked for as Latin-1, say) or a cast to the wrong widget
+     *  type becomes a test failure rather than a widget that does nothing. */
     QStringList claimedLabels() const;
 
 protected:
@@ -103,7 +111,7 @@ private:
     QToolButton *m_chevron = nullptr;
     QVector<Item> m_items;
     QStringList m_collapsed;
-    mutable QSet<QString> m_claimed;
+    QSet<QString> m_claimed;
     QWidget *m_popup = nullptr;
     bool m_laying = false;
 };
