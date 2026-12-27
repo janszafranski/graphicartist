@@ -814,6 +814,20 @@ public:
      *  colour, from @a fromAlpha to @a toAlpha. */
     void applyTransparencyRamp(Doc::Paint::Kind kind, qreal fromAlpha, qreal toAlpha);
 
+    /** §7.15 #2 and #3: one end of the selection's transparency ramp, given as
+     *  a *level* — how much transparency, 0 opaque to 100 clear, which is the
+     *  row's reading and the opposite of the panel's Level (FORMATS §13.18).
+     *  @a atEnd picks the last stop rather than the first. A fill that is not a
+     *  ramp yet becomes a Linear one of its own colour, opaque at the other end,
+     *  because the row's Type defaults to Linear. */
+    void setTransparencyLevel(bool atEnd, qreal level);
+
+    /** §7.15 #5: the ramp's transparency turned end for end. Each stop takes
+     *  the alpha the ramp had at the mirrored position; the colours stay where
+     *  they are, because it is the transparency being reversed and not the
+     *  fill. A no-op on a fill that is not a ramp. */
+    void reverseTransparency();
+
     /** §7.15's **bitmap** transparency: @a mask over the selected objects, with
      *  @a pixels entering the asset store in the same undo entry — the
      *  arrangement a bitmap fill already has, and for the same reason, since
