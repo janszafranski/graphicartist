@@ -521,6 +521,7 @@ private slots:
     void textRidesAPresetPathFromTheRow();
     void textComesBackOffItsPathAndStaysOff();
     void theCharacterDialogAndEditTextWindowAreWired();
+    void aContextBarLookupIsNotAClaim();
     void theOpenTypeMenuOffersWhatTheFontActuallyHas();
     void theDimensionToolPlacesALineInThreeStepsAndItsLabelStaysRight();
     void theConnectorToolJoinsTwoObjectsAndTheyStayJoined();
@@ -8436,10 +8437,22 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
     //     Reset Path, Copy/Paste Fill, Recolour, Apply to — the same ten §7.15
     //     states as out of scope for its own type (FORMATS §13.18).
     //
+    //   * Three that the bar used to count as live because a claim was recorded
+    //     by the *lookup*, not by the wiring (JAN-669): Pencil and Brush's
+    //     Clean Curves is a `btn` the wiring asks for as a `slide` (JAN-1039),
+    //     Straight Line's Join is a `drop` only the picture overlay's Join
+    //     split is wired for (JAN-1040), and §7.15's gradient half is given a
+    //     "not implemented yet" tooltip and nothing else (JAN-1041).
+    //
     // Every entry is a control this build does not implement. The way to change
     // one is to wire it and take it off the list, which is what JAN-820 did to
     // the four that used to read `Line Style` here.
     const QMap<QString, QStringList> expected = {
+            {QStringLiteral("pencil"), {QStringLiteral("Clean Curves")}}, // JAN-1039
+            {QStringLiteral("brush"), {QStringLiteral("Clean Curves")}},  // JAN-1039
+            {QStringLiteral("transparency"), // JAN-1041
+             {QStringLiteral("End Level"), QStringLiteral("Mid stops"), QStringLiteral("Reverse"),
+              QStringLiteral("Spread"), QStringLiteral("Start Level")}},
             {QStringLiteral("pointer-nothing-selected"),
              {QStringLiteral("Dynamic Guides"), QStringLiteral("Grid"), QStringLiteral("Guides"),
               QStringLiteral("Page Setup"), QStringLiteral("Ruler Units"),
@@ -8464,17 +8477,18 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
              {QStringLiteral("Actual Size"), QStringLiteral("Direction"),
               QStringLiteral("Fit Page"), QStringLiteral("Fit Width"), QStringLiteral("Zoom"),
               QStringLiteral("Zoom to Selection")}},
-            // The Pencil, Pen and Paintbrush rows are absent on purpose: JAN-802
-            // wired the last control each of them carried, so every label on
-            // those three is now claimed and `expected.value` answers {}.
+            // The Pen row is absent on purpose: JAN-802 wired the last control
+            // it carried, so every label on it is claimed and `expected.value`
+            // answers {}. Pencil and Paintbrush were too, until JAN-669 found
+            // their Clean Curves had only ever been looked up (above).
             {QStringLiteral("b-spline"),
              {QStringLiteral("Clamp"), QStringLiteral("Close Shape"),
               QStringLiteral("Convert to Bézier"), QStringLiteral("Show control polygon"),
               QStringLiteral("Unclamp")}},
             {QStringLiteral("straight-line"),
              {QStringLiteral("Cap style"), QStringLiteral("Constrain angle"),
-              QStringLiteral("End cap"), QStringLiteral("Mitre limit"),
-              QStringLiteral("Start cap")}},
+              QStringLiteral("End cap"), QStringLiteral("Join"), // JAN-1040
+              QStringLiteral("Mitre limit"), QStringLiteral("Start cap")}},
             {QStringLiteral("smart-shapes"),
              {QStringLiteral("Draw from centre"), QStringLiteral("Fill"),
               QStringLiteral("Lock aspect"), QStringLiteral("Parameter 1"),
@@ -9225,6 +9239,49 @@ void ShellTest::textComesBackOffItsPathAndStaysOff()
     const Doc::Node *reopened = Doc::find(m_w->editor()->doc(), id);
     QVERIFY2(reopened, "the text object must come back");
     QCOMPARE(int(reopened->text.flow), int(Doc::TextBody::Artistic));
+}
+
+void ShellTest::aContextBarLookupIsNotAClaim()
+{
+    // The census above is only as good as what a claim means. It used to be
+    // recorded inside control() — "a widget with that label was found" — so a
+    // wiring that asked for a combo where the row built a `spin` matched the
+    // label, failed its qobject_cast, connected nothing, and was counted live
+    // anyway (JAN-669, the class JAN-628 found ten of in PAGEdesigner). A
+    // claim is now the wiring's own statement, made after the cast and the
+    // connection, as Panels::claim already was.
+    ContextBar bar;
+    UiSpec::Control button;
+    button.label = QStringLiteral("Probe");
+    button.type = QStringLiteral("btn");
+    button.zone = QStringLiteral("A");
+    UiSpec::Control count;
+    count.label = QStringLiteral("Count");
+    count.type = QStringLiteral("spin");
+    count.zone = QStringLiteral("A");
+    count.values = QStringLiteral("1–10");
+    bar.setControls({button, count});
+    QCOMPARE(bar.controlLabels(), QStringList({QStringLiteral("Probe"), QStringLiteral("Count")}));
+
+    // Found, and of the type asked for — but nothing has connected to it yet.
+    QWidget *probe = bar.control(QStringLiteral("Probe"));
+    QVERIFY(qobject_cast<QAbstractButton *>(probe));
+    QVERIFY2(bar.claimedLabels().isEmpty(),
+             qPrintable(bar.claimedLabels().join(QStringLiteral(", "))));
+
+    // The mismatch the old claim could not see: the label matches, the cast
+    // fails, and the control must stay on the inert side of the census.
+    QVERIFY(bar.control(QStringLiteral("Count")));
+    QVERIFY(!qobject_cast<QComboBox *>(bar.control(QStringLiteral("Count"))));
+    QVERIFY(bar.claimedLabels().isEmpty());
+
+    bar.claim(probe);
+    QCOMPARE(bar.claimedLabels(), QStringList({QStringLiteral("Probe")}));
+
+    // And a rebuilt row starts with nothing claimed, because the wiring runs
+    // again for it.
+    bar.setControls({button, count});
+    QVERIFY(bar.claimedLabels().isEmpty());
 }
 
 void ShellTest::theCharacterDialogAndEditTextWindowAreWired()
