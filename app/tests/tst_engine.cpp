@@ -16058,6 +16058,12 @@ void EngineTest::everyOperationIsEitherUndoableOrSaysWhyNot()
          [](Editor &e) { e.setFillGradientKind(Paint::FourColour); }},
         {"applyTransparencyRamp", Undoable,
          [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
+        // §7.15 #2, #3 and #5 (JAN-1041). Reverse is a no-op on a solid, so its
+        // row starts from a ramp whose two ends differ.
+        {"setTransparencyLevel", Undoable,
+         [](Editor &e) { e.setTransparencyLevel(true, 60.0); }},
+        {"reverseTransparency", Undoable, [](Editor &e) { e.reverseTransparency(); },
+         [](Editor &e) { e.applyTransparencyRamp(Paint::Linear, 1.0, 0.0); }},
         // §7.15's bitmap half (FORMATS §13.18). Scale and Rotation are knobs on
         // a mask and no-ops without one, so both rows acquire one first.
         {"setTransparencyBitmap", Undoable, masked},
