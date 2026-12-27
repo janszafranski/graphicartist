@@ -6022,6 +6022,42 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     // One label, three rows, three meanings, and the spec says which is which.
     if (rowTool != QLatin1String("brush") && rowTool != QLatin1String("flood"))
         onSlide("Opacity", [ed](qreal v) { ed->setOpacity(qBound(0.0, v / 100.0, 1.0)); });
+    // §7.10 #9's Join, the Straight Line row's `drop` (JAN-1040). Asked for as
+    // a drop because §8's curve overlay has a `split` of the same label that
+    // means a boolean, and wirePictureRows wires that one. The edit is the Line
+    // panel's own — same undo name, same stroke field — plus the style the
+    // next line is drawn with, which is what this row's Line Width also sets.
+    if (auto *join = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Join")))) {
+        static const QList<QPair<QString, Qt::PenJoinStyle>> joins = {
+                {QStringLiteral("Mitre"), Qt::MiterJoin},
+                {QStringLiteral("Round"), Qt::RoundJoin},
+                {QStringLiteral("Bevel"), Qt::BevelJoin}};
+        // Opened on what the next line will really be drawn with, and set before
+        // the connect so a row rebuild is not recorded as an edit.
+        for (const auto &j : joins) {
+            if (j.second == canvas->strokeStyle().join) {
+                const int at = join->findText(j.first);
+                if (at >= 0)
+                    join->setCurrentIndex(at);
+            }
+        }
+        connect(join, &QComboBox::currentTextChanged, this, [this, ed, canvas](const QString &name) {
+            if (m_syncingRow)
+                return;
+            for (const auto &j : joins) {
+                if (j.first != name)
+                    continue;
+                const Qt::PenJoinStyle style = j.second;
+                ed->mutateStroke(QStringLiteral("Line join"), QString(),
+                                 [style](Doc::Stroke &s) { s.join = style; });
+                Doc::Stroke s = canvas->strokeStyle();
+                s.join = style;
+                canvas->setStrokeStyle(s);
+                return;
+            }
+        });
+        bar->claim(join);
+    }
     // §7's Fill Type drop-down, where a row has one: the gradient kinds, and
     // §7.14's Vector, which is a tile rather than a ramp.
     if (auto *fillType = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Fill Type")))) {
