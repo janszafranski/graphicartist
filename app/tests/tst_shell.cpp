@@ -451,6 +451,7 @@ private slots:
     void altDragLassosRoundWhatARectangleCouldNotTake();
     void theEditMenuSelectsByTypeAndInvertsWhatIsSelected();
     void pencilDrawsAFreehandPath();
+    void thePencilAndBrushRowsCleanCurvesTidiesTheStroke();
     void theLineToolDrawsALine();
     void fillOnCreateFillsTheOpenCurveAndSelectOnCreateLetsGoOfIt();
     void theHintBarsEyeShowsOneStrokeOnItsOwnAndPaintingCarriesOn();
@@ -5629,6 +5630,50 @@ void ShellTest::pencilDrawsAFreehandPath()
     shot(m_w, QStringLiteral("15-pencil-stroke"));
 }
 
+// §7.7 #10 and §7.16 #11's Clean Curves is a `btn`, and the only wiring for
+// the label was the Node row's `slide`, so on these two rows it did nothing
+// (JAN-1039, found once JAN-669 stopped a lookup counting as a claim).
+void ShellTest::thePencilAndBrushRowsCleanCurvesTidiesTheStroke()
+{
+    for (const QString tool : {QStringLiteral("pencil"), QStringLiteral("brush")}) {
+        reset();
+        CanvasView *canvas = m_w->canvas();
+        Editor *ed = m_w->editor();
+        canvas->setPencilSmoothness(0); // corners everywhere, so there is something to clean
+
+        QVERIFY(m_w->selectTool(tool));
+        QTest::mousePress(canvas, Qt::LeftButton, {}, screenFor(QPointF(120, 400)).toPoint());
+        for (int i = 1; i <= 60; ++i) {
+            const qreal x = 120 + i * 5;
+            const qreal y = 400 + 50 * std::sin(i / 5.0);
+            QTest::mouseMove(canvas, screenFor(QPointF(x, y)).toPoint());
+        }
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, screenFor(QPointF(420, 400)).toPoint());
+        qApp->processEvents();
+        QCOMPARE(ed->selection().size(), 1);
+        const int id = ed->selection().first();
+        const int before = Doc::find(ed->doc(), id)->cmds.size();
+
+        auto *clean = qobject_cast<QAbstractButton *>(
+                m_w->contextToolbar()->control(QStringLiteral("Clean Curves")));
+        QVERIFY2(clean, qPrintable(tool));
+        clean->click();
+        qApp->processEvents();
+        const int after = Doc::find(ed->doc(), id)->cmds.size();
+        QVERIFY2(after < before, qPrintable(QStringLiteral("%1: Clean Curves went from %2 "
+                                                           "commands to %3")
+                                                    .arg(tool).arg(before).arg(after)));
+        QVERIFY2(m_w->hintText().contains(QStringLiteral("Clean Curves")),
+                 qPrintable(m_w->hintText()));
+
+        // Nothing selected says so rather than doing nothing silently.
+        ed->clearSelection();
+        clean->click();
+        QVERIFY2(m_w->hintText().contains(QStringLiteral("select a curve")),
+                 qPrintable(m_w->hintText()));
+    }
+}
+
 void ShellTest::theLineToolDrawsALine()
 {
     reset();
@@ -8438,19 +8483,16 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
     //     Reset Path, Copy/Paste Fill, Recolour, Apply to — the same ten §7.15
     //     states as out of scope for its own type (FORMATS §13.18).
     //
-    //   * Two that the bar used to count as live because a claim was recorded
-    //     by the *lookup*, not by the wiring (JAN-669): Pencil and Brush's
-    //     Clean Curves is a `btn` the wiring asks for as a `slide` (JAN-1039),
-    //     and §7.15's gradient half is given a "not implemented yet" tooltip
-    //     and nothing else (JAN-1041). The third, Straight Line's Join, was
-    //     wired by JAN-1040.
+    //   * One that the bar used to count as live because a claim was recorded
+    //     by the *lookup*, not by the wiring (JAN-669): §7.15's gradient half
+    //     is given a "not implemented yet" tooltip and nothing else (JAN-1041).
+    //     The other two were wired since: Straight Line's Join by JAN-1040, and
+    //     Pencil and Brush's Clean Curves `btn` by JAN-1039.
     //
     // Every entry is a control this build does not implement. The way to change
     // one is to wire it and take it off the list, which is what JAN-820 did to
     // the four that used to read `Line Style` here.
     const QMap<QString, QStringList> expected = {
-            {QStringLiteral("pencil"), {QStringLiteral("Clean Curves")}}, // JAN-1039
-            {QStringLiteral("brush"), {QStringLiteral("Clean Curves")}},  // JAN-1039
             {QStringLiteral("transparency"), // JAN-1041
              {QStringLiteral("End Level"), QStringLiteral("Mid stops"), QStringLiteral("Reverse"),
               QStringLiteral("Spread"), QStringLiteral("Start Level")}},

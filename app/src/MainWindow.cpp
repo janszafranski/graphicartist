@@ -6293,6 +6293,17 @@ void MainWindow::wireContextToolbar(const QString &rowTool)
     onClick(button("Select All Nodes"), [canvas] { canvas->nodeSelectAll(); });
     onClick(button("Average Nodes"), [canvas] { canvas->nodeAverage(true, true); });
     onSlide("Clean Curves", [canvas](qreal v) { canvas->nodeClean(v); });
+    // §7.7 #10 and §7.16 #11 carry the same command as a `btn`, with no dial
+    // of its own, so it cleans at the Node row's stated default of 20 — over
+    // the stroke just drawn, which Select on Create left selected. The Node
+    // row's copy is a field, so button() finds nothing there and claims nothing.
+    onClick(button("Clean Curves"), [this, canvas] {
+        if (!canvas->curveTarget()) {
+            setHint(tr("Clean Curves — select a curve first"));
+            return;
+        }
+        canvas->nodeClean(20);
+    });
 
     // Close Curve belongs to three rows and means the same thing in all of
     // them: close what is being drawn, or what is selected.
