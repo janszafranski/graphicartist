@@ -487,6 +487,7 @@ private slots:
     void theTransparencyPanelRampsTheFill();
     void theTransparencyPanelsBitmapCategoryMasksTheSelection();
     void theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule();
+    void theTransparencyRowsLevelsAndReverseEditTheRampsEnds();
     void noWiredPanelControlAdmitsItDoesNothing();
     void theFillToolAimsAGradientOnTheCanvas();
     void everyFillTypeTheRowOffersIsAFillAndTheCanvasAimsAPatch();
@@ -7666,13 +7667,14 @@ void ShellTest::theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule()
     // And the ramp's controls come back with the type.
     QVERIFY(rowControl("Start Level")->isEnabled());
 
-    // The five of the gradient half this build has no model for each **say so
+    // The two of the gradient half this build has no model for each **say so
     // where a person would look**, which is the whole lesson of this card: the
     // Bitmap category admitted it was not implemented in a hint nobody sees
     // until they click, and the census that counts unwired controls could not
     // see it at all because it was wired. A tooltip on the control itself is
-    // the disclosure that does not depend on being clicked first.
-    for (const char *label : {"Start Level", "End Level", "Mid stops", "Reverse", "Spread"}) {
+    // the disclosure that does not depend on being clicked first. Start Level,
+    // End Level and Reverse were on this list until JAN-1041 wired them.
+    for (const char *label : {"Mid stops", "Spread"}) {
         QWidget *w = rowControl(label);
         QVERIFY2(w, label);
         QVERIFY2(w->toolTip().contains(QStringLiteral("not implemented yet")),
@@ -7681,13 +7683,87 @@ void ShellTest::theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule()
     }
     // And the ones that *are* wired must not: a control that works and still
     // claims it does nothing is the other half of the same defect.
-    for (const char *label : {"Transparency Type", "Bitmap", "Scale", "Rotation", "Remove"}) {
+    for (const char *label : {"Transparency Type", "Start Level", "End Level", "Reverse",
+                              "Bitmap", "Scale", "Rotation", "Remove"}) {
         QWidget *w = rowControl(label);
         QVERIFY2(w, label);
         QVERIFY2(!w->toolTip().contains(QStringLiteral("not implemented")),
                  qPrintable(QStringLiteral("§7.15's \"%1\" works and says it does not: \"%2\"")
                                     .arg(QString::fromUtf8(label), w->toolTip())));
     }
+}
+
+void ShellTest::theTransparencyRowsLevelsAndReverseEditTheRampsEnds()
+{
+    // JAN-1041: §7.15 #2, #3 and #5. A level is how much *transparency* there
+    // is — 0 opaque, 100 clear — which is the spec's reading (Start 0, End 100
+    // is the opaque-to-clear default) and the opposite of the panel's Level,
+    // which is the paint's overall opacity and a different field (FORMATS
+    // §13.18).
+    reset();
+    const int id = drawARectangle();
+    QVERIFY(id);
+    QVERIFY(m_w->selectTool(QStringLiteral("transparency")));
+    qApp->processEvents();
+    Editor *ed = m_w->editor();
+    const auto node = [ed, id] { return Doc::find(ed->doc(), id); };
+    ContextBar *bar = m_w->contextToolbar();
+    auto *start = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("Start Level")));
+    auto *end = qobject_cast<QLineEdit *>(bar->control(QStringLiteral("End Level")));
+    auto *reverse = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Reverse")));
+    auto *type = qobject_cast<QComboBox *>(bar->control(QStringLiteral("Transparency Type")));
+    QVERIFY(start && end && reverse && type);
+    QVERIFY(!node()->fill.isGradient());
+    const QColor colour = node()->fill.colour;
+    const qreal overall = node()->fill.alpha;
+
+    // A solid fill has no transparency at either end, and the row says so.
+    QCOMPARE(start->text(), QStringLiteral("0"));
+    QCOMPARE(end->text(), QStringLiteral("0"));
+
+    // End Level on a solid makes a Linear ramp of the object's own colour,
+    // opaque at the start — and the Type follows it.
+    end->setText(QStringLiteral("75"));
+    qApp->processEvents();
+    QVERIFY2(node()->fill.isGradient(), "End Level left a solid fill a solid");
+    QCOMPARE(node()->fill.kind, Doc::Paint::Linear);
+    {
+        const QVector<Doc::Stop> s = node()->fill.rampStops();
+        QCOMPARE(s.first().alpha, 1.0);
+        QVERIFY(qFuzzyCompare(s.last().alpha, 0.25));
+        for (const Doc::Stop &stop : s)
+            QCOMPARE(stop.colour, colour);
+    }
+    QVERIFY(qFuzzyCompare(node()->fill.alpha, overall)); // the panel's Level is untouched
+    QVERIFY(type->currentText().startsWith(QStringLiteral("Linear")));
+
+    // Start Level edits the other end and leaves this one alone.
+    start->setText(QStringLiteral("20"));
+    qApp->processEvents();
+    QVERIFY(qFuzzyCompare(node()->fill.rampStops().first().alpha, 0.8));
+    QVERIFY(qFuzzyCompare(node()->fill.rampStops().last().alpha, 0.25));
+
+    // Reverse turns the transparency round and not the colours.
+    QTest::mouseClick(reverse, Qt::LeftButton);
+    qApp->processEvents();
+    QVERIFY(qFuzzyCompare(node()->fill.rampStops().first().alpha, 0.25));
+    QVERIFY(qFuzzyCompare(node()->fill.rampStops().last().alpha, 0.8));
+    QCOMPARE(start->text(), QStringLiteral("75"));
+    QCOMPARE(end->text(), QStringLiteral("20"));
+
+    // One undo per press: Reverse undoes on its own, back to before it.
+    ed->undoStack()->undo();
+    qApp->processEvents();
+    QVERIFY(qFuzzyCompare(node()->fill.rampStops().first().alpha, 0.8));
+
+    // A ramp the row reads back: a fresh selection of a ramped object shows
+    // its own levels, not whatever the fields last held.
+    ed->setSelection({});
+    qApp->processEvents();
+    ed->setSelection({id});
+    qApp->processEvents();
+    QCOMPARE(start->text(), QStringLiteral("20"));
+    QCOMPARE(end->text(), QStringLiteral("75"));
 }
 
 void ShellTest::noWiredPanelControlAdmitsItDoesNothing()
@@ -8483,19 +8559,19 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
     //     Reset Path, Copy/Paste Fill, Recolour, Apply to — the same ten §7.15
     //     states as out of scope for its own type (FORMATS §13.18).
     //
-    //   * One that the bar used to count as live because a claim was recorded
-    //     by the *lookup*, not by the wiring (JAN-669): §7.15's gradient half
-    //     is given a "not implemented yet" tooltip and nothing else (JAN-1041).
-    //     The other two were wired since: Straight Line's Join by JAN-1040, and
-    //     Pencil and Brush's Clean Curves `btn` by JAN-1039.
+    //   * None left of the three the bar used to count as live because a claim
+    //     was recorded by the *lookup*, not by the wiring (JAN-669): Straight
+    //     Line's Join was wired by JAN-1040, Pencil and Brush's Clean Curves
+    //     `btn` by JAN-1039, and §7.15's Start/End Level and Reverse by
+    //     JAN-1041, which left its Mid stops and Spread with §7.14's.
     //
     // Every entry is a control this build does not implement. The way to change
     // one is to wire it and take it off the list, which is what JAN-820 did to
     // the four that used to read `Line Style` here.
     const QMap<QString, QStringList> expected = {
-            {QStringLiteral("transparency"), // JAN-1041
-             {QStringLiteral("End Level"), QStringLiteral("Mid stops"), QStringLiteral("Reverse"),
-              QStringLiteral("Spread"), QStringLiteral("Start Level")}},
+            // §7.15's Mid stops and Spread, out of scope with §7.14's (below)
+            // for the same reasons; JAN-1041 wired the other three.
+            {QStringLiteral("transparency"), {QStringLiteral("Mid stops"), QStringLiteral("Spread")}},
             {QStringLiteral("pointer-nothing-selected"),
              {QStringLiteral("Dynamic Guides"), QStringLiteral("Grid"), QStringLiteral("Guides"),
               QStringLiteral("Page Setup"), QStringLiteral("Ruler Units"),

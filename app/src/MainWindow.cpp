@@ -552,6 +552,7 @@ MainWindow::MainWindow(QWidget *parent)
         syncTextRow();
         syncEffectsRow();
         syncWarpRow();
+        syncTransparencyRow();
         syncViewToggles();
         syncDetachTextAction();
         // Making a guide, deleting one, opening a file or undoing past any of
@@ -576,6 +577,7 @@ MainWindow::MainWindow(QWidget *parent)
         syncBlendRow();
         syncReplicateRow();
         syncWarpRow();
+        syncTransparencyRow();
         updateStatus();
         // Fitting text to a curve is the one edit that changes which commands
         // apply without changing the selection, so its inverse is re-read here
@@ -6864,42 +6866,58 @@ void MainWindow::wireTransparencyRow(const QString &rowTool)
         bar->claim(box);
     }
 
-    // #2–#6 are the **gradient** half's controls and this card is the bitmap
-    // half, so they are left inert and say why rather than looking live. Each
-    // has a real reason and they are not the same reason:
-    //
-    //  · Start Level and End Level edit *one end* of a ramp. The panel's own
-    //    Level already carries the whole ramp's depth, and the spec's "level"
-    //    here is the transparency where the panel's is the opacity — the two
-    //    surfaces would have to agree on which before either can be wired, and
-    //    deciding that is not this card's to decide quietly.
-    //  · Mid stops needs a stop editor, and nothing in this build selects a
-    //    stop at all (FORMATS §13).
-    //  · Reverse is one line *given* the two ends above.
-    //  · Spread needs a spread field on `Doc::Paint`, which no gradient here
-    //    has.
-    //
-    // They are still looked up, because all five are what §7.15 disables when
-    // the type is Bitmap and `syncTransparencyRow` does that — which means they
-    // count as *claimed* and the bar's inert census cannot tell them from a
-    // wired control. So the disclosure is on the control itself, in the one
-    // place a person looks before clicking, and
-    // theTransparencyRowMasksTheSelectionAndObeysItsOwnDisableRule holds every
-    // one of these five to saying it and the five wired ones to not saying it.
-    // That asymmetry is the lesson of this card: the Bitmap category "said" it
-    // was unimplemented in a hint that only appears *after* you use it.
+    // #2 and #3, the ramp's two ends. A *level* here is how much transparency
+    // there is — §7.15's defaults, Start 0 and End 100, are the opaque-to-clear
+    // ramp `applyRamp` makes — where the panel's Level is the paint's overall
+    // opacity. They are different fields as well as opposite readings: these
+    // are the end stops' alphas and that one is `Paint::alpha`, which
+    // multiplies them, so neither control can undo the other (FORMATS §13.18).
+    const auto levelField = [this, bar, ed](const char *label, bool atEnd) {
+        auto *edit = qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
+        if (!edit)
+            return;
+        const QString key = QStringLiteral("context-row/") + QString::fromUtf8(label);
+        connect(edit, &QLineEdit::textChanged, this, [this, ed, atEnd, key](const QString &t) {
+            if (m_syncingRow)
+                return;
+            bool ok = false;
+            const qreal v = t.toDouble(&ok);
+            if (!ok)
+                return;
+            const Editor::EditRun one(ed, key);
+            ed->setTransparencyLevel(atEnd, v);
+        });
+        bar->claim(edit);
+    };
+    levelField("Start Level", false);
+    levelField("End Level", true);
+
+    // #5.
+    if (auto *b = qobject_cast<QAbstractButton *>(bar->control(QStringLiteral("Reverse")))) {
+        connect(b, &QAbstractButton::clicked, this, [this, ed] {
+            const Doc::Node *n = ed->firstSelected();
+            if (!n || !n->fill.isGradient()) {
+                setHint(tr("Reverse — the selection has no transparency ramp to turn round"));
+                return;
+            }
+            ed->reverseTransparency();
+            syncTransparencyRow();
+        });
+        bar->claim(b);
+    }
+
+    // #4 and #6 are out of scope, with §7.14's own Mid stops and Spread, and
+    // for the same two reasons: there is no stop editor in this build, and no
+    // `spread` on `Doc::Paint` for any gradient to carry (FORMATS §13.18). They
+    // are still looked up, because §7.15 disables them with the other three
+    // when the type is Bitmap, so the disclosure is on the control itself —
+    // the one place a person looks before clicking.
     const auto saysWhy = [bar](const char *label, const QString &why) {
         if (QWidget *w = bar->control(QString::fromUtf8(label)))
             w->setToolTip(why);
     };
-    saysWhy("Start Level", tr("Start Level — not implemented yet: the Transparency panel's "
-                              "Level carries the ramp's depth, and the two disagree about "
-                              "whether a \"level\" is transparency or opacity (FORMATS §13.18)"));
-    saysWhy("End Level", tr("End Level — not implemented yet, with Start Level"));
     saysWhy("Mid stops", tr("Mid stops — not implemented yet: a ramp's middle stops need a stop "
                             "editor, and nothing in this build selects a stop (FORMATS §13)"));
-    saysWhy("Reverse", tr("Reverse — not implemented yet: it turns round the two ends Start "
-                          "Level and End Level set, and those are not in"));
     saysWhy("Spread", tr("Spread — not implemented yet: Pad, Repeat and Reflect need a spread "
                          "on Doc::Paint, which no gradient in this build has"));
 
@@ -7041,6 +7059,21 @@ void MainWindow::syncTransparencyRow()
     for (const char *label : {"Scale", "Rotation"}) {
         if (QWidget *w = bar->control(QString::fromUtf8(label)))
             w->setEnabled(bitmap);
+    }
+    // #2 and #3 read the ramp's end stops as levels, 0 opaque to 100 clear. A
+    // fill that is not a ramp has no transparency at either end, so both say 0.
+    const auto showLevel = [bar](const char *label, qreal alpha) {
+        auto *edit = qobject_cast<QLineEdit *>(bar->control(QString::fromUtf8(label)));
+        if (edit && !edit->hasFocus())
+            edit->setText(QString::number(qRound((1.0 - alpha) * 100.0)));
+    };
+    if (n && n->fill.isGradient()) {
+        const QVector<Doc::Stop> stops = n->fill.rampStops();
+        showLevel("Start Level", stops.first().alpha);
+        showLevel("End Level", stops.last().alpha);
+    } else {
+        showLevel("Start Level", 1.0);
+        showLevel("End Level", 1.0);
     }
     if (auto *gallery = qobject_cast<QToolButton *>(bar->control(QStringLiteral("Bitmap")))) {
         if (bitmap && !mask.name.isEmpty())

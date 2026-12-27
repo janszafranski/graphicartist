@@ -3240,6 +3240,42 @@ void Editor::applyTransparencyRamp(Paint::Kind kind, qreal fromAlpha, qreal toAl
     });
 }
 
+void Editor::setTransparencyLevel(bool atEnd, qreal level)
+{
+    const qreal a = 1.0 - qBound(0.0, level, 100.0) / 100.0;
+    styleSelection(atEnd ? tr("Transparency end level") : tr("Transparency start level"),
+                   atEnd ? QStringLiteral("transparency-end") : QStringLiteral("transparency-start"),
+                   [atEnd, a](Node &n) {
+                       if (n.fill.kind == Paint::None)
+                           return;
+                       if (!n.fill.isGradient()) {
+                           const QColor c = n.fill.colour;
+                           Paint p = Paint::gradient(Paint::Linear, c, c);
+                           p.stops = {Doc::Stop{0.0, c, 1.0}, Doc::Stop{1.0, c, 1.0}};
+                           p.alpha = n.fill.alpha;
+                           n.fill = p;
+                       }
+                       QVector<Doc::Stop> stops = n.fill.rampStops();
+                       (atEnd ? stops.last() : stops.first()).alpha = a;
+                       n.fill.stops = stops;
+                   });
+}
+
+void Editor::reverseTransparency()
+{
+    styleSelection(tr("Reverse transparency"), QString(), [](Node &n) {
+        if (!n.fill.isGradient())
+            return;
+        // Sampled from the paint as it was, so a stop that has already taken
+        // its new alpha is not read back by the next one.
+        const Paint was = n.fill;
+        QVector<Doc::Stop> stops = was.rampStops();
+        for (Doc::Stop &s : stops)
+            s.alpha = was.rampAt(1.0 - s.at).alpha;
+        n.fill.stops = stops;
+    });
+}
+
 void Editor::setTransparencyBitmap(const Doc::Bitmap &mask, const QImage &pixels)
 {
     applyBitmap(tr("Bitmap transparency"), mask, pixels,

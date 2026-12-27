@@ -878,12 +878,12 @@ The **Transparency tool**'s row is in — §7.15 #1's type, #7's mask gallery,
 and what is still missing is two things rather than one. There is no **on-canvas
 gesture** that aims a ramp, the way the Fill tool's drag aims a gradient; a
 transparency gradient is applied from the row and the panel and is the same
-object as a colour one (§13.2). And §7.15's **controls 2–6** — Start Level, End
-Level, Mid stops, Reverse, Spread — are the gradient half's and are not wired:
-there is no stop *selection* in this build, no `spread` on `Doc::Paint`, and the
-row and the panel disagree about whether a "level" is transparency or opacity.
-Each of the five says so in its own tooltip, and the spec's own rule that they
-disable when the type is Bitmap is implemented and tested.
+object as a colour one (§13.2). And two of §7.15's **controls 2–6** — Mid stops
+and Spread — are out of scope, with §7.14's own Mid stops and Spread and for the
+same reasons: there is no stop *editor* in this build and no `spread` on
+`Doc::Paint`. Each says so in its own tooltip. Start Level, End Level and
+Reverse are wired (§13.18, "Levels"), and the spec's rule that all five disable
+when the type is Bitmap is implemented and tested.
 
 ### 13.11 A pattern fill carries its tile, a brush stroke carries a name
 
@@ -1496,6 +1496,21 @@ it does not apply. §7.15's **Transparency row** carries #1's type, #7's gallery
 and #8 and #9, which are the mask's only two knobs: there is no mask *editor*,
 and the "not editable along a path" the spec notes is the reference
 application's limitation as much as ours.
+
+**Levels.** §7.15 #2 and #3, Start Level and End Level, are the ramp's two end
+stops, and a *level* there is how much **transparency** there is — 0 opaque, 100
+clear. That is the spec's own reading: its defaults, Start 0 and End 100, are
+the opaque-to-clear ramp the row's Type already applies. The panel's Level reads
+the other way, as opacity, and the two looked as if they had to be reconciled
+before either could be wired. They do not, because they are not the same field:
+the row's two are the end stops' alphas, and the panel's is `Paint::alpha`, which
+multiplies the whole paint on top of them. Neither control can undo the other,
+so each keeps the reading its own surface's spec gives it. A level on a fill
+that is not a ramp yet makes it a Linear ramp of its own colour, opaque at the
+other end, because Linear is the row's default Type. **Reverse** (#5) turns the
+transparency round and not the fill: each stop takes the alpha the ramp had at
+the mirrored position, `Paint::rampAt(1 − t)`, so the colours stay where they
+are. Driven by `ShellTest::theTransparencyRowsLevelsAndReverseEditTheRampsEnds`.
 
 The spec's own rule — "controls 2–6 disable when the type is Bitmap" — is
 implemented on both: all five on the row, and the panel's Level, which is the
