@@ -497,6 +497,7 @@ private slots:
     void theInertPanelControlsAreTheOnesWeSaidTheyAre();
     void theInertRowControlsAreTheOnesWeSaidTheyAre();
     void theCurveRowsLineStyleAppliesTheStyleItNames();
+    void theStraightLineRowsJoinSetsTheLineJoin();
 
     // Objects, layers and pages.
     void theLayersPanelDrivesTheLayerStack();
@@ -8437,12 +8438,12 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
     //     Reset Path, Copy/Paste Fill, Recolour, Apply to — the same ten §7.15
     //     states as out of scope for its own type (FORMATS §13.18).
     //
-    //   * Three that the bar used to count as live because a claim was recorded
+    //   * Two that the bar used to count as live because a claim was recorded
     //     by the *lookup*, not by the wiring (JAN-669): Pencil and Brush's
     //     Clean Curves is a `btn` the wiring asks for as a `slide` (JAN-1039),
-    //     Straight Line's Join is a `drop` only the picture overlay's Join
-    //     split is wired for (JAN-1040), and §7.15's gradient half is given a
-    //     "not implemented yet" tooltip and nothing else (JAN-1041).
+    //     and §7.15's gradient half is given a "not implemented yet" tooltip
+    //     and nothing else (JAN-1041). The third, Straight Line's Join, was
+    //     wired by JAN-1040.
     //
     // Every entry is a control this build does not implement. The way to change
     // one is to wire it and take it off the list, which is what JAN-820 did to
@@ -8487,8 +8488,8 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
               QStringLiteral("Unclamp")}},
             {QStringLiteral("straight-line"),
              {QStringLiteral("Cap style"), QStringLiteral("Constrain angle"),
-              QStringLiteral("End cap"), QStringLiteral("Join"), // JAN-1040
-              QStringLiteral("Mitre limit"), QStringLiteral("Start cap")}},
+              QStringLiteral("End cap"), QStringLiteral("Mitre limit"),
+              QStringLiteral("Start cap")}},
             {QStringLiteral("smart-shapes"),
              {QStringLiteral("Draw from centre"), QStringLiteral("Fill"),
               QStringLiteral("Lock aspect"), QStringLiteral("Parameter 1"),
@@ -8559,6 +8560,37 @@ void ShellTest::theInertRowControlsAreTheOnesWeSaidTheyAre()
         }
     }
     QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("\n") + wrong.join(QStringLiteral("\n"))));
+}
+
+// §7.10 #9's Join, which was a `drop` wired to nothing: the only `Join` wiring
+// was the picture overlay's boolean split, so the cast failed and the pick did
+// nothing (JAN-1040). It has to set the selection's join, in the Line panel's
+// undo entry, and the join the next line is drawn with.
+void ShellTest::theStraightLineRowsJoinSetsTheLineJoin()
+{
+    reset();
+    Editor *ed = m_w->editor();
+    const int id = drawARectangle(QRectF(90, 90, 220, 140));
+    QVERIFY(id);
+    QVERIFY(m_w->selectTool(QStringLiteral("straight-line")));
+    ed->setSelection({id});
+    qApp->processEvents();
+    auto *drop = qobject_cast<QComboBox *>(m_w->contextToolbar()->control(QStringLiteral("Join")));
+    QVERIFY(drop);
+    QCOMPARE(drop->currentText(), QStringLiteral("Mitre"));
+
+    const QList<QPair<QString, Qt::PenJoinStyle>> picks = {
+            {QStringLiteral("Round"), Qt::RoundJoin},
+            {QStringLiteral("Bevel"), Qt::BevelJoin},
+            {QStringLiteral("Mitre"), Qt::MiterJoin}};
+    for (const auto &p : picks) {
+        drop->setCurrentText(p.first);
+        qApp->processEvents();
+        QCOMPARE(Doc::find(ed->doc(), id)->stroke.join, p.second);
+        QCOMPARE(m_w->canvas()->strokeStyle().join, p.second);
+    }
+    ed->undoStack()->undo();
+    QCOMPARE(Doc::find(ed->doc(), id)->stroke.join, Qt::BevelJoin);
 }
 
 // §§7.7–7.10 #4's Line Style, which was in the spec and wired to nothing on all
