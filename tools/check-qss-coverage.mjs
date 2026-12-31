@@ -83,6 +83,10 @@ const NOT_A_WIDGET = new Set([
   // painted by the scene walk like everything else.
   'QDrag',
   'QMimeData',
+  // Glass (JAN-1137) asks Hyprland over its socket whether it frosts the
+  // window, and reads the wallpaper off the main thread. Neither draws.
+  'QLocalSocket',
+  'QThread',
 ]);
 const notAWidget = (cls) => NOT_A_WIDGET.has(cls) || /(Layout|Item|Gradient|Action|Effect)$/.test(cls);
 

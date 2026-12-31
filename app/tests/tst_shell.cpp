@@ -21,6 +21,7 @@
 #include "DrawingScaleDialog.h"
 #include "ExportUi.h"
 #include "Fonts.h"
+#include "Glass.h"
 #include "GridSpacingDialog.h"
 #include "PageManagerDialog.h"
 #include "Help.h"
@@ -155,6 +156,9 @@
 #include <cmath>
 #include <functional>
 #include <QCheckBox>
+#include <QLinearGradient>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QVBoxLayout>
 #include <QUndoStack>
 
@@ -382,6 +386,46 @@ class ShellTest : public QObject
 
 private slots:
     void initTestCase();
+
+    // Glass (JAN-1137; docs/DESIGN-TOKENS.md §3.11–3.12). PAGEdesigner's
+    // tst_glass, carried over: the setting, the window that may be
+    // see-through, the glass layer of the sheet, the one sheet, no line under
+    // the icon bars, the solid page, readability, the switch and the desktop's
+    // answers. Offscreen has no desktop behind the window, so no case here can
+    // show real frost; that is the photographs on JAN-1137.
+    void glassIsOffByDefault();
+    void glassSettingIsStoredAndReadBack();
+    void glassEnvironmentForcesItWithoutTouchingTheSetting();
+    void glassOffscreenWindowIsNeverSeeThrough();
+    void glassOnlyAWindowMadeSeeThroughPaintsIt();
+    void glassTokensAreTheTable_data();
+    void glassTokensAreTheTable();
+    void glassOffTheSheetIsAppQssAlone();
+    void glassLayerResolvesEveryTokenAndReachesNothingThatFloats();
+    void glassDeskReplacesWhatIsUnderIt();
+    void glassWindowIsOneSheet_data();
+    void glassWindowIsOneSheet();
+    void glassHasNoLineUnderTheIconBars_data();
+    void glassHasNoLineUnderTheIconBars();
+    void glassSolidModeHasNoLineUnderTheIconBarsEither();
+    void glassPageStaysSolidPaper();
+    void glassNotFrostedPaintsTheWindowSolid();
+    void glassTextReadsOverEveryWallpaper_data();
+    void glassTextReadsOverEveryWallpaper();
+    void glassSwitchIsGreyedOutWhereThereIsNoDesktop();
+    void glassSwitchIsGreyedOutWhereTheDesktopDoesNotFrost();
+    void glassSwitchTurnsItOffAndOnAndIsRemembered();
+    void glassSolidWindowSaysItStartsAtTheNextStart();
+    void glassOptionsPageCarriesTheSwitch();
+    void glassDesktopsAnswersAreRead_data();
+    void glassDesktopsAnswersAreRead();
+    void glassWindowsAnswersAreJudged_data();
+    void glassWindowsAnswersAreJudged();
+    void glassNotHyprlandIsSolid();
+    void glassOnWindowsFallsBackToSolidWithoutFrost();
+    void glassRealWindowsDesktopIsAsked();
+    void glassDesktopThatStopsFrostingIsNoticed();
+    void glassDesktopThatDoesNotAnswerIsSolid();
 
     void windowOpens();
     void regionsMatchTheSpec();
@@ -15506,7 +15550,22 @@ void ShellTest::theAppearanceMenuSwitchesTheSchemeOfTheOpenWindow()
     // The collection's labels, letter for letter. "Follow desktop", not
     // "Follow the desktop": one setting under two names across a suite someone
     // moves between was the other half of the card.
-    const QList<QAction *> modes = appearance->menu()->actions();
+    // The schemes are the rows above the menu's first separator; below it is
+    // the Glass switch (JAN-1137), a setting of its own and not a fourth
+    // scheme, so it is in no group.
+    QList<QAction *> modes;
+    QStringList below;
+    bool pastSeparator = false;
+    for (QAction *a : appearance->menu()->actions()) {
+        if (a->isSeparator())
+            pastSeparator = true;
+        else if (pastSeparator)
+            below << a->objectName();
+        else
+            modes << a;
+    }
+    QCOMPARE(below, QStringList({QStringLiteral("view.appearance.glass"),
+                                 QStringLiteral("view.appearance.glass-note")}));
     QStringList labels;
     for (QAction *a : modes) {
         labels << a->text().remove(QLatin1Char('&'));
@@ -21400,6 +21459,1119 @@ void ShellTest::theDoubleLineStyleDrawsTwoStrokesOnTheRowAndThePanelAlike()
     row = styleDrop();
     QVERIFY(row);
     QCOMPARE(row->currentText(), QStringLiteral("Double"));
+}
+
+// ================================================================= glass ===
+//
+// JAN-1137: just a... GRAPHICartist's glass, PAGEdesigner's tst_glass carried over. What a
+// test can hold down offscreen is every decision the app makes on the way to
+// glass; whether the desktop's frost *looks* right is the photographs.
+
+namespace {
+
+/** Sets an environment variable for one scope and puts back what was there. */
+class GlassEnv
+{
+public:
+    GlassEnv(const char *name, const QByteArray &value)
+        : m_name(name)
+        , m_had(qEnvironmentVariableIsSet(name))
+        , m_was(qgetenv(name))
+    {
+        if (value.isNull())
+            qunsetenv(name);
+        else
+            qputenv(name, value);
+    }
+    ~GlassEnv()
+    {
+        if (m_had)
+            qputenv(m_name, m_was);
+        else
+            qunsetenv(m_name);
+    }
+
+private:
+    const char *m_name;
+    bool m_had;
+    QByteArray m_was;
+};
+
+/** Puts every piece of glass state back at the end of a case, whatever it
+ *  did: the next case, and m_w, start from the solid look. */
+class GlassReset
+{
+public:
+    GlassReset()
+        : m_theme(Tokens::theme())
+        , m_prefs(Prefs::current())
+        , m_active(QApplication::activeWindow())
+    {
+        qunsetenv("GRAPHICARTIST_GLASS");
+    }
+    ~GlassReset()
+    {
+        Glass::assumeDesktopForTests(false);
+        Glass::setPainting(false);
+        Glass::setPhotographing(false);
+        Glass::setBackdrop(Glass::backdrop({}, {}));
+        Tokens::setGlass(false);
+        Tokens::setTheme(m_theme);
+        qunsetenv("GRAPHICARTIST_GLASS");
+        Prefs::setCurrent(m_prefs);
+        Prefs::save(m_prefs, Prefs::path());
+        qApp->setStyleSheet(Tokens::styleSheet());
+        // A case that opened a window of its own took the focus with it; the
+        // cases after it send keys to the shared window and need it back.
+        if (m_active) {
+            m_active->activateWindow();
+            QTRY_COMPARE_WITH_TIMEOUT(QApplication::activeWindow(), m_active.data(), 2000);
+        }
+    }
+
+private:
+    Tokens::Theme m_theme;
+    Prefs::Settings m_prefs;
+    QPointer<QWidget> m_active;
+};
+
+/** A stand-in for Hyprland: its request socket and its event socket, in a
+ *  directory laid out as `$XDG_RUNTIME_DIR/hypr/<signature>/`. Answers the
+ *  questions FrostWatch asks from the fields below. */
+class FakeHyprland : public QObject
+{
+public:
+    explicit FakeHyprland(const QString &runtime)
+    {
+        const QString dir = runtime + QStringLiteral("/hypr/test-signature");
+        QDir().mkpath(dir);
+        m_requests.listen(dir + QStringLiteral("/.socket.sock"));
+        m_events.listen(dir + QStringLiteral("/.socket2.sock"));
+        connect(&m_requests, &QLocalServer::newConnection, this, [this] {
+            while (QLocalSocket *s = m_requests.nextPendingConnection()) {
+                connect(s, &QLocalSocket::readyRead, s, [this, s] {
+                    const QByteArray request = s->readAll();
+                    asked.append(request);
+                    if (silent)
+                        return;
+                    s->write(answer(request));
+                    s->flush();
+                    s->disconnectFromServer();
+                });
+                connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+        connect(&m_events, &QLocalServer::newConnection, this, [this] {
+            while (QLocalSocket *s = m_events.nextPendingConnection())
+                m_listeners.append(s);
+        });
+    }
+
+    bool listening() const { return m_requests.isListening() && m_events.isListening(); }
+
+    /** Says the desktop has re-read its settings, the way Hyprland does. */
+    void reload()
+    {
+        for (QLocalSocket *s : std::as_const(m_listeners)) {
+            s->write("configreloaded>>\n");
+            s->flush();
+        }
+    }
+    int listeners() const { return int(m_listeners.size()); }
+
+    QString title;
+    bool blur = true;
+    bool noBlur = false;
+    bool silent = false;
+    QList<QByteArray> asked;
+
+private:
+    QByteArray answer(const QByteArray &request) const
+    {
+        if (request == "j/clients")
+            return QStringLiteral(R"([{"address":"0xother","pid":1,"title":"x","size":[10,10]},)"
+                                  R"({"address":"0xbeef","pid":%1,"title":"%2","size":[800,600]}])")
+                    .arg(QCoreApplication::applicationPid())
+                    .arg(title)
+                    .toUtf8();
+        if (request == "j/getoption decoration:blur:enabled")
+            return QByteArrayLiteral(R"({"option": "decoration:blur:enabled", "bool": )")
+                    + (blur ? "true" : "false") + ", \"set\": true }";
+        if (request == "j/getprop address:0xbeef no_blur")
+            return QByteArrayLiteral(R"({"no_blur": )") + (noBlur ? "true" : "false") + "}";
+        if (request == "j/getprop address:0xbeef opaque")
+            return QByteArrayLiteral(R"({"opaque": false})");
+        // Jan's desktop's own finishing (PAGEdesigner's JAN-1131).
+        if (request == "j/getoption decoration:blur:contrast")
+            return R"({"float": 0.89})";
+        if (request == "j/getoption decoration:blur:brightness")
+            return R"({"float": 1.0})";
+        if (request == "j/getoption decoration:blur:vibrancy")
+            return R"({"float": 0.5})";
+        return "window not found";
+    }
+
+    QLocalServer m_requests;
+    QLocalServer m_events;
+    QList<QLocalSocket *> m_listeners;
+};
+
+/** A real MainWindow built with a fake Hyprland beside it, offscreen: the
+ *  offscreen platform is taken for a desktop (assumeDesktopForTests) and the
+ *  fake says whether it frosts the window. Everything after that is the app's
+ *  own path — see-through in the constructor, FrostWatch asking, applyGlass.
+ *  @a forced is GRAPHICARTIST_GLASS for the run; null uses the stored
+ *  setting. */
+class GlassDesktop
+{
+public:
+    explicit GlassDesktop(bool frosts, const QByteArray &forced = QByteArray("1"))
+        : m_xdg("XDG_RUNTIME_DIR", m_runtime.path().toUtf8())
+        , m_sig("HYPRLAND_INSTANCE_SIGNATURE", "test-signature")
+        , m_force("GRAPHICARTIST_GLASS", forced)
+        , m_config("XDG_CONFIG_HOME", m_configHome.path().toUtf8())
+        , desktop(m_runtime.path())
+    {
+        desktop.noBlur = !frosts;
+        Glass::assumeDesktopForTests(true);
+    }
+
+    std::unique_ptr<MainWindow> open()
+    {
+        auto w = std::make_unique<MainWindow>();
+        w->resize(1600, 1000);
+        w->show();
+        return w;
+    }
+
+    /** The whole window as Qt composes it, on a clear ground: what the desktop
+     *  is handed to frost behind. */
+    static QImage picture(QWidget *w)
+    {
+        QCoreApplication::processEvents();
+        QImage image(w->size(), QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        w->render(&image, QPoint(), QRegion(), QWidget::DrawWindowBackground | QWidget::DrawChildren);
+        return image;
+    }
+
+private:
+    QTemporaryDir m_runtime;
+    QTemporaryDir m_configHome;
+    GlassEnv m_xdg;
+    GlassEnv m_sig;
+    GlassEnv m_force;
+    GlassEnv m_config;
+
+public:
+    FakeHyprland desktop;
+};
+
+/** The same colour to within the rounding of one composition. */
+bool sameGlass(const QColor &a, const QColor &b)
+{
+    return qAbs(a.alpha() - b.alpha()) <= 2 && qAbs(a.red() - b.red()) <= 2
+            && qAbs(a.green() - b.green()) <= 2 && qAbs(a.blue() - b.blue()) <= 2;
+}
+
+QString argb(const QColor &c)
+{
+    return c.name(QColor::HexArgb);
+}
+
+QAction *glassAction(MainWindow *w)
+{
+    return w->findChild<QAction *>(QStringLiteral("view.appearance.glass"));
+}
+
+QAction *glassNoteAction(MainWindow *w)
+{
+    return w->findChild<QAction *>(QStringLiteral("view.appearance.glass-note"));
+}
+
+bool storedGlass()
+{
+    return Prefs::load(Prefs::path()).glass;
+}
+
+void wantGlass(bool on)
+{
+    Prefs::Settings p = Prefs::current();
+    p.glass = on;
+    Prefs::setCurrent(p);
+    Prefs::save(p, Prefs::path());
+}
+
+/** Whether @a w, found at a point of the window, is a control that paints
+ *  something of its own there — an icon, a field, a label — rather than a
+ *  bar's own surface. */
+bool isControl(const QWidget *w)
+{
+    return w
+            && (w->inherits("QAbstractButton") || w->inherits("QComboBox")
+                || w->inherits("QLineEdit") || w->inherits("QAbstractSpinBox")
+                || w->inherits("QLabel") || w->inherits("QAbstractSlider"));
+}
+
+/** The rows from the bottom of the menu bar to the top of the horizontal
+ *  ruler, in columns that no control on a bar covers: the two icon bars, the
+ *  rules under them and the ruler's corner region. Each must be @a want.
+ *  Returns how many columns were measured, or -1 with @a why on a row that
+ *  differs. */
+int columnsUnderTheIconBars(MainWindow *w, const QImage &image, const QColor &want, QString *why)
+{
+    Ruler *ruler = w->horizontalRuler();
+    if (!ruler)
+        return -1;
+    const QRect rulerRect(ruler->mapTo(w, QPoint(0, 0)), ruler->size());
+    const int top = w->menuBar()->geometry().bottom() + 1;
+    int columns = 0;
+    for (int x = rulerRect.left() + 4; x < rulerRect.right() - 4; x += 23) {
+        bool clear = true;
+        for (int y = top; y < rulerRect.top() && clear; ++y)
+            clear = !isControl(w->childAt(x, y));
+        if (!clear)
+            continue;
+        ++columns;
+        for (int y = top; y < rulerRect.top(); ++y) {
+            if (!sameGlass(image.pixelColor(x, y), want)) {
+                *why = QStringLiteral("a line under the icon bars: %1 at %2,%3 (menu bar ends at "
+                                      "%4, ruler starts at %5); the sheet is %6")
+                               .arg(argb(image.pixelColor(x, y)))
+                               .arg(x)
+                               .arg(y)
+                               .arg(top - 1)
+                               .arg(rulerRect.top())
+                               .arg(argb(want));
+                return -1;
+            }
+        }
+    }
+    return columns;
+}
+
+/** The three wallpapers the card names: light, dark and colourful. */
+QImage glassWallpaper(const QString &kind)
+{
+    QImage image(1920, 1080, QImage::Format_RGB32);
+    QPainter p(&image);
+    if (kind == QLatin1String("light")) {
+        QLinearGradient g(0, 0, 0, image.height());
+        g.setColorAt(0, QColor(255, 255, 255));
+        g.setColorAt(1, QColor(232, 226, 214));
+        p.fillRect(image.rect(), g);
+    } else if (kind == QLatin1String("dark")) {
+        QLinearGradient g(0, 0, image.width(), image.height());
+        g.setColorAt(0, QColor(4, 4, 8));
+        g.setColorAt(1, QColor(40, 36, 46));
+        p.fillRect(image.rect(), g);
+    } else {
+        const QList<QColor> bands = {QColor(255, 0, 0),   QColor(255, 255, 0), QColor(0, 255, 0),
+                                     QColor(0, 255, 255), QColor(0, 0, 255),   QColor(255, 0, 255),
+                                     QColor(255, 128, 0), QColor(128, 0, 255)};
+        const int w = image.width() / int(bands.size());
+        for (int i = 0; i < bands.size(); ++i)
+            p.fillRect(i * w, 0, w + 1, image.height(), bands.at(i));
+    }
+    return image;
+}
+
+} // namespace
+
+void ShellTest::glassIsOffByDefault()
+{
+    // "Glass stays off by default in the code" (JAN-1137's rule).
+    const GlassReset reset;
+    QVERIFY(!Prefs::Settings().glass);
+    Prefs::setCurrent(Prefs::Settings());
+    QVERIFY(!Glass::wanted());
+    QCOMPARE(Glass::whyNotSeeThrough(), QStringLiteral("glass is off"));
+    QVERIFY(!Tokens::glass());
+}
+
+void ShellTest::glassSettingIsStoredAndReadBack()
+{
+    const GlassReset reset;
+    Prefs::Settings p;
+    p.glass = true;
+    QVERIFY(Prefs::save(p, Prefs::path()));
+    QVERIFY(Prefs::load(Prefs::path()).glass);
+    Prefs::setCurrent(p);
+    QVERIFY(Glass::wanted());
+    p.glass = false;
+    QVERIFY(Prefs::save(p, Prefs::path()));
+    QVERIFY(!Prefs::load(Prefs::path()).glass);
+}
+
+void ShellTest::glassEnvironmentForcesItWithoutTouchingTheSetting()
+{
+    // For trying glass on Jan's desktop without touching Jan's settings.
+    const GlassReset reset;
+    Prefs::setCurrent(Prefs::Settings());
+    Prefs::save(Prefs::Settings(), Prefs::path());
+    {
+        const GlassEnv on("GRAPHICARTIST_GLASS", "1");
+        QVERIFY(Glass::wanted());
+        QVERIFY(!Prefs::current().glass);
+    }
+    QVERIFY(!storedGlass());
+    wantGlass(true);
+    {
+        const GlassEnv off("GRAPHICARTIST_GLASS", "0");
+        QVERIFY(!Glass::wanted());
+    }
+    QVERIFY(Glass::wanted());
+}
+
+void ShellTest::glassOffscreenWindowIsNeverSeeThrough()
+{
+    // The tests and every tool that photographs the window run offscreen: no
+    // desktop behind it, nothing to frost it. And a photographing run is solid
+    // on a real desktop too (--screenshot, --measure, --howto-shots).
+    const GlassReset reset;
+    QCOMPARE(QGuiApplication::platformName(), QStringLiteral("offscreen"));
+    const GlassEnv on("GRAPHICARTIST_GLASS", "1");
+    QVERIFY(Glass::wanted());
+    QVERIFY(!Glass::windowMaySeeThrough());
+    QVERIFY2(Glass::whyNotSeeThrough().contains(QStringLiteral("offscreen")),
+             qPrintable(Glass::whyNotSeeThrough()));
+    {
+        MainWindow w;
+        QVERIFY(!w.testAttribute(Qt::WA_TranslucentBackground));
+        QVERIFY(!w.glassActive());
+        QVERIFY(!Tokens::glass());
+        QVERIFY(!w.frostWatch());
+    }
+    Glass::setPhotographing(true);
+    Glass::assumeDesktopForTests(true);
+    QCOMPARE(Glass::whyNotSeeThrough(), QStringLiteral("the window is being photographed"));
+    QVERIFY(!Glass::windowMaySeeThrough());
+}
+
+void ShellTest::glassOnlyAWindowMadeSeeThroughPaintsIt()
+{
+    // A dialog, a Studio, a bare canvas: never glass, even while the main
+    // window is wearing it.
+    const GlassReset reset;
+    Glass::setPainting(true);
+    QWidget solid;
+    QWidget inSolid(&solid);
+    QVERIFY(!Glass::paints(&solid));
+    QVERIFY(!Glass::paints(&inSolid));
+    QVERIFY(!Glass::paints(nullptr));
+    QWidget seeThrough;
+    seeThrough.setAttribute(Qt::WA_TranslucentBackground);
+    QWidget inSeeThrough(&seeThrough);
+    QVERIFY(Glass::paints(&inSeeThrough));
+    Glass::setPainting(false);
+    QVERIFY(!Glass::paints(&inSeeThrough));
+}
+
+void ShellTest::glassTokensAreTheTable_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+}
+
+void ShellTest::glassTokensAreTheTable()
+{
+    // The app reads spec/glass-tokens.json, which is PAGEdesigner's `glass`
+    // object value for value (tools/check-glass.mjs --pd holds the two
+    // files together). Here: what the app paints is that file, row for row.
+    QFETCH(bool, dark);
+    const GlassReset reset;
+    Tokens::setTheme(dark ? Tokens::Theme::Dark : Tokens::Theme::Light);
+    QFile f(QStringLiteral(":/spec/glass-tokens.json"));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QJsonObject rows = QJsonDocument::fromJson(f.readAll())
+                                     .object()
+                                     .value(QStringLiteral("glass"))
+                                     .toObject()
+                                     .value(dark ? QStringLiteral("dark") : QStringLiteral("light"))
+                                     .toObject();
+    QCOMPARE(rows.size(), 12);
+    QCOMPARE(Tokens::glassNames().size(), rows.size());
+    for (auto it = rows.constBegin(); it != rows.constEnd(); ++it) {
+        const QJsonObject row = it.value().toObject();
+        const QString tint = row.value(QStringLiteral("tint")).toString();
+        QColor want = tint.startsWith(QLatin1String("--")) ? Tokens::colour(tint.mid(2)) : QColor(tint);
+        want.setAlphaF(float(row.value(QStringLiteral("solidity")).toDouble()));
+        const QColor got = Tokens::glassColour(it.key());
+        QVERIFY2(got.isValid(), qPrintable(it.key()));
+        QVERIFY2(got.rgba() == want.rgba(),
+                 qPrintable(QStringLiteral("%1 is %2, the table says %3")
+                                    .arg(it.key(), argb(got), argb(want))));
+    }
+    // Jan's chosen look, as photographed on PAGEdesigner (JAN-1134).
+    QCOMPARE(qRound(Tokens::glassColour(QStringLiteral("glass-sheet")).alphaF() * 100), dark ? 25 : 45);
+    QCOMPARE(qRound(Tokens::glassColour(QStringLiteral("glass-desk")).alphaF() * 100), dark ? 56 : 72);
+}
+
+void ShellTest::glassOffTheSheetIsAppQssAlone()
+{
+    // "Glass off: the app looks the same as today" — the sheet is not merely
+    // similar, it is app.qss and nothing else.
+    const GlassReset reset;
+    Tokens::setGlass(false);
+    const QString off = Tokens::styleSheet();
+    const QString layer = Tokens::glassSheet();
+    QVERIFY(!layer.trimmed().isEmpty());
+    QVERIFY(!off.contains(QStringLiteral("QMainWindow#MainWindow")));
+    Tokens::setGlass(true);
+    const QString on = Tokens::styleSheet();
+    QVERIFY(on.startsWith(off));
+    QVERIFY(on.contains(layer.trimmed()));
+}
+
+void ShellTest::glassLayerResolvesEveryTokenAndReachesNothingThatFloats()
+{
+    const GlassReset reset;
+    QString layer = Tokens::glassSheet();
+    layer.remove(QRegularExpression(QStringLiteral("/\\*.*?\\*/"),
+                                    QRegularExpression::DotMatchesEverythingOption));
+    QVERIFY2(!layer.contains(QStringLiteral("%{")), qPrintable(layer));
+    QVERIFY2(Tokens::unknownTokens().isEmpty(), qPrintable(Tokens::unknownTokens().join(", ")));
+    const QColor card = Tokens::glassColour(QStringLiteral("glass-panel"));
+    QVERIFY(card.isValid() && card.alpha() < 255);
+    QVERIFY(layer.contains(QStringLiteral("rgba(%1, %2, %3, %4)")
+                                   .arg(card.red())
+                                   .arg(card.green())
+                                   .arg(card.blue())
+                                   .arg(card.alpha())));
+
+    // Anything that floats over the drawing stays solid. The sheet is
+    // application-wide, so the way the glass layer keeps off a float is that
+    // every one of its selectors starts at the main window wearing glass and
+    // reaches the Studio through the docks, never by a bare name.
+    layer.remove(QRegularExpression(QStringLiteral("\\{[^}]*\\}")));
+    const QStringList selectors = layer.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    QVERIFY(selectors.size() > 20);
+    static const QStringList floating = {
+        QStringLiteral("QDialog"),       QStringLiteral("QMenu "),     QStringLiteral("QToolTip"),
+        QStringLiteral("ToolFlyout"),    QStringLiteral("floatingPanel"), QStringLiteral("floatTitle"),
+        QStringLiteral("panelOverlay"),  QStringLiteral("contextOverflowPopup"),
+    };
+    for (QString selector : selectors) {
+        selector = selector.simplified();
+        if (selector.isEmpty())
+            continue;
+        QVERIFY2(selector.startsWith(QStringLiteral("QMainWindow#MainWindow[glass=\"true\"]")),
+                 qPrintable(selector + " is not anchored in the main window wearing glass"));
+        for (const QString &f : floating)
+            QVERIFY2(!selector.contains(f), qPrintable(selector + " reaches " + f));
+        // A panel's pieces only through the docks: a bare one would reach the
+        // same panel floating.
+        for (const char *piece : {"#dockGroup", "#panelBody", "#panelStack", "#panelHeader"})
+            if (selector.contains(QLatin1String(piece)))
+                QVERIFY2(selector.contains(QStringLiteral("#studioDock"))
+                                 || selector.contains(QStringLiteral("#bottomDock")),
+                         qPrintable(selector + " reaches a panel outside the docks"));
+        // And the tool column only where it is docked.
+        if (selector.contains(QStringLiteral("#toolColumn")))
+            QVERIFY2(selector.contains(QStringLiteral("#middleRow > #toolColumn")),
+                     qPrintable(selector + " reaches the floating tool column"));
+    }
+}
+
+void ShellTest::glassDeskReplacesWhatIsUnderIt()
+{
+    // With glass off the area round the page is solid. With it on it is the
+    // desk, and it *replaces* what is under it rather than blending over it:
+    // a blend would leave the red in it, and over a scroll the strip Qt
+    // exposes would build up layer on layer.
+    const GlassReset reset;
+    QWidget seeThrough;
+    seeThrough.setAttribute(Qt::WA_TranslucentBackground);
+    Editor editor;
+    CanvasView canvas(&editor, &seeThrough);
+    canvas.resize(800, 600);
+    const auto corner = [&canvas] {
+        QImage image(canvas.size(), QImage::Format_ARGB32);
+        image.fill(Qt::red);
+        canvas.render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+        canvas.render(&image, QPoint(), QRegion(), QWidget::DrawChildren);
+        return image.pixelColor(2, 2);
+    };
+    QCOMPARE(corner().alpha(), 255);
+    Glass::setPainting(true);
+    const QColor got = corner();
+    const QColor want = Glass::deskColour();
+    QVERIFY(want.isValid() && want.alpha() < 255);
+    QVERIFY2(sameGlass(got, want), qPrintable(argb(got) + " is not the desk " + argb(want)));
+}
+
+void ShellTest::glassWindowIsOneSheet_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+}
+
+void ShellTest::glassWindowIsOneSheet()
+{
+    // §3.11: the window is one sheet, and the menu bar, the icon bars, the
+    // rulers, the status bar and the hint bar paint nothing of their own over
+    // it. A Studio group is a card on it, and the desk round the page is its
+    // own tint, never less solid than the sheet.
+    QFETCH(bool, dark);
+    const GlassReset reset;
+    Tokens::setTheme(dark ? Tokens::Theme::Dark : Tokens::Theme::Light);
+    GlassDesktop d(/*frosts=*/true);
+    QVERIFY(d.desktop.listening());
+    const auto w = d.open();
+    QVERIFY(w->testAttribute(Qt::WA_TranslucentBackground));
+    QTRY_VERIFY_WITH_TIMEOUT(w->glassActive(), 5000);
+    QVERIFY(Tokens::glass());
+    QCOMPARE(w->property("glass").toBool(), true);
+    const QImage image = GlassDesktop::picture(w.get());
+    const QColor sheet = Glass::sheetColour();
+    QVERIFY(sheet.alpha() < 255);
+    // GRAPHICARTIST_GLASS_PREVIEW=<dir>: keep what the desktop is handed, to
+    // look at over a wallpaper. Nothing is written otherwise.
+    if (const QString dir = qEnvironmentVariable("GRAPHICARTIST_GLASS_PREVIEW"); !dir.isEmpty())
+        image.save(QDir(dir).filePath(dark ? QStringLiteral("glass-dark.png")
+                                           : QStringLiteral("glass-light.png")));
+
+    // A point on each bar that no control covers, from its right-hand end in.
+    const auto at = [&w](const char *name) {
+        QWidget *widget = w->findChild<QWidget *>(QLatin1String(name));
+        if (!widget)
+            return QPoint(-1, -1);
+        for (int x = widget->width() - 3; x > 0; x -= 5) {
+            const QPoint p = widget->mapTo(w.get(), QPoint(x, 1));
+            if (!isControl(w->childAt(p)))
+                return p;
+        }
+        return QPoint(-1, -1);
+    };
+    const QList<std::pair<const char *, QPoint>> points = {
+            {"the Standard bar", at("standardToolbar")},
+            {"the context bar", at("contextToolbar")},
+            {"the status bar", at("statusBar")},
+            {"the hint bar", at("hintBar")},
+            {"the ruler", w->horizontalRuler()->mapTo(w.get(), QPoint(2, 1))},
+    };
+    for (const auto &[what, point] : points) {
+        QVERIFY2(point.x() >= 0, what);
+        const QColor got = image.pixelColor(point);
+        QVERIFY2(sameGlass(got, sheet), qPrintable(QStringLiteral("%1 at %2,%3 is %4, the sheet is %5")
+                                                           .arg(QLatin1String(what))
+                                                           .arg(point.x())
+                                                           .arg(point.y())
+                                                           .arg(argb(got), argb(sheet))));
+    }
+    const QColor desk = image.pixelColor(w->canvas()->mapTo(w.get(), QPoint(3, 3)));
+    QVERIFY2(sameGlass(desk, Glass::deskColour()), qPrintable(argb(desk)));
+    QVERIFY(desk.alpha() >= sheet.alpha());
+    QVERIFY(desk.alpha() < 255);
+}
+
+void ShellTest::glassHasNoLineUnderTheIconBars_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+}
+
+void ShellTest::glassHasNoLineUnderTheIconBars()
+{
+    // Jan: there is no line below the horizontal icon bar (JAN-1123). With
+    // glass on, every row from the bottom of the menu bar to the top of the
+    // ruler — both icon bars, the rules under them — is the one sheet. A
+    // border, a hairline or a rule put back between them is a row that
+    // differs, and fails here.
+    QFETCH(bool, dark);
+    const GlassReset reset;
+    Tokens::setTheme(dark ? Tokens::Theme::Dark : Tokens::Theme::Light);
+    GlassDesktop d(/*frosts=*/true);
+    const auto w = d.open();
+    QTRY_VERIFY_WITH_TIMEOUT(w->glassActive(), 5000);
+    const QImage image = GlassDesktop::picture(w.get());
+    QString why;
+    const int columns = columnsUnderTheIconBars(w.get(), image, Glass::sheetColour(), &why);
+    QVERIFY2(columns >= 0, qPrintable(why));
+    QVERIFY2(columns >= 5, "too few clear columns under the icon bars to measure");
+    // And the menu bar's own seam is still there: the one line glass keeps.
+    const int seam = w->menuBar()->geometry().bottom();
+    const QColor under = image.pixelColor(w->menuBar()->width() / 2, seam);
+    QVERIFY2(!sameGlass(under, Glass::sheetColour()), "the seam under the menu bar is gone");
+}
+
+void ShellTest::glassSolidModeHasNoLineUnderTheIconBarsEither()
+{
+    // Solid mode has none there today either — the rules are the bars' own
+    // `--surface-chrome` (app.qss, `QFrame#sep`) — and this holds that.
+    const GlassReset reset;
+    MainWindow w;
+    w.resize(1600, 1000);
+    w.show();
+    QCoreApplication::processEvents();
+    QVERIFY(!w.glassActive());
+    const QImage image = GlassDesktop::picture(&w);
+    const QColor bar = image.pixelColor(w.findChild<QWidget *>(QStringLiteral("standardToolbar"))
+                                                ->mapTo(&w, QPoint(w.width() - 40, 2)));
+    QString why;
+    const int columns = columnsUnderTheIconBars(&w, image, bar, &why);
+    QVERIFY2(columns >= 0, qPrintable(why));
+    QVERIFY(columns >= 5);
+}
+
+void ShellTest::glassPageStaysSolidPaper()
+{
+    // §1 rule 2: the drawing page is solid paper in both modes.
+    const GlassReset reset;
+    GlassDesktop d(/*frosts=*/true);
+    const auto w = d.open();
+    QTRY_VERIFY_WITH_TIMEOUT(w->glassActive(), 5000);
+    w->canvas()->fitPage();
+    const QImage image = GlassDesktop::picture(w.get());
+    // The page is centred when it is fitted: the middle of the canvas is page.
+    const QRect canvas(w->canvas()->mapTo(w.get(), QPoint(0, 0)), w->canvas()->size());
+    const QRect middle(canvas.center() - QPoint(canvas.width() / 8, canvas.height() / 8),
+                       QSize(canvas.width() / 4, canvas.height() / 4));
+    int seeThrough = 0, measured = 0;
+    for (int y = middle.top(); y < middle.bottom(); y += 9)
+        for (int x = middle.left(); x < middle.right(); x += 9, ++measured)
+            seeThrough += image.pixelColor(x, y).alpha() < 255;
+    QVERIFY(measured > 50);
+    QCOMPARE(seeThrough, 0);
+    QCOMPARE(image.pixelColor(canvas.center()).rgb(), Tokens::colour(QStringLiteral("page")).rgb());
+}
+
+void ShellTest::glassNotFrostedPaintsTheWindowSolid()
+{
+    // Jan's desktop as it stands: frost switched off for every window, with
+    // no exception for this one. The window is see-through, because glass is
+    // on, and still painted solid all over — the look it has with glass off.
+    const GlassReset reset;
+    GlassDesktop d(/*frosts=*/false);
+    const auto w = d.open();
+    QVERIFY(w->testAttribute(Qt::WA_TranslucentBackground));
+    QTRY_VERIFY_WITH_TIMEOUT(w->frostWatch()->answered(), 5000);
+    QVERIFY(!w->glassActive());
+    QVERIFY(!Tokens::glass());
+    QCOMPARE(w->glassWhy(), QStringLiteral("the desktop does not frost this window"));
+    const QImage image = GlassDesktop::picture(w.get());
+    for (const char *name : {"standardToolbar", "statusBar", "hintBar", "studioDock"}) {
+        QWidget *widget = w->findChild<QWidget *>(QLatin1String(name));
+        QVERIFY2(widget, name);
+        const QPoint at = widget->mapTo(w.get(), QPoint(widget->width() - 6, 2));
+        QVERIFY2(image.pixelColor(at).alpha() == 255, name);
+    }
+    QCOMPARE(image.pixelColor(w->canvas()->mapTo(w.get(), QPoint(3, 3))).alpha(), 255);
+}
+
+void ShellTest::glassTextReadsOverEveryWallpaper_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::addColumn<QString>("wallpaper");
+    for (const bool dark : {false, true})
+        for (const char *kind : {"light", "dark", "colourful", "unknown"})
+            QTest::newRow(qPrintable(QStringLiteral("%1 glass, %2 wallpaper")
+                                             .arg(dark ? QStringLiteral("dark") : QStringLiteral("light"),
+                                                  QLatin1String(kind))))
+                    << dark << QString::fromLatin1(kind);
+}
+
+void ShellTest::glassTextReadsOverEveryWallpaper()
+{
+    // §8's 4.5 to 1 for ordinary and secondary text, on every layer text sits
+    // on, over every colour the frost can put behind the window — with the
+    // sheet as the app paints it. "unknown" is a desktop that does not say:
+    // pure white and pure black.
+    QFETCH(bool, dark);
+    QFETCH(QString, wallpaper);
+    const GlassReset reset;
+    Tokens::setTheme(dark ? Tokens::Theme::Dark : Tokens::Theme::Light);
+    Glass::BlurFinish finish;
+    finish.contrast = 0.89;
+    finish.brightness = 1.0;
+    finish.vibrancy = 0.5;
+    finish.known = true;
+    const QList<QColor> behind =
+            wallpaper == QLatin1String("unknown")
+                    ? Glass::backdrop({}, {})
+                    : Glass::backdrop(Glass::wallpaperCells(glassWallpaper(wallpaper), QSize(1920, 1080)),
+                                      finish);
+    Glass::setBackdrop(behind);
+    const QColor sheet = Glass::sheetColour();
+    QVERIFY(sheet.alphaF() >= Tokens::glassColour(QStringLiteral("glass-sheet")).alphaF() - 1e-3);
+    for (const char *token : {"glass-text", "glass-text-muted"}) {
+        const QColor text = Tokens::glassColour(QLatin1String(token));
+        for (const QColor &b : behind) {
+            for (const QList<QColor> &stack : Glass::textLayers()) {
+                QColor under = Glass::over(sheet, b);
+                for (const QColor &layer : stack)
+                    under = Glass::over(layer, under);
+                const double ratio = Glass::contrastRatio(text, under);
+                QVERIFY2(ratio >= Glass::kTextContrast,
+                         qPrintable(QStringLiteral("%1 on %2 over %3: %4 to 1")
+                                            .arg(QLatin1String(token), argb(under), argb(b))
+                                            .arg(ratio, 0, 'f', 2)));
+            }
+        }
+    }
+}
+
+void ShellTest::glassSwitchIsGreyedOutWhereThereIsNoDesktop()
+{
+    // Offscreen: no desktop to frost anything. With the setting on, the switch
+    // must not look on while the window is solid — greyed out, not ticked,
+    // one line saying why — and the stored setting is left as it is.
+    const GlassReset reset;
+    wantGlass(true);
+    MainWindow w;
+    w.show();
+    const Glass::Switch s = w.glassSwitch();
+    QVERIFY(!s.available);
+    QVERIFY(!s.on);
+    QVERIFY2(s.note.startsWith(QStringLiteral("Not available")) && s.note.contains(QStringLiteral("offscreen")),
+             qPrintable(s.note));
+    QAction *glass = glassAction(&w);
+    QAction *note = glassNoteAction(&w);
+    QVERIFY2(glass && note, "View ▸ Appearance has no Glass switch");
+    QVERIFY(glass->isCheckable());
+    QVERIFY(!glass->isEnabled());
+    QVERIFY(!glass->isChecked());
+    QVERIFY(note->isVisible());
+    QCOMPARE(note->text(), s.note);
+    QVERIFY(!note->isEnabled());
+    // In View ▸ Appearance ▸, after the three schemes.
+    QMenu *menu = nullptr;
+    for (QObject *o : glass->associatedObjects())
+        if ((menu = qobject_cast<QMenu *>(o)))
+            break;
+    QVERIFY(menu);
+    QVERIFY(menu->actions().contains(w.menuAction(QStringLiteral("View ▸ Appearance ▸ Dark"))));
+    QVERIFY(Prefs::current().glass);
+}
+
+void ShellTest::glassSwitchIsGreyedOutWhereTheDesktopDoesNotFrost()
+{
+    const GlassReset reset;
+    GlassDesktop d(/*frosts=*/false, QByteArray());
+    wantGlass(true);
+    const auto w = d.open();
+    QVERIFY(w->testAttribute(Qt::WA_TranslucentBackground));
+    QTRY_VERIFY_WITH_TIMEOUT(w->glassSwitch().note.contains(QStringLiteral("does not frost this window")),
+                             5000);
+    QVERIFY(!w->glassActive());
+    QVERIFY(!glassAction(w.get())->isEnabled());
+    QVERIFY(!glassAction(w.get())->isChecked());
+    QCOMPARE(glassNoteAction(w.get())->text(),
+             QStringLiteral("Not available: the desktop does not frost this window."));
+    QVERIFY(Prefs::current().glass);
+}
+
+void ShellTest::glassSwitchTurnsItOffAndOnAndIsRemembered()
+{
+    const GlassReset reset;
+    GlassDesktop d(/*frosts=*/true, QByteArray());
+    wantGlass(true);
+    {
+        const auto w = d.open();
+        QTRY_VERIFY_WITH_TIMEOUT(w->glassActive(), 5000);
+        QAction *glass = glassAction(w.get());
+        QVERIFY(glass->isEnabled());
+        QVERIFY(glass->isChecked());
+        QVERIFY(!glassNoteAction(w.get())->isVisible());
+
+        // Off: solid at once, and stored.
+        glass->trigger();
+        QVERIFY(!w->glassActive());
+        QVERIFY(!Tokens::glass());
+        QVERIFY(!glass->isChecked());
+        QVERIFY(!storedGlass());
+        QCOMPARE(w->property("glass").toBool(), false);
+
+        // On again: glass at once, because this window was built see-through.
+        glass->trigger();
+        QVERIFY(w->glassActive());
+        QVERIFY(glass->isChecked());
+        QVERIFY(storedGlass());
+    }
+    // The window that wore glass has gone, and took the glass layer with it.
+    QVERIFY(!Tokens::glass());
+
+    // A restart: the preferences read afresh from the file, a new window.
+    Prefs::setCurrent(Prefs::load(Prefs::path()));
+    QVERIFY(Prefs::current().glass);
+    const auto again = d.open();
+    QTRY_VERIFY_WITH_TIMEOUT(again->glassActive(), 5000);
+    QVERIFY(glassAction(again.get())->isChecked());
+}
+
+void ShellTest::glassSolidWindowSaysItStartsAtTheNextStart()
+{
+    // Built with glass off, the window is solid and cannot become see-through
+    // while it runs. Switching glass on is stored, the switch shows it on, and
+    // the line under it says when it takes effect.
+    const GlassReset reset;
+    GlassDesktop d(/*frosts=*/true, QByteArray());
+    wantGlass(false);
+    const auto w = d.open();
+    QVERIFY(!w->testAttribute(Qt::WA_TranslucentBackground));
+    // The desktop is asked even so, and it is what makes the switch usable.
+    QTRY_VERIFY_WITH_TIMEOUT(w->glassSwitch().available, 5000);
+    QAction *glass = glassAction(w.get());
+    QVERIFY(glass->isEnabled());
+    QVERIFY(!glass->isChecked());
+    glass->trigger();
+    QVERIFY(Prefs::current().glass);
+    QVERIFY(storedGlass());
+    QVERIFY(glass->isChecked());
+    QVERIFY(!w->glassActive());
+    QCOMPARE(glassNoteAction(w.get())->text(),
+             QStringLiteral("Glass starts the next time %1 opens.").arg(QString::fromUtf8(App::kName)));
+    QVERIFY(glassNoteAction(w.get())->isVisible());
+}
+
+void ShellTest::glassOptionsPageCarriesTheSwitch()
+{
+    const GlassReset reset;
+    Prefs::Settings on;
+    on.glass = true;
+
+    // Greyed out: not ticked though the setting is on, the line says why, and
+    // OK leaves the setting alone.
+    {
+        PrefsDialog dlg(on);
+        Glass::Switch greyed;
+        greyed.note = QStringLiteral("Not available: the desktop does not frost this window.");
+        dlg.setGlassSwitch(greyed);
+        auto *box = qobject_cast<QCheckBox *>(dlg.control(QStringLiteral("glass")));
+        QVERIFY2(box, "the Appearance page has no Glass box");
+        QVERIFY(!box->isEnabled());
+        QVERIFY(!box->isChecked());
+        auto *note = dlg.findChild<QLabel *>(QStringLiteral("glassNote"));
+        QVERIFY(note);
+        QCOMPARE(note->text(), greyed.note);
+        QVERIFY(dlg.settings().glass);
+    }
+    // Available and off: ticking it is what OK hands back.
+    {
+        PrefsDialog dlg{Prefs::Settings()};
+        Glass::Switch available;
+        available.available = true;
+        dlg.setGlassSwitch(available);
+        auto *box = qobject_cast<QCheckBox *>(dlg.control(QStringLiteral("glass")));
+        QVERIFY(box->isEnabled());
+        QVERIFY(!box->isChecked());
+        QVERIFY(!dlg.settings().glass);
+        box->setChecked(true);
+        QVERIFY(dlg.settings().glass);
+    }
+    // Shown on because GRAPHICARTIST_GLASS forces it for this run, with the
+    // setting off: OK must not store it on.
+    {
+        PrefsDialog dlg{Prefs::Settings()};
+        Glass::Switch forced;
+        forced.available = true;
+        forced.on = true;
+        dlg.setGlassSwitch(forced);
+        QVERIFY(!dlg.settings().glass);
+    }
+}
+
+void ShellTest::glassDesktopsAnswersAreRead_data()
+{
+    QTest::addColumn<QByteArray>("blur");
+    QTest::addColumn<QByteArray>("noBlur");
+    QTest::addColumn<QByteArray>("opaque");
+    QTest::addColumn<bool>("frosted");
+    const QByteArray on = R"({"option": "decoration:blur:enabled", "bool": true, "set": true })";
+    const QByteArray off = R"({"option": "decoration:blur:enabled", "bool": false, "set": true })";
+    const QByteArray allowed = R"({"no_blur": false})";
+    const QByteArray refused = R"({"no_blur": true})";
+    const QByteArray clear = R"({"opaque": false})";
+    QTest::newRow("frost on, allowed for this window") << on << allowed << clear << true;
+    QTest::newRow("older desktop: int, not bool") << QByteArray(R"({"int": 1})") << allowed << clear << true;
+    QTest::newRow("frost off for every window") << off << allowed << clear << false;
+    QTest::newRow("Jan's rule without an exception") << on << refused << clear << false;
+    QTest::newRow("forced opaque") << on << allowed << QByteArray(R"({"opaque": true})") << false;
+    QTest::newRow("window not found") << on << QByteArray("window not found") << clear << false;
+    QTest::newRow("no answer") << QByteArray() << QByteArray() << QByteArray() << false;
+    QTest::newRow("garbage") << QByteArray("{]") << allowed << clear << false;
+}
+
+void ShellTest::glassDesktopsAnswersAreRead()
+{
+    QFETCH(QByteArray, blur);
+    QFETCH(QByteArray, noBlur);
+    QFETCH(QByteArray, opaque);
+    QFETCH(bool, frosted);
+    QString why;
+    QCOMPARE(Glass::judge(blur, noBlur, opaque, &why), frosted);
+    QVERIFY(!why.isEmpty());
+}
+
+void ShellTest::glassWindowsAnswersAreJudged_data()
+{
+    // Pure, so it runs on Linux too: the same verdict from the same answers on
+    // both builds.
+    QTest::addColumn<unsigned>("build");
+    QTest::addColumn<bool>("effectsKnown");
+    QTest::addColumn<bool>("effects");
+    QTest::addColumn<bool>("asked");
+    QTest::addColumn<long>("extend");
+    QTest::addColumn<long>("backdrop");
+    QTest::addColumn<bool>("frosted");
+    const long fail = long(0x80070057); // E_INVALIDARG
+    QTest::newRow("version unknown") << 0u << true << true << true << 0L << 0L << false;
+    QTest::newRow("Windows 10") << 19045u << true << true << true << 0L << 0L << false;
+    QTest::newRow("Windows 11 21H2") << 22000u << true << true << false << -1L << -1L << false;
+    QTest::newRow("effects unknown") << 22621u << false << false << false << -1L << -1L << false;
+    QTest::newRow("effects off") << 26100u << true << false << false << -1L << -1L << false;
+    QTest::newRow("solid window, could") << 22621u << true << true << false << -1L << -1L << true;
+    QTest::newRow("frame refused") << 26100u << true << true << true << fail << -1L << false;
+    QTest::newRow("Mica refused") << 26100u << true << true << true << 0L << fail << false;
+    QTest::newRow("frosted") << 22621u << true << true << true << 0L << 0L << true;
+}
+
+void ShellTest::glassWindowsAnswersAreJudged()
+{
+    QFETCH(unsigned, build);
+    QFETCH(bool, effectsKnown);
+    QFETCH(bool, effects);
+    QFETCH(bool, asked);
+    QFETCH(long, extend);
+    QFETCH(long, backdrop);
+    QFETCH(bool, frosted);
+    Glass::WindowsAnswer a;
+    a.build = build;
+    a.effectsKnown = effectsKnown;
+    a.effects = effects;
+    a.asked = asked;
+    a.extend = extend;
+    a.backdrop = backdrop;
+    QString why;
+    QCOMPARE(Glass::judgeWindows(a, &why), frosted);
+    QVERIFY(!why.isEmpty());
+}
+
+void ShellTest::glassNotHyprlandIsSolid()
+{
+    const GlassEnv noSig("HYPRLAND_INSTANCE_SIGNATURE", QByteArray());
+    QVERIFY(Glass::hyprlandSocketDir().isEmpty());
+    QWidget window;
+    Glass::FrostWatch watch(&window);
+    watch.check();
+    QTRY_VERIFY_WITH_TIMEOUT(watch.answered(), 2000);
+    QVERIFY(!watch.frosted());
+#ifdef Q_OS_WIN
+    // Not Hyprland on Windows is Windows, which an offscreen window cannot ask.
+    QCOMPARE(watch.why(), QStringLiteral("the offscreen platform has no Windows desktop to frost the window"));
+#else
+    QCOMPARE(watch.why(), QStringLiteral("the desktop is not Hyprland"));
+#endif
+}
+
+void ShellTest::glassOnWindowsFallsBackToSolidWithoutFrost()
+{
+#ifndef Q_OS_WIN
+    QSKIP("Windows' own fall-back; on Linux the same rule is held by the Hyprland cases");
+#else
+    // Glass on, the platform taken for a desktop, no Hyprland: FrostWatch asks
+    // Windows, Windows cannot frost an offscreen window, and the window is
+    // solid all over with the switch greyed out and saying why (JAN-1136's
+    // case, carried over by JAN-1137).
+    const GlassReset reset;
+    const GlassEnv noSig("HYPRLAND_INSTANCE_SIGNATURE", QByteArray());
+    const GlassEnv on("GRAPHICARTIST_GLASS", "1");
+    Glass::assumeDesktopForTests(true);
+    MainWindow w;
+    w.resize(1600, 1000);
+    w.show();
+    QVERIFY(w.testAttribute(Qt::WA_TranslucentBackground));
+    QTRY_VERIFY_WITH_TIMEOUT(w.glassSwitch().note.contains(QStringLiteral("no Windows desktop")), 5000);
+    QVERIFY(!w.glassActive());
+    const Glass::Switch s = w.glassSwitch();
+    QVERIFY(!s.available);
+    QVERIFY(!s.on);
+    QImage image(w.size(), QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    w.render(&image, QPoint(), QRegion(), QWidget::DrawWindowBackground | QWidget::DrawChildren);
+    for (const char *name : {"standardToolbar", "statusBar", "hintBar", "studioDock"}) {
+        QWidget *widget = w.findChild<QWidget *>(QLatin1String(name));
+        QVERIFY2(widget, name);
+        const QPoint at = widget->mapTo(&w, QPoint(widget->width() - 6, 2));
+        QVERIFY2(image.pixelColor(at).alpha() == 255, name);
+    }
+#endif
+}
+
+void ShellTest::glassRealWindowsDesktopIsAsked()
+{
+    // Only under the native `windows` platform (the Windows workflow runs it
+    // once that way): what a real Windows desktop answers, in the log. It
+    // cannot show whether the frost *looks* right; nobody sees that screen.
+    if (QGuiApplication::platformName() != QLatin1String("windows"))
+        QSKIP("needs QT_QPA_PLATFORM=windows on a Windows desktop");
+    const GlassEnv noSig("HYPRLAND_INSTANCE_SIGNATURE", QByteArray());
+    QWidget window;
+    window.setAttribute(Qt::WA_TranslucentBackground);
+    window.resize(400, 300);
+    Glass::FrostWatch watch(&window);
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(watch.answered(), 5000);
+    qInfo("Windows says: %s — %s", watch.frosted() ? "frosted" : "solid", qPrintable(watch.why()));
+    if (const QByteArray file = qgetenv("GRAPHICARTIST_MICA_ANSWER"); !file.isEmpty()) {
+        QFile out(QString::fromLocal8Bit(file));
+        if (out.open(QIODevice::WriteOnly | QIODevice::Text))
+            out.write((QStringLiteral("%1 — %2\n")
+                               .arg(watch.frosted() ? QStringLiteral("frosted") : QStringLiteral("solid"),
+                                    watch.why()))
+                              .toUtf8());
+    }
+    if (watch.frosted())
+        QCOMPARE(watch.why(), QStringLiteral("Windows frosts this window"));
+}
+
+void ShellTest::glassDesktopThatStopsFrostingIsNoticed()
+{
+    // The exception for this application is lost while the window is open:
+    // the desktop re-reads its settings and the window goes solid without
+    // being asked to, and back when it is restored.
+    QTemporaryDir runtime;
+    const GlassEnv xdg("XDG_RUNTIME_DIR", runtime.path().toUtf8());
+    const GlassEnv sig("HYPRLAND_INSTANCE_SIGNATURE", "test-signature");
+    FakeHyprland desktop(runtime.path());
+    desktop.title = QStringLiteral("Glass test");
+    QWidget window;
+    window.setWindowTitle(desktop.title);
+    Glass::FrostWatch watch(&window);
+    int changes = 0;
+    connect(&watch, &Glass::FrostWatch::frostedChanged, this, [&changes] { ++changes; });
+    watch.check();
+    QTRY_VERIFY_WITH_TIMEOUT(watch.frosted(), 5000);
+    QCOMPARE(watch.why(), QStringLiteral("the desktop frosts this window"));
+    QVERIFY(desktop.asked.contains("j/getprop address:0xbeef no_blur"));
+    QTRY_COMPARE_WITH_TIMEOUT(desktop.listeners(), 1, 5000);
+
+    desktop.noBlur = true;
+    desktop.reload();
+    QTRY_VERIFY_WITH_TIMEOUT(!watch.frosted(), 5000);
+    QCOMPARE(watch.why(), QStringLiteral("the desktop does not frost this window"));
+
+    desktop.noBlur = false;
+    desktop.reload();
+    QTRY_VERIFY_WITH_TIMEOUT(watch.frosted(), 5000);
+    QCOMPARE(changes, 3);
+}
+
+void ShellTest::glassDesktopThatDoesNotAnswerIsSolid()
+{
+    QTemporaryDir runtime;
+    const GlassEnv xdg("XDG_RUNTIME_DIR", runtime.path().toUtf8());
+    const GlassEnv sig("HYPRLAND_INSTANCE_SIGNATURE", "test-signature");
+    FakeHyprland desktop(runtime.path());
+    desktop.silent = true;
+    QWidget window;
+    Glass::FrostWatch watch(&window);
+    watch.check();
+    QTRY_COMPARE_WITH_TIMEOUT(watch.why(), QStringLiteral("the desktop did not answer"), 5000);
+    QVERIFY(!watch.frosted());
 }
 
 QTEST_MAIN(ShellTest)

@@ -83,7 +83,7 @@ endif()
 # can count" docs/FEATURE-PARITY.md was corrected for — a page that should have
 # been placed would come in short with no way to tell that from a page that had
 # nothing else on it.
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Pdf PrintSupport Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Network Svg Pdf PrintSupport Test)
 qt_standard_project_setup()
 enable_testing()
 
@@ -92,6 +92,7 @@ set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(SPEC_FILES
     ${REPO_ROOT}/spec/ui-spec.json
     ${REPO_ROOT}/spec/tokens.json
+    ${REPO_ROOT}/spec/glass-tokens.json
     ${REPO_ROOT}/data/control-icons.json
     ${REPO_ROOT}/data/control-hints.json)
 
@@ -266,7 +267,20 @@ set(APP_SOURCES
     src/BottomDock.h src/BottomDock.cpp
     src/Panels.h src/Panels.cpp
     src/MainWindow.h src/MainWindow.cpp
-    src/HowToShots.cpp)
+    src/HowToShots.cpp
+    src/Glass.h src/Glass.cpp
+    src/GlassWindows.h)
+
+# Glass on Windows (JAN-1137, as PAGEdesigner's JAN-1136): Mica behind the
+# window through DWM, and the Transparency effects setting through C++/WinRT,
+# whose headers come with the Windows SDK and which links against
+# WindowsApp.lib. The only glass source built on one system and not the other.
+# C++/WinRT under C++17 includes <experimental/coroutine>, which MSVC refuses
+# (STL1011); under C++20 it uses <coroutine>. This one file only.
+if(WIN32)
+    list(APPEND APP_SOURCES src/GlassWindows.cpp)
+    set_source_files_properties(src/GlassWindows.cpp PROPERTIES COMPILE_OPTIONS /std:c++20)
+endif()
 
 # The spec, the icons and the stylesheet are compiled in, so a target that has
 # the sources but not the resources would fail at run time rather than at link.
@@ -324,13 +338,16 @@ function(graphicartist_add_resources target)
     qt_add_resources(${target} "style"
         PREFIX "/app"
         BASE ${CMAKE_CURRENT_SOURCE_DIR}/resources
-        FILES resources/app.qss)
+        FILES resources/app.qss resources/glass.qss)
     target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE APP_VERSION="${APP_VERSION}")
     # Windows only (JAN-978); nothing here reaches the Linux build. MSVC's
     # <cmath> hides M_PI unless asked, reads sources in the ANSI code page
     # unless told they are UTF-8 (the name's ellipsis is U+2026), and needs
     # /bigobj for the largest translation units.
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE dwmapi windowsapp)
+    endif()
     if(MSVC)
         target_compile_definitions(${target} PRIVATE _USE_MATH_DEFINES NOMINMAX)
         target_compile_options(${target} PRIVATE /utf-8 /bigobj)
@@ -339,7 +356,7 @@ endfunction()
 
 qt_add_executable(graphicartist src/main.cpp ${APP_SOURCES})
 graphicartist_add_resources(graphicartist)
-target_link_libraries(graphicartist PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport)
+target_link_libraries(graphicartist PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Pdf Qt6::PrintSupport)
 if(WIN32)
     # A GUI-subsystem exe (no console window behind it) with the brand icon
     # and version in Explorer. .github/workflows/windows.yml builds it.
@@ -351,13 +368,13 @@ endif()
 
 qt_add_executable(tst_shell tests/tst_shell.cpp ${APP_SOURCES})
 graphicartist_add_resources(tst_shell)
-target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport Qt6::Test)
+target_link_libraries(tst_shell PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Pdf Qt6::PrintSupport Qt6::Test)
 
 # The engine — geometry, the document model, undo, hit-testing and the file
 # formats — with no window involved.
 qt_add_executable(tst_engine tests/tst_engine.cpp ${APP_SOURCES})
 graphicartist_add_resources(tst_engine)
-target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Svg Qt6::Pdf Qt6::PrintSupport Qt6::Test)
+target_link_libraries(tst_engine PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Pdf Qt6::PrintSupport Qt6::Test)
 
 # No display on a build machine, so the tests render offscreen.
 add_test(NAME engine COMMAND tst_engine)

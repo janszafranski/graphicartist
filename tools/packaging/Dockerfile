@@ -20,7 +20,7 @@ FROM debian:trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# qt6-base-dev brings Core, Gui, Widgets, PrintSupport and Test; qt6-svg-dev
+# qt6-base-dev brings Core, Gui, Widgets, Network, PrintSupport and Test; qt6-svg-dev
 # is the icon renderer; qt6-pdf-dev is the PDF page renderer (see below).
 # dpkg-dev is here for dpkg-shlibdeps alone — CPack's DEB generator calls it to
 # read this binary's actual dependencies off the ELF instead of being handed a

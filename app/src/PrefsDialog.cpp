@@ -222,6 +222,21 @@ PrefsDialog::PrefsDialog(const Prefs::Settings &initial, QWidget *parent)
                              "and follows it when the wallpaper changes it. Light and Dark "
                              "are fixed, whatever the desktop does."),
                           this));
+
+        // Glass (JAN-1137, PAGEdesigner's JAN-1132): beside the colour scheme,
+        // not one of its choices — light and dark glass follow whichever
+        // scheme is in force. Greyed out and not ticked where glass cannot
+        // work, with the one line that says why (setGlassSwitch).
+        auto *glass = new QCheckBox(tr("Glass"));
+        glass->setToolTip(tr("A see-through window the desktop frosts, in the light or dark "
+                             "theme. The drawing page stays solid paper"));
+        glass->setEnabled(false);
+        keep(QStringLiteral("glass"), glass);
+        form->addRow(QString(), glass);
+        m_glassNote = note(QString(), this);
+        m_glassNote->setObjectName(QStringLiteral("glassNote"));
+        m_glassNote->hide();
+        form->addRow(QString(), m_glassNote);
     }
 
     // ------------------------------------------------------------ snapping ---
@@ -577,7 +592,26 @@ void PrefsDialog::setSettings(const Prefs::Settings &s)
     dspin(QStringLiteral("ui-scale"))->setValue(s.uiScale);
     check(QStringLiteral("high-contrast"))->setChecked(s.highContrast);
 
+    // The stored setting; what the box shows is setGlassSwitch's.
+    m_glassStored = s.glass;
+    if (!m_glassSwitch.available)
+        check(QStringLiteral("glass"))->setChecked(false);
+    else
+        check(QStringLiteral("glass"))->setChecked(s.glass);
+    m_glassShown = check(QStringLiteral("glass"))->isChecked();
+
     syncEnabled();
+}
+
+void PrefsDialog::setGlassSwitch(const Glass::Switch &glass)
+{
+    m_glassSwitch = glass;
+    auto *box = qobject_cast<QCheckBox *>(control(QStringLiteral("glass")));
+    box->setEnabled(glass.available);
+    box->setChecked(glass.on);
+    m_glassShown = glass.on;
+    m_glassNote->setText(glass.note);
+    m_glassNote->setVisible(!glass.note.isEmpty());
 }
 
 Prefs::Settings PrefsDialog::settings() const
@@ -622,5 +656,11 @@ Prefs::Settings PrefsDialog::settings() const
 
     s.uiScale = dspin(QStringLiteral("ui-scale"))->value();
     s.highContrast = check(QStringLiteral("high-contrast"))->isChecked();
+    // Only when it was changed: a box greyed out where glass cannot work, or
+    // shown on because GRAPHICARTIST_GLASS forces glass for this run, must not
+    // store anything when OK is pressed.
+    const QCheckBox *glass = check(QStringLiteral("glass"));
+    s.glass = glass->isEnabled() && glass->isChecked() != m_glassShown ? glass->isChecked()
+                                                                        : m_glassStored;
     return s;
 }

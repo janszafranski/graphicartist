@@ -23,10 +23,32 @@ document must agree — if you change one, change the other in the same commit.
    dense, it is cramped, and the numbers above are four points higher than they
    were for exactly that reason. The *air* between two rows (§5.1) did not
    move, so the density did not either.
-2. **Tone, not line.** Chrome is flat, and one chrome surface is told from the
-   next by **tone alone** — the 6%-per-step ladder in §3, whose rungs are what
-   the icon bars, the panels and the window's own field take. No gradients, no
-   bevels, no inner glows, no fake glass.
+2. **Tone, not line — flat in solid mode, glass in glass mode; the page is
+   paper in both.** The interface has two modes (JAN-1137, from PAGEdesigner's
+   JAN-1128), and this rule is different in each.
+
+   - **Solid mode** is the default, and it is the look every picture of the
+     window is taken in. Chrome is flat, and one chrome surface is told from
+     the next by **tone alone** — the 6%-per-step ladder in §3, whose rungs are
+     what the icon bars, the panels and the window's own field take. No
+     gradients, no bevels, no inner glows, nothing see-through.
+   - **Glass mode** makes the chrome see-through so the desktop frosts what is
+     behind the window (§3.11). It is the look Jan chose by eye from real
+     photographs of PAGEdesigner on 30 December 2026 (JAN-1134), and asked for
+     here the same evening: the whole window is **one tinted sheet**, the bars
+     sit on it with nothing of their own, the Studio panels are rounded
+     **cards** on it with a light rim, and the window has a light **rim** of
+     its own that fades down its height. That rim is the one highlight along an
+     edge and the one gradient glass mode has; the cards' rims are the one
+     outline at rest. **The application never paints frost of its own** — no
+     blurred copy of the wallpaper and no grain. The desktop does the frosting
+     or there is no glass.
+   - **The drawing page is solid paper in both modes**, and so is everything
+     drawn on it.
+
+   The **seam under the menu bar is the same hairline in both modes.** There is
+   **no line under the horizontal icon bars** in glass mode: they meet what is
+   below them by tone only (§3.11).
 
    This sentence used to say the opposite — *"Depth comes from 1px borders and
    one elevation shadow for floating things"* — and it had been wrong since
@@ -678,6 +700,105 @@ decision rather than an omission:
 
 The grey ramp (§3.1) is not re-resolved either: it is the source the baked sets
 are built from and nothing paints with it directly.
+
+### 3.11 Glass
+
+Glass mode (§1 rule 2) makes the window see-through and lets the desktop frost
+what is behind it. That is PAGEdesigner's Route A (JAN-1124), and it decides what
+a glass token can mean: the application does not paint frost and cannot ask for
+more of it in one place than another. All it can choose, layer by layer, is **a
+tint and how solid that tint is painted**.
+
+**The table is PAGEdesigner's.** Jan chose the look by eye on PAGEdesigner —
+strong glass in both themes, no grain (JAN-1134) — and asked for the same glass
+in this application (30 December 2026, JAN-1137), so the two match side by side.
+`spec/glass-tokens.json` is PAGEdesigner's `glass` object, value for value, and
+`tools/check-glass.mjs --pd <pagedesigner>` fails on any difference between the
+two, and between that file and this table. Change it in PAGEdesigner first.
+
+**How the window is built.** The window is one **sheet**, painted once in one
+tint (`--glass-sheet`). The menu bar, the Standard and context bars, the Drawing
+tool column, the rulers and their corner, the status bar and the hint bar paint
+nothing of their own over it, so all of them are one tint at one solidity and
+cannot drift apart. Each group of Studio panels, and the bottom dock, is a
+**card** painted *over* the sheet (`--glass-panel`), with a rim and a gap round
+it. A field or a list in a panel is one more layer over the card
+(`--glass-field`). The area round the page *replaces* the sheet with its own tint
+and solidity (`--glass-desk`), and the pasteboard band (§12.2) is the desk
+painted twice, so it stays a band you can see the edge of.
+
+| Token | Light tint | Light | Dark tint | Dark | Region |
+| --- | --- | --- | --- | --- | --- |
+| `--glass-sheet` | `#f6f0fa` | `0.45` | `#181320` | `0.25` | the one sheet under the whole window: the menu bar, the icon bars, the tool column, the rulers, the status bar and the hint bar wear it and paint nothing of their own |
+| `--glass-desk` | `#9690a0` | `0.72` | `#0f0c14` | `0.56` | the area around the page, painted in place of the sheet |
+| `--glass-panel` | `#ffffff` | `0.28` | `#ffffff` | `0.06` | a Studio panel group's card, painted over the sheet |
+| `--glass-panel-rim` | `#ffffff` | `0.71` | `#ffffff` | `0.24` | the card's 1px rim |
+| `--glass-tab` | `#ffffff` | `0.16` | `#ffffff` | `0.05` | a panel tab at rest, over the card |
+| `--glass-tab-selected` | `#ffffff` | `0.43` | `#ffffff` | `0.13` | the open panel tab |
+| `--glass-tab-border` | `#000000` | `0.16` | `#ffffff` | `0.11` | a panel tab's 1px border |
+| `--glass-field` | `#ffffff` | `0.35` | `#000000` | `0.2` | input boxes and lists inside a panel, over the card |
+| `--glass-edge` | `#ffffff` | `0.71` | `#ffffff` | `0.35` | the window's rim, at the top of the window |
+| `--glass-text` | `#000000` | `1` | `--text` | `1` | text anywhere in the glass window |
+| `--glass-text-muted` | `#000000` | `1` | `--text` | `1` | secondary text in the glass window — the hint bar, the status bar, the ruler's numerals, units, tabs — the same colour as ordinary text |
+| `--glass-text-faint` | `#565656` | `1` | `#6e6e6e` | `1` | dimmed text in the glass window |
+
+**The shapes that go with the table** are PAGEdesigner's too: a card has corner
+radius `10` and a gap of `5`px round it; the window rim is `1.5`px wide with
+corner radius `18`, full strength at the top, 55% of it a quarter of the way down
+and 35% at the bottom (`Glass` in `app/src/Glass.h`).
+
+**Readable on any wallpaper.** The solidities above are a *starting point*: the
+sheet is painted at that solidity or at the least solidity where text reads,
+whichever is more solid, and never less. The desk is never less solid than the
+sheet. The rule is §8's 4.5 to 1 for ordinary and secondary text on every layer
+text sits on — the sheet, a card, a card with a tab at rest or open, and a card
+with a field — against every colour the frost can put behind the window, aiming
+at 4.6. The app reads which wallpaper the desktop shell shows
+(`background.wallpaperPath` in `$XDG_CONFIG_HOME/illogical-impulse/config.json`),
+averages it into 32px cells, and applies how Hyprland finishes its frost
+(`decoration:blur:contrast`, `brightness`, `vibrancy`). When it cannot find out,
+the backdrop is the worst there is, pure white and pure black. This is
+PAGEdesigner's calculation, carried over unchanged (`Glass::sheetColour()`).
+
+**What is never glass.** The page and everything drawn on it. Menus, pop-ups,
+flyouts, tooltips, dialogs, the Studios, floating panels (and the floating tool
+column) and the Startup Assistant stay solid: they float over the drawing, and
+the desktop does not frost pop-ups, so they would be see-through without being
+frosted.
+
+**The seams.** The menu bar's hairline underside stays in glass mode exactly as
+in solid mode. **There is no line under the horizontal icon bars**: the
+`QFrame#sep` rules under the Standard and context bars, and the others between
+chrome surfaces, are see-through in glass mode, and the bars, the rulers and
+their corner are all the one sheet (`tst_shell` fails if a line comes back).
+
+### 3.12 The see-through window
+
+- **One stored setting, off by default:** `glass` in `preferences.json`
+  (`Prefs::Settings::glass`). `GRAPHICARTIST_GLASS=1` forces it on for one run
+  and `=0` forces it off, without touching the file. `graphicartist --glass
+  on|off` stores it and opens no window.
+- **The window is made see-through only before it exists**, so only when glass
+  is wanted, the platform is a Wayland or a Windows desktop, and the run is not
+  photographing (`--screenshot`, `--measure`, `--howto-shots`). The offscreen
+  platform — the tests and every picture the window takes of itself — is solid.
+- **See-through is not glass.** Until the desktop says it is frosting this
+  window, every surface is painted solid and the window is the solid look. On
+  Hyprland the app asks over its socket (`getoption decoration:blur:enabled`,
+  `getprop <window> no_blur`, `getprop <window> opaque`); on Windows it asks
+  Windows for Mica behind the window, which needs Windows 11 22H2 (build 22621)
+  or later with Transparency effects on. No answer is solid.
+- **What wears glass:** the docked chrome only, through `app/resources/glass.qss`,
+  appended to `app.qss` while glass is on. Its selectors start at
+  `QMainWindow#MainWindow[glass="true"]` — a property only the window wearing
+  glass carries, so a solid window open beside it keeps its surfaces — and
+  reach the Studio through `#studioDock` and
+  `#bottomDock`, so floats, menus and dialogs keep their solid surfaces. The
+  desk and the rulers paint themselves, and *replace* what is under them
+  (`CompositionMode_Source`) so a scroll cannot smear.
+- **Changing the setting** takes effect at once in a window opened with glass on
+  (off, and on again). Turning it on in a window opened with it off takes effect
+  at the next start.
 
 ---
 
