@@ -1,6 +1,6 @@
 {
   "$what": "The glass table (DESIGN-TOKENS §3.11): a tint and a solidity per layer and theme, for the see-through main window (JAN-1137).",
-  "$source": "PAGEdesigner's spec/tokens.json `glass` object, copied value for value. Jan chose this look by eye on PAGEdesigner (JAN-1134) and asked for the same glass in GRAPHICartist (30 December 2026).",
+  "$source": "PAGEdesigner's spec/tokens.json `glass` object, copied value for value. Jan chose this look by eye on PAGEdesigner (JAN-1134) and asked for the same glass in just a... GRAPHICartist (30 December 2026).",
   "$identical": [
     "The `glass` object below must equal PAGEdesigner's `glass` object exactly.",
     "node tools/check-glass.mjs --pd <pagedesigner checkout> compares the two and fails on any difference;",

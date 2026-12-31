@@ -11,7 +11,7 @@
 // So a see-through window is only readable while the desktop is frosting it,
 // and the app has to know that rather than assume it. On Jan's desktop a rule
 // switches frost off for every window and one line lets PAGEdesigner's
-// windows through (JAN-1127). GRAPHICartist's windows need a line of their
+// windows through (JAN-1127). just a... GRAPHICartist's windows need a line of their
 // own; without it the desktop answers "no_blur" and the window stays solid,
 // which is the point of asking rather than assuming.
 //

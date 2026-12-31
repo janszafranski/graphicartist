@@ -461,7 +461,7 @@ text on it to stay readable.
   opened without glass takes effect the next time the application opens, and
   the line under the switch says so.
 - Glass needs a desktop that frosts the window: on Linux, Hyprland with frost
-  on for GRAPHICartist's windows; on Windows, Windows 11 version 22H2 or later
+  on for this application's windows; on Windows, Windows 11 version 22H2 or later
   with **Transparency effects** on. Anywhere else the switch is greyed out with
   a line saying why, and the window keeps its solid look.
 - From a terminal, `graphicartist --glass on` stores the same setting without

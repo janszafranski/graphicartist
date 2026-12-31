@@ -339,8 +339,12 @@ node tools/check-metrics.mjs >/dev/null
 # The glass table is PAGEdesigner's, value for value (JAN-1137): Jan chose the
 # look there and asked for the same glass here. Against the sibling checkout
 # when there is one, which is the half that catches the two drifting apart.
-if [ -f ../pagedesigner/spec/tokens.json ]; then
-    node tools/check-glass.mjs --pd ../pagedesigner >/dev/null
+# Beside this checkout as it was reached ($PWD, not `..`: the clone under
+# ~/src is a symlink, and `..` would be the directory it points into), or
+# PAGEDESIGNER_DIR.
+pd_dir="${PAGEDESIGNER_DIR:-${PWD%/*}/pagedesigner}"
+if [ -f "$pd_dir/spec/tokens.json" ]; then
+    node tools/check-glass.mjs --pd "$pd_dir" >/dev/null
 else
     node tools/check-glass.mjs >/dev/null
 fi
