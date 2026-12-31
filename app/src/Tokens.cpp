@@ -24,6 +24,15 @@ Tokens::Theme g_theme = Tokens::Theme::Light;
 qreal g_scale = 1.0;
 QSet<QString> g_unknown;
 QString g_qssTemplate;
+QString g_glassTemplate;
+bool g_glass = false;
+struct GlassEntry
+{
+    QString tint;
+    double solidity = 1;
+};
+QHash<QString, GlassEntry> g_glassLight;
+QHash<QString, GlassEntry> g_glassDark;
 bool g_havePalette = false;
 QPalette g_palette;
 
@@ -532,8 +541,38 @@ bool load(QString *error)
         return false;
     }
 
+    // §3.11's glass table, per theme: the tint as written (a token name or a
+    // `#rrggbb` literal) and its solidity. PAGEdesigner's table, value for
+    // value (tools/check-glass.mjs). Never in g_light / g_dark: glass is a
+    // layer only the see-through main window wears.
+    const QString glassText = readAll(QStringLiteral(":/spec/glass-tokens.json"), error);
+    if (glassText.isEmpty())
+        return false;
+    const QJsonObject glassTable =
+            QJsonDocument::fromJson(glassText.toUtf8()).object().value(QStringLiteral("glass")).toObject();
+    for (int t = 0; t < 2; ++t) {
+        QHash<QString, GlassEntry> &into = t == 0 ? g_glassLight : g_glassDark;
+        into.clear();
+        const QJsonObject rows =
+                glassTable.value(t == 0 ? QStringLiteral("light") : QStringLiteral("dark")).toObject();
+        for (auto it = rows.constBegin(); it != rows.constEnd(); ++it) {
+            const QJsonObject row = it.value().toObject();
+            QString key = it.key();
+            if (key.startsWith(QLatin1String("--")))
+                key = key.mid(2);
+            into.insert(key, {row.value(QStringLiteral("tint")).toString(),
+                              row.value(QStringLiteral("solidity")).toDouble(1)});
+        }
+    }
+    if (g_glassLight.isEmpty() || g_glassDark.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("spec/glass-tokens.json has no light or no dark glass");
+        return false;
+    }
+
+    g_glassTemplate = readAll(QStringLiteral(":/app/glass.qss"), error);
     g_qssTemplate = readAll(QStringLiteral(":/app/app.qss"), error);
-    return !g_qssTemplate.isEmpty();
+    return !g_qssTemplate.isEmpty() && !g_glassTemplate.isEmpty();
 }
 
 Theme theme()
@@ -725,21 +764,95 @@ QFont uiFont(int pixelSize)
     return f;
 }
 
-QString styleSheet()
+namespace {
+
+/** @a qss with every %{token} substituted. In the glass layer (@a glass) a
+ *  `%{glass-…}` is §3.11's colour, alpha and all, as `rgba(…)`; nowhere else
+ *  does it resolve (app.qss is solid mode). */
+QString substitute(const QString &qss, bool glass)
 {
     static const QRegularExpression ref(QStringLiteral("%\\{([\\w-]+)\\}"));
     QString out;
-    out.reserve(g_qssTemplate.size());
+    out.reserve(qss.size());
 
     qsizetype at = 0;
-    QRegularExpressionMatchIterator it = ref.globalMatch(g_qssTemplate);
+    QRegularExpressionMatchIterator it = ref.globalMatch(qss);
     while (it.hasNext()) {
         const QRegularExpressionMatch m = it.next();
-        out += g_qssTemplate.mid(at, m.capturedStart() - at);
-        out += value(m.captured(1));
+        out += qss.mid(at, m.capturedStart() - at);
+        const QString name = m.captured(1);
+        const QColor g = glass && name.startsWith(QLatin1String("glass-"))
+                ? Tokens::glassColour(name)
+                : QColor();
+        if (g.isValid())
+            out += QStringLiteral("rgba(%1, %2, %3, %4)")
+                           .arg(g.red())
+                           .arg(g.green())
+                           .arg(g.blue())
+                           .arg(g.alpha());
+        else
+            out += Tokens::value(name);
         at = m.capturedEnd();
     }
-    out += g_qssTemplate.mid(at);
+    out += qss.mid(at);
+    return out;
+}
+
+} // namespace
+
+QString styleSheet()
+{
+    QString out = substitute(g_qssTemplate, false);
+    // The glass layer last, so that where its selectors are as specific as
+    // app.qss's the later rule wins. Only while the main window wears glass:
+    // with glass off the sheet is exactly app.qss.
+    if (g_glass)
+        out += QLatin1Char('\n') + glassSheet();
+    return out;
+}
+
+void setGlass(bool glass)
+{
+    g_glass = glass;
+}
+
+bool glass()
+{
+    return g_glass;
+}
+
+QString glassSheet()
+{
+    return substitute(g_glassTemplate, true);
+}
+
+bool glassIsDark()
+{
+    return g_theme == Theme::Dark || (g_theme == Theme::Desktop && desktopIsDark());
+}
+
+QColor glassColour(const QString &name)
+{
+    const QHash<QString, GlassEntry> &table = glassIsDark() ? g_glassDark : g_glassLight;
+    QString key = name;
+    if (key.startsWith(QLatin1String("--")))
+        key = key.mid(2);
+    const auto found = table.constFind(key);
+    if (found == table.cend())
+        return {};
+    // A token tint goes through colour(), so it follows the live desktop scheme
+    // the way the solid surface does; a literal is Jan's chosen colour as is.
+    QColor c = found->tint.startsWith(QLatin1String("--")) ? colour(found->tint.mid(2))
+                                                           : QColor(found->tint);
+    if (c.isValid())
+        c.setAlphaF(float(qBound(0.0, found->solidity, 1.0) * c.alphaF()));
+    return c;
+}
+
+QStringList glassNames()
+{
+    QStringList out = g_glassLight.keys();
+    out.sort();
     return out;
 }
 

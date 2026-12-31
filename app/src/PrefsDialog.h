@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Glass.h"
 #include "Prefs.h"
 
 #include <QDialog>
@@ -7,6 +8,7 @@
 #include <QStringList>
 #include <QWidget>
 
+class QLabel;
 class QListWidget;
 class QStackedWidget;
 class QTabletEvent;
@@ -90,6 +92,10 @@ public:
      *  accepted. */
     void restoreDefaults();
 
+    /** What the Appearance page's Glass box shows (JAN-1137):
+     *  `MainWindow::glassSwitch()`. Greyed out, it leaves `glass` as it was. */
+    void setGlassSwitch(const Glass::Switch &glass);
+
 private:
     QWidget *addPage(const QString &name);
     void keep(const QString &name, QWidget *w);
@@ -98,4 +104,8 @@ private:
     QListWidget *m_pages = nullptr;
     QStackedWidget *m_stack = nullptr;
     QHash<QString, QWidget *> m_controls;
+    Glass::Switch m_glassSwitch;
+    QLabel *m_glassNote = nullptr;
+    bool m_glassStored = false;
+    bool m_glassShown = false;
 };

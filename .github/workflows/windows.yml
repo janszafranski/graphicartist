@@ -15,6 +15,13 @@ name: Windows
 #
 # Unsigned on purpose: no certificate, SmartScreen warns on first run.
 #
+# The `windows-tests` job (JAN-1137) builds the test suites with MSVC from
+# the same commit and runs every glass case offscreen, once with glass off and
+# once with GRAPHICARTIST_GLASS=1; those are the gate. The rest of tst_shell
+# and tst_engine runs after them for information only: they had never been
+# built with MSVC before, and a Linux-path assumption there is not glass.
+# Last it asks the runner's own Windows desktop for Mica and logs the answer.
+#
 # This job is not a required check in the ruleset. A Windows-only failure shows
 # red on the PR without blocking a Linux change; make it required only once it
 # has been green for a while.
@@ -162,3 +169,100 @@ jobs:
               --target "$GITHUB_SHA" --title "just a... GRAPHICartist $version" --notes "$notes" --latest
           fi
           echo "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/graphicartist-windows-x64-setup.exe"
+
+  windows-tests:
+    name: windows-tests
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out the source
+        uses: actions/checkout@v4
+
+      - name: Install Qt ${{ env.QT_VERSION }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtpdf qtimageformats
+          cache: true
+
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        shell: bash
+        run: cmake -S app -B app/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build the app and both test suites
+        # -k 0: every MSVC error in one run, not the first one.
+        shell: bash
+        run: cmake --build app/build --target graphicartist tst_shell tst_engine -- -k 0
+
+      # The glass cases by name, so a new one is gated without anyone adding
+      # it here: everything tst_shell lists that starts with "glass".
+      - name: Glass cases, glass off
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $cases = & app/build/tst_shell.exe -functions | ForEach-Object { $_.Trim() -replace '\(\)$','' } | Where-Object { $_ -like 'glass*' }
+          "$($cases.Count) glass cases"
+          if ($cases.Count -lt 20) { throw "only $($cases.Count) glass cases listed" }
+          & app/build/tst_shell.exe @cases
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Glass cases, glass on (GRAPHICARTIST_GLASS=1)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          GRAPHICARTIST_GLASS: '1'
+        run: |
+          $cases = & app/build/tst_shell.exe -functions | ForEach-Object { $_.Trim() -replace '\(\)$','' } | Where-Object { $_ -like 'glass*' }
+          & app/build/tst_shell.exe @cases
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Informational: the first time these suites run under MSVC. A failure
+      # here is listed, not hidden, and does not fail the job.
+      - name: The rest of the suites (informational)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          & app/build/tst_engine.exe -silent
+          $engine = $LASTEXITCODE
+          & app/build/tst_shell.exe -silent
+          $shell = $LASTEXITCODE
+          "tst_engine exit $engine, tst_shell exit $shell"
+          if ($engine -ne 0 -or $shell -ne 0) { exit 1 }
+
+      # What the runner's own Windows desktop answers when a see-through window
+      # asks for Mica: the build, Transparency effects, and the two HRESULTs.
+      # Not a gate: a hosted runner is a service session that nobody looks at,
+      # so this says what Windows *answered*, never what the frost looked like.
+      - name: Ask the runner's Windows desktop for Mica (informational)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+          GRAPHICARTIST_GLASS: '1'
+          GRAPHICARTIST_MICA_ANSWER: ${{ runner.temp }}\mica-answer.txt
+        run: |
+          [System.Environment]::OSVersion.Version
+          (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue) | Select-Object ProductName, DisplayVersion, CurrentBuild, UBR | Format-List
+          # Through files: a QTest binary's console output did not reach the
+          # log when run straight from pwsh (PAGEdesigner, JAN-1136).
+          $p = Start-Process app/build/tst_shell.exe -ArgumentList 'glassRealWindowsDesktopIsAsked','-v1','-o','mica.txt,txt' `
+                 -RedirectStandardError mica-err.txt -NoNewWindow -Wait -PassThru
+          Get-Content mica.txt, mica-err.txt -ErrorAction SilentlyContinue
+          "Mica answer:"
+          Get-Content "$env:RUNNER_TEMP\mica-answer.txt" -ErrorAction SilentlyContinue
+          exit $p.ExitCode

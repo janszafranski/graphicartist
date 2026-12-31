@@ -147,6 +147,26 @@ QFont uiFont(int pixelSize = 0);
 /** :/app/app.qss with every %{token} substituted for the current theme. */
 QString styleSheet();
 
+/** Glass (JAN-1137; docs/DESIGN-TOKENS.md §3.11–3.12). While on, styleSheet()
+ *  ends with glassSheet(): the main window's see-through layer,
+ *  `app/resources/glass.qss`. Off by default, and with it off styleSheet() is
+ *  app.qss alone. Set by MainWindow when the desktop is frosting it; see
+ *  `Glass.h`. */
+void setGlass(bool glass);
+bool glass();
+QString glassSheet();
+
+/** Whether glass wears its dark table: Dark, or Follow desktop on a dark
+ *  scheme. */
+bool glassIsDark();
+
+/** A §3.11 glass layer (`glass-sheet`, `--glass-desk`, …) in the current
+ *  theme: its tint with the solidity as alpha. A token tint follows the live
+ *  scheme like colour(). Invalid for a name the table does not have. Kept
+ *  apart from colour(): nothing but the glass window reads these. */
+QColor glassColour(const QString &name);
+QStringList glassNames();
+
 /** Token names asked for but not defined — empty unless there is a bug. */
 QStringList unknownTokens();
 

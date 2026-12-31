@@ -1,0 +1,159 @@
+{
+  "$what": "The glass table (DESIGN-TOKENS §3.11): a tint and a solidity per layer and theme, for the see-through main window (JAN-1137).",
+  "$source": "PAGEdesigner's spec/tokens.json `glass` object, copied value for value. Jan chose this look by eye on PAGEdesigner (JAN-1134) and asked for the same glass in GRAPHICartist (30 December 2026).",
+  "$identical": [
+    "The `glass` object below must equal PAGEdesigner's `glass` object exactly.",
+    "node tools/check-glass.mjs --pd <pagedesigner checkout> compares the two and fails on any difference;",
+    "tools/run-app.sh runs it whenever a pagedesigner checkout sits beside this one."
+  ],
+  "glass": {
+    "light": {
+      "--glass-sheet": {
+        "tint": "#f6f0fa",
+        "resolved": "#f6f0fa",
+        "solidity": 0.45,
+        "region": "the one sheet under the whole window: the menu bar, the icon bars, the Tools rail, the rulers, the hint line and the status bar wear it and paint nothing of their own"
+      },
+      "--glass-desk": {
+        "tint": "#9690a0",
+        "resolved": "#9690a0",
+        "solidity": 0.72,
+        "region": "the area around the page, painted in place of the sheet"
+      },
+      "--glass-panel": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.28,
+        "region": "a Studio panel's card, painted over the sheet"
+      },
+      "--glass-panel-rim": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.71,
+        "region": "the card's 1px rim"
+      },
+      "--glass-tab": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.16,
+        "region": "a Studio panel tab at rest, over the card"
+      },
+      "--glass-tab-selected": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.43,
+        "region": "the open Studio panel tab"
+      },
+      "--glass-tab-border": {
+        "tint": "#000000",
+        "resolved": "#000000",
+        "solidity": 0.16,
+        "region": "a Studio panel tab's 1px border"
+      },
+      "--glass-field": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.35,
+        "region": "input boxes and lists inside a panel, over the card"
+      },
+      "--glass-edge": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.71,
+        "region": "the window's rim, at the top of the window"
+      },
+      "--glass-text": {
+        "tint": "#000000",
+        "resolved": "#000000",
+        "solidity": 1,
+        "region": "text anywhere in the glass window: on the bars, the rail, the cards, the tabs and the fields"
+      },
+      "--glass-text-muted": {
+        "tint": "#000000",
+        "resolved": "#000000",
+        "solidity": 1,
+        "region": "secondary text anywhere in the glass window — the hint line, the status bar, the ruler's numerals, units, hints in empty fields, group titles, tabs — the same colour as ordinary text (JAN-1131)"
+      },
+      "--glass-text-faint": {
+        "tint": "#565656",
+        "resolved": "#565656",
+        "solidity": 1,
+        "region": "dimmed text anywhere in the glass window"
+      }
+    },
+    "dark": {
+      "--glass-sheet": {
+        "tint": "#181320",
+        "resolved": "#181320",
+        "solidity": 0.25,
+        "region": "the one sheet under the whole window: the menu bar, the icon bars, the Tools rail, the rulers, the hint line and the status bar wear it and paint nothing of their own"
+      },
+      "--glass-desk": {
+        "tint": "#0f0c14",
+        "resolved": "#0f0c14",
+        "solidity": 0.56,
+        "region": "the area around the page, painted in place of the sheet"
+      },
+      "--glass-panel": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.06,
+        "region": "a Studio panel's card, painted over the sheet"
+      },
+      "--glass-panel-rim": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.24,
+        "region": "the card's 1px rim"
+      },
+      "--glass-tab": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.05,
+        "region": "a Studio panel tab at rest, over the card"
+      },
+      "--glass-tab-selected": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.13,
+        "region": "the open Studio panel tab"
+      },
+      "--glass-tab-border": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.11,
+        "region": "a Studio panel tab's 1px border"
+      },
+      "--glass-field": {
+        "tint": "#000000",
+        "resolved": "#000000",
+        "solidity": 0.2,
+        "region": "input boxes and lists inside a panel, over the card"
+      },
+      "--glass-edge": {
+        "tint": "#ffffff",
+        "resolved": "#ffffff",
+        "solidity": 0.35,
+        "region": "the window's rim, at the top of the window"
+      },
+      "--glass-text": {
+        "tint": "--text",
+        "resolved": "#e6eaee",
+        "solidity": 1,
+        "region": "text anywhere in the glass window: on the bars, the rail, the cards, the tabs and the fields"
+      },
+      "--glass-text-muted": {
+        "tint": "--text",
+        "resolved": "#e6eaee",
+        "solidity": 1,
+        "region": "secondary text anywhere in the glass window — the hint line, the status bar, the ruler's numerals, units, hints in empty fields, group titles, tabs — the same colour as ordinary text (JAN-1131)"
+      },
+      "--glass-text-faint": {
+        "tint": "#6e6e6e",
+        "resolved": "#6e6e6e",
+        "solidity": 1,
+        "region": "dimmed text anywhere in the glass window"
+      }
+    }
+  }
+}

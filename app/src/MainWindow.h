@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Glass.h"
 #include "HowTo.h"
 
 #include <QImage>
@@ -62,6 +63,7 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
     /** Select a tool by id (its own, or a flyout member's). */
     bool selectTool(const QString &toolId);
@@ -626,7 +628,33 @@ public:
     /** Put @a text in that slot for four seconds. */
     void setStatusMessage(const QString &text);
 
+    /** Glass (JAN-1137; docs/DESIGN-TOKENS.md §3.12). Whether this window is
+     *  see-through and wearing glass right now: it was made see-through when
+     *  it was built (the setting was on, on a Wayland or Windows desktop, not
+     *  photographing), the setting is still on, the desktop says it is
+     *  frosting it, and nothing is photographing it. Anything short of all
+     *  four is the solid look. */
+    bool glassActive() const { return m_glassActive; }
+    /** Why glass is or is not showing, in a few words. */
+    QString glassWhy() const;
+    /** What the Glass switch shows: greyed out with a reason where glass
+     *  cannot work on this run or this desktop, otherwise the stored setting —
+     *  with a note when it is on and waits for the next start. */
+    Glass::Switch glassSwitch() const;
+    /** The Glass switch, flipped: store it and apply it in every window. */
+    void setGlassWanted(bool on);
+    /** The window's desktop question, for the tests: null when this run has
+     *  no desktop to ask. */
+    Glass::FrostWatch *frostWatch() const { return m_frost; }
+    /** Around every picture this window takes of itself: a photograph has no
+     *  desktop behind it, so it is always taken solid. Counted, because one
+     *  picture can be taken inside another. */
+    void holdSolid(bool hold);
+
 protected:
+    /** While wearing glass, the window's own surface — the one sheet and its
+     *  rim (`Glass::paintSheet`) — before anything else paints over it. */
+    bool event(QEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
     /** The canvas/dock splitter can only be divided once there is a width to
      *  divide, which is the first time the window is shown. */
@@ -636,6 +664,20 @@ protected:
     bool eventFilter(QObject *watched, QEvent *e) override;
 
 private:
+    /** Put glass on or take it off to match glassActive()'s four conditions. */
+    void applyGlass();
+    /** Paint the glass surfaces again, after the backdrop changed how solid
+     *  the sheet is. */
+    void repaintGlass();
+    /** Match View ▸ Appearance ▸ Glass to glassSwitch(). */
+    void refreshGlassSwitch();
+    QAction *m_glassSwitch = nullptr;
+    QAction *m_glassNote = nullptr;
+    Glass::FrostWatch *m_frost = nullptr;
+    Glass::BackdropWatch *m_backdrop = nullptr;
+    bool m_glassActive = false;
+    int m_solidHolds = 0;
+
     void buildMenus();
     void wireMenus();
     /** Put the map on the window: every menu accelerator, every tool key and

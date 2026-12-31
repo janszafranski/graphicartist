@@ -70,7 +70,7 @@ bool Settings::operator==(const Settings &o) const
             && qFuzzyCompare(pressureCeiling, o.pressureCeiling) && tilt == o.tilt
             && undoLimit == o.undoLimit
             && cullOffscreen == o.cullOffscreen && qFuzzyCompare(uiScale, o.uiScale)
-            && highContrast == o.highContrast;
+            && highContrast == o.highContrast && glass == o.glass;
 }
 
 QString path()
@@ -118,6 +118,7 @@ QByteArray write(const Settings &s)
 
     o.insert(QStringLiteral("uiScale"), s.uiScale);
     o.insert(QStringLiteral("highContrast"), s.highContrast);
+    o.insert(QStringLiteral("glass"), s.glass);
 
     return QJsonDocument(o).toJson(QJsonDocument::Indented);
 }
@@ -181,6 +182,7 @@ Settings read(const QByteArray &json, QStringList *fixed)
 
     s.uiScale = clamped(o, QStringLiteral("uiScale"), s.uiScale, qreal(0.75), qreal(2.0), fixed);
     s.highContrast = boolOr(o, QStringLiteral("highContrast"), s.highContrast);
+    s.glass = boolOr(o, QStringLiteral("glass"), s.glass);
     return s;
 }
 

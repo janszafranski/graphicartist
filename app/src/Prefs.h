@@ -162,6 +162,13 @@ struct Settings
      *  tone at all, which is the one way this could leave a blank button. */
     bool highContrast = false;
 
+    /** Glass (JAN-1137; docs/DESIGN-TOKENS.md §3.12): a see-through main
+     *  window the desktop frosts. **Off by default**, and off in the code; it
+     *  is switched on for one computer at installation (`--glass on`) or by
+     *  the Glass switch. `GRAPHICARTIST_GLASS=1`/`0` overrides it for one run
+     *  without touching this (`Glass.h`). */
+    bool glass = false;
+
     bool operator==(const Settings &o) const;
     bool operator!=(const Settings &o) const { return !(*this == o); }
 };

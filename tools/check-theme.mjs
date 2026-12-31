@@ -81,7 +81,9 @@ function docMapping(md) {
 
 /** The §3.10 list of tokens that keep their baked value. */
 function docKept(md) {
-  const section = md.match(/### 3\.10 [^\n]*\n([\s\S]*?)\n(?:---|## )/);
+  // Up to §3.11, which is the glass table: a layer only the glass window wears,
+  // never a token the palette or the baked sets resolve (JAN-1137).
+  const section = md.match(/### 3\.10 [^\n]*\n([\s\S]*?)\n(?:---|## |### 3\.11 )/);
   if (!section) {
     problems.push(`${DOC}: §3.10 "What keeps its own ink" is gone`);
     return [];

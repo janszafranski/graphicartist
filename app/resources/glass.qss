@@ -1,0 +1,226 @@
+/* The glass layer (JAN-1137; docs/DESIGN-TOKENS.md §3.11–3.12).
+ *
+ * Appended to app.qss only while the main window is see-through *and* the
+ * desktop is frosting it (`app/src/Glass.h`). With glass off, or on a desktop
+ * that is not frosting the window, this file is not in the sheet at all and the
+ * window is the solid look.
+ *
+ * The look is PAGEdesigner's, the one Jan chose from photographs (JAN-1134):
+ * `MainWindow` paints one sheet over the whole window (`Glass::paintSheet`),
+ * and everything here is either transparent over that sheet — the menu bar, the
+ * Standard and context bars, the Drawing tool column, the ruler corner, the
+ * status bar and the hint bar — or one more layer painted over it: a Studio
+ * group's card, its tabs, a field on the card. The rulers and the desk round
+ * the page paint themselves (`CanvasView.cpp`). `%{glass-…}` is §3.11's colour
+ * with its solidity as alpha.
+ *
+ * **No line under the horizontal icon bars.** The `QFrame#sep` rules between
+ * the chrome's rows are see-through here, so the bars, the rulers and their
+ * corner are all the sheet. `tst_shell` fails if a line comes back. The menu
+ * bar's hairline underside is app.qss's and stays.
+ *
+ * **Every selector is anchored in the main window wearing glass** —
+ * `[glass="true"]` is set by `MainWindow::applyGlass` on that window alone, so a
+ * solid window open beside it keeps its surfaces — and the Studio is reached
+ * through `#studioDock` and `#bottomDock`, never through a bare `#panelBody` or
+ * `#dockGroup`. The sheet is application-wide, so a bare name here would reach
+ * the floating panels and the floating tool column (children of the drawing
+ * area, `FloatingPanel`), the flyouts and every dialog. Those keep app.qss's
+ * solid surfaces: anything that floats over the drawing stays solid. */
+
+QMainWindow#MainWindow[glass="true"],
+QMainWindow#MainWindow[glass="true"] > #chrome,
+QMainWindow#MainWindow[glass="true"] #middleRow,
+QMainWindow#MainWindow[glass="true"] #canvasArea {
+  background: transparent;
+}
+
+/* ------------------------------------------------ the bars, on the sheet */
+
+/* The menu bar's own field goes; its hairline underside is the one seam glass
+ * keeps (§3.11). */
+QMainWindow#MainWindow[glass="true"] > QMenuBar {
+  background: transparent;
+}
+
+QMainWindow#MainWindow[glass="true"] #standardToolbar,
+QMainWindow#MainWindow[glass="true"] #contextToolbar,
+QMainWindow#MainWindow[glass="true"] #middleRow > #toolColumn,
+QMainWindow#MainWindow[glass="true"] #rulerCorner,
+QMainWindow#MainWindow[glass="true"] #statusBar,
+QMainWindow#MainWindow[glass="true"] #hintBar {
+  background: transparent;
+  border-color: transparent;
+}
+
+/* The rules between the chrome's rows: under each icon bar, down the right of
+ * the tool column, between the bottom dock and the status bar. On glass there
+ * is no line in any of those places. */
+QMainWindow#MainWindow[glass="true"] > #chrome QFrame#sep,
+QMainWindow#MainWindow[glass="true"] #middleRow > QFrame#sep {
+  color: transparent;
+  background: transparent;
+}
+
+/* Text on the bars is §3.11's glass text. Secondary text — the hint, the
+ * status bar — is the same colour: a lighter shade has no room left on glass,
+ * whose colour moves with the wallpaper. `Glass::sheetColour()` makes the
+ * sheet solid enough for this colour to read on any wallpaper. */
+QMainWindow#MainWindow[glass="true"] > QMenuBar,
+QMainWindow#MainWindow[glass="true"] > QMenuBar QToolButton#appearanceToggle,
+QMainWindow#MainWindow[glass="true"] #standardToolbar QWidget,
+QMainWindow#MainWindow[glass="true"] #contextToolbar QWidget,
+QMainWindow#MainWindow[glass="true"] #middleRow > #toolColumn QWidget,
+QMainWindow#MainWindow[glass="true"] #statusBar QWidget,
+QMainWindow#MainWindow[glass="true"] #hintBar QWidget {
+  color: %{glass-text};
+}
+
+QMainWindow#MainWindow[glass="true"] #standardToolbar QWidget:disabled,
+QMainWindow#MainWindow[glass="true"] #contextToolbar QWidget:disabled,
+QMainWindow#MainWindow[glass="true"] #middleRow > #toolColumn QWidget:disabled,
+QMainWindow#MainWindow[glass="true"] #statusBar QWidget:disabled,
+QMainWindow#MainWindow[glass="true"] #hintBar QLabel#statusSlot {
+  color: %{glass-text-faint};
+}
+
+/* A menu title that is open, and a checked or pressed tool button, keep
+ * app.qss's own ink: they sit on the solid `--surface-active` plate. */
+QMainWindow#MainWindow[glass="true"] > QMenuBar::item:selected,
+QMainWindow#MainWindow[glass="true"] > QMenuBar::item:pressed,
+QMainWindow#MainWindow[glass="true"] #standardToolbar QToolButton:pressed,
+QMainWindow#MainWindow[glass="true"] #standardToolbar QToolButton:checked,
+QMainWindow#MainWindow[glass="true"] #contextToolbar QToolButton:pressed,
+QMainWindow#MainWindow[glass="true"] #contextToolbar QToolButton:checked,
+QMainWindow#MainWindow[glass="true"] #middleRow > #toolColumn QToolButton:pressed,
+QMainWindow#MainWindow[glass="true"] #middleRow > #toolColumn QToolButton:checked {
+  color: %{text};
+}
+
+/* -------------------------------------------- the Studio: cards on the sheet */
+
+QMainWindow#MainWindow[glass="true"] #studioDock,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockSplitter,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockRail,
+QMainWindow#MainWindow[glass="true"] #canvasDockSplitter::handle,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockSplitter::handle {
+  background: transparent;
+  border-color: transparent;
+}
+
+QMainWindow#MainWindow[glass="true"] #studioDock #dockGroup,
+QMainWindow#MainWindow[glass="true"] > #chrome > #bottomDock {
+  background: %{glass-panel};
+  border: 1px solid %{glass-panel-rim};
+  border-radius: 10px;
+  margin: 5px;
+}
+
+QMainWindow#MainWindow[glass="true"] #studioDock #dockGroup #panelHeader,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockGroup #panelBody,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockGroup #panelStack,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockGroup #dockStrip,
+QMainWindow#MainWindow[glass="true"] #studioDock #dockGroup QTabBar#panelTabs,
+QMainWindow#MainWindow[glass="true"] #studioDock QScrollArea,
+QMainWindow#MainWindow[glass="true"] #studioDock QScrollArea > QWidget,
+QMainWindow#MainWindow[glass="true"] #studioDock QScrollArea > QWidget > QWidget,
+QMainWindow#MainWindow[glass="true"] #bottomDock #panelHeader,
+QMainWindow#MainWindow[glass="true"] #bottomDock #panelBody,
+QMainWindow#MainWindow[glass="true"] #bottomDock #panelStack,
+QMainWindow#MainWindow[glass="true"] #bottomDock #bottomGrip,
+QMainWindow#MainWindow[glass="true"] #bottomDock QTabBar#panelTabs,
+QMainWindow#MainWindow[glass="true"] #bottomDock QScrollArea,
+QMainWindow#MainWindow[glass="true"] #bottomDock QScrollArea > QWidget,
+QMainWindow#MainWindow[glass="true"] #bottomDock QScrollArea > QWidget > QWidget {
+  background: transparent;
+  border-color: transparent;
+}
+
+QMainWindow#MainWindow[glass="true"] #studioDock QTabBar#panelTabs::tab,
+QMainWindow#MainWindow[glass="true"] #bottomDock QTabBar#panelTabs::tab {
+  background: %{glass-tab};
+  border: 1px solid %{glass-tab-border};
+  color: %{glass-text};
+}
+
+QMainWindow#MainWindow[glass="true"] #studioDock QTabBar#panelTabs::tab:selected,
+QMainWindow#MainWindow[glass="true"] #bottomDock QTabBar#panelTabs::tab:selected {
+  background: %{glass-tab-selected};
+  border-bottom-color: %{accent};
+}
+
+/* The corner where a panel's two scroll bars would meet: transparent, or it is
+ * a solid square on the card. */
+QMainWindow#MainWindow[glass="true"] #studioDock QAbstractScrollArea::corner,
+QMainWindow#MainWindow[glass="true"] #bottomDock QAbstractScrollArea::corner {
+  background: transparent;
+}
+
+/* Fields and lists on a card: one more layer over it. */
+QMainWindow#MainWindow[glass="true"] #studioDock QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] #studioDock QLineEdit,
+QMainWindow#MainWindow[glass="true"] #studioDock QAbstractSpinBox,
+QMainWindow#MainWindow[glass="true"] #studioDock QComboBox,
+QMainWindow#MainWindow[glass="true"] #studioDock QPlainTextEdit,
+QMainWindow#MainWindow[glass="true"] #studioDock QTextEdit,
+QMainWindow#MainWindow[glass="true"] #bottomDock QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] #bottomDock QLineEdit,
+QMainWindow#MainWindow[glass="true"] #bottomDock QAbstractSpinBox,
+QMainWindow#MainWindow[glass="true"] #bottomDock QComboBox,
+QMainWindow#MainWindow[glass="true"] #bottomDock QPlainTextEdit,
+QMainWindow#MainWindow[glass="true"] #bottomDock QTextEdit {
+  background: %{glass-field};
+}
+
+/* Text on a card is glass text too, secondary labels included: the units, a
+ * panel's title, a group's title, the column headings. app.qss gives those
+ * `--text-muted`, which is not readable on glass over every wallpaper. */
+QMainWindow#MainWindow[glass="true"] #studioDock QLabel,
+QMainWindow#MainWindow[glass="true"] #studioDock QCheckBox,
+QMainWindow#MainWindow[glass="true"] #studioDock QGroupBox,
+QMainWindow#MainWindow[glass="true"] #studioDock QGroupBox::title,
+QMainWindow#MainWindow[glass="true"] #studioDock QHeaderView::section,
+QMainWindow#MainWindow[glass="true"] #studioDock QToolButton,
+QMainWindow#MainWindow[glass="true"] #studioDock QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] #studioDock QLineEdit,
+QMainWindow#MainWindow[glass="true"] #studioDock QAbstractSpinBox,
+QMainWindow#MainWindow[glass="true"] #studioDock QComboBox,
+QMainWindow#MainWindow[glass="true"] #studioDock QPlainTextEdit,
+QMainWindow#MainWindow[glass="true"] #studioDock QTextEdit,
+QMainWindow#MainWindow[glass="true"] #bottomDock QLabel,
+QMainWindow#MainWindow[glass="true"] #bottomDock QCheckBox,
+QMainWindow#MainWindow[glass="true"] #bottomDock QGroupBox,
+QMainWindow#MainWindow[glass="true"] #bottomDock QGroupBox::title,
+QMainWindow#MainWindow[glass="true"] #bottomDock QHeaderView::section,
+QMainWindow#MainWindow[glass="true"] #bottomDock QToolButton,
+QMainWindow#MainWindow[glass="true"] #bottomDock QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] #bottomDock QLineEdit,
+QMainWindow#MainWindow[glass="true"] #bottomDock QAbstractSpinBox,
+QMainWindow#MainWindow[glass="true"] #bottomDock QComboBox,
+QMainWindow#MainWindow[glass="true"] #bottomDock QPlainTextEdit,
+QMainWindow#MainWindow[glass="true"] #bottomDock QTextEdit {
+  color: %{glass-text};
+}
+
+/* Dimmed text on glass has its own colour: `--text-faint` nearly vanished. */
+QMainWindow#MainWindow[glass="true"] #studioDock QWidget:disabled,
+QMainWindow#MainWindow[glass="true"] #bottomDock QWidget:disabled {
+  color: %{glass-text-faint};
+}
+
+/* A checked or pressed button on a card sits on the solid plate. */
+QMainWindow#MainWindow[glass="true"] #studioDock QToolButton:checked,
+QMainWindow#MainWindow[glass="true"] #studioDock QToolButton:pressed,
+QMainWindow#MainWindow[glass="true"] #bottomDock QToolButton:checked,
+QMainWindow#MainWindow[glass="true"] #bottomDock QToolButton:pressed {
+  color: %{text};
+}
+
+/* A combo's drop-down list is a pop-up over the drawing, not a field on a
+ * card: it stays solid, as app.qss has it. Without this the field and text
+ * rules above, which reach it through the combo, would make it see-through
+ * and give it glass text. Last, so it wins the tie with them. */
+QMainWindow#MainWindow[glass="true"] QComboBox QAbstractItemView {
+  background: %{surface-raised};
+  color: %{text};
+}

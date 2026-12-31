@@ -1,5 +1,6 @@
 #include "CanvasView.h"
 
+#include "Glass.h"
 #include "Prefs.h"
 #include "Tokens.h"
 #include "UiSpec.h"
@@ -208,9 +209,23 @@ void Ruler::paintEvent(QPaintEvent *)
     const int thickness = horizontal ? height() : width();
     const qreal half = hairline(&p);
 
-    p.fillRect(rect(), Tokens::colour(QStringLiteral("surface-chrome")));
+    const bool glass = Glass::paints(this);
+    if (glass) {
+        // Glass: the ruler is the window's one sheet, like the bars, so it and
+        // the icon bar above it are one tone with nothing between them
+        // (DESIGN-TOKENS §3.11). It *replaces* what is under it with the sheet
+        // rather than painting nothing, because a ruler repaints a strip at a
+        // time while scrolling and must not build up layers.
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.fillRect(rect(), Glass::sheetColour());
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    } else {
+        p.fillRect(rect(), Tokens::colour(QStringLiteral("surface-chrome")));
+    }
 
     // The page's own extent reads lighter than the pasteboard either side of it.
+    // Solid in glass mode too: it is the one part of the ruler that is meant to
+    // stand out.
     const qreal pageStart = (0 - m_doc0) * m_zoom;
     const qreal pageEnd = (m_pageExtent - m_doc0) * m_zoom;
     QRectF pageBand = horizontal ? QRectF(pageStart, 0, pageEnd - pageStart, thickness)
@@ -237,8 +252,12 @@ void Ruler::paintEvent(QPaintEvent *)
     const qreal majorPx = step * perUnit;
     const int minors = step >= 2 ? (int(step) % 5 == 0 ? 5 : int(step) % 2 == 0 ? 2 : 1) : 1;
 
-    const QColor tick = Tokens::colour(QStringLiteral("text-faint"));
-    const QColor text = Tokens::colour(QStringLiteral("text-muted"));
+    // On glass the numerals stand on the sheet, so they are §3.11's glass text
+    // like the bars': secondary text on glass is ordinary text.
+    const QColor tick = glass ? Tokens::glassColour(QStringLiteral("glass-text-faint"))
+                              : Tokens::colour(QStringLiteral("text-faint"));
+    const QColor text = glass ? Tokens::glassColour(QStringLiteral("glass-text-muted"))
+                              : Tokens::colour(QStringLiteral("text-muted"));
     p.setFont(Tokens::uiFont(tk("type-micro-size")));
 
     // Measured from the origin (§12.1), which is the page's top-left until
@@ -1246,7 +1265,21 @@ void CanvasView::paintFurniture(QPainter *p)
 {
     const qreal half = hairline(p);
     // Beyond the pasteboard there is nothing, and it is drawn as nothing.
-    p->fillRect(rect(), Tokens::colour(QStringLiteral("surface-sunken")));
+    //
+    // With glass on it is the desk (DESIGN-TOKENS §3.11): see-through, more
+    // solid than the chrome so the drawing stays the subject, and it has to
+    // *replace* what is under it rather than blend over it — over a scroll the
+    // strip Qt exposes would otherwise build up layer on layer. The page and
+    // everything on it is painted over this as before, solid.
+    const bool glass = Glass::paints(this);
+    if (glass) {
+        p->save();
+        p->setCompositionMode(QPainter::CompositionMode_Source);
+        p->fillRect(rect(), Glass::deskColour());
+        p->restore();
+    } else {
+        p->fillRect(rect(), Tokens::colour(QStringLiteral("surface-sunken")));
+    }
 
     const Page *page = m_editor->doc().page();
     if (!page)
@@ -1264,7 +1297,10 @@ void CanvasView::paintFurniture(QPainter *p)
     if (m_pasteboard) {
         const QRectF board = pageR.adjusted(-pageR.width() / 2, -pageR.height() / 2,
                                             pageR.width() / 2, pageR.height() / 2);
-        p->fillRect(board, Tokens::colour(QStringLiteral("pasteboard")));
+        // On glass the band is the desk laid twice, so its edge still shows
+        // where an object can be parked; still not solid.
+        p->fillRect(board, glass ? Glass::deskColour()
+                                 : Tokens::colour(QStringLiteral("pasteboard")));
     }
 
     // The page sits on the pasteboard and casts a soft shadow.

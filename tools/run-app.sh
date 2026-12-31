@@ -336,6 +336,14 @@ node tools/check-theme.mjs >/dev/null
 # was 6 in the suite, 3 in PAGEdesigner and 4 here with all three guards green,
 # which is why the numbers now live in one file and this reads them from it.
 node tools/check-metrics.mjs >/dev/null
+# The glass table is PAGEdesigner's, value for value (JAN-1137): Jan chose the
+# look there and asked for the same glass here. Against the sibling checkout
+# when there is one, which is the half that catches the two drifting apart.
+if [ -f ../pagedesigner/spec/tokens.json ]; then
+    node tools/check-glass.mjs --pd ../pagedesigner >/dev/null
+else
+    node tools/check-glass.mjs >/dev/null
+fi
 # Help ▸ User Guide and Quick Start Guide open these, so they are rebuilt from
 # docs/guide/ with everything else rather than left to whoever edited the
 # Markdown to remember that the application reads the HTML.

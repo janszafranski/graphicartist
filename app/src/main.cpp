@@ -33,6 +33,7 @@
 #include "HowTo.h"
 #include "IconLoader.h"
 #include "BottomDock.h"
+#include "Glass.h"
 #include "MainWindow.h"
 #include "Migrate.h"
 #include "ModernStyle.h"
@@ -280,6 +281,17 @@ int main(int argc, char **argv)
     parser.addOption(frameOpt);
     parser.addOption(panelOpt);
     parser.addOption(pathsOpt);
+    // Glass (JAN-1137) is off in the code, and is switched on for one computer
+    // by whoever installs it there, on purpose and once — not by install.sh,
+    // which writes no settings for anybody. This stores the same setting as
+    // the Glass switch in Tools ▸ Options ▸ Appearance, and opens no window.
+    const QCommandLineOption glassOpt(
+            {QStringLiteral("glass")},
+            QStringLiteral("Store the Glass setting, on or off, in this account's preferences and "
+                           "exit without opening a window. The same switch as Tools > Options > "
+                           "Appearance > Glass; for switching glass on once at installation."),
+            QStringLiteral("on|off"));
+    parser.addOption(glassOpt);
     parser.addPositionalArgument(QStringLiteral("file"),
                                  QStringLiteral("A document to open, or the one --export reads: "
                                                 "a .jai, an SVG, or a Serif DrawPlus drawing "
@@ -330,6 +342,23 @@ int main(int argc, char **argv)
     Prefs::setCurrent(Prefs::load(Prefs::path(), &fixed));
     for (const QString &problem : fixed)
         err() << QStringLiteral("preferences: %1\n").arg(problem);
+    // After the preferences are read, so the setting is written into the file
+    // as it is, with nothing else in it changed by hand.
+    if (parser.isSet(glassOpt)) {
+        const QString value = parser.value(glassOpt).trimmed().toLower();
+        if (value != QLatin1String("on") && value != QLatin1String("off")) {
+            err() << QStringLiteral("--glass takes on or off\n") << Qt::flush;
+            return 2;
+        }
+        Prefs::Settings s = Prefs::current();
+        s.glass = value == QLatin1String("on");
+        if (!Prefs::save(s, Prefs::path())) {
+            err() << QStringLiteral("could not write %1\n").arg(Prefs::path()) << Qt::flush;
+            return 1;
+        }
+        out() << QStringLiteral("glass\t%1\t%2\n").arg(value, Prefs::path()) << Qt::flush;
+        return 0;
+    }
     Tokens::setScale(Prefs::current().uiScale);
     Icons::setHighContrast(Prefs::current().highContrast);
     Scene::setCulling(Prefs::current().cullOffscreen);
@@ -462,6 +491,12 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    // Before the window, which decides once whether it may be see-through:
+    // these runs photograph or measure it, and a photograph has no desktop
+    // behind it to frost (JAN-1137). They are offscreen already when the tools
+    // run them; this makes them solid on a real desktop too.
+    Glass::setPhotographing(parser.isSet(shotOpt) || parser.isSet(howToShotsOpt)
+                            || parser.isSet(measureOpt));
     MainWindow window;
     window.resize(parseSize(parser.value(sizeOpt), QSize(1440, 900)));
     // The size and place the last run was closed at (JAN-981), unless a size

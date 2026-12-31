@@ -72,6 +72,7 @@
 #include <QListView>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEvent>
 #include <QPointer>
 #include <QActionGroup>
@@ -304,6 +305,40 @@ private:
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
+    // The name glass.qss anchors every selector on, so the glass layer reaches
+    // this window's own chrome and nothing that floats over it (JAN-1137).
+    setObjectName(QStringLiteral("MainWindow"));
+    // Glass (JAN-1137, as PAGEdesigner's JAN-1129). A window can only be made
+    // see-through before its native window exists, and everything below can
+    // create it, so this is the first thing the window does. Only when glass
+    // is wanted, on a Wayland or Windows desktop, and the run is not
+    // photographing (Glass::whyNotSeeThrough); with glass off the window is
+    // built exactly as it was. Being see-through is not wearing glass: until
+    // the desktop says it is frosting this window every surface is painted
+    // solid, so the window looks as it does with glass off.
+    if (Glass::windowMaySeeThrough())
+        setAttribute(Qt::WA_TranslucentBackground);
+    // Whether the desktop frosts this window is asked even when glass is off
+    // and the window is solid: it is what the Glass switch needs to know to be
+    // greyed out where glass cannot work, before anyone ticks it. Asking
+    // changes nothing on the screen; a solid window stays solid.
+    if (Glass::whyUnavailable().isEmpty()) {
+        m_frost = new Glass::FrostWatch(this);
+        connect(m_frost, &Glass::FrostWatch::frostedChanged, this, [this] { applyGlass(); });
+        connect(m_frost, &Glass::FrostWatch::settled, this, [this] { refreshGlassSwitch(); });
+    }
+    if (testAttribute(Qt::WA_TranslucentBackground)) {
+        // What the frost has behind it decides how solid the sheet is: the
+        // wallpaper, as the desktop finishes its frost (§3.11).
+        QString configHome = qEnvironmentVariable("XDG_CONFIG_HOME");
+        if (configHome.isEmpty() && !QDir::homePath().isEmpty())
+            configHome = QDir::home().filePath(QStringLiteral(".config"));
+        m_backdrop = new Glass::BackdropWatch(this, configHome);
+        connect(m_frost, &Glass::FrostWatch::finishRead, this,
+                [this] { m_backdrop->setFinish(m_frost->finish()); });
+        connect(m_backdrop, &Glass::BackdropWatch::changed, this, [this] { repaintGlass(); });
+    }
+
     m_editor = new Editor(this);
 
     // Before any of the chrome, because setTheme writes through it and the
@@ -352,6 +387,7 @@ MainWindow::MainWindow(QWidget *parent)
     v->addWidget(Controls::separator(Qt::Horizontal, central));
 
     m_middle = new QWidget(central);
+    m_middle->setObjectName(QStringLiteral("middleRow"));
     QWidget *middle = m_middle;
     m_middleRow = new QHBoxLayout(middle);
     QHBoxLayout *mh = m_middleRow;
@@ -1512,6 +1548,34 @@ void MainWindow::wireMenus()
         connect(a, &QAction::triggered, this, [this, pref] { setTheme(pref); });
     }
 
+    // The Glass switch (JAN-1137, PAGEdesigner's JAN-1132), beside the three
+    // schemes and not one of them: light and dark glass follow whichever
+    // scheme is in force. Added here rather than in the spec because the spec
+    // is the reference program's menu, which had no glass. The line under it
+    // says why it is greyed out, or that it takes effect at the next start;
+    // hidden when it has nothing to say.
+    if (QAction *last = m_actions.value(themePath(kThemeModes[std::size(kThemeModes) - 1]))) {
+        QMenu *appearance = nullptr;
+        for (QObject *o : last->associatedObjects())
+            if ((appearance = qobject_cast<QMenu *>(o)))
+                break;
+        if (appearance) {
+            appearance->addSeparator();
+            m_glassSwitch = appearance->addAction(tr("Glass"));
+            m_glassSwitch->setObjectName(QStringLiteral("view.appearance.glass"));
+            m_glassSwitch->setCheckable(true);
+            m_glassSwitch->setToolTip(tr("A see-through window the desktop frosts, in the light "
+                                         "or dark theme. The drawing page stays solid paper"));
+            connect(m_glassSwitch, &QAction::triggered, this,
+                    [this](bool on) { setGlassWanted(on); });
+            m_glassNote = appearance->addAction(QString());
+            m_glassNote->setObjectName(QStringLiteral("view.appearance.glass-note"));
+            m_glassNote->setEnabled(false);
+            connect(appearance, &QMenu::aboutToShow, this, [this] { refreshGlassSwitch(); });
+            refreshGlassSwitch();
+        }
+    }
+
     // And the same three at the right-hand end of the menu bar, one click
     // each way round: Follow desktop → Light → Dark → Follow desktop (JAN-982,
     // All-1 — PAGEdesigner's `appearanceToggle` and the Python suite's). A
@@ -2573,6 +2637,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *e)
 QWidget *MainWindow::buildCanvasArea()
 {
     auto *area = new QWidget(this);
+    area->setObjectName(QStringLiteral("canvasArea"));
     auto *grid = new QGridLayout(area);
     grid->setContentsMargins(0, 0, 0, 0);
     grid->setSpacing(0);
@@ -5112,11 +5177,14 @@ void MainWindow::moveSelectionToLayer()
 bool MainWindow::openPreferences()
 {
     PrefsDialog dlg(Prefs::current(), this);
+    dlg.setGlassSwitch(glassSwitch());
     if (!studioRunner(&dlg))
         return false;
     const Prefs::Settings was = Prefs::current();
     const Prefs::Settings now = dlg.settings();
     applyPreferences(now);
+    if (was.glass != now.glass)
+        setGlassWanted(now.glass); // and the other windows
     // The dialog's Appearance page and View ▸ Appearance ▸ are one setting
     // with two faces, so the page repaints the window exactly as the menu
     // does. applyPreferences has already written the file, so setTheme finds
@@ -5199,6 +5267,135 @@ void MainWindow::setTheme(const QString &name)
         setHint(tr("Appearance — %1").arg(label));
 }
 
+MainWindow::~MainWindow()
+{
+    // The glass layer is the application's: a window that wore it takes it
+    // with it, so a window opened after this one starts solid.
+    if (m_glassActive) {
+        Glass::setPainting(false);
+        Tokens::setGlass(false);
+    }
+}
+
+QString MainWindow::glassWhy() const
+{
+    if (!testAttribute(Qt::WA_TranslucentBackground)) {
+        const QString why = Glass::whyNotSeeThrough();
+        return why.isEmpty() ? QStringLiteral("glass was off when the window opened") : why;
+    }
+    if (!Glass::wanted())
+        return QStringLiteral("glass is off");
+    if (m_solidHolds > 0)
+        return QStringLiteral("the window is being photographed");
+    return m_frost ? m_frost->why() : QString();
+}
+
+Glass::Switch MainWindow::glassSwitch() const
+{
+    Glass::Switch s;
+    const QString cannot = Glass::whyUnavailable();
+    if (!cannot.isEmpty()) {
+        s.note = tr("Not available: %1.").arg(cannot);
+        return s;
+    }
+    if (!m_frost || !m_frost->frosted()) {
+        // The desktop's own reason — "the desktop does not frost this window",
+        // "the desktop has frost switched off" — is already the line.
+        s.note = tr("Not available: %1.")
+                         .arg(m_frost && m_frost->answered()
+                                      ? m_frost->why()
+                                      : tr("the desktop has not said yet whether it frosts this "
+                                           "window"));
+        return s;
+    }
+    s.available = true;
+    // What is in force, which GRAPHICARTIST_GLASS can override for one run.
+    s.on = Glass::wanted();
+    if (s.on && !testAttribute(Qt::WA_TranslucentBackground))
+        s.note = tr("Glass starts the next time %1 opens.").arg(QString::fromUtf8(App::kName));
+    return s;
+}
+
+void MainWindow::setGlassWanted(bool on)
+{
+    if (Prefs::current().glass != on) {
+        Prefs::Settings p = Prefs::current();
+        p.glass = on;
+        Prefs::setCurrent(p);
+        Prefs::save(p, Prefs::path());
+    }
+    // Every window, not only this one: the glass layer of the stylesheet is
+    // the application's, so one window going solid while another still paints
+    // its glass sheet would be half of each.
+    for (QWidget *top : QApplication::topLevelWidgets()) {
+        if (auto *w = qobject_cast<MainWindow *>(top))
+            w->applyGlass();
+    }
+    setHint(on ? tr("Appearance — Glass on") : tr("Appearance — Glass off"));
+}
+
+void MainWindow::refreshGlassSwitch()
+{
+    if (!m_glassSwitch)
+        return;
+    const Glass::Switch s = glassSwitch();
+    QSignalBlocker block(m_glassSwitch);
+    m_glassSwitch->setEnabled(s.available);
+    m_glassSwitch->setChecked(s.on);
+    m_glassNote->setText(s.note);
+    m_glassNote->setVisible(!s.note.isEmpty());
+}
+
+void MainWindow::applyGlass()
+{
+    refreshGlassSwitch();
+    const bool on = testAttribute(Qt::WA_TranslucentBackground) && m_frost && m_frost->frosted()
+            && Glass::wanted() && m_solidHolds == 0;
+    if (on == m_glassActive)
+        return;
+    m_glassActive = on;
+    // The painted surfaces (the desk round the page, the rulers) ask
+    // Glass::paints(); the styled ones are app.qss plus glass.qss.
+    Glass::setPainting(on);
+    Tokens::setGlass(on);
+    // What glass.qss anchors on: only the window wearing glass, so a solid
+    // window open beside it keeps every surface it has.
+    setProperty("glass", on);
+    // Synchronously, not ModernStyle::reapply()'s next turn of the event
+    // loop: a picture taken inside holdSolid() has to be of the solid sheet.
+    qApp->setStyleSheet(Tokens::styleSheet());
+    repaintGlass();
+}
+
+void MainWindow::repaintGlass()
+{
+    // The painted glass: the sheet, the desk round the page, the rulers.
+    update();
+    if (m_canvas)
+        m_canvas->update();
+    if (m_hRuler)
+        m_hRuler->update();
+    if (m_vRuler)
+        m_vRuler->update();
+}
+
+bool MainWindow::event(QEvent *e)
+{
+    if (e->type() == QEvent::Paint && m_glassActive)
+        Glass::paintSheet(this);
+    // The theme moved (Light, Dark, or the desktop's own scheme under Follow
+    // desktop): the glass table it reads is the other one now.
+    if (e->type() == QEvent::ApplicationPaletteChange && m_glassActive)
+        repaintGlass();
+    return QMainWindow::event(e);
+}
+
+void MainWindow::holdSolid(bool hold)
+{
+    m_solidHolds += hold ? 1 : -1;
+    applyGlass();
+}
+
 void MainWindow::syncToPreferences()
 {
     const Prefs::Settings &s = Prefs::current();
@@ -5236,6 +5433,14 @@ void MainWindow::syncToPreferences()
     // to catch up at the next selection change.
     if (m_panels)
         m_panels->syncPreferences();
+
+    // Glass follows its setting without a restart in one direction only. A
+    // window built see-through can stop and start wearing glass at any time,
+    // because solid is only a matter of what it paints. A window built solid
+    // cannot become see-through: that is decided before its native window
+    // exists. So switching glass on takes effect at the next start, and
+    // switching it off (and on again) takes effect at once.
+    applyGlass();
 }
 
 QString MainWindow::autosaveNow()

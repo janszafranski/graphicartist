@@ -447,6 +447,29 @@ window you are looking at repaints as you pick, and the choice is remembered.
 It is the same three modes, in the same place, as every other "just a…"
 application.
 
+### Light, dark and glass
+
+Beside the three modes, **View ▸ Appearance** and **Tools ▸ Options ▸
+Appearance** have **Glass**, a switch of its own. With it on, the window is
+see-through and the desktop frosts what is behind it, in light or dark,
+whichever is in force. The drawing page stays solid paper, and so do menus,
+pop-ups and dialogs. The glass is made as solid as the wallpaper needs for the
+text on it to stay readable.
+
+- Glass is **off** until you switch it on, and the choice is remembered.
+- Switching it off takes effect at once. Switching it on in a window that
+  opened without glass takes effect the next time the application opens, and
+  the line under the switch says so.
+- Glass needs a desktop that frosts the window: on Linux, Hyprland with frost
+  on for GRAPHICartist's windows; on Windows, Windows 11 version 22H2 or later
+  with **Transparency effects** on. Anywhere else the switch is greyed out with
+  a line saying why, and the window keeps its solid look.
+- From a terminal, `graphicartist --glass on` stores the same setting without
+  opening a window; `graphicartist --glass off` puts it back.
+
+The pictures in this guide and in the How-To panel are always taken without
+glass.
+
 A preference is **the default a new document starts from**, never a reach into
 the document you have open. Three settings a running window cannot take — the
 interface size, the icon contrast, and the undo limit while there is history

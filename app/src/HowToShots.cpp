@@ -13,6 +13,7 @@
 #include "UiSpec.h"
 
 #include <QApplication>
+#include <QScopeGuard>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPainter>
@@ -62,6 +63,10 @@ QString plain(QString text)
 
 QImage MainWindow::howToShot(const QString &target, QString *why)
 {
+    // A photograph has no desktop behind it: always solid (JAN-1137). Guide,
+    // book and How-To pictures are of the solid look.
+    holdSolid(true);
+    const auto solidUntilDone = qScopeGuard([this] { holdSolid(false); });
     const auto fail = [why](const QString &reason) {
         if (why)
             *why = reason;
