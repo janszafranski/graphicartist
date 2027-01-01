@@ -760,11 +760,24 @@ averages it into 32px cells, and applies how Hyprland finishes its frost
 the backdrop is the worst there is, pure white and pure black. This is
 PAGEdesigner's calculation, carried over unchanged (`Glass::sheetColour()`).
 
-**What is never glass.** The page and everything drawn on it. Menus, pop-ups,
-flyouts, tooltips, dialogs, the Studios, floating panels (and the floating tool
-column) and the Startup Assistant stay solid: they float over the drawing, and
-the desktop does not frost pop-ups, so they would be see-through without being
-frosted.
+**What is never glass.** The page and everything drawn on it. Flyouts,
+dialogs, floating panels (and the floating tool column), torn-off panels and
+the Startup Assistant stay solid: they float over the drawing and are windows
+the desktop is not asked about.
+
+**The pop-ups (JAN-1156, PAGEdesigner's JAN-1152).** Menus (the menu bar's,
+right-click menus, a button's pull-down), a combo box's list and tooltips wear
+glass only while the window does *and* the desktop frosts pop-ups too.
+Hyprland has one switch for every application's pop-ups,
+`decoration:blur:popups`, which ignores a window's `no_blur` rule; with it off a
+see-through pop-up would be clear glass, so with it off they are app.qss's
+solid `--surface-raised`, as before. Each is made see-through before its native
+window exists (`Glass::installPopupGlass`, Hyprland only), paints the window's
+sheet under itself, never less solid than `decoration:blur:popups_ignorealpha`
+(Hyprland drops a pop-up's pixels below it, `Glass::popupSheetColour`), and
+carries glass text through `app/resources/glass-popups.qss`, appended after
+glass.qss only then. The edge and the highlighted row stay as they are. On
+Windows pop-ups stay solid: only the main window asks Windows for Mica.
 
 **The seams.** The menu bar's hairline underside stays in glass mode exactly as
 in solid mode. **There is no line under the horizontal icon bars**: the
@@ -788,6 +801,14 @@ their corner are all the one sheet (`tst_shell` fails if a line comes back).
   `getprop <window> no_blur`, `getprop <window> opaque`); on Windows it asks
   Windows for Mica behind the window, which needs Windows 11 22H2 (build 22621)
   or later with Transparency effects on. No answer is solid.
+- **Glass from the first frame (JAN-1156).** The desktop can only answer for a
+  window that is on the screen, so a window that waited opened solid and turned
+  to glass once the answer came, restyling every built widget. The last answer
+  is kept in `preferences.json` (`glassDesktop`: `frosts`, `frostsPopups`,
+  `popupFloor`), and the next start puts glass into the stylesheet and onto the
+  window's `glass` property before any widget exists
+  (`Glass::FrostWatch::presume`). The desktop is still asked every start; a
+  different answer wins, restyles once, and is kept for the start after.
 - **What wears glass:** the docked chrome only, through `app/resources/glass.qss`,
   appended to `app.qss` while glass is on. Its selectors start at
   `QMainWindow#MainWindow[glass="true"]` — a property only the window wearing

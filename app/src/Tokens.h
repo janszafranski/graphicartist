@@ -156,6 +156,15 @@ void setGlass(bool glass);
 bool glass();
 QString glassSheet();
 
+/** The pop-ups' half of glass (JAN-1156, PAGEdesigner's JAN-1152): while this
+ *  and glass() are both on, styleSheet() ends with popupGlassSheet() as well,
+ *  `app/resources/glass-popups.qss` — the menus, combo lists and tooltips on
+ *  their glass sheet. Set by MainWindow only when the desktop frosts pop-ups
+ *  too. */
+void setGlassPopups(bool glass);
+bool glassPopups();
+QString popupGlassSheet();
+
 /** Whether glass wears its dark table: Dark, or Follow desktop on a dark
  *  scheme. */
 bool glassIsDark();

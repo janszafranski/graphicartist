@@ -4,8 +4,11 @@
 #include "Prefs.h"
 #include "Tokens.h"
 
+#include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QMenu>
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
@@ -137,6 +140,99 @@ void paintSheet(QWidget *window)
     p.setBrush(Qt::NoBrush);
     p.drawRoundedRect(QRectF(window->rect()).adjusted(1.0, 1.0, -1.0, -1.0), kRimRadius,
                       kRimRadius);
+}
+
+// ---------------------------------------------------------------- pop-ups
+
+namespace {
+
+bool g_popupsPainting = false;
+double g_popupFloor = 1;
+
+/** Watches the application for glass pop-ups; see installPopupGlass(). */
+class PopupGlass : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Polish:
+            if (auto *w = qobject_cast<QWidget *>(watched); w && isGlassPopup(w))
+                seeThrough(w);
+            break;
+        case QEvent::ChildAdded: {
+            // A combo box's list is a window of its own that the combo adopts
+            // while it is still being built — before it is anything but a
+            // QWidget, and before anything polishes it — and the combo creates
+            // its window the moment it is first shown.
+            auto *child = qobject_cast<QWidget *>(static_cast<QChildEvent *>(event)->child());
+            if (child && child->windowType() == Qt::Popup && qobject_cast<QComboBox *>(watched))
+                seeThrough(child);
+            break;
+        }
+        case QEvent::Paint:
+            if (g_popupsPainting) {
+                auto *w = qobject_cast<QWidget *>(watched);
+                if (w && w->testAttribute(Qt::WA_TranslucentBackground) && isGlassPopup(w)) {
+                    QPainter p(w);
+                    p.setCompositionMode(QPainter::CompositionMode_Source);
+                    p.fillRect(w->rect(), popupSheetColour());
+                }
+            }
+            break;
+        default:
+            break;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    static void seeThrough(QWidget *w)
+    {
+        if (!w->testAttribute(Qt::WA_WState_Created) && !w->testAttribute(Qt::WA_TranslucentBackground)
+            && windowMaySeeThrough())
+            w->setAttribute(Qt::WA_TranslucentBackground);
+    }
+};
+
+} // namespace
+
+bool isGlassPopup(const QWidget *widget)
+{
+    if (!widget || !widget->isWindow())
+        return false;
+    if (qobject_cast<const QMenu *>(widget))
+        return true;
+    // Qt's own classes, with no public type to test for.
+    const char *name = widget->metaObject()->className();
+    return qstrcmp(name, "QTipLabel") == 0 || qstrcmp(name, "QComboBoxPrivateContainer") == 0;
+}
+
+void installPopupGlass()
+{
+    static bool installed = false;
+    if (installed || !qApp || hyprlandSocketDir().isEmpty())
+        return;
+    installed = true;
+    qApp->installEventFilter(new PopupGlass(qApp));
+}
+
+void setPopupsPainting(bool painting) { g_popupsPainting = painting; }
+bool popupsPainting() { return g_popupsPainting; }
+void setPopupFloor(double solidity) { g_popupFloor = std::clamp(solidity, 0.0, 1.0); }
+
+QColor popupSheetColour()
+{
+    QColor sheet = sheetColour();
+    if (!sheet.isValid())
+        return sheet;
+    // A hundredth above the floor: the desktop discards a pixel *below* it, and
+    // the alpha is stored in 255ths.
+    sheet.setAlphaF(float(std::max(double(sheet.alphaF()), std::min(1.0, g_popupFloor + 0.01))));
+    return sheet;
 }
 
 // ------------------------------------------------------------ readability
@@ -575,6 +671,20 @@ bool judgeWindows(const WindowsAnswer &a, QString *why)
     return true;
 }
 
+bool optionBool(const QByteArray &json, bool *value)
+{
+    const QJsonObject o = object(json);
+    if (o.value(QStringLiteral("bool")).isBool()) {
+        *value = o.value(QStringLiteral("bool")).toBool();
+        return true;
+    }
+    if (o.value(QStringLiteral("int")).isDouble()) {
+        *value = o.value(QStringLiteral("int")).toInt() != 0;
+        return true;
+    }
+    return false;
+}
+
 bool optionNumber(const QByteArray &json, double *value)
 {
     const QJsonObject o = object(json);
@@ -621,18 +731,33 @@ bool FrostWatch::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
-void FrostWatch::settle(bool frosted, const QString &why)
+void FrostWatch::presume(bool frosted, bool popups, double popupFloor)
+{
+    m_frosted = frosted;
+    m_popups = frosted && popups;
+    m_popupFloor = popupFloor;
+    m_why = QStringLiteral("the desktop has not said yet whether it frosts this window");
+    if (qEnvironmentVariableIsSet("GRAPHICARTIST_GLASS"))
+        fprintf(stderr, "glass: starting %s, as the desktop last said; pop-ups %s\n",
+                m_frosted ? "frosted" : "solid", m_popups ? "frosted" : "solid");
+}
+
+void FrostWatch::settle(bool frosted, const QString &why, bool popups, double popupFloor)
 {
     m_why = why;
     const bool first = !m_answered;
     m_answered = true;
     const auto said = qScopeGuard([this] { Q_EMIT settled(); });
-    if (frosted == m_frosted && !first)
+    popups = frosted && popups;
+    if (frosted == m_frosted && popups == m_popups && !first)
         return;
     if (qEnvironmentVariableIsSet("GRAPHICARTIST_GLASS"))
-        fprintf(stderr, "glass: %s — %s\n", frosted ? "frosted" : "solid", qPrintable(why));
-    if (frosted != m_frosted) {
+        fprintf(stderr, "glass: %s — %s; pop-ups %s\n", frosted ? "frosted" : "solid",
+                qPrintable(why), popups ? "frosted" : "solid");
+    m_popupFloor = popupFloor;
+    if (frosted != m_frosted || popups != m_popups) {
         m_frosted = frosted;
+        m_popups = popups;
         Q_EMIT frostedChanged(frosted);
     }
 }
@@ -708,8 +833,7 @@ void FrostWatch::readFinish(int round, const QString &why, BlurFinish finish, in
     if (i == 3) {
         finish.known = true;
         m_finish = finish;
-        settle(true, why);
-        Q_EMIT finishRead();
+        readPopups(round, why);
         return;
     }
     ask(QByteArray("j/getoption decoration:blur:") + names[i],
@@ -719,12 +843,39 @@ void FrostWatch::readFinish(int round, const QString &why, BlurFinish finish, in
             double *into[] = {&finish.contrast, &finish.brightness, &finish.vibrancy};
             if (!ok || !optionNumber(json, into[i])) {
                 m_finish = BlurFinish();
-                settle(true, why);
-                Q_EMIT finishRead();
+                readPopups(round, why);
                 return;
             }
             readFinish(round, why, finish, i + 1);
         });
+}
+
+void FrostWatch::readPopups(int round, const QString &why)
+{
+    // Whether the pop-ups are frosted too (JAN-1156, PAGEdesigner's JAN-1152).
+    // Anything short of a clear yes and a floor is solid pop-ups; the window is
+    // frosted either way.
+    const auto done = [this, why](bool popups, double floor) {
+        settle(true, why, popups, floor);
+        Q_EMIT finishRead();
+    };
+    ask("j/getoption decoration:blur:popups", [this, round, done](bool ok, const QByteArray &json) {
+        if (round != m_round)
+            return;
+        bool popups = false;
+        if (!ok || !optionBool(json, &popups) || !popups) {
+            done(false, 1);
+            return;
+        }
+        ask("j/getoption decoration:blur:popups_ignorealpha",
+            [this, round, done](bool ok, const QByteArray &json) {
+                if (round != m_round)
+                    return;
+                double floor = 1;
+                const bool known = ok && optionNumber(json, &floor);
+                done(known, known ? floor : 1);
+            });
+    });
 }
 
 void FrostWatch::ask(const QByteArray &request,

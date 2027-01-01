@@ -65,6 +65,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -115,6 +116,7 @@
 #include <QVBoxLayout>
 
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <iterator>
 
@@ -316,8 +318,11 @@ MainWindow::MainWindow(QWidget *parent)
     // built exactly as it was. Being see-through is not wearing glass: until
     // the desktop says it is frosting this window every surface is painted
     // solid, so the window looks as it does with glass off.
-    if (Glass::windowMaySeeThrough())
+    if (Glass::windowMaySeeThrough()) {
         setAttribute(Qt::WA_TranslucentBackground);
+        // And its pop-ups, each before its own window exists (JAN-1156).
+        Glass::installPopupGlass();
+    }
     // Whether the desktop frosts this window is asked even when glass is off
     // and the window is solid: it is what the Glass switch needs to know to be
     // greyed out where glass cannot work, before anyone ticks it. Asking
@@ -325,7 +330,26 @@ MainWindow::MainWindow(QWidget *parent)
     if (Glass::whyUnavailable().isEmpty()) {
         m_frost = new Glass::FrostWatch(this);
         connect(m_frost, &Glass::FrostWatch::frostedChanged, this, [this] { applyGlass(); });
-        connect(m_frost, &Glass::FrostWatch::settled, this, [this] { refreshGlassSwitch(); });
+        connect(m_frost, &Glass::FrostWatch::settled, this, [this] {
+            refreshGlassSwitch();
+            rememberFrost();
+        });
+        // The window wears last run's answer from its first frame, and the
+        // desktop's answer, once the window is on the screen to be asked
+        // about, puts it right (JAN-1156, PAGEdesigner's JAN-1152). So glass
+        // is in the stylesheet, and on this window's `glass` property, before
+        // any widget below exists, and nothing is restyled after the show.
+        if (testAttribute(Qt::WA_TranslucentBackground)) {
+            const Prefs::Settings &kept = Prefs::current();
+            m_frost->presume(kept.glassDesktopFrosts, kept.glassDesktopFrostsPopups,
+                             kept.glassPopupFloor);
+            if (m_frost->frosted() && Glass::wanted()) {
+                Tokens::setGlass(true);
+                Tokens::setGlassPopups(m_frost->popups());
+                setProperty("glass", true);
+                qApp->setStyleSheet(Tokens::styleSheet());
+            }
+        }
     }
     if (testAttribute(Qt::WA_TranslucentBackground)) {
         // What the frost has behind it decides how solid the sheet is: the
@@ -5273,7 +5297,9 @@ MainWindow::~MainWindow()
     // with it, so a window opened after this one starts solid.
     if (m_glassActive) {
         Glass::setPainting(false);
+        Glass::setPopupsPainting(false);
         Tokens::setGlass(false);
+        Tokens::setGlassPopups(false);
     }
 }
 
@@ -5351,20 +5377,56 @@ void MainWindow::applyGlass()
     refreshGlassSwitch();
     const bool on = testAttribute(Qt::WA_TranslucentBackground) && m_frost && m_frost->frosted()
             && Glass::wanted() && m_solidHolds == 0;
-    if (on == m_glassActive)
+    // The pop-ups only where the desktop frosts them as well (JAN-1156).
+    const bool popups = on && m_frost->popups();
+    if (on == m_glassActive && popups == m_glassPopups)
         return;
     m_glassActive = on;
-    // The painted surfaces (the desk round the page, the rulers) ask
-    // Glass::paints(); the styled ones are app.qss plus glass.qss.
+    m_glassPopups = popups;
+    // The painted surfaces (the desk round the page, the rulers, the pop-ups'
+    // sheet) ask Glass::paints() and Glass::popupsPainting(); the styled ones
+    // are app.qss plus glass.qss, and glass-popups.qss for the pop-ups.
     Glass::setPainting(on);
-    Tokens::setGlass(on);
-    // What glass.qss anchors on: only the window wearing glass, so a solid
-    // window open beside it keeps every surface it has.
-    setProperty("glass", on);
-    // Synchronously, not ModernStyle::reapply()'s next turn of the event
-    // loop: a picture taken inside holdSolid() has to be of the solid sheet.
-    qApp->setStyleSheet(Tokens::styleSheet());
+    Glass::setPopupsPainting(popups);
+    Glass::setPopupFloor(m_frost ? m_frost->popupFloor() : 1);
+    // Only when the stylesheet is not already saying it: the constructor puts
+    // a presumed glass in before the window is built (JAN-1156), and
+    // restyling a built window is what cost the time.
+    if (Tokens::glass() != on || Tokens::glassPopups() != popups
+        || property("glass").toBool() != on) {
+        Tokens::setGlass(on);
+        Tokens::setGlassPopups(popups);
+        // What glass.qss anchors on: only the window wearing glass, so a solid
+        // window open beside it keeps every surface it has.
+        setProperty("glass", on);
+        // Synchronously, not ModernStyle::reapply()'s next turn of the event
+        // loop: a picture taken inside holdSolid() has to be of the solid sheet.
+        QElapsedTimer took;
+        took.start();
+        qApp->setStyleSheet(Tokens::styleSheet());
+        if (qEnvironmentVariableIsSet("GRAPHICARTIST_GLASS"))
+            fprintf(stderr, "glass: restyled %s in %lld ms\n", on ? "to glass" : "to solid",
+                    took.elapsed());
+    }
     repaintGlass();
+}
+
+void MainWindow::rememberFrost()
+{
+    // What the next start presumes (FrostWatch::presume). Only a real answer,
+    // and only written when it is a different one.
+    if (!m_frost || !m_frost->answered())
+        return;
+    Prefs::Settings p = Prefs::current();
+    if (p.glassDesktopFrosts == m_frost->frosted()
+        && p.glassDesktopFrostsPopups == m_frost->popups()
+        && qFuzzyCompare(p.glassPopupFloor, m_frost->popupFloor()))
+        return;
+    p.glassDesktopFrosts = m_frost->frosted();
+    p.glassDesktopFrostsPopups = m_frost->popups();
+    p.glassPopupFloor = m_frost->popupFloor();
+    Prefs::setCurrent(p);
+    Prefs::save(p, Prefs::path());
 }
 
 void MainWindow::repaintGlass()

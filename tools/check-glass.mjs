@@ -33,6 +33,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TABLE = 'spec/glass-tokens.json';
 const DOC = 'docs/DESIGN-TOKENS.md';
 const QSS = 'app/resources/glass.qss';
+const POPUPS_QSS = 'app/resources/glass-popups.qss'; // JAN-1156
 const TOKENS = 'spec/tokens.json';
 
 const problems = [];
@@ -87,12 +88,14 @@ for (const name of rows.keys())
     if (!names.includes(name)) fail(DOC, `§3.11 has a row for ${name}, which ${TABLE} does not`);
 
 // ------------------------------------------------------------ 3. the qss ---
-if (existsSync(resolve(ROOT, QSS))) {
-    const qss = read(QSS).replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const m of qss.matchAll(/%\{(glass-[a-z-]+)\}/g))
-        if (!names.includes(`--${m[1]}`)) fail(QSS, `%{${m[1]}} is not in ${TABLE}`);
-} else {
-    fail(QSS, 'missing');
+for (const file of [QSS, POPUPS_QSS]) {
+    if (existsSync(resolve(ROOT, file))) {
+        const qss = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const m of qss.matchAll(/%\{(glass-[a-z-]+)\}/g))
+            if (!names.includes(`--${m[1]}`)) fail(file, `%{${m[1]}} is not in ${TABLE}`);
+    } else {
+        fail(file, 'missing');
+    }
 }
 
 // ------------------------------------------------------ 4. PAGEdesigner ---
@@ -120,5 +123,5 @@ if (problems.length) {
     for (const p of problems) console.error(`  ${p}`);
     process.exit(1);
 }
-console.log(`check-glass: ${names.length} glass tokens in two themes agree across ${TABLE}, ${DOC} §3.11, ${QSS}`
+console.log(`check-glass: ${names.length} glass tokens in two themes agree across ${TABLE}, ${DOC} §3.11, ${QSS}, ${POPUPS_QSS}`
     + (at > 0 ? ` and PAGEdesigner (${process.argv[at + 1]})` : ''));

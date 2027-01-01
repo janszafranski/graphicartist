@@ -671,11 +671,14 @@ private:
     void repaintGlass();
     /** Match View ▸ Appearance ▸ Glass to glassSwitch(). */
     void refreshGlassSwitch();
+    /** Keeps the desktop's last answer for the next start (JAN-1156). */
+    void rememberFrost();
     QAction *m_glassSwitch = nullptr;
     QAction *m_glassNote = nullptr;
     Glass::FrostWatch *m_frost = nullptr;
     Glass::BackdropWatch *m_backdrop = nullptr;
     bool m_glassActive = false;
+    bool m_glassPopups = false;
     int m_solidHolds = 0;
 
     void buildMenus();

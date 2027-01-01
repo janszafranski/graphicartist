@@ -25,7 +25,9 @@ qreal g_scale = 1.0;
 QSet<QString> g_unknown;
 QString g_qssTemplate;
 QString g_glassTemplate;
+QString g_popupsTemplate;
 bool g_glass = false;
+bool g_glassPopups = false;
 struct GlassEntry
 {
     QString tint;
@@ -571,8 +573,9 @@ bool load(QString *error)
     }
 
     g_glassTemplate = readAll(QStringLiteral(":/app/glass.qss"), error);
+    g_popupsTemplate = readAll(QStringLiteral(":/app/glass-popups.qss"), error);
     g_qssTemplate = readAll(QStringLiteral(":/app/app.qss"), error);
-    return !g_qssTemplate.isEmpty() && !g_glassTemplate.isEmpty();
+    return !g_qssTemplate.isEmpty() && !g_glassTemplate.isEmpty() && !g_popupsTemplate.isEmpty();
 }
 
 Theme theme()
@@ -808,6 +811,9 @@ QString styleSheet()
     // with glass off the sheet is exactly app.qss.
     if (g_glass)
         out += QLatin1Char('\n') + glassSheet();
+    // And the pop-ups' layer after it, only while they wear glass too (JAN-1156).
+    if (g_glass && g_glassPopups)
+        out += QLatin1Char('\n') + popupGlassSheet();
     return out;
 }
 
@@ -824,6 +830,21 @@ bool glass()
 QString glassSheet()
 {
     return substitute(g_glassTemplate, true);
+}
+
+void setGlassPopups(bool glass)
+{
+    g_glassPopups = glass;
+}
+
+bool glassPopups()
+{
+    return g_glassPopups;
+}
+
+QString popupGlassSheet()
+{
+    return substitute(g_popupsTemplate, true);
 }
 
 bool glassIsDark()

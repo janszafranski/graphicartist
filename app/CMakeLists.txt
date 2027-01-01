@@ -338,7 +338,7 @@ function(graphicartist_add_resources target)
     qt_add_resources(${target} "style"
         PREFIX "/app"
         BASE ${CMAKE_CURRENT_SOURCE_DIR}/resources
-        FILES resources/app.qss resources/glass.qss)
+        FILES resources/app.qss resources/glass.qss resources/glass-popups.qss)
     target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE APP_VERSION="${APP_VERSION}")
     # Windows only (JAN-978); nothing here reaches the Linux build. MSVC's
