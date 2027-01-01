@@ -169,6 +169,16 @@ struct Settings
      *  without touching this (`Glass.h`). */
     bool glass = false;
 
+    /** What the desktop last said about glass (JAN-1156): whether it frosts the
+     *  main window, whether it frosts its pop-ups too, and how solid a pop-up's
+     *  pixels must be for it to (`popups_ignorealpha`). Not a choice anyone
+     *  makes — `MainWindow` keeps the desktop's answer here so the next start
+     *  can wear glass from its first frame (`Glass::FrostWatch::presume`). The
+     *  desktop is still asked every start, and its answer replaces this. */
+    bool glassDesktopFrosts = false;
+    bool glassDesktopFrostsPopups = false;
+    qreal glassPopupFloor = 1.0;
+
     bool operator==(const Settings &o) const;
     bool operator!=(const Settings &o) const { return !(*this == o); }
 };

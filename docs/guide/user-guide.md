@@ -452,18 +452,25 @@ application.
 Beside the three modes, **View ▸ Appearance** and **Tools ▸ Options ▸
 Appearance** have **Glass**, a switch of its own. With it on, the window is
 see-through and the desktop frosts what is behind it, in light or dark,
-whichever is in force. The drawing page stays solid paper, and so do menus,
-pop-ups and dialogs. The glass is made as solid as the wallpaper needs for the
-text on it to stay readable.
+whichever is in force. The drawing page stays solid paper, and so do dialogs,
+flyouts and floating panels. Menus, right-click menus, drop-down lists and
+tooltips are glass too wherever the desktop frosts pop-ups as well as windows,
+and solid where it does not. The glass is made as solid as the wallpaper needs
+for the text on it to stay readable.
 
 - Glass is **off** until you switch it on, and the choice is remembered.
+- The window opens already glass: the application remembers what the desktop
+  said last time, and still asks it every time it opens. If the desktop has
+  stopped frosting the window, it goes solid and remembers that instead.
 - Switching it off takes effect at once. Switching it on in a window that
   opened without glass takes effect the next time the application opens, and
   the line under the switch says so.
 - Glass needs a desktop that frosts the window: on Linux, Hyprland with frost
   on for this application's windows; on Windows, Windows 11 version 22H2 or later
-  with **Transparency effects** on. Anywhere else the switch is greyed out with
-  a line saying why, and the window keeps its solid look.
+  with **Transparency effects** on. Pop-ups are glass only on Linux, where
+  Hyprland frosts them (`decoration:blur:popups`); on Windows they stay solid.
+  Anywhere else the switch is greyed out with a line saying why, and the
+  window keeps its solid look.
 - From a terminal, `graphicartist --glass on` stores the same setting without
   opening a window; `graphicartist --glass off` puts it back.
 

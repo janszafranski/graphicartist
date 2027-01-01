@@ -1,0 +1,39 @@
+/* The pop-ups' glass layer (JAN-1156; PAGEdesigner's JAN-1152, carried over).
+ *
+ * Appended after glass.qss only while the main window wears glass *and* the
+ * desktop frosts pop-ups too (`Glass::FrostWatch::popups`, Hyprland's
+ * `decoration:blur:popups`). With either off this file is not in the sheet and
+ * the menus, combo lists and tooltips are app.qss's solid `--surface-raised`.
+ *
+ * The same construction as the window: the pop-up paints one sheet under
+ * itself (`Glass::popupSheetColour`, the window's sheet and never less solid
+ * than the desktop's pop-up floor), and everything here is transparent over
+ * it. The text is glass text, which that sheet is worked out to keep readable
+ * on any wallpaper (JAN-1131). What stays as it was: the edge round a pop-up
+ * (it floats over the drawing, and needs one as much on glass), and the
+ * highlighted row, which is a solid `--accent` plate with its own ink.
+ *
+ * Unanchored on purpose, unlike glass.qss: a menu, a combo's list and a tooltip
+ * are windows of their own wherever they open — from the menu bar, a right
+ * click on the drawing, a panel or a dialog — and every one of them is frosted
+ * by the desktop the same way. The anchored combo rules are there to win the
+ * tie with glass.qss's own, which put the list back to solid or give it a
+ * field's layer. */
+
+QMenu,
+QToolTip {
+  background: transparent;
+  color: %{glass-text};
+}
+
+QMenu::item:disabled {
+  color: %{glass-text-faint};
+}
+
+QComboBox QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] QComboBox QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] #studioDock QComboBox QAbstractItemView,
+QMainWindow#MainWindow[glass="true"] #bottomDock QComboBox QAbstractItemView {
+  background: transparent;
+  color: %{glass-text};
+}

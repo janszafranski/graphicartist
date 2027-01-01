@@ -124,6 +124,41 @@ constexpr double kRimFadeBottom = 0.35;
  *  this. Only called while the window wears glass. */
 void paintSheet(QWidget *window);
 
+// ---------------------------------------------------------------- pop-ups
+//
+// JAN-1156 (PAGEdesigner's JAN-1152): the menus, a combo box's list and the
+// tooltips wear glass too, but only where the desktop frosts pop-ups as well as
+// the window. Hyprland has one switch for every application's pop-ups,
+// `decoration:blur:popups`, and it does not look at a window's `no_blur` rule;
+// with it off a see-through pop-up would be clear glass, so with it off they
+// stay solid (app.qss). It also discards every pixel of a frosted pop-up less
+// solid than `decoration:blur:popups_ignorealpha`, so a pop-up's sheet is never
+// less solid than that (`popupSheetColour`).
+
+/** Whether @a widget is a pop-up that can wear glass: a menu, a combo box's
+ *  drop-down list, a tooltip. */
+bool isGlassPopup(const QWidget *widget);
+
+/** Makes every glass pop-up see-through before its native window exists, and
+ *  paints its sheet under it while pop-ups wear glass. A pop-up, like the main
+ *  window, can only be made see-through before it exists, and a menu or a
+ *  tooltip is created on its first showing, long after the main window — so
+ *  this watches the whole application: a menu when it is polished (which Qt
+ *  does before it creates the menu's window), a combo box's list when the combo
+ *  adopts it. Installed once, on Hyprland only (Windows pop-ups are left as they
+ *  are), and it touches nothing on a run whose window may not be see-through. */
+void installPopupGlass();
+
+/** Whether the glass pop-ups paint glass now, and how solid the desktop needs
+ *  a frosted pop-up's pixels to be (`popups_ignorealpha`). Set by `MainWindow`. */
+void setPopupsPainting(bool painting);
+bool popupsPainting();
+void setPopupFloor(double solidity);
+
+/** The sheet a glass pop-up paints under its contents: `sheetColour()`, and
+ *  never less solid than the pop-up floor, so the desktop frosts all of it. */
+QColor popupSheetColour();
+
 // ------------------------------------------------------------ readability
 //
 // Stage 4 (JAN-1131): text on glass stays readable on any wallpaper. The
@@ -287,11 +322,14 @@ bool judgeWindows(const WindowsAnswer &answer, QString *why = nullptr);
 /** A number from `j/getoption`: `{"float": 0.89}` or `{"int": 1}`. False when
  *  the answer carries neither. */
 bool optionNumber(const QByteArray &json, double *value);
+/** A switch from `j/getoption`: `{"bool": true}`, or `{"int": 1}` from older
+ *  releases. False when the answer carries neither. */
+bool optionBool(const QByteArray &json, bool *value);
 
 /** Asks the desktop whether it is frosting @a window, now and again whenever
  *  the desktop re-reads its settings (Hyprland's `configreloaded` event) or the
- *  window is activated. Starts solid; `frosted()` turns true only on a clear
- *  answer. Every question is asynchronous, so a desktop that does not answer
+ *  window is activated. Starts solid, unless `presume()` says otherwise;
+ *  `frosted()` turns true only on a clear answer. Every question is asynchronous, so a desktop that does not answer
  *  never holds up the window. */
 class FrostWatch : public QObject
 {
@@ -307,12 +345,28 @@ public:
     /** How the desktop finishes its frost, read in the same round as a
      *  "frosted" answer; not known otherwise. */
     BlurFinish finish() const { return m_finish; }
+    /** Whether the desktop frosts this window's pop-ups too
+     *  (`decoration:blur:popups`), and how solid a pop-up's pixels must be for
+     *  it to (`popups_ignorealpha`). Read in the same round as a "frosted"
+     *  answer; never true while the window is not frosted. */
+    bool popups() const { return m_popups; }
+    double popupFloor() const { return m_popupFloor; }
+
+    /** Start from the last run's answer instead of from solid (JAN-1156).
+     *  Hyprland can only say whether it frosts a window once the window is on
+     *  the screen, so a window that waited for the answer opened solid and
+     *  turned to glass later. The answer for this app does not change between
+     *  runs unless the desktop's settings do, so the window wears what it wore
+     *  last time from its first frame, and the real answer, asked as before,
+     *  puts it right if it is different. Not answered() until then. */
+    void presume(bool frosted, bool popups, double popupFloor);
 
     /** Ask again. Coalesced: several calls in one turn of the event loop make
      *  one round of questions. */
     void check();
 
 Q_SIGNALS:
+    /** When frosted() changes, or popups() does. */
     void frostedChanged(bool frosted);
     /** After every answer, changed or not — `why()` may have. */
     void settled();
@@ -325,8 +379,9 @@ protected:
 private:
     void begin();
     void ask(const QByteArray &request, std::function<void(bool ok, const QByteArray &)> answer);
-    void settle(bool frosted, const QString &why);
+    void settle(bool frosted, const QString &why, bool popups = false, double popupFloor = 1);
     void readFinish(int round, const QString &why, BlurFinish finish, int i);
+    void readPopups(int round, const QString &why);
     void listen();
     void askWindows();
 
@@ -338,6 +393,8 @@ private:
     int m_round = 0;
     int m_lookups = 0;
     bool m_frosted = false;
+    bool m_popups = false;
+    double m_popupFloor = 1;
     bool m_answered = false;
     QString m_why;
     BlurFinish m_finish;

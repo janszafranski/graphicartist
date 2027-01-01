@@ -70,7 +70,10 @@ bool Settings::operator==(const Settings &o) const
             && qFuzzyCompare(pressureCeiling, o.pressureCeiling) && tilt == o.tilt
             && undoLimit == o.undoLimit
             && cullOffscreen == o.cullOffscreen && qFuzzyCompare(uiScale, o.uiScale)
-            && highContrast == o.highContrast && glass == o.glass;
+            && highContrast == o.highContrast && glass == o.glass
+            && glassDesktopFrosts == o.glassDesktopFrosts
+            && glassDesktopFrostsPopups == o.glassDesktopFrostsPopups
+            && qFuzzyCompare(glassPopupFloor, o.glassPopupFloor);
 }
 
 QString path()
@@ -119,6 +122,11 @@ QByteArray write(const Settings &s)
     o.insert(QStringLiteral("uiScale"), s.uiScale);
     o.insert(QStringLiteral("highContrast"), s.highContrast);
     o.insert(QStringLiteral("glass"), s.glass);
+    QJsonObject desktop;
+    desktop.insert(QStringLiteral("frosts"), s.glassDesktopFrosts);
+    desktop.insert(QStringLiteral("frostsPopups"), s.glassDesktopFrostsPopups);
+    desktop.insert(QStringLiteral("popupFloor"), s.glassPopupFloor);
+    o.insert(QStringLiteral("glassDesktop"), desktop);
 
     return QJsonDocument(o).toJson(QJsonDocument::Indented);
 }
@@ -183,6 +191,12 @@ Settings read(const QByteArray &json, QStringList *fixed)
     s.uiScale = clamped(o, QStringLiteral("uiScale"), s.uiScale, qreal(0.75), qreal(2.0), fixed);
     s.highContrast = boolOr(o, QStringLiteral("highContrast"), s.highContrast);
     s.glass = boolOr(o, QStringLiteral("glass"), s.glass);
+    const QJsonObject desktop = o.value(QStringLiteral("glassDesktop")).toObject();
+    s.glassDesktopFrosts = boolOr(desktop, QStringLiteral("frosts"), s.glassDesktopFrosts);
+    s.glassDesktopFrostsPopups =
+            boolOr(desktop, QStringLiteral("frostsPopups"), s.glassDesktopFrostsPopups);
+    s.glassPopupFloor = clamped(desktop, QStringLiteral("popupFloor"), s.glassPopupFloor,
+                                qreal(0.0), qreal(1.0), fixed);
     return s;
 }
 
