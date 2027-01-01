@@ -22673,10 +22673,14 @@ void ShellTest::glassPopupsAreMadeSeeThroughBeforeTheyExist()
     const auto w = d.open();
     QTRY_VERIFY_WITH_TIMEOUT(w->glassActive(), 5000);
 
+    // requestedFormat(), not format(): it is what Qt asked for when it created
+    // the window, from the attribute as it was then, and so says "made
+    // see-through before it existed" on every platform. format() is what the
+    // platform answered, and Qt 6.8's offscreen platform answers without alpha.
     const auto seeThrough = [](QWidget *p) {
         return p && p->testAttribute(Qt::WA_WState_Created)
                 && p->testAttribute(Qt::WA_TranslucentBackground) && p->windowHandle()
-                && p->windowHandle()->format().hasAlpha();
+                && p->windowHandle()->requestedFormat().hasAlpha();
     };
     const auto menu = openGlassMenu(w.get());
     QTRY_VERIFY_WITH_TIMEOUT(menu->isVisible(), 5000);
